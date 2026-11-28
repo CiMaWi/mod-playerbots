@@ -34,6 +34,7 @@
 #include "EventLog.h"
 #include "Formulas.h"
 #include "GatherLive.h"
+#include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
 #include "Group.h"
@@ -270,14 +271,16 @@ void FillBankMail(Player* bot, Snapshot& snapshot)
 }
 
 void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 
 // FillSnapshot and the game's answer about takes with its PerfMonitor row (map-thread microseconds per snapshot; rows
-// `planner take key` and `planner take set` are the answer's share)
+// `planner take key` and `planner take set` are the answer's share, `planner upgrades` the reward items' scoring)
 Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& goals)
 {
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
     AnswerTakes(bot, snapshot, goals);
+    AnswerUpgrades(bot, snapshot, goals);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner snapshot"))
@@ -1628,6 +1631,56 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     }
 }
 
+// questing-2 QS5 (d): the gear plan's worth of an upgrade (GearWorth::Worth: the copper the gain earns while the bot
+// wears the item), read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth
+// nothing); per quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once
+// it has the level counts: the quest is done later. The worn gear's scores are read once per fill
+void FillUpgrades(Player* bot, Snapshot& snapshot)
+{
+    if (PlannerPool::IsWorkerThread())
+        LOG_ERROR("playerbots", "Thread check: planner upgrades read on a worker");
+    RowTimer const timer("planner upgrades");
+    snapshot.upgrades.clear();
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
+    if (!botAI || !quests)
+        return;
+    std::vector<std::uint32_t> asked = snapshot.takeable;
+    for (QuestSlot const& slot : snapshot.quests)
+        if (slot.quest)
+            asked.push_back(slot.quest);
+    std::sort(asked.begin(), asked.end());
+    asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
+    std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
+    for (std::uint32_t const id : asked)
+    {
+        QuestRecord const* record = quests->Find(id);
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (!record || !quest || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
+            continue;
+        std::uint32_t best = 0;
+        auto const read = [&](uint32 item)
+        {
+            ItemTemplate const* proto = item ? sObjectMgr->GetItemTemplate(item) : nullptr;
+            if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP)
+                return;
+            InventoryResult const use = bot->CanUseItem(proto);
+            if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                return;
+            if (!reader)
+                reader.emplace(botAI);
+            if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
+                best = std::max(best, GearWorth::Worth(input->worth));
+        };
+        for (uint32 const item : quest->RewardItemId)
+            read(item);
+        for (uint32 const item : quest->RewardChoiceItemId)
+            read(item);
+        if (best)
+            snapshot.upgrades.emplace_back(id, best);
+    }
+}
+
 namespace
 {
 // What the game's answer depends on, as the plan text names it (WQ41a): the level, the log (its quests and their
@@ -1679,6 +1732,47 @@ void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
     goals.takeKey = key;
     goals.takeMs = nowMs;
     goals.takeable = snapshot.takeable;
+}
+
+// What the reward upgrades depend on: the level, the worn items, the quests asked (the log's and the takeable). The
+// earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
+std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
+{
+    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
+    auto const mix = [&key](std::uint64_t value)
+    {
+        key ^= value;
+        key *= 1099511628211ull;
+    };
+    mix(snapshot.level);
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        mix(item ? (static_cast<std::uint64_t>(item->GetEntry()) << 32) |
+                       static_cast<std::uint32_t>(item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID))
+                 : 0);
+    }
+    for (QuestSlot const& slot : snapshot.quests)
+        mix(slot.quest);
+    mix(snapshot.takeable.size());
+    for (std::uint32_t const quest : snapshot.takeable)
+        mix(quest);
+    return key;
+}
+
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
+{
+    std::uint64_t const key = UpgradeKey(bot, snapshot);
+    uint32 const nowMs = getMSTime();
+    if (key == goals.upgradeKey && getMSTimeDiff(goals.upgradeMs, nowMs) < TAKE_ANSWER_MS)
+    {
+        snapshot.upgrades = goals.upgrades;
+        return;
+    }
+    FillUpgrades(bot, snapshot);
+    goals.upgradeKey = key;
+    goals.upgradeMs = nowMs;
+    goals.upgrades = snapshot.upgrades;
 }
 }  // namespace
 

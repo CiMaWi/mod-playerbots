@@ -74,6 +74,10 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // each quest of the index for the bot's side whose minimum level it has and that is not grey for it
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
+// Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
+// copper (questing-2 QS5 (d)), into snapshot.upgrades; after FillTakeable. PerfMonitor row `planner upgrades`. The
+// goals job's snapshot carries it, read again when the level, the worn gear or the quests change
+void FillUpgrades(Player* bot, Snapshot& snapshot);
 // Map thread (the bot's): the next goals snapshot asks the game again about takes (questing WQ41b): an order ended at a
 // giver with a planned take still open, so the answer it was planned from may be old
 void AskTakesAgain(PlayerbotAI* botAI);

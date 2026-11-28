@@ -881,6 +881,11 @@ struct BotGoals
     std::uint64_t takeKey{0};
     std::uint32_t takeMs{0};
     std::vector<std::uint32_t> takeable;
+    // questing-2 QS5 (d): the reward upgrades as last read (Snapshot::upgrades), the key of what they depend on
+    // (PlannerService.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
+    std::uint64_t upgradeKey{0};
+    std::uint32_t upgradeMs{0};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
     std::uint32_t pathMs{0};  // its snapshot's time

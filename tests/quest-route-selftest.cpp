@@ -1569,15 +1569,18 @@ void ItemsPreferFinishing()
 
 // questing-2 QS5 (c): the valley and the next hub. Four quests are held in the valley (cells 0 and 1 of rows 0 and 1)
 // and four at the next hub (cell 5 of row 0, 500 yd off), each four kills of its own creature at the quest's level:
-// 3 in the valley, 6 at the hub. With `beside` the bot also holds quest 68 of the hub's level, whose kills are the
-// valley's first creature. The bot stands in the valley
+// 3 in the valley, 6 (hubLevel) at the hub. The hub's quests are twice the standard size of level 6 (HUB_XP), so at
+// full worth they would outweigh the valley's for a level 3 bot even by their size alone: only their colour keeps the
+// bot from them. With `beside` the bot also holds quest 68 of level 6, whose kills are the valley's first creature.
+// The bot stands in the valley
 constexpr std::uint32_t HUB_CREATURE = 330;  // quest 60 + i kills creature 330 + i
 constexpr std::int32_t VALLEY_LEVEL = 3;
 constexpr std::int32_t HUB_LEVEL = 6;
 constexpr std::int32_t HUB_CELL = 5;
 constexpr std::uint32_t BESIDE_QUEST = 68;
+constexpr std::uint32_t HUB_XP = 1080;  // 2 x LEVEL_XP of level 6
 
-Fixed ValleyAndHub(std::uint8_t level, bool beside)
+Fixed ValleyAndHub(std::uint8_t level, bool beside, std::int32_t hubLevel = HUB_LEVEL)
 {
     Fixed f;
     std::vector<FieldSpawn> spawns;
@@ -1585,11 +1588,12 @@ Fixed ValleyAndHub(std::uint8_t level, bool beside)
     for (std::uint32_t i = 0; i < 8; ++i)
     {
         bool const hub = i >= 4;
-        std::int32_t const questLevel = hub ? HUB_LEVEL : VALLEY_LEVEL;
+        std::int32_t const questLevel = hub ? hubLevel : VALLEY_LEVEL;
         std::uint8_t const mobLevel = static_cast<std::uint8_t>(questLevel);
         AddSpawns(spawns, HUB_CREATURE + i, hub ? HUB_CELL : static_cast<std::int32_t>(i % 2),
                   hub ? 0 : static_cast<std::int32_t>(i / 2), 8, mobLevel, mobLevel, 60);
-        QuestRecord quest = MakeQuest(60 + i, 250, {MakeObjective(ObjectiveKind::Kill, HUB_CREATURE + i, 4, 0)});
+        QuestRecord quest =
+            MakeQuest(60 + i, hub ? HUB_XP : 250, {MakeObjective(ObjectiveKind::Kill, HUB_CREATURE + i, 4, 0)});
         quest.level = questLevel;
         f.index.quests.push_back(quest);
         log.push_back({quest.id, 0, {}});
@@ -1639,6 +1643,12 @@ void ValleyOrHub()
     Check(!stays.stops.empty() && !AtHub(stays.stops.front().order) && allValley && !ExpectsAny(stays, 64, 67),
           "QS5: the level 3 bot works its four yellow valley quests and walks to none of the hub's orange ones");
     Check(besideInValley, "QS5: an orange quest beside the yellow ones is done on the way, at a valley stop");
+    // The control: the same world with the hub's quests one level lower, yellow for the level 3 bot: the hub gets a
+    // stop, so it is their colour that keeps the bot from the orange ones above
+    Fixed const yellowHub = ValleyAndHub(3, true, HUB_LEVEL - 1);
+    Route::Plan const walks = Route::Build(yellowHub.map, yellowHub.index, yellowHub.needs, yellowHub.ask);
+    std::printf("info: level 3, the hub's quests yellow: %s\n", RouteText(walks).c_str());
+    Check(ExpectsAny(walks, 64, 67), "QS5: the control: the hub's quests one level lower (yellow) get a stop");
 
     Fixed const later = ValleyAndHub(7, false);
     Route::Plan const moves = Route::Build(later.map, later.index, later.needs, later.ask);
@@ -1710,6 +1720,77 @@ void ChainOpener()
           "QS5: a chain's opener beats an equal quest without a follow-up: its field is the first stop");
 }
 
+// QS5 (d): two equal yellow quests in two fields equally far, one with a reward item that is an upgrade for the bot:
+// its field comes first. The item's copper counts at the copper weight by the quest's colour and without the level
+// factor, so it may lift an orange quest above an equal green one; it adds at most 1 - the side colour share of the
+// quest's own worth as a yellow quest, so no gain lifts an orange quest above an equal yellow one
+void UpgradeReward()
+{
+    std::vector<FieldSpawn> spawns;
+    AddSpawns(spawns, 350, 3, 0, 8, 10, 10, 60);
+    AddSpawns(spawns, 351, -3, 0, 8, 10, 10, 60);
+    FieldMap const map = FieldMap::Build(spawns);
+    QuestIndex index;
+    auto const quest = [](std::uint32_t id, std::uint32_t creature, std::int32_t level)
+    {
+        QuestRecord record = MakeQuest(id, 900, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        record.level = level;
+        return record;
+    };
+    // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
+    index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
+    constexpr std::uint32_t COPPER = 3000;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}, {88, COPPER}};
+    Pricing plain;
+    plain.level = 10;
+    Pricing pricing = plain;
+    pricing.upgrades = upgrades;
+    float const item = static_cast<float>(COPPER) * pricing.weights.copper;
+    auto const worth = [&index](std::uint32_t id, Pricing const& with)
+    { return QuestWorth(*index.Find(id), with, index); };
+    float const cap = 1.0f - Take::SIDE_COLOUR_SHARE;
+    Check(Near(worth(86, pricing), worth(86, plain)) &&
+              Near(worth(87, pricing) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, pricing) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
+          "QS5: an upgrade adds its copper at the copper weight, by the quest's colour, the same for orange quests of "
+          "two levels (no level factor); a quest without one is unchanged");
+    Check(item > cap * worth(85, plain) && Near(worth(85, pricing), (1.0f + cap) * worth(85, plain)),
+          "QS5: a yellow quest's upgrade adds at most 1 - the side colour share of its own worth");
+    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, pricing),
+          "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
+    // A very large gain: the orange quest rises to its own size as a yellow quest and no further, so it stays below
+    // (88: two levels above, a smaller size) or at (86 as orange's size) an equal yellow quest
+    Pricing huge = plain;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
+    huge.upgrades = hugeUpgrades;
+    float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
+    Check(Near(worth(87, huge), orangeSize) && AtLeast(worth(85, plain), worth(87, huge)) &&
+              AtLeast(worth(86, plain), worth(88, huge)),
+          "QS5: an orange quest's upgrade, however large, lifts it to a yellow quest of its size and not above an "
+          "equal yellow quest");
+    std::vector<QuestSlot> const log = {{85, 0, {}}, {86, 0, {}}};
+    Route::Ask ask;
+    ask.mapId = MAP_A;
+    ask.x = Mid(0);
+    ask.y = Mid(0);
+    ask.level = 10;
+    ask.pricing = pricing;
+    std::vector<Need> const needs = Needs(index, log, 0, pricing, 1);
+    Route::Plan const plan = Route::Build(map, index, needs, ask);
+    std::printf("info: a quest with an upgrade and an equal one: %s\n", RouteText(plan).c_str());
+    Check(!plan.stops.empty() && Expects(plan.stops.front().order, 85, 0) && !Expects(plan.stops.front().order, 86, 0),
+          "QS5: a quest with an upgrade beats an equal one without: its field is the first stop");
+    // The same two fields: a yellow quest and an orange one whose item is a very large gain. The yellow field first
+    std::vector<QuestSlot> const dare = {{86, 0, {}}, {88, 0, {}}};
+    ask.pricing = huge;
+    std::vector<Need> const dareNeeds = Needs(index, dare, 0, huge, 1);
+    Route::Plan const bounded = Route::Build(map, index, dareNeeds, ask);
+    std::printf("info: a yellow quest and an orange one with a very large upgrade: %s\n", RouteText(bounded).c_str());
+    Check(!bounded.stops.empty() && Expects(bounded.stops.front().order, 86, 0) &&
+              !Expects(bounded.stops.front().order, 88, 0),
+          "QS5: an orange quest's very large upgrade does not draw the bot from an equal yellow quest");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1731,6 +1812,7 @@ int main(int argc, char** argv)
     ItemsPreferFinishing();
     ValleyOrHub();
     ChainOpener();
+    UpgradeReward();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -138,6 +138,8 @@ struct Pricing
     std::uint8_t level{0};       // questing-2 QS.6: the bot's level, for the quests' colour; 0: no colour is asked
     std::uint8_t race{0};        // QS5: the bot's race and class, for the follow-ups it may work; 0: not asked
     std::uint8_t cls{0};
+    // QS5 (d): (quest, copper) of the quests whose reward item is an upgrade for the bot, sorted (Snapshot::upgrades)
+    std::span<std::pair<std::uint32_t, std::uint32_t> const> upgrades{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -150,11 +152,12 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
 
 // The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
-// by its colour, and a share of the follow-up its reward opens in `index` (QS5)
+// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5)
 inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     return Take::Worth(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
-                       pricing.weights.copper, [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
+                       pricing.weights.copper, Take::UpgradeOf(pricing.upgrades, quest.id),
+                       [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
 }
 
 namespace Detail

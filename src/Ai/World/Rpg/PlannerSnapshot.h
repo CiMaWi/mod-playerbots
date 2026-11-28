@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "ProfessionRules.h"
@@ -131,6 +132,10 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
+    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item is an upgrade for the bot, with
+    // that upgrade's copper (GearWorth::Worth), sorted by quest; filled by FillUpgrades on the bot's map thread (the
+    // planner's threads score no item), empty in a snapshot built without it
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
     bool hasHearthstone{false};
     Place hearth;
     std::uint32_t hearthCooldownMs{0};
@@ -226,7 +231,8 @@ struct Snapshot
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
                (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
-               stock.capacity() * sizeof(StockItem) + ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
+               stock.capacity() * sizeof(StockItem) + upgrades.capacity() * sizeof(upgrades[0]) +
+               ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *
                    sizeof(std::uint32_t) +

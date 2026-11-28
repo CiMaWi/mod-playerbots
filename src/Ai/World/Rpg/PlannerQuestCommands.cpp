@@ -1320,6 +1320,7 @@ bool HandleCircuitCommand(ChatHandler* handler, char const* args)
     CircuitData const data = CircuitDataNow();
     Snapshot snapshot = FillSnapshot(player, 0);
     FillTakeable(player, snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+    FillUpgrades(player, snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
     CircuitPlan const plan = PlanCircuit(snapshot, data.Context());
     // The world log's decision rows of this plan (kind circuit); WT16 emits the same rows where it applies plans
     if (WorldLog::Active())
@@ -1518,6 +1519,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     CircuitData const data = CircuitDataNow();
     Snapshot snapshot = FillSnapshot(player, 0);
     FillTakeable(player, snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+    FillUpgrades(player, snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
     Goals::Situation situation;
     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player))
         situation = LiveSituation(ai, player);
@@ -1581,6 +1583,28 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
             "{:.2f}/min, leave below {:.2f}: {}",
             player->GetName(), i, order.cell, order.mapId, order.x, order.y, order.walkMinutes, order.minutes,
             order.worthPerMinute, order.leaveBelow, quests);
+    }
+    // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
+    // copper weight the need factor gives; without the class bonus)
+    CircuitWeights weights;
+    weights.xp = 1.0f;
+    weights.copper = plan.ranked.need.factor;
+    QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
+    QuestFields::Pricing with = without;
+    with.upgrades = snapshot.upgrades;
+    handler->PSendSysMessage("GOALS {} upgrades: {} quests, copper weight {:.2f}", player->GetName(),
+                             snapshot.upgrades.size(), weights.copper);
+    static constexpr std::array<char const*, 5> COLOUR_WORDS{"grey", "green", "yellow", "orange", "red"};
+    for (auto const& [id, copper] : snapshot.upgrades)
+    {
+        QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
+        if (!record)
+            continue;
+        std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
+        float const base = QuestFields::QuestWorth(*record, without, *data.quests);
+        handler->PSendSysMessage("  {} upgrade {} ({}): {} c, worth {:.1f} -> {:.1f}", player->GetName(), id,
+                                 colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?", copper, base,
+                                 QuestFields::QuestWorth(*record, with, *data.quests));
     }
     return true;
 }

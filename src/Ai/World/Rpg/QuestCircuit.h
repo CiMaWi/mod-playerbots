@@ -828,11 +828,12 @@ private:
     }
 
     // The quest's XP and money as the plan counts them for the bot (Take::RewardShare: the quest's size at the bot's
-    // level, by its colour; questing-2 QS.6), the class quest's bonus by its colour, a share of its follow-up's (QS5):
-    // Take::Worth, as the route's needs price it
+    // level, by its colour; questing-2 QS.6), the class quest's bonus by its colour, a share of its follow-up's and its
+    // reward item's upgrade (QS5): Take::Worth, as the route's needs price it
     float Value(QuestRecord const& quest) const
     {
         return Take::Worth(&_quests, quest, _bot.level, _bot.race, _bot.cls, _weights.xp, _weights.copper,
+                           Take::UpgradeOf(_bot.upgrades, quest.id),
                            [this](std::uint32_t id) { return UnlockBonus(id); });
     }
 
