@@ -123,6 +123,49 @@ inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t
     return true;
 }
 
+// Questing-2 QS7a (the user, 2026-11-28: to tell waiting from being stuck): an arrived order's quiet wait is sat out.
+// The quiet runs from the arrival or the last find; the bot sits once SIT_AFTER_MS of it passed, still and standing,
+// once per quiet, so a look that finds the next target at once leaves it standing. Its ways out (a target, the
+// order's end, a giver) stand it up and spend the quiet; a stand by something else (a cast, a hit) lets it sit again
+// SIT_AFTER_MS later
+constexpr std::uint32_t SIT_AFTER_MS = 5 * 1000;
+
+inline std::uint32_t QuietSince(QuestOrderRun const& run)
+{
+    return run.lastFound && static_cast<std::int32_t>(run.lastFound - run.arrivedAt) > 0 ? run.lastFound
+                                                                                         : run.arrivedAt;
+}
+
+inline bool SitsDown(QuestOrderRun const& run, bool still, std::uint32_t now)
+{
+    if (!run.arrivedAt || run.sitting || !still)
+        return false;
+    std::uint32_t const since = QuietSince(run);
+    if (run.satQuiet == since || now - since < SIT_AFTER_MS)
+        return false;
+    return !run.stoodAt || now - run.stoodAt >= SIT_AFTER_MS;
+}
+
+inline void SatDown(QuestOrderRun& run, std::uint32_t now)
+{
+    run.sitting = true;
+    run.satAt = Stamp(now);
+    run.satQuiet = QuietSince(run);
+}
+
+// The ms it sat; stood by something else, the quiet is not spent
+inline std::uint32_t StoodUp(QuestOrderRun& run, std::uint32_t now, bool byOther)
+{
+    std::uint32_t const sat = run.sitting ? now - run.satAt : 0;
+    run.sitting = false;
+    if (byOther)
+    {
+        run.satQuiet = 0;
+        run.stoodAt = Stamp(now);
+    }
+    return sat;
+}
+
 // Whether a point lies in the field of the order's cell: the cell and its eight neighbours, on its map
 inline bool InField(std::uint64_t cell, std::uint32_t mapId, float x, float y)
 {

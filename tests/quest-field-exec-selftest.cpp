@@ -2550,6 +2550,30 @@ void ShareAndAmounts()
         }
 }
 
+// Questing-2 QS7a, field-sit: the quiet wait is sat out once SIT_AFTER_MS of it passed, once per quiet; the wait's own
+// way out spends the quiet, a find starts a new one, a stand by something else lets it sit again SIT_AFTER_MS later;
+// not before the arrival and not while it moves
+void SitOut()
+{
+    QuestOrderRun run;
+    Check(!X::SitsDown(run, true, 9000), "sit: not before the arrival");
+    run.arrivedAt = 1000;
+    Check(!X::SitsDown(run, true, 3000), "sit: not in the quiet's first seconds (a look may find the next target)");
+    Check(!X::SitsDown(run, false, 7000), "sit: not while it moves, fights or rides");
+    Check(X::SitsDown(run, true, 7000), "sit: still, SIT_AFTER_MS into the quiet");
+    X::SatDown(run, 7000);
+    Check(run.sitting && !X::SitsDown(run, true, 8000), "sit: once, not again while seated");
+    Check(X::StoodUp(run, 10000, false) == 3000 && !run.sitting, "sit: the way out stands it up after 3 s");
+    Check(!X::SitsDown(run, true, 40000), "sit: the quiet it stood up from is spent");
+    run.lastFound = 41000;
+    Check(!X::SitsDown(run, true, 44000) && X::SitsDown(run, true, 46000), "sit: a find starts a new quiet");
+    X::SatDown(run, 46000);
+    X::StoodUp(run, 47000, true);
+    Check(!X::SitsDown(run, true, 50000) && X::SitsDown(run, true, 52000),
+          "sit: stood by something else, again SIT_AFTER_MS later");
+    Check(X::SIT_AFTER_MS < X::LOOK_MS, "sit: before the dry end");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -2576,6 +2600,7 @@ int main(int argc, char** argv)
     StandBounds();
     WalkWhileClosing(seed);
     HandInLeftLog();
+    SitOut();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

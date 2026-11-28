@@ -190,6 +190,12 @@ struct QuestOrderRun
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;
+    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when, the quiet it
+    // sat down in (QuietSince) and the last stand by something else
+    bool sitting{false};
+    std::uint32_t satAt{0};
+    std::uint32_t satQuiet{0};
+    std::uint32_t stoodAt{0};
     std::uint64_t failsVersion{0};
 };
 }  // namespace Planner

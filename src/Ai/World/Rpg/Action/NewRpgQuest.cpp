@@ -448,7 +448,11 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     }
 
     if (SearchQuestGiverAndAcceptOrReward())
+    {
+        // A giver in reach ends the order's quiet wait (QS7a)
+        NewRpgHelpers::StandFromOrderWait(botAI, "giver");
         return true;
+    }
 
     auto* dataPtr = std::get_if<NewRpgInfo::DoQuest>(&info.data);
     if (!dataPtr)
@@ -1024,13 +1028,25 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
     }
 
+    // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
+    // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
+    // bot hands in from its stand point in front of the giver, not from wherever the walk passes its reach
+    BotTravel& travel = botAI->GetTravel();
+    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&
+                                                    !StatusEnd::TripEndsHolder(status) &&
+                                                    object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE)
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+    ::GoTo::Answer const approach = Approach(npcOrGo);
+    if (approach == ::GoTo::Answer::Going)
+        return true;
     if (bot->CanInteractWithQuestGiver(object))
     {
         InteractWithNpcOrGameObjectForQuest(npcOrGo);
         ForceToWait(5000);
         return true;
     }
-    if (Approach(npcOrGo) != ::GoTo::Answer::Failed)
+    if (approach != ::GoTo::Answer::Failed)
         return true;
     // Its stand point is not carried (the approach's Stuck row): skipped as a giver given up on
     memo.ignoredQuestGivers.insert(npcOrGo);

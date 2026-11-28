@@ -39,6 +39,12 @@ constexpr float QUEST_GIVER_SEARCH_DISTANCE = 80.0f;
 
 // Questing WQ31: the bot's quest executor runs an order (NewRpgInfo::DoQuest::order). O(1)
 bool OnOrder(PlayerbotAI* botAI);
+// Questing-2 QS7a: the bot sits out its order's quiet wait (QuestFieldExec::SitsDown) and is not in combat; the
+// stand-up after a check (PlayerbotAI::DoNextAction) leaves it seated then. O(1)
+bool SitsInOrderWait(PlayerbotAI* botAI);
+// A bot seated by its order's wait stands up, with a quest_exec `stand_up` row (reason `why`, value the seconds sat);
+// any other bot is left as it is. O(1)
+void StandFromOrderWait(PlayerbotAI* botAI, char const* why);
 
 // Questing WQ34 (WQ.46): a bot the quest log's one accept and one drop cover (QuestLogRules.h): on an order, or a
 // planner bot (Planner::Owns). Any other bot (it keeps no possessions, or a test holds its planner) keeps upstream's

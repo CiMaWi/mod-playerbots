@@ -94,6 +94,25 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
         botAI->ChainOn();
 }
 
+// Questing-2 QS7a (the user, 2026-11-28): the quiet wait at an arrived order's place is sat out, so a waiting bot is
+// told from a stuck one; once per quiet (QuestFieldExec::SitsDown), its ways out stand it up
+// (NewRpgHelpers::StandFromOrderWait). O(1)
+void SitOut(Player* bot, Planner::QuestOrderRun& run, uint32 questId, float yards)
+{
+    uint32 const now = getMSTime();
+    // Stood up by something else (a cast, a hit): it may sit again once still for a while
+    if (run.sitting && bot->IsStandState())
+        Trace(bot, "stand_up", "other", Planner::QuestFieldExec::StoodUp(run, now, true) / 1000.0f, questId);
+    bool const still = bot->IsStandState() && !bot->isMoving() && !bot->IsInCombat() && !bot->IsMounted() &&
+                       !bot->IsInWater() && !bot->IsFalling() && !bot->IsInFlight() && !bot->GetTransport() &&
+                       !bot->IsNonMeleeSpellCast(true);
+    if (!Planner::QuestFieldExec::SitsDown(run, still, now))
+        return;
+    bot->SetStandState(UNIT_STAND_STATE_SIT);
+    Planner::QuestFieldExec::SatDown(run, now);
+    Trace(bot, "sit", "wait", yards, questId);
+}
+
 // Whether the objective in this quest-log slot (0..3 creature or object, QUEST_OBJECTIVES_COUNT + i item i) still
 // needs progress; POI_NONE: whether the quest's exploration or event has not happened yet
 bool SlotOpen(Quest const* quest, QuestStatusData const& progress, int32 slot)
@@ -419,27 +438,36 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
             run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere);
+        NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
         ClearTarget(data);
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
         return true;
     }
     if (!data.targetGuid.IsEmpty())
+    {
+        NewRpgHelpers::StandFromOrderWait(botAI, "target");
         return EngageHeld(data);
+    }
     if (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS)
     {
         data.lastScan = getMSTime();
         if (LookOrder(data))
         {
-            // The picked need's seek can end the status (a use that really fails): the order is gone then
+            // The picked need's seek can end the status (a use that really fails): the order is gone then, and the
+            // stand-up after a check stands a seated bot (PlayerbotAI::DoNextAction)
             if (auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); doing && doing->order)
+            {
                 doing->order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+                NewRpgHelpers::StandFromOrderWait(botAI, "target");
+            }
             return true;
         }
     }
-    // To the place (travel's walk); there the bot stands and waits (the user, 2026-11-28), and the order's dry end
-    // gives the choice back to the planner
+    // To the place (travel's walk); there the bot sits out the wait (QS7a; the user, 2026-11-28), and the order's dry
+    // end gives the choice back to the planner
     if (!run.arrivedAt)
         return WalkOn(data, data.pos, bot->GetDistance(data.pos), false, 0, QUEST_ARRIVE_YARDS);
+    SitOut(bot, run, data.questId, bot->GetDistance(data.pos));
     return false;
 }
 
