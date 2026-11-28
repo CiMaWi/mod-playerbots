@@ -36,6 +36,7 @@
 #include "GoalModel.h"
 #include "GoalModelHarness.h"
 #include "GoalModelLog.h"
+#include "GoalRoute.h"
 #include "GossipDef.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
@@ -1488,7 +1489,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     in >> word;
     if (word.empty())
     {
-        handler->SendErrorMessage("Usage: playerbots planner goals selftest | <player name>");
+        handler->SendErrorMessage("Usage: playerbots planner goals selftest | <player name> [route]");
         return false;
     }
     if (word == "selftest")
@@ -1502,6 +1503,9 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         return false;
     }
     std::string name = word;
+    std::string extra;
+    in >> extra;
+    bool const withRoute = extra == "route";
     Player* player = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
     if (!player || !player->IsInWorld())
     {
@@ -1534,7 +1538,12 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         situation.bags.repairer.walkMinutes, situation.bags.sellableSlots, situation.bagOffers.size(),
         snapshot.durabilityPercent, snapshot.bagFree, snapshot.bagSlots, situation.inns.size(),
         situation.inns.empty() ? 0 : situation.inns.front().id, snapshot.hasHearthstone);
-    Goals::GoalPlan const plan = Goals::PlanGoals(snapshot, data.Context(), std::move(situation));
+    // `route`: the quest route as the live job builds it, also for a bot held on the circuit, one line per order
+    if (withRoute)
+        situation.onCircuit = false;
+    Goals::GoalPlan const plan =
+        withRoute ? Goals::PlanGoals(snapshot, data.Context(), std::move(situation), GoalRoute::Builder(data.fields))
+                  : Goals::PlanGoals(snapshot, data.Context(), std::move(situation));
     if (WorldLog::Active())
         for (GoalLog::Row const& row : GoalLog::Rows(plan.ranked))
         {
@@ -1552,6 +1561,27 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     for (Goals::Option const& option : plan.ranked.options)
         handler->PSendSysMessage("  {} {} {:.1f}/min over {:.1f} min: {}", player->GetName(), Goals::ChoiceWord(option),
                                  option.valuePerMinute, option.minutes, option.reason);
+    if (!withRoute)
+        return true;
+
+    Goals::RoutePlan const& route = plan.route;
+    handler->PSendSysMessage("GOALS {} route: worth {:.1f} over {:.1f} min, {} orders, {} searches, {} gaps, {} deadly",
+                             player->GetName(), route.worth, route.minutes, route.orders.size(), route.walkCalls,
+                             route.gaps, route.deadlyFields);
+    for (std::size_t i = 0; i < route.orders.size(); ++i)
+    {
+        QuestOrder const& order = route.orders[i];
+        std::string quests;
+        for (QuestOrderNeed const& need : order.expected)
+            quests +=
+                (quests.empty() ? "" : " ") + std::to_string(need.quest) +
+                (need.objective == ORDER_HAND_IN ? std::string("/hand_in") : "/" + std::to_string(need.objective));
+        handler->PSendSysMessage(
+            "  {} order {}: cell {} map {} ({:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min, "
+            "{:.2f}/min, leave below {:.2f}: {}",
+            player->GetName(), i, order.cell, order.mapId, order.x, order.y, order.walkMinutes, order.minutes,
+            order.worthPerMinute, order.leaveBelow, quests);
+    }
     return true;
 }
 

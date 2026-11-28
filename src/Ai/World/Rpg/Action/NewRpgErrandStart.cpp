@@ -18,6 +18,7 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionIndex.h"
+#include "Awareness.h"
 #include "BankMailConfig.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -28,6 +29,7 @@
 #include "CheckMountStateAction.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "GoalInterface.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
@@ -255,8 +257,11 @@ private:
 
 // The trip planned with its vendor stops held to the walk limit by their route (NR13): one search each from the bot,
 // asked as the trip's walk asks it (NewRpgTravelAction::RequestRoute) with the flight maps off (no flight search on a
-// map thread, contract C3). Before the travel graph is ready the straight distance stands. The PerfMonitor rows
-// "errand trip plan" (one per start) and "errand vendor route" (one per search) give the searches per start
+// map thread, contract C3). Before the travel graph is ready the straight distance stands. The limit is one of time:
+// the route's seconds without what its passable fights add (QS5, awareness's term of each walk link, read back from
+// the answer by Awareness::WayOf); a deadly link's hour stays in them. The route the search picks is not changed. The
+// PerfMonitor rows "errand trip plan" (one per start) and "errand vendor route" (one per search) give the searches per
+// start
 WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripRequest const& request,
                                      std::vector<WorldTravel::ServiceStop> const& stops,
                                      std::vector<WorldTravel::ErrandOffer> const& offers,
@@ -290,9 +295,21 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
         TravelRoute::Request ask(*snapshot, {place.MapId, place.X, place.Y, place.Z});
         ask.freeRides = TestConstraints::RidesFree(botAI->testConstraints);
         TravelRoute::Result const route = TravelRoute::Search(TravelGraph::Instance(), ask, *stuck, params);
-        float const seconds = route.ok ? route.totalSeconds : -1.0f;
-        LOG_DEBUG("playerbots", "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): route {:.0f} s",
-                  bot->GetName(), place.X, place.Y, place.Z, seconds);
+        if (!route.ok)
+        {
+            LOG_DEBUG("playerbots", "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): no route", bot->GetName(),
+                      place.X, place.Y, place.Z);
+            return -1.0f;
+        }
+        TravelRoute::Point const from{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+        TravelRoute::Point const to{place.MapId, place.X, place.Y, place.Z};
+        std::uint8_t const level = static_cast<std::uint8_t>(std::min<uint32>(bot->GetLevel(), 255));
+        DangerRules::DangerPart const danger = Awareness::WayOf(route.legs, from, to, bot->GetTeamId(), level);
+        float const fightSeconds = DangerRules::FIGHT_SECONDS * static_cast<float>(danger.fights);
+        float const seconds = std::max(0.0f, route.totalSeconds - fightSeconds);
+        LOG_DEBUG("playerbots",
+                  "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): route {:.0f} s, {:.0f} s of it fights",
+                  bot->GetName(), place.X, place.Y, place.Z, route.totalSeconds, fightSeconds);
         return seconds;
     };
     return WorldTravel::PlanTripByRoute(request, stops, offers, routeSeconds, dropped);
@@ -609,6 +626,21 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     request.Start = {mapId, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     request.YardsPerSecond = runSpeed;
     request.Rates = snapshot.Rates;
+    // The bot's work (QS5): the route order it runs, else its plan's next; the trip's last stop is priced there and
+    // back. The order's place has no height: the bot's stands for it. No route, or a planner a test holds (its plan is
+    // from before the hold): one-way
+    Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    if (goals && TestConstraints::GateOf(botAI->testConstraints).planner)
+    {
+        Planner::QuestOrder const* work = goals->route.running ? &*goals->route.running : nullptr;
+        if (!work && goals->plan && goals->route.next < goals->plan->route.orders.size())
+            work = &goals->plan->route.orders[goals->route.next];
+        if (work)
+        {
+            request.HasWork = true;
+            request.Work = {work->mapId, work->x, work->y, bot->GetPositionZ()};
+        }
+    }
     std::vector<WorldTravel::ErrandOffer> offers = WorldTravel::CollectOffers(snapshot, WorldTravel::TripProviders());
     if (!TestConstraints::ProfessionErrandsOffered(botAI->testConstraints))
         std::erase_if(offers,
@@ -721,7 +753,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         if (WorldLog::Active())
         {
             bool const joined =
-                tripStop.OnRoute || otherWorth > WorldTravel::DetourCost(request.Rates, tripStop.DetourMinutes);
+                tripStop.OnRoute || otherWorth > WorldTravel::DetourCost(request.Rates, tripStop.CostMinutes);
             for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
                 if (errand.Kind == WorldTravel::ErrandKind::Mail ||
                     errand.Kind == WorldTravel::ErrandKind::BankWithdraw ||
@@ -805,12 +837,17 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
                                WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason, 0.0f,
                                {{"worth", refusal.Offer.WorthCopper}});
+    // With the bot's work known the cost holds the way back there (QS5): back_min, what it adds to the walk
     if (WorldLog::Active())
         for (WorldTravel::Refusal const& refusal : plan.Refused)
+        {
+            WorldLogFormat::Alternatives priced{{"worth", refusal.Offer.WorthCopper}, {"cost", refusal.CostCopper}};
+            if (request.HasWork)
+                priced.Add({"back_min", refusal.BackMinutes});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand,
                                WorldTravel::ErrandKindName(refusal.Offer.Kind), refusal.Reason,
-                               refusal.WalkMinutes * MINUTE,
-                               {{"worth", refusal.Offer.WorthCopper}, {"cost", refusal.CostCopper}});
+                               refusal.WalkMinutes * MINUTE, priced);
+        }
     return true;
 }
 
