@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <list>
 #include <memory>
 #include <string_view>
@@ -13,6 +14,8 @@
 #include <variant>
 #include <vector>
 
+#include "Awareness.h"
+#include "AwarenessRules.h"
 #include "BotTravel.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -374,8 +377,7 @@ bool BagsRefuseHandIn(Player* bot, uint32 questId)
 // arrival the way's allowance applies, QuestFieldExec::OnOrder)
 Planner::QuestFieldExec::PickAsk OrderAsk(Player const* bot, NewRpgInfo::DoQuest const& data)
 {
-    Planner::QuestFieldExec::PickAsk ask{bot->GetPositionX(), bot->GetPositionY(), static_cast<uint8>(bot->GetLevel()),
-                                         Planner::QuestFieldExec::NEUTRAL_CAUTION};
+    Planner::QuestFieldExec::PickAsk ask{bot->GetPositionX(), bot->GetPositionY()};
     ask.onWay = data.order && !data.order->arrivedAt;
     return ask;
 }
@@ -460,12 +462,12 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
     uint32 const mapId = bot->GetMapId();
     std::vector<Candidate> candidates;
-    auto const add = [&run, &candidates, mapId](uint32 entry, bool object, uint8 level, float x, float y)
+    auto const add = [&run, &candidates, mapId](uint32 entry, bool object, uint64 guid, float x, float y)
     {
         for (Planner::QuestOrderSeek const& seek : run.seeks)
             if (seek.entry == entry && seek.object == object)
-                candidates.push_back({seek.need, object ? Planner::FieldKind::Object : Planner::FieldKind::Creature,
-                                      level, mapId, x, y});
+                candidates.push_back(
+                    {seek.need, object ? Planner::FieldKind::Object : Planner::FieldKind::Creature, guid, mapId, x, y});
     };
     if (!creatureEntries.empty())
     {
@@ -475,7 +477,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             if (creature->IsInWorld() && creature->IsAlive() &&
                 !Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) &&
                 !(creature->hasLootRecipient() && !creature->isTappedBy(bot)))
-                add(creature->GetEntry(), false, creature->GetLevel(), creature->GetPositionX(),
+                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetPositionX(),
                     creature->GetPositionY());
     }
     if (!objectEntries.empty())
@@ -487,9 +489,17 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
                 add(go->GetEntry(), true, 0, go->GetPositionX(), go->GetPositionY());
     }
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
+    // Questing-2 QS16a: the creature a pick would return is asked of awareness first (Judge), nearest first, and one
+    // it leaves gives way to the next nearest
+    auto const judge = [this, &data](Candidate const& candidate)
+    {
+        Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(candidate.guid));
+        return creature ? Judge(data, creature) : Planner::TargetJudgement::Unknown;
+    };
     // The nearest candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
     // target (its checks are the one-quest executor's); a need whose targets that seek refuses is left for this look
-    while (std::optional<std::size_t> const at = Planner::QuestFieldExec::Pick(candidates, run.open, run.order, ask))
+    while (std::optional<std::size_t> const at =
+               Planner::QuestFieldExec::PickJudged(candidates, run.open, run.order, ask, judge))
     {
         uint32 const need = candidates[*at].need;
         if (PickNeed(data, need) && SeekHeld(data))
@@ -531,9 +541,6 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
          data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
         !bot->IsHostileTo(creature))
         return false;
-    // questing WQ19a: on an order a creature too far above the bot is left (QuestFieldExec's reach rule)
-    if (data.order && !Planner::QuestFieldExec::LevelWithinReach(creature->GetLevel(), bot->GetLevel()))
-        return false;
     // questing WQ20: on an order a creature the order does not take (off the field and, on the way, beyond the
     // allowance) is left, though nearer than the one the look picked
     if (!OnOrder(data, creature))
@@ -567,8 +574,11 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards)
 
     float const range = std::min({maxYards, QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance});
     std::size_t candidates = 0;
+    // Questing-2 QS16a: of the valid ones, the nearest that awareness does not leave (Judge, asked nearest first)
     Creature* nearest = SoughtTarget::Nearest(
-        bot, entries, range, [this, &data](Creature* creature) { return ValidTarget(data, creature); }, candidates);
+        bot, entries, range, [this, &data](Creature* creature) { return ValidTarget(data, creature); },
+        [this, &data](Creature* creature) { return Judge(data, creature) == Planner::TargetJudgement::Take; },
+        candidates);
     if (!nearest)
         return false;
     float const nearestYards = bot->GetDistance(nearest);
@@ -635,6 +645,13 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
 
     if (yards > QUEST_ENGAGE_YARDS || !bot->IsWithinLOSInMap(creature))
         return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), INTERACTION_DISTANCE);
+    // Questing-2 QS16a: the fight is asked once more as it begins (others may have come near since the hold): one
+    // awareness leaves is passed over as a stalled one; an unknown answer keeps the hold's
+    if (Judge(data, creature) == Planner::TargetJudgement::Left)
+    {
+        PassOver(data, "left");
+        return true;
+    }
     ResetWalk(data);
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     if (attacked)
@@ -753,6 +770,34 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useAskedAt = 0;
     data.usePending = false;
     ResetWalk(data);
+}
+
+// Questing-2 QS16a (DP.23, INTERFACE.md 3.8): awareness's judgement of a creature the bot would fight; a friendly
+// one is not asked. A left one (strong, many) writes `decision target left <reason>` at most once per creature and
+// minute, as the grind does (GrindTargetValue::Takes), and on an order counts (QuestFieldExec::NoteJudged: an order
+// whose every target is left ends danger). One the picture does not hold is unknown: no row, never counted as left
+Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
+{
+    if (bot->IsFriendlyTo(creature))
+        return Planner::TargetJudgement::Unasked;
+    uint64 const guid = creature->GetGUID().GetRawValue();
+    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
+    if (answer.take)
+        return Planner::TargetJudgement::Take;
+    if (answer.reason == AwarenessRules::TargetReason::Unknown)
+        return Planner::TargetJudgement::Unknown;
+    if (data.order)
+        Planner::QuestFieldExec::NoteJudged(*data.order, Planner::TargetJudgement::Left, getMSTime());
+    std::time_t const now = std::time(nullptr);
+    auto const last = leftRows.find(guid);
+    if (AwarenessRules::RowDue(last == leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
+    {
+        std::erase_if(leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
+        leftRows[guid] = now;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
+                           static_cast<float>(answer.weight) / 1000.0f);
+    }
+    return Planner::TargetJudgement::Left;
 }
 
 void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason)

@@ -7,6 +7,10 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <ctime>
+#include <string>
+#include <unordered_map>
+
 #include "AttackAction.h"
 #include "Duration.h"
 #include "HeldTrip.h"
@@ -20,7 +24,6 @@
 #include "PlayerbotAI.h"
 #include "QuestDef.h"
 #include "TravelMgr.h"
-#include <string>
 
 class Creature;
 class Player;
@@ -121,6 +124,9 @@ protected:
     bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
     bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature) const;
+    // Questing-2 QS16a: awareness's judgement of a creature the bot would fight (Awareness::JudgeTarget), with its
+    // row and an order's count; leftRows: the last row's time per creature (at most one a minute, as the grind's)
+    Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);
     void ClearTarget(NewRpgInfo::DoQuest& data);
     void PassOver(NewRpgInfo::DoQuest& data, char const* reason);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
@@ -161,6 +167,9 @@ protected:
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+
+private:
+    std::unordered_map<uint64, std::time_t> leftRows;
 };
 
 // Attacks the target the quest executor or the gather status holds (questing WT35a, professions WR20c;

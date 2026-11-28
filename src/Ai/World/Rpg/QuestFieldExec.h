@@ -34,7 +34,6 @@ namespace Planner
 namespace QuestFieldExec
 {
 constexpr std::uint32_t LOOK_MS = 60 * 1000;  // at the place this long with no candidate and no credit: dry
-constexpr float NEUTRAL_CAUTION = 1.0f;       // the planner's caution weight; the executor has none until WQ18a
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
                                               // stay: the order ends `time` (every order ends)
 constexpr float MAX_MINUTES = 24.0f * 60.0f;  // a stay or walk longer than this counts as this long
@@ -45,25 +44,25 @@ constexpr float WAY_MINUTES = 5.0f;    // WQ20: a way's stay, the slack for the 
                                        // arrive ends `time` after twice its walk plus this
 constexpr float CLOSER_YARDS = 10.0f;  // WQ43: nearer the aim than ever by this much restarts the walk's bound
 
-// What a look found for an open need: a creature (its own level) or an object, where it stands
+// What a look found for an open need: a creature or an object, where it stands; questing-2 QS16a: a creature's
+// judgement by awareness, asked only of the one a pick would return (PickJudged)
 struct Candidate
 {
     std::uint32_t need{0};  // into QuestOrderRun::open
     FieldKind kind{FieldKind::Creature};
-    std::uint8_t level{0};  // a creature's; objects 0
+    std::uint64_t guid{0};  // a creature's (the executor's judge finds it by this); objects 0
     std::uint32_t mapId{0};
     float x{0.0f};
     float y{0.0f};
+    TargetJudgement judged{TargetJudgement::Unasked};
 };
 
-// The bot as Pick asks of it: where it stands, its level and its caution; WQ20: whether it walks to the place (not
-// arrived), when the way's allowance applies
+// The bot as Pick asks of it: where it stands; WQ20: whether it walks to the place (not arrived), when the way's
+// allowance applies
 struct PickAsk
 {
     float x{0.0f};
     float y{0.0f};
-    std::uint8_t level{1};
-    float caution{NEUTRAL_CAUTION};
     bool onWay{false};
 };
 
@@ -106,13 +105,22 @@ inline std::uint32_t MinutesMs(float minutes)
     return static_cast<std::uint32_t>(std::clamp(minutes, 0.0f, MAX_MINUTES) * static_cast<float>(MS_PER_MINUTE));
 }
 
-// Whether a creature of this level is one the bot takes: QuestFields' reach rule (the weighted risk of the levels
-// above the bot at or below the refusal), asked of the creature seen rather than of a field's row
-inline bool LevelWithinReach(int creatureLevel, int botLevel, float caution = NEUTRAL_CAUTION)
+// Questing-2 QS16a (DP.23: danger is awareness's): a candidate awareness left or does not see is not taken; one not
+// asked yet may be. The level rule that stood here went with it
+constexpr bool MayTake(TargetJudgement judged)
 {
-    QuestFields::FieldAsk ask;
-    ask.caution = caution;
-    return QuestFields::Detail::LevelWithinReach(static_cast<float>(creatureLevel - botLevel), ask);
+    return judged == TargetJudgement::Unasked || judged == TargetJudgement::Take;
+}
+
+// An answer on an order: a left one counts and stamps the run (End: danger), any other is none (true: it counted)
+inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t now)
+{
+    if (judged != TargetJudgement::Left)
+        return false;
+    if (run.refused < 0xFFFF)
+        ++run.refused;
+    run.lastLeft = Stamp(now);
+    return true;
 }
 
 // Whether a point lies in the field of the order's cell: the cell and its eight neighbours, on its map
@@ -180,14 +188,13 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
     return true;
 }
 
-// Whether a candidate is one the order takes: its need open and not closed (WQ33), within reach, in the field or on
-// the way (OnOrder)
+// Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), in
+// the field or on the way (OnOrder)
 inline bool Takes(Candidate const& candidate, std::span<QuestOrderOpen const> open, QuestOrder const& order,
                   PickAsk const& ask)
 {
     return candidate.need < open.size() && open[candidate.need].left > 0 &&
-           !StandClosed(open[candidate.need].refusals) &&
-           (candidate.kind == FieldKind::Object || LevelWithinReach(candidate.level, ask.level, ask.caution)) &&
+           !StandClosed(open[candidate.need].refusals) && MayTake(candidate.judged) &&
            OnOrder(order, ask, candidate.mapId, candidate.x, candidate.y);
 }
 
@@ -212,6 +219,27 @@ inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, st
         }
     }
     return best;
+}
+
+// Questing-2 QS16a: Pick, asking awareness of each creature the pick would return, nearest first, until one is taken
+// (judge: a candidate to its answer; Unasked, a creature it does not ask of, is a take). A left or unknown one keeps
+// its answer for the look and the next nearest is tried; an object is never asked, nor a candidate twice, so every
+// call ends after at most one answer per candidate
+template <typename Judge>
+std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span<QuestOrderOpen const> open,
+                                      QuestOrder const& order, PickAsk const& ask, Judge const& judge)
+{
+    while (std::optional<std::size_t> const at = Pick(candidates, open, order, ask))
+    {
+        Candidate& candidate = candidates[*at];
+        if (candidate.kind == FieldKind::Object || candidate.judged == TargetJudgement::Take)
+            return at;
+        TargetJudgement const answer = judge(static_cast<Candidate const&>(candidate));
+        candidate.judged = answer == TargetJudgement::Unasked ? TargetJudgement::Take : answer;
+        if (candidate.judged == TargetJudgement::Take)
+            return at;
+    }
+    return std::nullopt;
 }
 
 // Whether a need the order expects still has credits left in the log
@@ -251,7 +279,9 @@ inline std::uint32_t NpcSlackMs(QuestOrder const& order) { return order.word == 
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
 // that earns on the way or still closes on its aim is working, not stuck; the counts are finite and each new best is
 // CLOSER_YARDS nearer, so every order ends, one bound after it last counted or came nearer); then the look time
-// without a find at the place: no_ender while an expected hand-in is open (WQ19b), else dry
+// without a find at the place: no_ender while an expected hand-in is open (WQ19b), else danger when a candidate was
+// left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it leaves; one
+// taken is a find and starts the quiet again), else dry
 inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t now, bool finding)
 {
     if (run.replaced)
@@ -283,14 +313,18 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
         return QuestOrderEnd::Time;
     std::uint32_t const quiet = run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
     if (!finding && quiet >= LOOK_MS)
-        return HandInOpen(order, run.open) ? QuestOrderEnd::NoEnder : QuestOrderEnd::Dry;
+    {
+        if (HandInOpen(order, run.open))
+            return QuestOrderEnd::NoEnder;
+        return run.lastLeft && now - run.lastLeft <= quiet ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
+    }
     return std::nullopt;
 }
 
-// The status end of an order's end: done finishes; time and dry end by the clock; a way arrives; a newer order ends
-// it as an order does. Only no_ender (WQ19b, WQ.43 point 6: the failed hand-in) is Abandoned, which writes the
-// failure row at the status door (NewRpgStatusEnd.cpp). The planned takes an end leaves open at their giver get
-// theirs from the order's end, whatever its outcome (RefusedTakes, WQ18c)
+// The status end of an order's end: done finishes; time, dry and danger (QS16a) end by the clock; a way arrives; a
+// newer order ends it as an order does. Only no_ender (WQ19b, WQ.43 point 6: the failed hand-in) is Abandoned, which
+// writes the failure row at the status door (NewRpgStatusEnd.cpp). The planned takes an end leaves open at their giver
+// get theirs from the order's end, whatever its outcome (RefusedTakes, WQ18c)
 constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
 {
     switch (end)
@@ -301,7 +335,8 @@ constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
             return StatusEnd::Outcome::Arrived;
         case QuestOrderEnd::Time:
         case QuestOrderEnd::Dry:
-        case QuestOrderEnd::Bags:  // WQ18b: the bags refused the hand-ins; no failure row either
+        case QuestOrderEnd::Bags:    // WQ18b: the bags refused the hand-ins; no failure row either
+        case QuestOrderEnd::Danger:  // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::Replaced:
             return StatusEnd::Outcome::Ordered;
@@ -490,7 +525,7 @@ inline std::optional<QuestOrderEnd> OwnEnd(char const* word, StatusEnd::Outcome 
         return std::nullopt;
     for (QuestOrderEnd const own :
          {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry, QuestOrderEnd::Replaced,
-          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags})
+          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
         if (std::string_view(word) == QuestOrderEndName(own) && OutcomeOf(own) == outcome)
             return own;
     return std::nullopt;
@@ -587,7 +622,8 @@ inline bool EnderElsewhere(QuestOrder const& order, std::span<NpcSpot const> spo
 
 // WQ18c (WQ.44 item 2): the ends that give up the planned takes they leave open at the giver: the look found nothing
 // to take (dry), the stay ran out (time) or a hand-in failed there (no_ender). A take-over (replaced) did not finish
-// the order; done leaves none open; bags ends for the bot to make room and come back, its takes with it
+// the order; done leaves none open; bags ends for the bot to make room and come back, its takes with it, and danger
+// (QS16a) leaves them for a later visit, since the giver is not what the place refused
 constexpr bool GivesUpTakes(QuestOrderEnd end)
 {
     return end == QuestOrderEnd::Dry || end == QuestOrderEnd::Time || end == QuestOrderEnd::NoEnder;
@@ -715,13 +751,14 @@ inline std::int64_t StallRowAmount(std::uint32_t minutes, std::uint64_t cell)
 // The QuestOrder row's source: the order's word and its end, "field:done"
 inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
 {
-    static constexpr char const* SOURCES[3][7] = {
-        {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags"},
+    static constexpr char const* SOURCES[3][8] = {
+        {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags",
+         "field:danger"},
         {"hand_in:done", "hand_in:arrived", "hand_in:time", "hand_in:dry", "hand_in:replaced", "hand_in:no_ender",
-         "hand_in:bags"},
-        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags"}};
+         "hand_in:bags", "hand_in:danger"},
+        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger"}};
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
-    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 6);
+    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 7);
     return SOURCES[w][e];
 }
 }  // namespace QuestFieldExec

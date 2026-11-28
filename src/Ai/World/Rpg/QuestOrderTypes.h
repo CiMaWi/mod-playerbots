@@ -47,7 +47,19 @@ enum class QuestOrderEnd : std::uint8_t
     Dry = 3,       // the place gave nothing
     Replaced = 4,  // a newer route gave another order
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
-    Bags = 6       // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
+    Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
+    Danger = 7  // questing-2 QS16a: as dry, but the place showed targets since its quiet began, each one awareness left
+};
+
+// Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
+// executor's NewRpgDoQuestAction::Judge). Unasked: not asked (an object, a friendly creature, or one no pick reached),
+// which a pick may take
+enum class TargetJudgement : std::uint8_t
+{
+    Unasked = 0,
+    Take = 1,
+    Left = 2,    // strong or many: the bot starts no such fight; on an order it counts (QuestOrderRun::refused)
+    Unknown = 3  // the bot's picture does not hold it: skipped for now, never counted as left
 };
 
 constexpr char const* QuestOrderWordName(QuestOrderWord word)
@@ -79,6 +91,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "no_ender";
         case QuestOrderEnd::Bags:
             return "bags";
+        case QuestOrderEnd::Danger:
+            return "danger";
         default:
             return "done";
     }
@@ -164,7 +178,8 @@ struct QuestOrderRun
     std::uint32_t wayCredits{0};        // WQ20: credits before it, within the allowance on the way
     std::uint16_t handIns{0};           // WQ19b: quests handed in on the order
     std::uint16_t takes{0};             // WQ31: quests taken on the order
-    std::uint16_t refused{0};           // WQ25: candidates left by the judgement of a target
+    std::uint16_t refused{0};           // QS16a: judgements that left a candidate (TargetJudgement::Left)
+    std::uint32_t lastLeft{0};          // and the last one's time: one since the quiet began makes the end danger
     std::uint32_t lastLook{0};          // WQ22: the far look's last time and counts
     std::uint16_t lookAlive{0};
     std::uint16_t lookTapped{0};

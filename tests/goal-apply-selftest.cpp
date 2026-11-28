@@ -816,6 +816,18 @@ void RouteSwitch()
               "EndOrder without the row)");
     }
     {
+        // questing-2 QS16a: an order whose every target awareness left ends danger, which closes its cell as dry does
+        // (else the same order returns), with its own word in the row, reached or not
+        BotGoals goals = running({a, b});
+        bool const blocked = EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG0, 2000, BLOCK_MS, false);
+        bool const row = goals.stallRow && goals.stallRow->outcome == StatusEnd::Outcome::TimedOut &&
+                         std::string(goals.stallRow->note) == "danger";
+        std::vector<std::uint64_t> const closed = ClosedCells(goals, LOG0, 2000, BLOCK_MS);
+        Check(
+            blocked && row && closed.size() == 1 && closed.front() == a.cell && ClosesCell(QuestOrderEnd::Danger, true),
+            "danger: the order's cell closes with one row (quest, timed_out/danger)");
+    }
+    {
         BotGoals goals = running({a, b});
         bool const unmarked = !OrderReplaced(goals);
         TakePlan(goals, RouteOf({c, b}), 2000);

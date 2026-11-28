@@ -1037,11 +1037,12 @@ inline void LiftStalls(BotGoals& goals, std::uint64_t log)
 }
 
 // Whether an order's own end closes its cell (questing WQ18b part 3: the coordinator's ruling, which revises WQ.43
-// point 6 narrowly). One rule: the place gave nothing (dry) or could not be reached (`time` before the arrival: the
+// point 6 narrowly). One rule: the place gave nothing (dry; questing-2 QS16a: danger, its targets were all ones
+// awareness leaves, so the same order would only return) or could not be reached (`time` before the arrival: the
 // walk's bound passed). A stay that passed at the place, a done, a replaced, a no_ender and a bags end close nothing
 constexpr bool ClosesCell(QuestOrderEnd end, bool reached)
 {
-    return end == QuestOrderEnd::Dry || (end == QuestOrderEnd::Time && !reached);
+    return end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger || (end == QuestOrderEnd::Time && !reached);
 }
 
 // The same rule for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,

@@ -32,6 +32,12 @@ bool Open(Player* bot, Creature* creature);
 Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
                   std::function<bool(Creature*)> const& valid, std::size_t& candidates);
 
+// Questing-2 QS16a: as Nearest, and of the valid ones the nearest that `take` accepts, asked nearest first (a costly
+// check, such as awareness's judgement, is asked only of those that would otherwise win)
+Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
+                  std::function<bool(Creature*)> const& valid, std::function<bool(Creature*)> const& take,
+                  std::size_t& candidates);
+
 // The creature the bot's running status holds as its target (the quest status's, the gather status's); empty: none
 ObjectGuid Held(NewRpgInfo const& info);
 }  // namespace SoughtTarget

@@ -62,7 +62,6 @@ constexpr std::uint32_t FIRST_OBJECT = 500;
 constexpr std::uint32_t OBJECTS = 8;
 constexpr std::uint32_t FIRST_QUEST = 10;
 constexpr int NEVER = -1;
-constexpr int REACH_LEVELS = 6;  // the harness's own reach rule at a neutral caution: 6 x 0.15 <= 1 < 7 x 0.15
 
 int passed = 0;
 int failed = 0;
@@ -157,9 +156,25 @@ bool HarnessInField(QuestOrder const& order, std::uint32_t mapId, float x, float
            std::abs(CellOf(y) - CellOf(order.y)) <= 1;
 }
 
-bool HarnessReach(X::Candidate const& candidate, int botLevel)
+// QS16a: the harness's awareness, a creature's answer by its guid (seven in ten taken, two left, one not in the
+// picture); objects are never asked
+TargetJudgement Verdict(std::uint64_t guid)
 {
-    return candidate.kind == FieldKind::Object || static_cast<int>(candidate.level) - botLevel <= REACH_LEVELS;
+    switch (guid % 10)
+    {
+        case 7:
+        case 8:
+            return TargetJudgement::Left;
+        case 9:
+            return TargetJudgement::Unknown;
+        default:
+            return TargetJudgement::Take;
+    }
+}
+
+bool HarnessTake(X::Candidate const& candidate)
+{
+    return candidate.kind == FieldKind::Object || Verdict(candidate.guid) == TargetJudgement::Take;
 }
 
 bool HarnessOpen(std::vector<QuestOrderOpen> const& open, std::uint32_t need)
@@ -190,9 +205,9 @@ bool Ambiguous(QuestOrder const& order, X::PickAsk const& ask, std::uint32_t map
 }
 
 bool HarnessTakes(X::Candidate const& candidate, std::vector<QuestOrderOpen> const& open, QuestOrder const& order,
-                  int botLevel, X::PickAsk const& ask)
+                  X::PickAsk const& ask)
 {
-    return HarnessOpen(open, candidate.need) && HarnessReach(candidate, botLevel) &&
+    return HarnessOpen(open, candidate.need) && HarnessTake(candidate) &&
            HarnessOnOrder(order, ask, candidate.mapId, candidate.x, candidate.y);
 }
 
@@ -348,11 +363,14 @@ struct Invariants
     Invariant expectExact{"Expect: the expected needs are the open objectives with a source in the field, no more"};
     Invariant openExact{"Open: every need with credits left, with its count"};
     Invariant pickAllowed{"Pick never returns a need whose objective is closed"};
-    Invariant pickReach{"a target above the reach rule is never picked"};
+    Invariant pickJudged{"a target awareness leaves or does not see is never picked (QS16a)"};
+    Invariant judgedOnce{"a look asks awareness only of creatures, none twice, and stops at the first take"};
+    Invariant leftCounted{"each left answer counts once on the order; an unknown one never counts or stamps"};
+    Invariant dangerEnd{"a quiet end is danger exactly when a target was left since the quiet began, else dry"};
     Invariant pickField{"a pick lies in the order's field (its cell and the eight around it, on its map)"};
     Invariant pickNearest{"Pick: the nearest candidate it may take; none only when there is none"};
     Invariant neverDone{"an order never ends done while an expected need is open"};
-    Invariant neverDry{"an order never ends dry while a candidate it may take is in reach"};
+    Invariant neverDry{"an order never ends dry or danger while a candidate it may take is in reach"};
     Invariant doneLive{"an order ends done once its expected needs are closed"};
     Invariant dryLive{"an order ends once its place gave nothing for the look time"};
     Invariant timeLive{"an order ends once its stay has passed"};
@@ -377,7 +395,7 @@ struct Invariants
     Invariant wayEnd{"a way ends arrived once arrived with no work found, time only when never so, else replaced"};
     std::size_t withExpected{0};
     std::size_t withHandIns{0};
-    std::size_t ends[6]{};  // by QuestOrderEnd
+    std::size_t ends[8]{};  // by QuestOrderEnd
 };
 
 StatusEnd::Outcome ExpectedOutcome(QuestOrderEnd end)
@@ -391,6 +409,7 @@ StatusEnd::Outcome ExpectedOutcome(QuestOrderEnd end)
         case QuestOrderEnd::Bags:
         case QuestOrderEnd::Time:
         case QuestOrderEnd::Dry:
+        case QuestOrderEnd::Danger:
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::NoEnder:
             return StatusEnd::Outcome::Abandoned;
@@ -441,9 +460,7 @@ X::Candidate WayCandidate(Gen& way, QuestOrderRun const& run, World const& w, fl
     if (candidate.need < run.open.size() && run.open[candidate.need].objective == HAND_IN)
         candidate.need = static_cast<std::uint32_t>(run.open.size());
     candidate.kind = way.Chance(0.25f) ? FieldKind::Object : FieldKind::Creature;
-    candidate.level = candidate.kind == FieldKind::Object
-                          ? 0
-                          : static_cast<std::uint8_t>(std::clamp(w.level + way.Int(-5, 12), 1, 83));
+    candidate.guid = candidate.kind == FieldKind::Object ? 0 : static_cast<std::uint64_t>(way.Int(1, 1 << 30));
     candidate.mapId = w.mapId;
     candidate.x = x;
     candidate.y = y;
@@ -519,7 +536,8 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
     std::map<std::uint32_t, std::uint32_t> progress;  // per quest
     std::map<std::uint32_t, std::uint32_t> gained;
     int lastFound = NEVER;
-    int freeAt = NEVER;  // WQ20b: the first tick at or after the arrival with no work found
+    int lastLeft = NEVER;  // QS16a: the last tick a look left a target
+    int freeAt = NEVER;    // WQ20b: the first tick at or after the arrival with no work found
     if (show)
         std::printf("order %zu: map %u (%.1f, %.1f) level %d, %zu needs, %zu expected, %.2f min, walk %.2f min, %s\n",
                     at, w.mapId, w.x, w.y, w.level, w.needs.size(), order.expected.size(), order.minutes,
@@ -550,7 +568,6 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
         X::PickAsk ask;
         ask.x = arrived ? w.x + gen.Real(-40.0f, 40.0f) : startX + (w.x - startX) * share;
         ask.y = arrived ? w.y + gen.Real(-40.0f, 40.0f) : startY + (w.y - startY) * share;
-        ask.level = static_cast<std::uint8_t>(w.level);
         ask.onWay = !arrived;
         std::vector<X::Candidate> candidates(static_cast<std::size_t>(gen.Int(0, arrived ? 5 : 2)));
         for (X::Candidate& candidate : candidates)
@@ -559,9 +576,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             if (candidate.need < run.open.size() && run.open[candidate.need].objective == HAND_IN)
                 candidate.need = static_cast<std::uint32_t>(run.open.size());  // a look seeks no ender
             candidate.kind = gen.Chance(0.25f) ? FieldKind::Object : FieldKind::Creature;
-            candidate.level = candidate.kind == FieldKind::Object
-                                  ? 0
-                                  : static_cast<std::uint8_t>(std::clamp(w.level + gen.Int(-5, 12), 1, 83));
+            candidate.guid = candidate.kind == FieldKind::Object ? 0 : static_cast<std::uint64_t>(gen.Int(1, 1 << 30));
             candidate.mapId = gen.Chance(0.95f) ? w.mapId : MAP_B + 7;
             candidate.x = w.x + gen.Real(-260.0f, 260.0f);
             candidate.y = w.y + gen.Real(-260.0f, 260.0f);
@@ -599,12 +614,44 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
                     candidates.push_back(candidate);
             }
         }
-        std::optional<std::size_t> const pick = X::Pick(candidates, run.open, run.order, ask);
+        // QS16a: the look asks the harness's awareness of the creature each pick would return (NoteJudged as the
+        // executor's Judge)
+        std::size_t asked = 0;
+        std::size_t askedWrong = 0;  // an object, or a candidate asked twice
+        std::size_t leftNow = 0;
+        std::uint16_t const refusedBefore = run.refused;
+        std::uint32_t const lastLeftBefore = run.lastLeft;
+        auto const judge = [&](X::Candidate const& candidate)
+        {
+            ++asked;
+            askedWrong += candidate.kind == FieldKind::Object || candidate.judged != TargetJudgement::Unasked;
+            TargetJudgement const answer = Verdict(candidate.guid);
+            leftNow += X::NoteJudged(run, answer, now);
+            return answer;
+        };
+        std::optional<std::size_t> const pick = X::PickJudged(candidates, run.open, run.order, ask, judge);
+        {
+            std::size_t answered = 0;
+            std::size_t left = 0;
+            for (X::Candidate const& candidate : candidates)
+            {
+                answered += candidate.judged != TargetJudgement::Unasked;
+                left += candidate.judged == TargetJudgement::Left;
+            }
+            bool const stoppedAtTake = !pick || asked == 0 || candidates[*pick].kind == FieldKind::Object ||
+                                       candidates[*pick].judged == TargetJudgement::Take;
+            inv.judgedOnce.Note(askedWrong == 0 && answered == asked && stoppedAtTake, at, "tick " + std::to_string(k));
+            inv.leftCounted.Note(leftNow == left && run.refused == refusedBefore + leftNow &&
+                                     (leftNow > 0 || run.lastLeft == lastLeftBefore),
+                                 at, "tick " + std::to_string(k));
+            if (leftNow > 0)
+                lastLeft = k;
+        }
         std::optional<std::size_t> nearest;
         float nearestYards = 0.0f;
         for (std::size_t c = 0; c < candidates.size(); ++c)
         {
-            if (!HarnessTakes(candidates[c], run.open, order, w.level, ask))
+            if (!HarnessTakes(candidates[c], run.open, order, ask))
                 continue;
             float const yards = std::hypot(candidates[c].x - ask.x, candidates[c].y - ask.y);
             if (!nearest || yards < nearestYards)
@@ -617,8 +664,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
         {
             X::Candidate const& picked = candidates[*pick];
             inv.pickAllowed.Note(HarnessOpen(run.open, picked.need), at, "need " + std::to_string(picked.need));
-            inv.pickReach.Note(HarnessReach(picked, w.level), at,
-                               "level " + std::to_string(picked.level) + " for " + std::to_string(w.level));
+            inv.pickJudged.Note(HarnessTake(picked), at, "guid " + std::to_string(picked.guid));
             if (!ask.onWay)
                 inv.pickField.Note(HarnessInField(order, picked.mapId, picked.x, picked.y), at, "out of the field");
             inv.pickWay.Note(HarnessOnOrder(order, ask, picked.mapId, picked.x, picked.y), at,
@@ -670,7 +716,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
                                  at, "tick " + std::to_string(k));
             }
             if (line && order.allowanceYards > 0.0f && HarnessOpen(run.open, candidates[*line].need) &&
-                HarnessReach(candidates[*line], w.level))
+                HarnessTake(candidates[*line]))
                 inv.wayLine.Note(X::Takes(candidates[*line], run.open, order, ask), at, "tick " + std::to_string(k));
             if (behind &&
                 !HarnessInField(order, candidates[*behind].mapId, candidates[*behind].x, candidates[*behind].y))
@@ -720,12 +766,15 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             inv.neverDone.Note(!expectedOpen, at, "tick " + std::to_string(k));
         if (end == QuestOrderEnd::Done)
             inv.neverDoneHandIn.Note(!HarnessHandInOpen(order, handedIn), at, "tick " + std::to_string(k));
-        if (end == QuestOrderEnd::Dry)
+        if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger)
             inv.neverDry.Note(!nearest, at, "tick " + std::to_string(k));
         if (order.end == QuestOrderEnd::Done && !order.expected.empty() && !expectedOpen && !run.replaced)
             inv.doneLive.Note(end == QuestOrderEnd::Done, at, "tick " + std::to_string(k) + ": " + Name(end));
         int const quietFrom = std::max(arrival, lastFound);
-        if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::NoEnder)
+        if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger)
+            inv.dangerEnd.Note((end == QuestOrderEnd::Danger) == (lastLeft != NEVER && lastLeft >= quietFrom), at,
+                               "tick " + std::to_string(k) + ": " + Name(end));
+        if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::NoEnder || end == QuestOrderEnd::Danger)
         {
             inv.quietEnd.Note((end == QuestOrderEnd::NoEnder) == HarnessHandInOpen(order, handedIn), at,
                               "tick " + std::to_string(k) + ": " + Name(end));
@@ -800,13 +849,16 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
     }
     std::printf(
         "seed=%u orders=%zu with expected needs=%zu (hand-ins %zu) ends: done %zu, arrived %zu, time %zu, dry %zu, "
-        "replaced %zu, no_ender %zu\n",
+        "replaced %zu, no_ender %zu, danger %zu\n",
         seed, ORDERS, inv.withExpected, inv.withHandIns, inv.ends[0], inv.ends[1], inv.ends[2], inv.ends[3],
-        inv.ends[4], inv.ends[5]);
+        inv.ends[4], inv.ends[5], inv.ends[7]);
     Report(inv.expectExact);
     Report(inv.openExact);
     Report(inv.pickAllowed);
-    Report(inv.pickReach);
+    Report(inv.pickJudged);
+    Report(inv.judgedOnce);
+    Report(inv.leftCounted);
+    Report(inv.dangerEnd);
     Report(inv.pickField);
     Report(inv.pickNearest);
     Report(inv.neverDone);
@@ -833,14 +885,18 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
     Report(inv.onOrder);
     Report(inv.heldOnOrder);
     Report(inv.wayEnd);
-    Check(inv.ends[5] > 0 && inv.ends[0] > 0, "the generated orders end no_ender and done");
+    Check(inv.ends[5] > 0 && inv.ends[0] > 0 && inv.ends[7] > 0 && inv.ends[3] > 0,
+          "the generated orders end no_ender, done, danger and dry");
 }
 
 // Ticks an order at its place with the given candidates every tick (none: an empty place) until it ends; a quest of
-// handAt is handed in from that second on (one not in it never is). Returns the end and the seconds after the arrival
+// Returns the end and the seconds after the arrival
+// handAt is handed in from that second on (one not in it never is); judge (QS16a): awareness's answer per creature,
+// asked anew each look as the executor does (none: each one taken)
 std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
     QuestOrderRun& run, std::vector<X::Candidate> const& candidates, X::PickAsk const& ask, std::uint32_t limitSeconds,
-    std::map<std::uint32_t, std::uint32_t> const& handAt = {})
+    std::map<std::uint32_t, std::uint32_t> const& handAt = {},
+    std::function<TargetJudgement(X::Candidate const&)> const& judge = {})
 {
     std::uint32_t const base = 5000;
     run.startedAt = base;
@@ -854,7 +910,15 @@ std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
             return it != handAt.end() && s >= it->second;
         };
         bool const handed = X::NoteHandIns(run, now, rewarded) > 0;
-        std::optional<std::size_t> const pick = X::Pick(candidates, run.open, run.order, ask);
+        std::vector<X::Candidate> look = candidates;
+        std::optional<std::size_t> const pick = X::PickJudged(look, run.open, run.order, ask,
+                                                              [&](X::Candidate const& candidate)
+                                                              {
+                                                                  TargetJudgement const answer =
+                                                                      judge ? judge(candidate) : TargetJudgement::Take;
+                                                                  X::NoteJudged(run, answer, now);
+                                                                  return answer;
+                                                              });
         if (pick)
             run.lastFound = now;
         if (std::optional<QuestOrderEnd> const end = X::End(run, now, pick.has_value() || handed))
@@ -863,9 +927,10 @@ std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
     return {std::nullopt, limitSeconds};
 }
 
-// field-above: a level 7 bot among the gnolls of quest 102 (Riverpaw levels 15 to 20 in the field): no pick, the end
-// dry after the look time, no credit. The plan's level 12 would take a level 16 gnoll (4 above): why the case runs
-// level 7
+// field-above: a level 7 bot among the gnolls of quest 102 (Riverpaw levels 15 to 20 in the field). QS16a: what the
+// bot leaves is awareness's answer, no level rule of the executor's: each gnoll left (strong), no pick, the end danger
+// after the look time, no credit; the same gnolls taken (the bot ten levels later) are picked; one unknown answer
+// among the left makes no danger of its own
 void FieldAbove()
 {
     float const x = -11161.7f;
@@ -888,19 +953,73 @@ void FieldAbove()
     Check(run.order.expected.size() == 1, "field-above: quest 102's paws are expected at the camp");
     std::vector<X::Candidate> candidates;
     for (std::size_t i = 0; i < gnolls.size(); ++i)
-        candidates.push_back({0, FieldKind::Creature, gnolls[i].second, MAP_A, x + 20.0f * static_cast<float>(i),
+        candidates.push_back({0, FieldKind::Creature, 100 + i, MAP_A, x + 20.0f * static_cast<float>(i),
                               y - 15.0f * static_cast<float>(i)});
-    X::PickAsk ask{x, y, 7, X::NEUTRAL_CAUTION};
-    auto const [end, seconds] = TickAtPlace(run, candidates, ask, 600);
-    Check(end == QuestOrderEnd::Dry && seconds == X::LOOK_MS / 1000,
-          "field-above: a level 7 bot ends dry after the look time (" + Name(end) + " at " + std::to_string(seconds) +
-              " s)");
+    X::PickAsk const ask{x, y};
+    QuestOrderRun const fresh = run;
+    auto const strong = [](X::Candidate const&) { return TargetJudgement::Left; };
+    auto const [end, seconds] = TickAtPlace(run, candidates, ask, 600, {}, strong);
+    Check(end == QuestOrderEnd::Danger && seconds == X::LOOK_MS / 1000 && run.refused > 0,
+          "field-above: a bot whose every gnoll is left ends danger after the look time (" + Name(end) + " at " +
+              std::to_string(seconds) + " s, " + std::to_string(run.refused) + " left)");
     Check(X::QuestsCredited(run.marks) == 0 && run.placeCredits == 0, "field-above: no credit");
-    X::PickAsk const twelve{x, y, 12, X::NEUTRAL_CAUTION};
-    Check(X::Pick(candidates, run.open, run.order, twelve).has_value(),
-          "field-above: at the plan's level 12 a level 15 or 16 gnoll is within reach (so the case runs level 7)");
-    Check(!X::LevelWithinReach(15, 8) && X::LevelWithinReach(14, 8) && X::LevelWithinReach(99, 8, 0.0f),
-          "the reach rule: 7 levels above is refused at a neutral caution, 6 taken; no caution takes any");
+    Check(X::OutcomeOf(QuestOrderEnd::Danger) == StatusEnd::Outcome::TimedOut &&
+              std::string(X::RowSource(QuestOrderWord::Field, QuestOrderEnd::Danger)) == "field:danger" &&
+              !X::GivesUpTakes(QuestOrderEnd::Danger),
+          "field-above: danger writes no failure row (TimedOut, not StatusEnd's Danger), its row field:danger, and "
+          "gives up no take");
+    std::vector<X::Candidate> look = candidates;
+    std::size_t asked = 0;
+    std::optional<std::size_t> const taken = X::PickJudged(look, fresh.open, fresh.order, ask,
+                                                           [&asked](X::Candidate const&)
+                                                           {
+                                                               ++asked;
+                                                               return TargetJudgement::Take;
+                                                           });
+    Check(taken.has_value() && asked == 1,
+          "field-above: the same gnolls taken (the bot ten levels later) are picked, the nearest asked once");
+    // the nearest two left, the third not in the picture, the rest taken: the pick is the fourth; an unknown one
+    // never counts as left
+    QuestOrderRun mixed = fresh;
+    look = candidates;
+    std::optional<std::size_t> const fourth = X::PickJudged(look, mixed.open, mixed.order, ask,
+                                                            [&mixed](X::Candidate const& candidate)
+                                                            {
+                                                                TargetJudgement const answer =
+                                                                    candidate.guid < 102    ? TargetJudgement::Left
+                                                                    : candidate.guid == 102 ? TargetJudgement::Unknown
+                                                                                            : TargetJudgement::Take;
+                                                                X::NoteJudged(mixed, answer, 9000);
+                                                                return answer;
+                                                            });
+    Check(fourth == std::optional<std::size_t>{3} && mixed.refused == 2 && mixed.lastLeft == 9000 &&
+              look[2].judged == TargetJudgement::Unknown && look[4].judged == TargetJudgement::Unasked,
+          "field-above: the nearest not left is picked, nearest first; two left count, the unknown does not, the "
+          "farther one is never asked");
+    QuestOrderRun unknown = fresh;
+    auto const [unknownEnd, unknownSeconds] =
+        TickAtPlace(unknown, candidates, ask, 600, {}, [](X::Candidate const&) { return TargetJudgement::Unknown; });
+    Check(unknownEnd == QuestOrderEnd::Dry && unknown.refused == 0 && unknown.lastLeft == 0,
+          "field-above: gnolls the picture does not hold end dry, none counted left (" + Name(unknownEnd) + ")");
+    // one live takeable gnoll among the left: always a find, so neither danger nor dry
+    QuestOrderRun one = fresh;
+    auto const [oneEnd, oneSeconds] =
+        TickAtPlace(one, candidates, ask, 240, {}, [](X::Candidate const& candidate)
+                    { return candidate.guid == 104 ? TargetJudgement::Take : TargetJudgement::Left; });
+    Check(!oneEnd && one.refused > 0,
+          "field-above: one takeable gnoll among the left keeps the order working within its stay (" + Name(oneEnd) +
+              ")");
+    // a left target before the quiet began (then a find) is no danger: the quiet's own looks decide
+    QuestOrderRun late = fresh;
+    late.startedAt = 1000;
+    late.arrivedAt = 1000;
+    X::NoteJudged(late, TargetJudgement::Left, 2000);
+    late.lastFound = 3000;
+    Check(X::End(late, 3000 + X::LOOK_MS, false) == QuestOrderEnd::Dry &&
+              (X::NoteJudged(late, TargetJudgement::Left, 4000), X::End(late, 3000 + X::LOOK_MS, false)) ==
+                  QuestOrderEnd::Danger &&
+              !X::NoteJudged(late, TargetJudgement::Unknown, 5000) && late.lastLeft == 4000,
+          "field-above: only a target left since the quiet began makes the quiet end danger");
 }
 
 // field-two: quests 18 (bandanas from Defias Thugs) and 3904 (Milly's Harvest buckets) in the Northshire vineyard,
@@ -938,9 +1057,9 @@ void FieldTwo()
     std::optional<QuestOrderEnd> end;
     for (int tick = 0; tick < 200 && !end; ++tick, now += TICK_MS)
     {
-        std::vector<X::Candidate> const candidates = {{0, FieldKind::Creature, 4, MAP_A, x + 5.0f, y + 7.0f},
+        std::vector<X::Candidate> const candidates = {{0, FieldKind::Creature, 0, MAP_A, x + 5.0f, y + 7.0f},
                                                       {1, FieldKind::Object, 0, MAP_A, x - 3.0f, y - 5.0f}};
-        X::PickAsk const ask{x + (tick % 2 ? -8.0f : 8.0f), y, 5, X::NEUTRAL_CAUTION};
+        X::PickAsk const ask{x + (tick % 2 ? -8.0f : 8.0f), y};
         std::optional<std::size_t> const pick = X::Pick(candidates, run.open, run.order, ask);
         if (pick)
         {
@@ -974,7 +1093,7 @@ void FieldDry()
     run.open = X::Open(needs);
     Check(run.order.expected.empty(), "field-dry: nothing expected at the abbey");
     Check(!X::End(run, 5000, false).has_value() || run.arrivedAt, "field-dry: no end before the arrival");
-    X::PickAsk const ask{-8903.0f, -163.0f, 5, X::NEUTRAL_CAUTION};
+    X::PickAsk const ask{-8903.0f, -163.0f};
     auto const [end, seconds] = TickAtPlace(run, {}, ask, 600);
     Check(end == QuestOrderEnd::Dry && seconds == X::LOOK_MS / 1000,
           "field-dry: dry after the look time, not done at once (" + Name(end) + " at " + std::to_string(seconds) +
@@ -1008,7 +1127,7 @@ void HandIns()
               order.expected[0].objective == HAND_IN && order.expected[0].credits == 1,
           "handin-two: the three hand-ins at the place expected first (an object ender too), one credit each, not "
           "the one whose ender stands elsewhere; the kill too");
-    X::PickAsk const ask{x, y, 20, X::NEUTRAL_CAUTION};
+    X::PickAsk const ask{x, y};
     auto const fresh = [&order, &needs]()
     {
         QuestOrderRun run;
@@ -1051,7 +1170,7 @@ void HandIns()
     QuestOrderRun busy = fresh();
     busy.order.minutes = 2.0f;
     busy.open[0].left = 4;  // the kill goes on all the while, no credit
-    std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 14, MAP_A, x + 20.0f, y + 15.0f}};
+    std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 0, MAP_A, x + 20.0f, y + 15.0f}};
     auto const [busyEnd, busySeconds] = TickAtPlace(busy, boars, ask, 600);
     Check(busyEnd == QuestOrderEnd::Time && busySeconds == 120 &&
               X::OutcomeOf(QuestOrderEnd::Time) != StatusEnd::Outcome::Abandoned,
@@ -1069,8 +1188,7 @@ struct Walked
 
 // Walks an order from a start to its place, `step` yards a tick, the candidates seen every tick; a pick is worked
 // `fightTicks` ticks (the bot stands), then credits its need once and is gone; the arrival within 10 yards of the place
-Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate> candidates, std::uint8_t level,
-                 float step, int fightTicks)
+Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate> candidates, float step, int fightTicks)
 {
     constexpr float ARRIVE_YARDS = 10.0f;  // the executor's QUEST_ARRIVE_YARDS
     std::uint32_t const base = 7001;
@@ -1104,7 +1222,7 @@ Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate>
         }
         else if (!fighting)
         {
-            X::PickAsk const ask{x, y, level, X::NEUTRAL_CAUTION, !run.arrivedAt};
+            X::PickAsk const ask{x, y, !run.arrivedAt};
             held = X::Pick(candidates, run.open, run.order, ask);
             if (held)
             {
@@ -1154,8 +1272,8 @@ void WayCases()
               kill.allowanceYards == 60.0f && kill.cell == FieldCellKeyAt(MAP_A, killX, killY) &&
               kill.minutes == X::WAY_MINUTES,
           "way-kill: a way order, nothing expected, the end its arrival");
-    std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 4, MAP_A, -6228.7f, 451.3f},
-                                             {0, FieldKind::Creature, 4, MAP_A, -6290.0f, 380.0f}};
+    std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 0, MAP_A, -6228.7f, 451.3f},
+                                             {0, FieldKind::Creature, 0, MAP_A, -6290.0f, 380.0f}};
     Check(
         !X::InField(kill.cell, MAP_A, boars[0].x, boars[0].y) && !X::InField(kill.cell, MAP_A, boars[1].x, boars[1].y),
         "way-kill: the boars lie out of the place's field (the allowance takes them, not the field)");
@@ -1163,7 +1281,7 @@ void WayCases()
     killRun.order = kill;
     killRun.order.walkMinutes = 256.0f / 7.0f / 60.0f;
     killRun.open = {{183, 0, 12}};
-    Walked const killed = WalkOrder(killRun, -6276.2f, 422.8f, boars, 5, 14.0f, 10);
+    Walked const killed = WalkOrder(killRun, -6276.2f, 422.8f, boars, 14.0f, 10);
     Unpacked const killRow = Unpack(X::RowAmount(killRun.placeCredits, killRun.wayCredits, 1, killRun.order.cell));
     Check(killed.end == QuestOrderEnd::Arrived && killed.picks == 1 && killRun.wayCredits == 1 &&
               killRun.placeCredits == 0 && X::QuestsCredited(killRun.marks) == 1 && killRow.wayCredits == 1 &&
@@ -1177,7 +1295,7 @@ void WayCases()
     narrow.order.allowanceYards = 20.0f;
     narrow.order.walkMinutes = killRun.order.walkMinutes;
     narrow.open = {{183, 0, 12}};
-    Walked const left = WalkOrder(narrow, -6276.2f, 422.8f, boars, 5, 14.0f, 10);
+    Walked const left = WalkOrder(narrow, -6276.2f, 422.8f, boars, 14.0f, 10);
     Check(left.end == QuestOrderEnd::Arrived && left.picks == 0 && narrow.wayCredits == 0,
           "way-kill with the allowance 20: the boar 45 yards off the line is left");
     std::vector<X::Candidate> line;
@@ -1185,13 +1303,13 @@ void WayCases()
     {
         float const t = 0.04f + 0.06f * static_cast<float>(i);
         line.push_back(
-            {0, FieldKind::Creature, 4, MAP_A, -6276.2f + (killX + 6276.2f) * t, 422.8f + (killY - 422.8f) * t});
+            {0, FieldKind::Creature, 0, MAP_A, -6276.2f + (killX + 6276.2f) * t, 422.8f + (killY - 422.8f) * t});
     }
     QuestOrderRun busy;
     busy.order = kill;
     busy.order.walkMinutes = killRun.order.walkMinutes;
     busy.open = {{183, 0, 12}};
-    Walked const cleared = WalkOrder(busy, -6276.2f, 422.8f, line, 5, 14.0f, 30);
+    Walked const cleared = WalkOrder(busy, -6276.2f, 422.8f, line, 14.0f, 30);
     float const walkBoundTicks = (X::WALK_SLACK * busy.order.walkMinutes + X::WAY_MINUTES) * 60.0f / 2.0f;
     Check(cleared.end == QuestOrderEnd::Arrived && cleared.picks == 12 && busy.wayCredits == 12 &&
               static_cast<float>(cleared.ticks) > walkBoundTicks,
@@ -1207,16 +1325,16 @@ void WayCases()
     farRun.order = X::WayOrder(MAP_A, farX, farY, 20.0f);
     farRun.order.walkMinutes = 238.0f / 7.0f / 60.0f;
     farRun.open = {{6, 0, 1}};
-    X::Candidate const garrick{0, FieldKind::Creature, 5, MAP_A, -9056.5f, -460.9f};
+    X::Candidate const garrick{0, FieldKind::Creature, 0, MAP_A, -9056.5f, -460.9f};
     Check(!X::InField(farRun.order.cell, MAP_A, garrick.x, garrick.y), "way-far: Garrick out of the place's field");
-    Walked const far = WalkOrder(farRun, -9124.9f, -389.3f, {garrick}, 6, 14.0f, 10);
+    Walked const far = WalkOrder(farRun, -9124.9f, -389.3f, {garrick}, 14.0f, 10);
     Check(far.end == QuestOrderEnd::Arrived && far.picks == 0 && farRun.wayCredits == 0 &&
               X::QuestsCredited(farRun.marks) == 0 &&
               std::string(X::RowSource(farRun.order.word, *far.end)) == "way:arrived",
           "way-far: Garrick 70 yards off the line never taken; arrived with no credit (" + Name(far.end) + ", " +
               std::to_string(far.picks) + " picks)");
-    X::PickAsk const abreast{-9056.5f, -390.3f, 6, X::NEUTRAL_CAUTION, true};
-    X::Candidate const ahead{0, FieldKind::Creature, 5, MAP_A, -8966.5f, -391.0f};
+    X::PickAsk const abreast{-9056.5f, -390.3f, true};
+    X::Candidate const ahead{0, FieldKind::Creature, 0, MAP_A, -8966.5f, -391.0f};
     std::vector<X::Candidate> const both = {garrick, ahead};
     std::optional<std::size_t> const held = X::Pick(both, farRun.open, farRun.order, abreast);
     Check(!X::OnOrder(farRun.order, abreast, MAP_A, garrick.x, garrick.y) &&
@@ -1237,10 +1355,10 @@ void WayCases()
     trip.order = X::WayOrder(MAP_B, 291.3f, -2745.6f, 60.0f);
     trip.order.walkMinutes = 449.0f / 7.0f / 60.0f;  // the plan walks at running speed
     trip.open = {{845, 0, 4}};
-    std::vector<X::Candidate> const zhevras = {{0, FieldKind::Creature, 13, MAP_B, 144.4f, -3019.3f},
-                                               {0, FieldKind::Creature, 13, MAP_B, 148.7f, -2931.0f},
-                                               {0, FieldKind::Creature, 13, MAP_B, 49.9f, -3260.0f}};
-    Walked const tripped = WalkOrder(trip, 49.9f, -3124.1f, zhevras, 40, 22.4f, 30);
+    std::vector<X::Candidate> const zhevras = {{0, FieldKind::Creature, 0, MAP_B, 144.4f, -3019.3f},
+                                               {0, FieldKind::Creature, 0, MAP_B, 148.7f, -2931.0f},
+                                               {0, FieldKind::Creature, 0, MAP_B, 49.9f, -3260.0f}};
+    Walked const tripped = WalkOrder(trip, 49.9f, -3124.1f, zhevras, 22.4f, 30);
     float const boundTicks = (X::WALK_SLACK * trip.order.walkMinutes + X::WAY_MINUTES) * 60.0f / 2.0f;
     Check(tripped.end == QuestOrderEnd::Arrived && tripped.picks == 2 && trip.wayCredits == 2 &&
               static_cast<float>(tripped.ticks) < boundTicks,
@@ -1402,21 +1520,21 @@ void SwitchRules()
             X::NoEnderQuests(none).size() == 3;
         std::size_t passedOn = 0;
         for (QuestOrderEnd const other : {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time,
-                                          QuestOrderEnd::Dry, QuestOrderEnd::Replaced})
+                                          QuestOrderEnd::Dry, QuestOrderEnd::Replaced, QuestOrderEnd::Danger})
         {
             QuestOrderRun run = handIns();
             passedOn += X::NameEnd(run, other, [](std::uint32_t) { return true; }) == other &&
                         X::NoEnderQuests(run).size() == 3;
         }
-        Check(kept && passedOn == 5, "bags: no refusal keeps no_ender with its rows; any other end is named as found");
+        Check(kept && passedOn == 6, "bags: no refusal keeps no_ender with its rows; any other end is named as found");
     }
     {
         std::size_t own = 0;
         for (QuestOrderEnd const end :
              {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry,
-              QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::Bags})
+              QuestOrderEnd::Replaced, QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
             own += X::OwnEnd(QuestOrderEndName(end), X::OutcomeOf(end)) == end;
-        Check(own == 7 && !X::OwnEnd(nullptr, StatusEnd::Outcome::Ordered) &&
+        Check(own == 8 && !X::OwnEnd(nullptr, StatusEnd::Outcome::Ordered) &&
                   !X::OwnEnd("order", StatusEnd::Outcome::Ordered) &&
                   !X::OwnEnd("dry", StatusEnd::Outcome::Interrupted) &&
                   !X::OwnEnd("replaced", StatusEnd::Outcome::Interrupted) &&
@@ -2144,7 +2262,6 @@ StandSeen RunStand(std::vector<QuestOrderOpen> open, std::vector<StandTarget> co
     X::PickAsk ask;
     ask.x = order.x;
     ask.y = order.y;
-    ask.level = 70;
     StandSeen seen;
     std::size_t const needs = open.size();
     seen.holds.assign(needs, 0);
