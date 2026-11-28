@@ -374,6 +374,12 @@ bool RowWorks(Row const& row)
         return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
                !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
                !EndsStatus(0, GHOSTSTALL);
+    // Only slowplan makes the bot's planner jobs late (planner-pool); nothing on the bot changes, the hold never sets
+    // it, and it ends no status
+    if (name == "slowplan")
+        return untouched && PlansSlowed(SLOWPLAN) && PlansSlowed(HOLD | SLOWPLAN) && !PlansSlowed(0) &&
+               !PlansSlowed(STATES & ~SLOWPLAN) && !PlansSlowed(HOLD) && (SLOWPLAN & HOLD) == 0 &&
+               GateOf(SLOWPLAN).planner && !EndsStatus(0, SLOWPLAN);
     // Only casttrace traces the combat engine; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "casttrace")
         return !applied.god && !applied.botImmune && !applied.petImmune && applied.traced && !units.traced &&
@@ -454,7 +460,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall",
+              "freewalk, often, noprofession, ghoststall, slowplan",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

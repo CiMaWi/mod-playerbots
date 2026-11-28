@@ -105,6 +105,10 @@ constexpr Set NOPROFESSION = Set{1} << 33;
 // a walk of the dead (to the corpse, a point, the leader or the grave) is taken as under way and the ghost is stopped:
 // it stands, so the walk's progress test decides (awareness AW33b)
 constexpr Set GHOSTSTALL = Set{1} << 34;
+// the bot's planner jobs take SLOW_PLAN_MS longer on their worker: a test's plan comes late, after the idle step's
+// wait (GoalApply::PLAN_WAIT_MS) and after the 30 s a plan might once be old (planner-pool)
+constexpr Set SLOWPLAN = Set{1} << 35;
+constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
 enum class Kind : std::uint8_t
@@ -177,6 +181,7 @@ constexpr Row ROWS[] = {
     {"ghoststall", Kind::Other, GHOSTSTALL,
      "find corpse and spirit healer: a walk of the dead is taken as under way with no move (its progress test "
      "decides)"},
+    {"slowplan", Kind::Other, SLOWPLAN, "planner job (PlannerService SubmitGoals): its worker waits 40 s before it"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -374,6 +379,8 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 }
 // ghoststall, read where a walk of the dead is ordered (ReviveFromCorpseAction.cpp; nothing to apply or undo)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
+// slowplan, read where the bot's planner job is submitted (PlannerService.cpp SubmitGoals; nothing to apply or undo)
+inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // passive, read by PlayerbotAI::DoNextAction before the engine's call (nothing to apply or undo): no combat, non-combat
 // or dead engine runs an action, so a test's patients and pullers stand while a script drives their health and threat
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }

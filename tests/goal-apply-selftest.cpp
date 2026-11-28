@@ -2562,8 +2562,7 @@ int main()
         taken.takenMs = 1000;
         Planner::CurrentState now;
         now.stateVersion = taken.stateVersion + (turnedNear ? 1 : 0);
-        now.nowMs = 4000;
-        Check(Planner::Recheck(taken, now, Planner::Limits{}) == Planner::Verdict::Version,
+        Check(Planner::Recheck(taken, now) == Planner::Verdict::Version,
               "a plan taken before the bind fails its recheck after it (mutant: the near edge reports nothing)");
     }
 

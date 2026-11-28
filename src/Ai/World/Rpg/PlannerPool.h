@@ -51,8 +51,8 @@ public:
     // Runs on a worker after each job: its compute and queue wait microseconds (the server's PerfMonitor rows)
     using Sink = std::function<void(std::uint64_t computeUs, std::uint64_t waitUs)>;
 
-    explicit PlannerPool(std::size_t queueMax = QUEUE_MAX, std::uint32_t resultKeepMs = RESULT_KEEP_MS)
-        : _queueMax(std::max<std::size_t>(queueMax, 1)), _resultKeep(std::chrono::milliseconds(resultKeepMs))
+    explicit PlannerPool(std::uint32_t resultKeepMs = RESULT_KEEP_MS)
+        : _resultKeep(std::chrono::milliseconds(resultKeepMs))
     {
     }
     ~PlannerPool() { Stop(); }
@@ -98,8 +98,9 @@ public:
     }
 
     // Any thread; never waits for a job. False = the pool is not running. A bot has at most one job that counts: a
-    // newer one replaces its waiting job in place and drops its finished result nobody took, and the result of one
-    // still running is not kept (RunJob), so TryTake can only answer the newest job
+    // newer one replaces its waiting job in place (it keeps its place in the queue) and drops its finished result
+    // nobody took, and the result of one still running is not kept (RunJob), so TryTake can only answer the newest
+    // job. The queue has no cap: it holds one job a bot at most, and every job is run, oldest first
     bool Submit(std::uint64_t bot, Job job)
     {
         {
@@ -120,12 +121,6 @@ public:
                 waiting->second = {std::move(job), Clock::now(), ++_sequence};
                 ++_stats.replaced;
                 return true;
-            }
-            if (_waiting.size() >= _queueMax)
-            {
-                _waiting.erase(_order.front());
-                _order.pop_front();
-                ++_stats.dropped;
             }
             _waiting.emplace(bot, Pending{std::move(job), Clock::now(), ++_sequence});
             _order.push_back(bot);
@@ -172,6 +167,14 @@ public:
         _done.erase(done);
         _resultCount.store(static_cast<std::uint32_t>(_done.size()), std::memory_order_release);
         return result;
+    }
+
+    // Any thread: the bot's job waits or runs, or its result waits for it. False for a bot that still waits: its job
+    // left no result (failed, or waiting at Stop) or the result expired
+    bool Outstanding(std::uint64_t bot) const
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _waiting.contains(bot) || _running.contains(bot) || _done.contains(bot);
     }
 
     // Any thread, for a bot that gave up waiting: true (once) when its result expired untaken, already counted as
@@ -263,7 +266,7 @@ private:
     void Expire(std::uint64_t bot)
     {
         ++_stats.expired;
-        if (_expiredFor.size() >= _queueMax)
+        if (_expiredFor.size() >= EXPIRED_MAX)
             _expiredFor.clear();
         _expiredFor.insert(bot);
     }
@@ -340,14 +343,8 @@ private:
         {
             ++_stats.made;
             Snapshot const& snapshot = pending.job.snapshot;
-            Result result{bot,
-                          snapshot.stateVersion,
-                          snapshot.takenMs,
-                          snapshot.position,
-                          pending.job.kind,
-                          std::move(*payload),
-                          computeNs,
-                          waitNs};
+            Result result{
+                bot, snapshot.stateVersion, snapshot.takenMs, pending.job.kind, std::move(*payload), computeNs, waitNs};
             // With several workers the bot's later job can finish first (and be taken already), run beside this
             // one, or still wait: only the latest result is kept, else the bot would take the older one
             auto const done = _done.find(bot);
@@ -412,7 +409,6 @@ private:
         }
     }
 
-    std::size_t const _queueMax;
     Clock::duration const _resultKeep;
     Sink _sink;  // set before the workers start, read-only afterwards
 
