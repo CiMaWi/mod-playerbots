@@ -13,14 +13,18 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Action.h"
 #include "Bag.h"
+#include "BankMailState.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"
 #include "Item.h"
+#include "Mail.h"
+#include "MailMgr.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -66,6 +70,16 @@ uint32 linesSent = 0;
 
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;
+
+// The watched bot's progress per held quest at the last tick, what the progress lines are said against
+struct QuestProgress
+{
+    std::array<uint32, QUEST_OBJECTIVES_COUNT> targets{};
+    std::array<uint32, QUEST_ITEM_OBJECTIVES_COUNT> items{};
+    bool complete{false};
+};
+// World thread only
+std::unordered_map<uint32, QuestProgress> progress;
 
 // The slots mirrored outside the bags' contents: equipment and the four bags, the backpack, keys and currencies
 struct SlotRange
@@ -376,17 +390,101 @@ std::string StateOf(Player* watcher, Player* bot)
 
     uint32 shown = 0;
     uint32 held = 0;
+    // The kill and object counters of the shown quests, the watcher's and the bot's for the same quests
+    uint32 credit = 0;
+    uint32 botCredit = 0;
     for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
-        shown += watcher->GetQuestSlotQuestId(slot) ? 1 : 0;
+    {
+        uint32 const quest = watcher->GetQuestSlotQuestId(slot);
+        if (!quest)
+            continue;
+
+        ++shown;
+        uint16 const theirs = bot->FindQuestSlot(quest);
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+        {
+            credit += watcher->GetQuestSlotCounter(slot, i);
+            botCredit += theirs < bot->GetQuestLogSize() ? bot->GetQuestSlotCounter(theirs, i) : 0;
+        }
+    }
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
         held += bot->GetQuestSlotQuestId(slot) ? 1 : 0;
 
     bool const sameMap = watcher->GetMap() == bot->GetMap();
     return Acore::StringFormat(
-        " (level {} of {}, view {}, {}, items {} differing {}, quests {} of {}, money {} of {}, lines {})",
+        " (level {} of {}, view {}, {}, items {} differing {}, quests {} of {}, credit {} of {}, money {} of {}, "
+        "lines {})",
         watcher->GetLevel(), bot->GetLevel(), watcher->GetGuidValue(PLAYER_FARSIGHT) == bot->GetGUID() ? "yes" : "no",
         sameMap ? Acore::StringFormat("{:.0f} yd", watcher->GetDistance(bot)) : std::string("another map"), items,
-        differing, shown, held, watcher->GetMoney(), bot->GetMoney(), linesSent);
+        differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), linesSent);
+}
+
+// One line per objective of a held quest that rose since the last tick, and one when the quest is complete. The mirror
+// writes the quest log's fields, which says nothing in the client: the server's progress notices go to the bot only.
+// A quest seen for the first time is only noted. Also a "[Watch]" line in Playerbots.log
+void ProgressLines(Player* bot, std::vector<std::string>& lines)
+{
+    std::unordered_map<uint32, QuestProgress> now;
+    for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
+    {
+        uint32 const id = bot->GetQuestSlotQuestId(slot);
+        Quest const* const quest = id ? sObjectMgr->GetQuestTemplate(id) : nullptr;
+        if (!quest)
+            continue;
+
+        auto const found = progress.find(id);
+        QuestProgress const* const before = found == progress.end() ? nullptr : &found->second;
+        QuestProgress& mine = now[id];
+        auto const say = [&](std::string const& what)
+        {
+            std::string line = Acore::StringFormat("> quest {}: {}", quest->GetTitle(), what);
+            LOG_INFO("playerbots", "[Watch] {} {}", bot->GetName(), line);
+            lines.push_back(std::move(line));
+        };
+
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+        {
+            int32 const entry = quest->RequiredNpcOrGo[i];
+            uint32 const need = quest->RequiredNpcOrGoCount[i];
+            if (!entry || !need)
+                continue;
+
+            mine.targets[i] = bot->GetQuestSlotCounter(slot, i);
+            if (!before || mine.targets[i] <= before->targets[i])
+                continue;
+
+            std::string name = quest->ObjectiveText[i];
+            if (name.empty() && entry > 0)
+            {
+                CreatureTemplate const* const creature = sObjectMgr->GetCreatureTemplate(uint32(entry));
+                name = creature ? creature->Name : "creature";
+            }
+            else if (name.empty())
+            {
+                GameObjectTemplate const* const object = sObjectMgr->GetGameObjectTemplate(uint32(-entry));
+                name = object ? object->name : "object";
+            }
+            say(Acore::StringFormat("{} {}/{}", name, mine.targets[i], need));
+        }
+
+        for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+        {
+            uint32 const item = quest->RequiredItemId[i];
+            uint32 const need = quest->RequiredItemCount[i];
+            if (!item || !need)
+                continue;
+
+            mine.items[i] = std::min(bot->GetItemCount(item), need);
+            ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item);
+            if (before && mine.items[i] > before->items[i] && proto)
+                say(Acore::StringFormat("{} {}/{}", proto->Name1, mine.items[i], need));
+        }
+
+        mine.complete = (bot->GetQuestSlotState(slot) & QUEST_STATE_COMPLETE) != 0;
+        if (before && mine.complete && !before->complete)
+            say("complete");
+    }
+    progress.swap(now);
 }
 
 // The idle line: a watched bot that stands (alive, out of combat, no move, no cast, no flight) for IDLE_FIRST_S says
@@ -444,8 +542,9 @@ void IdleLine(Player* bot, std::vector<std::string>& lines)
 }
 
 // "playerbots watch fresh <bot>": the online bot as its race and class are created (Player::Create's outfit, spells,
-// skills and money), at level 1 with nothing else: every item of its equipment, bags, bank and key ring is destroyed
-bool Fresh(Player* bot)
+// skills and money), at level 1 with nothing else: every item of its equipment, bags, bank and key ring is destroyed,
+// and every mail deleted (a bot set to a lower level is mailed the gear it may no longer wear at its login)
+bool Fresh(Player* bot, uint32& mails)
 {
     PlayerInfo const* const info = sObjectMgr->GetPlayerInfo(bot->getRace(), bot->getClass());
     if (!info)
@@ -502,10 +601,27 @@ bool Fresh(Player* bot)
         bot->EquipItem(dest, item, true);
     }
 
+    // The save below drops the deleted mails with their items
+    mails = 0;
+    for (Mail* const mail : bot->GetMails())
+    {
+        if (mail->state == MAIL_STATE_DELETED)
+            continue;
+
+        mail->state = MAIL_STATE_DELETED;
+        sMailMgr->OnMailDeleted(bot->GetGUID().GetCounter());
+        bot->m_mailsUpdated = true;
+        ++mails;
+    }
+
     bot->UpdateSkillsForLevel();
     bot->UpdateAllStats();
     bot->SetFullHealth();
     bot->SaveToDB(false, false);
+    bot->UpdateNextMailTimeAndUnreads();
+    // What the bot knew of its box goes with it
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->bankMail.mail = {};
     return true;
 }
 
@@ -525,6 +641,7 @@ std::vector<Player*> Watchers()
 void End()
 {
     idleSinceMs = 0;
+    progress.clear();
     if (Player* bot = ObjectAccessor::FindConnectedPlayer(watchedGuid))
         EndViews(bot);
     watchedKey.store(0, std::memory_order_relaxed);
@@ -566,7 +683,10 @@ void BotWatch::Update(uint32 diff)
     Player* bot = ObjectAccessor::FindConnectedPlayer(watchedGuid);
     bool const there = bot && bot->IsInWorld() && !bot->IsBeingTeleported();
     if (there)
+    {
+        ProgressLines(bot, lines);
         IdleLine(bot, lines);
+    }
     for (Player* watcher : Watchers())
     {
         Prepare(watcher);
@@ -592,13 +712,15 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
     {
         std::string who = second.substr(0, second.find(' '));
         Player* const bot = normalizePlayerName(who) ? ObjectAccessor::FindPlayerByName(who) : nullptr;
+        uint32 mails = 0;
         if (!bot || !GET_PLAYERBOT_AI(bot))
             handler->PSendSysMessage("WATCH: fresh: no online bot named {}", who);
-        else if (!Fresh(bot))
+        else if (!Fresh(bot, mails))
             handler->PSendSysMessage("WATCH: fresh: no creation data for {}", who);
         else
-            handler->PSendSysMessage("WATCH: fresh: {} is a new race {} class {} character, level {}, {} copper", who,
-                                     bot->getRace(), bot->getClass(), bot->GetLevel(), bot->GetMoney());
+            handler->PSendSysMessage(
+                "WATCH: fresh: {} is a new race {} class {} character, level {}, {} copper, {} mails deleted", who,
+                bot->getRace(), bot->getClass(), bot->GetLevel(), bot->GetMoney(), mails);
         return true;
     }
 
