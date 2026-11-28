@@ -930,6 +930,39 @@ void HandInHere()
           "the ready quest is handed in here by the first order, the field is the second");
 }
 
+// QS7, round 3's class quest letter: the ender of a ready quest worth little stands 140 yd off, just across a cell
+// border, a rich field the other way that pays more per minute. The route hands it in first, before it leads away.
+// The bound: an ender two cells off is not put first
+void HandInBeside()
+{
+    for (std::int32_t const off : {1, 2})
+    {
+        std::vector<FieldSpawn> spawns;
+        AddSpawns(spawns, WOLF, -2, 0, 8, 9, 10, 300);
+        spawns.push_back(MakeSpawn(FieldKind::Creature, CLERK, MAP_A, Mid(off), Mid(-off), 10, 10, false, 300));
+        FieldMap const map = FieldMap::Build(spawns);
+        QuestRecord letter = MakeQuest(96, 80, {});
+        letter.enders = {0};
+        QuestIndex index;
+        index.quests = {letter, MakeQuest(97, 4000, {MakeObjective(ObjectiveKind::Kill, WOLF, 8, 0)})};
+        index.places.push_back(MakePlace(CLERK, MAP_A, off, -off));
+        std::vector<QuestSlot> const log = {{96, Circuit::SLOT_COMPLETE, {0, 0, 0, 0}}, {97, 0, {}}};
+        std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, 1);
+        Route::Ask ask;
+        ask.mapId = MAP_A;
+        ask.x = Mid(0);
+        ask.y = Mid(0);
+        ask.level = 10;
+        Route::Log const start{needs};
+        std::vector<Route::Candidate> const priced = Route::Priced(map, start, ask, ask.x, ask.y);
+        Check(!priced.empty() && priced.front().order.word == QuestOrderWord::Field,
+              "by worth per minute alone the wolves' field comes before the letter");
+        Route::Plan const plan = Route::Build(map, index, needs, ask);
+        Check(!plan.stops.empty() && Expects(plan.stops[0].order, 96, HAND_IN) == (off == 1),
+              "a ready quest is handed in first beside the bot's cell, not two cells off: " + RouteText(plan));
+    }
+}
+
 // WQ17d: far stops. Generated worlds with a made-up walk function (straight yards times a detour; it refuses the cells
 // of one residue) and a budget, often a smaller radius. The builder never calls it beyond the budget; a far stop never
 // beats a near one worth more per minute; a need whose fields all lie far gets a route when nothing near is open; a
@@ -1545,6 +1578,7 @@ int main(int argc, char** argv)
     FieldThenHandIn();
     ClosedAndEmpty();
     HandInHere();
+    HandInBeside();
     GeneratedLogs(seed, show);
     FarField();
     FarStops(seed);

@@ -243,12 +243,15 @@ inline std::vector<QuestFields::Need> NeedsOf(QuestIndex const& index, Ask const
                               ask.givenUp);
 }
 
-// Register row G344: the best candidate around the bot's own cell that hands in a ready quest whose ender stands in
-// that cell, or none. Its field holds the cell, so it hands in every such quest
+// Register row G344, questing-2 QS7: the best candidate around the bot's own cell that hands in a ready quest whose
+// ender stands in that cell; without one, in a cell beside it; else none. A ready quest at a small detour is handed in
+// before the route leads away, however little it is worth. The candidate's field holds the ender's cell, so it hands in
+// every such quest
 inline Candidate const* AtHand(FieldMap const& map, Log const& log, Ask const& ask,
                                std::vector<Candidate> const& priced)
 {
     std::uint64_t const here = FieldCellKeyAt(ask.mapId, ask.x, ask.y);
+    Candidate const* beside = nullptr;
     for (Candidate const& candidate : priced)
     {
         if (!Beside(candidate.order.cell, here))
@@ -259,14 +262,16 @@ inline Candidate const* AtHand(FieldMap const& map, Log const& log, Ask const& a
             if (need.kind != QuestFields::NeedKind::HandIn)
                 continue;
             for (QuestFields::NeedSource const& source : need.sources)
-            {
-                std::span<std::uint64_t const> const cells = map.CellsOf(source.kind, source.entry);
-                if (std::find(cells.begin(), cells.end(), here) != cells.end())
-                    return &candidate;
-            }
+                for (std::uint64_t const cell : map.CellsOf(source.kind, source.entry))
+                {
+                    if (cell == here)
+                        return &candidate;
+                    if (!beside && Beside(cell, here) && Beside(cell, candidate.order.cell))
+                        beside = &candidate;
+                }
         }
     }
-    return nullptr;
+    return beside;
 }
 
 // The walk function's answers in one route: a pair asked once, no call beyond the budget, a field it finds no way to
@@ -468,7 +473,7 @@ inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrde
     }
 }
 
-// The route. The first stop is the best candidate, or the one that hands in what stands in the bot's cell
+// The route. The first stop is the best candidate, or the one that hands in what stands in the bot's cell or beside it
 // (Detail::AtHand). A further stop is added while the route before it is shorter than the horizon, the stops are
 // fewer than the limit and the stop's worth per minute of walk and stay is not below the route's, so the route's
 // worth per minute does not fall (StopRule::HorizonOnly drops this test). No two stops share a cell. Each stop becomes
