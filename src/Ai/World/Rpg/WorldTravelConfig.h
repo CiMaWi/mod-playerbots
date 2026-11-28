@@ -44,12 +44,10 @@ struct WorldTravelConfig
     uint32 ErrandNextStopMinutes = 30;
     // WT11a: the test switch for `.playerbots traits <bot> set|reroll` (labs only)
     bool TraitsAllowEdit = false;
-    // WT12a: the planner's workers (read at startup), how often a bot's snapshot is renewed at the latest, and when a
-    // result is stale (older, or the bot moved further from where the snapshot was taken)
-    uint32 PlannerThreads = 2;
+    // WT12a: the planner's workers (read at startup; idle ones cost nothing, and 2 could not serve 5000 bots) and how
+    // often a bot's snapshot is renewed at the latest
+    uint32 PlannerThreads = 16;
     uint32 PlannerSnapshotMinutes = 5;
-    uint32 PlannerStaleSeconds = 30;
-    uint32 PlannerRecheckYards = 100;
     // Questing WQ6b: how long a planner goal's key stays blocked after its goal ended without progress or its start
     // was refused (a changed quest log lifts the block sooner)
     uint32 PlannerBlockMinutes = 10;

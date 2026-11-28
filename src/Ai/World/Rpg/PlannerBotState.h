@@ -20,14 +20,57 @@ namespace Planner
 {
 // The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp); a reset
 // starts it fresh, which only costs a new snapshot (StatusEnd::ResetOf)
+// Why a job is asked for (BotState::AskPlan). The planner counts its jobs by it (`planner status`, the PerfMonitor
+// rows `planner ask <word>`), so a night shows which asks could be saved
+enum Ask : uint8
+{
+    ASK_SITUATION = 1 << 0,   // level, zone, life or group changed, or a place the plan rests on (SituationChanged)
+    ASK_STATUS_END = 1 << 1,  // a status ended and left the bot idle
+    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume
+};
+
+// A job's class, one a job: the bot's first, else the strongest reason it was asked for, else the regular renewal
+enum class AskClass : uint8
+{
+    First,
+    Situation,
+    Other,
+    StatusEnd,  // nothing but a status's end asked for it
+    Renewal,    // Planner.SnapshotMinutes since the last one
+    Count
+};
+
+inline AskClass AskClassOf(bool first, uint8 why)
+{
+    if (first)
+        return AskClass::First;
+    if (why & ASK_SITUATION)
+        return AskClass::Situation;
+    if (why & ASK_OTHER)
+        return AskClass::Other;
+    return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Renewal;
+}
+
 struct BotState
 {
     uint32 stateVersion{0};    // counts the bot's situation changes; a result of an older version is not used
     uint32 stateKey{0};        // level, zone, life and group as last seen
     uint32 lastSnapshotMs{0};  // 0 = none yet
+    uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
-    bool pending{false};       // a job is out; its result is taken before the next one is submitted
+    // A job is out. Its result is taken before the next one is submitted, unless the situation changed since: that
+    // result would be refused, so the next job goes out at once and takes its place in the queue (PlannerHook)
+    bool pending{false};
+    bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
+    uint8 dueWhy{0};                     // Ask bits since the last job
+    AskClass jobClass{AskClass::First};  // of the job that is out
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
+
+    void AskPlan(uint8 why)
+    {
+        snapshotDue = true;
+        dueWhy |= why;
+    }
 };
 }  // namespace Planner
 

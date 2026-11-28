@@ -1874,14 +1874,13 @@ Playerbots.WorldTravel.Traits.AllowEdit = 0
 
 # The planner of persistent bots. Threads workers (read at startup) run planning jobs off the map threads on a
 # snapshot of the bot, built on its map thread when its situation changes (level, zone, life, group), a goal ends, or
-# SnapshotMinutes have passed. A result is used only while the bot is alive, its situation unchanged, the result at
-# most ResultStaleSeconds old and the bot within RecheckYards of where the snapshot was taken; otherwise, and until
-# the planner has an answer, the bot picks its next activity as before. BlockMinutes: how long a planner goal that
+# SnapshotMinutes have passed. A result is used while the bot is alive and its situation unchanged, however long it
+# took: a changed situation asks for the next plan at once. Until the planner has an answer the bot waits a few
+# seconds, then rests or wanders until the plan comes. BlockMinutes: how long a planner goal that
 # ended without progress, or whose start was refused, may not start again while the quest log stays as it was (a
 # changed log lifts it sooner). Crowding.RefreshSeconds: how often the live crowding data the planner reads is
-# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-8; SnapshotMinutes 1-60;
-# ResultStaleSeconds 5-600; RecheckYards 10-2000; BlockMinutes 1-240; Crowding.RefreshSeconds 1-300.) Defaults: 2,
-# 5, 30, 100, 10, 5
+# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; SnapshotMinutes 1-60;
+# BlockMinutes 1-240; Crowding.RefreshSeconds 1-300.) Defaults: 16, 5, 10, 5
 # Persistent bots take their next activity from the planner's ranked goals.
 
 # Honest upkeep of persistent bots: free handouts (food, ammo, repairs, trainer spells, weapon skills, riding, mounts,
