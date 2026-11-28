@@ -54,11 +54,6 @@ constexpr float TAKE_SECONDS = Circuit::TURNIN_SECONDS;  // at a giver, as a han
 // the worth of a hand-in and of a quest's only open objective by this share
 constexpr float QUEST_ITEM_PULL = 1.0f;
 
-// WQ17b (PLAN 3.10 part 3): a cell of a field whose lowest hostile lies beyond the bot's reach, that holds no needed
-// creature beyond reach and at most this share of the field's hostiles (a lone rare), counts its hostiles to the elite
-// share instead of setting the level the field is judged by. A tuning value
-constexpr float FEW_HOSTILES_SHARE = 0.1f;
-
 enum class NeedKind : std::uint8_t
 {
     Kill,
@@ -96,7 +91,7 @@ enum class NoField : std::uint8_t
     NoSpawn,      // its entries spawn nowhere on the field map
     OtherMap,     // they spawn, but not on this map
     OutOfRadius,  // not within the radius
-    TooRisky,     // only in fields refused for risk, or above the bot's reach
+    TooRisky,     // only in fields refused for risk, or at rows on ground awareness calls deadly for the bot
     Count
 };
 constexpr std::size_t NO_FIELDS = static_cast<std::size_t>(NoField::Count);
@@ -518,7 +513,8 @@ inline std::vector<std::uint32_t> FarTakeCandidates(QuestIndex const& index, Tak
     return ids;
 }
 
-// What a field is asked about: the bot (map, point, level, speed, caution, group) and the stay
+// What a field is asked about: the bot (map, point, level, side, speed, caution, group), the stay and awareness's
+// ground
 struct FieldAsk
 {
     std::uint32_t mapId{0};
@@ -526,6 +522,8 @@ struct FieldAsk
     float y{0.0f};
     float radius{FIELD_WALK_YARDS};  // TopFields: centres within this many yards
     std::uint8_t level{1};
+    std::uint8_t team{0};             // 0 Alliance, 1 Horde
+    DeadlyAt const* deadly{nullptr};  // questing-2 QS16b: the ground at the rows; null: nothing is deadly
     float stayMinutes{10.0f};
     float runSpeed{0.0f};  // yards per second; 0: Circuit::DEFAULT_RUN_SPEED
     float caution{1.0f};   // the planner's caution weight; 1 is neutral
@@ -536,10 +534,10 @@ struct FieldAsk
 
 struct NeedOffer
 {
-    std::uint32_t need{0};    // into the needs
-    float targets{0.0f};      // what stands plus what respawns in the stay, times the chance, within reach
-    float credits{0.0f};      // capped by the count left and by what one bot does in the stay
-    bool beyondReach{false};  // a row of it was left out: its creatures lie too far above the bot
+    std::uint32_t need{0};  // into the needs
+    float targets{0.0f};    // what stands plus what respawns in the stay, times the chance, within reach
+    float credits{0.0f};    // capped by the count left and by what one bot does in the stay
+    bool deadly{false};     // a row of it was left out: awareness calls the row's place deadly for the bot
 };
 
 struct Offer
@@ -555,17 +553,12 @@ struct Offer
 
 namespace Detail
 {
-inline float MiddleLevel(FieldRow const& row)
+// A row the bot is not sent to (questing-2 QS16b, DP.23): awareness calls the ground at its point deadly for the bot's
+// level and side, at the row's own height (a wrong height would read quiet). Asked of every row, an ender's too: the
+// ground is the place's, not the creature's level
+inline bool DeadlyRow(FieldRow const& row, std::uint32_t mapId, FieldAsk const& ask)
 {
-    return (static_cast<float>(row.minLevel) + static_cast<float>(row.maxLevel)) / 2.0f;
-}
-
-// A row the bot works: an object, or creatures whose level alone keeps the weighted risk at or below the refusal. Not
-// asked of a hand-in's ender: a friendly creature, often far above the quest's level (a camp's marshal)
-inline bool WithinReach(FieldRow const& row, FieldAsk const& ask)
-{
-    float const above = std::max(MiddleLevel(row) - static_cast<float>(ask.level), 0.0f);
-    return row.kind == FieldKind::Object || above * Goals::RISK_PER_LEVEL_ABOVE * ask.caution <= Goals::RISK_REFUSE;
+    return Deadly(ask.deadly, {mapId, row.x, row.y, row.z}, ask.level, ask.team);
 }
 
 inline FieldRow const* FindRow(FieldMap const& map, std::uint64_t cell, FieldKind kind, std::uint32_t entry)
@@ -578,12 +571,6 @@ inline FieldRow const* FindRow(FieldMap const& map, std::uint64_t cell, FieldKin
 }
 
 inline float CentreOf(std::int32_t cell) { return (static_cast<float>(cell) + 0.5f) * FIELD_CELL_YARDS; }
-
-// Whether the level alone keeps the weighted risk at or below the refusal (WithinReach's rule)
-inline bool LevelWithinReach(float above, FieldAsk const& ask)
-{
-    return std::max(above, 0.0f) * Goals::RISK_PER_LEVEL_ABOVE * ask.caution <= Goals::RISK_REFUSE;
-}
 
 // Whether one of the need's places lies in the field around the centre cell (its cell or a neighbour)
 inline bool PlaceInField(Need const& need, std::uint32_t mapId, std::int32_t cellX, std::int32_t cellY)
@@ -602,10 +589,10 @@ inline bool PlaceInField(Need const& need, std::uint32_t mapId, std::int32_t cel
 
 // The field around a centre cell for the needs and a stay: per need the targets of its entries there plus those that
 // respawn in the stay, times the chance, capped by the count left and by the stay over the need's seconds (a need
-// worked at its places: its count left when a place lies in the field); the worth per minute; and the risk inputs: how
-// far the needed creatures (rows within reach) and the cells' other hostile creatures (the lowest of each cell) lie
-// above the bot, and the larger of the two elite shares. WQ17b: a cell beyond reach without a needed row beyond reach
-// and with a small share of the field's hostiles (a lone rare) adds them to the elite share and not to the level
+// worked at its places: its count left when a place lies in the field); the worth per minute; and the risk input: the
+// larger of the needed creatures' and the cells' hostiles' elite shares. Questing-2 QS16b (DP.23): a row on ground
+// awareness calls deadly for the bot is left out; the level is no risk of its own (the quest's colour, QS.6, and
+// awareness's ground judge it). A need worked at its places is not judged: its places have no height
 inline Offer FieldOffer(FieldMap const& map, std::span<Need const> needs, std::uint64_t centre, FieldAsk const& ask)
 {
     Offer offer;
@@ -624,11 +611,8 @@ inline Offer FieldOffer(FieldMap const& map, std::span<Need const> needs, std::u
         for (std::int32_t dy = -1; dy <= 1; ++dy)
             if (FieldCell const* cell = map.Cell(FieldCellKey(mapId, cellX + dx, cellY + dy)))
                 cells[cellCount++] = cell;
-    float const level = static_cast<float>(ask.level);
-    float neededAbove = 0.0f;
     float neededSpawns = 0.0f;
     float neededElites = 0.0f;
-    std::array<bool, 9> neededBeyond{};  // a cell holds a needed creature row beyond the bot's reach
     for (std::uint32_t i = 0; i < needs.size(); ++i)
     {
         Need const& need = needs[i];
@@ -656,17 +640,15 @@ inline Offer FieldOffer(FieldMap const& map, std::span<Need const> needs, std::u
                 if (!row)
                     continue;
                 found = true;
-                if (!atNpc && !Detail::WithinReach(*row, ask))
+                if (Detail::DeadlyRow(*row, mapId, ask))
                 {
-                    one.beyondReach = true;
-                    neededBeyond[c] = neededBeyond[c] || need.left > 0;
+                    one.deadly = true;
                     continue;
                 }
                 float const respawns = row->medianRespawn ? stay / static_cast<float>(row->medianRespawn) : 0.0f;
                 one.targets += row->weight * (1.0f + respawns) * source.chance;
                 if (row->kind == FieldKind::Creature && !atNpc && need.left)
                 {
-                    neededAbove = std::max(neededAbove, Detail::MiddleLevel(*row) - level);
                     neededSpawns += static_cast<float>(row->spawns);
                     neededElites += static_cast<float>(row->elites);
                 }
@@ -677,25 +659,13 @@ inline Offer FieldOffer(FieldMap const& map, std::span<Need const> needs, std::u
         offer.worth += one.credits * need.worthPerCredit;
         offer.needs.push_back(one);
     }
-    float othersAbove = 0.0f;
     float hostiles = 0.0f;
     float hostileElites = 0.0f;
     for (std::size_t c = 0; c < cellCount; ++c)
+    {
         hostiles += static_cast<float>(cells[c]->hostiles);
-    for (std::size_t c = 0; c < cellCount; ++c)
-        if (cells[c]->hostiles)
-        {
-            float const above = static_cast<float>(cells[c]->hostileMinLevel) - level;
-            float const count = static_cast<float>(cells[c]->hostiles);
-            if (!neededBeyond[c] && !Detail::LevelWithinReach(above, ask) && count <= FEW_HOSTILES_SHARE * hostiles)
-            {
-                hostileElites += count;
-                continue;
-            }
-            othersAbove = std::max(othersAbove, above);
-            hostileElites += static_cast<float>(cells[c]->hostileElites);
-        }
-    offer.risk.levelsAbove = std::max({0.0f, neededAbove, othersAbove});
+        hostileElites += static_cast<float>(cells[c]->hostileElites);
+    }
     offer.risk.eliteShare = std::max(neededSpawns > 0.0f ? neededElites / neededSpawns : 0.0f,
                                      hostiles > 0.0f ? hostileElites / hostiles : 0.0f);
     offer.worthPerMinute = offer.worth * ask.crowd / ask.stayMinutes;
@@ -718,15 +688,17 @@ struct Missing
 
 struct Ranking
 {
-    std::vector<Ranked> fields;    // best first; ties by centre cell
-    std::vector<Missing> noField;  // every need no ranked field gives a credit, with why
-    std::uint32_t considered{0};   // centres priced
-    std::uint32_t refused{0};      // of them refused for risk
+    std::vector<Ranked> fields;         // best first; ties by centre cell
+    std::vector<Missing> noField;       // every need no ranked field gives a credit, with why
+    std::uint32_t considered{0};        // centres priced
+    std::uint32_t refused{0};           // of them refused for risk
+    std::vector<std::uint64_t> deadly;  // QS16b: the centres priced with a needed row left for deadly ground
 };
 
 // The fields whose centre lies within the radius of the bot, ranked by worth over walk plus stay (straight yards at run
-// speed), scaled by the planner's risk term and refused above it; a need no ranked field gives a credit is in the list
-// with its reason. Centres: the cells of every needed entry's rows on the map and their neighbours
+// speed), scaled by the planner's risk term and refused above it, without the rows on deadly ground (FieldOffer); a
+// need no ranked field gives a credit is in the list with its reason. Centres: the cells of every needed entry's rows
+// on the map and their neighbours
 inline Ranking TopFields(FieldMap const& map, std::span<Need const> needs, FieldAsk const& ask)
 {
     Ranking ranking;
@@ -781,8 +753,14 @@ inline Ranking TopFields(FieldMap const& map, std::span<Need const> needs, Field
     {
         Offer offer = FieldOffer(map, needs, centre, ask);
         ++ranking.considered;
+        bool deadly = false;
         for (NeedOffer const& one : offer.needs)
-            risky[one.need] |= one.beyondReach ? 1 : 0;
+        {
+            risky[one.need] |= one.deadly ? 1 : 0;
+            deadly = deadly || one.deadly;
+        }
+        if (deadly)
+            ranking.deadly.push_back(centre);
         if (!(offer.worth > 0.0f))
             continue;
         float const weighted = Goals::RawRisk(offer.risk, ask.groupSize) * ask.caution;

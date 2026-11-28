@@ -9,7 +9,8 @@
 // plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones (CircuitWeights{}),
 // the caution weight 1.
 // Build (Git Bash, module root):
-//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel tests/quest-fields-selftest.cpp
+//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
+//     tests/quest-fields-selftest.cpp
 
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "DangerRules.h"
 #include "QuestFields.h"
 #include "QuestTakeFixture.h"
 
@@ -55,6 +57,16 @@ constexpr std::uint32_t FIRST_ORDINARY = 1200;  // WQ17b: ordinary hostiles adde
 constexpr std::uint8_t HUMAN = 1;               // a race of each side
 constexpr std::uint8_t ORC = 2;
 constexpr float SLACK = 1.0e-4f;  // relative slack of float comparisons
+
+// Questing-2 QS16b: a generated danger store, a stand-in for awareness's ground: one 25-yard cell in four (by the cell
+// and the side) is deadly below level 40. NO_DANGER: an empty one
+DeadlyAt const GENERATED_DEADLY = [](Place const& place, std::uint8_t level, std::uint8_t side)
+{
+    int const cx = static_cast<int>(std::floor(place.x / 25.0f));
+    int const cy = static_cast<int>(std::floor(place.y / 25.0f));
+    return ((cx * 7 + cy * 13 + side) % 4 + 4) % 4 == 0 && level < 40;
+};
+DeadlyAt const NO_DANGER;
 
 int passed = 0;
 int failed = 0;
@@ -500,10 +512,8 @@ float Weighted(Goals::RiskInput const& risk, FieldAsk const& ask)
     return Goals::RawRisk(risk, ask.groupSize) * ask.caution;
 }
 
-// Whether a row of a needed entry in the field lies within the bot's reach, worked out again: an object, or a creature
-// whose middle level alone keeps the weighted risk at or below the refusal
-bool AnyNeededWithinReach(FieldMap const& map, std::vector<Need> const& needs, std::uint64_t centre,
-                          FieldAsk const& ask)
+// Whether a row of a needed entry in the field lies on ground the ask's danger does not call deadly, worked out again
+bool AnyNeededSafe(FieldMap const& map, std::vector<Need> const& needs, std::uint64_t centre, FieldAsk const& ask)
 {
     std::int32_t const cellX = FieldCellXOf(centre);
     std::int32_t const cellY = FieldCellYOf(centre);
@@ -518,11 +528,7 @@ bool AnyNeededWithinReach(FieldMap const& map, std::vector<Need> const& needs, s
                     {
                         if (source.kind != row.kind || source.entry != row.entry)
                             continue;
-                        float const above =
-                            (static_cast<float>(row.minLevel) + static_cast<float>(row.maxLevel)) / 2.0f -
-                            static_cast<float>(ask.level);
-                        if (row.kind == FieldKind::Object || need.kind == NeedKind::HandIn ||
-                            std::max(above, 0.0f) * Goals::RISK_PER_LEVEL_ABOVE * ask.caution <= Goals::RISK_REFUSE)
+                        if (!Deadly(ask.deadly, {FieldMapOf(centre), row.x, row.y, row.z}, ask.level, ask.team))
                             return true;
                     }
                 }
@@ -542,7 +548,7 @@ void GeneratedLogs(std::uint32_t seed)
     Invariant finite{"every field's worth is finite and not negative, every ranked value finite and above 0"};
     Invariant spawnsUp{"more spawns of a needed entry never lower a field's worth or its ranked value"};
     Invariant walkUp{"a longer walk never raises a field's ranked value"};
-    Invariant refuse{"a field whose needed targets all lie above the refuse level is never ranked"};
+    Invariant refuse{"a field refused for risk, or whose needed rows all lie on deadly ground, is never ranked"};
     Invariant same{"the same input gives the same output (twice, and from spawns in another order)"};
     Invariant covered{"every need has a field within the radius or is in the no-field list, never both or lost"};
     Invariant sorted{"the fields are sorted by worth over walk and stay, ties by cell"};
@@ -588,6 +594,18 @@ void GeneratedLogs(std::uint32_t seed)
         }
 
         Ranking const ranking = TopFields(w.map, needs, ask);
+        // QS16b: over a generated danger store no field is ranked whose every needed row lies on deadly ground; an
+        // empty store changes nothing
+        FieldAsk guarded = ask;
+        guarded.deadly = &GENERATED_DEADLY;
+        for (Ranked const& field : TopFields(w.map, needs, guarded).fields)
+            refuse.Note(Weighted(field.offer.risk, guarded) <= Goals::RISK_REFUSE &&
+                            AnyNeededSafe(w.map, needs, field.offer.centre, guarded),
+                        logIndex, "a field on deadly ground ranked");
+        FieldAsk quiet = ask;
+        quiet.deadly = &NO_DANGER;
+        refuse.Note(RankingText(TopFields(w.map, needs, quiet)) == RankingText(ranking), logIndex,
+                    "an empty danger store changed the ranking");
         ranked += ranking.fields.size();
         missing += ranking.noField.size();
         for (Missing const& m : ranking.noField)
@@ -637,9 +655,9 @@ void GeneratedLogs(std::uint32_t seed)
             finite.Note(std::isfinite(offer.worth) && offer.worth >= 0.0f && std::isfinite(field.value) &&
                             field.value > 0.0f && std::isfinite(field.walkMinutes),
                         logIndex, "field worth or value");
-            refuse.Note(Weighted(offer.risk, ask) <= Goals::RISK_REFUSE &&
-                            AnyNeededWithinReach(w.map, needs, offer.centre, ask),
-                        logIndex, "a refused field ranked");
+            refuse.Note(
+                Weighted(offer.risk, ask) <= Goals::RISK_REFUSE && AnyNeededSafe(w.map, needs, offer.centre, ask),
+                logIndex, "a refused field ranked");
             if (f >= 3)
                 continue;
 
@@ -916,34 +934,84 @@ void Colours()
           "colours: an orange quest's worth is 0.3 of its size at the bot's level; no bot level, the quest's own XP");
 }
 
-// Needed targets far above the bot: never ranked, listed as too risky; a little above: ranked at a lower worth
-void TooHigh()
+// Questing-2 QS16b (DP.23): needed targets on ground awareness calls deadly for the bot (DangerRules over a one-row
+// store, as Awareness::GroundAt judges it) are never ranked and are listed too risky; the same field ten levels later,
+// for the other side or without a danger store is ranked. The level is no risk of its own: targets 5 levels above the
+// bot on quiet ground are ranked at full value
+void DeadlyGround()
 {
     constexpr std::uint32_t HIGH = 310;
     constexpr std::uint32_t ABOVE = 311;
     std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, HIGH, 0, 0, 5, 30, 30, 300);
+    AddSpawns(spawns, HIGH, 0, 0, 5, 20, 20, 300);
     AddSpawns(spawns, ABOVE, 5, 5, 5, 15, 15, 300);
     QuestIndex const index = FixedIndex({MakeQuest(60, 500, {MakeObjective(ObjectiveKind::Kill, HIGH, 5, 0)}),
                                          MakeQuest(61, 500, {MakeObjective(ObjectiveKind::Kill, ABOVE, 5, 0)})},
                                         SourceGather{});
     std::vector<QuestSlot> const log = {{60, 0, {}}, {61, 0, {}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
-    FieldAsk ask;
-    ask.x = Mid(2);
-    ask.y = Mid(2);
-    ask.level = 10;
-    ask.stayMinutes = 10.0f;
-    Ranking const ranking = TopFields(FieldMap::Build(spawns), needs, ask);
-    bool highRanked = false;
-    for (Ranked const& field : ranking.fields)
-        for (NeedOffer const& one : field.offer.needs)
-            highRanked = highRanked || (one.need == 0 && one.credits > 0.0f);
-    Check(!highRanked && ranking.noField.size() == 1 && ranking.noField[0].need == 0 &&
-              ranking.noField[0].why == NoField::TooRisky,
-          "targets 20 levels above the bot: never ranked, listed too risky");
-    Ranked const* above = FindField(ranking, FieldCellKey(MAP_A, 5, 5));
-    Check(above && Near(above->riskFactor, 1.0 / 1.75), "targets 5 levels above: ranked at 1 / (1 + 5 x 0.15)");
+    FieldMap const map = FieldMap::Build(spawns);
+
+    // The store: five level-20 creatures in the 25-yard cell of the needed row, for the Alliance only
+    FieldRow const* row = QuestFields::Detail::FindRow(map, FieldCellKey(MAP_A, 0, 0), FieldKind::Creature, HIGH);
+    DangerRules::Row danger;
+    danger.map = static_cast<std::uint16_t>(MAP_A);
+    danger.cx = static_cast<std::int16_t>(std::floor(row ? row->x / DangerRules::CELL_YARDS : 0.0f));
+    danger.cy = static_cast<std::int16_t>(std::floor(row ? row->y / DangerRules::CELL_YARDS : 0.0f));
+    danger.side = 0;
+    danger.value.zLo = -5;
+    danger.value.zHi = 5;
+    danger.value.facts.level[static_cast<std::size_t>(AwarenessRules::Rank::Normal)] = 20;
+    danger.value.facts.count[static_cast<std::size_t>(AwarenessRules::Rank::Normal)] = 5;
+    DangerRules::BuildRow build;
+    build.build = "qs16b";
+    build.cellYards = DangerRules::CELL_YARDS;
+    build.heightReachYards = DangerRules::HEIGHT_REACH_YARDS;
+    build.rowCount = 1;
+    build.maxLayers = 1;
+    DangerRules::Known known;
+    std::string const refusal = DangerRules::Assemble({build}, {danger}, known);
+    DeadlyAt const deadly = [&known](Place const& place, std::uint8_t level, std::uint8_t side)
+    {
+        return DangerRules::GroundOfPlace(&known, {place.map, place.x, place.y, place.z}, side, level) ==
+               DangerRules::Ground::Deadly;
+    };
+    Place const at = row ? Place{MAP_A, row->x, row->y, row->z} : Place{};
+    Check(row && refusal.empty() && deadly(at, 10, 0) && !deadly(at, 20, 0) && !deadly(at, 10, 1),
+          "deadly ground: the store calls the row's place deadly for an Alliance bot of level 10, not of 20 or the "
+          "Horde");
+
+    auto const ranked = [&](std::uint8_t level, std::uint8_t team, DeadlyAt const* with, Ranking& ranking)
+    {
+        FieldAsk ask;
+        ask.x = Mid(2);
+        ask.y = Mid(2);
+        ask.level = level;
+        ask.team = team;
+        ask.deadly = with;
+        ask.stayMinutes = 10.0f;
+        ranking = TopFields(map, needs, ask);
+        bool high = false;
+        for (Ranked const& field : ranking.fields)
+            for (NeedOffer const& one : field.offer.needs)
+                high = high || (one.need == 0 && one.credits > 0.0f);
+        return high;
+    };
+    Ranking low;
+    Ranking later;
+    Ranking horde;
+    Ranking none;
+    bool const lowRanked = ranked(10, 0, &deadly, low);
+    Check(
+        !lowRanked && low.noField.size() == 1 && low.noField[0].need == 0 && low.noField[0].why == NoField::TooRisky &&
+            !low.deadly.empty(),
+        "deadly ground: the field of targets on it is not offered at level 10, listed too risky, its centres counted");
+    Check(ranked(20, 0, &deadly, later) && later.deadly.empty(),
+          "deadly ground: the same field ten levels later is offered");
+    Check(ranked(10, 1, &deadly, horde) && ranked(10, 0, nullptr, none),
+          "deadly ground: the same field for the other side, and without a danger store (no level rule), is offered");
+    Ranked const* above = FindField(low, FieldCellKey(MAP_A, 5, 5));
+    Check(above && Near(above->riskFactor, 1.0), "targets 5 levels above on quiet ground: ranked at full value");
 }
 
 // Explore and talk need no field; a refused quest gives no need; a ready quest is a hand-in at its ender
@@ -1039,8 +1107,9 @@ void Steps()
           "steps: the take 100 at the giver");
 }
 
-// WQ17b, the replay's moments 22 and 29: a level-26 rare alone in a cell beside a level-12 field no longer closes it
-// and counts to the elite share; a camp of level-20 elites beside the field still closes it
+// WQ17b, the replay's moments 22 and 29: a level-26 rare alone in a cell beside a level-12 field does not close it.
+// QS16b: the level is no risk of its own (the ground is awareness's), so the rare adds nothing and a camp of level-20
+// elites beside the field weighs by its elite share alone
 void LoneRare()
 {
     constexpr std::uint32_t BOAR = 330;  // needed, level 11-12
@@ -1064,9 +1133,9 @@ void LoneRare()
     std::uint64_t const centre = FieldCellKey(MAP_A, 0, 0);
     FieldMap const lone = FieldMap::Build(spawns);
     Offer const open = FieldOffer(lone, needs, centre, ask);
-    Check(open.risk.levelsAbove == 0.0f && Near(open.risk.eliteShare, 1.0 / 17.0) &&
-              Weighted(open.risk, ask) <= Goals::RISK_REFUSE && FindField(TopFields(lone, needs, ask), centre),
-          "a level-26 rare alone beside a level-12 field: the field open, the rare one of 17 in its elite share");
+    Check(
+        open.risk.levelsAbove == 0.0f && open.risk.eliteShare == 0.0f && FindField(TopFields(lone, needs, ask), centre),
+        "a level-26 rare alone beside a level-12 field: the field open at no risk");
     std::vector<FieldSpawn> camp = spawns;
     for (std::pair<std::int32_t, std::int32_t> const& cell :
          {std::make_pair(1, 0), std::make_pair(1, -1), std::make_pair(0, 1)})
@@ -1078,8 +1147,10 @@ void LoneRare()
     }
     FieldMap const guarded = FieldMap::Build(camp);
     Offer const closed = FieldOffer(guarded, needs, centre, ask);
-    Check(Weighted(closed.risk, ask) > Goals::RISK_REFUSE && !FindField(TopFields(guarded, needs, ask), centre),
-          "a camp of fifteen level-20 elites beside the field: still refused");
+    Ranked const* camped = FindField(TopFields(guarded, needs, ask), centre);
+    Check(closed.risk.levelsAbove == 0.0f && Near(closed.risk.eliteShare, 15.0 / 32.0) && camped &&
+              Near(camped->riskFactor, 1.0 / (1.0 + 15.0 / 32.0)),
+          "a camp of fifteen level-20 elites beside the field: ranked at its elite share, no level term");
 }
 
 // WQ17b: an explore with a place in the index gets a field there and no gap, one without stays a named gap; the takes
@@ -1455,7 +1526,7 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MomentTen();
     TwoSources();
-    TooHigh();
+    DeadlyGround();
     Colours();
     Kinds();
     GeneratedLogs(seed);

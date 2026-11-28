@@ -30,6 +30,10 @@ namespace Planner
 {
 class UpkeepIndex;
 
+// Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
+// the planner's DeadlyAt (questing-2 QS16b)
+bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side);
+
 // The published data a circuit job reads, taken on the calling thread with the core's grey level difference
 struct CircuitData
 {
@@ -45,6 +49,7 @@ struct CircuitData
     {
         CircuitContext context;
         context.travel = std::move(travel);
+        context.deadly = DeadlyByAwareness;
         context.quests = quests.get();
         context.indexes = indexes.get();
         context.stats = stats.get();

@@ -20,6 +20,7 @@
 #include <unordered_set>
 #include <variant>
 
+#include "Awareness.h"
 #include "BotKind.h"
 #include "Chat.h"
 #include "ClassQuestJoin.h"
@@ -926,6 +927,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
 }
 
 }  // namespace
+
+bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side)
+{
+    return Awareness::GroundAt(place.map, place.x, place.y, place.z, level, side ? TEAM_HORDE : TEAM_ALLIANCE) ==
+           DangerRules::Ground::Deadly;
+}
 
 CircuitData CircuitDataNow()
 {

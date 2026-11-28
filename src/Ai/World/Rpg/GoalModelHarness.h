@@ -930,6 +930,25 @@ inline void Outlevelled(std::vector<Check>& checks)
             listed.hubs.front().travelMinutes < listed.hubs.back().travelMinutes,
         "hubs " + CampNames(world, hubs));
 
+    // Questing-2 QS16b (DP.23): Westfall's first hub on ground awareness calls deadly below level 17 (a stand-in for
+    // Awareness::GroundAt) is not offered at 16, its zone's second hub stands for Westfall; at 17 it is offered again
+    auto const& w1 = world.indexes.hubs[world.hubs[W1_CAMP]];
+    CircuitContext guarded = context;
+    guarded.deadly = [&w1](Place const& place, std::uint8_t level, std::uint8_t)
+    { return place.map == w1.mapId && place.x == w1.x && place.y == w1.y && level < 17; };
+    auto const has = [](std::vector<std::uint32_t> const& hubs, std::uint32_t hub)
+    { return std::find(hubs.begin(), hubs.end(), hub) != hubs.end(); };
+    Situation deadlyLow = live;
+    std::vector<std::uint32_t> const left = Filled(outlevelled, guarded, deadlyLow);
+    Situation deadlyLater = live;
+    std::vector<std::uint32_t> const back = Filled(Bot(17, FLUSH), guarded, deadlyLater);
+    Add(checks,
+        "next zones (QS16b): a hub on deadly ground is not offered, its zone's next hub is; once the level "
+        "allows it, it is",
+        !has(left, world.hubs[W1_CAMP]) && has(left, world.hubs[W2_CAMP]) && deadlyLow.routeGaps.deadly == 1 &&
+            has(back, world.hubs[W1_CAMP]) && deadlyLater.routeGaps.deadly == 0,
+        "at 16 " + CampNames(world, left) + ", at 17 " + CampNames(world, back));
+
     Situation beyond = live;
     std::vector<std::uint32_t> const past = Filled(Bot(40, FLUSH), context, beyond);
     GoalPlan const nowhere = PlanGoals(TakeFixture::Answered(Bot(40, FLUSH), context), context, Reserved(live, 40));

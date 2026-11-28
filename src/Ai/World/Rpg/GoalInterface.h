@@ -842,6 +842,7 @@ struct BotGoals
     Run run;                                             // the current goal's run (the stall rule)
     std::optional<Stalled> stalled;                      // keys blocked: no progress, or a refused start
     bool circuitLogged{false};                           // this plan's circuit rows are written
+    std::uint32_t dangerLoggedMs{0};                     // the last quest_field danger rows (QS16b, once a minute)
     bool inFallback{false};                              // the status is the idle step's fallback (NoteFallback)
     bool jobOut{false};            // a job is out; Submit drops an older one, so its result is the one
     std::uint32_t idleSinceMs{0};  // waiting for a plan since; 0 = not waiting

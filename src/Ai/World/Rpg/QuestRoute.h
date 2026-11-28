@@ -72,8 +72,9 @@ struct Ask
     float y{0.0f};
     std::uint8_t level{1};
     std::uint8_t team{0};
-    float runSpeed{0.0f};  // yards per second; 0: Circuit::DEFAULT_RUN_SPEED
-    float caution{1.0f};   // the planner's caution weight; 1 is neutral
+    DeadlyAt const* deadly{nullptr};  // questing-2 QS16b: awareness's ground at the fields' rows; null: none deadly
+    float runSpeed{0.0f};             // yards per second; 0: Circuit::DEFAULT_RUN_SPEED
+    float caution{1.0f};              // the planner's caution weight; 1 is neutral
     std::uint8_t groupSize{0};
     std::span<std::uint32_t const> givenUp;  // sorted: the bot's given-up quests, which give no need (WQ34)
     float stayMinutes{STAY_MINUTES};
@@ -115,6 +116,7 @@ struct Plan
     std::vector<FarGap> gaps;    // each refused far field once
     std::uint32_t walkCalls{0};  // the walk function's calls, at most the ask's budget
     std::uint32_t capped{0};     // needs whose far fields the spent budget left unpriced, summed over the stops
+    std::uint32_t deadly{0};     // QS16b: the field centres priced with a needed row on deadly ground, each once
 };
 
 // A field as a stop from where the bot then is
@@ -156,6 +158,8 @@ inline QuestFields::FieldAsk AskAt(Ask const& ask, float x, float y)
     from.y = y;
     from.radius = ask.radius;
     from.level = ask.level;
+    from.team = ask.team;
+    from.deadly = ask.deadly;
     from.stayMinutes = ask.stayMinutes;
     from.runSpeed = ask.runSpeed;
     from.caution = ask.caution;
@@ -358,9 +362,11 @@ inline void PriceFar(Walks& walks, Log const& log, float x, float y, std::vector
 // The candidates for the next stop from a point: TopFields' fields of the log as it then is, priced as stops, best
 // first (ties by centre cell). None whose centre is a closed cell or a neighbour of one, or a cell the route used.
 // With the route's walks (WQ17d): the fields beyond the radius join for the needs no near candidate serves
-// (Detail::PriceFar), and no field the walk function found no way to
+// (Detail::PriceFar), and no field the walk function found no way to. deadly, when given, collects the centres priced
+// with a needed row left for deadly ground (QS16b)
 inline std::vector<Candidate> Priced(FieldMap const& map, Log const& log, Ask const& ask, float x, float y,
-                                     std::span<std::uint64_t const> used = {}, Detail::Walks* walks = nullptr)
+                                     std::span<std::uint64_t const> used = {}, Detail::Walks* walks = nullptr,
+                                     std::vector<std::uint64_t>* deadly = nullptr)
 {
     bool const withFar = walks && walks->On();
     QuestFields::FieldAsk from = Detail::AskAt(ask, x, y);
@@ -371,6 +377,8 @@ inline std::vector<Candidate> Priced(FieldMap const& map, Log const& log, Ask co
     std::vector<std::uint8_t> served(log.needs.size(), 0);
     Circuit::Point const here{x, y, 0.0f};
     QuestFields::Ranking const ranking = QuestFields::TopFields(map, log.needs, from);
+    if (deadly)
+        deadly->insert(deadly->end(), ranking.deadly.begin(), ranking.deadly.end());
     for (QuestFields::Ranked const& field : ranking.fields)
     {
         std::uint64_t const centre = field.offer.centre;
@@ -476,11 +484,12 @@ inline Plan Build(FieldMap const& map, QuestIndex const& index, std::span<QuestF
     walks.walk = &ask.walk;
     walks.budget = ask.walkBudget;
     std::vector<std::uint64_t> used;
+    std::vector<std::uint64_t> deadly;
     float x = ask.x;
     float y = ask.y;
     while (plan.stops.size() < ask.maxStops && plan.minutes < ask.horizonMinutes)
     {
-        std::vector<Candidate> const priced = Priced(map, log, ask, x, y, used, &walks);
+        std::vector<Candidate> const priced = Priced(map, log, ask, x, y, used, &walks, &deadly);
         if (priced.empty())
             break;
         Candidate const* next = plan.stops.empty() ? Detail::AtHand(map, log, ask, priced) : nullptr;
@@ -502,6 +511,8 @@ inline Plan Build(FieldMap const& map, QuestIndex const& index, std::span<QuestF
     plan.gaps = std::move(walks.gaps);
     plan.walkCalls = walks.calls;
     plan.capped = walks.capped;
+    std::sort(deadly.begin(), deadly.end());
+    plan.deadly = static_cast<std::uint32_t>(std::unique(deadly.begin(), deadly.end()) - deadly.begin());
     return plan;
 }
 }  // namespace Route

@@ -678,12 +678,13 @@ struct RiskInput
 struct RoutePlan
 {
     std::vector<QuestOrder> orders;
-    float worth{0.0f};           // the stops' worth, in the circuit's value units
-    float minutes{0.0f};         // the walks and the stays
-    RiskInput risk;              // of the first stop's field
-    std::uint32_t walkCalls{0};  // the route searches it asked
-    std::uint32_t gaps{0};       // far fields the search found no way to
-    std::uint32_t capped{0};     // needs whose far fields the job's searches left unpriced
+    float worth{0.0f};              // the stops' worth, in the circuit's value units
+    float minutes{0.0f};            // the walks and the stays
+    RiskInput risk;                 // of the first stop's field
+    std::uint32_t walkCalls{0};     // the route searches it asked
+    std::uint32_t gaps{0};          // far fields the search found no way to
+    std::uint32_t capped{0};        // needs whose far fields the job's searches left unpriced
+    std::uint32_t deadlyFields{0};  // QS16b: field centres priced with a needed row on deadly ground (Route::Plan)
 };
 
 // What builds the route for PlanGoals: GoalRoute.h's over the job's field map
@@ -1797,8 +1798,9 @@ inline void FillFromIndexes(Snapshot const& bot, CircuitContext const& context, 
 
     QuestIndex const& quests = *context.quests;
     Place const& at = bot.position;
-    std::vector<std::uint32_t> zones;  // offered
-    std::vector<std::uint32_t> tried;  // a zone once per hub of it asked without a route
+    std::vector<std::uint32_t> zones;   // offered
+    std::vector<std::uint32_t> tried;   // a zone once per hub of it asked without a route
+    std::vector<std::uint32_t> deadly;  // hubs left for their deadly ground (questing-2 QS16b), each counted once
     std::size_t asks = 0;
     std::size_t ownMap = 0;
     std::size_t otherMap = 0;
@@ -1822,6 +1824,15 @@ inline void FillFromIndexes(Snapshot const& bot, CircuitContext const& context, 
         option.hub = hub->index;
         option.zone = camp.zoneId;
         option.place = {record.mapId, record.x, record.y, record.z};
+        // A hub whose own ground awareness calls deadly for the bot is not offered (DP.23); the zone's next hub may be
+        if (std::find(deadly.begin(), deadly.end(), hub->index) != deadly.end())
+            return true;
+        if (Deadly(&context.deadly, option.place, bot.level, bot.team))
+        {
+            deadly.push_back(hub->index);
+            situation.routeGaps.NoteDeadly();
+            return true;
+        }
         if (context.travel)
         {
             if (asks >= NEXT_ZONE_ASKS)

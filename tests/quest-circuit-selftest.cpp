@@ -940,6 +940,18 @@ int main()
     riskyChain.expect.moveCamp = CampAt(quests, EASTERN, SENTINEL_HILL);
     Run(riskyChain, false);
 
+    // Questing-2 QS16b (DP.23): the same bot with Sentinel Hill's camp on ground awareness calls deadly for it (a
+    // stand-in for Awareness::GroundAt): no move goes there, and the plan counts the camp once
+    std::uint32_t const sentinelCamp = CampAt(quests, EASTERN, SENTINEL_HILL);
+    QuestCamp const& sentinel = quests.camps[sentinelCamp];
+    CircuitContext guarded = riskyChain.context;
+    guarded.deadly = [&sentinel](Place const& place, std::uint8_t level, std::uint8_t)
+    { return place.map == sentinel.mapId && place.x == sentinel.x && place.y == sentinel.y && level < 20; };
+    CircuitPlan const left = PlanCircuit(TakeFixture::Answered(riskyChain.bot, guarded), guarded);
+    Check(left.moveOn.camp != sentinelCamp && left.routeGaps.deadly == 1,
+          "goldshire-dry-risky-chain, Sentinel Hill on deadly ground: no move there (move camp " +
+              std::to_string(left.moveOn.camp) + ", deadly camps " + std::to_string(left.routeGaps.deadly) + ")");
+
     // The same chain with its objectives beyond FAR_YARDS of the givers, and without an area
     World const farWorld = ChainVariant(false);
     World const unplacedWorld = ChainVariant(true);

@@ -100,6 +100,7 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     ask.y = bot.position.y;
     ask.level = bot.level;
     ask.team = bot.team;
+    ask.deadly = &context.deadly;
     ask.runSpeed = model.runSpeed;
     ask.caution = model.cautionWeight;
     ask.groupSize = bot.groupSize;
@@ -137,6 +138,7 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     std::uint32_t const gaps = static_cast<std::uint32_t>(built.gaps.size());
     result.gaps = gaps - std::min(gaps, cappedWalks);
     result.capped = built.capped + cappedWalks;
+    result.deadlyFields = built.deadly;
     if (!built.stops.empty())
         result.risk =
             QuestFields::FieldOffer(map, needs, built.stops.front().order.cell, Route::Detail::AskAt(ask, ask.x, ask.y))

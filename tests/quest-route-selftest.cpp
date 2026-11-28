@@ -480,6 +480,8 @@ FieldAsk FieldAskOf(Route::Ask const& ask, float x, float y)
     from.y = y;
     from.radius = ask.radius;
     from.level = ask.level;
+    from.team = ask.team;
+    from.deadly = ask.deadly;
     from.stayMinutes = ask.stayMinutes;
     from.runSpeed = ask.runSpeed;
     from.caution = ask.caution;
@@ -1386,10 +1388,17 @@ void GoalRouteTakes()
               std::any_of(plan.ranked.options.begin(), plan.ranked.options.end(), IsRouteOption),
           "goal route: the field, then the hand-in and the take at their NPC, offered as the route's option: " +
               GoalText(plan.route, plan.ranked));
-    // The first stop's risk, for a bot half a level below the wolves' middle: a field without risk would prove nothing
+    // The first stop's risk, for a bot half a level below the wolves' middle, an elite hostile among the wolves
+    // (questing-2 QS16b: the elite share is a field's risk, the level none of its own): a field without risk would
+    // prove nothing
+    std::vector<FieldSpawn> eliteSpawns = spawns;
+    eliteSpawns.push_back(MakeSpawn(FieldKind::Creature, WOLF + 1000, MAP_A, Mid(0), Mid(0), 10, 10, true, 300));
+    eliteSpawns.back().elite = true;
+    auto const eliteMap = std::make_shared<FieldMap const>(FieldMap::Build(eliteSpawns));
     Snapshot low = bot;
     low.level = 9;
-    Goals::GoalPlan const lowPlan = Goals::PlanGoals(TakeFixture::Answered(low, context), context, situation, build);
+    Goals::GoalPlan const lowPlan =
+        Goals::PlanGoals(TakeFixture::Answered(low, context), context, situation, GoalRoute::Builder(eliteMap));
     bool const wolvesFirst = !lowPlan.route.orders.empty() && Expects(lowPlan.route.orders[0], 90, 0);
     FieldAsk fieldAsk;
     fieldAsk.mapId = MAP_A;
@@ -1398,15 +1407,15 @@ void GoalRouteTakes()
     fieldAsk.level = low.level;
     fieldAsk.stayMinutes = Route::STAY_MINUTES;
     fieldAsk.runSpeed = Goals::Prepare(low, situation).runSpeed;
-    Offer const offer = wolvesFirst ? FieldOffer(*map, Needs(index, low.quests, 0, Pricing{}, 1),
+    Offer const offer = wolvesFirst ? FieldOffer(*eliteMap, Needs(index, low.quests, 0, Pricing{}, 1),
                                                  lowPlan.route.orders[0].cell, fieldAsk)
                                     : Offer{};
     Goals::RiskInput const& risk = lowPlan.route.risk;
-    Check(wolvesFirst && offer.risk.levelsAbove > 0.0f && risk.levelsAbove == offer.risk.levelsAbove &&
+    Check(wolvesFirst && offer.risk.eliteShare > 0.0f && risk.levelsAbove == offer.risk.levelsAbove &&
               risk.eliteShare == offer.risk.eliteShare && risk.enemyShare == offer.risk.enemyShare &&
               risk.deaths == offer.risk.deaths,
-          "goal route: the plan carries the risk of its first stop's field (levels above " +
-              std::to_string(risk.levelsAbove) + ", the field's " + std::to_string(offer.risk.levelsAbove) +
+          "goal route: the plan carries the risk of its first stop's field (elite share " +
+              std::to_string(risk.eliteShare) + ", the field's " + std::to_string(offer.risk.eliteShare) +
               "): " + GoalText(lowPlan.route, lowPlan.ranked));
     Goals::Situation gaveUp = situation;
     gaveUp.givenUpQuests = {91};
