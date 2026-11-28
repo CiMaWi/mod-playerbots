@@ -136,6 +136,8 @@ struct Pricing
     std::span<std::pair<std::uint32_t, float> const> unlockBonus{};  // (quest, bonus XP), sorted
     float questItemShare{0.0f};  // questing WQ44: share of the general bag slots holding a quest item, 0 to 1
     std::uint8_t level{0};       // questing-2 QS.6: the bot's level, for the quests' colour; 0: no colour is asked
+    std::uint8_t race{0};        // QS5: the bot's race and class, for the follow-ups it may work; 0: not asked
+    std::uint8_t cls{0};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -146,15 +148,13 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
     return it != pricing.unlockBonus.end() && it->first == quest ? it->second : 0.0f;
 }
 
-// The quest's worth as the circuit prices it (Circuit's Value): its XP and money as the plan counts them for the bot
+// The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
-// by its colour
-inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing)
+// by its colour, and a share of the follow-up its reward opens in `index` (QS5)
+inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    float const reward = Take::RewardShare(quest, pricing.level);
-    float const bonus = UnlockBonusOf(pricing, quest.id) * Take::ColourShare(Take::ColourOf(quest, pricing.level));
-    return (static_cast<float>(quest.xpBase) * reward + bonus) * pricing.weights.xp +
-           static_cast<float>(std::max(quest.copperReward, 0)) * reward * pricing.weights.copper;
+    return Take::Worth(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
+                       pricing.weights.copper, [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
 }
 
 namespace Detail
@@ -331,9 +331,9 @@ struct QuestShares
     std::uint32_t credits{0};  // Detail::ObjectiveCredits
 };
 
-inline QuestShares SharesOf(QuestRecord const& quest, Pricing const& pricing)
+inline QuestShares SharesOf(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    float const worth = QuestWorth(quest, pricing);
+    float const worth = QuestWorth(quest, pricing, index);
     QuestShares shares;
     shares.credits = Detail::ObjectiveCredits(quest);
     shares.take = worth * TAKE_SHARE;
@@ -378,7 +378,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
         QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
         if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
             continue;
-        QuestShares const shares = SharesOf(*quest, pricing);
+        QuestShares const shares = SharesOf(*quest, pricing, index);
         if (slot.state & Circuit::SLOT_COMPLETE)
         {
             Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, Circuit::TURNIN_SECONDS, {}};
@@ -417,7 +417,7 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& quest, std::uint8_t team,
                                     Pricing const& pricing, std::optional<std::uint32_t> mapId = std::nullopt)
 {
-    Need need{quest.id, TAKE, NeedKind::Take, {}, 1, SharesOf(quest, pricing).take, TAKE_SECONDS, {}};
+    Need need{quest.id, TAKE, NeedKind::Take, {}, 1, SharesOf(quest, pricing, index).take, TAKE_SECONDS, {}};
     for (std::uint32_t const at : quest.givers)
     {
         if (at >= index.places.size())

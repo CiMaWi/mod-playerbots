@@ -1319,13 +1319,13 @@ private:
         bool const repair = known(repairer) && repairer.repairs && repairWanted &&
                             repairer.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES;
         // The craft queue counts only when the errand rules would take its station stop: its worth in copper above the
-        // detour of a trip of its own (WorldTravel::CollectOffers' test; WR14b run 2: a chosen craft errand whose stop
-        // the errand plan then refused as detour_not_worth)
+        // round trip of a trip of its own (WorldTravel::RoundTripCost, the most PlanTrip prices it by; WR14b run 2: a
+        // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
         CraftQueue const& queue = _situation.craft;
         bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
-                           queue.worth / _model.need.exchange > WorldTravel::DetourCost(rates, queue.walkMinutes) &&
+                           queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
         std::uint32_t const usedPercent = _bot.bagSlots ? (_bot.bagSlots - std::min(_bot.bagFree, _bot.bagSlots)) *
                                                               WorldTravel::PERCENT / _bot.bagSlots

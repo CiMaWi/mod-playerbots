@@ -200,7 +200,7 @@ void MirrorQuests(Player* watcher, Player* bot)
             continue;
 
         Planner::QuestRecord const* record = index ? index->Find(quest) : nullptr;
-        held.push_back({slot, quest, record ? Planner::QuestFields::QuestWorth(*record, {}) : 0.0f});
+        held.push_back({slot, quest, record ? Planner::QuestFields::QuestWorth(*record, {}, *index) : 0.0f});
     }
 
     if (held.size() > MAX_QUEST_LOG_SIZE)

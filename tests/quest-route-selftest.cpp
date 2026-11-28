@@ -1567,6 +1567,149 @@ void ItemsPreferFinishing()
           "bags full of quest items: the wolves that finish their quest first: " + RouteText(full));
 }
 
+// questing-2 QS5 (c): the valley and the next hub. Four quests are held in the valley (cells 0 and 1 of rows 0 and 1)
+// and four at the next hub (cell 5 of row 0, 500 yd off), each four kills of its own creature at the quest's level:
+// 3 in the valley, 6 at the hub. With `beside` the bot also holds quest 68 of the hub's level, whose kills are the
+// valley's first creature. The bot stands in the valley
+constexpr std::uint32_t HUB_CREATURE = 330;  // quest 60 + i kills creature 330 + i
+constexpr std::int32_t VALLEY_LEVEL = 3;
+constexpr std::int32_t HUB_LEVEL = 6;
+constexpr std::int32_t HUB_CELL = 5;
+constexpr std::uint32_t BESIDE_QUEST = 68;
+
+Fixed ValleyAndHub(std::uint8_t level, bool beside)
+{
+    Fixed f;
+    std::vector<FieldSpawn> spawns;
+    std::vector<QuestSlot> log;
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        bool const hub = i >= 4;
+        std::int32_t const questLevel = hub ? HUB_LEVEL : VALLEY_LEVEL;
+        std::uint8_t const mobLevel = static_cast<std::uint8_t>(questLevel);
+        AddSpawns(spawns, HUB_CREATURE + i, hub ? HUB_CELL : static_cast<std::int32_t>(i % 2),
+                  hub ? 0 : static_cast<std::int32_t>(i / 2), 8, mobLevel, mobLevel, 60);
+        QuestRecord quest = MakeQuest(60 + i, 250, {MakeObjective(ObjectiveKind::Kill, HUB_CREATURE + i, 4, 0)});
+        quest.level = questLevel;
+        f.index.quests.push_back(quest);
+        log.push_back({quest.id, 0, {}});
+    }
+    QuestRecord orange = MakeQuest(BESIDE_QUEST, 250, {MakeObjective(ObjectiveKind::Kill, HUB_CREATURE, 4, 0)});
+    orange.level = HUB_LEVEL;
+    f.index.quests.push_back(orange);
+    if (beside)
+        log.push_back({BESIDE_QUEST, 0, {}});
+    f.map = FieldMap::Build(spawns);
+    Pricing pricing;
+    pricing.level = level;
+    f.needs = Needs(f.index, log, 0, pricing, 1);
+    f.ask.mapId = MAP_A;
+    f.ask.x = Mid(0);
+    f.ask.y = Mid(0);
+    f.ask.level = level;
+    f.ask.pricing = pricing;
+    return f;
+}
+
+bool ExpectsAny(Route::Plan const& plan, std::uint32_t first, std::uint32_t last)
+{
+    for (Route::Stop const& stop : plan.stops)
+        for (QuestOrderNeed const& need : stop.order.expected)
+            if (need.quest >= first && need.quest <= last)
+                return true;
+    return false;
+}
+
+bool AtHub(QuestOrder const& order) { return NearCell(order.cell, FieldCellKey(MAP_A, HUB_CELL, 0)); }
+
+// Exit (QS5): round 3's level 3 bot with its four yellow quests in the valley stays there; the hub's orange quests,
+// alone in their field, get no stop, and the orange quest whose kills lie in the valley is done on the way, by a valley
+// stop. The same bot at level 7, the valley's quests green and the hub's yellow, moves on: its first stop is the hub
+void ValleyOrHub()
+{
+    Fixed const round3 = ValleyAndHub(3, true);
+    Route::Plan const stays = Route::Build(round3.map, round3.index, round3.needs, round3.ask);
+    std::printf("info: level 3 in the valley: %s\n", RouteText(stays).c_str());
+    bool allValley = true;
+    for (std::uint32_t quest = 60; quest < 64; ++quest)
+        allValley = allValley && ExpectsAny(stays, quest, quest);
+    bool besideInValley = false;
+    for (Route::Stop const& stop : stays.stops)
+        besideInValley = besideInValley || (!AtHub(stop.order) && Expects(stop.order, BESIDE_QUEST, 0));
+    Check(!stays.stops.empty() && !AtHub(stays.stops.front().order) && allValley && !ExpectsAny(stays, 64, 67),
+          "QS5: the level 3 bot works its four yellow valley quests and walks to none of the hub's orange ones");
+    Check(besideInValley, "QS5: an orange quest beside the yellow ones is done on the way, at a valley stop");
+
+    Fixed const later = ValleyAndHub(7, false);
+    Route::Plan const moves = Route::Build(later.map, later.index, later.needs, later.ask);
+    std::printf("info: level 7 in the valley: %s\n", RouteText(moves).c_str());
+    Check(!moves.stops.empty() && AtHub(moves.stops.front().order) && ExpectsAny(moves, 64, 67),
+          "QS5: with the valley's quests green and the hub's yellow the bot moves on: the hub is its first stop");
+}
+
+// QS5 (d): two equal yellow quests in two fields equally far, one opening a yellow follow-up: the opener's field comes
+// first. The share is one step deep, and a red follow-up adds nothing
+void ChainOpener()
+{
+    std::vector<FieldSpawn> spawns;
+    AddSpawns(spawns, 340, 3, 0, 8, 10, 10, 60);
+    AddSpawns(spawns, 341, -3, 0, 8, 10, 10, 60);
+    FieldMap const map = FieldMap::Build(spawns);
+    QuestIndex index;
+    auto const quest = [](std::uint32_t id, std::uint32_t creature, std::int32_t level, std::uint32_t next)
+    {
+        QuestRecord record = MakeQuest(id, 900, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        record.level = level;
+        record.nextInChain = next;
+        return record;
+    };
+    index.quests = {quest(70, 340, 10, 72), quest(71, 341, 10, 0),  quest(72, 340, 10, 0),  quest(73, 341, 10, 74),
+                    quest(74, 341, 16, 0),  quest(75, 341, 10, 76), quest(76, 341, 10, 77), quest(77, 341, 10, 0)};
+    Pricing pricing;
+    pricing.level = 10;
+    float const plain = QuestWorth(*index.Find(71), pricing, index);
+    Check(plain > 0.0f && Near(QuestWorth(*index.Find(70), pricing, index), 1.25 * plain) &&
+              Near(QuestWorth(*index.Find(73), pricing, index), plain) &&
+              Near(QuestWorth(*index.Find(75), pricing, index), 1.25 * plain),
+          "QS5: an opener adds a quarter of its yellow follow-up's own worth; a red follow-up adds nothing; the "
+          "follow-up's own follow-up adds nothing to the opener");
+    // A follow-up the bot can never work adds nothing: one for another class, one for another race, a group quest
+    std::uint32_t constexpr HUMAN = 1;
+    std::uint32_t constexpr WARRIOR = 1;
+    std::uint32_t constexpr ROGUE = 4;
+    QuestRecord classOnly = quest(79, 341, 10, 0);
+    classOnly.classMask = 1u << (WARRIOR - 1);
+    QuestRecord raceOnly = quest(81, 341, 10, 0);
+    raceOnly.raceMask = 1u << (2 - 1);  // orc
+    QuestRecord group = quest(83, 341, 10, 0);
+    group.flags = Take::GROUP_FLAGS;
+    QuestIndex barred;
+    barred.quests = {quest(78, 341, 10, 79), classOnly, quest(80, 341, 10, 81), raceOnly,
+                     quest(82, 341, 10, 83), group};
+    Pricing rogue = pricing;
+    rogue.race = HUMAN;
+    rogue.cls = ROGUE;
+    Pricing warrior = rogue;
+    warrior.cls = WARRIOR;
+    Check(Near(QuestWorth(*barred.Find(78), rogue, barred), plain) &&
+              Near(QuestWorth(*barred.Find(78), warrior, barred), 1.25 * plain) &&
+              Near(QuestWorth(*barred.Find(80), rogue, barred), plain) &&
+              Near(QuestWorth(*barred.Find(82), rogue, barred), plain),
+          "QS5: a follow-up for another class or race, or a group quest, adds nothing to its opener");
+    std::vector<QuestSlot> const log = {{70, 0, {}}, {71, 0, {}}};
+    Route::Ask ask;
+    ask.mapId = MAP_A;
+    ask.x = Mid(0);
+    ask.y = Mid(0);
+    ask.level = 10;
+    ask.pricing = pricing;
+    std::vector<Need> const needs = Needs(index, log, 0, pricing, 1);
+    Route::Plan const plan = Route::Build(map, index, needs, ask);
+    std::printf("info: the chain's opener and an equal quest: %s\n", RouteText(plan).c_str());
+    Check(!plan.stops.empty() && Expects(plan.stops.front().order, 70, 0) && !Expects(plan.stops.front().order, 71, 0),
+          "QS5: a chain's opener beats an equal quest without a follow-up: its field is the first stop");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1586,6 +1729,8 @@ int main(int argc, char** argv)
     GoalRouteTakes();
     ItemsPreferHandIn();
     ItemsPreferFinishing();
+    ValleyOrHub();
+    ChainOpener();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

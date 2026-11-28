@@ -715,6 +715,7 @@ struct DangerPart
     std::uint16_t fights = 0;
     std::uint16_t unquietLinks = 0;  // links that are not quiet for the level: a sick bot's measure (§3.6)
     float penaltySeconds = 0.0f;     // what the deadly links added to the way's seconds
+    float fightSeconds = 0.0f;       // what the passable links' fights added to them (FIGHT_SECONDS each)
     Ground goal = Ground::Quiet;
     Ground start = Ground::Quiet;
 };
@@ -737,7 +738,10 @@ inline DangerPart WayDanger(Known const& known, std::span<std::uint32_t const> w
             part.penaltySeconds += term.seconds;
         }
         else
+        {
             part.fights = static_cast<std::uint16_t>(std::min(65535, part.fights + term.fights));
+            part.fightSeconds += term.seconds;
+        }
         if (level < link->passableBelow)
             part.unquietLinks = static_cast<std::uint16_t>(std::min(65535, part.unquietLinks + 1));
     }

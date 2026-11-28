@@ -305,11 +305,10 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
         TravelRoute::Point const to{place.MapId, place.X, place.Y, place.Z};
         std::uint8_t const level = static_cast<std::uint8_t>(std::min<uint32>(bot->GetLevel(), 255));
         DangerRules::DangerPart const danger = Awareness::WayOf(route.legs, from, to, bot->GetTeamId(), level);
-        float const fightSeconds = DangerRules::FIGHT_SECONDS * static_cast<float>(danger.fights);
-        float const seconds = std::max(0.0f, route.totalSeconds - fightSeconds);
+        float const seconds = std::max(0.0f, route.totalSeconds - danger.fightSeconds);
         LOG_DEBUG("playerbots",
                   "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): route {:.0f} s, {:.0f} s of it fights",
-                  bot->GetName(), place.X, place.Y, place.Z, route.totalSeconds, fightSeconds);
+                  bot->GetName(), place.X, place.Y, place.Z, route.totalSeconds, danger.fightSeconds);
         return seconds;
     };
     return WorldTravel::PlanTripByRoute(request, stops, offers, routeSeconds, dropped);

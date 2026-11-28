@@ -2506,6 +2506,25 @@ inline void Routes(std::vector<Check>& checks)
             std::to_string(tally.replaced) + " replacing the circuit or a delivery; differs " +
             std::to_string(tally.differs) + ", beside " + std::to_string(tally.beside) + ", added " +
             std::to_string(tally.added) + (tally.first.empty() ? "" : "; first: " + tally.first));
+
+    // questing-2 QS5 (d): the route a poor bot is planned is priced with its need factor as the copper weight
+    float routeCopper = 0.0f;
+    RouteBuild const priceOnly =
+        [&](Snapshot const& planned, CircuitContext const& context, Model const&, Situation const&)
+    {
+        routeCopper = context.weights.copper;
+        return SampleRoute(planned, 777.0f);
+    };
+    Snapshot const poor = Bot(10, 10);
+    Situation poorJob = Base();
+    poorJob.onCircuit = false;
+    GoalPlan const poorPlan = Goals::PlanGoals(poor, CircuitContext{}, poorJob, priceOnly);
+    float const poorFactor = Prepare(poor, poorJob).need.factor;
+    float const flushFactor = Prepare(bot, poorJob).need.factor;
+    Add(checks, "route: a poor bot's route weighs copper by its need factor, above a flush bot's",
+        !poorPlan.route.orders.empty() && routeCopper == poorFactor && poorFactor > flushFactor,
+        "copper weight " + std::to_string(routeCopper) + ", need factor " + std::to_string(poorFactor) + " (flush " +
+            std::to_string(flushFactor) + ")");
 }
 
 // A test bot held from quests (TestConstraints noquest, Situation::questsHeld) is offered no quest goal: the circuit

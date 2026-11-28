@@ -346,9 +346,12 @@ inline float DetourCost(SlotRates const& rates, float walkMinutes)
     return (rates.TripMinutes + walkMinutes) * rates.EarnCopperPerMinute;
 }
 
-// A due need is worth a trip of its own: more than the detour to any stop within the walk limit, there and back to the
-// bot's work (CostMinutes: at most twice the walk there)
-inline float DueWorth(SlotRates const& rates) { return DetourCost(rates, 2.0f * ERRAND_MAX_WALK_MINUTES) + 1.0f; }
+// The most a trip of its own to a stop this walk away costs: there and back to the bot's work (QS5; CostMinutes adds
+// at most the walk there again, as the way back to the work is never longer than the way there and on)
+inline float RoundTripCost(SlotRates const& rates, float walkMinutes) { return DetourCost(rates, 2.0f * walkMinutes); }
+
+// A due need is worth a trip of its own: more than the round trip to any stop within the walk limit
+inline float DueWorth(SlotRates const& rates) { return RoundTripCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
 
 // The services of a vendor stop: repairing, the stock kinds it sells the bot (UpkeepNeeds::VendorCover), the mount
 inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEntry, bool repairs, uint16_t stockKinds)

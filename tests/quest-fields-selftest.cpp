@@ -929,8 +929,8 @@ void Colours()
     std::vector<QuestSlot> const ready = {{72, Circuit::SLOT_COMPLETE, {}}};
     Check(Needs(index, ready, 0, at20, ALONE).empty(), "colours: a ready red quest waits too");
     Check(Needs(index, log, 0, Pricing{}, ALONE).size() == 4, "colours: no bot level, no colour");
-    Check(std::fabs(QuestWorth(index.quests[1], at20) - 0.3f * Take::LevelXp(20)) < 0.01f &&
-              QuestWorth(index.quests[1], Pricing{}) == Take::LevelXp(24),
+    Check(std::fabs(QuestWorth(index.quests[1], at20, index) - 0.3f * Take::LevelXp(20)) < 0.01f &&
+              QuestWorth(index.quests[1], Pricing{}, index) == Take::LevelXp(24),
           "colours: an orange quest's worth is 0.3 of its size at the bot's level; no bot level, the quest's own XP");
 }
 
@@ -1438,8 +1438,8 @@ void GeneratedSteps(std::uint32_t seed)
 
             if (RefusedFor(quest, w.team) || Listed(quest))
                 continue;
-            float const worth = QuestWorth(quest, pricing);
-            QuestShares const shares = SharesOf(quest, pricing);
+            float const worth = QuestWorth(quest, pricing, w.index);
+            QuestShares const shares = SharesOf(quest, pricing, w.index);
             std::array<QuestSlot, 1> const open = {QuestSlot{quest.id, 0, {}}};
             std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, Circuit::SLOT_COMPLETE, {}}};
             std::vector<Need> const credits = Needs(w.index, open, w.team, pricing, PARTY);

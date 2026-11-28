@@ -188,6 +188,52 @@ inline float RewardShare(QuestRecord const& quest, std::uint8_t level)
     return ColourShare(ColourOf(quest, level)) * LevelFactor(quest, level);
 }
 
+// questing-2 QS5 (d): a quest that opens the next quest of its chain adds this share of that quest's own worth, the
+// follow-up counted by its own colour (a red or grey one adds nothing). One step deep: what the follow-up opens adds
+// nothing to its opener. A tuning value [E]: a quarter keeps a breadcrumb toward the next hub below a yellow quest of
+// the bot's hub
+constexpr float CHAIN_SHARE = 0.25f;
+
+// The quest a quest's reward opens: the one offered right after it, else the one that needs it; nullptr: none known
+inline QuestRecord const* FollowUpOf(QuestIndex const& index, QuestRecord const& quest)
+{
+    std::uint32_t const id = quest.nextInChain ? quest.nextInChain : quest.next;
+    QuestRecord const* next = id && id != quest.id ? index.Find(id) : nullptr;
+    return next;
+}
+
+// Whether a follow-up can add to its opener's worth for a bot of this race and class (0: not asked): the template's
+// race and class limits allow the bot, the executor does it for the bot's side, it is not listed as impossible, and it
+// is no elite, group or instance quest (no value for group quests is built, questing-2 QS.6)
+inline bool Follows(QuestRecord const& next, std::uint8_t race, std::uint8_t cls)
+{
+    auto const allows = [](std::uint32_t mask, std::uint8_t id)
+    { return !mask || !id || (id <= 32 && (mask & (1u << (id - 1)))); };
+    return allows(next.raceMask, race) && allows(next.classMask, cls) && !RefusedFor(next, SideOfRace(race)) &&
+           !Listed(next) && !(next.flags & (GROUP_FLAGS | INSTANCE_FLAGS));
+}
+
+// A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth) and the circuit (Circuit's
+// Value): its XP and money as RewardShare counts them, the class quest's bonus (bonusOf(id): its XP) by its colour,
+// weighted; plus CHAIN_SHARE of its follow-up's when the bot (race, cls) may work it (Follows). No index: no follow-up
+template <typename BonusOf>
+float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race, std::uint8_t cls,
+            float xpWeight, float copperWeight, BonusOf const& bonusOf)
+{
+    auto const own = [&](QuestRecord const& record)
+    {
+        float const reward = RewardShare(record, level);
+        float const bonus = bonusOf(record.id) * ColourShare(ColourOf(record, level));
+        return (static_cast<float>(record.xpBase) * reward + bonus) * xpWeight +
+               static_cast<float>(std::max(record.copperReward, 0)) * reward * copperWeight;
+    };
+    float worth = own(quest);
+    QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
+    if (next && Follows(*next, race, cls))
+        worth += CHAIN_SHARE * own(*next);
+    return worth;
+}
+
 // The plan's own rules, without the game's answer: the circuit asks these alone of a quest its own turn-ins unlock,
 // which the answer, taken before them, cannot hold (QuestCircuit.h Takeable)
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
