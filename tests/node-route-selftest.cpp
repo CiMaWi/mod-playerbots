@@ -1941,6 +1941,16 @@ void FarNodeAndUnreached()
           "route: `unreached` once for a quest and objective no node holds; beyond the bound and another map are no "
           "gap: " +
               RouteText(plan));
+    // QS24d: the needs left out are the open ones in no order and no gap: a node holds them, or they are wide
+    f.needs.push_back(KillNeed(84, 610, 1, 10.0f));
+    f.needs.back().wide = true;
+    std::vector<QuestOrder> const orders = {plan.stops[0].order};
+    std::vector<NodeRoute::LeftOut> const out =
+        NodeRoute::LeftOutNeeds(*f.world.targets, f.world.graph, f.needs, orders, f.ask.mapId);
+    Check(out.size() == 3 && out[0].need == 1 && out[0].mapNodes == 1 && !out[0].wide && out[1].need == 2 &&
+              out[1].mapNodes == 0 && !out[1].wide && out[2].need == 5 && out[2].wide,
+          "route: left out are the need beyond the bound, the one on another map and the wide one, not the routed or "
+          "the unreached");
 }
 
 // A member of two nodes, taken once: one spawn of creature 620 is held by nodes 2 and 3, two kills wanted; node 3 also
@@ -2973,8 +2983,19 @@ void GoalNoWay()
     Goals::RoutePlan const none = GoalRoute::Build(f.world.graph, targets, failing, bot, context, situation);
     Goals::RoutePlan const some =
         GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context, situation);
-    Check(none.orders.empty() && none.noWay && none.walkCalls == 1 && !some.orders.empty() && !some.noWay,
+    Check(none.orders.empty() && none.noWay && !none.cutShort && none.walkCalls == 1 && !some.orders.empty() &&
+              !some.noWay && !some.cutShort,
           "goals: a failed first search gives no order and noWay, a working one clears it");
+    // QS24d: the second search fails: the first order stays, the plan and its world-log word say it was cut short
+    NodeCostSearch const working = NodeSearch(f.world.graph, bot.route, {});
+    std::uint32_t calls = 0;
+    NodeRoute::Search const laterFails = [&working, &failing, &calls](Place const& from, float boundSeconds)
+    { return ++calls == 1 ? working(from, boundSeconds) : failing(from, boundSeconds); };
+    Goals::RoutePlan const cut = GoalRoute::Build(f.world.graph, targets, laterFails, bot, context, situation);
+    Check(cut.orders.size() == 1 && cut.cutShort && !cut.noWay && cut.walkCalls == 2 &&
+              cut.orders[0].node == some.orders[0].node && std::string(Goals::RouteWord(cut)) == "cut_short" &&
+              std::string(Goals::RouteWord(none)) == "no_way" && std::string(Goals::RouteWord(some)) == "ok",
+          "goals: a search failing at the second step keeps the first order, the route cut short");
 }
 
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its

@@ -365,7 +365,7 @@ enum class IdleAction : std::uint8_t
 
 struct IdleInput
 {
-    bool ready{false};           // the indexes and the quest index
+    bool ready{false};           // the indexes and the quest index are built, the node targets final
     bool freshPlan{false};       // an unused plan within the stale limit
     bool jobComing{false};       // a job is out or due
     std::uint32_t idleForMs{0};  // since the bot went idle without a plan

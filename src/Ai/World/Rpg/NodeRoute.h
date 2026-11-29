@@ -298,6 +298,49 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         ask.meter->Lap(Meter::CHOOSE);
     return plan;
 }
+
+// QS24d: an open need that no order of a route expects and that is no gap: a wide one, or one a node holds and the
+// route did not take (not worth its stop, beyond the bound, on deadly ground, on another map)
+struct LeftOut
+{
+    std::uint32_t need{0};      // into the needs
+    std::uint32_t mapNodes{0};  // the nodes of the route's map that hold it; 0: held on other maps only, or wide
+    bool wide{false};           // QS.24: in no offer
+};
+
+// The needs left out, each quest and objective once, in the needs' order: with the orders' expected needs and the
+// gap `unreached` they are every open need. For a console print: it walks each need's nodes, no planner job calls it
+inline std::vector<LeftOut> LeftOutNeeds(NodeTargets const& targets, TravelGraph const& graph,
+                                         std::span<Need const> needs, std::span<QuestOrder const> orders,
+                                         std::uint32_t mapId)
+{
+    std::vector<LeftOut> left;
+    std::vector<QuestOrderNeed> seen;
+    for (QuestOrder const& order : orders)
+        seen.insert(seen.end(), order.expected.begin(), order.expected.end());
+    for (std::uint32_t i = 0; i < needs.size(); ++i)
+    {
+        Need const& need = needs[i];
+        QuestOrderNeed const key{need.quest, need.objective, need.left};
+        if (!need.left || std::find(seen.begin(), seen.end(), key) != seen.end())
+            continue;
+        LeftOut one{i, 0, need.wide};
+        if (!need.wide)
+        {
+            std::vector<std::uint32_t> const nodes = NodesOfNeed(targets, need).nodes;
+            if (nodes.empty())
+                continue;  // `unreached`
+            for (std::uint32_t const id : nodes)
+            {
+                std::uint32_t const index = graph.IndexOfId(id);
+                one.mapNodes += index != TravelGraph::NO_NODE && graph.GetNode(index).mapId == mapId ? 1 : 0;
+            }
+        }
+        seen.push_back(key);
+        left.push_back(one);
+    }
+    return left;
+}
 }  // namespace NodeRoute
 }  // namespace Planner
 

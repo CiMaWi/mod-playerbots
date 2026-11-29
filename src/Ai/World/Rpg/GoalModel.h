@@ -688,11 +688,18 @@ struct RoutePlan
     // Questing-2 QS24c: the gap `unreached` of the route on nodes (NodeRoute::Plan): the open needs that are not wide
     // and that no node holds, each quest and objective once, with its count left; empty for the cells' build
     std::vector<QuestOrderNeed> unreached;
-    bool noWay{false};  // QS24c: the first step's search failed (no graph node near the bot, ...): no route on nodes
+    bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route on nodes
+    bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
 };
 
-// What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c; over a field map
-// for the cost bench)
+// QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
+// the first that holds
+inline char const* RouteWord(RoutePlan const& route)
+{
+    return route.noWay ? "no_way" : route.cutShort ? "cut_short" : route.unreached.empty() ? "ok" : "unreached";
+}
+
+// What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c)
 using RouteBuild = std::function<RoutePlan(Snapshot const&, CircuitContext const&, Model const&, Situation const&)>;
 
 inline bool Finite(RiskInput const& in)

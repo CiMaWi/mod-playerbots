@@ -1579,13 +1579,18 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage(
         "GOALS {} route: worth {:.1f} over {:.1f} min, {} orders, {} searches, {} unreached{}, {} deadly nodes",
         player->GetName(), route.worth, route.minutes, route.orders.size(), route.walkCalls, route.unreached.size(),
-        route.noWay ? " (the first search found no way)" : "", route.deadlyFields);
+        route.noWay      ? " (the first search found no way)"
+        : route.cutShort ? " (a later search found no way: cut short)"
+                         : "",
+        route.deadlyFields);
     if (!data.nodes)
         handler->PSendSysMessage("  {} no node targets: no route (see `playerbots fields status`)", player->GetName());
     // Per need of an order the credits it plans and the count left in the log (an item's count less what the bot
     // holds, QS24a); a take has no count in the log
-    std::vector<QuestFields::Need> const needs = QuestFields::Needs(
-        *data.quests, snapshot.quests, snapshot.team, QuestFields::Pricing{}, snapshot.groupSize, givenUp);
+    QuestFields::Pricing colour{};
+    colour.level = snapshot.level;  // as the route's build: a red quest gives no need
+    std::vector<QuestFields::Need> const needs =
+        QuestFields::Needs(*data.quests, snapshot.quests, snapshot.team, colour, snapshot.groupSize, givenUp);
     auto const needText = [](QuestOrderNeed const& need)
     {
         std::string const objective = need.objective == ORDER_HAND_IN ? std::string("hand_in")
@@ -1615,6 +1620,20 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     for (QuestOrderNeed const& need : route.unreached)
         unreached += (unreached.empty() ? "" : ", ") + needText(need) + " " + std::to_string(need.credits) + " left";
     handler->PSendSysMessage("GOALS {} unreached: {}", player->GetName(), unreached.empty() ? "none" : unreached);
+    // QS24d: the log's open needs in no order that are no gap. A held quest in none of the three gives no need
+    if (data.nodes)
+    {
+        std::string leftOut;
+        for (NodeRoute::LeftOut const& one :
+             NodeRoute::LeftOutNeeds(*data.nodes, graph, needs, route.orders, snapshot.position.map))
+        {
+            QuestFields::Need const& need = needs[one.need];
+            leftOut += Acore::StringFormat(
+                "{}{} {} left ({})", leftOut.empty() ? "" : ", ", needText({need.quest, need.objective, 0}), need.left,
+                one.wide ? std::string("wide") : Acore::StringFormat("{} nodes on this map", one.mapNodes));
+        }
+        handler->PSendSysMessage("GOALS {} left out: {}", player->GetName(), leftOut.empty() ? "none" : leftOut);
+    }
     // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
     // copper weight the need factor gives; without the class bonus)
     CircuitWeights weights;
@@ -1796,21 +1815,86 @@ bool InZoneBox(uint32 zoneId, float x, float y)
            zoneY <= ZONE_BOX_PERCENT + ZONE_BOX_MARGIN;
 }
 
-struct FieldPointArea
+struct PointArea
 {
     uint32 zone{0};
     uint32 area{0};
 };
+
+// One row of `fields dump`: a creature or object entry's supply at a node, or one of its areatriggers or floors
+struct DumpRow
+{
+    char const* kind{"c"};
+    uint64 entry{0};  // the template's entry; an areatrigger's id or a floor's key
+    std::string name;
+    uint32 type{0};
+    uint32 npcFlags{0};
+    uint32 spawns{0};
+    float weight{0.0f};
+    uint32 minLevel{0};
+    uint32 maxLevel{0};
+    uint32 elites{0};
+    uint32 medianRespawn{0};
+};
+
+// A node's rows: its supply by kind then entry (the template's name, type, npcflag and levels; elites its spawns when
+// the template's rank is an elite's, as the field map counts them), then its areatriggers and floors
+std::vector<DumpRow> DumpRowsOf(NodeTargets const& nodes, uint32 nodeId)
+{
+    std::vector<DumpRow> rows;
+    for (NodeSupply const& supply : nodes.SupplyOf(nodeId))
+    {
+        DumpRow row;
+        row.kind = supply.kind == FieldKind::Creature ? "c" : "o";
+        row.entry = supply.entry;
+        row.spawns = supply.spawns;
+        row.weight = supply.weight;
+        row.medianRespawn = supply.medianRespawn;
+        if (supply.kind == FieldKind::Creature)
+        {
+            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(supply.entry))
+            {
+                row.name = creature->Name;
+                row.type = creature->type;
+                row.npcFlags = creature->npcflag;
+                row.minLevel = creature->minlevel;
+                row.maxLevel = std::max(creature->minlevel, creature->maxlevel);
+                bool const elite = creature->rank == CREATURE_ELITE_ELITE ||
+                                   creature->rank == CREATURE_ELITE_RAREELITE ||
+                                   creature->rank == CREATURE_ELITE_WORLDBOSS;
+                row.elites = elite ? supply.spawns : 0;
+            }
+        }
+        else if (GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(supply.entry))
+        {
+            row.name = object->name;
+            row.type = object->type;
+        }
+        rows.push_back(std::move(row));
+    }
+    for (NodeMember const& member : nodes.MembersOf(nodeId))
+        if (member.kind == NodeTargetKind::AreaTrigger || member.kind == NodeTargetKind::Floor)
+        {
+            DumpRow row;
+            row.kind = member.kind == NodeTargetKind::AreaTrigger ? "a" : "f";
+            row.entry = member.key;
+            rows.push_back(std::move(row));
+        }
+    return rows;
+}
 }  // namespace
 
-// WQ13: `fields dump <map> <zone>`: a cell is the zone's when the point of one of its rows lies in the zone (resolved
-// here on the world thread, only for points inside the zone's box); every row of those cells goes to the TSV
+// WQ13, on graph nodes since questing-2 QS24d: `fields dump <map> <zone>`: a node is the zone's when its point lies in
+// it (resolved here on the world thread, only for nodes with a member inside the zone's world map box); each such node
+// writes its rows (DumpRowsOf) to the TSV
 bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args)
 {
-    std::shared_ptr<FieldMap const> const fields = FieldsReady() ? Fields() : nullptr;
-    if (!fields)
+    std::shared_ptr<NodeTargets const> const nodes = Nodes();
+    if (!nodes)
     {
-        handler->SendErrorMessage("PLANNER: the field map is not ready yet (built at startup beside the quest index)");
+        handler->SendErrorMessage("PLANNER: no node targets published");
+        for (std::string const& line : NodeTargetsStatusLines())
+            handler->PSendSysMessage("{}", line);
         return false;
     }
     uint32 mapId = 0;
@@ -1821,25 +1905,6 @@ bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args)
         return false;
     }
     auto const start = std::chrono::steady_clock::now();
-    std::vector<FieldRow> const& rows = fields->Rows();
-    std::unordered_map<uint32, FieldPointArea> areas;  // by row index, resolved once
-    auto const areaOf = [&areas, &rows, mapId](uint32 at) -> FieldPointArea const&
-    {
-        auto const [it, added] = areas.try_emplace(at);
-        if (added)
-            ResolveArea(mapId, rows[at].x, rows[at].y, rows[at].z, it->second.zone, it->second.area);
-        return it->second;
-    };
-    std::vector<FieldCell const*> cells;
-    for (FieldCell const& cell : fields->Cells())
-        if (FieldMapOf(cell.key) == mapId)
-            for (uint32 at = cell.firstRow; at < cell.firstRow + cell.rowCount; ++at)
-                if (InZoneBox(zoneId, rows[at].x, rows[at].y) && areaOf(at).zone == zoneId)
-                {
-                    cells.push_back(&cell);
-                    break;
-                }
-
     std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
     if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
         dir += '/';
@@ -1850,78 +1915,66 @@ bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage("FIELDS: cannot write {}", path);
         return false;
     }
-    file << "map\tcellX\tcellY\tkind\tentry\tname\ttype\tnpcflag\tspawns\tweight\tminLevel\tmaxLevel\telites\t"
-            "medianRespawn\tx\ty\tz\tzone\tarea\tareaName\tcellHostiles\tcellHostileWeight\tcellHostileMinLevel\t"
-            "cellHostileMaxLevel\tcellHostileElites\n";
-    uint32 creatureRows = 0;
-    uint32 objectRows = 0;
-    uint32 spawns = 0;
-    for (FieldCell const* cell : cells)
-        for (uint32 at = cell->firstRow; at < cell->firstRow + cell->rowCount; ++at)
+    file << "map\tnode\tx\ty\tz\tkind\tentry\tname\ttype\tnpcflag\tspawns\tweight\tminLevel\tmaxLevel\telites\t"
+            "medianRespawn\tzone\tarea\tareaName\n";
+    TravelGraph const& graph = TravelGraph::Instance();  // ready: the node targets publish only after the graph
+    std::map<std::string_view, uint32> kinds;            // rows per kind
+    uint32 dumped = 0;
+    uint32 written = 0;
+    uint32 spawns = 0;  // a spawn counts at every node that holds it
+    uint32 resolved = 0;
+    for (uint32 at = 0; at < graph.NodeCount(); ++at)
+    {
+        TravelGraphNode const& node = graph.GetNode(at);
+        if (node.mapId != mapId || nodes->MembersOf(node.id).empty() || !InZoneBox(zoneId, node.x, node.y))
+            continue;
+        PointArea where;
+        ResolveArea(mapId, node.x, node.y, node.z, where.zone, where.area);
+        ++resolved;
+        if (where.zone != zoneId)
+            continue;
+        ++dumped;
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(where.area);
+        for (DumpRow const& row : DumpRowsOf(*nodes, node.id))
         {
-            FieldRow const& row = rows[at];
-            FieldPointArea const& where = areaOf(at);
-            std::string name;
-            uint32 type = 0;
-            uint32 npcFlags = 0;
-            if (row.kind == FieldKind::Creature)
-            {
-                ++creatureRows;
-                if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(row.entry))
-                {
-                    name = creature->Name;
-                    type = creature->type;
-                    npcFlags = creature->npcflag;
-                }
-            }
-            else
-            {
-                ++objectRows;
-                if (GameObjectTemplate const* object = sObjectMgr->GetGameObjectTemplate(row.entry))
-                {
-                    name = object->name;
-                    type = object->type;
-                }
-            }
-            AreaTableEntry const* area = sAreaTableStore.LookupEntry(where.area);
             file << Acore::StringFormat(
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3f}\t{}\t{}\t{}\t{}\t{:.1f}\t{:.1f}\t{:.1f}\t{}\t{}\t{}\t{}\t{:"
-                ".3f}\t{}\t{}\t{}\n",
-                mapId, FieldCellXOf(row.cell), FieldCellYOf(row.cell), row.kind == FieldKind::Creature ? "c" : "o",
-                row.entry, name, type, npcFlags, row.spawns, row.weight, row.minLevel, row.maxLevel, row.elites,
-                row.medianRespawn, row.x, row.y, row.z, where.zone, where.area, area ? area->area_name[0] : "",
-                cell->hostiles, cell->hostileWeight, cell->hostileMinLevel, cell->hostileMaxLevel, cell->hostileElites);
+                "{}\t{}\t{:.1f}\t{:.1f}\t{:.1f}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.3f}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", mapId,
+                node.id, node.x, node.y, node.z, row.kind, row.entry, row.name, row.type, row.npcFlags, row.spawns,
+                row.weight, row.minLevel, row.maxLevel, row.elites, row.medianRespawn, where.zone, where.area,
+                area ? area->area_name[0] : "");
+            ++kinds[row.kind];
+            ++written;
             spawns += row.spawns;
         }
+    }
     handler->PSendSysMessage(
-        "FIELDS dump map {} zone {}: {} cells, {} rows ({} creature, {} object), {} spawns; {} "
-        "points resolved in {} ms; file {}",
-        mapId, zoneId, cells.size(), creatureRows + objectRows, creatureRows, objectRows, spawns, areas.size(),
+        "FIELDS dump map {} zone {}: {} nodes, {} rows ({} creature, {} object, {} areatrigger, {} floor), {} spawns; "
+        "{} points resolved in {} ms; file {}",
+        mapId, zoneId, dumped, written, kinds["c"], kinds["o"], kinds["a"], kinds["f"], spawns, resolved,
         MsSince(start), path);
     return true;
 }
 
 namespace
 {
-// WQ14: the census's causes: the field map's (QuestFields::NoField) and `instance`, a no_spawn whose own places (the
-// objective's areas, the enders) lie on a map the field map does not hold (a dungeon's)
-constexpr std::size_t CENSUS_INSTANCE = QuestFields::NO_FIELDS;
-constexpr std::size_t CENSUS_CAUSES = QuestFields::NO_FIELDS + 1;
+// WQ14, on graph nodes since questing-2 QS24d: the census's causes of a need no node holds on the quest's maps:
+// `unreached` (the route's gap), or `instance`, a need whose own places (the objective's areas, the enders, the
+// givers) lie on a map on which no node has a member (a dungeon's)
+constexpr std::size_t CENSUS_UNREACHED = 0;
+constexpr std::size_t CENSUS_INSTANCE = 1;
+constexpr std::size_t CENSUS_CAUSES = 2;
+constexpr std::array<char const*, CENSUS_CAUSES> CENSUS_CAUSE_NAMES = {NodeRoute::GAP_UNREACHED, "instance"};
 constexpr std::size_t CENSUS_ENTRIES = 4;  // entries a list line names
-
-char const* CensusCauseName(std::size_t cause)
-{
-    return cause == CENSUS_INSTANCE ? "instance" : QuestFields::NO_FIELD_NAMES[cause];
-}
 
 struct FieldCensus
 {
     std::array<uint32, SIDES> offered{};
-    std::array<uint32, SIDES> withGap{};        // a need that needs a field and has none on the quest's maps
-    std::array<uint32, SIDES> withFieldless{};  // a need that needs none (explore, talk) and has no place
-    std::array<uint32, SIDES> atPlace{};        // WQ17b: needs worked at the index's places (QuestFields::UsesPlaces)
+    std::array<uint32, SIDES> withGap{};   // a need no node holds on the quest's maps
+    std::array<uint32, SIDES> withWide{};  // a wide need (QS.24): in no offer, no gap
+    std::array<uint32, SIDES> atPlace{};   // needs worked at the nodes of the index's places (no spawn places them)
     std::array<std::array<uint32, QuestFields::NEED_KINDS>, SIDES> needs{};
     std::array<std::array<uint32, QuestFields::NEED_KINDS>, SIDES> without{};
+    std::array<std::array<uint32, QuestFields::NEED_KINDS>, SIDES> wide{};
     std::array<std::array<uint32, CENSUS_CAUSES>, SIDES> causeNeeds{};
     std::array<std::array<uint32, CENSUS_CAUSES>, SIDES> causeQuests{};
 };
@@ -1939,17 +1992,57 @@ std::vector<uint32> CensusMaps(QuestIndex const& quests, QuestRecord const& ques
     return maps;
 }
 
-bool OffFieldMaps(QuestIndex const& quests, QuestRecord const& quest, QuestFields::Need const& need,
-                  std::vector<uint32> const& fieldMaps)
+// The maps on which a graph node has a member, ascending
+std::vector<uint32> CensusNodeMaps(NodeTargets const& nodes, TravelGraph const& graph)
 {
-    auto const off = [&fieldMaps](uint32 mapId)
-    { return !std::binary_search(fieldMaps.begin(), fieldMaps.end(), mapId); };
-    if (need.objective == QuestFields::HAND_IN)
-        return std::any_of(quest.enders.begin(), quest.enders.end(),
+    std::vector<uint32> maps;
+    for (uint32 at = 0; at < graph.NodeCount(); ++at)
+        if (!nodes.MembersOf(graph.GetNode(at).id).empty())
+            maps.push_back(graph.GetNode(at).mapId);
+    std::sort(maps.begin(), maps.end());
+    maps.erase(std::unique(maps.begin(), maps.end()), maps.end());
+    return maps;
+}
+
+bool OffNodeMaps(QuestIndex const& quests, QuestRecord const& quest, QuestFields::Need const& need,
+                 std::vector<uint32> const& nodeMaps)
+{
+    auto const off = [&nodeMaps](uint32 mapId) { return !std::binary_search(nodeMaps.begin(), nodeMaps.end(), mapId); };
+    if (need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE)
+    {
+        std::vector<uint32> const& people = need.objective == QuestFields::TAKE ? quest.givers : quest.enders;
+        return std::any_of(people.begin(), people.end(),
                            [&](uint32 at) { return at < quests.places.size() && off(quests.places[at].mapId); });
+    }
     QuestObjective const& objective = QuestExec::ObjectiveAt(quest, need.objective);
     return std::any_of(objective.areas.begin(), objective.areas.end(),
                        [&off](AreaPoint const& area) { return off(area.mapId); });
+}
+
+// What the nodes have of one need on the quest's maps (any map when it names none)
+struct CensusHeld
+{
+    std::optional<std::size_t> cause;  // of the gap; none: a node holds it, or it is wide
+    bool atPlaces{false};
+    char const* word{"node"};  // wide, node, place or the cause's name
+};
+
+CensusHeld CensusOf(NodeTargets const& nodes, TravelGraph const& graph, QuestIndex const& quests,
+                    QuestRecord const& quest, QuestFields::Need const& need, std::vector<uint32> const& maps,
+                    std::vector<uint32> const& nodeMaps)
+{
+    if (need.wide)
+        return {std::nullopt, false, "wide"};
+    NodeRoute::NeedNodes const found = NodeRoute::NodesOfNeed(nodes, need);
+    for (uint32 const id : found.nodes)
+    {
+        uint32 const index = graph.IndexOfId(id);
+        if (index != TravelGraph::NO_NODE &&
+            (maps.empty() || std::binary_search(maps.begin(), maps.end(), graph.GetNode(index).mapId)))
+            return {std::nullopt, found.atPlaces, found.atPlaces ? "place" : "node"};
+    }
+    std::size_t const cause = OffNodeMaps(quests, quest, need, nodeMaps) ? CENSUS_INSTANCE : CENSUS_UNREACHED;
+    return {cause, false, CENSUS_CAUSE_NAMES[cause]};
 }
 
 std::string CensusEntries(QuestFields::Need const& need)
@@ -1983,40 +2076,30 @@ std::vector<QuestFields::Need> CensusNeeds(QuestIndex const& quests, QuestRecord
     return needs;
 }
 
-// The census's cause of a gap: the field map's, or `instance`
-std::size_t CensusCause(QuestIndex const& quests, QuestRecord const& quest, QuestFields::Need const& need,
-                        QuestFields::NoField gap, std::vector<uint32> const& fieldMaps)
-{
-    return gap == QuestFields::NoField::NoSpawn && OffFieldMaps(quests, quest, need, fieldMaps)
-               ? CENSUS_INSTANCE
-               : static_cast<std::size_t>(gap);
-}
-
 // WQ17b: the class quests of the questing plan's WQ29 list, WQ30's paladin quests and two warrior quests: what each
-// need has on the quest's maps (a field, a place or the gap by name), a first reading for WQ30
+// need has on the quest's maps (a node, a place, wide or the gap by name), a first reading for WQ30
 constexpr std::array<uint32, 26> CENSUS_CLASS_QUESTS = {1527, 1678, 1683, 1689, 1739, 1785, 1788, 1795, 6081,
                                                         6082, 6085, 6086, 6088, 6089, 6102, 6103, 6125, 6130,
                                                         7603, 9485, 9582, 9593, 9600, 9619, 9673, 9675};
 }  // namespace
 
-// WQ14: `fields census`: every quest the capability table offers a side, its needs as taken (every objective open)
-// and when ready (the hand-in), against the field map: per side the quests, those with a need without a field on
-// their maps (givers' and enders'), the needs by kind and by cause; <LogsDir>/fieldcensus.txt lists each such need
+// WQ14, on graph nodes since questing-2 QS24d: `fields census`: every quest the capability table offers a side, its
+// needs as taken (every objective open) and when ready (the hand-in), against the node targets: per side the quests,
+// those with a need no node holds on their maps (givers' and enders'), the needs by kind and by cause, the wide ones
+// apart; <LogsDir>/fieldcensus.txt lists each need no node holds
 bool HandleFieldsCensusCommand(ChatHandler* handler, char const* /*args*/)
 {
     std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-    std::shared_ptr<FieldMap const> const fields = FieldsReady() ? Fields() : nullptr;
-    if (!quests || !fields)
+    std::shared_ptr<NodeTargets const> const nodes = Nodes();
+    if (!quests || !nodes)
     {
         handler->SendErrorMessage(
-            "PLANNER: the quest index or the field map is not ready yet (see `playerbots fields status`)");
+            "PLANNER: the quest index or the node targets are not ready yet (see `playerbots fields status`)");
         return false;
     }
     auto const start = std::chrono::steady_clock::now();
-    std::vector<uint32> fieldMaps;  // the cells are sorted by key, the map its top bits
-    for (FieldCell const& cell : fields->Cells())
-        if (fieldMaps.empty() || fieldMaps.back() != FieldMapOf(cell.key))
-            fieldMaps.push_back(FieldMapOf(cell.key));
+    TravelGraph const& graph = TravelGraph::Instance();  // ready: the node targets publish only after the graph
+    std::vector<uint32> const nodeMaps = CensusNodeMaps(*nodes, graph);
     std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
     if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
         dir += '/';
@@ -2028,7 +2111,6 @@ bool HandleFieldsCensusCommand(ChatHandler* handler, char const* /*args*/)
         return false;
     }
     file << "quest\tside\tminLevel\tobjective\tkind\tcause\tentries\n";
-    std::size_t const fieldless = static_cast<std::size_t>(QuestFields::NoField::Fieldless);
     FieldCensus c;
     uint32 lines = 0;
     for (QuestRecord const& quest : quests->quests)
@@ -2039,53 +2121,52 @@ bool HandleFieldsCensusCommand(ChatHandler* handler, char const* /*args*/)
             ++c.offered[side];
             std::vector<uint32> const maps = CensusMaps(*quests, quest);
             std::array<bool, CENSUS_CAUSES> causes{};
+            bool wide = false;
             for (QuestFields::Need const& need : CensusNeeds(*quests, quest, side))
             {
                 std::size_t const kind = static_cast<std::size_t>(need.kind);
                 ++c.needs[side][kind];
-                std::optional<QuestFields::NoField> const gap = QuestFields::MapGap(*fields, need, maps);
-                if (!gap)
+                CensusHeld const held = CensusOf(*nodes, graph, *quests, quest, need, maps, nodeMaps);
+                if (!held.cause)
                 {
-                    c.atPlace[side] += QuestFields::UsesPlaces(*fields, need) ? 1 : 0;
+                    c.wide[side][kind] += need.wide ? 1 : 0;
+                    wide = wide || need.wide;
+                    c.atPlace[side] += held.atPlaces ? 1 : 0;
                     continue;
                 }
-                std::size_t const cause = CensusCause(*quests, quest, need, *gap, fieldMaps);
                 ++c.without[side][kind];
-                ++c.causeNeeds[side][cause];
-                causes[cause] = true;
+                ++c.causeNeeds[side][*held.cause];
+                causes[*held.cause] = true;
                 file << quest.id << '\t' << SIDE_NAMES[side] << '\t' << quest.minLevel << '\t' << CensusObjective(need)
-                     << '\t' << QuestFields::NeedKindName(need.kind) << '\t' << CensusCauseName(cause) << '\t'
-                     << CensusEntries(need) << '\n';
+                     << '\t' << QuestFields::NeedKindName(need.kind) << '\t' << held.word << '\t' << CensusEntries(need)
+                     << '\n';
                 ++lines;
             }
-            bool gapped = false;
             for (std::size_t k = 0; k < CENSUS_CAUSES; ++k)
-            {
                 c.causeQuests[side][k] += causes[k] ? 1 : 0;
-                gapped = gapped || (causes[k] && k != fieldless);
-            }
-            c.withGap[side] += gapped ? 1 : 0;
-            c.withFieldless[side] += causes[fieldless] ? 1 : 0;
+            c.withGap[side] += causes[CENSUS_UNREACHED] || causes[CENSUS_INSTANCE] ? 1 : 0;
+            c.withWide[side] += wide ? 1 : 0;
         }
     for (std::uint8_t side = 0; side < SIDES; ++side)
     {
         handler->PSendSysMessage(
-            "FIELDS CENSUS {}: {} offered quests, {} with a need without a field or place on their maps, {} with a "
-            "need that needs no field (explore, talk) and has no place; {} needs worked at a place",
-            SIDE_NAMES[side], c.offered[side], c.withGap[side], c.withFieldless[side], c.atPlace[side]);
+            "FIELDS CENSUS {}: {} offered quests, {} with a need no node holds on their maps, {} with a wide need; {} "
+            "needs worked at a place",
+            SIDE_NAMES[side], c.offered[side], c.withGap[side], c.withWide[side], c.atPlace[side]);
         std::string kinds;
         for (std::size_t k = 0; k < QuestFields::NEED_KINDS; ++k)
             if (c.needs[side][k])
-                kinds += Acore::StringFormat("{}{} {} ({} without a field)", kinds.empty() ? "" : ", ",
-                                             QuestFields::NEED_KIND_NAMES[k], c.needs[side][k], c.without[side][k]);
+                kinds += Acore::StringFormat("{}{} {} ({} without a node, {} wide)", kinds.empty() ? "" : ", ",
+                                             QuestFields::NEED_KIND_NAMES[k], c.needs[side][k], c.without[side][k],
+                                             c.wide[side][k]);
         std::string causeText;
         for (std::size_t k = 0; k < CENSUS_CAUSES; ++k)
             if (c.causeNeeds[side][k])
                 causeText += Acore::StringFormat("{}{} {} needs in {} quests", causeText.empty() ? "" : ", ",
-                                                 CensusCauseName(k), c.causeNeeds[side][k], c.causeQuests[side][k]);
+                                                 CENSUS_CAUSE_NAMES[k], c.causeNeeds[side][k], c.causeQuests[side][k]);
         handler->PSendSysMessage("FIELDS CENSUS {} needs by kind: {}", SIDE_NAMES[side],
                                  kinds.empty() ? "none" : kinds);
-        handler->PSendSysMessage("FIELDS CENSUS {} without a field by cause: {}", SIDE_NAMES[side],
+        handler->PSendSysMessage("FIELDS CENSUS {} without a node by cause: {}", SIDE_NAMES[side],
                                  causeText.empty() ? "none" : causeText);
     }
     for (uint32 const id : CENSUS_CLASS_QUESTS)
@@ -2101,11 +2182,9 @@ bool HandleFieldsCensusCommand(ChatHandler* handler, char const* /*args*/)
             std::string text;
             for (QuestFields::Need const& need : CensusNeeds(*quests, *quest, side))
             {
-                std::optional<QuestFields::NoField> const gap = QuestFields::MapGap(*fields, need, maps);
-                std::string const has = !gap ? (QuestFields::UsesPlaces(*fields, need) ? "place" : "field")
-                                             : CensusCauseName(CensusCause(*quests, *quest, need, *gap, fieldMaps));
+                CensusHeld const held = CensusOf(*nodes, graph, *quests, *quest, need, maps, nodeMaps);
                 text += Acore::StringFormat("{}{} {} {}", text.empty() ? "" : ", ", CensusObjective(need),
-                                            QuestFields::NeedKindName(need.kind), has);
+                                            QuestFields::NeedKindName(need.kind), held.word);
             }
             handler->PSendSysMessage("FIELDS CENSUS class quest {} {} (minLevel {}): {}", id, SIDE_NAMES[side],
                                      quest->minLevel, text.empty() ? "no need" : text);
@@ -2114,7 +2193,7 @@ bool HandleFieldsCensusCommand(ChatHandler* handler, char const* /*args*/)
             handler->PSendSysMessage("FIELDS CENSUS class quest {}: {}", id,
                                      quest ? "not offered (the capability table refuses it)" : "not in the index");
     }
-    handler->PSendSysMessage("FIELDS CENSUS list: {} needs without a field in {} ({} ms)", lines, path, MsSince(start));
+    handler->PSendSysMessage("FIELDS CENSUS list: {} needs without a node in {} ({} ms)", lines, path, MsSince(start));
     return true;
 }
 }  // namespace Planner

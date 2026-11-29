@@ -771,11 +771,12 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 }
 
 // Questing-2 QS24c: the quest route on nodes as an applied plan built it, one `route` row per plan whose build
-// searched: reason `no_way` (the first search failed), `unreached` (open needs no node holds: QS24b's gap, also a
-// need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the first
-// order's node and up to two unreached quests. With the node targets final but not published (no dataset, refused,
-// failed; the server log holds the cause) every plan writes reason `no_nodes`: no route is built and no field order
-// given
+// searched: reason (Goals::RouteWord, the first that holds) `no_way` (the first search failed), `cut_short` (QS24d: a
+// later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
+// gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
+// first order's node and up to two unreached quests. With the node targets final but not published (no dataset,
+// refused, failed; the server log holds the cause) every plan writes reason `no_nodes`: no route is built and no field
+// order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
 void LogRoute(Player* bot, Goals::GoalPlan const& plan)
@@ -787,7 +788,6 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", "no_nodes", 0.0f);
         return;
     }
-    char const* reason = route.noWay ? "no_way" : route.unreached.empty() ? "ok" : "unreached";
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)});
     std::vector<std::uint32_t> quests;
@@ -796,7 +796,7 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
             quests.push_back(need.quest);
     for (std::uint32_t const quest : quests)
         alternatives.Add({"quest", static_cast<float>(quest)});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", reason,
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
                        static_cast<float>(route.unreached.size()), alternatives);
 }
 

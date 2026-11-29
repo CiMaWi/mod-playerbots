@@ -214,7 +214,8 @@ struct Depth
 // `unreached`; no risk is read (DP.23: the danger is the search's and awareness's). The meter, the caller's or one of
 // its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
 // the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
-// of a caller's meter). A failed first search or no search gives no route. The depth is the stops, horizon and bound
+// of a caller's meter). A failed first search or no search gives no route, a later failed search one cut short. The
+// depth is the stops, horizon and bound
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
@@ -291,8 +292,10 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     result.walkCalls = plan.searches;
     result.gaps = static_cast<std::uint32_t>(plan.unreached.size());
     result.unreached = std::move(plan.unreached);
-    // A failed first search leaves no stop and names its failure; a later one keeps the stops found
-    result.noWay = plan.stops.empty() && plan.failure != TravelRoute::Failure::None;
+    // A failed first search leaves no stop; a later one keeps the stops found and marks the route cut short
+    bool const failed = plan.failure != TravelRoute::Failure::None;
+    result.noWay = failed && result.orders.empty();
+    result.cutShort = failed && !result.orders.empty();
     result.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (timer)
     {
