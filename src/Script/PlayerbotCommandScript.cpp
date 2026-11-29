@@ -16,7 +16,6 @@
 #include <vector>
 
 #include "AcquaintanceMgr.h"
-#include "BotWatch.h"
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
@@ -32,6 +31,7 @@
 #include "BotProfileMgr.h"
 #include "BotRecordMgr.h"
 #include "BotTraitMgr.h"
+#include "BotWatch.h"
 #include "BridgeAbilities.h"
 #include "BridgeBotFacts.h"
 #include "BridgeBotState.h"
@@ -44,6 +44,7 @@
 #include "ConfigTables.h"
 #include "CraftCommands.h"
 #include "DBCStores.h"
+#include "DisableMgr.h"
 #include "EventLog.h"
 #include "Fixture.h"
 #include "GearSweep.h"
@@ -52,10 +53,12 @@
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
+#include "LFGMgr.h"
 #include "LabCopies.h"
 #include "LadderMgr.h"
 #include "LightweightPerf.h"
 #include "MailCommands.h"
+#include "MapMgr.h"
 #include "MatchLog.h"
 #include "MatchTrace.h"
 #include "Matchmaker.h"
@@ -64,6 +67,7 @@
 #include "NewRpgAction.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Opcodes.h"
 #include "PerfMonitor.h"
 #include "PlannerService.h"
 #include "PlayerbotAI.h"
@@ -91,11 +95,13 @@
 #include "TestPlayer.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
+#include "Transport.h"
 #include "TransportMgr.h"
 #include "TravelGraph.h"
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
 #include "WorldLog.h"
+#include "WorldPacket.h"
 #include "WorldPvp.h"
 #include "WorldSession.h"
 
@@ -262,6 +268,7 @@ public:
             {"transport", HandleRouteTransportCommand, SEC_GAMEMASTER, Console::Yes},
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
             {"relog", HandleRouteRelogCommand, SEC_GAMEMASTER, Console::Yes},
+            {"probe", HandleRouteProbeCommand, SEC_GAMEMASTER, Console::Yes},
             {"clearevent", HandleRouteClearEventCommand, SEC_GAMEMASTER, Console::Yes},
             {"release", HandleRouteReleaseCommand, SEC_GAMEMASTER, Console::Yes},
             {"constraint", HandleRouteConstraintCommand, SEC_GAMEMASTER, Console::Yes},
@@ -851,6 +858,138 @@ public:
         sRandomPlayerbotMgr.AddPlayerBot(guid, 0);
         handler->PSendSysMessage("ROUTE relog: {} logged out, login queued", name);
         return true;
+    }
+
+    // `playerbots route probe <bot> trigger|summon|lfg|quest|vessel <id> [<x> <y> <z>]` (tests, global progression
+    // GP11): one try at a place by the core's own path, as a player makes it, and its outcome as the event row Mark
+    // (src the outcome word, id the place, amount 1 when the locks close the place, else 0):
+    // - trigger <areatrigger>: the area trigger's packet (the bot must stand in the trigger); lock_moves (a teleport
+    //   began) or lock_stays, id the target map, closed = a map disable for the bot;
+    // - summon <map> <x> <y> <z>: an accepted summon to that point; lock_moves or lock_stays, id the map;
+    // - lfg <map>: a dungeon finder join for the map's normal dungeon as damage, left again at once when queued;
+    //   lock_lfg_queued or lock_lfg_kept, id the map, closed = the finder's disable test;
+    // - quest <id>: the quest giver's accept test (CanTakeQuest, CanAddQuest) and the add; lock_quest_taken or
+    //   lock_quest_kept, closed = a quest disable;
+    // - vessel <entry>: a transport of that entry on map 0 or 1; lock_vessel_here or lock_vessel_none (closed).
+    // Console commands run on the world thread between map updates, where the core's handlers run too
+    static bool HandleRouteProbeCommand(ChatHandler* handler, PlayerIdentifier target, std::string way, uint32 id,
+                                        Optional<float> x, Optional<float> y, Optional<float> z)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        PLAYERBOT_CHECK_WORLD_THREAD("HandleRouteProbeCommand");
+        Player* bot = botAI->GetBot();
+        std::string const name = bot->GetName();
+        uint32 const fromMap = bot->GetMapId();
+        auto const mark = [&](char const* word, uint32 place, bool closed, std::string const& detail)
+        {
+            EventLog::Emit(bot, EventLog::EventType::Mark, word, place, closed ? 1 : 0);
+            handler->PSendSysMessage("ROUTE probe: {} {} {} {} ({})", name, word, place, closed ? 1 : 0, detail);
+            return true;
+        };
+        auto const moved = [&]() { return bot->IsBeingTeleported() || bot->GetMapId() != fromMap; };
+
+        if (way == "trigger")
+        {
+            AreaTrigger const* at = sObjectMgr->GetAreaTrigger(id);
+            AreaTriggerTeleport const* to = sObjectMgr->GetAreaTriggerTeleport(id);
+            if (!at || !to)
+            {
+                handler->SendErrorMessage("ROUTE probe: area trigger {} has no teleport", id);
+                return false;
+            }
+            // outside the trigger the core's handler returns silently, which would read as a stay
+            if (!bot->IsInAreaTriggerRadius(at))
+            {
+                handler->SendErrorMessage(
+                    "ROUTE probe: {} stands outside area trigger {} (map {} at {:.1f} {:.1f} {:.1f})", name, id,
+                    fromMap, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+                return false;
+            }
+            WorldPacket packet(CMSG_AREATRIGGER, 4);
+            packet << id;
+            bot->GetSession()->HandleAreaTriggerOpcode(packet);
+            bool const closed = sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, to->target_mapId, bot);
+            return mark(moved() ? "lock_moves" : "lock_stays", to->target_mapId, closed,
+                        "trigger " + std::to_string(id) + ", from map " + std::to_string(fromMap));
+        }
+        if (way == "summon")
+        {
+            if (!x || !y || !z)
+            {
+                handler->SendErrorMessage("ROUTE probe: summon needs <map> <x> <y> <z>");
+                return false;
+            }
+            bot->SetSummonPoint(id, *x, *y, *z);
+            bot->SummonIfPossible(true, ObjectGuid::Empty);
+            bool const closed = sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, id, bot);
+            return mark(moved() ? "lock_moves" : "lock_stays", id, closed,
+                        "summon, from map " + std::to_string(fromMap));
+        }
+        if (way == "lfg")
+        {
+            if (!sLFGMgr->isOptionEnabled(lfg::LFG_OPTION_ENABLE_DUNGEON_FINDER))
+            {
+                handler->SendErrorMessage("ROUTE probe: the dungeon finder is off (DungeonFinder.OptionsMask)");
+                return false;
+            }
+            LFGDungeonEntry const* dungeon = nullptr;
+            for (uint32 row = 0; row < sLFGDungeonStore.GetNumRows() && !dungeon; ++row)
+            {
+                LFGDungeonEntry const* entry = sLFGDungeonStore.LookupEntry(row);
+                if (entry && entry->MapID == id && entry->Difficulty == DUNGEON_DIFFICULTY_NORMAL &&
+                    entry->TypeID == lfg::LFG_TYPE_DUNGEON)
+                    dungeon = entry;
+            }
+            if (!dungeon)
+            {
+                handler->SendErrorMessage("ROUTE probe: map {} has no normal finder dungeon", id);
+                return false;
+            }
+            ObjectGuid const guid = bot->GetGUID();
+            lfg::LfgDungeonSet dungeons = {dungeon->ID};
+            sLFGMgr->JoinLfg(bot, lfg::PLAYER_ROLE_DAMAGE, dungeons, "");
+            bool const queued = sLFGMgr->GetState(guid) == lfg::LFG_STATE_QUEUED;
+            // the finder keys its lock list by the dungeon's entry: its id with the type in the top byte
+            lfg::LfgLockMap const& locks = sLFGMgr->GetLockedDungeons(guid);
+            auto const lock = locks.find(dungeon->ID + (dungeon->TypeID << 24));
+            uint32 const status = lock == locks.end() ? 0 : lock->second;
+            if (queued)
+                sLFGMgr->LeaveLfg(guid);
+            bool const closed = sLFGMgr->IsDungeonDisabled(id, Difficulty(dungeon->Difficulty));
+            return mark(queued ? "lock_lfg_queued" : "lock_lfg_kept", id, closed,
+                        "dungeon " + std::to_string(dungeon->ID) + ", lock status " + std::to_string(status));
+        }
+        if (way == "quest")
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+            if (!quest)
+            {
+                handler->SendErrorMessage("ROUTE probe: no quest {}", id);
+                return false;
+            }
+            bool const closed = sDisableMgr->IsDisabledFor(DISABLE_TYPE_QUEST, id, bot);
+            bool const take = bot->GetQuestStatus(id) == QUEST_STATUS_NONE && bot->CanTakeQuest(quest, false) &&
+                              bot->CanAddQuest(quest, false);
+            if (take)
+                bot->AddQuestAndCheckCompletion(quest, nullptr);
+            return mark(take ? "lock_quest_taken" : "lock_quest_kept", id, closed,
+                        "status " + std::to_string(bot->GetQuestStatus(id)));
+        }
+        if (way == "vessel")
+        {
+            uint32 found = 0;
+            for (uint32 const mapId : {0u, 1u})
+                if (Map* map = sMapMgr->FindBaseNonInstanceMap(mapId))
+                    for (Transport* transport : map->GetAllTransports())
+                        if (transport->GetEntry() == id)
+                            ++found;
+            return mark(found ? "lock_vessel_here" : "lock_vessel_none", id, !found,
+                        std::to_string(found) + " on maps 0 and 1");
+        }
+        handler->SendErrorMessage("ROUTE probe: way '{}' is not trigger, summon, lfg, quest or vessel", way);
+        return false;
     }
 
     // `playerbots route questlog <bot> [<count> [<quest> [<credit> [<slot>]]]]` (tests, questing WQ40): the quest log

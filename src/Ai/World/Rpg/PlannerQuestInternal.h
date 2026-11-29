@@ -80,6 +80,9 @@ std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData c
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
 // The gather has started: FieldsReady stays false until the build publishes
 void FieldMapGatherStarted();
+// GP8, PlannerFields.cpp: no quest leads into a place the tier keeps closed. Takes those places out of the gathered
+// quests and field spawns (zones resolved on the world thread, in the gather) and logs what it left out
+void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields);
 // Posts the field map's build of the gathered spawns to the planner pool; logs its size and time, then publishes it
 void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 gatherMs);
 }  // namespace Planner

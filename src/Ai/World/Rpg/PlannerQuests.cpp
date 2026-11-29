@@ -1006,6 +1006,7 @@ void StartQuestIndex()
         input = std::make_shared<QuestGather>(GatherQuests(floors, *fieldSpawns));
         MarkImpossible(input->quests);
     }
+    LeaveOutClosedPlaces(*input, *fieldSpawns);  // GP8 (PlannerFields.cpp)
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO(
         "server.loading",

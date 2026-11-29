@@ -515,6 +515,109 @@ void Determinism(QuestIndex const& idx, QuestGather const& input)
     Check(SameIndex(idx, QuestIndex::Build(shuffled)), "the build does not depend on the input order");
 }
 
+// GP8: a tier-1 set (Northrend closed, Hellfire closed on Outland's map; the zone resolver puts Outland's x < 0 in
+// Eversong) takes every quest place, target, source spawn, POI and trigger there out of the gather and nothing else
+constexpr std::uint32_t OUTLAND = 530;
+constexpr std::uint32_t NORTHREND = 571;
+constexpr std::uint32_t HELLFIRE = 3483;
+constexpr std::uint32_t EVERSONG = 3430;
+constexpr std::uint32_t PORTAL_TRIGGER = 4354;
+constexpr std::uint32_t ELF = 1101;     // Eversong's giver
+constexpr std::uint32_t HERALD = 1102;  // Hellfire's giver
+constexpr std::uint32_t LYNX = 1103;    // a kill target in both lands and in Northrend
+
+void AddLockTestPlaces(QuestGather& in, bool closed)
+{
+    QuestRecord lynxes = Quest(70001, 8, 5);
+    lynxes.objectives.push_back(Objective(ObjectiveKind::Kill, LYNX, 4, 0));
+    in.quests.push_back(lynxes);
+    in.quests.push_back(Quest(70002, 60, 58));
+    in.relations.push_back({70001, ELF, false, false});
+    in.relations.push_back({70001, ELF, false, true});
+    in.relations.push_back({70002, HERALD, false, false});
+    in.places.push_back({OUTLAND, -800.0f, 300.0f, 20.0f, ELF, false, EVERSONG, EVERSONG});
+    in.places.push_back({OUTLAND, 50.0f, 50.0f, 0.0f, HERALD, false, 0, 0});  // unresolved: open
+    in.targets.push_back({LYNX, false, OUTLAND, -700.0f, 400.0f, 15.0f});
+    in.targets.push_back({LYNX, false, OUTLAND, -690.0f, 410.0f, 15.0f});
+    in.sources.spawns.push_back({LYNX, false, OUTLAND, -700.0f, 400.0f, 15.0f});
+    in.pois.push_back({70001, 0, OUTLAND, {{-650.0f, 420.0f}, {-600.0f, 420.0f}}, {NO_FLOOR, NO_FLOOR}});
+    in.triggers.push_back({70001, TRIGGER + 10, OUTLAND, -720.0f, 380.0f, 15.0f, 8.0f});
+    if (!closed)
+        return;
+    in.places.push_back({OUTLAND, 900.0f, 900.0f, 60.0f, HERALD, false, HELLFIRE, HELLFIRE});
+    in.places.push_back({NORTHREND, 900.0f, 900.0f, 60.0f, HERALD, false, 3537, 3537});
+    in.targets.push_back({LYNX, false, OUTLAND, 800.0f, 400.0f, 15.0f});
+    in.targets.push_back({LYNX, false, NORTHREND, 800.0f, 400.0f, 15.0f});
+    in.sources.spawns.push_back({LYNX, false, OUTLAND, 800.0f, 400.0f, 15.0f});
+    in.sources.spawns.push_back({LYNX, false, NORTHREND, 800.0f, 400.0f, 15.0f});
+    in.pois.push_back({70001, 0, OUTLAND, {{650.0f, 420.0f}}, {NO_FLOOR}});
+    in.pois.push_back({70002, 0, NORTHREND, {{650.0f, 420.0f}}, {1.0f}});
+    in.triggers.push_back({70001, TRIGGER + 11, OUTLAND, 720.0f, 380.0f, 15.0f, 8.0f});
+    in.triggers.push_back({70002, PORTAL_TRIGGER, MAP_A, -11891.0f, -3207.0f, -15.0f, 8.0f});  // closed wherever it is
+}
+
+void Locks(QuestGather const& input)
+{
+    std::uint32_t asked = 0;
+    std::uint32_t askedElsewhere = 0;
+    ZoneAt const zoneAt = [&asked, &askedElsewhere](std::uint32_t map, float x, float, float) -> std::uint32_t
+    {
+        ++asked;
+        askedElsewhere += map != OUTLAND ? 1 : 0;
+        return map == OUTLAND ? (x < 0.0f ? EVERSONG : HELLFIRE) : 0;
+    };
+
+    QuestGather same = input;
+    AddLockTestPlaces(same, true);
+    QuestGather const before = same;
+    QuestLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{}, zoneAt);
+    Check(none.places + none.targets + none.sources + none.pois + none.triggers == 0 && asked == 0 &&
+              same.places.size() == before.places.size() && same.triggers.size() == before.triggers.size() &&
+              SameIndex(QuestIndex::Build(same), QuestIndex::Build(before)),
+          "the empty lock set changes nothing and asks no zone");
+
+    ContentLocks::LockSet locks;
+    locks.tier = 1;
+    locks.maps.insert(NORTHREND);
+    locks.CloseZone(OUTLAND, HELLFIRE);
+    locks.triggers.insert(PORTAL_TRIGGER);
+    QuestGather world = input;
+    AddLockTestPlaces(world, true);
+    QuestGather open = input;
+    AddLockTestPlaces(open, false);
+    QuestLeftOut const left = LeaveOutClosed(world, locks, zoneAt);
+    Check(left.places == 2 && left.targets == 2 && left.sources == 2 && left.pois == 2 && left.triggers == 2,
+          "tier 1 takes 2 places, targets, source spawns, POIs and triggers out");
+    Check(askedElsewhere == 0, "only a map with a closed zone asks for zones");
+    bool allOpen = true;
+    for (QuestPlace const& place : world.places)
+        allOpen = allOpen && locks.Open(place.mapId, place.zoneId);
+    auto const openAt = [&locks, &zoneAt](std::uint32_t map, float x, float y, float z)
+    { return locks.Open(map, locks.HasClosedZones(map) ? zoneAt(map, x, y, z) : 0); };
+    for (TargetSpawn const& target : world.targets)
+        allOpen = allOpen && openAt(target.mapId, target.x, target.y, target.z);
+    for (SourceSpawn const& source : world.sources.spawns)
+        allOpen = allOpen && openAt(source.mapId, source.x, source.y, source.z);
+    for (PoiInput const& poi : world.pois)
+        allOpen = allOpen && openAt(poi.mapId, poi.points.front().first, poi.points.front().second, 0.0f);
+    for (TriggerInput const& trigger : world.triggers)
+        allOpen =
+            allOpen && locks.TriggerOpen(trigger.triggerId) && openAt(trigger.mapId, trigger.x, trigger.y, trigger.z);
+    Check(allOpen, "tier 1: no quest place, target, source spawn, POI or trigger in a closed place");
+    Check(world.places.size() == open.places.size() && world.targets.size() == open.targets.size() &&
+              world.sources.spawns.size() == open.sources.spawns.size() && world.pois.size() == open.pois.size() &&
+              world.triggers.size() == open.triggers.size(),
+          "tier 1: Eversong and the open world keep all of theirs");
+    QuestIndex const idx = QuestIndex::Build(world);
+    Check(SameIndex(idx, QuestIndex::Build(open)), "tier 1: the index equals the build without the closed places");
+    bool placesOpen = true;
+    for (QuestPlace const& place : idx.places)
+        placesOpen = placesOpen && locks.Open(place.mapId, place.zoneId);
+    std::uint32_t const elf = PlaceOf(idx, ELF, OUTLAND);
+    Check(placesOpen && elf != NO_CAMP && PlaceOf(idx, HERALD, NORTHREND) == NO_CAMP,
+          "tier 1: the index keeps Eversong's giver and no closed one");
+}
+
 // About lab4's size: 9000 quests, a giver and an ender each among 4000 places, two objectives each, 120k spawns
 void FullSize()
 {
@@ -899,6 +1002,7 @@ int main()
     Hubs(idx);
     Guards(idx);
     Determinism(idx, input);
+    Locks(input);
     FullSize();
     StatRules();
     StatBook();

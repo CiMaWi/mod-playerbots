@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include "ContentLocks.h"
+
 // What the planner reads (travel plan WT12b, PLAN 3.8): the immutable indexes (zones, services, hubs) built once on a
 // worker from a copy the world thread gathered, and the crowding counts the world thread publishes every few seconds.
 // No game header: the selftest (tests/planner-indexes-selftest.cpp) builds them from synthetic input. The travel graph
@@ -194,6 +196,23 @@ struct GatherInput
     std::vector<ZoneRecord> zones;
     std::uint32_t unresolved{0};  // spawns without a map or area at gather time, skipped
 };
+
+struct GatherLeftOut
+{
+    std::size_t spawns{0};
+    std::size_t zones{0};
+};
+
+// GP8: the services and zones in a place the tier keeps closed go before the build, so no plan leads there. Both
+// carry their zone already
+inline GatherLeftOut LeaveOutClosed(GatherInput& input, ContentLocks::LockSet const& locks)
+{
+    GatherLeftOut left;
+    left.spawns =
+        ContentLocks::LeaveOutClosed(input.spawns, locks, [](SpawnRecord const& spawn) { return spawn.zoneId; });
+    left.zones = ContentLocks::LeaveOutClosed(input.zones, locks, [](ZoneRecord const& zone) { return zone.zoneId; });
+    return left;
+}
 
 struct Service
 {

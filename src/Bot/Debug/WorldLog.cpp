@@ -12,6 +12,8 @@
 
 #include "Chat.h"
 #include "Config.h"
+#include "ContentLocks.h"
+#include "EventLog.h"
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -171,7 +173,14 @@ public:
 
     // The first config walk (PlayerbotAIConfig::Initialize) comes before OnStartup; a `.reload config` re-applies the
     // options from ConfigTablesWorldScript, after its walk
-    void OnStartup() override { WorldLog::LoadConfig(false); }
+    void OnStartup() override
+    {
+        WorldLog::LoadConfig(false);
+        // The session's tier row (bot 0, no place), where a module filled the closed places (global progression): its
+        // own startup hook runs before the log is active
+        if (uint32 const tier = ContentLocks::Current().tier)
+            EventLog::EmitAt(0, WorldLogFormat::Place{}, EventLog::EventType::Tier, "startup", tier);
+    }
 };
 
 void AddWorldLogHooks();

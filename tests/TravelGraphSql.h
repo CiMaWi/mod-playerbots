@@ -172,9 +172,11 @@ inline bool EmptiesTable(std::filesystem::path const& file, std::string const& t
 }
 
 // Builds and publishes graph from the module at root, or from graphDir's files alone when it is given; dbcDir empty =
-// no TaxiPath data (no flight is usable)
+// no TaxiPath data (no flight is usable). locks and zoneOf: a tier's closed places, as the server's loader passes them
+// (TravelGraphBuilder::SetLocks); none by default
 inline bool Load(std::filesystem::path const& root, std::filesystem::path const& dbcDir, TravelGraph& graph,
-                 LoadInfo& info, std::string& error, std::filesystem::path const& graphDir = {})
+                 LoadInfo& info, std::string& error, std::filesystem::path const& graphDir = {},
+                 ContentLocks::LockSet const& locks = {}, TravelGraphBuilder::ZoneOf zoneOf = {})
 {
     std::filesystem::path const base = root / "data" / "sql" / "playerbots" / "base";
     std::filesystem::path const updatesDir = root / "data" / "sql" / "playerbots" / "updates";
@@ -210,6 +212,7 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
 
     auto const started = std::chrono::steady_clock::now();
     TravelGraphBuilder builder;
+    builder.SetLocks(locks, std::move(zoneOf));
     for (auto const& file : files("playerbots_travelnode"))
         info.rows[0] += ReadRows(file, "playerbots_travelnode",
                                  [&builder](std::vector<std::string> const& v)

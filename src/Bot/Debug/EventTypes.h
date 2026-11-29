@@ -55,6 +55,7 @@ enum class EventType : uint8_t
     ItemUse,
     Kill,
     Level,
+    LockRefused,  // global progression GP10: a closed place refused a player
     Logout,
     MailVisit,
     MapChange,
@@ -88,6 +89,7 @@ enum class EventType : uint8_t
     Stuck,
     SwitchNotStarted,
     TaxiNode,
+    Tier,  // global progression GP10: a server row (bot 0) with the tier of the closed places
     TrainerVisit,
     Transport,
     Travel,
@@ -187,6 +189,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::ItemUse, "ItemUse", ROW_ONLY},
     {EventType::Kill, "Kill", STARTER_RECORD_ROW | READ_RECORDER},
     {EventType::Level, "Level", STARTER_RECORD_ROW},
+    {EventType::LockRefused, "lock_refused", ROW_ONLY},
     {EventType::Logout, "Logout", ROW_ONLY},
     {EventType::MailVisit, "MailVisit", ROW_ONLY},
     {EventType::MapChange, "MapChange", RECORD_ROW},
@@ -220,6 +223,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Stuck, "Stuck", RECORDER_ROW},
     {EventType::SwitchNotStarted, "SwitchNotStarted", ROW_ONLY},
     {EventType::TaxiNode, "TaxiNode", RECORD_ROW},
+    {EventType::Tier, "tier", ROW_ONLY},
     {EventType::TrainerVisit, "TrainerVisit", ROW_ONLY},
     {EventType::Transport, "Transport", ROW_ONLY},
     {EventType::Travel, "Travel", RECORDER_ROW},
