@@ -28,7 +28,8 @@
 // bags, none, prefix; farOnly as FarNodeAndUnreached (a far node within the bound routes), refused as `unreached`
 // once (`gaps` and FarNodeAndUnreached); FieldThenHandIn, ClosedAndEmpty, HandInHere, HandInBeside (the bound now
 // beyond 150 yd), ItemsPreferHandIn, ItemsPreferFinishing, ValleyOrHub, ChainOpener, UpgradeReward (their routes;
-// their pricing checks stay there). New: searches (at most one per step), MemberTakenOnce, FailedSearch. Going with
+// their pricing checks stay there). New: searches (at most one per step), best (each stop is the harness's own
+// choice among all nodes), TieByNode, MemberTakenOnce, FailedSearch. Going with
 // the cells (QS27 deletes them): `risk`'s risk half (a node has no summary of hostiles: the danger is awareness's),
 // `budget`, `nearFirst`, `plain` and FarField (there is no near and far and no walk budget: a node the search prices
 // is a candidate), FieldThenHandIn's thinning and `thin` (the listers' thinning, QS24d's). QS24c's: GoalRoutes,
@@ -1970,6 +1971,31 @@ void MemberTakenOnce()
           "route: a member of two nodes is taken once, at the first stop: " + RouteText(plan));
 }
 
+// Two nodes of the same offer at the same walk, either way round: the lower node id is the stop
+void TieByNode()
+{
+    for (float const side : {200.0f, -200.0f})
+    {
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, side, 0.0f);
+        f.p.Node(3, -side, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Link(1, 3);
+        f.p.Spawns(2, 630, 8);
+        f.p.Spawns(3, 630, 8);
+        PlantFixed(f, "a tie");
+        f.needs = {KillNeed(86, 630, 20, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+        std::vector<NodeRoute::Choice> const choices = FirstChoices(f, offers);
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(choices.size() == 2 && choices[0].value == choices[1].value && choices[0].candidate.node == 2 &&
+                  !plan.stops.empty() && plan.stops[0].order.node == 2,
+              "route: of two nodes worth the same per minute the lower node id is the stop: " + RouteText(plan));
+    }
+}
+
 // A failed search gives an empty plan, and so does none
 void FailedSearch()
 {
@@ -2368,6 +2394,9 @@ void GeneratedRoutes(std::uint32_t seed)
         "route: stops begin before the horizon, at most the limit; each walk is the search's seconds from "
         "the stop before, within the bound"};
     Invariant searches{"route: at most one search per step, and one for each stop"};
+    Invariant best{
+        "route: each stop is the node of the most worth per minute of walk and stay from where the bot then is, ties "
+        "by node id; the first is the best that hands in at place when there is one"};
     Invariant sums{"route: the route's worth and minutes are its stops' sums; rate, leave-below and stay as stated"};
     Invariant bags{
         "route: more quest items never turn a first order with a hand-in or finishing need into one without"};
@@ -2521,6 +2550,46 @@ void GeneratedRoutes(std::uint32_t seed)
             bounds.Note(minutes < ask.horizonMinutes && k < ask.maxStops && seconds <= bound &&
                             Near(order.walkMinutes, static_cast<double>(seconds) / SECONDS_PER_MINUTE),
                         w, where);
+            // The harness's own choice: every node the route has not used, asked alone with the log as it then is
+            Planting::At const* most = nullptr;
+            float mostValue = 0.0f;
+            Planting::At const* inHand = nullptr;
+            float inHandValue = 0.0f;
+            for (Planting::At const& rival : r.p.nodes)
+            {
+                std::uint32_t const rivalIndex = world.graph.IndexOfId(rival.id);
+                if (rival.map != ask.mapId || rivalIndex >= costs.seconds.size() ||
+                    (rival.id != order.node && seen.count(rival.id)))
+                    continue;
+                float const rivalSeconds = costs.seconds[rivalIndex];
+                if (!(rivalSeconds < TravelRoute::UNREACHED) || rivalSeconds > bound ||
+                    NearClosed(ask.closed, FieldCellKeyAt(rival.map, rival.x, rival.y)) ||
+                    Deadly(ask.deadly, {rival.map, rival.x, rival.y, rival.z}, ask.level, ask.team))
+                    continue;
+                NodeRoute::Offer const rivalOffer =
+                    NodeRoute::OfferAlone(*world.targets, log.needs, rival.id, ask.stayMinutes);
+                float const value =
+                    Route::StopValue(rivalOffer.worth, rivalSeconds / SECONDS_PER_MINUTE, rivalOffer.minutes);
+                if (!(value > 0.0f))
+                    continue;
+                if (!most || value > mostValue || (value == mostValue && rival.id < most->id))
+                {
+                    most = &rival;
+                    mostValue = value;
+                }
+                bool const handsIn = std::any_of(rivalOffer.needs.begin(), rivalOffer.needs.end(),
+                                                 [&log](NodeRoute::NeedCredits const& one)
+                                                 { return log.needs[one.need].kind == NeedKind::HandIn; });
+                if (!k && handsIn && rivalSeconds <= AT_PLACE_SECONDS &&
+                    (!inHand || value > inHandValue || (value == inHandValue && rival.id < inHand->id)))
+                {
+                    inHand = &rival;
+                    inHandValue = value;
+                }
+            }
+            Planting::At const* const chosen = inHand ? inHand : most;
+            best.Note(chosen && chosen->id == order.node, w,
+                      where + ": the harness takes node " + std::to_string(chosen ? chosen->id : 0) + ": " + text);
             worth += stop.worth;
             minutes += order.walkMinutes + order.minutes;
             float const now = worth / minutes;
@@ -2607,7 +2676,7 @@ void GeneratedRoutes(std::uint32_t seed)
         "projected=%zu unreached=%zu hand-ins at place=%zu\n",
         seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, gapCount, handsNear);
     for (Invariant const* inv : {&work, &shut, &same, &reach, &giver, &atHand, &longer, &closing, &nodes, &rise,
-                                 &bounds, &searches, &sums, &bags, &none, &prefix, &gaps})
+                                 &bounds, &searches, &best, &sums, &bags, &none, &prefix, &gaps})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -2652,6 +2721,7 @@ int main(int argc, char** argv)
     UpgradeReward();
     FarNodeAndUnreached();
     MemberTakenOnce();
+    TieByNode();
     FailedSearch();
     GeneratedRoutes(seed);
     std::printf("%d passed, %d failed\n", passed, failed);
