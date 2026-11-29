@@ -12,6 +12,7 @@
 // the circuit job's published data, the field map's gather and build, and a few statistics and census helpers.
 // Included by those .cpp files only, never by a header
 
+#include <array>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -20,6 +21,7 @@
 
 #include "Define.h"
 #include "FieldMap.h"
+#include "NodeTargets.h"
 #include "ObjectGuid.h"
 #include "QuestCircuit.h"
 
@@ -29,7 +31,6 @@ struct GameObjectData;
 
 namespace Planner
 {
-class NodeTargets;
 class UpkeepIndex;
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
@@ -97,6 +98,15 @@ void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 g
 // QS23, PlannerNodes.cpp: on the field map's worker, before its build: the loaded node target rows joined to the
 // gathered spawns; published once the travel graph is ready too. Nothing without loaded rows; never throws
 void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
+// QS24d, PlannerNodes.cpp: the node targets' two tables as they stand, read synchronously on the world thread (the
+// startup load and the lab's `planner benchfixture`); byKind counts the rows per kind, the last an unknown kind
+struct NodeTargetTables
+{
+    std::vector<NodeTargetBuildRow> builds;
+    std::vector<NodeTargetRow> rows;
+    std::array<uint32, NODE_TARGET_KINDS + 1> byKind{};
+};
+NodeTargetTables QueryNodeTargetTables();
 }  // namespace Planner
 
 #endif

@@ -113,10 +113,9 @@ void FinishNodeTargets()
 }
 }  // namespace
 
-void LoadNodeTargets()
+NodeTargetTables QueryNodeTargetTables()
 {
-    uint32 const started = getMSTime();
-    std::vector<NodeTargetBuildRow> builds;
+    NodeTargetTables tables;
     if (QueryResult result = PlayerbotsDatabase.Query(
             "SELECT build, navmesh, graph_tag, graph_nodes, world_fingerprint, reach_yards, row_count, creature_rows, "
             "object_rows, areatrigger_rows, floor_rows FROM playerbots_quest_node_build"))
@@ -136,14 +135,12 @@ void LoadNodeTargets()
             build.objectRows = fields[8].Get<uint32>();
             build.areatriggerRows = fields[9].Get<uint32>();
             build.floorRows = fields[10].Get<uint32>();
-            builds.push_back(std::move(build));
+            tables.builds.push_back(std::move(build));
         } while (result->NextRow());
     }
 
-    std::vector<NodeTargetRow> rows;
-    if (builds.size() == 1)
-        rows.reserve(builds.front().rowCount);
-    std::array<uint32, NODE_TARGET_KINDS + 1> byKind{};  // the last: an unknown kind
+    if (tables.builds.size() == 1)
+        tables.rows.reserve(tables.builds.front().rowCount);
     if (QueryResult result =
             PlayerbotsDatabase.Query("SELECT node, kind, target_key, walked_yards FROM playerbots_quest_node_target"))
     {
@@ -155,10 +152,20 @@ void LoadNodeTargets()
             row.kind = fields[1].Get<uint8>();
             row.key = fields[2].Get<uint64>();
             row.walkedYards = fields[3].Get<uint16>();
-            ++byKind[std::min<std::size_t>(row.kind, NODE_TARGET_KINDS)];
-            rows.push_back(row);
+            ++tables.byKind[std::min<std::size_t>(row.kind, NODE_TARGET_KINDS)];
+            tables.rows.push_back(row);
         } while (result->NextRow());
     }
+    return tables;
+}
+
+void LoadNodeTargets()
+{
+    uint32 const started = getMSTime();
+    NodeTargetTables tables = QueryNodeTargetTables();
+    std::vector<NodeTargetBuildRow>& builds = tables.builds;
+    std::vector<NodeTargetRow>& rows = tables.rows;
+    std::array<uint32, NODE_TARGET_KINDS + 1> const& byKind = tables.byKind;
 
     if (builds.size() != 1 || rows.empty())
     {

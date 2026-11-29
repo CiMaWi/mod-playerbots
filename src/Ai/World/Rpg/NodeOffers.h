@@ -83,6 +83,8 @@ struct Meter
     std::uint32_t deadlyAsks{0};   // awareness asked about a node's ground: once per node
     std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
     std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
+    std::uint32_t fieldStops{0};   // QS24d, NodeRoute::Build: field stops chosen (not hand-ins and takes alone)
+    std::uint32_t shortStays{0};   // of them: their work (the offer's seconds) ends before the stay
 
     void Start() { last = Clock::now(); }
 

@@ -271,6 +271,12 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             plan.stops.back().order.leaveBelow = next->value;
         }
         Route::Stop stop{OrderOf(*next, log.needs, ask), next->candidate.offer->worth};
+        if (ask.meter && !next->candidate.offer->visitOnly)
+        {
+            ++ask.meter->fieldStops;
+            if (next->candidate.offer->seconds < stop.order.minutes * QuestFields::SECONDS_PER_MINUTE)
+                ++ask.meter->shortStays;
+        }
         left.clear();
         for (Need const& need : log.needs)
             left.push_back(need.left);

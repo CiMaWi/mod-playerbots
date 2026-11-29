@@ -18,21 +18,23 @@
 #include <vector>
 
 #include "FieldMap.h"
+#include "NodeTargets.h"
 #include "QuestIndex.h"
 
-// The planner's cost bench's fixture (questing-2 QS21): the quest index's and the field map's inputs as the world
-// thread gathers them at startup (QuestGather after MarkImpossible, the field spawns), written by `playerbots planner
-// benchfixture` and read by tests/quest-route-bench-selftest.cpp, which builds the index and the field map from them
-// as the workers do. One field list per struct (Fields) serves both directions; a format version and the lists'
-// counts head the file. Binary, in the writer's byte order and float bits (NO_FLOOR's NaN survives). Pure: no game
-// header. A field added to one of these structs is added to its list and FORMAT raised; the bench's selftest fails
-// while a struct has more members than its list
+// The planner's cost bench's fixture (questing-2 QS21, QS24d): the quest index's and the node targets' inputs as the
+// world thread gathers them at startup (QuestGather after MarkImpossible, the field spawns, the node targets' build row
+// and rows as playerbots_quest_node_build and _target hold them), written by `playerbots planner benchfixture` and read
+// by tests/quest-route-bench-selftest.cpp, which builds the index and the node targets from them as the workers do. One
+// field list per struct (Fields) serves both directions; a format version and the lists' counts head the file. Binary,
+// in the writer's byte order and float bits (NO_FLOOR's NaN survives). Pure: no game header. A field added to one of
+// these structs is added to its list and FORMAT raised; the bench's selftest fails while a struct has more members than
+// its list
 namespace Planner
 {
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 3;           // 3: an objective area's trigger and floor keys (QS24b)
+constexpr std::uint32_t FORMAT = 4;           // 4: the node targets' build row and rows (QS24d)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -179,6 +181,19 @@ void Fields(Io& io, S& s)
 {
     io(s.kind, s.entry, s.mapId, s.x, s.y, s.z, s.minLevel, s.maxLevel, s.elite, s.hostile, s.respawnSecs, s.share,
        s.guid);
+}
+
+template <typename Io, Is<NodeTargetBuildRow> S>
+void Fields(Io& io, S& s)
+{
+    io(s.build, s.navmesh, s.graphTag, s.graphNodes, s.worldFingerprint, s.reachYards, s.rowCount, s.creatureRows,
+       s.objectRows, s.areatriggerRows, s.floorRows);
+}
+
+template <typename Io, Is<NodeTargetRow> S>
+void Fields(Io& io, S& s)
+{
+    io(s.node, s.kind, s.key, s.walkedYards);
 }
 
 namespace Detail
@@ -351,17 +366,21 @@ struct Fixture
 {
     QuestGather gather;
     std::vector<FieldSpawn> fieldSpawns;
+    NodeTargetBuildRow nodeBuild;
+    std::vector<NodeTargetRow> nodeRows;
 };
 
-// The lists' counts as the startup line names them (PlannerQuests.cpp StartQuestIndex), then the field spawns
+// The lists' counts as the startup line names them (PlannerQuests.cpp StartQuestIndex), then the field spawns and the
+// node targets' rows
 struct Count
 {
     char const* name;
     std::uint64_t value;
 };
 
-inline std::vector<Count> CountsOf(QuestGather const& gather, std::vector<FieldSpawn> const& fieldSpawns)
+inline std::vector<Count> CountsOf(Fixture const& fixture)
 {
+    QuestGather const& gather = fixture.gather;
     return {{"quests", gather.quests.size()},
             {"relations", gather.relations.size()},
             {"giver and ender spawns", gather.places.size()},
@@ -379,21 +398,23 @@ inline std::vector<Count> CountsOf(QuestGather const& gather, std::vector<FieldS
             {"reference loot rows", gather.sources.references.size()},
             {"loot owners", gather.sources.owners.size()},
             {"source spawns", gather.sources.spawns.size()},
-            {"field spawns", fieldSpawns.size()}};
+            {"field spawns", fixture.fieldSpawns.size()},
+            {"node rows", fixture.nodeRows.size()}};
 }
 
-inline std::vector<std::uint64_t> CountValues(QuestGather const& gather, std::vector<FieldSpawn> const& fieldSpawns)
+inline std::vector<std::uint64_t> CountValues(Fixture const& fixture)
 {
     std::vector<std::uint64_t> values;
-    for (Count const& count : CountsOf(gather, fieldSpawns))
+    for (Count const& count : CountsOf(fixture))
         values.push_back(count.value);
     return values;
 }
 
-inline std::string Write(QuestGather const& gather, std::vector<FieldSpawn> const& fieldSpawns)
+inline std::string Write(Fixture const& fixture)
 {
     Writer writer;
-    writer(MAGIC, FORMAT, CountValues(gather, fieldSpawns), gather, fieldSpawns);
+    writer(MAGIC, FORMAT, CountValues(fixture), fixture.gather, fixture.fieldSpawns, fixture.nodeBuild,
+           fixture.nodeRows);
     return std::move(writer.bytes);
 }
 
@@ -415,13 +436,13 @@ inline bool Read(std::string_view bytes, Fixture& fixture, std::string& error)
         return false;
     }
     std::vector<std::uint64_t> counts;
-    reader(counts, fixture.gather, fixture.fieldSpawns);
+    reader(counts, fixture.gather, fixture.fieldSpawns, fixture.nodeBuild, fixture.nodeRows);
     if (!reader.Done())
     {
         error = reader.Ok() ? "bytes past the fixture's end" : "the file ends inside the fixture";
         return false;
     }
-    if (counts != CountValues(fixture.gather, fixture.fieldSpawns))
+    if (counts != CountValues(fixture))
     {
         error = "the head's counts differ from the lists read";
         return false;

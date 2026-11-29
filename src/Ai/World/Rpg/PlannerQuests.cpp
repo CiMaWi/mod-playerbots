@@ -985,22 +985,33 @@ void StartQuestIndex()
     LoadQuestStats();
 }
 
-// Questing-2 QS21: `playerbots planner benchfixture`: the quest index's and the field map's inputs gathered again as
-// StartQuestIndex gathers them (read-only, on the world thread; a stall of seconds, for a lab) and written to
-// <LogsDir>/quest-bench-fixture.bin for tests/quest-route-bench-selftest.cpp. The counts are the startup line's
+// Questing-2 QS21, QS24d: `playerbots planner benchfixture`: the quest index's and the node targets' inputs gathered
+// again as StartQuestIndex and LoadNodeTargets gather them (read-only, on the world thread; a stall of seconds, for a
+// lab) and written to <LogsDir>/quest-bench-fixture.bin for tests/quest-route-bench-selftest.cpp. The counts are the
+// startup line's. Nothing is written while the node targets' tables hold no dataset (one build row and its rows)
 bool HandleBenchFixtureCommand(ChatHandler* handler, char const* /*args*/)
 {
     auto const start = std::chrono::steady_clock::now();
-    std::vector<FieldSpawn> fieldSpawns;
-    QuestGather input;
+    BenchFixture::Fixture fixture;
     {
         QuestPoiZStore floors;
         floors.Load();
-        input = GatherQuests(floors, fieldSpawns);
-        MarkImpossible(input.quests);
+        fixture.gather = GatherQuests(floors, fixture.fieldSpawns);
+        MarkImpossible(fixture.gather.quests);
     }
+    NodeTargetTables tables = QueryNodeTargetTables();
+    if (tables.builds.size() != 1 || tables.rows.empty())
+    {
+        handler->SendErrorMessage(
+            "BENCH: the node targets' tables hold {} build rows and {} target rows, not one build row and its rows: "
+            "no fixture written",
+            tables.builds.size(), tables.rows.size());
+        return false;
+    }
+    fixture.nodeBuild = std::move(tables.builds.front());
+    fixture.nodeRows = std::move(tables.rows);
     uint32 const gatherMs = MsSince(start);
-    std::string const bytes = BenchFixture::Write(input, fieldSpawns);
+    std::string const bytes = BenchFixture::Write(fixture);
     std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
     if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
         dir += '/';
@@ -1012,10 +1023,12 @@ bool HandleBenchFixtureCommand(ChatHandler* handler, char const* /*args*/)
         return false;
     }
     std::string counts;
-    for (BenchFixture::Count const& count : BenchFixture::CountsOf(input, fieldSpawns))
+    for (BenchFixture::Count const& count : BenchFixture::CountsOf(fixture))
         counts += Acore::StringFormat("{}{} {}", counts.empty() ? "" : ", ", count.value, count.name);
-    handler->PSendSysMessage("BENCH fixture format {}: gathered in {} ms: {}; {} bytes; file {}", BenchFixture::FORMAT,
-                             gatherMs, counts, bytes.size(), path);
+    handler->PSendSysMessage(
+        "BENCH fixture format {}: gathered in {} ms: {}; node targets {} (graph {} of {} nodes); {} bytes; file {}",
+        BenchFixture::FORMAT, gatherMs, counts, fixture.nodeBuild.build, fixture.nodeBuild.graphTag,
+        fixture.nodeBuild.graphNodes, bytes.size(), path);
     return true;
 }
 
@@ -1118,7 +1131,8 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
             // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for a bot not held on
             // the circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (QS21; the search's
-            // own since QS24c); with the monitor off no timer is handed in, so the build reads no clock
+            // own since QS24c); with the monitor off no timer is handed in and the needs are not timed, while the
+            // build's own meter (its count of deadly nodes) still laps a clock about a dozen times a job
             auto const routePart = [](char const* part, std::uint64_t micros)
             {
                 if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, part))

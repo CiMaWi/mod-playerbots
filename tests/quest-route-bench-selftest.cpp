@@ -4,16 +4,21 @@
  * or (at your option) any later version.
  */
 
-// The planner's cost bench (questing-2 QS21, decision QS.17): GoalRoute::Build over bot states, timed part by part
-// (QuestFields::RouteMeter) with the loop counts that explain the time, printed per log size (about 10, 40 and 100
-// held quests). The quest index and the field map are built from a fixture as the workers build them
-// (QuestIndex::Build, QuestExec::MarkRefusals, ClassQuests::JoinInto; FieldMap::Build); far stops are priced by a
-// RouteCost over the shipped travel graph, one per build as one per job on the server.
+// The planner's cost bench (questing-2 QS21, QS24d; decision QS.17): the node route's GoalRoute::Build over bot
+// states, timed part by part (NodeRoute::Meter and the needs' timer) with the loop counts that explain the time,
+// printed per log size (about 10, 40 and 100 held quests), and what the route's depth buys: per state the route of
+// 1, 2, 3 and 5 stops at a bound and horizon of 10, 20 and 30 minutes against 5 stops and 30 minutes, how often the
+// first stop differs and the worth per minute between them. The quest index and the node targets are built from a
+// fixture as the workers build them (QuestIndex::Build, QuestExec::MarkRefusals, ClassQuests::JoinInto;
+// NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
+// over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
-// Without --fixture and --states: a generated gather and generated logs (the manifest's run). The checks: the
-// fixture's serializer lists every member of its structs and reads back what it wrote; the plan is the same with and
-// without a meter; a timer gets each part once per build; the leaf parts sum to the route's time (this bench's own
-// clock around the call) within a tenth. --fixture is `playerbots planner benchfixture`'s file; --states a TSV:
+// <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
+// node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
+// lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
+// timer gets each part once per build; the leaf parts (needs, search, list, offers, choose) sum to the route's time
+// (this bench's own clock around the call) within a tenth; the stop count changes no first stop. --fixture is
+// `playerbots planner benchfixture`'s file; --states a TSV:
 //   bot level race class map x y z quests rewarded
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
 // c1-c4 its mobcount1-4); rewarded: ids joined by ','; '-' for none. Lines starting with '#' and the header are skipped
@@ -47,7 +52,7 @@
 #include "TravelGraphSql.h"
 
 using namespace Planner;
-using Meter = QuestFields::RouteMeter;
+using Meter = NodeRoute::Meter;
 
 namespace
 {
@@ -74,7 +79,18 @@ constexpr int FIXTURE_REPEATS = 5;
 constexpr double PARTS_SLACK = 0.1;  // the leaf parts sum to the route's time within a tenth
 constexpr std::uint32_t QUEST_STATUS_COMPLETE = 1;
 constexpr std::uint32_t QUEST_STATUS_FAILED = 5;
-constexpr std::uint32_t SLOT_FAIL = 0x02;  // QUEST_STATE_FAIL in the log slot's state
+constexpr std::uint32_t SLOT_FAIL = 0x02;             // QUEST_STATE_FAIL in the log slot's state
+constexpr std::size_t PART_COUNT = 1 + Meter::PARTS;  // the needs, then the meter's search, list, offers and choose
+// The depth's table: one value for the bound and the horizon (the bound is the route's horizon) times the stops, each
+// against the last of both
+constexpr float DEPTH_MINUTES[] = {10.0f, 20.0f, 30.0f};
+constexpr std::size_t DEPTH_STOPS[] = {1, 2, 3, 5};
+constexpr std::size_t DEPTH_MINUTE_COUNT = std::size(DEPTH_MINUTES);
+constexpr std::size_t DEPTH_STOP_COUNT = std::size(DEPTH_STOPS);
+constexpr std::size_t DEPTH_CELLS = DEPTH_MINUTE_COUNT * DEPTH_STOP_COUNT;
+constexpr std::size_t STOP_COUNTS = 6;         // routes of 0 to 5 stops, the last also more
+constexpr float NODE_REACH_YARDS = 100.0f;     // the generated node rows: every node this near holds a target
+constexpr float NODE_FALLBACK_YARDS = 200.0f;  // else the nearest this near
 
 // --- The serializer's completeness: a struct's members counted by aggregate initialisation, its list's by a visitor
 
@@ -141,6 +157,8 @@ void Completeness()
     Listed<SourceGather>("SourceGather");
     Listed<QuestGather>("QuestGather");
     Listed<FieldSpawn>("FieldSpawn");
+    Listed<NodeTargetBuildRow>("NodeTargetBuildRow");
+    Listed<NodeTargetRow>("NodeTargetRow");
 }
 
 // --- A generated world on Elwynn's ground (map 0), so the shipped graph's searches find ways
@@ -171,7 +189,70 @@ constexpr std::uint32_t FIRST_NPC = 900;
 constexpr std::uint32_t ITEMS = 20;
 constexpr std::uint32_t FIRST_ITEM = 2000;
 
-BenchFixture::Fixture Generate(Gen& gen)
+// The node rows over the given graph as the hub's dataset tool makes them, by straight yards: each field spawn, area
+// trigger and floored POI point is a member of every node of the map within the reach, or of the nearest within the
+// fallback. The build row names the graph's node count, so the targets are not refused
+void GenerateNodeRows(BenchFixture::Fixture& fixture, TravelGraph const& graph)
+{
+    std::vector<std::uint32_t> onMap;
+    for (std::uint32_t index = 0; index < graph.NodeCount(); ++index)
+        if (graph.GetNode(index).mapId == MAP)
+            onMap.push_back(index);
+    std::array<std::uint32_t, NODE_TARGET_KINDS> byKind{};
+    auto const row =
+        [&fixture, &byKind](TravelGraphNode const& node, NodeTargetKind kind, std::uint64_t key, float yards)
+    {
+        fixture.nodeRows.push_back(
+            {node.id, static_cast<std::uint8_t>(kind), key, static_cast<std::uint16_t>(std::lround(yards))});
+        ++byKind[static_cast<std::size_t>(kind)];
+    };
+    auto const add = [&](NodeTargetKind kind, std::uint64_t key, float x, float y)
+    {
+        std::uint32_t nearest = TravelGraph::NO_NODE;
+        float nearestYards = NODE_FALLBACK_YARDS;
+        bool any = false;
+        for (std::uint32_t const index : onMap)
+        {
+            TravelGraphNode const& node = graph.GetNode(index);
+            float const yards = std::hypot(node.x - x, node.y - y);
+            if (yards <= NODE_REACH_YARDS)
+            {
+                row(node, kind, key, yards);
+                any = true;
+            }
+            else if (yards < nearestYards)
+            {
+                nearest = index;
+                nearestYards = yards;
+            }
+        }
+        if (!any && nearest != TravelGraph::NO_NODE)
+            row(graph.GetNode(nearest), kind, key, nearestYards);
+    };
+    for (FieldSpawn const& spawn : fixture.fieldSpawns)
+        add(NodeKindOf(spawn.kind), spawn.guid, spawn.x, spawn.y);
+    for (TriggerInput const& trigger : fixture.gather.triggers)
+        add(NodeTargetKind::AreaTrigger, trigger.triggerId, trigger.x, trigger.y);
+    for (PoiInput const& poi : fixture.gather.pois)
+        for (std::uint32_t point = 0; point < poi.points.size(); ++point)
+            if (point < poi.floors.size() && !std::isnan(poi.floors[point]))
+                add(NodeTargetKind::Floor, FloorKey(poi.questId, poi.poiId, point), poi.points[point].first,
+                    poi.points[point].second);
+    NodeTargetBuildRow& build = fixture.nodeBuild;
+    build.build = "generated";
+    build.navmesh = "-";
+    build.graphTag = "generated";
+    build.graphNodes = static_cast<std::uint32_t>(graph.NodeCount());
+    build.worldFingerprint = "-";
+    build.reachYards = static_cast<std::uint16_t>(NODE_REACH_YARDS);
+    build.rowCount = static_cast<std::uint32_t>(fixture.nodeRows.size());
+    build.creatureRows = byKind[static_cast<std::size_t>(NodeTargetKind::Creature)];
+    build.objectRows = byKind[static_cast<std::size_t>(NodeTargetKind::Object)];
+    build.areatriggerRows = byKind[static_cast<std::size_t>(NodeTargetKind::AreaTrigger)];
+    build.floorRows = byKind[static_cast<std::size_t>(NodeTargetKind::Floor)];
+}
+
+BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
 {
     BenchFixture::Fixture fixture;
     QuestGather& gather = fixture.gather;
@@ -194,6 +275,7 @@ BenchFixture::Fixture Generate(Gen& gen)
         spawn.maxLevel = kind == FieldKind::Object ? 0 : static_cast<std::uint8_t>(level + 1);
         spawn.hostile = hostile;
         spawn.respawnSecs = 300;
+        spawn.guid = static_cast<std::uint32_t>(fixture.fieldSpawns.size() + 1);
         fixture.fieldSpawns.push_back(spawn);
     };
     for (std::uint32_t npc = 0; npc < NPCS; ++npc)
@@ -310,6 +392,17 @@ BenchFixture::Fixture Generate(Gen& gen)
     reference.chance = 10.0f;
     gather.sources.references.push_back(reference);
     gather.unresolved = 3;
+    AreaPoint area;  // an objective area's trigger and floor keys (format 3)
+    area.mapId = MAP;
+    area.x = -9300.0f;
+    area.y = 10.0f;
+    area.z = GROUND_Z;
+    area.radius = 15.0f;
+    area.points = 1;
+    area.trigger = 88;
+    area.floors = {FloorKey(FIRST_QUEST, 7, 0), FloorKey(FIRST_QUEST, 7, 1)};
+    gather.quests[6].objectives[0].areas.push_back(area);
+    GenerateNodeRows(fixture, graph);
     return fixture;
 }
 
@@ -318,12 +411,13 @@ BenchFixture::Fixture Generate(Gen& gen)
 struct World
 {
     QuestIndex index;
-    FieldMap map;
+    NodeTargets nodes;
 };
 
 World Built(BenchFixture::Fixture fixture)
 {
-    World world{QuestIndex::Build(std::move(fixture.gather)), FieldMap::Build(std::move(fixture.fieldSpawns))};
+    World world{QuestIndex::Build(std::move(fixture.gather)),
+                NodeTargets::Build(std::move(fixture.nodeBuild), fixture.nodeRows, fixture.fieldSpawns)};
     QuestExec::MarkRefusals(world.index.quests);
     ClassQuests::JoinInto(world.index);
     return world;
@@ -331,12 +425,12 @@ World Built(BenchFixture::Fixture fixture)
 
 void Roundtrip(BenchFixture::Fixture const& fixture)
 {
-    std::string const bytes = BenchFixture::Write(fixture.gather, fixture.fieldSpawns);
+    std::string const bytes = BenchFixture::Write(fixture);
     BenchFixture::Fixture read;
     std::string error;
     bool const ok = BenchFixture::Read(bytes, read, error);
     Check(ok, "the fixture reads back: " + error);
-    Check(BenchFixture::Write(read.gather, read.fieldSpawns) == bytes, "the fixture read writes the same bytes");
+    Check(BenchFixture::Write(read) == bytes, "the fixture read writes the same bytes");
     BenchFixture::Fixture cut;
     Check(!BenchFixture::Read(std::string_view(bytes).substr(0, bytes.size() - 1), cut, error),
           "a cut fixture is refused");
@@ -349,12 +443,20 @@ void Roundtrip(BenchFixture::Fixture const& fixture)
               std::isnan(read.gather.pois[0].floors[1]) && read.gather.quests[1].impossible == "other" &&
               read.gather.quests[5].objectives[0].talk.creature == 77,
           "the fixture keeps a NaN floor, a string and a nested member");
+    std::vector<AreaPoint> const& areas = read.gather.quests[6].objectives[0].areas;
+    Check(areas.size() == 1 && areas[0].trigger == 88 &&
+              areas[0].floors == fixture.gather.quests[6].objectives[0].areas[0].floors,
+          "the fixture keeps an objective area's trigger and floor keys");
+    Check(!read.nodeRows.empty() && read.nodeRows.size() == fixture.nodeRows.size() &&
+              read.nodeBuild.graphNodes == fixture.nodeBuild.graphNodes && read.nodeBuild.build == "generated",
+          "the fixture keeps the node targets' build row and rows (" + std::to_string(read.nodeRows.size()) + ")");
     World const a = Built(fixture);
     World const b = Built(read);
     Check(a.index.stats.quests == b.index.stats.quests && a.index.stats.places == b.index.stats.places &&
               a.index.stats.objectives == b.index.stats.objectives && a.index.stats.camps == b.index.stats.camps &&
-              a.map.Stats().rows == b.map.Stats().rows && a.map.Stats().cells == b.map.Stats().cells,
-          "the index and the field map built from the read fixture are the written one's");
+              a.nodes.Stats().nodes == b.nodes.Stats().nodes && a.nodes.Stats().members == b.nodes.Stats().members &&
+              a.nodes.Stats().supplies == b.nodes.Stats().supplies,
+          "the index and the node targets built from the read fixture are the written one's");
 }
 
 // --- Bot states
@@ -503,17 +605,41 @@ std::string Canon(Goals::RoutePlan const& plan)
     for (QuestOrder const& order : plan.orders)
     {
         out << static_cast<int>(order.word) << ' ' << static_cast<int>(order.end) << ' ' << order.mapId << ' '
-            << order.x << ' ' << order.y << ' ' << order.cell << ' ' << order.allowanceYards << ' ' << order.walkMinutes
-            << ' ' << order.minutes << ' ' << order.worthPerMinute << ' ' << order.leaveBelow;
+            << order.node << ' ' << order.x << ' ' << order.y << ' ' << order.z << ' ' << order.cell << ' '
+            << order.allowanceYards << ' ' << order.walkMinutes << ' ' << order.minutes << ' ' << order.worthPerMinute
+            << ' ' << order.leaveBelow;
         for (QuestOrderNeed const& need : order.expected)
             out << " (" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
         out << '\n';
     }
-    out << plan.worth << ' ' << plan.minutes << ' ' << plan.risk.levelsAbove << ' ' << plan.risk.eliteShare << ' '
-        << plan.risk.deaths << ' ' << plan.risk.enemyShare << ' ' << plan.walkCalls << ' ' << plan.gaps << ' '
-        << plan.capped << ' ' << plan.deadlyFields;
+    out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.gaps << ' ' << plan.noWay << ' '
+        << plan.deadlyFields;
+    for (QuestOrderNeed const& need : plan.unreached)
+        out << " u(" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
     return out.str();
 }
+
+// The route's first stop: none, or its node
+std::pair<bool, std::uint32_t> FirstOf(Goals::RoutePlan const& plan)
+{
+    return plan.orders.empty() ? std::make_pair(false, 0u) : std::make_pair(true, plan.orders.front().node);
+}
+
+float RouteRate(Goals::RoutePlan const& plan) { return plan.minutes > 0.0f ? plan.worth / plan.minutes : 0.0f; }
+
+float FirstRate(Goals::RoutePlan const& plan)
+{
+    return plan.orders.empty() ? 0.0f : plan.orders.front().worthPerMinute;
+}
+
+// One depth over the states: against the last minutes and stops of the table, per state
+struct DepthCell
+{
+    std::size_t states{0};
+    std::size_t firstDiffers{0};
+    double firstRate{0.0}, firstRateReference{0.0}, routeRate{0.0}, routeRateReference{0.0};
+    double nanos{0.0}, searches{0.0}, stops{0.0};
+};
 
 struct Totals
 {
@@ -522,11 +648,41 @@ struct Totals
     std::size_t heldMax{0};
     double heldSum{0.0};
     std::vector<double> routeMicros;  // one per build
-    std::array<double, Meter::PARTS> partNanos{};
+    std::array<double, PART_COUNT> partNanos{};
     double outerNanos{0.0};
-    double logSlots{0}, needs{0}, takeCandidates{0}, passes{0}, centres{0}, offers{0}, candidates{0}, priced{0},
-        stops{0}, walkCalls{0}, searches{0}, capped{0}, noRoute{0}, searchMicros{0}, awareness{0};
+    double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, stops{0},
+        fieldStops{0}, shortStays{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
+    std::array<std::size_t, STOP_COUNTS> stopCounts{};
+    std::array<DepthCell, DEPTH_CELLS> depth{};
 };
+
+struct Timed
+{
+    Goals::RoutePlan plan;
+    double outerNanos{0.0};
+    std::uint32_t asks{0};
+};
+
+void PrintDepth(std::array<DepthCell, DEPTH_CELLS> const& cells)
+{
+    std::printf("  depth against %zu stops at %.0f min (bound and horizon), per state:\n",
+                DEPTH_STOPS[DEPTH_STOP_COUNT - 1], DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1]);
+    for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
+        for (std::size_t n = 0; n < DEPTH_STOP_COUNT; ++n)
+        {
+            DepthCell const& c = cells[m * DEPTH_STOP_COUNT + n];
+            if (!c.states)
+                continue;
+            double const states = static_cast<double>(c.states);
+            std::printf(
+                "    %zu stops, %2.0f min: first stop differs in %zu of %zu (%.1f %%); first stop %.2f/min "
+                "(%+.2f), route %.2f/min (%+.2f); %.1f us per route, searches %.2f, stops %.2f\n",
+                DEPTH_STOPS[n], DEPTH_MINUTES[m], c.firstDiffers, c.states, 100.0 * c.firstDiffers / states,
+                c.firstRate / states, (c.firstRate - c.firstRateReference) / states, c.routeRate / states,
+                (c.routeRate - c.routeRateReference) / states, c.nanos / 1000.0 / states, c.searches / states,
+                c.stops / states);
+        }
+}
 
 struct Bench
 {
@@ -534,18 +690,22 @@ struct Bench
     World const& world;
     int repeats{1};
     std::array<Totals, SIZE_COUNT> totals{};
+    std::array<DepthCell, DEPTH_CELLS> allDepth{};
     std::size_t plansChecked{0};
     std::size_t plansDiffer{0};
     std::size_t timersChecked{0};
     std::size_t timersWrong{0};
     std::size_t routesWithStops{0};
-    std::size_t routesWithSearches{0};
+    std::size_t routesWithFieldStops{0};
+    std::size_t depthChecked{0};
+    std::size_t depthBroken{0};
 
-    // A build with its own RouteCost (a job's) and awareness stub, timed from outside
-    Goals::RoutePlan Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
-                         RouteCostCounts* counts = nullptr, std::uint32_t* asks = nullptr, double* outer = nullptr)
+    // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
+    // timed from outside
+    Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
+              GoalRoute::Depth const& depth = {}) const
     {
-        auto const cost = std::make_shared<RouteCost>(graph, bot.route, RouteCostInputs{});
+        NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
         Goals::Situation situation;
         situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
@@ -553,22 +713,58 @@ struct Bench
         CircuitContext context;
         context.quests = &world.index;
         context.weights = Goals::CircuitWeightsFor(model);
-        context.travel = RouteCost::Hook(cost);
         context.deadly = [&awarenessAsks](Place const&, std::uint8_t, std::uint8_t)
         {
             ++awarenessAsks;
             return false;
         };
+        Timed timed;
         auto const started = std::chrono::steady_clock::now();
-        Goals::RoutePlan plan = GoalRoute::Build(world.map, bot, context, model, situation, timer, meter);
+        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter, depth);
         auto const ended = std::chrono::steady_clock::now();
-        if (outer)
-            *outer = static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
-        if (counts)
-            *counts = cost->Counts();
-        if (asks)
-            *asks = awarenessAsks;
-        return plan;
+        timed.outerNanos =
+            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
+        timed.asks = awarenessAsks;
+        return timed;
+    }
+
+    // The depth's table for one state; by construction only the bound can change the first stop (NodeRoute::Build
+    // takes the first search's best), which is checked
+    void Depth(Snapshot const& bot, Totals& t)
+    {
+        std::vector<Timed> runs;
+        std::vector<std::uint32_t> searches;
+        for (float const minutes : DEPTH_MINUTES)
+            for (std::size_t const stops : DEPTH_STOPS)
+            {
+                Meter meter;
+                runs.push_back(Run(bot, {}, &meter, GoalRoute::Depth{stops, minutes, minutes}));
+                searches.push_back(meter.searches);
+            }
+        Goals::RoutePlan const& reference = runs.back().plan;
+        for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
+            for (std::size_t n = 0; n + 1 < DEPTH_STOP_COUNT; ++n)
+            {
+                ++depthChecked;
+                depthBroken += FirstOf(runs[m * DEPTH_STOP_COUNT + n].plan) ==
+                                       FirstOf(runs[m * DEPTH_STOP_COUNT + DEPTH_STOP_COUNT - 1].plan)
+                                   ? 0
+                                   : 1;
+            }
+        for (std::size_t c = 0; c < DEPTH_CELLS; ++c)
+            for (DepthCell* cell : {&t.depth[c], &allDepth[c]})
+            {
+                Goals::RoutePlan const& plan = runs[c].plan;
+                ++cell->states;
+                cell->firstDiffers += FirstOf(plan) == FirstOf(reference) ? 0 : 1;
+                cell->firstRate += FirstRate(plan);
+                cell->firstRateReference += FirstRate(reference);
+                cell->routeRate += RouteRate(plan);
+                cell->routeRateReference += RouteRate(reference);
+                cell->nanos += runs[c].outerNanos;
+                cell->searches += searches[c];
+                cell->stops += static_cast<double>(plan.orders.size());
+            }
     }
 
     void Measure(State const& state)
@@ -582,52 +778,61 @@ struct Bench
         t.heldSum += static_cast<double>(bot.quests.size());
 
         // The warm-up, without a meter: the plan every metered build must equal
-        std::string const plain = Canon(Run(bot, {}, nullptr));
+        std::string const plain = Canon(Run(bot, {}, nullptr).plan);
         std::vector<std::string> names;
-        GoalRoute::PartTimer const timer = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
+        GoalRoute::PartTimer const named = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
         ++plansChecked;
-        plansDiffer += Canon(Run(bot, timer, nullptr)) == plain ? 0 : 1;
-        std::vector<std::string> const expected = {GoalRoute::PART_NEEDS, GoalRoute::PART_STOPS,
-                                                   GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS,
-                                                   GoalRoute::PART_PRICE, GoalRoute::PART_CHOOSE};
+        plansDiffer += Canon(Run(bot, named, nullptr).plan) == plain ? 0 : 1;
+        std::vector<std::string> const expected = {GoalRoute::PART_NEEDS,  GoalRoute::PART_STOPS,
+                                                   GoalRoute::PART_SEARCH, GoalRoute::PART_LIST,
+                                                   GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
         ++timersChecked;
         timersWrong += names == expected ? 0 : 1;
+        std::uint64_t needsMicros = 0;
+        GoalRoute::PartTimer const needsTimer = [&needsMicros](char const* part, std::uint64_t micros)
+        {
+            if (std::strcmp(part, GoalRoute::PART_NEEDS) == 0)
+                needsMicros = micros;
+        };
         for (int r = 0; r < repeats; ++r)
         {
             Meter meter;
-            RouteCostCounts counts;
-            std::uint32_t asks = 0;
-            double outer = 0.0;
-            Goals::RoutePlan const plan = Run(bot, {}, &meter, &counts, &asks, &outer);
+            needsMicros = 0;
+            Timed const timed = Run(bot, needsTimer, &meter);
+            Goals::RoutePlan const& plan = timed.plan;
             ++plansChecked;
             plansDiffer += Canon(plan) == plain ? 0 : 1;
-            t.routeMicros.push_back(outer / 1000.0);
-            t.outerNanos += outer;
+            t.routeMicros.push_back(timed.outerNanos / 1000.0);
+            t.outerNanos += timed.outerNanos;
+            t.partNanos[0] += static_cast<double>(needsMicros) * 1000.0;
             for (std::size_t p = 0; p < Meter::PARTS; ++p)
-                t.partNanos[p] += static_cast<double>(meter.nanos[p]);
-            t.logSlots += meter.logSlots;
+                t.partNanos[1 + p] += static_cast<double>(meter.nanos[p]);
+            t.logSlots += static_cast<double>(bot.quests.size());
             t.needs += meter.needs;
-            t.takeCandidates += meter.takeCandidates;
-            t.passes += meter.passes;
-            t.centres += meter.centres;
+            t.takes += meter.takes;
+            t.listed += meter.listed;
+            t.priced += meter.priced;
             t.offers += meter.offers;
             t.candidates += meter.candidates;
-            t.priced += meter.priced;
-            t.stops += meter.stops;
-            t.walkCalls += plan.walkCalls;
-            t.searches += counts.searches;
-            t.capped += counts.capped;
-            t.noRoute += counts.noRoute;
-            t.searchMicros += static_cast<double>(counts.micros);
-            t.awareness += asks;
+            t.searches += meter.searches;
+            t.stops += static_cast<double>(plan.orders.size());
+            t.fieldStops += meter.fieldStops;
+            t.shortStays += meter.shortStays;
+            t.deadlyAsks += meter.deadlyAsks;
+            t.deadlyNodes += meter.deadlyNodes;
+            t.awareness += timed.asks;
+            t.unreached += plan.gaps;
+            t.noWay += plan.noWay ? 1 : 0;
+            ++t.stopCounts[std::min(plan.orders.size(), STOP_COUNTS - 1)];
             routesWithStops += plan.orders.empty() ? 0 : 1;
-            routesWithSearches += counts.searches ? 1 : 0;
+            routesWithFieldStops += meter.fieldStops ? 1 : 0;
         }
+        Depth(bot, t);
     }
 
     void Print() const
     {
-        static char const* const PART_NAMES[Meter::PARTS] = {"needs", "list", "offers", "price", "choose"};
+        static char const* const PART_NAMES[PART_COUNT] = {"needs", "search", "list", "offers", "choose"};
         for (std::size_t size = 0; size < SIZE_COUNT; ++size)
         {
             Totals const& t = totals[size];
@@ -644,23 +849,31 @@ struct Bench
                         t.states, sorted.size(), t.heldMin, t.heldSum / static_cast<double>(t.states), t.heldMax);
             std::printf("  us per route: mean %.1f median %.1f max %.1f\n", mean, sorted[sorted.size() / 2],
                         sorted.back());
-            for (std::size_t p = 0; p < Meter::PARTS; ++p)
+            for (std::size_t p = 0; p < PART_COUNT; ++p)
                 std::printf("  part %-7s %10.1f us per route  %5.1f %%\n", PART_NAMES[p],
                             t.partNanos[p] / 1000.0 / builds, 100.0 * t.partNanos[p] / t.outerNanos);
-            std::printf("  part stops   %10.1f us per route (list + offers + price + choose)\n",
-                        (partSum - t.partNanos[Meter::NEEDS]) / 1000.0 / builds);
+            std::printf("  part stops   %10.1f us per route (search + list + offers + choose)\n",
+                        (partSum - t.partNanos[0]) / 1000.0 / builds);
             std::printf("  parts' sum / route time: %.3f\n", partSum / t.outerNanos);
             std::printf(
-                "  per route: log %.1f, needs %.1f, take candidates %.1f, passes %.2f, centres %.1f, offers "
-                "%.1f, candidates %.1f, priced %.1f, stops %.2f\n",
-                t.logSlots / builds, t.needs / builds, t.takeCandidates / builds, t.passes / builds, t.centres / builds,
-                t.offers / builds, t.candidates / builds, t.priced / builds, t.stops / builds);
+                "  per route: log %.1f, needs %.1f, takes asked %.1f, listed %.1f, priced %.1f, offers %.1f, "
+                "candidates %.1f, searches %.2f (%.1f us a search), stops %.2f\n",
+                t.logSlots / builds, t.needs / builds, t.takes / builds, t.listed / builds, t.priced / builds,
+                t.offers / builds, t.candidates / builds, t.searches / builds,
+                t.searches ? t.partNanos[1] / 1000.0 / t.searches : 0.0, t.stops / builds);
             std::printf(
-                "  per route: walk calls %.2f, searches %.2f, capped %.2f, no route %.2f, search time %.1f us "
-                "(%.1f us a search), awareness asks %.1f\n",
-                t.walkCalls / builds, t.searches / builds, t.capped / builds, t.noRoute / builds,
-                t.searchMicros / builds, t.searches ? t.searchMicros / t.searches : 0.0, t.awareness / builds);
+                "  per route: deadly asks %.1f, deadly nodes %.2f, awareness asks %.1f, unreached %.2f, no way %.2f; "
+                "field stops %.2f, of them ending before the stay %.1f %%\n",
+                t.deadlyAsks / builds, t.deadlyNodes / builds, t.awareness / builds, t.unreached / builds,
+                t.noWay / builds, t.fieldStops / builds, t.fieldStops ? 100.0 * t.shortStays / t.fieldStops : 0.0);
+            std::printf("  routes by stops:");
+            for (std::size_t n = 0; n < STOP_COUNTS; ++n)
+                std::printf(" %zu%s %zu", n, n + 1 == STOP_COUNTS ? "+:" : ":", t.stopCounts[n]);
+            std::printf("\n");
+            PrintDepth(t.depth);
         }
+        std::printf("all sizes:\n");
+        PrintDepth(allDepth);
     }
 
     void Checks() const
@@ -684,7 +897,10 @@ struct Bench
                                                              std::to_string(ratio) + ")");
         }
         Check(routesWithStops > 0, "some route has a stop");
-        Check(routesWithSearches > 0, "some route prices a far stop by a search");
+        Check(routesWithFieldStops > 0, "some route has a field stop");
+        Check(depthChecked > 0 && depthBroken == 0,
+              "at each bound the stop count changes no first stop: " + std::to_string(depthBroken) + " of " +
+                  std::to_string(depthChecked) + " differ");
     }
 };
 
@@ -734,10 +950,6 @@ int main(int argc, char** argv)
     bool const real = !fixturePath.empty();
 
     Completeness();
-    Gen gen{std::mt19937(seed)};
-    BenchFixture::Fixture generated = Generate(gen);
-    Roundtrip(generated);
-
     TravelGraph graph;
     TravelGraphSql::LoadInfo info;
     std::string error;
@@ -746,6 +958,15 @@ int main(int argc, char** argv)
         std::printf("quest-route-bench-selftest: graph load failed: %s\n", error.c_str());
         return 2;
     }
+    if (!NodeSearch(graph, TravelRoute::Snapshot{}, RouteCostInputs{}))
+    {
+        std::printf("quest-route-bench-selftest: the graph loaded is not ready for searches\n");
+        return 2;
+    }
+
+    Gen gen{std::mt19937(seed)};
+    BenchFixture::Fixture generated = Generate(gen, graph);
+    Roundtrip(generated);
 
     BenchFixture::Fixture fixture;
     if (real)
@@ -760,11 +981,20 @@ int main(int argc, char** argv)
     }
     else
         fixture = std::move(generated);
-    std::vector<BenchFixture::Count> const counts = BenchFixture::CountsOf(fixture.gather, fixture.fieldSpawns);
+    std::vector<BenchFixture::Count> const counts = BenchFixture::CountsOf(fixture);
+    NodeTargetBuildRow const nodeBuild = fixture.nodeBuild;
     auto const buildStart = std::chrono::steady_clock::now();
     World const world = Built(std::move(fixture));
     long long const buildMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - buildStart).count();
+    std::string const refusal = world.nodes.Refusal(
+        graph.NodeCount(), [&graph](std::uint32_t id) { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    if (!refusal.empty())
+    {
+        std::printf("quest-route-bench-selftest: the node targets %s (graph %s) are refused: %s\n",
+                    nodeBuild.build.c_str(), nodeBuild.graphTag.c_str(), refusal.c_str());
+        return 2;
+    }
 
     std::vector<State> states;
     if (real)
@@ -779,6 +1009,7 @@ int main(int argc, char** argv)
         states = GeneratedStates(gen, world.index);
 
     TravelGraphStats const& graphStats = graph.Stats();
+    NodeTargetsStats const& nodeStats = world.nodes.Stats();
     std::printf("bench: fixture=%s states=%zu (%s) seed=%u repeats=%d\n",
                 real ? fixturePath.string().c_str() : "generated", states.size(),
                 real ? statesPath.string().c_str() : "generated", seed,
@@ -787,21 +1018,25 @@ int main(int argc, char** argv)
     for (std::size_t i = 0; i < counts.size(); ++i)
         std::printf("%s %llu %s", i ? "," : "", static_cast<unsigned long long>(counts[i].value), counts[i].name);
     std::printf(
-        "\nbuilt in %lld ms: index %u quests, %u places, %u objectives, %u camps; field map %u rows, %u cells, "
-        "%u spawns\n",
-        buildMs, world.index.stats.quests, world.index.stats.places, world.index.stats.objectives,
-        world.index.stats.camps, world.map.Stats().rows, world.map.Stats().cells, world.map.Stats().spawns);
+        "\nnode targets %s: navmesh %s, graph %s of %u nodes, reach %u yd, world %s, %u rows\n"
+        "built in %lld ms: index %u quests, %u places, %u objectives, %u camps; node targets %u nodes with members, "
+        "%u members, %u supplies, %u spawns without a node, %u spawn rows without a spawn\n",
+        nodeBuild.build.c_str(), nodeBuild.navmesh.c_str(), nodeBuild.graphTag.c_str(), nodeBuild.graphNodes,
+        static_cast<unsigned>(nodeBuild.reachYards), nodeBuild.worldFingerprint.c_str(), nodeBuild.rowCount, buildMs,
+        world.index.stats.quests, world.index.stats.places, world.index.stats.objectives, world.index.stats.camps,
+        nodeStats.nodes, nodeStats.members, nodeStats.supplies, nodeStats.spawnsWithoutNode,
+        nodeStats.rowsWithoutSpawn);
     std::printf("graph: %s, %u nodes, %u links, parsed in %lld ms\n", graphDir.string().c_str(), graphStats.nodes,
                 graphStats.links, static_cast<long long>(info.loadMs));
     std::printf(
         "assumptions: awareness's ground a stub that answers no (it counts the asks; the server asks "
-        "Awareness::GroundAt per row found, so its offers cost more); takeable modelled by "
-        "TakeFixture; weights from the default model; no unlock bonus (the class quests' searches come before "
-        "the route's on the server and share its 24), no upgrades, nothing given up or closed; route params "
-        "default, no stuck edges, no flight maps; the bot's route state with no money, no known taxi node, no "
-        "hearthstone, unmounted at 7 yd/s, no flying, transports allowed; the graph as its files hold it (the server "
-        "leaves out the portal links the core cannot carry a bot over); one RouteCost per build; the parts are laps "
-        "of one clock, the route time this bench's clock around GoalRoute::Build\n");
+        "Awareness::GroundAt once per node with an offer, so its offers cost more); takeable modelled by "
+        "TakeFixture; weights from the default model; no unlock bonus, no upgrades, nothing given up or closed; "
+        "route params default, no stuck edges, no flight maps; the bot's route state with no money, no known taxi "
+        "node, no hearthstone, unmounted at 7 yd/s, no flying, transports allowed; the graph as its files hold it "
+        "(the server leaves out the portal links the core cannot carry a bot over); each step's search a NodeSearch "
+        "(TravelRoute::CostsFrom) as the planner job's; the parts are laps of one clock and the needs' timer, the "
+        "route time this bench's clock around GoalRoute::Build; the depth's builds run once per state\n");
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     for (State const& state : states)

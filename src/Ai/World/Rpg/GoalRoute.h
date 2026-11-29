@@ -37,9 +37,10 @@
 // cannot include (QuestFields.h includes it). From the snapshot's log and the quests the take rules allow the bot on
 // its map it asks Route::Build over the job's field map, far stops priced by the job's route search, and hands the
 // plan on as the goal model's plain data with the risk of its first stop. Questing-2 QS24c: the build on the travel
-// graph's nodes beside it (NodeRoute::Build, each step's search the job's), which the planner job calls; the cells'
-// build stays for the cost bench until QS24d moves it. Pure rules for a planner worker: no game header, no config, no
-// state. tests/node-route-selftest.cpp proves the node build, the cost bench the cells'
+// graph's nodes beside it (NodeRoute::Build, each step's search the job's), which the planner job calls and the cost
+// bench times (QS24d); the cells' build stays until QS27 deletes the cell code. Pure rules for a planner worker: no
+// game header, no config, no state. tests/node-route-selftest.cpp proves the node build,
+// tests/quest-route-bench-selftest.cpp measures it
 namespace Planner
 {
 namespace GoalRoute
@@ -196,6 +197,15 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     return result;
 }
 
+// Questing-2 QS24d: the route's depth, today's constants unless the cost bench asks another to print what depth buys
+// (decision QS.17); the planner job hands in none
+struct Depth
+{
+    std::size_t maxStops{Route::MAX_STOPS};
+    float horizonMinutes{Route::HORIZON_MINUTES};
+    float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
+};
+
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
 // quest given on its map (no radius and no far list: a node beyond each step's bound is no candidate). Each step's
@@ -204,10 +214,10 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
 // `unreached`; no risk is read (DP.23: the danger is the search's and awareness's). The meter, the caller's or one of
 // its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
 // the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
-// of a caller's meter). A failed first search or no search gives no route
+// of a caller's meter). A failed first search or no search gives no route. The depth is the stops, horizon and bound
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
-                              PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr)
+                              PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
 {
     using Meter = NodeRoute::Meter;
     Goals::RoutePlan result;
@@ -251,6 +261,9 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.closed = closed;
     ask.pricing = pricing;
     ask.meter = meter;
+    ask.maxStops = depth.maxStops;
+    ask.horizonMinutes = depth.horizonMinutes;
+    ask.boundMinutes = depth.boundMinutes;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,
