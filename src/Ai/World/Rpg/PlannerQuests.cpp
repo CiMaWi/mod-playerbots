@@ -1006,25 +1006,7 @@ void StartQuestIndex()
         input = std::make_shared<QuestGather>(GatherQuests(floors, *fieldSpawns));
         MarkImpossible(input->quests);
     }
-    {
-        // GP8: no quest leads into a place the tier keeps closed; the zones are resolved here on the world thread
-        ContentLocks::LockSet const& locks = ContentLocks::Current();
-        ZoneAt const zoneAt = [](uint32 mapId, float x, float y, float z)
-        {
-            uint32 zone = 0;
-            uint32 area = 0;
-            return ResolveArea(mapId, x, y, z, zone, area) ? zone : 0u;
-        };
-        QuestLeftOut const closed = LeaveOutClosed(*input, locks, zoneAt);
-        std::size_t const fields =
-            ContentLocks::LeaveOutClosed(*fieldSpawns, locks, [&zoneAt](FieldSpawn const& spawn)
-                                         { return zoneAt(spawn.mapId, spawn.x, spawn.y, spawn.z); });
-        if (!locks.Empty())
-            LOG_INFO("server.loading",
-                     "Quest index: tier {}: left out in closed places {} giver and ender spawns, {} target spawns, {} "
-                     "source spawns, {} POIs, {} area triggers, {} field spawns",
-                     locks.tier, closed.places, closed.targets, closed.sources, closed.pois, closed.triggers, fields);
-    }
+    LeaveOutClosedPlaces(*input, *fieldSpawns);  // GP8 (PlannerFields.cpp)
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO(
         "server.loading",
