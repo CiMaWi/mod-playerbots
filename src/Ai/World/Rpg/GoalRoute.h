@@ -202,8 +202,8 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
 struct Depth
 {
     std::size_t maxStops{Route::MAX_STOPS};
-    float horizonMinutes{Route::HORIZON_MINUTES};
-    float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
+    float horizonMinutes{NodeRoute::BOUND_MINUTES};  // the bound is the route's horizon
+    float boundMinutes{NodeRoute::BOUND_MINUTES};    // each step's search
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
