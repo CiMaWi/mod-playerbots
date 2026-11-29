@@ -395,7 +395,7 @@ Compute GoalsCompute(std::vector<std::uint32_t> const& protectedQuests, std::vec
 // only; writes a `goal` decision row when the world log is on)
 bool HandleGoalsCommand(ChatHandler* handler, char const* args);
 
-// The population's quest statistics (WT13a, PlannerQuests.cpp; rules and book in QuestStats.h). StartQuestIndex
+// The population's quest statistics (WT13a, PlannerQuestStats.cpp; rules and book in QuestStats.h). StartQuestIndex
 // loads the stored totals; events before that are not counted
 // The events QuestStatAccepted ... QuestStatDeath are declared in QuestStatEvents.h
 // Any thread: the last published view (after the load and each flush); a reader keeps its copy alive

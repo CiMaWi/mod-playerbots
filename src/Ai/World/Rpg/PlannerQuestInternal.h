@@ -8,8 +8,9 @@
 #define _PLAYERBOT_PLANNERQUESTINTERNAL_H
 
 // What the quest index's server side (PlannerQuests.cpp) shares with its GM commands and harnesses
-// (PlannerQuestCommands.cpp) and the field map's (PlannerFields.cpp): the circuit job's published data, the field map's
-// gather and build, and a few statistics and census helpers. Included by those .cpp files only, never by a header
+// (PlannerQuestCommands.cpp), the field map's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
+// the circuit job's published data, the field map's gather and build, and a few statistics and census helpers.
+// Included by those .cpp files only, never by a header
 
 #include <chrono>
 #include <memory>
@@ -70,6 +71,9 @@ inline uint32 MsSince(std::chrono::steady_clock::time_point start)
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 }
 
+// PlannerQuestStats.cpp. World thread, at startup before any bot logs in (StartQuestIndex): the stored totals, one
+// query; events before the load are not counted
+void LoadQuestStats();
 // Whether the quest statistics are loaded; events before the load are not counted
 bool QuestStatsLoaded();
 // `planner quest stats`: the statistics' counts, load and flushes
