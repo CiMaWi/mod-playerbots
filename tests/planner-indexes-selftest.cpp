@@ -418,6 +418,80 @@ void Radii(PlannerIndexes const& idx)
           "a chain of services 80 yd apart is one wide hub");
     Check(PlannerIndexes().RadiusStats().count == 0, "no hubs: empty stats");
 }
+
+// GP8: a tier-1 set (Northrend closed, Hellfire closed on Outland's map) takes the services and zones there out of the
+// gather and nothing else: the result equals the build without them, Eversong keeps all of its own. The empty set
+// changes nothing
+constexpr std::uint32_t OUTLAND = 530;
+constexpr std::uint32_t NORTHREND = 571;
+constexpr std::uint32_t HELLFIRE = 3483;
+constexpr std::uint32_t EVERSONG = 3430;
+constexpr std::uint32_t BOREAN = 3537;
+
+void AddLockTestPlaces(GatherInput& in, bool closed)
+{
+    std::uint32_t entry = 9000;
+    auto add = [&in, &entry](std::uint32_t map, float x, std::uint32_t flags, std::uint32_t zone)
+    { in.spawns.push_back(Spawn(map, x, 300.0f, ++entry, flags, zone, zone)); };
+    add(OUTLAND, -500.0f, NpcFlag::VENDOR | NpcFlag::REPAIR, EVERSONG);
+    add(OUTLAND, -480.0f, NpcFlag::INNKEEPER, EVERSONG);
+    add(OUTLAND, -460.0f, NpcFlag::FLIGHTMASTER, EVERSONG);
+    add(OUTLAND, 0.0f, NpcFlag::VENDOR, 0);  // an unknown zone of an open map stays open
+    in.zones.push_back({EVERSONG, 1, 10, ZoneSide::Horde, OUTLAND});
+    if (!closed)
+        return;
+    add(OUTLAND, 500.0f, NpcFlag::VENDOR | NpcFlag::REPAIR, HELLFIRE);
+    add(OUTLAND, 520.0f, NpcFlag::FLIGHTMASTER, HELLFIRE);
+    add(NORTHREND, 100.0f, NpcFlag::INNKEEPER, BOREAN);
+    add(NORTHREND, 120.0f, NpcFlag::QUESTGIVER, BOREAN);
+    in.zones.push_back({HELLFIRE, 58, 63, ZoneSide::Contested, OUTLAND});
+    in.zones.push_back({BOREAN, 68, 72, ZoneSide::Contested, NORTHREND});
+}
+
+ContentLocks::LockSet TierOne()
+{
+    ContentLocks::LockSet locks;
+    locks.tier = 1;
+    locks.maps.insert(NORTHREND);
+    locks.CloseZone(OUTLAND, HELLFIRE);
+    locks.transports.insert(181688);
+    locks.triggers.insert(4354);
+    return locks;
+}
+
+void Locks(GatherInput const& input)
+{
+    GatherInput same = input;
+    AddLockTestPlaces(same, true);
+    GatherInput const before = same;
+    GatherLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{});
+    Check(none.spawns == 0 && none.zones == 0 && same.spawns.size() == before.spawns.size() &&
+              same.zones.size() == before.zones.size() &&
+              SameIndexes(PlannerIndexes::Build(same), PlannerIndexes::Build(before)),
+          "the empty lock set changes nothing");
+
+    GatherInput world = input;
+    AddLockTestPlaces(world, true);
+    GatherInput open = input;
+    AddLockTestPlaces(open, false);
+    ContentLocks::LockSet const locks = TierOne();
+    GatherLeftOut const left = LeaveOutClosed(world, locks);
+    Check(left.spawns == 4 && left.zones == 2, "tier 1 takes 4 services and 2 zones out");
+    PlannerIndexes const idx = PlannerIndexes::Build(world);
+    bool allOpen = true;
+    std::size_t eversong = 0;
+    for (Service const& service : idx.services)
+    {
+        allOpen = allOpen && locks.Open(service.mapId, service.zoneId);
+        eversong += service.mapId == OUTLAND && service.zoneId == EVERSONG ? 1 : 0;
+    }
+    Check(allOpen, "tier 1: no service in a closed place");
+    Check(!idx.FindZone(HELLFIRE) && !idx.FindZone(BOREAN) && idx.FindZone(EVERSONG), "tier 1: no closed zone");
+    Check(eversong == 3, "tier 1: Eversong keeps its services");
+    PlannerIndexes const expected = PlannerIndexes::Build(open);
+    Check(SameIndexes(idx, expected) && idx.zones.size() == expected.zones.size(),
+          "tier 1: the rest equals the build without the closed places");
+}
 }  // namespace
 
 int main()
@@ -432,6 +506,7 @@ int main()
     Memory(idx);
     Guards(idx);
     Radii(idx);
+    Locks(input);
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

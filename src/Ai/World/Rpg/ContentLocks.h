@@ -7,10 +7,13 @@
 #ifndef _PLAYERBOT_CONTENTLOCKS_H
 #define _PLAYERBOT_CONTENTLOCKS_H
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 // The places a server's tier keeps closed (global progression, GP.1, GP.28), free of game types so the offline
 // selftests run the server's own rules. Bots never consider a closed place: the travel graph leaves out every link into
@@ -54,6 +57,26 @@ struct LockSet
     bool TransportOpen(std::uint32_t entry) const { return !transports.count(entry); }
     bool TriggerOpen(std::uint32_t trigger) const { return !triggers.count(trigger); }
 };
+
+// Leaves out the records (each with a mapId) in a closed place and returns how many went. zoneOf answers a record's
+// zone and is asked only on a map with a closed zone (0 = unknown, open). The others keep their order; a set without
+// closed maps or zones changes nothing
+template <class Record, class ZoneOf>
+std::size_t LeaveOutClosed(std::vector<Record>& records, LockSet const& locks, ZoneOf const& zoneOf)
+{
+    if (locks.maps.empty() && locks.zones.empty())
+        return 0;
+    auto const kept = std::remove_if(records.begin(), records.end(),
+                                     [&locks, &zoneOf](Record const& record)
+                                     {
+                                         std::uint32_t const zone =
+                                             locks.HasClosedZones(record.mapId) ? zoneOf(record) : 0;
+                                         return !locks.Open(record.mapId, zone);
+                                     });
+    std::size_t const left = static_cast<std::size_t>(records.end() - kept);
+    records.erase(kept, records.end());
+    return left;
+}
 
 namespace Detail
 {
