@@ -38,6 +38,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "PopulationPolicy.h"
+#include "PopulationStream.h"
 #include "QueryCallback.h"
 #include "RaceMgr.h"
 #include "Random.h"

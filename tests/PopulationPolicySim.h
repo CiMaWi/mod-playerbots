@@ -19,6 +19,7 @@
 
 #include "PopulationPolicy.h"
 #include "PopulationRoster.h"
+#include "PopulationStream.h"
 
 // Simulators and selftests of the population rules (src/Bot/PopulationPolicy.h): proof code for the offline harness
 // tests/population-selftest.cpp, kept out of the rule header the server includes.
