@@ -862,10 +862,11 @@ inline uint32_t RosterAccountBots(uint32_t rosterCount, uint32_t found)
 }
 
 // CS26d: the capped refill's target for the roster accounts: the roster's count only while they hold no character
-// (a fresh or wiped database), else none (the roster's later growth is a resize's), plus main's ladder pool either way
-inline uint32_t RefillTarget(uint32_t rosterCount, uint32_t held, uint32_t ladderPool)
+// (a fresh or wiped database), else none (the roster's later growth is a resize's), plus main's ladder pool either way.
+// GP13: while the level-1 stream is on (`stream`) the roster's share is none too: the stream fills it.
+inline uint32_t RefillTarget(uint32_t rosterCount, uint32_t held, uint32_t ladderPool, bool stream = false)
 {
-    return (held == 0 ? rosterCount : 0) + ladderPool;
+    return (held == 0 && !stream ? rosterCount : 0) + ladderPool;
 }
 
 // An account's role in the startup refill, from the type RandomPlayerbotMgr::AssignAccountTypes stored for it: a

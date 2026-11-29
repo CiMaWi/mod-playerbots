@@ -378,6 +378,7 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(WorldLogFamily, WorldLog::Options()),
         MakeEntry(PopulationRotationFamily, Population::Options()),
         MakeEntry(PopulationRetireFamily, Population::Options()),
+        MakeEntry(PopulationStreamFamily, Population::Options()),
         MakeEntry(PopulationFollowFamily, Population::Options()),
         MakeEntry(WorldPvpFamily, sPlayerbotAIConfig.WorldPvp),
         MakeEntry(WorldPvpEnthusiasmFamily, sPlayerbotAIConfig.WorldPvp.Enthusiasm),

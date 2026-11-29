@@ -104,8 +104,9 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
     // CalculateTotalAccountCount has it
     uint32 const ladderPool =
         sPlayerbotAIConfig.Ladder.Role == LADDER_ROLE_MAIN ? 2 * sPlayerbotAIConfig.Ladder.PoolTeams : 0;
-    uint32 const target =
-        PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots), held, ladderPool);
+    // While the level-1 stream is on it fills the roster: a start makes none of it (GP13)
+    uint32 const target = PopulationPolicy::RefillTarget(Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots),
+                                                         held, ladderPool, Population::StreamOn());
 
     std::vector<uint32> const plan = PopulationPolicy::RefillPlan(list, true, target, FactoryCharactersPerAccount);
     uint32 making = 0;
@@ -116,8 +117,9 @@ std::vector<uint32> RefillLimits(std::vector<std::pair<uint32, uint32>> const& a
     uint32 const slots = rosterAccounts * FactoryCharactersPerAccount;
     LOG_INFO("playerbots",
              "[Population] startup refill capped at the roster (Rotation on): {} characters on {} "
-             "roster accounts, target {}, making {}, {} slots spare for a resize",
-             held, rosterAccounts, target, making, slots > held + making ? slots - held - making : 0);
+             "roster accounts, target {}, making {}, {} slots spare for a resize{}",
+             held, rosterAccounts, target, making, slots > held + making ? slots - held - making : 0,
+             Population::StreamOn() ? "; the level-1 stream fills the roster" : "");
     return plan;
 }
 }  // namespace
@@ -201,31 +203,46 @@ bool RandomPlayerbotFactory::IsValidRaceClassCombination(uint8 race, uint8 cls, 
     return info != nullptr;
 }
 
-Player* RandomPlayerbotFactory::CreateRandomBot(WorldSession* session, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& nameCache)
+Player* RandomPlayerbotFactory::CreateRandomBot(
+    WorldSession* session, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& nameCache,
+    uint8 wantedRace)
 {
     LOG_DEBUG("playerbots", "Creating a new random bot for class: {}", cls);
 
-    const bool alliance = static_cast<bool>(urand(0, 1));
-
     std::vector<uint8> raceOptions;
-    for (uint8 race = RACE_HUMAN; race < sRaceMgr->GetMaxRaces(); ++race)
+    if (wantedRace)
     {
-        // skip disabled with config races
-        if ((1 << (race - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK))
-            continue;
+        // The level-1 stream's pick (GP13): the race is given, its faction and name list follow
+        if (!((1 << (wantedRace - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK)) &&
+            IsValidRaceClassCombination(wantedRace, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
+            raceOptions.push_back(wantedRace);
+    }
+    else
+    {
+        const bool alliance = static_cast<bool>(urand(0, 1));
 
-        // Try to get 50/50 faction distribution for random bot population balance.
-        // Without this check, races from the faction with more class options would dominate.
-        if (alliance == IsAlliance(race))
+        for (uint8 race = RACE_HUMAN; race < sRaceMgr->GetMaxRaces(); ++race)
         {
-            if (IsValidRaceClassCombination(race, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
-                raceOptions.push_back(race);
+            // skip disabled with config races
+            if ((1 << (race - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_RACEMASK))
+                continue;
+
+            // Try to get 50/50 faction distribution for random bot population balance.
+            // Without this check, races from the faction with more class options would dominate.
+            if (alliance == IsAlliance(race))
+            {
+                if (IsValidRaceClassCombination(race, cls, sWorld->getIntConfig(CONFIG_EXPANSION)))
+                    raceOptions.push_back(race);
+            }
         }
     }
 
     if (raceOptions.empty())
     {
-        LOG_ERROR("playerbots", "No races are available for class: {}", cls);
+        if (wantedRace)
+            LOG_ERROR("playerbots", "Race {} is disabled or not available for class: {}", wantedRace, cls);
+        else
+            LOG_ERROR("playerbots", "No races are available for class: {}", cls);
         return nullptr;
     }
 

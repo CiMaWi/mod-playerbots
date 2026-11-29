@@ -707,8 +707,8 @@ struct MadeBot
 
 // The startup factory's new character of `classId` on `account`, saved and in the character cache (world thread; the
 // factory's name pick runs up to two synchronous queries). A `level` above the class's start level is set before the
-// save.
-bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made)
+// save. `race` 0 lets the factory draw the race (a faction at random); else it is that race (the level-1 stream's).
+bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made, uint32 race = 0)
 {
     std::unique_ptr<WorldSession> const session(new WorldSession(account, "", 0x0, nullptr, SEC_PLAYER,
                                                                  EXPANSION_WRATH_OF_THE_LICH_KING, time_t(0),
@@ -716,7 +716,7 @@ bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made)
     // Empty: the factory picks the one name it needs
     std::unordered_map<RandomPlayerbotFactory::NameRaceAndGender, std::vector<std::string>> names;
     RandomPlayerbotFactory factory;
-    Player* bot = factory.CreateRandomBot(session.get(), static_cast<uint8>(classId), names);
+    Player* bot = factory.CreateRandomBot(session.get(), static_cast<uint8>(classId), names, static_cast<uint8>(race));
     if (!bot)
         return false;
 
@@ -1448,6 +1448,8 @@ uint32 Population::RosterAccountBotCount(uint32 upstreamCount)
     uint32 const roster = RosterBotCount(upstreamCount);
     return BotKind::FollowsTargets() ? PopulationPolicy::RosterAccountBots(roster, RosterCharactersFound()) : roster;
 }
+
+bool Population::StreamOn() { return BotKind::FollowsTargets() && Options().StreamPerHour > 0; }
 
 std::vector<PopulationPolicy::RotationSwap> Population::RotationTick(std::vector<uint32> const& accounts,
                                                                      std::unordered_set<uint32> const& online,

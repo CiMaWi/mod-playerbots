@@ -1036,6 +1036,13 @@ inline uint32_t RefillSelftest(std::vector<std::string>& failures)
           "a roster holding any character: the start's target is none");
     check(RefillTarget(2500, 0, 40) == 2540 && RefillTarget(2500, 2400, 40) == 40,
           "main's ladder pool is added to the target either way");
+    // GP13: the level-1 stream fills the roster, so a start makes none of it, only main's ladder pool
+    check(RefillTarget(2500, 0, 0, true) == 0 && RefillTarget(2500, 2400, 0, true) == 0,
+          "the stream on: the start's roster target is none, an empty roster too");
+    check(RefillTarget(2500, 0, 40, true) == 40 && RefillTarget(2500, 0, 0, false) == 2500,
+          "the stream on: main's ladder pool stays; off: the empty roster's count as before");
+    check(RefillPlanned(fresh, RefillPlan(fresh, true, RefillTarget(2500, 0, 0, true), 10), 10) == 0,
+          "the stream on: a fresh database's roster accounts get no character at the start");
     check(RosterAccountBots(2500, 0) == 2750 && RosterAccountBots(2500, 2400) == 2750,
           "the accounts are sized for the roster's count and its tenth while fewer characters are found");
     check(RosterAccountBots(2500, 2563) == 2563 + 257 && (RosterAccountBots(2500, 2563) + 9) / 10 == 282,

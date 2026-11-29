@@ -926,11 +926,17 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
             if (time(nullptr) - missingBotsTimer >= 10)
             {
-                int divisor = RandomPlayerbotFactory::CalculateAvailableCharsPerAccount();
-                uint32 moreAccountsNeeded = (maxAllowedBotCount + divisor - 1) / divisor;
-                LOG_ERROR("playerbots",
-                          "Can't log-in all the requested bots. Try increasing RandomBotAccountCount in your conf file.\n"
-                          "{} more accounts needed.", moreAccountsNeeded);
+                // GP13: silent while the level-1 stream still fills the roster up to the online count
+                bool const streamFilling = Population::StreamOn() && roster.size() < GetEventValue(0, "bot_count");
+                if (!streamFilling)
+                {
+                    int divisor = RandomPlayerbotFactory::CalculateAvailableCharsPerAccount();
+                    uint32 moreAccountsNeeded = (maxAllowedBotCount + divisor - 1) / divisor;
+                    LOG_ERROR("playerbots",
+                              "Can't log-in all the requested bots. Try increasing RandomBotAccountCount in your conf "
+                              "file.\n{} more accounts needed.",
+                              moreAccountsNeeded);
+                }
                 missingBotsTimer = 0;   // Reset timer so error is not spammed every tick
             }
         }
