@@ -8,14 +8,19 @@
 // data/sql/playerbots/base/playerbots_travelnode*.sql and of the updates under data/sql/playerbots/updates/ (or of a
 // graph directory's files alone) into the same TravelGraphBuilder the server's loader feeds, then runs
 // TravelGraph::Selftest (the counts, the per-node link ranges, the nearest-node grid and three routes) - the checks
-// `playerbots route selftest` runs on the loaded graph.
+// `playerbots route selftest` runs on the loaded graph. Then the same files again with tier 1's closed places
+// (ContentLocks.h, global progression GP8): no link into, out of or inside one, every other link kept, and no route
+// for a level-60 bot from the Blasted Lands or Stormwind Harbor to a closed continent.
 // Usage: travel-graph-selftest [module root] [graph dir] (defaults: the current directory, the shipped graph)
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "RouteRules.h"
 #include "TravelGraph.h"
 #include "TravelGraphSelftest.h"
@@ -417,6 +422,322 @@ std::uint32_t CrossingChecks(std::vector<std::string>& failures)
     check(walk.crossFrom == NO_STOP && walk.crossTo == NO_STOP, "a leg without a ride carries none");
     return checks;
 }
+
+// GP8: a tier's closed places. A synthetic zone stands in for the engine's area lookup, which the server's loader asks
+// on the world thread (the real zones are proven live by global progression GP11): on map 530 the Isle of Quel'Danas
+// east of x 11500, the blood elf and draenei lands south of y -4000, Outland elsewhere. Every other map: no zone
+constexpr std::uint32_t OUTLAND_MAP = 530;
+constexpr std::uint32_t NORTHREND_MAP = 571;
+constexpr std::uint32_t HELLFIRE = 3483;
+constexpr std::uint32_t ISLE = 4080;
+constexpr std::uint32_t EVERSONG = 3430;
+constexpr std::uint32_t AZUREMYST = 3524;
+
+std::uint32_t TestZone(TravelGraphNode const& node)
+{
+    if (node.mapId != OUTLAND_MAP)
+        return 0;
+    if (node.x > 11500.0f)
+        return ISLE;
+    if (node.y < -4000.0f)
+        return node.x > 0.0f ? EVERSONG : AZUREMYST;
+    return HELLFIRE;
+}
+
+// Tier 1 as global progression closes it (GP2): Northrend, the four later raids of the old world, every dungeon and
+// raid of the two later expansions (the module takes them from the map store), Outland's zones and the Isle, and the
+// four ships and zeppelins to Northrend. Its quests and loot do not touch the graph
+ContentLocks::LockSet TierOne()
+{
+    ContentLocks::LockSet set;
+    set.tier = 1;
+    set.maps = {NORTHREND_MAP, 469, 309, 509, 531, 269, 532, 534, 540, 542, 543, 544, 545, 546, 547, 548, 550, 552,
+                553,           554, 555, 556, 557, 558, 560, 564, 565, 568, 580, 585, 533, 574, 575, 576, 578, 595,
+                599,           600, 601, 602, 603, 604, 608, 615, 616, 619, 624, 631, 632, 649, 650, 658, 668, 724};
+    for (std::uint32_t const zone : {HELLFIRE, 3518u, 3519u, 3520u, 3521u, 3522u, 3523u, 3703u, 3917u, ISLE})
+        set.CloseZone(OUTLAND_MAP, zone);
+    set.transports = {181688, 181689, 186238, 190536};
+    return set;
+}
+
+// The route search for a level-60 Alliance bot from one place to another (positions; no flight is known offline)
+TravelRoute::Result RouteAt60(TravelGraph const& graph, std::uint32_t from, std::uint32_t to)
+{
+    TravelGraphNode const& a = graph.GetNode(from);
+    TravelGraphNode const& b = graph.GetNode(to);
+    TravelRoute::Request request;
+    request.snapshot.position = {a.mapId, a.x, a.y, a.z};
+    request.snapshot.team = 0;
+    request.snapshot.level = 60;
+    request.snapshot.money = 2000000000u;
+    request.snapshot.allowTransport = true;
+    request.goal = {b.mapId, b.x, b.y, b.z};
+    return TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+}
+
+// The builder's lock rules on a hand-made graph: an empty set changes nothing; a closed node keeps no link, a portal
+// over a closed trigger goes, and the points of a closed link go with it (no orphans)
+std::uint32_t LockBuilderChecks(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, char const* what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back(std::string("locks: ") + what);
+    };
+    auto const build = [](ContentLocks::LockSet const& locks, TravelGraph& graph)
+    {
+        std::string error;
+        TravelGraphBuilder builder;
+        builder.SetLocks(locks, [](TravelGraphNode const& node) { return node.x > 100.0f ? HELLFIRE : EVERSONG; });
+        builder.AddNode(1, "open", OUTLAND_MAP, 0.0f, 0.0f, 0.0f);
+        builder.AddNode(2, "open too", OUTLAND_MAP, 70.0f, 0.0f, 0.0f);
+        builder.AddNode(3, "closed zone", OUTLAND_MAP, 140.0f, 0.0f, 0.0f);
+        builder.AddNode(4, "closed map", NORTHREND_MAP, 0.0f, 0.0f, 0.0f);
+        builder.AddLink(Walk(1, 2));
+        builder.AddLink(Walk(2, 1));
+        builder.AddLink(Walk(2, 3));
+        builder.AddLink(Walk(3, 2));
+        TravelGraphBuilder::LinkRow portal = Walk(1, 4, static_cast<std::uint32_t>(TravelLinkType::Portal));
+        portal.object = 7;
+        builder.AddLink(portal);
+        TravelGraphBuilder::LinkRow closedTrigger = Walk(2, 1, static_cast<std::uint32_t>(TravelLinkType::Portal));
+        closedTrigger.object = 8;
+        builder.AddLink(closedTrigger);
+        bool ok = builder.EndLinks(error);
+        builder.AddPoint(1, 2, 0, OUTLAND_MAP, 0.0f, 0.0f, 0.0f);
+        builder.AddPoint(1, 2, 1, OUTLAND_MAP, 70.0f, 0.0f, 0.0f);
+        builder.AddPoint(2, 3, 0, OUTLAND_MAP, 70.0f, 0.0f, 0.0f);
+        builder.AddPoint(2, 3, 1, OUTLAND_MAP, 140.0f, 0.0f, 0.0f);
+        ok = builder.Finish(graph, error) && ok;
+        graph.Publish(0, 0);
+        return ok;
+    };
+
+    TravelGraph open;
+    check(build({}, open), "a small graph without locks builds");
+    check(open.Stats().links == 6 && !open.Stats().lockedLinks && !open.Stats().lockedNodes &&
+              !open.Stats().orphanPoints && open.Stats().points == 4,
+          "an empty set keeps every link and point");
+
+    ContentLocks::LockSet locks;
+    locks.maps.insert(NORTHREND_MAP);
+    locks.CloseZone(OUTLAND_MAP, HELLFIRE);
+    locks.triggers.insert(8);
+    TravelGraph closed;
+    check(build(locks, closed), "a small graph with locks builds");
+    TravelGraphStats const& stats = closed.Stats();
+    check(stats.links == 2 && stats.lockedLinks == 4 && stats.lockedNodes == 2,
+          "a closed zone, a closed map and a closed trigger leave two links of six");
+    check(!stats.orphanPoints && stats.points == 2, "the points of a closed link go with it");
+    check(closed.LinksOf(closed.IndexOfId(3)).empty() && closed.LinksOf(closed.IndexOfId(4)).empty() &&
+              closed.NodeCount() == 4,
+          "the closed nodes stay, without links");
+    return checks;
+}
+
+// Tier 1 on the shipped graph, against the graph without locks (open)
+std::uint32_t LockChecks(std::filesystem::path const& root, std::filesystem::path const& graphDir,
+                         TravelGraph const& open, std::vector<std::string>& failures, std::vector<std::string>& notes)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("tier 1: " + what);
+        return ok;
+    };
+
+    ContentLocks::LockSet const tier = TierOne();
+    auto const nodeOpen = [&tier](TravelGraphNode const& node)
+    { return tier.Open(node.mapId, tier.HasClosedZones(node.mapId) ? TestZone(node) : 0); };
+
+    // The test zone against the nodes' own names on map 530
+    char const* const closedWords[] = {"Hellfire",    "Nagrand",     "Terokkar",  "Shadowmoon",  "Zangarmarsh",
+                                       "Blades Edge", "Netherstorm", "Shattrath", "Isle of Quel"};
+    char const* const openWords[] = {"Eversong", "Ghostlands", "Silvermoon", "Azuremyst", "Bloodmyst"};
+    std::uint32_t named = 0;
+    std::uint32_t misnamed = 0;
+    std::string firstMisnamed;
+    for (std::uint32_t index = 0; index < open.NodeCount(); ++index)
+    {
+        TravelGraphNode const& node = open.GetNode(index);
+        if (node.mapId != OUTLAND_MAP)
+            continue;
+        std::string_view const name = open.GetName(index);
+        if (name.find(" Portal to ") != std::string_view::npos)
+            continue;  // a portal's far end bears the name of the place it comes from
+        for (char const* word : closedWords)
+            if (name.rfind(word, 0) == 0)
+            {
+                ++named;
+                misnamed += nodeOpen(node) ? 1 : 0;
+                if (nodeOpen(node) && firstMisnamed.empty())
+                    firstMisnamed = std::string(name) + " " + std::to_string(node.x) + " " + std::to_string(node.y);
+            }
+        for (char const* word : openWords)
+            if (name.rfind(word, 0) == 0)
+            {
+                ++named;
+                misnamed += nodeOpen(node) ? 0 : 1;
+                if (!nodeOpen(node) && firstMisnamed.empty())
+                    firstMisnamed = std::string(name) + " " + std::to_string(node.x) + " " + std::to_string(node.y);
+            }
+    }
+    check(named > 100 && !misnamed, "the test zone agrees with " + std::to_string(named) + " named nodes on map 530 (" +
+                                        std::to_string(misnamed) + " disagree, first: " + firstMisnamed + ")");
+
+    TravelGraph graph;
+    TravelGraphSql::LoadInfo info;
+    std::string error;
+    if (!check(TravelGraphSql::Load(root, {}, graph, info, error, graphDir, tier, TestZone),
+               "the graph builds: " + error))
+        return checks;
+    TravelGraphStats const& stats = graph.Stats();
+    TravelGraphStats const& before = open.Stats();
+    check(!before.lockedLinks && !before.lockedNodes, "the graph without locks closes nothing");
+    check(stats.nodes == before.nodes && stats.lockedNodes > 0 && stats.lockedLinks > 0 &&
+              stats.orphanPoints == before.orphanPoints && stats.skippedLinks == before.skippedLinks,
+          "every node stays; the points of the closed links go with them (" + std::to_string(stats.lockedNodes) +
+              " nodes closed, " + std::to_string(stats.lockedLinks) + " links left out)");
+
+    // No link into, out of or inside a closed place, none over a closed vessel or trigger
+    using Key = std::tuple<std::uint32_t, std::uint32_t, std::uint8_t, std::uint32_t>;
+    auto const keyOf = [](TravelGraph const& g, TravelGraphLink const& link)
+    { return Key{g.GetNode(link.from).id, g.GetNode(link.to).id, static_cast<std::uint8_t>(link.type), link.object}; };
+    auto const linkOpen = [&tier, &nodeOpen](TravelGraph const& g, TravelGraphLink const& link)
+    {
+        if (link.type == TravelLinkType::Transport && link.object && !tier.TransportOpen(link.object))
+            return false;
+        if (link.type == TravelLinkType::Portal && !tier.TriggerOpen(link.object))
+            return false;
+        return nodeOpen(g.GetNode(link.from)) && nodeOpen(g.GetNode(link.to));
+    };
+    std::set<Key> kept;
+    std::uint32_t closedKept = 0;
+    for (std::uint32_t node = 0; node < graph.NodeCount(); ++node)
+        for (TravelGraphLink const& link : graph.LinksOf(node))
+        {
+            kept.insert(keyOf(graph, link));
+            closedKept += linkOpen(graph, link) ? 0 : 1;
+        }
+    check(!closedKept, std::to_string(closedKept) + " links touch a closed place");
+
+    // Every other link stays, the blood elf and draenei lands' among them, and the ways between them and the old world
+    std::uint32_t openLinks = 0;
+    std::uint32_t lost = 0;
+    std::uint32_t landsLinks = 0;
+    std::uint32_t landsLost = 0;
+    std::uint32_t oldWorldWays = 0;
+    std::uint32_t dropped = 0;
+    std::uint32_t intoOutland = 0;
+    std::uint32_t closedRides = 0;
+    for (std::uint32_t node = 0; node < open.NodeCount(); ++node)
+        for (TravelGraphLink const& link : open.LinksOf(node))
+        {
+            TravelGraphNode const& from = open.GetNode(link.from);
+            TravelGraphNode const& to = open.GetNode(link.to);
+            if (!linkOpen(open, link))
+            {
+                ++dropped;
+                intoOutland += from.mapId != OUTLAND_MAP && to.mapId == OUTLAND_MAP && !nodeOpen(to) ? 1 : 0;
+                closedRides += link.type == TravelLinkType::Transport && !tier.TransportOpen(link.object) ? 1 : 0;
+                continue;
+            }
+            bool const has = kept.count(keyOf(open, link)) != 0;
+            ++openLinks;
+            lost += has ? 0 : 1;
+            if (from.mapId == OUTLAND_MAP || to.mapId == OUTLAND_MAP)
+            {
+                ++landsLinks;
+                landsLost += has ? 0 : 1;
+                oldWorldWays += has && from.mapId != to.mapId ? 1 : 0;
+            }
+        }
+    check(!lost && openLinks == stats.links, std::to_string(lost) + " of " + std::to_string(openLinks) +
+                                                 " open links lost (" + std::to_string(stats.links) + " kept)");
+    check(landsLinks > 100 && !landsLost, "the blood elf and draenei lands keep their " + std::to_string(landsLinks) +
+                                              " links (" + std::to_string(landsLost) + " lost)");
+    check(oldWorldWays > 0, "a way between the blood elf or draenei lands and another map stays");
+    check(dropped + stats.links == before.links && dropped <= stats.lockedLinks && intoOutland > 0 && closedRides > 0,
+          "the ways into Outland (" + std::to_string(intoOutland) + ") and the rides to Northrend (" +
+              std::to_string(closedRides) + ") are among the " + std::to_string(dropped) + " links left out (" +
+              std::to_string(stats.lockedLinks) + " link rows)");
+
+    // A level-60 bot in the Blasted Lands and in Stormwind Harbor: routes to Outland and Northrend without locks, none
+    // with tier 1; open goals still have one, and no leg of it passes a closed place
+    struct Place
+    {
+        char const* name;
+        std::uint32_t mapId;
+        float x;
+        float y;
+    };
+    Place const blasted = {"Nethergarde Keep flightMaster", 0, -11110.0f, -3437.0f};
+    Place const harbor = {"Stormwind Harbor", 0, -8364.0f, 1228.0f};
+    Place const hellfire = {"Honor Hold flightMaster", OUTLAND_MAP, -666.0f, 2715.0f};
+    Place const northrend = {"Valiance Keep flightMaster", NORTHREND_MAP, 2273.0f, 5172.0f};
+    Place const stormwind = {"Stormwind City innkeeper", 0, -8867.8f, 673.7f};
+    Place const darnassus = {"Darnassus", 1, 9947.0f, 2482.0f};
+    auto const find = [](TravelGraph const& g, Place const& place)
+    { return g.FindNear(place.name, place.mapId, place.x, place.y); };
+    struct Case
+    {
+        Place from;
+        Place to;
+        bool closed;
+    };
+    Case const cases[] = {{blasted, hellfire, true}, {blasted, northrend, true},  {harbor, hellfire, true},
+                          {harbor, northrend, true}, {blasted, stormwind, false}, {darnassus, stormwind, false}};
+    for (Case const& route : cases)
+    {
+        std::string const label = std::string(route.from.name) + " -> " + route.to.name;
+        std::uint32_t const from = find(graph, route.from);
+        std::uint32_t const to = find(graph, route.to);
+        if (!check(from != TravelGraph::NO_NODE && to != TravelGraph::NO_NODE && find(open, route.from) == from &&
+                       find(open, route.to) == to,
+                   label + ": places not found"))
+            continue;
+        TravelRoute::Result const without = RouteAt60(open, from, to);
+        TravelRoute::Result const with = RouteAt60(graph, from, to);
+        check(without.ok, label + ": no route without locks");
+        if (route.closed)
+        {
+            check(!with.ok, label + ": a route with tier 1");
+            continue;
+        }
+        bool clean = with.ok;
+        for (TravelRoute::Leg const& leg : with.legs)
+            for (std::uint32_t const node : leg.nodes)
+                clean = clean && nodeOpen(graph.GetNode(node));
+        check(clean, label + ": no clean route with tier 1");
+        notes.push_back("tier 1: " + label + ": " + std::to_string(static_cast<int>(with.totalSeconds)) + " s (" +
+                        std::to_string(static_cast<int>(without.totalSeconds)) + " s without locks)");
+    }
+    return checks;
+}
+
+// The process's set: filled before the first read, never after
+std::uint32_t ProcessChecks(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, char const* what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back(std::string("process locks: ") + what);
+    };
+    check(!ContentLocks::WasRead() && ContentLocks::Fill(TierOne()), "the fill before any read is taken");
+    check(ContentLocks::Current().tier == 1 && ContentLocks::WasRead(), "a read marks the set");
+    check(!ContentLocks::Fill({}) && ContentLocks::Current().tier == 1, "a fill after the first read changes nothing");
+    check(!ContentLocks::Open(OUTLAND_MAP, HELLFIRE) && !ContentLocks::Open(OUTLAND_MAP, ISLE) &&
+              ContentLocks::Open(OUTLAND_MAP, EVERSONG) && ContentLocks::Open(OUTLAND_MAP, 0) &&
+              !ContentLocks::Open(NORTHREND_MAP, 0) && ContentLocks::Open(0, 0),
+          "Open answers by map and zone; an unknown zone of an open map is open");
+    return checks;
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -447,8 +768,9 @@ int main(int argc, char** argv)
     std::vector<std::string> failures;
     std::vector<std::string> notes;
     auto const routeStart = std::chrono::steady_clock::now();
-    std::uint32_t const checks =
-        graph.Selftest(failures, notes) + BuilderChecks(failures) + JumpChecks(failures) + CrossingChecks(failures);
+    std::uint32_t const checks = graph.Selftest(failures, notes) + BuilderChecks(failures) + JumpChecks(failures) +
+                                 CrossingChecks(failures) + LockBuilderChecks(failures) +
+                                 LockChecks(root, graphDir, graph, failures, notes) + ProcessChecks(failures);
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - routeStart).count();
     for (std::string const& note : notes)
