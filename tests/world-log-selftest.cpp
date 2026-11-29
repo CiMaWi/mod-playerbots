@@ -117,6 +117,7 @@ void WriteSample(std::string const& dir)
     event.type = "Level";
     event.id = 12;
     event.amount = 11;
+    event.played = 5400;
     event.place = WorldLogFormat::Place{0, 12, 87, -8913.2f, 554.0f};
     std::ofstream(dir + "/event" + SAMPLE_HOUR, std::ios::binary) << WorldLogFormat::StreamHeader(Stream::Event) << '\n'
                                                                   << WorldLogFormat::FormatEventRow(event);

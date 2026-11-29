@@ -1401,6 +1401,56 @@ void Decisions(std::uint32_t seed)
 }
 }  // namespace
 
+// The items as the world DB and Spell.dbc give them: the totems' categories (4 fire, 5 water; 21 a relic serving both
+// here), nothing sold and nothing held unless a case says so
+struct HandFacts
+{
+    std::vector<std::uint32_t> sold{};
+    std::vector<std::uint32_t> held{};
+    static bool Serves(std::uint32_t item, std::uint32_t category)
+    {
+        return (item == 5176 && category == 4) || (item == 5177 && category == 5) ||
+               (item == 33506 && (category == 4 || category == 5));
+    }
+    bool Fits(std::uint32_t item, std::uint32_t category) const { return Serves(item, category); }
+    bool Sold(std::uint32_t item) const { return std::find(sold.begin(), sold.end(), item) != sold.end(); }
+    bool Holds(std::uint32_t item) const { return std::find(held.begin(), held.end(), item) != held.end(); }
+    bool HoldsFitting(std::uint32_t category) const
+    {
+        return std::any_of(held.begin(), held.end(), [category](std::uint32_t item) { return Serves(item, category); });
+    }
+};
+
+void Tools()
+{
+    // The taught spells' needs: 3599 (Searing Totem) the fire category, 5394 (Healing Stream Totem) the water one
+    auto const needOf = [](std::uint32_t quest)
+    {
+        ToolNeed need;
+        std::uint32_t const spell = FindEntry(quest)->learns;
+        need.categories[0] = spell == 3599 ? 4 : spell == 5394 ? 5 : 0;
+        return need;
+    };
+    HandFacts const empty;
+    Check(QuestTool(needOf(1527), {5176, 0, 0, 0}, empty) == 5176, "tool: 1527 gives the Fire Totem");
+    Check(QuestTool(needOf(9509), {5177, 0, 0, 0}, empty) == 5177, "tool: 9509 gives the Water Totem");
+    Check(QuestTool(needOf(96), {5177, 0, 0, 0}, empty) == 5177, "tool: 96 gives the Water Totem");
+    Check(QuestTool(needOf(96), {0, 0, 0, 0, 5177}, empty) == 5177, "tool: a choice reward counts");
+    Check(QuestTool(needOf(1498), {0, 0, 0, 0}, empty) == 0 && QuestTool(needOf(1498), {6783}, empty) == 0 &&
+              QuestTool(needOf(1527), {6783}, empty) == 0 && QuestTool(needOf(1527), {5177}, empty) == 0,
+          "tool: a quest without an item its spell needs gives none");
+    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {5176}}) == 0, "tool: a bot that holds the totem gets none");
+    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {33506}}) == 0,
+          "tool: a held relic that serves the category counts as holding");
+    Check(QuestTool(needOf(1527), {5176}, HandFacts{{}, {5177}}) == 5176,
+          "tool: another element's totem does not count");
+    Check(QuestTool(needOf(1527), {5176}, HandFacts{{5176}, {}}) == 0, "tool: an item a vendor sells is not given");
+    ToolNeed named;
+    named.items[1] = 6783;
+    Check(QuestTool(named, {5176, 6783}, empty) == 6783 && QuestTool(named, {6783}, HandFacts{{}, {6783}}) == 0,
+          "tool: an item the spell names counts, and a held one is not given");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t const seed = argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 20261114u;
@@ -1409,6 +1459,7 @@ int main(int argc, char** argv)
     JoinEquality();
     Scenarios();
     NamedCases();
+    Tools();
     Planner::QuestIndex const fixture = Fixture();
     Invariant("fixture", fixture.classRows, seed, NoDue, false);
     Invariant("fixture", fixture.classRows, seed, RulesDue, true);

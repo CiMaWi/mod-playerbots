@@ -160,30 +160,6 @@ ItemUse::SpellData SpellDataOf(SpellInfo const* spell)
     return data;
 }
 
-// Items a vendor sells for gold, over every creature template with the vendor flag (the price is the item's,
-// wherever its vendor stands)
-std::unordered_set<std::uint32_t> VendorSoldItems()
-{
-    std::unordered_set<std::uint32_t> sold;
-    for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
-    {
-        if (!(creature.npcflag & UNIT_NPC_FLAG_VENDOR))
-            continue;
-        VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(entry);
-        if (!items)
-            continue;
-        for (VendorItem const* offer : items->m_items)
-        {
-            if (!offer)
-                continue;
-            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(offer->item);
-            if (proto && offer->IsGoldRequired(proto))
-                sold.insert(offer->item);
-        }
-    }
-    return sold;
-}
-
 ItemUse::ItemData ItemDataOf(ItemTemplate const& proto, std::uint8_t spellIndex, bool vendorSold)
 {
     _Spell const& row = proto.Spells[spellIndex];
@@ -235,6 +211,30 @@ bool IsUseTrigger(std::uint32_t trigger)
     return trigger == ITEM_SPELLTRIGGER_ON_USE || trigger == ITEM_SPELLTRIGGER_ON_NO_DELAY_USE;
 }
 }  // namespace
+
+// Items a vendor sells for gold, over every creature template with the vendor flag (the price is the item's,
+// wherever its vendor stands)
+std::unordered_set<std::uint32_t> ItemUseIndex::VendorSoldItems()
+{
+    std::unordered_set<std::uint32_t> sold;
+    for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
+    {
+        if (!(creature.npcflag & UNIT_NPC_FLAG_VENDOR))
+            continue;
+        VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(entry);
+        if (!items)
+            continue;
+        for (VendorItem const* offer : items->m_items)
+        {
+            if (!offer)
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(offer->item);
+            if (proto && offer->IsGoldRequired(proto))
+                sold.insert(offer->item);
+        }
+    }
+    return sold;
+}
 
 void ItemUseIndex::Build()
 {
