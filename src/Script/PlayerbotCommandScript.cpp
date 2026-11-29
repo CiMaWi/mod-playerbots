@@ -299,6 +299,7 @@ public:
             {"circuit", Planner::HandleCircuitCommand, SEC_GAMEMASTER, Console::Yes},
             {"goals", Planner::HandleGoalsCommand, SEC_GAMEMASTER, Console::Yes},
             {"goal", Planner::HandleGoalCommand, SEC_GAMEMASTER, Console::Yes},
+            {"benchfixture", Planner::HandleBenchFixtureCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsFieldsCommandTable = {

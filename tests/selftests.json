@@ -696,6 +696,27 @@
             "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-route-bench-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}",
+                "{graph}"
+            ],
+            "needs": [
+                "{dbc}",
+                "{graph}"
+            ],
+            "success": "bench: fixture=[\\s\\S]*\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-take-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

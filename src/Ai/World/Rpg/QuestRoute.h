@@ -87,6 +87,7 @@ struct Ask
     Walk walk{};                            // prices far stops; none: near stops only
     std::uint32_t walkBudget{WALK_BUDGET};  // walk calls over the whole route
     StopRule stopRule{StopRule::RateHolds};
+    QuestFields::RouteMeter* meter{nullptr};  // QS21: the build's parts and loop counts; null: no clock is read
 };
 
 // The log as the plan expects it to be: the needs (those a stop opens are appended). It has no limit (WQ40)
@@ -164,6 +165,7 @@ inline QuestFields::FieldAsk AskAt(Ask const& ask, float x, float y)
     from.runSpeed = ask.runSpeed;
     from.caution = ask.caution;
     from.groupSize = ask.groupSize;
+    from.meter = ask.meter;
     return from;
 }
 
@@ -405,8 +407,16 @@ inline std::vector<Candidate> Priced(FieldMap const& map, Log const& log, Ask co
     }
     if (!beyond.empty())
         Detail::PriceFar(*walks, log, x, y, beyond, served, priced);
+    if (ask.meter)
+    {
+        ask.meter->Lap(QuestFields::RouteMeter::PRICE);
+        ask.meter->candidates += static_cast<std::uint32_t>(ranking.fields.size());
+        ask.meter->priced += static_cast<std::uint32_t>(priced.size());
+    }
     std::sort(priced.begin(), priced.end(), [](Candidate const& a, Candidate const& b)
               { return a.value != b.value ? a.value > b.value : a.order.cell < b.order.cell; });
+    if (ask.meter)
+        ask.meter->Lap(QuestFields::RouteMeter::CHOOSE);
     return priced;
 }
 
@@ -494,6 +504,8 @@ inline Plan Build(FieldMap const& map, QuestIndex const& index, std::span<QuestF
     float y = ask.y;
     while (plan.stops.size() < ask.maxStops && plan.minutes < ask.horizonMinutes)
     {
+        if (ask.meter)
+            ++ask.meter->passes;
         std::vector<Candidate> const priced = Priced(map, log, ask, x, y, used, &walks, &deadly);
         if (priced.empty())
             break;
@@ -512,6 +524,8 @@ inline Plan Build(FieldMap const& map, QuestIndex const& index, std::span<QuestF
         y = next->order.y;
         plan.stops.push_back({next->order, next->worth});
         Price(plan);
+        if (ask.meter)
+            ask.meter->Lap(QuestFields::RouteMeter::CHOOSE);
     }
     plan.gaps = std::move(walks.gaps);
     plan.walkCalls = walks.calls;

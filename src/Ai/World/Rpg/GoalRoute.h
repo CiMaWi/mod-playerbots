@@ -38,10 +38,15 @@ namespace Planner
 namespace GoalRoute
 {
 // A part of the build as its caller times it (questing WQ18b part 3: the service's PerfMonitor rows, where a goals
-// job's route time goes; a harness hands none in and no clock is read)
+// job's route time goes; a harness hands none in and no clock is read). Questing-2 QS21: the stops' part split in
+// four (QuestFields::RouteMeter), each reported once per build
 using PartTimer = std::function<void(char const* part, std::uint64_t micros)>;
-constexpr char const* PART_NEEDS = "planner route needs";  // the log's needs and the takes listed
-constexpr char const* PART_STOPS = "planner route stops";  // the stops chosen, with their walk searches
+constexpr char const* PART_NEEDS = "planner route needs";    // the log's needs and the takes listed
+constexpr char const* PART_STOPS = "planner route stops";    // the stops chosen, with their walk searches
+constexpr char const* PART_LIST = "planner route list";      // of the stops: the centres listed
+constexpr char const* PART_OFFERS = "planner route offers";  // of the stops: the centres' offers and ranking
+constexpr char const* PART_PRICE = "planner route price";    // of the stops: the candidates priced, searches in
+constexpr char const* PART_CHOOSE = "planner route choose";  // of the stops: the choice and the log advanced
 
 // The job's route search as the route's walk function: both ends at the bot's height (an order names the middle of a
 // cell, which has none; the search snaps its ends to the graph). None for no way and for a place past the job's
@@ -64,20 +69,22 @@ inline Route::Walk WalkOf(TravelCost const& travel, std::uint32_t mapId, float z
 // of the quests given on the map that the take rules allow the bot (no elite or group quest,
 // none it gave up): within the route's near radius, or within its far reach when the job prices far stops. The closed
 // cells are the situation's. The walk function's calls are the first of the job's searches after the class quests'.
-// WQ18b part 3: of the takes beyond the near radius only those QuestFields::FarTakeCandidates lists
+// WQ18b part 3: of the takes beyond the near radius only those QuestFields::FarTakeCandidates lists.
+// QS21: with a timer or a meter the build's parts are timed (the meter's, else one of its own) and the timer gets each
+// part once; with neither no clock is read
 inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitContext const& context,
-                              Goals::Model const& model, Goals::Situation const& situation, PartTimer const& timer = {})
+                              Goals::Model const& model, Goals::Situation const& situation, PartTimer const& timer = {},
+                              QuestFields::RouteMeter* meter = nullptr)
 {
-    using Clock = std::chrono::steady_clock;
-    auto const micros = [](Clock::duration span)
-    {
-        return static_cast<std::uint64_t>(
-            std::max<long long>(std::chrono::duration_cast<std::chrono::microseconds>(span).count(), 0));
-    };
+    using Meter = QuestFields::RouteMeter;
     Goals::RoutePlan result;
     if (!context.quests || !Goals::Finite(bot.position))
         return result;
-    Clock::time_point const started = timer ? Clock::now() : Clock::time_point{};
+    std::optional<Meter> own;
+    if (!meter && timer)
+        meter = &own.emplace();
+    if (meter)
+        meter->Start();
     QuestIndex const& index = *context.quests;
     float const questItemShare =  // questing WQ44
         bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
@@ -126,7 +133,14 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     }
     for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, ask.mapId, candidates, pricing))
         needs.push_back(std::move(take));
-    Clock::time_point const listed = timer ? Clock::now() : Clock::time_point{};
+    if (meter)
+    {
+        meter->Lap(Meter::NEEDS);
+        meter->logSlots += static_cast<std::uint32_t>(inLog.size());
+        meter->needs += static_cast<std::uint32_t>(needs.size());
+        meter->takeCandidates += static_cast<std::uint32_t>(candidates.size());
+        ask.meter = meter;
+    }
 
     Route::Plan const built = Route::Build(map, index, needs, ask);
     result.orders.reserve(built.stops.size());
@@ -141,13 +155,31 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     result.capped = built.capped + cappedWalks;
     result.deadlyFields = built.deadly;
     if (!built.stops.empty())
+    {
+        if (meter)
+            meter->Lap(Meter::CHOOSE);
         result.risk =
             QuestFields::FieldOffer(map, needs, built.stops.front().order.cell, Route::Detail::AskAt(ask, ask.x, ask.y))
                 .risk;
+        if (meter)
+        {
+            meter->Lap(Meter::OFFERS);
+            ++meter->offers;
+        }
+    }
+    if (meter)
+    {
+        meter->Lap(Meter::CHOOSE);
+        meter->stops += static_cast<std::uint32_t>(built.stops.size());
+    }
     if (timer)
     {
-        timer(PART_NEEDS, micros(listed - started));
-        timer(PART_STOPS, micros(Clock::now() - listed));
+        timer(PART_NEEDS, meter->Micros(Meter::NEEDS));
+        timer(PART_STOPS, meter->StopsMicros());
+        timer(PART_LIST, meter->Micros(Meter::LIST));
+        timer(PART_OFFERS, meter->Micros(Meter::OFFERS));
+        timer(PART_PRICE, meter->Micros(Meter::PRICE));
+        timer(PART_CHOOSE, meter->Micros(Meter::CHOOSE));
     }
     return result;
 }

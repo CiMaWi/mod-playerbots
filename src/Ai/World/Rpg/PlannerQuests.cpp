@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -25,6 +26,7 @@
 #include "Chat.h"
 #include "ClassQuestJoin.h"
 #include "ConditionMgr.h"
+#include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameObjectData.h"
@@ -48,6 +50,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
+#include "QuestBenchFixture.h"
 #include "QuestCircuit.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
@@ -1099,6 +1102,40 @@ void StartQuestIndex()
     LoadQuestStats();
 }
 
+// Questing-2 QS21: `playerbots planner benchfixture`: the quest index's and the field map's inputs gathered again as
+// StartQuestIndex gathers them (read-only, on the world thread; a stall of seconds, for a lab) and written to
+// <LogsDir>/quest-bench-fixture.bin for tests/quest-route-bench-selftest.cpp. The counts are the startup line's
+bool HandleBenchFixtureCommand(ChatHandler* handler, char const* /*args*/)
+{
+    auto const start = std::chrono::steady_clock::now();
+    std::vector<FieldSpawn> fieldSpawns;
+    QuestGather input;
+    {
+        QuestPoiZStore floors;
+        floors.Load();
+        input = GatherQuests(floors, fieldSpawns);
+        MarkImpossible(input.quests);
+    }
+    uint32 const gatherMs = MsSince(start);
+    std::string const bytes = BenchFixture::Write(input, fieldSpawns);
+    std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir += '/';
+    std::string const path = dir + "quest-bench-fixture.bin";
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file || !file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+    {
+        handler->SendErrorMessage("BENCH: cannot write {}", path);
+        return false;
+    }
+    std::string counts;
+    for (BenchFixture::Count const& count : BenchFixture::CountsOf(input, fieldSpawns))
+        counts += Acore::StringFormat("{}{} {}", counts.empty() ? "" : ", ", count.value, count.name);
+    handler->PSendSysMessage("BENCH fixture format {}: gathered in {} ms: {}; {} bytes; file {}", BenchFixture::FORMAT,
+                             gatherMs, counts, bytes.size(), path);
+    return true;
+}
+
 std::shared_ptr<QuestStatsView const> QuestStats() { return statsSlot.Current(); }
 
 void QuestStatAccepted(Player* bot, uint32 questId)
@@ -1289,14 +1326,18 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }
             // The route's build over the field map (questing WQ18a): PlanGoals calls it for a bot not held on the
-            // circuit (WQ18b: every planner bot but a test's). Its two parts are PerfMonitor rows (part 3)
+            // circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (part 3, QS21); with the
+            // monitor off no timer is handed in, so the build reads no clock
             auto const routePart = [](char const* part, std::uint64_t micros)
             {
                 if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, part))
                     row->Record(micros);
             };
-            plan = std::make_shared<Goals::GoalPlan const>(
-                Goals::PlanGoals(snapshot, std::move(context), filled, GoalRoute::Builder(data.fields, routePart)));
+            GoalRoute::PartTimer timer;
+            if (PerfMonitor::IsEnabled())
+                timer = routePart;
+            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
+                snapshot, std::move(context), filled, GoalRoute::Builder(data.fields, std::move(timer))));
         }
         catch (...)
         {

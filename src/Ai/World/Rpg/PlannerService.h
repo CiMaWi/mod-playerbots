@@ -258,6 +258,9 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* args);
 // `playerbots fields dump <map> <zone>`: the rows of the zone's cells as a TSV in the log folder (WQ13)
 bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args);
+// `playerbots planner benchfixture`: the quest index's and field map's inputs gathered again and written to
+// <LogsDir>/quest-bench-fixture.bin for the route's cost bench (questing-2 QS21)
+bool HandleBenchFixtureCommand(ChatHandler* handler, char const* args);
 // `playerbots fields census`: per side the offered quests' needs without a field on their maps, by kind and
 // cause; writes <LogsDir>/fieldcensus.txt (questing WQ14)
 bool HandleFieldsCensusCommand(ChatHandler* handler, char const* args);

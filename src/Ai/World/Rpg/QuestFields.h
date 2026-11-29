@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -516,6 +517,52 @@ inline std::vector<std::uint32_t> FarTakeCandidates(QuestIndex const& index, Tak
     return ids;
 }
 
+// Questing-2 QS21: where a route build's time goes, part by part, with the loop counts that explain it. The caller
+// owns one per build (a local of the worker or the bench: no shared state) and hands it in through the asks; without
+// one no clock is read. A part's time is a sum of laps: each lap runs from the end of the lap before to the end of its
+// part, so the parts cover the build from Start to its last lap without a gap. Search time lies inside PRICE (the
+// job's RouteCostCounts::micros tells it apart)
+struct RouteMeter
+{
+    using Clock = std::chrono::steady_clock;
+    enum Part : std::uint8_t
+    {
+        NEEDS,   // the log's needs and the takes listed (GoalRoute::Build)
+        LIST,    // TopFields: the centres around the needs' cells
+        OFFERS,  // TopFields: a FieldOffer per centre, the ranking; the first stop's risk
+        PRICE,   // Route::Priced: the candidates, the far ones priced by the walk function
+        CHOOSE,  // the candidates' order, the stop chosen, the log advanced; the plan handed on
+        PARTS
+    };
+
+    std::array<std::uint64_t, PARTS> nanos{};
+    Clock::time_point last{};
+    // The loop counts of one build (a bench sums them over builds)
+    std::uint32_t logSlots{0};        // quests in the log
+    std::uint32_t needs{0};           // needs the route starts from, the takes' among them
+    std::uint32_t takeCandidates{0};  // quests whose takes were listed, near and far
+    std::uint32_t passes{0};          // Route::Priced calls
+    std::uint32_t centres{0};         // TopFields' centres, summed over the passes
+    std::uint32_t offers{0};          // FieldOffer calls
+    std::uint32_t candidates{0};      // ranked fields Priced looked at
+    std::uint32_t priced{0};          // candidates Priced returned
+    std::uint32_t stops{0};
+
+    void Start() { last = Clock::now(); }
+
+    void Lap(Part part)
+    {
+        Clock::time_point const now = Clock::now();
+        nanos[part] += static_cast<std::uint64_t>(
+            std::max<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(), 0));
+        last = now;
+    }
+
+    std::uint64_t Micros(Part part) const { return nanos[part] / 1000; }
+    // The stops' part: everything after the needs (PerfMonitor's "planner route stops")
+    std::uint64_t StopsMicros() const { return (nanos[LIST] + nanos[OFFERS] + nanos[PRICE] + nanos[CHOOSE]) / 1000; }
+};
+
 // What a field is asked about: the bot (map, point, level, side, speed, caution, group), the stay and awareness's
 // ground
 struct FieldAsk
@@ -531,8 +578,9 @@ struct FieldAsk
     float runSpeed{0.0f};  // yards per second; 0: Circuit::DEFAULT_RUN_SPEED
     float caution{1.0f};   // the planner's caution weight; 1 is neutral
     std::uint8_t groupSize{0};
-    float crowd{1.0f};     // PLAN 3.10 part 6 scales the worth by it later; 1 for now
-    std::size_t limit{0};  // TopFields keeps the best this many; 0: all
+    float crowd{1.0f};           // PLAN 3.10 part 6 scales the worth by it later; 1 for now
+    std::size_t limit{0};        // TopFields keeps the best this many; 0: all
+    RouteMeter* meter{nullptr};  // QS21: TopFields laps LIST and OFFERS into it; null: no clock
 };
 
 struct NeedOffer
@@ -749,6 +797,12 @@ inline Ranking TopFields(FieldMap const& map, std::span<Need const> needs, Field
     }
     std::sort(centres.begin(), centres.end());
     centres.erase(std::unique(centres.begin(), centres.end()), centres.end());
+    if (ask.meter)
+    {
+        ask.meter->Lap(RouteMeter::LIST);
+        ask.meter->centres += static_cast<std::uint32_t>(centres.size());
+        ask.meter->offers += static_cast<std::uint32_t>(centres.size());
+    }
     std::vector<std::uint8_t> covered(needs.size(), 0);
     std::vector<std::uint8_t> risky(needs.size(), 0);
     float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
@@ -807,6 +861,8 @@ inline Ranking TopFields(FieldMap const& map, std::span<Need const> needs, Field
                                                    : NoField::NoCredit;
         ranking.noField.push_back({i, why});
     }
+    if (ask.meter)
+        ask.meter->Lap(RouteMeter::OFFERS);
     return ranking;
 }
 
