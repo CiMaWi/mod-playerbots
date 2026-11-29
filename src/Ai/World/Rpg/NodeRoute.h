@@ -57,8 +57,8 @@ struct Ask
     std::uint8_t groupSize{0};
     std::span<std::uint32_t const> givenUp;  // sorted: the bot's given-up quests, which give no need
     float stayMinutes{Route::STAY_MINUTES};
-    float horizonMinutes{BOUND_MINUTES};  // the search's bound is the route's horizon (QS24d)
-    float boundMinutes{BOUND_MINUTES};    // each step's search
+    float horizonMinutes{Route::HORIZON_MINUTES};
+    float boundMinutes{BOUND_MINUTES};  // each step's search; below the horizon since QS24d
     std::size_t maxStops{Route::MAX_STOPS};
     float allowanceYards{Route::ALLOWANCE_YARDS};
     std::span<std::uint64_t const> closed;  // squares closed to the bot, sorted (FieldMap.h's keys)

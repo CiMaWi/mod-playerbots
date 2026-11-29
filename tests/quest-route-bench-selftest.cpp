@@ -8,7 +8,8 @@
 // states, timed part by part (NodeRoute::Meter and the needs' timer) with the loop counts that explain the time,
 // printed per log size (about 10, 40 and 100 held quests), and what the route's depth buys: per state the route of
 // 1, 2, 3 and 5 stops at a bound and horizon of 10, 20 and 30 minutes against 5 stops and 30 minutes, how often the
-// first stop differs and the worth per minute between them. The quest index and the node targets are built from a
+// first stop differs and the worth per minute between them, then the bound and the horizon each cut alone (the bound
+// decides a search's cost, the horizon a route's end). The quest index and the node targets are built from a
 // fixture as the workers build them (QuestIndex::Build, QuestExec::MarkRefusals, ClassQuests::JoinInto;
 // NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
 // over the given travel graph, as the planner job's.
@@ -17,7 +18,8 @@
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
 // timer gets each part once per build; the leaf parts (needs, search, list, offers, choose) sum to the route's time
-// (this bench's own clock around the call) within a tenth; the stop count changes no first stop. --fixture is
+// (this bench's own clock around the call) within a tenth; neither the stop count nor the horizon changes the first
+// stop. --fixture is
 // `playerbots planner benchfixture`'s file; --states a TSV:
 //   bot level race class map x y z quests rewarded
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
@@ -88,6 +90,9 @@ constexpr std::size_t DEPTH_STOPS[] = {1, 2, 3, 5};
 constexpr std::size_t DEPTH_MINUTE_COUNT = std::size(DEPTH_MINUTES);
 constexpr std::size_t DEPTH_STOP_COUNT = std::size(DEPTH_STOPS);
 constexpr std::size_t DEPTH_CELLS = DEPTH_MINUTE_COUNT * DEPTH_STOP_COUNT;
+// The bound and the horizon apart, at the table's most stops: per smaller value of the table the bound cut to it with
+// the horizon at the last, then the horizon cut with the bound at the last
+constexpr std::size_t DEPTH_APART = 2 * (DEPTH_MINUTE_COUNT - 1);
 constexpr std::size_t STOP_COUNTS = 6;         // routes of 0 to 5 stops, the last also more
 constexpr float NODE_REACH_YARDS = 100.0f;     // the generated node rows: every node this near holds a target
 constexpr float NODE_FALLBACK_YARDS = 200.0f;  // else the nearest this near
@@ -654,6 +659,7 @@ struct Totals
         fieldStops{0}, shortStays{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
     std::array<std::size_t, STOP_COUNTS> stopCounts{};
     std::array<DepthCell, DEPTH_CELLS> depth{};
+    std::array<DepthCell, DEPTH_APART> apart{};
 };
 
 struct Timed
@@ -663,25 +669,54 @@ struct Timed
     std::uint32_t asks{0};
 };
 
-void PrintDepth(std::array<DepthCell, DEPTH_CELLS> const& cells)
+// One build of a depth into its cell, against the reference build of the same state
+void AddDepth(DepthCell& cell, Timed const& run, std::uint32_t searches, Goals::RoutePlan const& reference)
 {
-    std::printf("  depth against %zu stops at %.0f min (bound and horizon), per state:\n",
-                DEPTH_STOPS[DEPTH_STOP_COUNT - 1], DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1]);
+    ++cell.states;
+    cell.firstDiffers += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
+    cell.firstRate += FirstRate(run.plan);
+    cell.firstRateReference += FirstRate(reference);
+    cell.routeRate += RouteRate(run.plan);
+    cell.routeRateReference += RouteRate(reference);
+    cell.nanos += run.outerNanos;
+    cell.searches += searches;
+    cell.stops += static_cast<double>(run.plan.orders.size());
+}
+
+void PrintCell(char const* depth, DepthCell const& c)
+{
+    if (!c.states)
+        return;
+    double const states = static_cast<double>(c.states);
+    std::printf(
+        "    %s: first stop differs in %zu of %zu (%.1f %%); first stop %.2f/min (%+.2f), route %.2f/min "
+        "(%+.2f); %.1f us per route, searches %.2f, stops %.2f\n",
+        depth, c.firstDiffers, c.states, 100.0 * c.firstDiffers / states, c.firstRate / states,
+        (c.firstRate - c.firstRateReference) / states, c.routeRate / states,
+        (c.routeRate - c.routeRateReference) / states, c.nanos / 1000.0 / states, c.searches / states,
+        c.stops / states);
+}
+
+void PrintDepth(std::array<DepthCell, DEPTH_CELLS> const& cells, std::array<DepthCell, DEPTH_APART> const& apart)
+{
+    std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
+    float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
+    char depth[64];
+    std::printf("  depth against %zu stops at %.0f min (bound and horizon), per state:\n", most, last);
     for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
         for (std::size_t n = 0; n < DEPTH_STOP_COUNT; ++n)
         {
-            DepthCell const& c = cells[m * DEPTH_STOP_COUNT + n];
-            if (!c.states)
-                continue;
-            double const states = static_cast<double>(c.states);
-            std::printf(
-                "    %zu stops, %2.0f min: first stop differs in %zu of %zu (%.1f %%); first stop %.2f/min "
-                "(%+.2f), route %.2f/min (%+.2f); %.1f us per route, searches %.2f, stops %.2f\n",
-                DEPTH_STOPS[n], DEPTH_MINUTES[m], c.firstDiffers, c.states, 100.0 * c.firstDiffers / states,
-                c.firstRate / states, (c.firstRate - c.firstRateReference) / states, c.routeRate / states,
-                (c.routeRate - c.routeRateReference) / states, c.nanos / 1000.0 / states, c.searches / states,
-                c.stops / states);
+            std::snprintf(depth, sizeof(depth), "%zu stops, %2.0f min", DEPTH_STOPS[n], DEPTH_MINUTES[m]);
+            PrintCell(depth, cells[m * DEPTH_STOP_COUNT + n]);
         }
+    std::printf("  the bound and the horizon apart, %zu stops, against the same:\n", most);
+    for (std::size_t m = 0; m + 1 < DEPTH_MINUTE_COUNT; ++m)
+    {
+        std::snprintf(depth, sizeof(depth), "bound %2.0f min, horizon %.0f", DEPTH_MINUTES[m], last);
+        PrintCell(depth, apart[2 * m]);
+        std::snprintf(depth, sizeof(depth), "horizon %2.0f min, bound %.0f", DEPTH_MINUTES[m], last);
+        PrintCell(depth, apart[2 * m + 1]);
+    }
 }
 
 struct Bench
@@ -691,6 +726,7 @@ struct Bench
     int repeats{1};
     std::array<Totals, SIZE_COUNT> totals{};
     std::array<DepthCell, DEPTH_CELLS> allDepth{};
+    std::array<DepthCell, DEPTH_APART> allApart{};
     std::size_t plansChecked{0};
     std::size_t plansDiffer{0};
     std::size_t timersChecked{0};
@@ -728,8 +764,8 @@ struct Bench
         return timed;
     }
 
-    // The depth's table for one state; by construction only the bound can change the first stop (NodeRoute::Build
-    // takes the first search's best), which is checked
+    // The depth's table for one state, then the bound and the horizon each cut alone; by construction only the bound
+    // can change the first stop (NodeRoute::Build takes the first search's best), which is checked
     void Depth(Snapshot const& bot, Totals& t)
     {
         std::vector<Timed> runs;
@@ -753,18 +789,24 @@ struct Bench
             }
         for (std::size_t c = 0; c < DEPTH_CELLS; ++c)
             for (DepthCell* cell : {&t.depth[c], &allDepth[c]})
+                AddDepth(*cell, runs[c], searches[c], reference);
+        std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
+        float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
+        for (std::size_t a = 0; a < DEPTH_APART; ++a)
+        {
+            float const minutes = DEPTH_MINUTES[a / 2];
+            bool const boundCut = a % 2 == 0;
+            Meter meter;
+            Timed const run =
+                Run(bot, {}, &meter, GoalRoute::Depth{most, boundCut ? last : minutes, boundCut ? minutes : last});
+            if (!boundCut)
             {
-                Goals::RoutePlan const& plan = runs[c].plan;
-                ++cell->states;
-                cell->firstDiffers += FirstOf(plan) == FirstOf(reference) ? 0 : 1;
-                cell->firstRate += FirstRate(plan);
-                cell->firstRateReference += FirstRate(reference);
-                cell->routeRate += RouteRate(plan);
-                cell->routeRateReference += RouteRate(reference);
-                cell->nanos += runs[c].outerNanos;
-                cell->searches += searches[c];
-                cell->stops += static_cast<double>(plan.orders.size());
+                ++depthChecked;
+                depthBroken += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
             }
+            for (DepthCell* cell : {&t.apart[a], &allApart[a]})
+                AddDepth(*cell, run, meter.searches, reference);
+        }
     }
 
     void Measure(State const& state)
@@ -870,10 +912,10 @@ struct Bench
             for (std::size_t n = 0; n < STOP_COUNTS; ++n)
                 std::printf(" %zu%s %zu", n, n + 1 == STOP_COUNTS ? "+:" : ":", t.stopCounts[n]);
             std::printf("\n");
-            PrintDepth(t.depth);
+            PrintDepth(t.depth, t.apart);
         }
         std::printf("all sizes:\n");
-        PrintDepth(allDepth);
+        PrintDepth(allDepth, allApart);
     }
 
     void Checks() const
@@ -899,8 +941,8 @@ struct Bench
         Check(routesWithStops > 0, "some route has a stop");
         Check(routesWithFieldStops > 0, "some route has a field stop");
         Check(depthChecked > 0 && depthBroken == 0,
-              "at each bound the stop count changes no first stop: " + std::to_string(depthBroken) + " of " +
-                  std::to_string(depthChecked) + " differ");
+              "at each bound neither the stop count nor the horizon changes the first stop: " +
+                  std::to_string(depthBroken) + " of " + std::to_string(depthChecked) + " differ");
     }
 };
 

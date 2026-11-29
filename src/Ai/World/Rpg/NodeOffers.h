@@ -52,9 +52,11 @@ using QuestFields::Need;
 using QuestFields::NeedKind;
 using QuestFields::NeedSource;
 
-// Questing-2 QS24d: 20, not 30: over the cost bench's 60 recorded states no first stop differed at 20 minutes against
-// 30 (4 did at 10), for 44 % less route time (decision QS.17; the user may veto)
-constexpr float BOUND_MINUTES = 20.0f;              // a step's search prices no node beyond it (the route's horizon)
+// Questing-2 QS24d: 20, not 30: over the cost bench's 60 recorded states no first stop and no route's worth per minute
+// differed at a bound of 20 minutes against 30 (4 first stops did at 10), for 41 % less route time. The route's horizon
+// (Route::HORIZON_MINUTES) stays 30: cut to 20 it saved 5 % and ended routes earlier (decision QS.17; the user may
+// veto)
+constexpr float BOUND_MINUTES = 20.0f;              // a step's search prices no node beyond it
 constexpr char const* GAP_UNREACHED = "unreached";  // the gap's word
 
 // One search of a route step: the bot's seconds from a place to every node within the bound (TravelRoute::CostsFrom,

@@ -2379,7 +2379,7 @@ Routed GenerateRoute(Gen& gen)
     ask.runSpeed = gen.Chance(0.5f) ? 0.0f : RUN_SPEED;  // the search's speed either way
     ask.groupSize = gen.Chance(0.2f) ? 2 : 0;
     ask.stayMinutes = gen.Chance(0.7f) ? Route::STAY_MINUTES : gen.Real(1.0f, 10.0f);
-    ask.horizonMinutes = gen.Chance(0.7f) ? NodeRoute::BOUND_MINUTES : gen.Real(2.0f, 60.0f);
+    ask.horizonMinutes = gen.Chance(0.7f) ? Route::HORIZON_MINUTES : gen.Real(2.0f, 60.0f);
     ask.maxStops = gen.Chance(0.6f) ? Route::MAX_STOPS : static_cast<std::size_t>(gen.Int(1, 6));
     ask.boundMinutes = gen.Chance(0.75f) ? NodeRoute::BOUND_MINUTES : gen.Real(0.5f, 8.0f);
     ask.deadly = gen.Chance(0.3f) ? &GENERATED_DEADLY : nullptr;
