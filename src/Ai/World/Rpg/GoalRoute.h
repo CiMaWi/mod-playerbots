@@ -278,6 +278,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     result.walkCalls = plan.searches;
     result.gaps = static_cast<std::uint32_t>(plan.unreached.size());
     result.unreached = std::move(plan.unreached);
+    // A failed first search leaves no stop and names its failure; a later one keeps the stops found
+    result.noWay = plan.stops.empty() && plan.failure != TravelRoute::Failure::None;
     result.deadlyFields = meter->deadlyNodes - deadlyBefore;
     if (timer)
     {

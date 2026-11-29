@@ -259,6 +259,12 @@ void LoadNodeTargets();
 void NodeTargetsGraphReady();
 // Any thread: the published node targets (QS23; null until both the build and the graph are done, or when refused)
 std::shared_ptr<NodeTargets const> Nodes();
+// Any thread: whether the node targets may still publish (not loaded, loaded, or built and waiting for a graph whose
+// load has not failed). Goals jobs wait while they are, as for the indexes (questing-2 QS24c); no dataset, refused,
+// failed or ready is final, and the jobs then run with or without them
+bool NodeTargetsPending();
+// The travel graph's loader thread, when the load fails: the node targets wait for the graph no longer
+void NodeTargetsGraphFailed();
 // The node lines of `playerbots fields status`: the build row, the state, members, spawns without a node, ms, MB
 std::vector<std::string> NodeTargetsStatusLines();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items

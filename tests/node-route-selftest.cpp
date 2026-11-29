@@ -2050,6 +2050,28 @@ void FailedSearch()
           "route: a search failing at the second step ends the route with the first stop: " + RouteText(later));
 }
 
+// QS24c: a test order at a point goes to the node nearest it that holds an open need of the log, within the reach.
+// The wolves (in the log) stand at node 1 (50, 50); the boars at node 3 are no need. None beyond the reach, at a node
+// that holds nothing needed, on another map or once the need is done
+void TestOrderNode()
+{
+    Fixed f;
+    WolvesAndBoars(f, true);
+    constexpr float REACH = 100.0f;
+    auto const nearest = [&f](std::vector<Need> const& needs, std::uint32_t map, float x, float y)
+    { return NodeRoute::NearestNeedNode(*f.world.targets, f.world.graph, needs, map, x, y, REACH); };
+    std::optional<NodeRoute::NodePoint> const wolves = nearest(f.needs, MAP_A, Mid(0) + 10.0f, Mid(0) + 10.0f);
+    Check(wolves && wolves->node == 1 && Near(wolves->x, Mid(0)) && Near(wolves->y, Mid(0)) && Near(wolves->z, 0.0),
+          "test order: the node of the wolves near the point, at its point and height");
+    std::vector<Need> done = f.needs;
+    for (Need& need : done)
+        need.left = need.quest == 90 ? 0 : need.left;
+    Check(!nearest(f.needs, MAP_A, Mid(7) - 10.0f, Mid(0)) && !nearest(f.needs, MAP_A, Mid(0), Mid(0) + 110.0f) &&
+              !nearest(f.needs, MAP_B, Mid(0) + 10.0f, Mid(0) + 10.0f) &&
+              !nearest(done, MAP_A, Mid(0) + 10.0f, Mid(0) + 10.0f),
+          "test order: no node for the boars no need asks, beyond the reach, on another map or with the need done");
+}
+
 // --- Generated routes: quests, a log and the takes over a grid of nodes that hold the spawns within reach
 
 constexpr std::size_t ROUTE_WORLDS = 500;
@@ -2931,6 +2953,30 @@ void GoalItems()
               GoalText(light.route, light.ranked) + " / " + GoalText(heavy.route, heavy.ranked));
 }
 
+// QS24c: a goals route whose first search fails has no order and says so (noWay); a working search clears it
+void GoalNoWay()
+{
+    Fixed f;
+    HandInOrTake(f);
+    Snapshot const bot = GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}});
+    CircuitContext context;
+    context.quests = &f.index;
+    Goals::Situation situation;
+    situation.onCircuit = false;
+    NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
+    NodeRoute::Search const failing = [](Place const&, float)
+    {
+        TravelRoute::NodeCosts costs;
+        costs.failure = TravelRoute::Failure::NoStartNode;
+        return costs;
+    };
+    Goals::RoutePlan const none = GoalRoute::Build(f.world.graph, targets, failing, bot, context, situation);
+    Goals::RoutePlan const some =
+        GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context, situation);
+    Check(none.orders.empty() && none.noWay && none.walkCalls == 1 && !some.orders.empty() && !some.noWay,
+          "goals: a failed first search gives no order and noWay, a working one clears it");
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
@@ -3132,9 +3178,11 @@ int main(int argc, char** argv)
     MemberTakenOnce();
     TieByNode();
     FailedSearch();
+    TestOrderNode();
     GeneratedRoutes(seed);
     GoalRouteTakes();
     GoalItems();
+    GoalNoWay();
     AtHandMounted();
     GoalRoutes(seed);
     std::printf("%d passed, %d failed\n", passed, failed);

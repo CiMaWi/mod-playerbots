@@ -827,6 +827,7 @@ CircuitData CircuitDataNow()
     data.stats = QuestStats();
     data.crowding = Crowding();
     data.fields = FieldsReady() ? Fields() : nullptr;
+    data.nodes = Nodes();
     return data;
 }
 
@@ -1114,9 +1115,10 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 // A fishing trip in the zone at the same prices (professions WR16b)
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }
-            // The route's build over the field map (questing WQ18a): PlanGoals calls it for a bot not held on the
-            // circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (part 3, QS21); with the
-            // monitor off no timer is handed in, so the build reads no clock
+            // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
+            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for a bot not held on
+            // the circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (QS21; the search's
+            // own since QS24c); with the monitor off no timer is handed in, so the build reads no clock
             auto const routePart = [](char const* part, std::uint64_t micros)
             {
                 if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, part))
@@ -1125,8 +1127,10 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             GoalRoute::PartTimer timer;
             if (PerfMonitor::IsEnabled())
                 timer = routePart;
+            TravelGraph const& graph = TravelGraph::Instance();
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
-                snapshot, std::move(context), filled, GoalRoute::Builder(data.fields, std::move(timer))));
+                snapshot, std::move(context), filled,
+                GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route), std::move(timer))));
         }
         catch (...)
         {

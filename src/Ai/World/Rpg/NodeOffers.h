@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -169,6 +170,48 @@ inline NeedNodes NodesOfNeed(NodeTargets const& targets, Need const& need)
     std::sort(found.nodes.begin(), found.nodes.end());
     found.nodes.erase(std::unique(found.nodes.begin(), found.nodes.end()), found.nodes.end());
     return found;
+}
+
+// A graph node and its point
+struct NodePoint
+{
+    std::uint32_t node{0};  // playerbots_travelnode.id
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// Questing-2 QS24c: the node of a test order at a point (`route field`): of the nodes on the map that hold an open need
+// of the log (NodesOfNeed), the one whose point is nearest the given point, within the reach (the dataset's); the lower
+// id at a tie. None: the order stays at the point and names no node
+inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, TravelGraph const& graph,
+                                                std::span<Need const> needs, std::uint32_t mapId, float x, float y,
+                                                float reachYards)
+{
+    std::optional<NodePoint> best;
+    float bestSquared = reachYards * reachYards;
+    for (Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        for (std::uint32_t const id : NodesOfNeed(targets, need).nodes)
+        {
+            std::uint32_t const index = graph.IndexOfId(id);
+            if (index == TravelGraph::NO_NODE)
+                continue;
+            TravelGraphNode const& at = graph.GetNode(index);
+            if (at.mapId != mapId)
+                continue;
+            float const dx = at.x - x;
+            float const dy = at.y - y;
+            float const squared = dx * dx + dy * dy;
+            if (squared > bestSquared || (best && squared == bestSquared && id >= best->node))
+                continue;
+            bestSquared = squared;
+            best = NodePoint{id, at.x, at.y, at.z};
+        }
+    }
+    return best;
 }
 
 // Whether the need is worked at its own seconds, not through its sources' kills and uses: a visit (a hand-in, a take,

@@ -688,6 +688,7 @@ struct RoutePlan
     // Questing-2 QS24c: the gap `unreached` of the route on nodes (NodeRoute::Plan): the open needs that are not wide
     // and that no node holds, each quest and objective once, with its count left; empty for the cells' build
     std::vector<QuestOrderNeed> unreached;
+    bool noWay{false};  // QS24c: the first step's search failed (no graph node near the bot, ...): no route on nodes
 };
 
 // What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c; over a field map
@@ -1164,7 +1165,8 @@ private:
         Option option;
         option.kind = GoalKind::Quest;
         option.targetType = TargetType::Route;
-        option.place = {first.mapId, first.x, first.y, _bot.position.z};
+        // An order on a node has its point's height (questing-2 QS24c); a cell's has none: the bot's
+        option.place = {first.mapId, first.x, first.y, first.node ? first.z : _bot.position.z};
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
@@ -1553,7 +1555,7 @@ private:
         if (route && !route->orders.empty())
         {
             QuestOrder const& first = route->orders.front();
-            return Place{first.mapId, first.x, first.y, 0.0f};
+            return Place{first.mapId, first.x, first.y, first.node ? first.z : 0.0f};
         }
         if (!_situation.circuit)
             return std::nullopt;

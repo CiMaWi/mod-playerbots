@@ -770,6 +770,40 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "hub", "danger", static_cast<float>(hubs));
 }
 
+// Questing-2 QS24c: the quest route on nodes as an applied plan built it, one `route` row per plan whose build
+// searched: reason `no_way` (the first search failed), `unreached` (open needs no node holds: QS24b's gap, also a
+// need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the first
+// order's node and up to two unreached quests. With the node targets final but not published (no dataset, refused,
+// failed; the server log holds the cause) every plan writes reason `no_nodes`: no route is built and no field order
+// given
+constexpr std::size_t ROUTE_ROW_QUESTS = 2;
+
+void LogRoute(Player* bot, Goals::GoalPlan const& plan)
+{
+    Goals::RoutePlan const& route = plan.route;
+    if (!route.walkCalls)
+    {
+        if (!Nodes())
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", "no_nodes", 0.0f);
+        return;
+    }
+    char const* reason = route.noWay ? "no_way" : route.unreached.empty() ? "ok" : "unreached";
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)});
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : route.unreached)
+        if (quests.size() < ROUTE_ROW_QUESTS && std::find(quests.begin(), quests.end(), need.quest) == quests.end())
+            quests.push_back(need.quest);
+    for (std::uint32_t const quest : quests)
+        alternatives.Add({"quest", static_cast<float>(quest)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", reason,
+                       static_cast<float>(route.unreached.size()), alternatives);
+}
+
+// The published data a goals job needs: the indexes, the quest index and the node targets once they are final
+// (questing-2 QS24c: the job waits for them as for the indexes; until then the bot takes the fallback's pick)
+bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPending(); }
+
 void LogCircuit(Player* bot, GoalApply::BotGoals& goals)
 {
     if (goals.circuitLogged || !goals.plan || !WorldLog::Active())
@@ -1012,6 +1046,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         for (CircuitLog::Row const& row : CircuitLog::PlanRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Circuit, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
+        LogRoute(bot, *answer->plan);
     }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))
@@ -2229,7 +2264,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     bool const first = !state.lastSnapshotMs;
     bool const due =
         first || state.snapshotDue || sinceSnapshot >= config.PlannerSnapshotMinutes * MINUTE * IN_MILLISECONDS;
-    if (IndexesReady() && QuestsReady())
+    if (GoalsDataReady())
     {
         if (!due || (!first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS))
             return;
@@ -2306,7 +2341,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         Publish(bot, goals);
 
     GoalApply::IdleInput in;
-    in.ready = IndexesReady() && QuestsReady();
+    in.ready = GoalsDataReady();
     in.freshPlan = goals.plan && !goals.planUsed &&
                    getMSTimeDiff(goals.planMs, now) <= config.PlannerStaleSeconds * IN_MILLISECONDS;
     in.jobComing = state.pending || state.snapshotDue;

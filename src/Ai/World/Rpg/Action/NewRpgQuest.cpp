@@ -9,6 +9,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -38,6 +39,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NodeOffers.h"
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
@@ -67,6 +69,7 @@
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
+#include "TravelGraph.h"
 #include "TravelMgr.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -204,9 +207,12 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
 constexpr float ORDER_FIELD_ROAM_YARDS = 40.0f;  // round the place as round an objective's widest area
 constexpr float ORDER_NPC_ROAM_YARDS = 5.0f;     // at its NPC the bot stays beside it
 
-// An order's place on the bot's map: its point on the ground (terrain, no buildings: a field lies in the open)
+// An order's place on the bot's map: an order on a node its point with its height (questing-2 QS24c); else its point
+// on the ground (terrain, no buildings: a field lies in the open)
 WorldPosition OrderPlace(Player* bot, Planner::QuestOrder const& order)
 {
+    if (order.node)
+        return WorldPosition(bot->GetMapId(), order.x, order.y, order.z);
     float z = bot->GetMap()->GetHeight(bot->GetPhaseMask(), order.x, order.y, MAX_HEIGHT, false);
     if (z <= INVALID_HEIGHT)
         z = bot->GetPositionZ();
@@ -1196,8 +1202,24 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
         return false;
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
-    return StartOrder(botAI, bot, Planner::QuestFieldExec::FieldOrder(*fields, needs, bot->GetMapId(), x, y, minutes),
-                      needs, "field");
+    // Questing-2 QS24c: the order goes to the node nearest the point that holds an open need of the log, within the
+    // dataset's reach; with none (or no node targets) it stays at the point and names no node. Its expected needs are
+    // still the cells' at its place (QS25a moves them)
+    std::optional<Planner::NodeRoute::NodePoint> at;
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes(); nodes && graph.IsReady())
+        at = Planner::NodeRoute::NearestNeedNode(*nodes, graph, needs, bot->GetMapId(), x, y,
+                                                 static_cast<float>(nodes->BuildRow().reachYards));
+    Planner::QuestOrder order =
+        Planner::QuestFieldExec::FieldOrder(*fields, needs, bot->GetMapId(), at ? at->x : x, at ? at->y : y, minutes);
+    if (at)
+    {
+        order.node = at->node;
+        order.z = at->z;
+    }
+    LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
+             bot->GetName(), x, y, order.node, order.x, order.y, order.z);
+    return StartOrder(botAI, bot, std::move(order), needs, "field");
 }
 
 bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float allowance)
@@ -1233,6 +1255,12 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index || order.mapId != bot->GetMapId())
         return false;
+    // Questing-2 QS24c: a field order's node (0: none) and the plan's walk to it, its search's minutes (StartOrder
+    // sets the executor's own straight walk), and its stay
+    if (order.word == Planner::QuestOrderWord::Field)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node",
+                           Planner::QuestOrderWordName(order.word), static_cast<float>(order.node),
+                           {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
     // The planner's start: the Status row's word is its own (a switch, a resume), a running status ends as interrupted
     return StartOrder(botAI, bot, order, LogNeeds(bot, *index), Planner::QuestOrderWordName(order.word),
                       {word, StatusEnd::Outcome::Interrupted, false});

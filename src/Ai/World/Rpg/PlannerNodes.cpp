@@ -55,6 +55,7 @@ struct LoadedRows
 };
 
 std::atomic<NodeTargetsState> nodeState{NodeTargetsState::NotLoaded};
+std::atomic<bool> graphFailed{false};  // the travel graph's load failed: the targets never publish
 NodeTargetsLatch nodeLatch;
 SharedSlot<NodeTargets> nodeBook;
 
@@ -233,6 +234,21 @@ void NodeTargetsGraphReady()
 }
 
 std::shared_ptr<NodeTargets const> Nodes() { return nodeBook.Current(); }
+
+bool NodeTargetsPending()
+{
+    switch (nodeState.load(std::memory_order_acquire))
+    {
+        case NodeTargetsState::NotLoaded:
+        case NodeTargetsState::Loaded:
+        case NodeTargetsState::WaitingForGraph:
+            return !graphFailed.load(std::memory_order_acquire);
+        default:
+            return false;
+    }
+}
+
+void NodeTargetsGraphFailed() { graphFailed.store(true, std::memory_order_release); }
 
 std::vector<std::string> NodeTargetsStatusLines()
 {

@@ -68,7 +68,7 @@ enum class DecisionKind : uint8_t
                       // skip: a vendor upgrade bought or refused by its worth (BuyAction.cpp, WG5)
     Way,              // awareness (AW37b): a trip's route judged by the known danger (refused, least_deadly)
     Leave,            // awareness (AW38b): a risen bot gives up its goal and leaves (leave; its ways and its end)
-    QuestField        // questing-2 (QS16b): quest places a plan left out for awareness's deadly ground
+    QuestField        // questing-2: quest places a plan left out for deadly ground (QS16b); the route on nodes (QS24c)
 };
 
 constexpr size_t DECISION_KIND_COUNT = 37;

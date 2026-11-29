@@ -254,6 +254,7 @@ void TravelGraph::Load()
         _error = why;
         _state.store(State::Failed, std::memory_order_release);
         LOG_ERROR("playerbots", "[Route] travel graph not loaded: {}", why);
+        Planner::NodeTargetsGraphFailed();  // questing-2 QS24c: the planner's jobs wait for the node targets no longer
     };
 
     TravelGraphBuilder builder;

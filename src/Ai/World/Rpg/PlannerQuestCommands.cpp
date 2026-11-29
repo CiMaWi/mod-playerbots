@@ -1544,11 +1544,16 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         situation.bags.repairer.walkMinutes, situation.bags.sellableSlots, situation.bagOffers.size(),
         snapshot.durabilityPercent, snapshot.bagFree, snapshot.bagSlots, situation.inns.size(),
         situation.inns.empty() ? 0 : situation.inns.front().id, snapshot.hasHearthstone);
-    // `route`: the quest route as the live job builds it, also for a bot held on the circuit, one line per order
+    // `route`: the quest route as the live job builds it (questing-2 QS24c: on the travel graph's nodes, each step's
+    // search from the bot's route snapshot), also for a bot held on the circuit, one line per order
     if (withRoute)
         situation.onCircuit = false;
+    std::vector<uint32> const givenUp = situation.givenUpQuests;
+    TravelGraph const& graph = TravelGraph::Instance();
     Goals::GoalPlan const plan =
-        withRoute ? Goals::PlanGoals(snapshot, data.Context(), std::move(situation), GoalRoute::Builder(data.fields))
+        withRoute ? Goals::PlanGoals(
+                        snapshot, data.Context(), std::move(situation),
+                        GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, RouteCostInputsNow())))
                   : Goals::PlanGoals(snapshot, data.Context(), std::move(situation));
     if (WorldLog::Active())
         for (GoalLog::Row const& row : GoalLog::Rows(plan.ranked))
@@ -1571,23 +1576,45 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         return true;
 
     Goals::RoutePlan const& route = plan.route;
-    handler->PSendSysMessage("GOALS {} route: worth {:.1f} over {:.1f} min, {} orders, {} searches, {} gaps, {} deadly",
-                             player->GetName(), route.worth, route.minutes, route.orders.size(), route.walkCalls,
-                             route.gaps, route.deadlyFields);
+    handler->PSendSysMessage(
+        "GOALS {} route: worth {:.1f} over {:.1f} min, {} orders, {} searches, {} unreached{}, {} deadly nodes",
+        player->GetName(), route.worth, route.minutes, route.orders.size(), route.walkCalls, route.unreached.size(),
+        route.noWay ? " (the first search found no way)" : "", route.deadlyFields);
+    if (!data.nodes)
+        handler->PSendSysMessage("  {} no node targets: no route (see `playerbots fields status`)", player->GetName());
+    // Per need of an order the credits it plans and the count left in the log (an item's count less what the bot
+    // holds, QS24a); a take has no count in the log
+    std::vector<QuestFields::Need> const needs = QuestFields::Needs(
+        *data.quests, snapshot.quests, snapshot.team, QuestFields::Pricing{}, snapshot.groupSize, givenUp);
+    auto const needText = [](QuestOrderNeed const& need)
+    {
+        std::string const objective = need.objective == ORDER_HAND_IN ? std::string("hand_in")
+                                      : need.objective == ORDER_TAKE  ? std::string("take")
+                                                                      : std::to_string(need.objective);
+        return std::to_string(need.quest) + "/" + objective;
+    };
     for (std::size_t i = 0; i < route.orders.size(); ++i)
     {
         QuestOrder const& order = route.orders[i];
         std::string quests;
         for (QuestOrderNeed const& need : order.expected)
-            quests +=
-                (quests.empty() ? "" : " ") + std::to_string(need.quest) +
-                (need.objective == ORDER_HAND_IN ? std::string("/hand_in") : "/" + std::to_string(need.objective));
+        {
+            quests += (quests.empty() ? "" : ", ") + needText(need) + " " + std::to_string(need.credits);
+            auto const open = std::find_if(needs.begin(), needs.end(), [&need](QuestFields::Need const& n)
+                                           { return n.quest == need.quest && n.objective == need.objective; });
+            if (open != needs.end())
+                quests += " of " + std::to_string(open->left) + " left";
+        }
         handler->PSendSysMessage(
-            "  {} order {}: cell {} map {} ({:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min, "
+            "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min, "
             "{:.2f}/min, leave below {:.2f}: {}",
-            player->GetName(), i, order.cell, order.mapId, order.x, order.y, order.walkMinutes, order.minutes,
-            order.worthPerMinute, order.leaveBelow, quests);
+            player->GetName(), i, QuestOrderWordName(order.word), order.node, order.cell, order.mapId, order.x, order.y,
+            order.z, order.walkMinutes, order.minutes, order.worthPerMinute, order.leaveBelow, quests);
     }
+    std::string unreached;
+    for (QuestOrderNeed const& need : route.unreached)
+        unreached += (unreached.empty() ? "" : ", ") + needText(need) + " " + std::to_string(need.credits) + " left";
+    handler->PSendSysMessage("GOALS {} unreached: {}", player->GetName(), unreached.empty() ? "none" : unreached);
     // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
     // copper weight the need factor gives; without the class bonus)
     CircuitWeights weights;
