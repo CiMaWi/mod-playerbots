@@ -971,6 +971,13 @@ inline char const* StreamWaitName(StreamWait wait)
     }
 }
 
+// A wait the decision rows record (one row when it begins, one when it ends): resize, ceiling, area_full; off and none
+// write nothing
+inline bool StreamWaitLogged(StreamWait wait)
+{
+    return wait == StreamWait::Resize || wait == StreamWait::Ceiling || wait == StreamWait::AreaFull;
+}
+
 // The pace in bots per hour: the opening's quick pace while the roster is below Opening, else PerHour; 0 when off
 inline uint32_t StreamRate(StreamSettings const& settings, uint32_t roster)
 {

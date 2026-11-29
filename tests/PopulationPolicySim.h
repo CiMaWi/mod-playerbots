@@ -1778,6 +1778,10 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
               std::string(StreamWaitName(StreamWait::Ceiling)) == "ceiling" &&
               std::string(StreamWaitName(StreamWait::Resize)) == "resize",
           "the wait words area_full, ceiling, resize");
+    check(StreamWaitLogged(StreamWait::AreaFull) && StreamWaitLogged(StreamWait::Ceiling) &&
+              StreamWaitLogged(StreamWait::Resize) && !StreamWaitLogged(StreamWait::Off) &&
+              !StreamWaitLogged(StreamWait::None),
+          "rows for the waits area_full, ceiling, resize; none for off and none");
     settings.opening = 40;
     check(StreamRate(settings, 39) == 720 && StreamRate(settings, 40) == 30 && StreamRate(StreamSettings(), 0) == 0 &&
               StreamInterval(720) == 5 && StreamInterval(7) == 515,
