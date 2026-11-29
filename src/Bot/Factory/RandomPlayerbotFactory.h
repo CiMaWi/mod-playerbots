@@ -52,7 +52,10 @@ public:
     RandomPlayerbotFactory() {};
     virtual ~RandomPlayerbotFactory() {}
 
-    Player* CreateRandomBot(WorldSession* session, uint8 cls, std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names);
+    // A new character of `cls`; `race` 0 draws a faction at random and a race of it, else it is that race (its faction
+    // and name list follow); nullptr when the race is disabled or cannot be the class
+    Player* CreateRandomBot(WorldSession* session, uint8 cls,
+                            std::unordered_map<NameRaceAndGender, std::vector<std::string>>& names, uint8 race = 0);
     static void CreateRandomBots();
     static std::string const CreateRandomGuildName();
     static uint32 CalculateTotalAccountCount();
@@ -84,12 +87,13 @@ public:
     // Sets every bot arena team's rating and its members' personal rating and MMR to the core's start values.
     // Returns the number of teams reset; resetMembers receives the number of members.
     static uint32 ResetBotArenaTeamRatings(uint32& resetMembers);
+    // A race and class a character of this expansion may be (the level-1 stream's legal pairs use it too)
+    static bool IsValidRaceClassCombination(uint8 race, uint8 class_, uint32 expansion);
 
 private:
     friend class ArenaTeamAssignOperation;
     friend class ArenaTeamFormation;
 
-    static bool IsValidRaceClassCombination(uint8 race, uint8 class_, uint32 expansion);
     std::string const CreateRandomBotName(NameRaceAndGender raceAndGender);
 
     static bool IsEligibleForBotArenaTeam(Player* bot);

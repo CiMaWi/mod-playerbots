@@ -926,11 +926,17 @@ uint32 RandomPlayerbotMgr::AddRandomBots()
 
             if (time(nullptr) - missingBotsTimer >= 10)
             {
-                int divisor = RandomPlayerbotFactory::CalculateAvailableCharsPerAccount();
-                uint32 moreAccountsNeeded = (maxAllowedBotCount + divisor - 1) / divisor;
-                LOG_ERROR("playerbots",
-                          "Can't log-in all the requested bots. Try increasing RandomBotAccountCount in your conf file.\n"
-                          "{} more accounts needed.", moreAccountsNeeded);
+                // GP13: silent while the level-1 stream still fills the roster up to the online count
+                bool const streamFilling = Population::StreamOn() && roster.size() < GetEventValue(0, "bot_count");
+                if (!streamFilling)
+                {
+                    int divisor = RandomPlayerbotFactory::CalculateAvailableCharsPerAccount();
+                    uint32 moreAccountsNeeded = (maxAllowedBotCount + divisor - 1) / divisor;
+                    LOG_ERROR("playerbots",
+                              "Can't log-in all the requested bots. Try increasing RandomBotAccountCount in your conf "
+                              "file.\n{} more accounts needed.",
+                              moreAccountsNeeded);
+                }
                 missingBotsTimer = 0;   // Reset timer so error is not spammed every tick
             }
         }
@@ -2459,8 +2465,38 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot)
 
 // The event of a bot made at its level by ".playerbots population resize", until its first randomize (never expires)
 constexpr char const* MadeAtLevelEvent = "made_at_level";
+// The event of a bot made at its class's start level by the level-1 stream or as a retired bot's replacement, until
+// its first manager pass turns it into the created mark (never expires; global progression GP14)
+constexpr char const* AsPlayerEvent = "as_player";
 
-void RandomPlayerbotMgr::MarkMadeAtLevel(uint32 bot) { SetEventValue(bot, MadeAtLevelEvent, 1, 0); }
+void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
+{
+    if (LifecycleRules::MarksMadeAtLevel(origin))
+        SetEventValue(bot, MadeAtLevelEvent, 1, 0);
+    if (LifecycleRules::MarksAsPlayer(origin))
+        SetEventValue(bot, AsPlayerEvent, 1, 0);
+}
+
+// The talent spec a creation draws (PlayerbotFactory::InitTalentsTree's draw by the class's spec weights, without the
+// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick does not write it
+namespace
+{
+uint32 DrawSpecNo(uint8 cls)
+{
+    uint32 sum = 0;
+    for (uint32 i = 0; i < MAX_SPECNO; ++i)
+        sum += sPlayerbotAIConfig.RandomClassSpecProb[cls][i];
+    uint32 point = sum ? urand(1, sum) : 0;
+    for (uint32 i = 0; i < MAX_SPECNO; ++i)
+    {
+        uint32 const weight = sPlayerbotAIConfig.RandomClassSpecProb[cls][i];
+        if (point <= weight)
+            return sPlayerbotAIConfig.RandomClassSpecIndex[cls][i] + 1;
+        point -= weight;
+    }
+    return sPlayerbotAIConfig.RandomClassSpecIndex[cls][0] + 1;
+}
+}  // namespace
 
 bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
 {
@@ -2471,8 +2507,9 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
     // Creation happens once (upkeep WU35): the lasting created mark ends it, a played bot's made_at_level mark is
     // dropped, and a marked bot is dealt with at its first pass whatever it is doing
     bool const madeAtLevel = GetEventValue(botId, MadeAtLevelEvent) != 0;
+    bool const asPlayer = GetEventValue(botId, AsPlayerEvent) != 0;
     CreationStep const step = LifecycleRules::CreationStepOf(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0,
-                                                             madeAtLevel, bot->GetTotalPlayedTime());
+                                                             madeAtLevel, asPlayer, bot->GetTotalPlayedTime());
     // The creation, the randomize the timer gave a new character; the event it leaves guards against a second
     // randomize for the randomize time, the created mark against a second creation for good
     auto const create = [&]()
@@ -2488,6 +2525,23 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
         ScheduleRandomize(botId, guard);
         return true;
     };
+    // GP14: a bot made at its start level (the level-1 stream, a retired bot's replacement) starts as a player's
+    // character: no factory call, whatever it has played. Only what the creation sets besides handouts: the talent
+    // spec's draw, the created mark, the randomize event; strategies, traits, professions and profile come with every
+    // login (PlayerbotMgr::OnBotLoginInternal)
+    if (step == CreationStep::AsPlayer)
+    {
+        SetValue(botId, "specNo", DrawSpecNo(bot->getClass()));
+        SetEventValue(botId, AsPlayerEvent, 0, 0);
+        SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
+        LOG_DEBUG("playerbots", "Bot #{} <{}>: created as a player's character", botId, bot->GetName());
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "created", "as_player",
+                           static_cast<float>(bot->GetLevel()));
+        uint32 const guard =
+            urand(sPlayerbotAIConfig.MinRandomBotRandomizeTime, sPlayerbotAIConfig.MaxRandomBotRandomizeTime);
+        ScheduleRandomize(botId, guard);
+        return true;
+    }
     if (step == CreationStep::DropMark)
     {
         SetEventValue(botId, MadeAtLevelEvent, 0, 0);
@@ -2642,7 +2696,7 @@ void RandomPlayerbotMgr::RandomizeFirst(Player* bot)
     uint32 const botId = bot->GetGUID().GetCounter();
     bool const marked = GetEventValue(botId, MadeAtLevelEvent) != 0;
     bool const madeAtLevel =
-        marked && LifecycleRules::CreationStepOf(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0, true,
+        marked && LifecycleRules::CreationStepOf(GetEventValue(botId, LifecycleRules::CreatedEvent) != 0, true, false,
                                                  bot->GetTotalPlayedTime()) == LifecycleRules::CreationStep::Create;
     if (marked)
         SetEventValue(botId, MadeAtLevelEvent, 0, 0);

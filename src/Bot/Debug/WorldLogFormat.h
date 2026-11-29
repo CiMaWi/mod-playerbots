@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -53,7 +54,7 @@ constexpr std::array<std::string_view, STREAM_COUNT> STREAM_NAMES = {"event", "s
 
 // Columns are only ever added at the end
 constexpr std::array<std::string_view, STREAM_COUNT> STREAM_HEADERS = {
-    "t,bot,type,src,id,amount,map,zone,area,x,y",
+    "t,bot,type,src,id,amount,map,zone,area,x,y,played",
     "t,bot,map,zone,area,x,y,level,xp,money,hp,power,rpg,target,flags,free_slots,ilvl,dura_min,group",
     "t,kind,a,b,text",
     "t,bot,kind,choice,reason,value,alt1,value1,alt2,value2,alt3,value3,ref",
@@ -198,6 +199,7 @@ struct EventRow
     uint32_t id = 0;
     int64_t amount = 0;
     Place place;
+    std::optional<uint32_t> played;  // a Level row: the character's total played seconds
 };
 
 struct StateRow
@@ -228,7 +230,8 @@ struct MetaRow
     std::string_view text;
 };
 
-// event: t, bot, type, src, id, amount, map, zone, area, x, y (an empty source is "other")
+// event: t, bot, type, src, id, amount, map, zone, area, x, y, played (an empty source is "other"; played is empty
+// where the row has none)
 inline void AppendEventRow(std::string& out, EventRow const& row)
 {
     AppendNumber(out, row.t);
@@ -252,6 +255,9 @@ inline void AppendEventRow(std::string& out, EventRow const& row)
     AppendPosition(out, row.place.x);
     AppendSeparator(out);
     AppendPosition(out, row.place.y);
+    AppendSeparator(out);
+    if (row.played)
+        AppendNumber(out, *row.played);
     out.push_back(ROW_END);
 }
 

@@ -956,6 +956,33 @@ Playerbots.Population.Retire.MaxPerHour = 10
 # Default: 0
 Playerbots.Population.Retire.TestTarget = 0
 
+# Level-1 stream (global progression), on where Playerbots.Population.FollowTargets is and Stream.PerHour is above 0:
+# new random bots enter at level 1 at a steady pace by the server's uptime, each of the race and class furthest below
+# its share (factions equal, the races of a faction equal, a class at most 40 % of a race; no death knights) among
+# those whose start area has room, on a free slot of a roster account, up to the roster's ceiling
+# (Rotation.RosterSize, or the online cap where that is larger). While it is on, a start creates no roster characters
+# (the accounts are still sized for the ceiling), and the login's "Can't log-in all the requested bots" error is
+# silent while the roster holds fewer bots than the online count. A stop loses at most a part of one bot; a wait (no
+# start area with room, the ceiling, a running resize) owes nothing: the stream goes on at its rate afterwards,
+# without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
+
+# Playerbots.Population.Stream.PerHour
+# Description: New level-1 bots per running hour. 0 = off (the opening too).
+# Default: 0
+Playerbots.Population.Stream.PerHour = 0
+
+# Playerbots.Population.Stream.Opening
+# Description: While the roster holds fewer bots than this, the stream makes a bot every 5 seconds (a fresh
+#              server's first wave), or faster where PerHour is higher. 0 = no opening.
+# Default: 0
+Playerbots.Population.Stream.Opening = 0
+
+# Playerbots.Population.Stream.StartAreaLimit
+# Description: A start area takes new bots while fewer than this many roster bots of level 5 or lower belong to it
+#              by race (eight areas: dwarves and gnomes share one, orcs and trolls share one). 0 = no limit.
+# Default: 0
+Playerbots.Population.Stream.StartAreaLimit = 0
+
 #
 #
 ####################################################################################################

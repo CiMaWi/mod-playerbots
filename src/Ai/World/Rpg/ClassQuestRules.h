@@ -502,6 +502,39 @@ inline std::vector<std::uint32_t> CompletionSteps(Rows const& rows, Row const& c
     return steps;
 }
 
+// The tool a class spell needs in the bags (SpellInfo::Totem and TotemCategory; 0: none)
+struct ToolNeed
+{
+    std::array<std::uint32_t, 2> items{};
+    std::array<std::uint32_t, 2> categories{};
+};
+
+// The completion gives no quest rewards, so it hands over the one the taught spell cannot do without (the shaman
+// totems): the first of the class quest's reward items (fixed or choice) that the spell needs, no vendor sells and the
+// bot does not hold; 0 none. Facts answers Fits(item, category), Sold(item), Holds(item) and HoldsFitting(category)
+// (any held item, a relic included, that serves the category)
+template <typename Facts>
+std::uint32_t QuestTool(ToolNeed const& need, std::vector<std::uint32_t> const& rewards, Facts const& facts)
+{
+    for (std::uint32_t const item : rewards)
+    {
+        if (!item)
+            continue;
+        bool needed = std::find(need.items.begin(), need.items.end(), item) != need.items.end();
+        bool held = false;
+        for (std::uint32_t const category : need.categories)
+        {
+            if (!category || !facts.Fits(item, category))
+                continue;
+            needed = true;
+            held = held || facts.HoldsFitting(category);
+        }
+        if (needed && !held && !facts.Holds(item) && !facts.Sold(item))
+            return item;
+    }
+    return 0;
+}
+
 // The level XP the bonus is a share of (DECISIONS WU.30): the XP to the next level; at the level cap, where there is
 // none, the last level's (79 to 80), so a doable quest keeps its bonus there
 constexpr std::uint32_t LevelXpBasis(std::uint32_t nextLevelXp, std::uint32_t lastLevelXp)

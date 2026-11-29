@@ -121,6 +121,11 @@ private:
 
 class ChatHandler;
 
+namespace LifecycleRules
+{
+enum class Origin : uint8_t;
+}
+
 class RandomPlayerbotMgr : public PlayerbotHolder
 {
 public:
@@ -145,8 +150,10 @@ public:
     void Randomize(Player* bot);
     void Clear(Player* bot);
     void RandomizeFirst(Player* bot);
-    // ".playerbots population resize" made this bot at its level: its first randomize is a full one at that level
-    void MarkMadeAtLevel(uint32 bot);
+    // The marks of a new character by its origin (LifecycleRules::MarksMadeAtLevel, MarksAsPlayer), set at its save:
+    // a resize's bot gets a full first randomize at its level, a stream bot or replacement starts as a player's
+    // character (ProcessPersistentBot)
+    void MarkOrigin(uint32 bot, LifecycleRules::Origin origin);
     void RandomizeMin(Player* bot);
     void IncreaseLevel(Player* bot);
     void ScheduleTeleport(uint32 bot, uint32 time = 0);
