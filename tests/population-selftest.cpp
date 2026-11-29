@@ -6,9 +6,11 @@
 
 // Standalone check of the population rules (src/Bot/PopulationPolicy.h): the rotation schedule, the retirement of
 // surplus bots, the roster's count change (".playerbots population resize"), the startup factory's refill, the
-// roster in memory (src/Bot/PopulationRoster.h) and the logout rule, each selftest printing its own check count,
-// then the creation fixture's plans 2000 -> 2050 -> 1950 as the console logs them. An argument "--full" runs the
-// longer rotation and retirement simulations.
+// roster in memory (src/Bot/PopulationRoster.h), the logout rule and the level-1 stream (GP12), each selftest printing
+// its own check count, then the creation fixture's plans 2000 -> 2050 -> 1950 as the console logs them and the
+// stream's share table (GP.30). "--full" runs the longer rotation, retirement and stream simulations; "--seed N"
+// starts the stream's random runs at N (default 1).
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -18,7 +20,14 @@
 
 int main(int argc, char** argv)
 {
-    bool const full = argc > 1 && std::strcmp(argv[1], "--full") == 0;
+    bool full = false;
+    uint32_t seed = 1;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--full") == 0)
+            full = true;
+        else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
+            seed = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+
     std::vector<std::string> failures;
     uint32_t const rotation = PopulationPolicy::RotationSelftest(failures, full);
     uint32_t const retire = PopulationPolicy::RetireSelftest(failures, full);
@@ -26,7 +35,8 @@ int main(int argc, char** argv)
     uint32_t const refill = PopulationPolicy::RefillSelftest(failures);
     uint32_t const roster = PopulationPolicy::RosterSelftest(failures);
     uint32_t const logout = PopulationPolicy::LogoutSelftest(failures);
-    uint32_t const checks = rotation + retire + resize + refill + roster + logout;
+    uint32_t const stream = PopulationPolicy::StreamSelftest(failures, full, seed);
+    uint32_t const checks = rotation + retire + resize + refill + roster + logout + stream;
     for (std::string const& failure : failures)
         std::cout << "FAIL " << failure << "\n";
 
@@ -35,6 +45,7 @@ int main(int argc, char** argv)
     std::cout << "resize: " << resize << " checks\n";
     std::cout << "refill: " << refill << " checks\n";
     std::cout << "logout: " << logout << " checks\n";
+    std::cout << "stream: " << stream << " checks, random runs from seed " << seed << "\n";
 
     std::vector<PopulationPolicy::ResizeRange> grow = PopulationPolicy::ResizeCreationFixture();
     PopulationPolicy::ResizePlan(grow, 2050);
@@ -42,6 +53,11 @@ int main(int argc, char** argv)
     std::vector<PopulationPolicy::ResizeRange> shrink = PopulationPolicy::ResizeApply(grow);
     PopulationPolicy::ResizePlan(shrink, 1950);
     std::cout << "plan 2050 -> 1950: " << PopulationPolicy::ResizePlanText(shrink) << "\n";
+    std::cout << "stream shares, % of the team, then of the race:\n";
+    for (std::string const& line :
+         PopulationPolicy::StreamShareText(PopulationPolicy::StreamShares(PopulationPolicy::StreamWotlkPairs())))
+        std::cout << line << "\n";
+
     std::cout << "population selftest: " << checks << " checks, " << failures.size() << " failures"
               << (failures.empty() ? " (PASS)" : "") << "\n";
     return failures.empty() ? 0 : 1;
