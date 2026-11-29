@@ -120,19 +120,29 @@ bool TestPlayerMgr::HandleLoginCommand(ChatHandler* handler, char const* args)
     std::string name;
     std::string route;
     std::string token;
+    uint32 race = RACE_HUMAN;
+    uint32 cls = CLASS_WARRIOR;
     in >> name;
     while (in >> token)
     {
         if (token.rfind("route=", 0) == 0)
             route = token.substr(6);
+        else if (token.rfind("race=", 0) == 0)
+            race = static_cast<uint32>(std::strtoul(token.c_str() + 5, nullptr, 10));
+        else if (token.rfind("class=", 0) == 0)
+            cls = static_cast<uint32>(std::strtoul(token.c_str() + 6, nullptr, 10));
         else
-            return Fail(handler, "Usage: .playerbots testplayer login <character> [route=<name>]");
+            return Fail(handler,
+                        "Usage: .playerbots testplayer login <character> [route=<name>] [race=<id>] [class=<id>]");
     }
 
     if (name.empty())
-        return Fail(handler, "Usage: .playerbots testplayer login <character> [route=<name>]");
+        return Fail(handler, "Usage: .playerbots testplayer login <character> [route=<name>] [race=<id>] [class=<id>]");
 
-    return Instance().Login(handler, name, route);
+    if (race > 0xFF || cls > 0xFF || !sObjectMgr->GetPlayerInfo(race, cls))
+        return Fail(handler, "No race " + std::to_string(race) + " class " + std::to_string(cls) + " character exists");
+
+    return Instance().Login(handler, name, route, static_cast<uint8>(race), static_cast<uint8>(cls));
 }
 
 bool TestPlayerMgr::HandleRouteCommand(ChatHandler* handler, char const* args)
@@ -539,7 +549,7 @@ void TestPlayerMgr::AcceptInvites(Player* player, uint32 diff)
     }
 }
 
-bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string const& route)
+bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls)
 {
     if (_state != State::Idle)
         return Fail(handler, "A test player is already logged in or loading; use .playerbots testplayer logout first");
@@ -592,7 +602,7 @@ bool TestPlayerMgr::Login(ChatHandler* handler, std::string name, std::string co
         }
 
         // Character creation as in mod-dungeon-clear's DcTestDriver::TryProvision
-        CharacterCreateInfo createInfo(name, RACE_HUMAN, CLASS_WARRIOR, GENDER_MALE, 0, 0, 0, 0, 0);
+        CharacterCreateInfo createInfo(name, race, cls, GENDER_MALE, 0, 0, 0, 0, 0);
         Player* player = new Player(session);
         player->GetMotionMaster()->Initialize();
         if (!player->Create(sObjectMgr->GetGenerator<HighGuid::Player>().Generate(), &createInfo))

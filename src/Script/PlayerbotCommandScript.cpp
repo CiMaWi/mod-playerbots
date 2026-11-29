@@ -400,6 +400,12 @@ public:
             {"sweep", GearSweep::HandleSweepCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // "next" is the player's own (the login watch, GP38); the rest names the command's bot for every player
+        static ChatCommandTable playerbotsWatchCommandTable = {
+            {"next", BotWatch::HandleNextCommand, SEC_PLAYER, Console::Yes},
+            {"", BotWatch::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
@@ -440,7 +446,7 @@ public:
             {"aw", playerbotsAwCommandTable},
             {"combat", playerbotsCombatCommandTable},
             {"fixture", Fixture::HandleCommand, SEC_GAMEMASTER, Console::Yes},
-            {"watch", BotWatch::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            {"watch", playerbotsWatchCommandTable},
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},

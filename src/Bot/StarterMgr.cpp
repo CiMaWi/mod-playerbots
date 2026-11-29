@@ -10,6 +10,7 @@
 #include <chrono>
 #include <iterator>
 
+#include "BotWatch.h"
 #include "BridgePerception.h"
 #include "BridgeTexts.h"
 #include "EventLog.h"
@@ -125,7 +126,8 @@ void StarterMgr::OnEvent(Player* bot, EventLog::EventType type, std::string_view
     for (ObjectGuid const& guid : listeners)
     {
         Player* const player = ObjectAccessor::FindConnectedPlayer(guid);
-        if (!player || !player->IsInWorld())
+        // A watcher (BotWatch) is an observer at the bot's side, not a player it meets
+        if (!player || !player->IsInWorld() || BotWatch::IsWatcher(player))
             continue;
 
         if (group && group->IsMember(guid))
