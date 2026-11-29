@@ -125,9 +125,9 @@ char const* TickPursuit(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& da
                            status == QUEST_STATUS_COMPLETE ? Pursuit::NO_ENDER : Pursuit::TIMEOUT);
 }
 
-// questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices), each item
-// objective's credits left read from the log (a slot holds only the creature and object counters). WQ38: as the
-// bot's group sees them (a lone bot works no elite, group or instance quest). WQ34: a given-up quest gives none
+// questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices; the slots
+// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works no
+// elite, group or instance quest). WQ34: a given-up quest gives none
 std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
 {
     std::vector<Planner::QuestSlot> slots;
@@ -138,26 +138,8 @@ std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestInde
     Group const* group = bot->GetGroup();
     std::shared_ptr<Planner::QuestLog::Record const> const record =
         NewRpgHelpers::OrderRecord(GET_PLAYERBOT_AI(bot), bot);
-    std::vector<Planner::QuestFields::Need> needs =
-        Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
-                                    group ? group->GetMembersCount() : 1, record->givenUp);
-    for (Planner::QuestFields::Need& need : needs)
-    {
-        if (need.objective == Planner::QuestFields::HAND_IN || need.objective == Planner::QuestFields::TAKE)
-            continue;
-        Planner::QuestRecord const* record = index.Find(need.quest);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(need.quest);
-        auto const it = bot->getQuestStatusMap().find(need.quest);
-        if (!record || !quest || it == bot->getQuestStatusMap().end())
-            continue;
-        int32 const item = Planner::QuestExec::ObjectiveAt(*record, need.objective).poiIndex - QUEST_OBJECTIVES_COUNT;
-        if (item < 0 || item >= QUEST_ITEM_OBJECTIVES_COUNT || !quest->RequiredItemId[item])
-            continue;
-        uint32 const have = it->second.ItemCount[item];
-        uint32 const wanted = quest->RequiredItemCount[item];
-        need.left = have >= wanted ? 0 : wanted - have;
-    }
-    return needs;
+    return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
+                                       group ? group->GetMembersCount() : 1, record->givenUp);
 }
 
 // Whether the bot can still take a quest an order expects it to take (questing WQ18b): not in its log, not handed

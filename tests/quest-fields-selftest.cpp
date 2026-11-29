@@ -4,10 +4,10 @@
  * or (at your option) any later version.
  */
 
-// Offline proof of the quest log's needs and a field's worth (questing WQ14, QuestFields.h): generated logs over
-// made-up maps (the seed is printed; argv[1] replays it) checked against the step's invariants,
-// plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones (CircuitWeights{}),
-// the caution weight 1.
+// Offline proof of the quest log's needs, a field's worth (questing WQ14, QuestFields.h) and a kill's worth (questing-2
+// QS24a, KillValues.h): generated logs over made-up maps (the seed is printed; argv[1] replays it) checked against
+// the step's invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
+// (CircuitWeights{}), the caution weight 1.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/quest-fields-selftest.cpp
@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "DangerRules.h"
+#include "KillValues.h"
 #include "QuestFields.h"
 #include "QuestTakeFixture.h"
 
@@ -401,6 +402,8 @@ World Generate(Gen& gen)
             slot.state = gen.Chance(0.2f) ? Circuit::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
+            for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
+                held = static_cast<std::uint16_t>(gen.Chance(0.5f) ? 0 : gen.Int(0, 22));
             w.log.push_back(slot);
         }
         w.index.quests.push_back(std::move(quest));
@@ -448,6 +451,12 @@ std::size_t ExpectedNeeds(QuestRecord const& quest, QuestSlot const& slot, std::
         {
             std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
             left = done >= objective.count ? 0 : objective.count - done;
+        }
+        std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;  // QS24a: an item at its count less those held
+        if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(QUEST_ITEMS))
+        {
+            std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
+            left = held >= left ? 0 : left - held;
         }
         count += left ? 1 : 0;
     }
@@ -1517,6 +1526,110 @@ void GeneratedSteps(std::uint32_t seed)
         Check(inv->checked > 0 && !inv->broken, what);
     }
 }
+
+// QS24a (QS.25): a kill is worth the chance times one credit's worth, summed over the open needs its kind serves.
+// Three quests of equal worth W: 2 tusks (boars at 20 %, bears at 40 %), 10 wolves, 10 boars
+void KillWorth()
+{
+    constexpr std::uint32_t BOAR = 610;
+    constexpr std::uint32_t BEAR = 611;
+    constexpr std::uint32_t WOLF = 612;
+    constexpr std::uint32_t TUSK = 910;
+    constexpr std::uint32_t TUSKS = 61;
+    constexpr std::uint32_t WOLVES = 62;
+    constexpr std::uint32_t BOARS = 63;
+    constexpr std::uint32_t XP = 500;
+    SourceGather gather;
+    AddSource(gather, SourceKind::Corpse, BOAR, TUSK, 20.0f, true);
+    AddSource(gather, SourceKind::Corpse, BEAR, TUSK, 40.0f, true);
+    QuestIndex const index =
+        FixedIndex({MakeQuest(TUSKS, XP, {MakeObjective(ObjectiveKind::Item, TUSK, 2, POI_FIRST_ITEM)}),
+                    MakeQuest(WOLVES, XP, {MakeObjective(ObjectiveKind::Kill, WOLF, 10, 0)}),
+                    MakeQuest(BOARS, XP, {MakeObjective(ObjectiveKind::Kill, BOAR, 10, 0)})},
+                   gather);
+    double const worth = QuestWorth(*index.Find(TUSKS), Pricing{}, index);
+    auto const needsOf = [&index](std::vector<QuestSlot> const& log) { return Needs(index, log, 0, Pricing{}, ALONE); };
+    auto const of = [](KillValues const& values, std::uint32_t entry) { return values.Of(FieldKind::Creature, entry); };
+
+    KillValues const user(needsOf({{TUSKS, 0, {}}, {WOLVES, 0, {}}}));
+    Check(worth > 0.0 && Near(of(user, BOAR), 0.04 * worth) && Near(of(user, WOLF), 0.04 * worth),
+          "kill worth: 2 items at 20 % and 10 kills of quests of equal worth both give 0.04 of the worth a kill");
+    Check(Near(of(user, BEAR), 2.0 * of(user, BOAR)), "kill worth: a kind at 40 % is worth twice one at 20 %");
+
+    KillValues const both(needsOf({{TUSKS, 0, {}}, {BOARS, 0, {}}}));
+    KillValues const boars(needsOf({{BOARS, 0, {}}}));
+    Check(Near(of(both, BOAR), of(user, BOAR) + of(boars, BOAR)) && Near(of(both, BOAR), 0.08 * worth),
+          "kill worth: a kind that serves a kill need and a drop is worth their sum");
+
+    QuestSlot full{TUSKS, 0, {}};
+    full.items[0] = 2;
+    QuestSlot killed{WOLVES, 0, {}};
+    killed.counters[0] = 10;
+    std::vector<Need> const filled = needsOf({full, killed});
+    Need empty;
+    empty.quest = WOLVES;
+    empty.objective = 0;
+    empty.kind = NeedKind::Kill;
+    empty.sources = {{FieldKind::Creature, WOLF, 1.0f}};
+    empty.worthPerCredit = 10.0f;
+    Need handIn = empty;
+    handIn.objective = HAND_IN;
+    handIn.kind = NeedKind::HandIn;
+    handIn.left = 1;
+    Need take = handIn;
+    take.objective = TAKE;
+    take.kind = NeedKind::Take;
+    std::vector<Need> const none = {empty, handIn, take};
+    Check(filled.empty() && of(KillValues(filled), BOAR) == 0.0f && of(KillValues(none), WOLF) == 0.0f,
+          "kill worth: a need with nothing left adds nothing (a hand-in's and a take's visits neither)");
+
+    QuestSlot one{TUSKS, 0, {}};
+    one.items[0] = 1;
+    QuestSlot other{TUSKS, 0, {}};
+    other.items[1] = 2;  // held for another item objective
+    std::vector<Need> const held = needsOf({one});
+    std::vector<Need> const elsewhere = needsOf({other});
+    Check(held.size() == 1 && held[0].left == 1 && Near(of(KillValues(held), BOAR), 0.04 * worth) &&
+              elsewhere.size() == 1 && elsewhere[0].left == 2,
+          "kill worth: an item held lowers the count left, not a kill's worth");
+
+    Check(SecondsPerTarget(FieldKind::Creature) == Circuit::KILL_SECONDS &&
+              SecondsPerTarget(FieldKind::Object) == Circuit::OBJECT_SECONDS,
+          "kill worth: a kill and an item's kill cost the same seconds, an object's use its own");
+}
+
+// QS24a (QS.24): an item from 100 source creature kinds is not wide, from 101 it is; every kind at or above the chance
+// floor counts, spawned or not, and a wide need's kinds have a value
+void WideNeeds()
+{
+    constexpr std::uint32_t NARROW = 920;
+    constexpr std::uint32_t WIDE = 921;
+    constexpr std::uint32_t FIRST_NARROW = 10000;
+    constexpr std::uint32_t FIRST_WIDE = 20000;
+    constexpr std::uint32_t KINDS = static_cast<std::uint32_t>(WIDE_SOURCES);
+    SourceGather gather;
+    for (std::uint32_t i = 0; i < KINDS; ++i)
+        AddSource(gather, SourceKind::Corpse, FIRST_NARROW + i, NARROW, 5.0f, i % 2 == 0);
+    AddSource(gather, SourceKind::Corpse, FIRST_NARROW + KINDS, NARROW, 1.0f, true);  // under the floor
+    for (std::uint32_t i = 0; i <= KINDS; ++i)
+        AddSource(gather, SourceKind::Corpse, FIRST_WIDE + i, WIDE, 5.0f, i % 2 == 0);
+    QuestIndex const index =
+        FixedIndex({MakeQuest(71, 300, {MakeObjective(ObjectiveKind::Item, NARROW, 5, POI_FIRST_ITEM)}),
+                    MakeQuest(72, 300, {MakeObjective(ObjectiveKind::Item, WIDE, 5, POI_FIRST_ITEM)})},
+                   gather);
+    std::vector<QuestSlot> const log = {{71, 0, {}}, {72, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 2 && needs[0].sources.size() == KINDS && !needs[0].wide &&
+              needs[1].sources.size() == KINDS + 1 && needs[1].wide,
+          "wide needs: an item with 100 source kinds is not wide, one with 101 is");
+    if (needs.size() != 2)
+        return;
+    KillValues const values(needs);
+    Check(Near(values.Of(FieldKind::Creature, FIRST_WIDE + KINDS), 0.05 * needs[1].worthPerCredit) &&
+              Near(values.Of(FieldKind::Creature, FIRST_WIDE + 1), 0.05 * needs[1].worthPerCredit) &&
+              values.Of(FieldKind::Creature, FIRST_NARROW + KINDS) == 0.0f,
+          "wide needs: a wide need's kinds have a value, spawned or not; a kind under the floor has none");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1535,6 +1648,8 @@ int main(int argc, char** argv)
     PlacesAndTakes();
     ListedAndAlone();
     GeneratedSteps(seed);
+    KillWorth();
+    WideNeeds();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

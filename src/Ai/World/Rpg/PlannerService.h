@@ -261,8 +261,8 @@ void NodeTargetsGraphReady();
 std::shared_ptr<NodeTargets const> Nodes();
 // The node lines of `playerbots fields status`: the build row, the state, members, spawns without a node, ms, MB
 std::vector<std::string> NodeTargetsStatusLines();
-// Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state and counters);
-// the executor's order counts the log's needs from it (questing WQ19a)
+// Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
+// held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
 // `playerbots fields status`: the field map's state, rows, cells, bytes and build ms (WQ13)
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* args);

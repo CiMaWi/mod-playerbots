@@ -103,6 +103,7 @@ static_assert(SNAPSHOT_SKILLS ==
 
 static_assert(TAXI_WORDS == TaxiMaskSize, "the snapshot's taxi mask has PlayerTaxi's layout");
 static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest objective");
+static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
 
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS without a result: dropped or failed
@@ -227,6 +228,7 @@ void FillBags(Player* bot, Snapshot& snapshot)
 
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
 {
+    QuestStatusMap const& statuses = bot->getQuestStatusMap();
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const quest = bot->GetQuestSlotQuestId(slot);
@@ -237,6 +239,9 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
         entry.state = bot->GetQuestSlotState(slot);
         for (uint8 counter = 0; counter < QUEST_OBJECTIVES_COUNT; ++counter)
             entry.counters[counter] = bot->GetQuestSlotCounter(slot, counter);
+        auto const it = statuses.find(quest);
+        if (it != statuses.end())
+            std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
         quests.push_back(entry);
     }
 }
@@ -479,14 +484,9 @@ uint64 LogNow(Player* bot)
     quests.reserve(bot->GetQuestLogSize());
     FillSlots(bot, quests);
     std::vector<uint16> items;
-    items.reserve(quests.size() * QUEST_ITEM_OBJECTIVES_COUNT);
-    QuestStatusMap& statuses = bot->getQuestStatusMap();
+    items.reserve(quests.size() * QUEST_ITEMS);
     for (QuestSlot const& slot : quests)
-    {
-        auto const it = statuses.find(slot.quest);
-        if (it != statuses.end())
-            items.insert(items.end(), std::begin(it->second.ItemCount), std::end(it->second.ItemCount));
-    }
+        items.insert(items.end(), slot.items.begin(), slot.items.end());
     return GoalApply::LogSignature(quests, bot->GetLevel(), items);
 }
 

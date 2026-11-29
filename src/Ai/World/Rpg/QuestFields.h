@@ -117,6 +117,10 @@ struct NeedPlace
     float radius{0.0f};
 };
 
+// questing-2 QS.24: an item from more source creature kinds than this is a wide need: it brings no place (no node's
+// offer, no gap), but its kinds keep their value (KillValues.h)
+constexpr std::size_t WIDE_SOURCES = 100;
+
 struct Need
 {
     std::uint32_t quest{0};
@@ -128,6 +132,7 @@ struct Need
     float worthPerCredit{0.0f};     // the credits' share of the quest's worth over them; a hand-in's or take's share
     float seconds{0.0f};            // per credit: the circuit's fixed seconds
     std::vector<NeedPlace> places;  // WQ17b: the objective's places, used when no spawn places it (UsesPlaces)
+    bool wide{false};               // QS.24: a loot need with more than WIDE_SOURCES source creatures
 };
 
 // A bot's prices: the circuit's weights (CircuitWeights; its defaults are neutral) and the class quests' unlock bonus
@@ -180,8 +185,8 @@ inline std::uint32_t ObjectiveCredits(QuestRecord const& quest)
     return credits;
 }
 
-// As the circuit counts it: kills and objects from the slot's counters; items, explores and uses at their count (the
-// snapshot holds no bag counts)
+// Kills and objects from the slot's counters, items at their count less those the bot holds (QS.25); explores and uses
+// at their count
 inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& slot)
 {
     if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) && objective.poiIndex >= 0 &&
@@ -190,7 +195,12 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
         std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
         return done >= objective.count ? 0 : objective.count - done;
     }
-    return std::max<std::uint32_t>(objective.count, 1);
+    std::uint32_t const wanted = std::max<std::uint32_t>(objective.count, 1);
+    std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
+    if (objective.kind != ObjectiveKind::Item || item < 0 || item >= static_cast<std::int32_t>(QUEST_ITEMS))
+        return wanted;
+    std::uint32_t const held = slot.items[static_cast<std::size_t>(item)];
+    return held >= wanted ? 0 : wanted - held;
 }
 
 inline float SecondsOf(QuestObjective const& objective)
@@ -406,8 +416,10 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
             if (!left)
                 continue;
             NeedKind const kind = Detail::KindOf(QuestExec::WorkOf(objective, team));
-            needs.push_back({quest->id, at, kind, Detail::SourcesOf(index, *quest, at, kind), left, shares.perCredit,
-                             Detail::SecondsOf(objective), Detail::PlacesOf(objective, team)});
+            std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);
+            bool const wide = kind == NeedKind::Loot && sources.size() > WIDE_SOURCES;
+            needs.push_back({quest->id, at, kind, std::move(sources), left, shares.perCredit,
+                             Detail::SecondsOf(objective), Detail::PlacesOf(objective, team), wide});
         }
         if (needs.size() == first + 1)  // one objective from complete
             needs.back().worthPerCredit *= pull;
