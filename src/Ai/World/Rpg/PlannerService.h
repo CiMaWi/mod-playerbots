@@ -56,6 +56,7 @@ struct Sums;  // QuestFailRows.h
 }
 
 class FieldMap;
+class NodeTargets;
 class PlannerIndexes;
 class PlannerPool;
 class QuestIndex;
@@ -251,11 +252,23 @@ std::string QuestIndexStatus();
 std::shared_ptr<FieldMap const> Fields();
 // False until the field map's build finished
 bool FieldsReady();
+// World thread, at startup before the quest index's gather (questing-2 QS23): reads playerbots_quest_node_build and
+// playerbots_quest_node_target once and holds the rows for the build beside the field map's. Never refuses the start
+void LoadNodeTargets();
+// The travel graph's loader thread, once the graph is ready: the node targets publish when their build is done too
+void NodeTargetsGraphReady();
+// Any thread: the published node targets (QS23; null until both the build and the graph are done, or when refused)
+std::shared_ptr<NodeTargets const> Nodes();
+// The node lines of `playerbots fields status`: the build row, the state, members, spawns without a node, ms, MB
+std::vector<std::string> NodeTargetsStatusLines();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state and counters);
 // the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
 // `playerbots fields status`: the field map's state, rows, cells, bytes and build ms (WQ13)
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* args);
+// `playerbots fields at <bot> | <map> <x> <y> <z>`: the graph nodes within 150 yd with their quest targets by kind;
+// for a bot also the nodes of its selected creature with their walked yards (QS23)
+bool HandleFieldsAtCommand(ChatHandler* handler, char const* args);
 // `playerbots fields dump <map> <zone>`: the rows of the zone's cells as a TSV in the log folder (WQ13)
 bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args);
 // `playerbots planner benchfixture`: the quest index's and field map's inputs gathered again and written to

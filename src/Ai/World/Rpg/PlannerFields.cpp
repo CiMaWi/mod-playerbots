@@ -122,6 +122,7 @@ std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData c
                     !(info->unit_flags & (UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE));
     spawn.respawnSecs = data.spawntimesecs;
     spawn.share = FieldPoolShare<Creature>(guid);
+    spawn.guid = guid;
     return spawn;
 }
 
@@ -139,6 +140,7 @@ std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData c
     spawn.z = data.posZ;
     spawn.respawnSecs = data.spawntimesecs > 0 ? static_cast<uint32>(data.spawntimesecs) : 0;
     spawn.share = FieldPoolShare<GameObject>(guid);
+    spawn.guid = guid;
     return spawn;
 }
 
@@ -149,6 +151,7 @@ void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 g
     bool const posted = Pool().Post(
         [spawns = std::move(spawns), gatherMs]
         {
+            BuildNodeTargets(*spawns);  // QS23: before the field map's build consumes the spawns; never throws
             auto const buildStart = std::chrono::steady_clock::now();
             try
             {

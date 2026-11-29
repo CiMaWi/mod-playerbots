@@ -14,6 +14,7 @@
 #include "GameObjectData.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
@@ -500,6 +501,7 @@ void TravelGraph::Load()
         LOG_INFO("playerbots", "[Route] {}", RideLeftOutLine(ride));
     DangerRules::FoldBeforeReady(*this);  // awareness (AW37a): the graph is ready only with its ways' danger folded
     Publish(loadMs, peakChunkRows);
+    Planner::NodeTargetsGraphReady();  // questing-2 QS23: the quest node targets publish once the graph is ready too
 }
 
 bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)

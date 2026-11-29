@@ -304,6 +304,7 @@ public:
 
         static ChatCommandTable playerbotsFieldsCommandTable = {
             {"status", Planner::HandleFieldsStatusCommand, SEC_GAMEMASTER, Console::Yes},
+            {"at", Planner::HandleFieldsAtCommand, SEC_PLAYER, Console::Yes},
             {"dump", Planner::HandleFieldsDumpCommand, SEC_GAMEMASTER, Console::Yes},
             {"census", Planner::HandleFieldsCensusCommand, SEC_PLAYER, Console::Yes},
         };

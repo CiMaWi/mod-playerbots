@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -29,6 +30,7 @@
 #include "ClassQuestCompletion.h"
 #include "ClassQuestJoin.h"
 #include "Config.h"
+#include "Creature.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "GameObjectData.h"
@@ -39,6 +41,7 @@
 #include "GoalRoute.h"
 #include "GossipDef.h"
 #include "Log.h"
+#include "NodeTargets.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PlannerIndexes.h"
@@ -60,6 +63,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StringFormat.h"
+#include "TravelGraph.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
 
@@ -1609,13 +1613,15 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
-// WQ13: `fields status`: the field map's counters
+// WQ13: `fields status`: the field map's counters; QS23: the node targets' lines, also before the field map is ready
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* /*args*/)
 {
     std::shared_ptr<FieldMap const> const fields = FieldsReady() ? Fields() : nullptr;
     if (!fields)
     {
         handler->SendErrorMessage("PLANNER: the field map is not ready yet (built at startup beside the quest index)");
+        for (std::string const& line : NodeTargetsStatusLines())
+            handler->PSendSysMessage("{}", line);
         return false;
     }
     FieldMapStats const& s = fields->Stats();
@@ -1625,6 +1631,123 @@ bool HandleFieldsStatusCommand(ChatHandler* handler, char const* /*args*/)
         "{:.1f} MB), gathered in {} ms with the quest index, built in {} ms",
         s.rows, s.creatureRows, s.objectRows, s.cells, FIELD_CELL_YARDS, s.spawns, s.hostiles, bytes,
         static_cast<double>(bytes) / (1024.0 * 1024.0), s.gatherMs, s.buildMs);
+    for (std::string const& line : NodeTargetsStatusLines())
+        handler->PSendSysMessage("{}", line);
+    return true;
+}
+
+namespace
+{
+constexpr float NODES_AT_YARDS = 150.0f;  // `fields at`: the nodes listed around the point (horizontal)
+
+// QS23: one node's members, summed by kind: creatures and objects per entry with their spawn counts
+std::string NodeMembersLine(NodeTargets const& nodes, uint32 nodeId)
+{
+    std::array<std::map<uint32, uint32>, 2> entries;  // creature, object: entry -> spawns
+    uint32 triggers = 0;
+    uint32 floors = 0;
+    for (NodeMember const& member : nodes.MembersOf(nodeId))
+        switch (member.kind)
+        {
+            case NodeTargetKind::Creature:
+            case NodeTargetKind::Object:
+                ++entries[static_cast<std::size_t>(member.kind)][member.entry];
+                break;
+            case NodeTargetKind::AreaTrigger:
+                ++triggers;
+                break;
+            case NodeTargetKind::Floor:
+                ++floors;
+                break;
+        }
+    std::string line;
+    for (std::size_t kind = 0; kind < entries.size(); ++kind)
+    {
+        line += kind ? "; objects" : "creatures";
+        if (entries[kind].empty())
+            line += " none";
+        for (auto const& [entry, spawns] : entries[kind])
+            line += Acore::StringFormat(" {}x{}", entry, spawns);
+    }
+    return line + Acore::StringFormat("; {} areatriggers, {} floors", triggers, floors);
+}
+}  // namespace
+
+// QS23: `fields at <bot> | <map> <x> <y> <z>`: the graph's nodes within 150 yd of the point, nearest first, with their
+// members by kind; for a bot also the nodes of the creature it has selected and their walked yards. Read-only; a
+// linear scan of the graph's nodes is fine for a GM word
+bool HandleFieldsAtCommand(ChatHandler* handler, char const* args)
+{
+    std::shared_ptr<NodeTargets const> const nodes = Nodes();
+    if (!nodes)
+    {
+        handler->SendErrorMessage("PLANNER: no node targets published");
+        for (std::string const& line : NodeTargetsStatusLines())
+            handler->PSendSysMessage("{}", line);
+        return false;
+    }
+    std::string const text = args ? args : "";
+    uint32 mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    Player* bot = nullptr;
+    if (!(std::istringstream(text) >> mapId >> x >> y >> z))
+    {
+        std::string name;
+        if (!(std::istringstream(text) >> name))
+        {
+            handler->SendErrorMessage("Usage: playerbots fields at <bot> | <map> <x> <y> <z>");
+            return false;
+        }
+        std::string const word = name;
+        bot = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
+        if (!bot || !bot->IsInWorld())
+        {
+            handler->SendErrorMessage("FIELDS at: no player {} online", word);
+            return false;
+        }
+        mapId = bot->GetMapId();
+        x = bot->GetPositionX();
+        y = bot->GetPositionY();
+        z = bot->GetPositionZ();
+    }
+
+    TravelGraph const& graph = TravelGraph::Instance();  // ready: the node targets publish only after the graph
+    std::vector<std::pair<float, uint32>> nearby;        // (distance, node index)
+    for (uint32 at = 0; at < graph.NodeCount(); ++at)
+    {
+        TravelGraphNode const& node = graph.GetNode(at);
+        if (node.mapId != mapId)
+            continue;
+        float const distance = std::hypot(node.x - x, node.y - y);
+        if (distance <= NODES_AT_YARDS)
+            nearby.push_back({distance, at});
+    }
+    std::sort(nearby.begin(), nearby.end());
+    handler->PSendSysMessage("FIELDS at map {} ({:.1f}, {:.1f}, {:.1f}){}: {} nodes within {:.0f} yd (build {})", mapId,
+                             x, y, z, bot ? " by " + bot->GetName() : std::string(), nearby.size(), NODES_AT_YARDS,
+                             nodes->BuildRow().build);
+    for (auto const& [distance, at] : nearby)
+    {
+        TravelGraphNode const& node = graph.GetNode(at);
+        handler->PSendSysMessage("  node {} at {:.0f} yd, height {:+.0f}: {}", node.id, distance, node.z - z,
+                                 NodeMembersLine(*nodes, node.id));
+    }
+    if (!bot)
+        return true;
+    Unit* const selected = bot->GetSelectedUnit();
+    Creature* const creature = selected ? selected->ToCreature() : nullptr;
+    if (!creature || !creature->GetSpawnId())
+    {
+        handler->PSendSysMessage("  target: no spawn target");
+        return true;
+    }
+    std::string held;
+    for (NodeMember const& member : nodes->NodesOf(NodeTargetKind::Creature, creature->GetSpawnId()))
+        held += Acore::StringFormat(" {} ({} yd)", member.node, member.walkedYards);
+    handler->PSendSysMessage("  target {} (entry {}, spawn {}): {}", creature->GetName(), creature->GetEntry(),
+                             creature->GetSpawnId(), held.empty() ? std::string("in no node") : "nodes" + held);
     return true;
 }
 

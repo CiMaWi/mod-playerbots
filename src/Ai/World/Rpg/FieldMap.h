@@ -82,6 +82,7 @@ struct FieldSpawn
     bool hostile{false};           // a creature hostile to players that can be attacked (the cell summary)
     std::uint32_t respawnSecs{0};  // 0 = no respawn time
     float share{1.0f};             // the share of the time the spawn stands (pools); 1 outside a pool
+    std::uint32_t guid{0};         // the spawn's id: the node targets join their rows by it (QS23)
 };
 
 // One entry in one cell

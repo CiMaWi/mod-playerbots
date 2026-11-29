@@ -87,6 +87,9 @@ std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData c
 void FieldMapGatherStarted();
 // Posts the field map's build of the gathered spawns to the planner pool; logs its size and time, then publishes it
 void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 gatherMs);
+// QS23, PlannerNodes.cpp: on the field map's worker, before its build: the loaded node target rows joined to the
+// gathered spawns; published once the travel graph is ready too. Nothing without loaded rows; never throws
+void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
 }  // namespace Planner
 
 #endif

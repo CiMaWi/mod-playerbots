@@ -64,3 +64,5 @@ local.properties
 /data/sql/playerbots/updates/*_playerbots_travelnode*_merged-*.sql
 # The known danger table's generated rows (awareness; the hub's tools/awareness/danger-build.js)
 /data/sql/playerbots/updates/*_playerbots_known_danger_rows.sql
+# The quest node targets' generated rows (questing-2; the hub's tools/nav/quest-nodes.js)
+/data/sql/playerbots/updates/*_playerbots_quest_node_rows.sql
