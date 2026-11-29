@@ -798,8 +798,10 @@ int main(int argc, char** argv)
         "Awareness::GroundAt per row found, so its offers cost more); takeable modelled by "
         "TakeFixture; weights from the default model; no unlock bonus (the class quests' searches come before "
         "the route's on the server and share its 24), no upgrades, nothing given up or closed; route params "
-        "default, no stuck edges, no flight maps; one RouteCost per build; the parts are laps of one clock, "
-        "the route time this bench's clock around GoalRoute::Build\n");
+        "default, no stuck edges, no flight maps; the bot's route state with no money, no known taxi node, no "
+        "hearthstone, unmounted at 7 yd/s, no flying, transports allowed; the graph as its files hold it (the server "
+        "leaves out the portal links the core cannot carry a bot over); one RouteCost per build; the parts are laps "
+        "of one clock, the route time this bench's clock around GoalRoute::Build\n");
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     for (State const& state : states)
