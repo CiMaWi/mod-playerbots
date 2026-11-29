@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "FieldMap.h"
+#include "NodeOffers.h"
+#include "NodeTargets.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "StatusEndTypes.h"
@@ -27,7 +29,8 @@
 // candidates the looks found (one look per kind covers every open need's entries), End names the end a tick finds.
 // An order writes no failure row for a target that is not there: its ends map to outcomes other than Abandoned, but
 // for no_ender (WQ19b: a ready quest it expected to hand in at the place, not handed in after the look time).
-// Pure: the field map, the log's needs (QuestFields::Needs) and the order's state (QuestOrderRun); no game object.
+// Pure: the node targets (NodeView), the log's needs (QuestFields::Needs) and the order's state (QuestOrderRun); no
+// game object.
 // tests/quest-field-exec-selftest.cpp checks it over generated orders and logs
 namespace Planner
 {
@@ -55,6 +58,7 @@ struct Candidate
     float x{0.0f};
     float y{0.0f};
     TargetJudgement judged{TargetJudgement::Unasked};
+    std::uint32_t spawn{0};  // questing-2 QS25a: its spawn's guid (AtPlace); 0: summoned
 };
 
 // The bot as Pick asks of it: where it stands; WQ20: whether it walks to the place (not arrived), when the way's
@@ -65,6 +69,22 @@ struct PickAsk
     float y{0.0f};
     bool onWay{false};
 };
+
+// Questing-2 QS25a (QS.16, QS.20): what the rules ask of the node targets: the dataset (null: none built) and its
+// reach in walked yards
+struct NodeView
+{
+    NodeTargets const* targets{nullptr};
+    float reachYards{0.0f};
+};
+
+constexpr float REACH_YARDS = 100.0f;  // QS.20: a node's reach; the reach without a dataset
+
+inline NodeView ViewOf(NodeTargets const* targets)
+{
+    std::uint16_t const reach = targets ? targets->BuildRow().reachYards : 0;
+    return {targets, reach ? static_cast<float>(reach) : REACH_YARDS};
+}
 
 // A game time as the run keeps it: 0 means "not yet", so a stamp taken at 0 is 1
 inline std::uint32_t Stamp(std::uint32_t now) { return now ? now : 1; }
@@ -184,13 +204,27 @@ inline bool Detour(float botX, float botY, float x, float y, float placeX, float
     return extra <= allowance;
 }
 
-// WQ20: whether the order takes a point: in the field of its cell, or, while the bot walks to the place, on the way
-// within the allowance (on the order's map). After the arrival only the field rule (the detour there would be a
-// circle of half the allowance around the place, which the field already covers). The executor's target choice
-// (ValidTarget, the seeks) asks it too, so a nearer target off the way is not the one held
-inline bool OnOrder(QuestOrder const& order, PickAsk const& ask, std::uint32_t mapId, float x, float y)
+// Questing-2 QS25a (QS.16, QS.23): whether a target is one of the order's place, on its map. On an order at a node: a
+// spawn the node holds (one the dataset does not hold, an event's or one held out, is not, however near), or a target
+// without a spawn (summoned) within the reach of the node's point. On an order at no node (a way, a test order at a
+// point) or without a dataset: any target within the reach of the point. Straight yards in the plane
+inline bool AtPlace(QuestOrder const& order, NodeView const& view, FieldKind kind, std::uint32_t spawn,
+                    std::uint32_t mapId, float x, float y)
 {
-    return InField(order.cell, mapId, x, y) ||
+    if (mapId != order.mapId)
+        return false;
+    if (order.node && view.targets && spawn)
+        return view.targets->Holds(order.node, NodeKindOf(kind), spawn);
+    return std::hypot(x - order.x, y - order.y) <= view.reachYards;
+}
+
+// WQ20: whether the order takes a target: one of its place (AtPlace), or, while the bot walks to the place, one on
+// the way within the allowance (on the order's map); after the arrival only the place's rule. The executor's target
+// choice (ValidTarget, the seeks) asks it too, so a nearer target off the way is not the one held
+inline bool OnOrder(QuestOrder const& order, NodeView const& view, PickAsk const& ask, FieldKind kind,
+                    std::uint32_t spawn, std::uint32_t mapId, float x, float y)
+{
+    return AtPlace(order, view, kind, spawn, mapId, x, y) ||
            (ask.onWay && mapId == order.mapId && Detour(ask.x, ask.y, x, y, order.x, order.y, order.allowanceYards));
 }
 
@@ -231,26 +265,26 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
     return true;
 }
 
-// Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), in
-// the field or on the way (OnOrder)
+// Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of
+// the place or on the way (OnOrder)
 inline bool Takes(Candidate const& candidate, std::span<QuestOrderOpen const> open, QuestOrder const& order,
-                  PickAsk const& ask)
+                  NodeView const& view, PickAsk const& ask)
 {
     return candidate.need < open.size() && open[candidate.need].left > 0 &&
            !StandClosed(open[candidate.need].refusals) && MayTake(candidate.judged) &&
-           OnOrder(order, ask, candidate.mapId, candidate.x, candidate.y);
+           OnOrder(order, view, ask, candidate.kind, candidate.spawn, candidate.mapId, candidate.x, candidate.y);
 }
 
 // The nearest candidate the order takes (ties: the first); none when it takes none
 inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, std::span<QuestOrderOpen const> open,
-                                       QuestOrder const& order, PickAsk const& ask)
+                                       QuestOrder const& order, NodeView const& view, PickAsk const& ask)
 {
     std::optional<std::size_t> best;
     float bestSquare = 0.0f;
     for (std::size_t at = 0; at < candidates.size(); ++at)
     {
         Candidate const& candidate = candidates[at];
-        if (!Takes(candidate, open, order, ask))
+        if (!Takes(candidate, open, order, view, ask))
             continue;
         float const dx = candidate.x - ask.x;
         float const dy = candidate.y - ask.y;
@@ -270,9 +304,10 @@ inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, st
 // call ends after at most one answer per candidate
 template <typename Judge>
 std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span<QuestOrderOpen const> open,
-                                      QuestOrder const& order, PickAsk const& ask, Judge const& judge)
+                                      QuestOrder const& order, NodeView const& view, PickAsk const& ask,
+                                      Judge const& judge)
 {
-    while (std::optional<std::size_t> const at = Pick(candidates, open, order, ask))
+    while (std::optional<std::size_t> const at = Pick(candidates, open, order, view, ask))
     {
         Candidate& candidate = candidates[*at];
         if (candidate.kind == FieldKind::Object || candidate.judged == TargetJudgement::Take)
@@ -422,29 +457,37 @@ inline bool SourceInField(FieldMap const& map, std::span<std::uint64_t const> ce
         });
 }
 
-// What an order at a point expects of the objectives: every open objective of the log (no hand-in: ExpectHandIns; no
-// take: WQ31's) with a source that has a row in the field around the point, all its credits
-inline std::vector<QuestOrderNeed> Expect(FieldMap const& map, std::span<QuestFields::Need const> needs,
-                                          std::uint32_t mapId, float x, float y)
+// Questing-2 QS25a: whether the need is worked at the node as the route finds its nodes (NodeRoute::NodesOfNeed: the
+// nodes that hold a spawn of a source, else a key of its places; a wide need none). Node 0 or no dataset: no
+inline bool NeedAtNode(NodeView const& view, QuestFields::Need const& need, std::uint32_t node)
 {
-    std::vector<std::uint64_t> const cells = map.Around(mapId, x, y);
+    if (!node || !view.targets)
+        return false;
+    std::vector<std::uint32_t> const nodes = NodeRoute::NodesOfNeed(*view.targets, need).nodes;
+    return std::binary_search(nodes.begin(), nodes.end(), node);
+}
+
+// What an order at a node expects of the objectives: every open objective of the log (no hand-in: ExpectHandIns; no
+// take: WQ31's) worked at the node (NeedAtNode), all its credits
+inline std::vector<QuestOrderNeed> Expect(NodeView const& view, std::span<QuestFields::Need const> needs,
+                                          std::uint32_t node)
+{
     std::vector<QuestOrderNeed> expected;
     for (QuestFields::Need const& need : needs)
         if (need.left && need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE &&
-            SourceInField(map, cells, need))
+            NeedAtNode(view, need, node))
             expected.push_back({need.quest, need.objective, need.left});
     return expected;
 }
 
-// WQ19b: the hand-ins an order at a point expects: every ready quest of the log (an open hand-in need) with an ender
-// that has a row in the field around the point, one credit each
-inline std::vector<QuestOrderNeed> ExpectHandIns(FieldMap const& map, std::span<QuestFields::Need const> needs,
-                                                 std::uint32_t mapId, float x, float y)
+// WQ19b: the hand-ins an order at a node expects: every ready quest of the log (an open hand-in need) with an ender
+// the node holds (NeedAtNode), one credit each
+inline std::vector<QuestOrderNeed> ExpectHandIns(NodeView const& view, std::span<QuestFields::Need const> needs,
+                                                 std::uint32_t node)
 {
-    std::vector<std::uint64_t> const cells = map.Around(mapId, x, y);
     std::vector<QuestOrderNeed> expected;
     for (QuestFields::Need const& need : needs)
-        if (need.left && need.objective == QuestFields::HAND_IN && SourceInField(map, cells, need))
+        if (need.left && need.objective == QuestFields::HAND_IN && NeedAtNode(view, need, node))
             expected.push_back({need.quest, need.objective, 1});
     return expected;
 }
@@ -583,19 +626,23 @@ struct NpcSpot
     float x{0.0f};
     float y{0.0f};
     float z{0.0f};
+    std::uint32_t spawn{0};  // questing-2 QS25a: the spawn's guid (AtPlace)
+    bool isObject{false};
 };
 
+inline FieldKind SpotKind(NpcSpot const& spot) { return spot.isObject ? FieldKind::Object : FieldKind::Creature; }
+
 // The NPC an order sends the bot to (WQ18b parts 3 and 4): the nearest spot of an expected hand-in that is still open,
-// within the order's field (its cell and the eight round it); with no hand-in open, the nearest of an expected take
+// one of the order's place (AtPlace); with no hand-in open, the nearest of an expected take
 // (the route counts the log's free slots after a stop's hand-ins). Whatever the order's word: an order at NPCs names
 // the middle of its cell, where no NPC stands (lab13, 2026-11-25: 86 `hand_in:time` rows of 12 bots), and a field
 // order's place can lie farther from its field's ender than the giver search reaches (part 4, the same lab: quest 313
 // ready, its ender 122 yards from the place, `field:no_ender` twice and the quest abandoned). None: no such spot. The
 // executor asks at the order's start and after each count of the log, so the bot goes from one NPC to the next (AimOf)
-inline std::optional<std::size_t> NearestSpot(QuestOrder const& order, std::span<QuestOrderOpen const> open,
-                                              std::span<NpcSpot const> spots, float x, float y)
+inline std::optional<std::size_t> NearestSpot(QuestOrder const& order, NodeView const& view,
+                                              std::span<QuestOrderOpen const> open, std::span<NpcSpot const> spots,
+                                              float x, float y)
 {
-    auto const beside = [](std::int32_t a, std::int32_t b) { return a - b <= 1 && b - a <= 1; };
     std::optional<std::size_t> best;
     float bestYards = 0.0f;
     for (std::size_t i = 0; i < spots.size(); ++i)
@@ -606,9 +653,7 @@ inline std::optional<std::size_t> NearestSpot(QuestOrder const& order, std::span
             std::none_of(open.begin(), open.end(), [&spot](QuestOrderOpen const& one)
                          { return one.left && one.quest == spot.quest && one.objective == spot.objective; }))
             continue;
-        std::uint64_t const cell = FieldCellKeyAt(order.mapId, spot.x, spot.y);
-        if (!beside(FieldCellXOf(cell), FieldCellXOf(order.cell)) ||
-            !beside(FieldCellYOf(cell), FieldCellYOf(order.cell)))
+        if (!AtPlace(order, view, SpotKind(spot), spot.spawn, order.mapId, spot.x, spot.y))
             continue;
         float const yards = std::hypot(spot.x - x, spot.y - y);
         bool const handIn = spot.objective == ORDER_HAND_IN;
@@ -633,10 +678,11 @@ struct OrderAim
     float z{0.0f};  // an NPC's spawn height; the place's is the ground's, which the executor reads
 };
 
-inline std::optional<OrderAim> AimOf(QuestOrder const& order, std::span<QuestOrderOpen const> open,
-                                     std::span<NpcSpot const> spots, float x, float y)
+inline std::optional<OrderAim> AimOf(QuestOrder const& order, NodeView const& view,
+                                     std::span<QuestOrderOpen const> open, std::span<NpcSpot const> spots, float x,
+                                     float y)
 {
-    if (std::optional<std::size_t> const nearest = NearestSpot(order, open, spots, x, y))
+    if (std::optional<std::size_t> const nearest = NearestSpot(order, view, open, spots, x, y))
         return OrderAim{true, spots[*nearest].x, spots[*nearest].y, spots[*nearest].z};
     if (order.word == QuestOrderWord::HandIn)
         return std::nullopt;
@@ -645,22 +691,23 @@ inline std::optional<OrderAim> AimOf(QuestOrder const& order, std::span<QuestOrd
 
 constexpr float ENDER_YARDS = 20.0f;  // an ender this near the bot is one the order looked at (its arrival, its roam)
 
-// WQ18b part 4: whether a ready quest's ender stands elsewhere: the order's field holds a spot of its hand-in and the
-// bot stands at none of them. Such a hand-in did not fail (NameEnd). One with no spot in the field has nowhere to walk
-// to, so the look where the bot stands speaks for it, as before
-inline bool EnderElsewhere(QuestOrder const& order, std::span<NpcSpot const> spots, std::uint32_t quest, float x,
-                           float y)
+// WQ18b part 4: whether a ready quest's ender stands elsewhere: the order's place holds a spot of its hand-in
+// (AtPlace) and the bot stands at none of them. Such a hand-in did not fail (NameEnd). One with no spot at the place
+// has nowhere to walk to, so the look where the bot stands speaks for it, as before
+inline bool EnderElsewhere(QuestOrder const& order, NodeView const& view, std::span<NpcSpot const> spots,
+                           std::uint32_t quest, float x, float y)
 {
-    bool inField = false;
+    bool atPlace = false;
     for (NpcSpot const& spot : spots)
     {
-        if (spot.quest != quest || spot.objective != ORDER_HAND_IN || !InField(order.cell, order.mapId, spot.x, spot.y))
+        if (spot.quest != quest || spot.objective != ORDER_HAND_IN ||
+            !AtPlace(order, view, SpotKind(spot), spot.spawn, order.mapId, spot.x, spot.y))
             continue;
         if (std::hypot(spot.x - x, spot.y - y) <= ENDER_YARDS)
             return false;
-        inField = true;
+        atPlace = true;
     }
-    return inField;
+    return atPlace;
 }
 
 // WQ18c (WQ.44 item 2): the ends that give up the planned takes they leave open at the giver: the look found nothing
@@ -709,11 +756,11 @@ std::vector<std::uint32_t> RefusedTakes(QuestOrderRun const& run, QuestOrderEnd 
     return quests;
 }
 
-// A field order at a point (the test order `route field`): the point is the place, its cell the field, the expected
-// needs those ExpectHandIns and Expect find (hand-ins first); done when they are, else the stay's minutes. The caller
-// sets the walk
-inline QuestOrder FieldOrder(FieldMap const& map, std::span<QuestFields::Need const> needs, std::uint32_t mapId,
-                             float x, float y, float minutes)
+// A field order at a node (the test order `route field`): the node's point and its height are the place, the point's
+// square the row's cell, the expected needs those ExpectHandIns and Expect find at the node (hand-ins first); done when
+// they are, else the stay's minutes. Node 0: at the point, nothing expected. The caller sets the walk
+inline QuestOrder FieldOrder(NodeView const& view, std::span<QuestFields::Need const> needs, std::uint32_t mapId,
+                             std::uint32_t node, float x, float y, float z, float minutes)
 {
     QuestOrder order;
     order.word = QuestOrderWord::Field;
@@ -721,9 +768,11 @@ inline QuestOrder FieldOrder(FieldMap const& map, std::span<QuestFields::Need co
     order.mapId = mapId;
     order.x = x;
     order.y = y;
+    order.z = z;
+    order.node = node;
     order.cell = FieldCellKeyAt(mapId, x, y);
-    order.expected = ExpectHandIns(map, needs, mapId, x, y);
-    std::vector<QuestOrderNeed> const objectives = Expect(map, needs, mapId, x, y);
+    order.expected = ExpectHandIns(view, needs, node);
+    std::vector<QuestOrderNeed> const objectives = Expect(view, needs, node);
     order.expected.insert(order.expected.end(), objectives.begin(), objectives.end());
     order.minutes = minutes;
     return order;

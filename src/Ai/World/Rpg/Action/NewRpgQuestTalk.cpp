@@ -141,10 +141,11 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (Creature* creature : creatures)
     {
-        if (!OnOrder(data, creature))
-            continue;  // questing WQ20: one the order does not take (off the field, off the way)
+        if (!OnOrder(data, creature, nodes.get()))
+            continue;  // questing WQ20: one the order does not take (not of its place, off the way)
         Planner::QuestExec::TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
         // One busy (a script's phase, a fight) is waited for: the look round of the place is held while it is in sight
         if (act == Planner::QuestExec::TalkAct::NoInteract)

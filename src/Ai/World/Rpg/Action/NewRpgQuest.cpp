@@ -198,7 +198,7 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
                 continue;
             Planner::QuestPlace const& place = index.places[at];
             if (place.mapId == bot->GetMapId() && !place.otherPhase && !(place.hostileTo & side))
-                spots.push_back({need.quest, need.objective, place.x, place.y, place.z});
+                spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
     return spots;
@@ -232,8 +232,10 @@ void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
         return;
     Planner::QuestOrderRun& run = *data.order;
     std::vector<Planner::QuestFieldExec::NpcSpot> const spots = OrderSpots(bot, run.order, *index);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
     std::optional<Planner::QuestFieldExec::OrderAim> const aim =
-        Planner::QuestFieldExec::AimOf(run.order, run.open, spots, bot->GetPositionX(), bot->GetPositionY());
+        Planner::QuestFieldExec::AimOf(run.order, Planner::QuestFieldExec::ViewOf(nodes.get()), run.open, spots,
+                                       bot->GetPositionX(), bot->GetPositionY());
     if (!aim)
         return;
     data.roam = aim->npc ? ORDER_NPC_ROAM_YARDS : ORDER_FIELD_ROAM_YARDS;
@@ -1187,36 +1189,34 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
         std::make_shared<std::vector<Planner::QuestFieldExec::NpcSpot> const>(OrderSpots(bot, order, *index));
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
-    return [order, spots, x, y](uint32 questId)
-    { return Planner::QuestFieldExec::EnderElsewhere(order, *spots, questId, x, y); };
+    return [order, spots, x, y, nodes = Planner::Nodes()](uint32 questId)
+    {
+        return Planner::QuestFieldExec::EnderElsewhere(order, Planner::QuestFieldExec::ViewOf(nodes.get()), *spots,
+                                                       questId, x, y);
+    };
 }
 
 bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float minutes)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    std::shared_ptr<Planner::FieldMap const> const fields = Planner::Fields();
-    if (!index || !fields)
+    if (!index)
     {
-        LOG_INFO("playerbots", "[Route] {} field order refused: the quest index or the field map is building",
-                 bot->GetName());
+        LOG_INFO("playerbots", "[Route] {} field order refused: the quest index is building", bot->GetName());
         return false;
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
     // Questing-2 QS24c: the order goes to the node nearest the point that holds an open need of the log, within the
-    // dataset's reach; with none (or no node targets) it stays at the point and names no node. Its expected needs are
-    // still the cells' at its place (QS25a moves them)
+    // dataset's reach; with none (or no node targets) it stays at the point and names no node. QS25a: it expects the
+    // needs worked at its node
     std::optional<Planner::NodeRoute::NodePoint> at;
     TravelGraph const& graph = TravelGraph::Instance();
-    if (std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes(); nodes && graph.IsReady())
-        at = Planner::NodeRoute::NearestNeedNode(*nodes, graph, needs, bot->GetMapId(), x, y,
-                                                 static_cast<float>(nodes->BuildRow().reachYards));
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
+    if (nodes && graph.IsReady())
+        at = Planner::NodeRoute::NearestNeedNode(*nodes, graph, needs, bot->GetMapId(), x, y, view.reachYards);
     Planner::QuestOrder order =
-        Planner::QuestFieldExec::FieldOrder(*fields, needs, bot->GetMapId(), at ? at->x : x, at ? at->y : y, minutes);
-    if (at)
-    {
-        order.node = at->node;
-        order.z = at->z;
-    }
+        at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
+           : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, 0.0f, minutes);
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     return StartOrder(botAI, bot, std::move(order), needs, "field");

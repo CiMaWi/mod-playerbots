@@ -402,10 +402,24 @@ Planner::QuestFieldExec::PickAsk OrderAsk(Player const* bot, NewRpgInfo::DoQuest
 }
 }  // namespace
 
-bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target) const
+bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target,
+                                  Planner::NodeTargets const* nodes) const
 {
-    return !data.order || Planner::QuestFieldExec::OnOrder(data.order->order, OrderAsk(bot, data), target->GetMapId(),
-                                                           target->GetPositionX(), target->GetPositionY());
+    if (!data.order)
+        return true;
+    // Questing-2 QS25a: a target is of the order's node by its spawn (0: summoned)
+    Planner::FieldKind kind = Planner::FieldKind::Creature;
+    uint32 spawn = 0;
+    if (Creature const* const creature = target->ToCreature())
+        spawn = creature->GetSpawnId();
+    else if (GameObject const* const go = target->ToGameObject())
+    {
+        kind = Planner::FieldKind::Object;
+        spawn = go->GetSpawnId();
+    }
+    return Planner::QuestFieldExec::OnOrder(data.order->order, Planner::QuestFieldExec::ViewOf(nodes),
+                                            OrderAsk(bot, data), kind, spawn, target->GetMapId(),
+                                            target->GetPositionX(), target->GetPositionY());
 }
 
 bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
@@ -490,12 +504,12 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
     uint32 const mapId = bot->GetMapId();
     std::vector<Candidate> candidates;
-    auto const add = [&run, &candidates, mapId](uint32 entry, bool object, uint64 guid, float x, float y)
+    auto const add = [&run, &candidates, mapId](uint32 entry, bool object, uint64 guid, uint32 spawn, float x, float y)
     {
         for (Planner::QuestOrderSeek const& seek : run.seeks)
             if (seek.entry == entry && seek.object == object)
-                candidates.push_back(
-                    {seek.need, object ? Planner::FieldKind::Object : Planner::FieldKind::Creature, guid, mapId, x, y});
+                candidates.push_back({seek.need, object ? Planner::FieldKind::Object : Planner::FieldKind::Creature,
+                                      guid, mapId, x, y, Planner::TargetJudgement::Unasked, spawn});
     };
     if (!creatureEntries.empty())
     {
@@ -505,8 +519,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
             if (creature->IsInWorld() && creature->IsAlive() &&
                 !Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) &&
                 !(creature->hasLootRecipient() && !creature->isTappedBy(bot)))
-                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetPositionX(),
-                    creature->GetPositionY());
+                add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
+                    creature->GetPositionX(), creature->GetPositionY());
     }
     if (!objectEntries.empty())
     {
@@ -514,9 +528,11 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         bot->GetGameObjectListWithEntryInGrid(objects, objectEntries, range);
         for (GameObject* go : objects)
             if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()))
-                add(go->GetEntry(), true, 0, go->GetPositionX(), go->GetPositionY());
+                add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
+    Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
     // Questing-2 QS16a: the creature a pick would return is asked of awareness first (Judge), nearest first, and one
     // it leaves gives way to the next nearest
     auto const judge = [this, &data](Candidate const& candidate)
@@ -527,7 +543,7 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     // The nearest candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
     // target (its checks are the one-quest executor's); a need whose targets that seek refuses is left for this look
     while (std::optional<std::size_t> const at =
-               Planner::QuestFieldExec::PickJudged(candidates, run.open, run.order, ask, judge))
+               Planner::QuestFieldExec::PickJudged(candidates, run.open, run.order, view, ask, judge))
     {
         uint32 const need = candidates[*at].need;
         if (PickNeed(data, need) && SeekHeld(data))
@@ -569,9 +585,9 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
          data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
         !bot->IsHostileTo(creature))
         return false;
-    // questing WQ20: on an order a creature the order does not take (off the field and, on the way, beyond the
+    // questing WQ20: on an order a creature the order does not take (not of its place and, on the way, beyond the
     // allowance) is left, though nearer than the one the look picked
-    if (!OnOrder(data, creature))
+    if (!OnOrder(data, creature, data.order ? Planner::Nodes().get() : nullptr))
         return false;
     // A test's nofight bot is immune to NPCs, so it can attack none: it still holds the objective's creature and its
     // attack is refused, so the order runs without progress (the give-up case, WT35c) instead of finding no target

@@ -34,7 +34,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 4;           // 4: the node targets' build row and rows (QS24d)
+constexpr std::uint32_t FORMAT = 5;           // 5: a quest place's spawn (QS25a)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -43,7 +43,7 @@ concept Is = std::is_same_v<std::remove_const_t<S>, T>;
 template <typename Io, Is<QuestPlace> S>
 void Fields(Io& io, S& s)
 {
-    io(s.mapId, s.x, s.y, s.z, s.entry, s.isObject, s.zoneId, s.areaId, s.camp, s.hostileTo, s.otherPhase);
+    io(s.mapId, s.x, s.y, s.z, s.entry, s.isObject, s.zoneId, s.areaId, s.camp, s.hostileTo, s.otherPhase, s.spawn);
 }
 
 template <typename Io, Is<AreaPoint> S>

@@ -99,6 +99,7 @@ struct QuestPlace
     std::uint32_t camp{NO_CAMP};
     std::uint8_t hostileTo{0};  // WT35h: 1 << team for each side the creature is hostile to (no hand-in for it)
     bool otherPhase{false};     // WT35h: spawned outside the default phase (no ender for a bot in it)
+    std::uint32_t spawn{0};     // questing-2 QS25a: the spawn's guid, its key among the node targets
 };
 
 // Where an objective is done: a group of spawns or a POI polygon's floored points, as the member nearest the group's

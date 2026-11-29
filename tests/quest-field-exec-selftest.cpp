@@ -18,6 +18,9 @@
 // a model of the look and the hold over hand-built fields, against the rules and against mutants that remove them.
 // WQ38: the stall sum and its rows (QuestFailRows.h): hand cases on the rule's edges and generated timelines checked
 // against the harness's own count; the abandon's done share and the two rows' amounts.
+// Questing-2 QS25a: the member test on nodes (AtPlace): generated worlds plant node targets (members by spawn guid,
+// some beyond the reach, some held out, nodes that overlap; area triggers) and the harness's own rule decides what an
+// order takes and expects; the hand case node-members holds the exit's cases.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 //       tests/quest-field-exec-selftest.cpp
@@ -27,12 +30,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <random>
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -62,6 +67,12 @@ constexpr std::uint32_t FIRST_OBJECT = 500;
 constexpr std::uint32_t OBJECTS = 8;
 constexpr std::uint32_t FIRST_QUEST = 10;
 constexpr int NEVER = -1;
+constexpr std::uint32_t NODE_A = 1000;  // the order's node in the hand cases and the generated worlds
+constexpr std::uint32_t NODE_B = 1001;
+constexpr std::uint32_t OTHER_NODES = 3;  // a generated world's nodes beside the order's
+constexpr float NODE_SPREAD = 150.0f;     // their points round the order's point
+constexpr float HELD_YARDS = 130.0f;      // a generated node holds a spawn up to this far from its point
+constexpr std::uint32_t FIRST_TRIGGER = 7000;
 
 int passed = 0;
 int failed = 0;
@@ -150,10 +161,61 @@ Need MakeNeed(std::uint32_t quest, std::uint32_t objective, NeedKind kind, std::
 // The harness's own rules, written apart from QuestFieldExec.h
 std::int32_t CellOf(float coordinate) { return static_cast<std::int32_t>(std::floor(coordinate / 100.0f)); }
 
-bool HarnessInField(QuestOrder const& order, std::uint32_t mapId, float x, float y)
+double Yards(double ax, double ay, double bx, double by) { return std::hypot(bx - ax, by - ay); }
+
+// Questing-2 QS25a: the harness's planted node targets, the members by (node, kind, spawn guid), and its own membership
+// rule: on an order at a node a member, or a target without a spawn within the reach of the point; at no node or
+// without a dataset (members null) any target within the reach
+using Members = std::set<std::tuple<std::uint32_t, FieldKind, std::uint32_t>>;
+using Triggers = std::set<std::pair<std::uint32_t, std::uint32_t>>;  // (node, area trigger)
+constexpr float REACH = 100.0f;
+constexpr std::uint16_t WALKED_YARDS = 60;  // a member's walked yards (the rules do not read them)
+static_assert(X::REACH_YARDS == REACH);
+X::NodeView const NO_NODES = X::ViewOf(nullptr);
+
+bool ByReach(QuestOrder const& order, Members const* members, std::uint32_t spawn)
 {
-    return mapId == order.mapId && std::abs(CellOf(x) - CellOf(order.x)) <= 1 &&
-           std::abs(CellOf(y) - CellOf(order.y)) <= 1;
+    return !order.node || !members || !spawn;
+}
+
+bool HarnessAtPlace(QuestOrder const& order, Members const* members, FieldKind kind, std::uint32_t spawn,
+                    std::uint32_t mapId, float x, float y)
+{
+    if (mapId != order.mapId)
+        return false;
+    if (!ByReach(order, members, spawn))
+        return members->count({order.node, kind, spawn}) > 0;
+    return Yards(x, y, order.x, order.y) <= REACH;
+}
+
+// The node targets of the planted members and area triggers over the spawns, as the server builds them
+NodeTargets Plant(std::vector<FieldSpawn> const& spawns, Members const& members, Triggers const& triggers = {})
+{
+    std::vector<NodeTargetRow> rows;
+    for (auto const& [node, kind, spawn] : members)
+        rows.push_back({node, static_cast<std::uint8_t>(kind), spawn, WALKED_YARDS});
+    for (auto const& [node, trigger] : triggers)
+        rows.push_back({node, static_cast<std::uint8_t>(NodeTargetKind::AreaTrigger), trigger, WALKED_YARDS});
+    NodeTargetBuildRow build;
+    build.build = "test";
+    build.reachYards = static_cast<std::uint16_t>(REACH);
+    return NodeTargets::Build(build, rows, spawns);
+}
+
+// The spawns numbered 1, 2, ... as their guids
+std::vector<FieldSpawn> Numbered(std::vector<FieldSpawn> spawns)
+{
+    for (std::size_t at = 0; at < spawns.size(); ++at)
+        spawns[at].guid = static_cast<std::uint32_t>(at + 1);
+    return spawns;
+}
+
+// The node holds these spawns (by index)
+void Hold(Members& members, std::uint32_t node, std::vector<FieldSpawn> const& spawns,
+          std::initializer_list<std::size_t> at)
+{
+    for (std::size_t const i : at)
+        members.insert({node, spawns[i].kind, spawns[i].guid});
 }
 
 // QS16a: the harness's awareness, a creature's answer by its guid (seven in ten taken, two left, one not in the
@@ -182,33 +244,39 @@ bool HarnessOpen(std::vector<QuestOrderOpen> const& open, std::uint32_t need)
     return need < open.size() && open[need].left > 0;
 }
 
-double Yards(double ax, double ay, double bx, double by) { return std::hypot(bx - ax, by - ay); }
-
 // How much longer the walk to the place is by the point than straight there, in straight yards
 double HarnessExtra(QuestOrder const& order, X::PickAsk const& ask, float x, float y)
 {
     return Yards(ask.x, ask.y, x, y) + Yards(x, y, order.x, order.y) - Yards(ask.x, ask.y, order.x, order.y);
 }
 
-// Whether the order takes a point: in its field, or before the arrival within the allowance on the way
-bool HarnessOnOrder(QuestOrder const& order, X::PickAsk const& ask, std::uint32_t mapId, float x, float y)
+// Whether the order takes a target: of its place, or before the arrival within the allowance on the way
+bool HarnessOnOrder(QuestOrder const& order, Members const* members, X::PickAsk const& ask, FieldKind kind,
+                    std::uint32_t spawn, std::uint32_t mapId, float x, float y)
 {
-    return HarnessInField(order, mapId, x, y) || (ask.onWay && order.allowanceYards > 0.0f && mapId == order.mapId &&
-                                                  HarnessExtra(order, ask, x, y) <= order.allowanceYards);
+    return HarnessAtPlace(order, members, kind, spawn, mapId, x, y) ||
+           (ask.onWay && order.allowanceYards > 0.0f && mapId == order.mapId &&
+            HarnessExtra(order, ask, x, y) <= order.allowanceYards);
 }
 
-// A point too near the allowance's edge for the harness's doubles and the rule's floats to agree on
-bool Ambiguous(QuestOrder const& order, X::PickAsk const& ask, std::uint32_t mapId, float x, float y)
+// A point too near the allowance's edge, or the reach's where the reach decides, for the harness's doubles and the
+// rule's floats to agree on
+bool Ambiguous(QuestOrder const& order, Members const* members, X::PickAsk const& ask, std::uint32_t spawn,
+               std::uint32_t mapId, float x, float y)
 {
-    return ask.onWay && order.allowanceYards > 0.0f && mapId == order.mapId &&
-           std::abs(HarnessExtra(order, ask, x, y) - order.allowanceYards) < 0.05;
+    if (mapId != order.mapId)
+        return false;
+    return (ask.onWay && order.allowanceYards > 0.0f &&
+            std::abs(HarnessExtra(order, ask, x, y) - order.allowanceYards) < 0.05) ||
+           (ByReach(order, members, spawn) && std::abs(Yards(x, y, order.x, order.y) - REACH) < 0.05);
 }
 
 bool HarnessTakes(X::Candidate const& candidate, std::vector<QuestOrderOpen> const& open, QuestOrder const& order,
-                  X::PickAsk const& ask)
+                  Members const* members, X::PickAsk const& ask)
 {
     return HarnessOpen(open, candidate.need) && HarnessTake(candidate) &&
-           HarnessOnOrder(order, ask, candidate.mapId, candidate.x, candidate.y);
+           HarnessOnOrder(order, members, ask, candidate.kind, candidate.spawn, candidate.mapId, candidate.x,
+                          candidate.y);
 }
 
 // Whether an expected hand-in is open by the harness's own account: its quest not handed in
@@ -230,24 +298,6 @@ bool HarnessExpectedOpen(QuestOrder const& order, std::vector<QuestOrderOpen> co
                 need.left > 0)
                 return true;
     return HarnessHandInOpen(order, handedIn);
-}
-
-// Whether a need is one the harness expects of a field: an open objective or a ready quest's hand-in (no take) with a
-// source (a hand-in's ender) that has a row in one of the nine cells
-bool HarnessExpects(FieldMap const& map, Need const& need, std::uint32_t mapId, float x, float y)
-{
-    if (need.objective == TAKE || !need.left)
-        return false;
-    for (FieldRow const& row : map.Rows())
-    {
-        if (FieldMapOf(row.cell) != mapId || std::abs(FieldCellXOf(row.cell) - CellOf(x)) > 1 ||
-            std::abs(FieldCellYOf(row.cell) - CellOf(y)) > 1)
-            continue;
-        for (NeedSource const& source : need.sources)
-            if (source.kind == row.kind && source.entry == row.entry)
-                return true;
-    }
-    return false;
 }
 
 struct Unpacked
@@ -278,16 +328,49 @@ Unpacked Unpack(std::int64_t amount)
 
 struct World
 {
-    FieldMap map;
+    std::vector<FieldSpawn> spawns;
+    Members members;  // planted
+    Triggers triggers;
+    std::map<std::pair<FieldKind, std::uint32_t>, std::set<std::uint32_t>> nodesOfEntry;  // of the members
+    NodeTargets targets;
+    bool dataset{true};  // without: the rules see no targets
     std::vector<Need> needs;
     std::uint32_t mapId{MAP_A};
+    std::uint32_t node{0};  // the order's node, its point (x, y); 0: an order at the point
     float x{0.0f};
     float y{0.0f};
     int level{1};
+    std::vector<std::size_t> near;  // the spawns on the order's map within the candidates' square round the point
 };
 
+X::NodeView ViewOf(World const& w) { return X::ViewOf(w.dataset ? &w.targets : nullptr); }
+
+Members const* MembersOf(World const& w) { return w.dataset ? &w.members : nullptr; }
+
+// Whether a need is one the harness expects at the order's node: an open objective or a ready quest's hand-in (no
+// take, no wide need) with a source (a hand-in's ender) of which the node holds a spawn; only when no node holds a
+// spawn of any source, the node holding one of its places' area triggers
+bool HarnessExpects(World const& w, Need const& need)
+{
+    if (need.objective == TAKE || !need.left || need.wide || !w.node || !w.dataset)
+        return false;
+    std::set<std::uint32_t> nodes;
+    for (NeedSource const& source : need.sources)
+        if (auto const it = w.nodesOfEntry.find({source.kind, source.entry}); it != w.nodesOfEntry.end())
+            nodes.insert(it->second.begin(), it->second.end());
+    if (nodes.empty())
+        for (NeedPlace const& place : need.places)
+            for (auto const& [node, trigger] : w.triggers)
+                if (place.trigger && trigger == place.trigger)
+                    nodes.insert(node);
+    return nodes.count(w.node) > 0;
+}
+
 // A made-up map (creatures around their homes, objects, a few entries never spawned), a log's needs (open and closed
-// objectives, hand-ins and takes, sources spawned or not) and a bot; the order's point at a spawn in most worlds
+// objectives, hand-ins and takes, sources spawned or not) and a bot; the order's point at a spawn in most worlds.
+// QS25a: the order's node at its point and a few nodes round it hold the spawns near their points (some beyond the
+// reach, some held out, overlapping); some needs have an area trigger a node holds, a few are wide; a few orders name
+// no node, a few worlds have no dataset
 World Generate(Gen& gen)
 {
     World w;
@@ -327,7 +410,27 @@ World Generate(Gen& gen)
         w.x = gen.Real(static_cast<float>(CELL_LOW), static_cast<float>(CELL_HIGH + 1)) * FIELD_CELL_YARDS;
         w.y = gen.Real(static_cast<float>(CELL_LOW), static_cast<float>(CELL_HIGH + 1)) * FIELD_CELL_YARDS;
     }
-    w.map = FieldMap::Build(std::move(spawns));
+    for (std::size_t at = 0; at < spawns.size(); ++at)
+        spawns[at].guid = static_cast<std::uint32_t>(at + 1);
+    std::vector<std::tuple<std::uint32_t, float, float>> nodes = {{NODE_A, w.x, w.y}};
+    for (std::uint32_t n = 1; n <= OTHER_NODES; ++n)
+        nodes.emplace_back(NODE_A + n, w.x + gen.Real(-NODE_SPREAD, NODE_SPREAD),
+                           w.y + gen.Real(-NODE_SPREAD, NODE_SPREAD));
+    for (FieldSpawn const& spawn : spawns)
+    {
+        if (spawn.mapId != MAP_A)
+            continue;
+        for (auto const& [node, nodeX, nodeY] : nodes)
+            if (Yards(spawn.x, spawn.y, nodeX, nodeY) <= HELD_YARDS && gen.Chance(0.85f))
+            {
+                w.members.insert({node, spawn.kind, spawn.guid});
+                w.nodesOfEntry[{spawn.kind, spawn.entry}].insert(node);
+            }
+        if (std::abs(spawn.x - w.x) <= 260.0f && std::abs(spawn.y - w.y) <= 260.0f)
+            w.near.push_back(static_cast<std::size_t>(&spawn - spawns.data()));
+    }
+    w.node = gen.Chance(0.9f) ? NODE_A : 0;
+    w.dataset = gen.Chance(0.93f);
 
     std::set<std::pair<std::uint32_t, std::uint32_t>> taken;
     int const needs = gen.Int(1, 8);
@@ -354,20 +457,32 @@ World Generate(Gen& gen)
                                                    : static_cast<NeedKind>(gen.Int(0, 3));
         std::uint32_t const left = objective >= TAKE ? 1 : static_cast<std::uint32_t>(gen.Int(0, 6));
         w.needs.push_back(MakeNeed(quest, objective, kind, std::move(sources), left));
+        w.needs.back().wide = objective < TAKE && gen.Chance(0.05f);
+        if (gen.Chance(0.25f))
+        {
+            std::uint32_t const trigger = FIRST_TRIGGER + static_cast<std::uint32_t>(i);
+            w.needs.back().places.push_back({MAP_A, w.x, w.y, 20.0f, trigger, {}});
+            if (gen.Chance(0.6f))
+                w.triggers.insert({NODE_A + static_cast<std::uint32_t>(gen.Int(0, OTHER_NODES)), trigger});
+        }
     }
+    w.spawns = std::move(spawns);
+    w.targets = Plant(w.spawns, w.members, w.triggers);
     return w;
 }
 
 struct Invariants
 {
-    Invariant expectExact{"Expect: the expected needs are the open objectives with a source in the field, no more"};
+    Invariant expectExact{
+        "Expect: the expected needs are the open objectives and hand-ins worked at the node, no more"};
     Invariant openExact{"Open: every need with credits left, with its count"};
     Invariant pickAllowed{"Pick never returns a need whose objective is closed"};
     Invariant pickJudged{"a target awareness leaves or does not see is never picked (QS16a)"};
     Invariant judgedOnce{"a look asks awareness only of creatures, none twice, and stops at the first take"};
     Invariant leftCounted{"each left answer counts once on the order; an unknown one never counts or stamps"};
     Invariant dangerEnd{"a quiet end is danger exactly when a target was left since the quiet began, else dry"};
-    Invariant pickField{"a pick lies in the order's field (its cell and the eight around it, on its map)"};
+    Invariant pickField{
+        "a pick after the arrival is of the order's place (a member, or no spawn and within the reach)"};
     Invariant pickNearest{"Pick: the nearest candidate it may take; none only when there is none"};
     Invariant neverDone{"an order never ends done while an expected need is open"};
     Invariant neverDry{"an order never ends dry or danger while a candidate it may take is in reach"};
@@ -385,12 +500,15 @@ struct Invariants
     Invariant handInsOnce{"handIns counts each quest handed in on the order once"};
     Invariant twice{"the rules applied twice change nothing more (NoteHandIns, End)"};
     Invariant wayOrder{"WayOrder: a way to the point, nothing expected, the end its arrival, the allowance given"};
-    Invariant pickWay{"a pick lies in the field or, before the arrival, within the allowance on the way"};
+    Invariant pickWay{"a pick is of the place or, before the arrival, within the allowance on the way"};
     Invariant wayLine{"on the way a candidate on the line to the place is always taken (open, within reach)"};
-    Invariant wayBehind{"a candidate behind the bot beyond the allowance, out of the field, is never taken"};
+    Invariant wayBehind{"a candidate behind the bot beyond the allowance, not of the place, is never taken"};
     Invariant wayWider{"a larger allowance never drops a candidate"};
-    Invariant wayAtPlace{"at the place, and with no allowance, the rule is the field rule"};
-    Invariant onOrder{"OnOrder: the field, or the allowance on the way, as the harness's rule"};
+    Invariant wayAtPlace{"at the place, and with no allowance, the rule is the place's rule"};
+    Invariant onOrder{"OnOrder: of the place, or the allowance on the way, as the harness's rule"};
+    Invariant memberFar{"QS25a: a member of the order's node beyond the reach is of the place"};
+    Invariant otherNear{"QS25a: a spawn the order's node does not hold is not of the place, however near"};
+    Invariant summonedReach{"QS25a: a target without a spawn is of a node's place exactly within the reach"};
     Invariant heldOnOrder{"the held target is the nearest one the order takes (a nearer one off the way is left)"};
     Invariant wayEnd{"a way ends arrived once arrived with no work found, time only when never so, else replaced"};
     std::size_t withExpected{0};
@@ -422,7 +540,7 @@ void CheckExpect(World const& w, QuestOrder const& order, Invariants& inv, std::
 {
     std::set<std::pair<std::uint32_t, std::uint32_t>> want;
     for (Need const& need : w.needs)
-        if (HarnessExpects(w.map, need, w.mapId, w.x, w.y))
+        if (HarnessExpects(w, need))
             want.insert({need.quest, need.objective});
     std::set<std::pair<std::uint32_t, std::uint32_t>> got;
     bool credited = true;
@@ -470,7 +588,9 @@ X::Candidate WayCandidate(Gen& way, QuestOrderRun const& run, World const& w, fl
 // One generated order ticked to its end; show traces it. way draws what WQ20 adds, so gen's draws stay WQ19's
 void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t at, bool show)
 {
-    QuestOrder order = X::FieldOrder(w.map, w.needs, w.mapId, w.x, w.y, gen.Real(0.5f, 20.0f));
+    X::NodeView const view = ViewOf(w);
+    Members const* const members = MembersOf(w);
+    QuestOrder order = X::FieldOrder(view, w.needs, w.mapId, w.node, w.x, w.y, 0.0f, gen.Real(0.5f, 20.0f));
     order.walkMinutes = gen.Chance(0.3f) ? 0.0f : gen.Real(0.1f, 6.0f);
     if (gen.Chance(0.1f))
         order.end = QuestOrderEnd::Arrived;
@@ -580,9 +700,23 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             candidate.mapId = gen.Chance(0.95f) ? w.mapId : MAP_B + 7;
             candidate.x = w.x + gen.Real(-260.0f, 260.0f);
             candidate.y = w.y + gen.Real(-260.0f, 260.0f);
+            // QS25a: most are spawns of the world near the point (moved off their spawn point a little), the rest
+            // summoned
+            if (!w.near.empty() && gen.Chance(0.6f))
+            {
+                FieldSpawn const& spawn =
+                    w.spawns[w.near[static_cast<std::size_t>(gen.Int(0, static_cast<int>(w.near.size()) - 1))]];
+                candidate.kind = spawn.kind;
+                candidate.guid = spawn.kind == FieldKind::Object ? 0 : candidate.guid;
+                candidate.spawn = spawn.guid;
+                candidate.mapId = spawn.mapId;
+                candidate.x = spawn.x + gen.Real(-10.0f, 10.0f);
+                candidate.y = spawn.y + gen.Real(-10.0f, 10.0f);
+            }
         }
-        std::erase_if(candidates, [&order, &ask](X::Candidate const& candidate)
-                      { return Ambiguous(order, ask, candidate.mapId, candidate.x, candidate.y); });
+        std::erase_if(
+            candidates, [&order, members, &ask](X::Candidate const& candidate)
+            { return Ambiguous(order, members, ask, candidate.spawn, candidate.mapId, candidate.x, candidate.y); });
         // WQ20: on the way one candidate on the line to the place, one behind the bot beyond the allowance, one off the
         // line about the allowance
         std::optional<std::size_t> line;
@@ -610,7 +744,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
                 float const off = way.Real(-1.2f, 1.2f) * std::max(order.allowanceYards, 20.0f);
                 X::Candidate const candidate =
                     WayCandidate(way, run, w, ask.x + dx * t - dy / length * off, ask.y + dy * t + dx / length * off);
-                if (!Ambiguous(order, ask, candidate.mapId, candidate.x, candidate.y))
+                if (!Ambiguous(order, members, ask, candidate.spawn, candidate.mapId, candidate.x, candidate.y))
                     candidates.push_back(candidate);
             }
         }
@@ -629,7 +763,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             leftNow += X::NoteJudged(run, answer, now);
             return answer;
         };
-        std::optional<std::size_t> const pick = X::PickJudged(candidates, run.open, run.order, ask, judge);
+        std::optional<std::size_t> const pick = X::PickJudged(candidates, run.open, run.order, view, ask, judge);
         {
             std::size_t answered = 0;
             std::size_t left = 0;
@@ -651,7 +785,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
         float nearestYards = 0.0f;
         for (std::size_t c = 0; c < candidates.size(); ++c)
         {
-            if (!HarnessTakes(candidates[c], run.open, order, ask))
+            if (!HarnessTakes(candidates[c], run.open, order, members, ask))
                 continue;
             float const yards = std::hypot(candidates[c].x - ask.x, candidates[c].y - ask.y);
             if (!nearest || yards < nearestYards)
@@ -666,9 +800,12 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             inv.pickAllowed.Note(HarnessOpen(run.open, picked.need), at, "need " + std::to_string(picked.need));
             inv.pickJudged.Note(HarnessTake(picked), at, "guid " + std::to_string(picked.guid));
             if (!ask.onWay)
-                inv.pickField.Note(HarnessInField(order, picked.mapId, picked.x, picked.y), at, "out of the field");
-            inv.pickWay.Note(HarnessOnOrder(order, ask, picked.mapId, picked.x, picked.y), at,
-                             "off the way by " + std::to_string(HarnessExtra(order, ask, picked.x, picked.y)));
+                inv.pickField.Note(
+                    HarnessAtPlace(order, members, picked.kind, picked.spawn, picked.mapId, picked.x, picked.y), at,
+                    "not of the place");
+            inv.pickWay.Note(
+                HarnessOnOrder(order, members, ask, picked.kind, picked.spawn, picked.mapId, picked.x, picked.y), at,
+                "off the way by " + std::to_string(HarnessExtra(order, ask, picked.x, picked.y)));
             // the picked need's seek holds the nearest of its targets that the order takes (ValidTarget's rule)
             std::optional<int> held;
             std::optional<int> want;
@@ -681,15 +818,17 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
                 bool const near = way.Chance(0.5f);
                 float const tx = near ? ask.x + way.Real(-90.0f, 90.0f) : ask.x + dx * along;
                 float const ty = near ? ask.y + way.Real(-90.0f, 90.0f) : ask.y + dy * along;
-                if (Ambiguous(order, ask, w.mapId, tx, ty))
+                if (Ambiguous(order, members, ask, 0, w.mapId, tx, ty))
                     continue;
                 float const yards = std::hypot(tx - ask.x, ty - ask.y);
-                if (X::OnOrder(order, ask, w.mapId, tx, ty) && (!held || yards < heldYards))
+                if (X::OnOrder(order, view, ask, FieldKind::Creature, 0, w.mapId, tx, ty) &&
+                    (!held || yards < heldYards))
                 {
                     held = t;
                     heldYards = yards;
                 }
-                if (HarnessOnOrder(order, ask, w.mapId, tx, ty) && (!want || yards < wantYards))
+                if (HarnessOnOrder(order, members, ask, FieldKind::Creature, 0, w.mapId, tx, ty) &&
+                    (!want || yards < wantYards))
                 {
                     want = t;
                     wantYards = yards;
@@ -706,22 +845,37 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             wider.allowanceYards += way.Real(0.0f, 100.0f);
             for (X::Candidate const& candidate : candidates)
             {
-                bool const takes = X::Takes(candidate, run.open, order, ask);
-                inv.wayWider.Note(!takes || X::Takes(candidate, run.open, wider, ask), at, "tick " + std::to_string(k));
-                inv.wayAtPlace.Note(
-                    X::Takes(candidate, run.open, order, atPlace) == X::Takes(candidate, run.open, noWay, ask), at,
-                    "tick " + std::to_string(k));
-                inv.onOrder.Note(X::OnOrder(order, ask, candidate.mapId, candidate.x, candidate.y) ==
-                                     HarnessOnOrder(order, ask, candidate.mapId, candidate.x, candidate.y),
-                                 at, "tick " + std::to_string(k));
+                bool const takes = X::Takes(candidate, run.open, order, view, ask);
+                inv.wayWider.Note(!takes || X::Takes(candidate, run.open, wider, view, ask), at,
+                                  "tick " + std::to_string(k));
+                inv.wayAtPlace.Note(X::Takes(candidate, run.open, order, view, atPlace) ==
+                                        X::Takes(candidate, run.open, noWay, view, ask),
+                                    at, "tick " + std::to_string(k));
+                inv.onOrder.Note(
+                    X::OnOrder(order, view, ask, candidate.kind, candidate.spawn, candidate.mapId, candidate.x,
+                               candidate.y) == HarnessOnOrder(order, members, ask, candidate.kind, candidate.spawn,
+                                                              candidate.mapId, candidate.x, candidate.y),
+                    at, "tick " + std::to_string(k));
+                if (!order.node || !members || candidate.mapId != order.mapId)
+                    continue;
+                bool const ofPlace =
+                    X::AtPlace(order, view, candidate.kind, candidate.spawn, candidate.mapId, candidate.x, candidate.y);
+                double const yards = Yards(candidate.x, candidate.y, order.x, order.y);
+                bool const member = members->count({order.node, candidate.kind, candidate.spawn}) > 0;
+                if (candidate.spawn && member && yards > REACH)
+                    inv.memberFar.Note(ofPlace, at, "spawn " + std::to_string(candidate.spawn));
+                if (candidate.spawn && !member && yards < REACH)
+                    inv.otherNear.Note(!ofPlace, at, "spawn " + std::to_string(candidate.spawn));
+                if (!candidate.spawn)
+                    inv.summonedReach.Note(ofPlace == (yards <= REACH), at, std::to_string(yards) + " yards");
             }
             if (line && order.allowanceYards > 0.0f && HarnessOpen(run.open, candidates[*line].need) &&
                 HarnessTake(candidates[*line]))
-                inv.wayLine.Note(X::Takes(candidates[*line], run.open, order, ask), at, "tick " + std::to_string(k));
-            if (behind &&
-                !HarnessInField(order, candidates[*behind].mapId, candidates[*behind].x, candidates[*behind].y))
-                inv.wayBehind.Note(!X::Takes(candidates[*behind], run.open, order, ask), at,
-                                   "tick " + std::to_string(k));
+                inv.wayLine.Note(X::Takes(candidates[*line], run.open, order, view, ask), at,
+                                 "tick " + std::to_string(k));
+            X::Candidate const* const back = behind ? &candidates[*behind] : nullptr;
+            if (back && !HarnessAtPlace(order, members, back->kind, back->spawn, back->mapId, back->x, back->y))
+                inv.wayBehind.Note(!X::Takes(*back, run.open, order, view, ask), at, "tick " + std::to_string(k));
         }
         float const pickYards = pick ? std::hypot(candidates[*pick].x - ask.x, candidates[*pick].y - ask.y) : 0.0f;
         inv.pickNearest.Note(pick.has_value() == nearest.has_value() && (!pick || pickYards <= nearestYards), at,
@@ -885,6 +1039,9 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
     Report(inv.onOrder);
     Report(inv.heldOnOrder);
     Report(inv.wayEnd);
+    Report(inv.memberFar);
+    Report(inv.otherNear);
+    Report(inv.summonedReach);
     Check(inv.ends[5] > 0 && inv.ends[0] > 0 && inv.ends[7] > 0 && inv.ends[3] > 0,
           "the generated orders end no_ender, done, danger and dry");
 }
@@ -894,8 +1051,8 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
 // handAt is handed in from that second on (one not in it never is); judge (QS16a): awareness's answer per creature,
 // asked anew each look as the executor does (none: each one taken)
 std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
-    QuestOrderRun& run, std::vector<X::Candidate> const& candidates, X::PickAsk const& ask, std::uint32_t limitSeconds,
-    std::map<std::uint32_t, std::uint32_t> const& handAt = {},
+    QuestOrderRun& run, std::vector<X::Candidate> const& candidates, X::NodeView const& view, X::PickAsk const& ask,
+    std::uint32_t limitSeconds, std::map<std::uint32_t, std::uint32_t> const& handAt = {},
     std::function<TargetJudgement(X::Candidate const&)> const& judge = {})
 {
     std::uint32_t const base = 5000;
@@ -911,7 +1068,7 @@ std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
         };
         bool const handed = X::NoteHandIns(run, now, rewarded) > 0;
         std::vector<X::Candidate> look = candidates;
-        std::optional<std::size_t> const pick = X::PickJudged(look, run.open, run.order, ask,
+        std::optional<std::size_t> const pick = X::PickJudged(look, run.open, run.order, view, ask,
                                                               [&](X::Candidate const& candidate)
                                                               {
                                                                   TargetJudgement const answer =
@@ -942,23 +1099,30 @@ void FieldAbove()
         spawns.push_back(MakeSpawn(FieldKind::Creature, gnolls[i].first, MAP_A, x + 20.0f * static_cast<float>(i),
                                    y - 15.0f * static_cast<float>(i), gnolls[i].second,
                                    static_cast<std::uint8_t>(gnolls[i].second + 1)));
-    FieldMap const map = FieldMap::Build(spawns);
+    Members members;
+    for (std::size_t i = 0; i < spawns.size(); ++i)
+    {
+        spawns[i].guid = static_cast<std::uint32_t>(100 + i);
+        Hold(members, NODE_A, spawns, {i});
+    }
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
     std::vector<NeedSource> sources;
     for (auto const& [entry, level] : gnolls)
         sources.push_back({FieldKind::Creature, entry, 0.8f});
     std::vector<Need> const needs = {MakeNeed(102, 0, NeedKind::Loot, sources, 8)};
     QuestOrderRun run;
-    run.order = X::FieldOrder(map, needs, MAP_A, x, y, 5.0f);
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, x, y, 0.0f, 5.0f);
     run.open = X::Open(needs);
     Check(run.order.expected.size() == 1, "field-above: quest 102's paws are expected at the camp");
     std::vector<X::Candidate> candidates;
     for (std::size_t i = 0; i < gnolls.size(); ++i)
         candidates.push_back({0, FieldKind::Creature, 100 + i, MAP_A, x + 20.0f * static_cast<float>(i),
-                              y - 15.0f * static_cast<float>(i)});
+                              y - 15.0f * static_cast<float>(i), TargetJudgement::Unasked, spawns[i].guid});
     X::PickAsk const ask{x, y};
     QuestOrderRun const fresh = run;
     auto const strong = [](X::Candidate const&) { return TargetJudgement::Left; };
-    auto const [end, seconds] = TickAtPlace(run, candidates, ask, 600, {}, strong);
+    auto const [end, seconds] = TickAtPlace(run, candidates, view, ask, 600, {}, strong);
     Check(end == QuestOrderEnd::Danger && seconds == X::LOOK_MS / 1000 && run.refused > 0,
           "field-above: a bot whose every gnoll is left ends danger after the look time (" + Name(end) + " at " +
               std::to_string(seconds) + " s, " + std::to_string(run.refused) + " left)");
@@ -970,7 +1134,7 @@ void FieldAbove()
           "gives up no take");
     std::vector<X::Candidate> look = candidates;
     std::size_t asked = 0;
-    std::optional<std::size_t> const taken = X::PickJudged(look, fresh.open, fresh.order, ask,
+    std::optional<std::size_t> const taken = X::PickJudged(look, fresh.open, fresh.order, view, ask,
                                                            [&asked](X::Candidate const&)
                                                            {
                                                                ++asked;
@@ -982,7 +1146,7 @@ void FieldAbove()
     // never counts as left
     QuestOrderRun mixed = fresh;
     look = candidates;
-    std::optional<std::size_t> const fourth = X::PickJudged(look, mixed.open, mixed.order, ask,
+    std::optional<std::size_t> const fourth = X::PickJudged(look, mixed.open, mixed.order, view, ask,
                                                             [&mixed](X::Candidate const& candidate)
                                                             {
                                                                 TargetJudgement const answer =
@@ -997,14 +1161,14 @@ void FieldAbove()
           "field-above: the nearest not left is picked, nearest first; two left count, the unknown does not, the "
           "farther one is never asked");
     QuestOrderRun unknown = fresh;
-    auto const [unknownEnd, unknownSeconds] =
-        TickAtPlace(unknown, candidates, ask, 600, {}, [](X::Candidate const&) { return TargetJudgement::Unknown; });
+    auto const [unknownEnd, unknownSeconds] = TickAtPlace(unknown, candidates, view, ask, 600, {},
+                                                          [](X::Candidate const&) { return TargetJudgement::Unknown; });
     Check(unknownEnd == QuestOrderEnd::Dry && unknown.refused == 0 && unknown.lastLeft == 0,
           "field-above: gnolls the picture does not hold end dry, none counted left (" + Name(unknownEnd) + ")");
     // one live takeable gnoll among the left: always a find, so neither danger nor dry
     QuestOrderRun one = fresh;
     auto const [oneEnd, oneSeconds] =
-        TickAtPlace(one, candidates, ask, 240, {}, [](X::Candidate const& candidate)
+        TickAtPlace(one, candidates, view, ask, 240, {}, [](X::Candidate const& candidate)
                     { return candidate.guid == 104 ? TargetJudgement::Take : TargetJudgement::Left; });
     Check(!oneEnd && one.refused > 0,
           "field-above: one takeable gnoll among the left keeps the order working within its stay (" + Name(oneEnd) +
@@ -1022,8 +1186,113 @@ void FieldAbove()
           "field-above: only a target left since the quiet began makes the quiet end danger");
 }
 
+// Questing-2 QS25a, the member test (QS.16, QS.23): node A's point at (0, 0). A spawn node A holds 120 yards from its
+// point is the order's; a spawn only node B holds, 40 yards from the point, is not, nor one no node holds beside it;
+// a summoned target is the order's within the reach and not beyond; an order at no node, or one without a dataset,
+// takes by the reach alone; before the arrival the way's allowance takes what lies on the way. Expect reads the node's
+// rows as the route does (NodesOfNeed): a need whose source node A holds, a hand-in whose ender it holds (first), a
+// need at its places when no node holds a source; not one only node B holds, a wide one, one whose source no node
+// holds. The NPC spots and the ender test ask the same rule
+void NodeMembers()
+{
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 40, MAP_A, 120.0f, 0.0f, 10, 10),   // 1: A's, 120 yards off
+                  MakeSpawn(FieldKind::Creature, 41, MAP_A, 0.0f, 40.0f, 10, 10),    // 2: B's alone, 40 yards off
+                  MakeSpawn(FieldKind::Object, 42, MAP_A, -30.0f, 0.0f, 0, 0),       // 3: A's object
+                  MakeSpawn(FieldKind::Creature, 43, MAP_A, 20.0f, 20.0f, 10, 10),   // 4: an ender A holds
+                  MakeSpawn(FieldKind::Creature, 44, MAP_A, 10.0f, 0.0f, 10, 10)});  // 5: no node's
+    Members members;
+    Hold(members, NODE_A, spawns, {0, 2, 3});
+    Hold(members, NODE_B, spawns, {0, 1});
+    NodeTargets const targets = Plant(spawns, members, {{NODE_A, FIRST_TRIGGER + 1}});
+    X::NodeView const view = X::ViewOf(&targets);
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.mapId = MAP_A;
+    order.node = NODE_A;
+    order.cell = FieldCellKeyAt(MAP_A, 0.0f, 0.0f);
+    auto const of = [](QuestOrder const& at, X::NodeView const& v, FieldKind kind, std::uint32_t spawn, float x,
+                       float y) { return X::AtPlace(at, v, kind, spawn, MAP_A, x, y); };
+    Check(view.reachYards == REACH && of(order, view, FieldKind::Creature, 1, 120.0f, 0.0f) &&
+              !of(order, view, FieldKind::Creature, 2, 0.0f, 40.0f) &&
+              !of(order, view, FieldKind::Creature, 5, 10.0f, 0.0f) &&
+              of(order, view, FieldKind::Object, 3, -30.0f, 0.0f) &&
+              !of(order, view, FieldKind::Creature, 3, -30.0f, 0.0f),
+          "node-members: a member of the order's node 120 yards from its point is the order's; a spawn of another node "
+          "40 yards from it is not, nor one no node holds beside the point; the kind is part of the key (mutant: "
+          "AtPlace by the reach)");
+    Check(of(order, view, FieldKind::Creature, 0, 0.0f, 99.0f) &&
+              of(order, view, FieldKind::Object, 0, -60.0f, -60.0f) &&
+              !of(order, view, FieldKind::Creature, 0, 0.0f, 101.0f) &&
+              !X::AtPlace(order, view, FieldKind::Creature, 0, MAP_B, 0.0f, 10.0f),
+          "node-members: a summoned target within the reach of the node's point is the order's; beyond it, or on "
+          "another map, it is not");
+    QuestOrder atPoint = order;
+    atPoint.node = 0;
+    Check(of(atPoint, view, FieldKind::Creature, 2, 0.0f, 40.0f) &&
+              !of(atPoint, view, FieldKind::Creature, 1, 120.0f, 0.0f) &&
+              of(order, NO_NODES, FieldKind::Creature, 2, 0.0f, 40.0f) &&
+              !of(order, NO_NODES, FieldKind::Creature, 1, 120.0f, 0.0f),
+          "node-members: an order at no node, and one without a dataset, take by the reach alone");
+    QuestOrder way = order;
+    way.allowanceYards = 30.0f;
+    X::PickAsk const walking{-300.0f, 0.0f, true};
+    X::PickAsk const arrived{0.0f, 0.0f, false};
+    Check(X::OnOrder(way, view, walking, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(way, view, arrived, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(order, view, walking, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
+              X::OnOrder(way, view, arrived, FieldKind::Creature, 1, MAP_A, 120.0f, 0.0f),
+          "node-members: on the way the allowance takes a spawn of another node before the arrival, not after it nor "
+          "without an allowance; a member is taken at the place");
+    std::vector<QuestOrderOpen> const open = {{50, 0, 3}};
+    std::vector<X::Candidate> const candidates = {
+        {0, FieldKind::Creature, 0, MAP_A, 0.0f, 40.0f, TargetJudgement::Unasked, spawns[1].guid},
+        {0, FieldKind::Creature, 0, MAP_A, 120.0f, 0.0f, TargetJudgement::Unasked, spawns[0].guid}};
+    Check(X::Pick(candidates, open, order, view, arrived) == std::size_t{1} &&
+              !X::Pick(std::span<X::Candidate const>(candidates).first(1), open, order, view, arrived),
+          "node-members: at the place the member 120 yards off is picked, not the nearer spawn of another node");
+
+    Need wide = MakeNeed(54, 0, NeedKind::Loot, {{FieldKind::Creature, 40, 0.1f}}, 5);
+    wide.wide = true;
+    Need atPlaces = MakeNeed(55, 0, NeedKind::Explore, {{FieldKind::Creature, 99, 1.0f}}, 1);
+    atPlaces.places.push_back({MAP_A, 0.0f, 0.0f, 10.0f, FIRST_TRIGGER + 1, {}});
+    std::vector<Need> const needs = {MakeNeed(50, 0, NeedKind::Kill, {{FieldKind::Creature, 40, 1.0f}}, 3),
+                                     MakeNeed(51, 0, NeedKind::Kill, {{FieldKind::Creature, 41, 1.0f}}, 2),
+                                     MakeNeed(52, 1, NeedKind::Chest, {{FieldKind::Object, 42, 1.0f}}, 1),
+                                     MakeNeed(53, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 43, 1.0f}}, 1),
+                                     wide,
+                                     atPlaces,
+                                     MakeNeed(56, 0, NeedKind::Kill, {{FieldKind::Creature, 44, 1.0f}}, 2)};
+    QuestOrder const field = X::FieldOrder(view, needs, MAP_A, NODE_A, 0.0f, 0.0f, 12.5f, 5.0f);
+    std::vector<QuestOrderNeed> const want = {{53, HAND_IN, 1}, {50, 0, 3}, {52, 1, 1}, {55, 0, 1}};
+    bool credits = field.expected.size() == want.size();
+    for (std::size_t at = 0; credits && at < want.size(); ++at)
+        credits = field.expected[at] == want[at] && field.expected[at].credits == want[at].credits;
+    Check(credits && field.node == NODE_A && field.z == 12.5f && field.cell == FieldCellKeyAt(MAP_A, 0.0f, 0.0f) &&
+              field.word == QuestOrderWord::Field && field.end == QuestOrderEnd::Done,
+          "node-members: a field order at a node expects the hand-in whose ender it holds first, the needs whose "
+          "sources it holds and the one at its places, all their credits; not another node's, a wide one, nor one no "
+          "node holds; it names the node and its height");
+    Check(X::FieldOrder(view, needs, MAP_A, 0, 0.0f, 0.0f, 0.0f, 5.0f).expected.empty() &&
+              X::FieldOrder(NO_NODES, needs, MAP_A, NODE_A, 0.0f, 0.0f, 0.0f, 5.0f).expected.empty(),
+          "node-members: an order at no node, or without a dataset, expects nothing");
+
+    std::vector<QuestOrderOpen> const ready = {{53, HAND_IN, 1}};
+    std::vector<X::NpcSpot> const spots = {{53, HAND_IN, 0.0f, 40.0f, 0.0f, spawns[1].guid, false},
+                                           {53, HAND_IN, 120.0f, 0.0f, 0.0f, spawns[0].guid, false}};
+    QuestOrder handIn = order;
+    handIn.expected = {{53, HAND_IN, 1}};
+    Check(X::NearestSpot(handIn, view, ready, spots, 0.0f, 0.0f) == std::size_t{1} &&
+              X::EnderElsewhere(handIn, view, spots, 53, 0.0f, 40.0f) &&
+              !X::EnderElsewhere(handIn, view, spots, 53, 118.0f, 0.0f) &&
+              !X::NearestSpot(handIn, view, ready, std::span<X::NpcSpot const>(spots).first(1), 0.0f, 0.0f) &&
+              !X::EnderElsewhere(handIn, view, std::span<X::NpcSpot const>(spots).first(1), 53, 0.0f, 0.0f),
+          "node-members: the NPC spot is the member 120 yards off, not another node's 40 yards off; the ender stands "
+          "elsewhere while the bot is not at the member; with another node's spot alone there is none");
+}
+
 // field-two: quests 18 (bandanas from Defias Thugs) and 3904 (Milly's Harvest buckets) in the Northshire vineyard,
-// cell (-91, -4); a ready quest whose ender stands at the abbey (cell (-90, -2), outside the field) is not expected.
+// its node's members; a ready quest whose ender stands at the abbey (held by the abbey's node) is not expected.
 // The order works both and ends done with credits of two quests
 void FieldTwo()
 {
@@ -1037,12 +1306,18 @@ void FieldTwo()
             MakeSpawn(FieldKind::Object, 161557, MAP_A, x - 11.0f * static_cast<float>(i), y - 5.0f, 0, 0));
     }
     spawns.push_back(MakeSpawn(FieldKind::Creature, 197, MAP_A, -8902.6f, -162.6f, 10, 10));  // an ender at the abbey
-    FieldMap const map = FieldMap::Build(spawns);
+    spawns = Numbered(std::move(spawns));
+    Members members;
+    for (std::size_t i = 0; i + 1 < spawns.size(); ++i)
+        Hold(members, NODE_A, spawns, {i});
+    Hold(members, NODE_B, spawns, {spawns.size() - 1});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
     std::vector<Need> const needs = {MakeNeed(18, 0, NeedKind::Loot, {{FieldKind::Creature, 38, 0.6f}}, 8),
                                      MakeNeed(3904, 0, NeedKind::Chest, {{FieldKind::Object, 161557, 1.0f}}, 8),
                                      MakeNeed(33, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 197, 1.0f}}, 1)};
     QuestOrderRun run;
-    run.order = X::FieldOrder(map, needs, MAP_A, x, y, 15.0f);
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, x, y, 0.0f, 15.0f);
     run.open = X::Open(needs);
     Check(run.order.expected.size() == 2 && run.order.cell == FieldCellKeyAt(MAP_A, x, y) &&
               run.order.word == QuestOrderWord::Field && run.order.end == QuestOrderEnd::Done,
@@ -1057,10 +1332,11 @@ void FieldTwo()
     std::optional<QuestOrderEnd> end;
     for (int tick = 0; tick < 200 && !end; ++tick, now += TICK_MS)
     {
-        std::vector<X::Candidate> const candidates = {{0, FieldKind::Creature, 0, MAP_A, x + 5.0f, y + 7.0f},
-                                                      {1, FieldKind::Object, 0, MAP_A, x - 3.0f, y - 5.0f}};
+        std::vector<X::Candidate> const candidates = {
+            {0, FieldKind::Creature, 0, MAP_A, x + 5.0f, y + 7.0f, TargetJudgement::Unasked, spawns[0].guid},
+            {1, FieldKind::Object, 0, MAP_A, x - 3.0f, y - 5.0f, TargetJudgement::Unasked, spawns[1].guid}};
         X::PickAsk const ask{x + (tick % 2 ? -8.0f : 8.0f), y};
-        std::optional<std::size_t> const pick = X::Pick(candidates, run.open, run.order, ask);
+        std::optional<std::size_t> const pick = X::Pick(candidates, run.open, run.order, view, ask);
         if (pick)
         {
             run.lastFound = now;
@@ -1080,21 +1356,26 @@ void FieldTwo()
           "field-two: the row's source");
 }
 
-// field-dry: a quest whose sources lie elsewhere (quest 102's gnolls) and an order at the abbey: nothing expected, so
-// never done; dry after the look time, never before
+// field-dry: a quest whose sources another node holds (quest 102's gnolls) and an order at the abbey's node: nothing
+// expected, so never done; dry after the look time, never before
 void FieldDry()
 {
-    std::vector<FieldSpawn> spawns = {MakeSpawn(FieldKind::Creature, 98, MAP_A, -11161.0f, 845.0f, 17, 18),
-                                      MakeSpawn(FieldKind::Creature, 6, MAP_A, -8903.0f, -150.0f, 1, 2)};
-    FieldMap const map = FieldMap::Build(spawns);
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 98, MAP_A, -11161.0f, 845.0f, 17, 18),
+                  MakeSpawn(FieldKind::Creature, 6, MAP_A, -8903.0f, -150.0f, 1, 2)});
+    Members members;
+    Hold(members, NODE_B, spawns, {0});
+    Hold(members, NODE_A, spawns, {1});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
     std::vector<Need> const needs = {MakeNeed(102, 0, NeedKind::Loot, {{FieldKind::Creature, 98, 0.8f}}, 8)};
     QuestOrderRun run;
-    run.order = X::FieldOrder(map, needs, MAP_A, -8903.0f, -163.0f, 10.0f);
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, -8903.0f, -163.0f, 0.0f, 10.0f);
     run.open = X::Open(needs);
     Check(run.order.expected.empty(), "field-dry: nothing expected at the abbey");
     Check(!X::End(run, 5000, false).has_value() || run.arrivedAt, "field-dry: no end before the arrival");
     X::PickAsk const ask{-8903.0f, -163.0f};
-    auto const [end, seconds] = TickAtPlace(run, {}, ask, 600);
+    auto const [end, seconds] = TickAtPlace(run, {}, view, ask, 600);
     Check(end == QuestOrderEnd::Dry && seconds == X::LOOK_MS / 1000,
           "field-dry: dry after the look time, not done at once (" + Name(end) + " at " + std::to_string(seconds) +
               " s)");
@@ -1109,16 +1390,22 @@ void HandIns()
 {
     float const x = -369.7f;
     float const y = -3005.3f;
-    FieldMap const map = FieldMap::Build({MakeSpawn(FieldKind::Creature, 3391, MAP_A, x + 6.0f, y - 4.0f, 20, 20),
-                                          MakeSpawn(FieldKind::Object, 181643, MAP_A, x, y, 0, 0),
-                                          MakeSpawn(FieldKind::Creature, 3390, MAP_A, x + 900.0f, y, 20, 20),
-                                          MakeSpawn(FieldKind::Creature, 3255, MAP_A, x + 20.0f, y + 15.0f, 13, 14)});
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 3391, MAP_A, x + 6.0f, y - 4.0f, 20, 20),
+                  MakeSpawn(FieldKind::Object, 181643, MAP_A, x, y, 0, 0),
+                  MakeSpawn(FieldKind::Creature, 3390, MAP_A, x + 900.0f, y, 20, 20),
+                  MakeSpawn(FieldKind::Creature, 3255, MAP_A, x + 20.0f, y + 15.0f, 13, 14)});
+    Members members;
+    Hold(members, NODE_A, spawns, {0, 1, 3});
+    Hold(members, NODE_B, spawns, {2});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
     std::vector<Need> const needs = {MakeNeed(55, 0, NeedKind::Kill, {{FieldKind::Creature, 3255, 1.0f}}, 4),
                                      MakeNeed(871, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 3391, 1.0f}}, 1),
                                      MakeNeed(872, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 3391, 1.0f}}, 1),
                                      MakeNeed(9476, HAND_IN, NeedKind::HandIn, {{FieldKind::Object, 181643, 1.0f}}, 1),
                                      MakeNeed(880, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 3390, 1.0f}}, 1)};
-    QuestOrder const order = X::FieldOrder(map, needs, MAP_A, x, y, 15.0f);
+    QuestOrder const order = X::FieldOrder(view, needs, MAP_A, NODE_A, x, y, 0.0f, 15.0f);
     std::vector<std::uint32_t> handIns;
     for (QuestOrderNeed const& expected : order.expected)
         if (expected.objective == HAND_IN)
@@ -1138,7 +1425,7 @@ void HandIns()
     };
 
     QuestOrderRun all = fresh();
-    auto const [allEnd, allSeconds] = TickAtPlace(all, {}, ask, 600, {{871, 6}, {872, 6}, {9476, 8}});
+    auto const [allEnd, allSeconds] = TickAtPlace(all, {}, view, ask, 600, {{871, 6}, {872, 6}, {9476, 8}});
     Check(allEnd == QuestOrderEnd::Done && allSeconds == 8 && all.handIns == 3,
           "handin-two: done once the three are handed in (" + Name(allEnd) + " at " + std::to_string(allSeconds) +
               " s, " + std::to_string(all.handIns) + " hand-ins)");
@@ -1148,7 +1435,7 @@ void HandIns()
           "a quest handed in is counted once");
 
     QuestOrderRun none = fresh();
-    auto const [noneEnd, noneSeconds] = TickAtPlace(none, {}, ask, 600);
+    auto const [noneEnd, noneSeconds] = TickAtPlace(none, {}, view, ask, 600);
     std::vector<std::uint32_t> const noneRows = X::NoEnderQuests(none);
     Check(noneEnd == QuestOrderEnd::NoEnder && noneSeconds == X::LOOK_MS / 1000 &&
               noneRows == std::vector<std::uint32_t>{871, 872, 9476},
@@ -1160,7 +1447,7 @@ void HandIns()
           "no_ender: Abandoned (the failure row at the door), the row field:no_ender");
 
     QuestOrderRun one = fresh();
-    auto const [oneEnd, oneSeconds] = TickAtPlace(one, {}, ask, 600, {{872, 10}});
+    auto const [oneEnd, oneSeconds] = TickAtPlace(one, {}, view, ask, 600, {{872, 10}});
     std::vector<std::uint32_t> const oneRows = X::NoEnderQuests(one);
     Check(oneEnd == QuestOrderEnd::NoEnder && oneSeconds == 10 + X::LOOK_MS / 1000 &&
               oneRows == std::vector<std::uint32_t>{871, 9476} && one.handIns == 1,
@@ -1170,8 +1457,9 @@ void HandIns()
     QuestOrderRun busy = fresh();
     busy.order.minutes = 2.0f;
     busy.open[0].left = 4;  // the kill goes on all the while, no credit
-    std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 0, MAP_A, x + 20.0f, y + 15.0f}};
-    auto const [busyEnd, busySeconds] = TickAtPlace(busy, boars, ask, 600);
+    std::vector<X::Candidate> const boars = {
+        {0, FieldKind::Creature, 0, MAP_A, x + 20.0f, y + 15.0f, TargetJudgement::Unasked, spawns[3].guid}};
+    auto const [busyEnd, busySeconds] = TickAtPlace(busy, boars, view, ask, 600);
     Check(busyEnd == QuestOrderEnd::Time && busySeconds == 120 &&
               X::OutcomeOf(QuestOrderEnd::Time) != StatusEnd::Outcome::Abandoned,
           "work found all the while: the stay's time, no failure row (" + Name(busyEnd) + ")");
@@ -1223,7 +1511,7 @@ Walked WalkOrder(QuestOrderRun& run, float x, float y, std::vector<X::Candidate>
         else if (!fighting)
         {
             X::PickAsk const ask{x, y, !run.arrivedAt};
-            held = X::Pick(candidates, run.open, run.order, ask);
+            held = X::Pick(candidates, run.open, run.order, NO_NODES, ask);
             if (held)
             {
                 ++walked.picks;
@@ -1274,9 +1562,9 @@ void WayCases()
           "way-kill: a way order, nothing expected, the end its arrival");
     std::vector<X::Candidate> const boars = {{0, FieldKind::Creature, 0, MAP_A, -6228.7f, 451.3f},
                                              {0, FieldKind::Creature, 0, MAP_A, -6290.0f, 380.0f}};
-    Check(
-        !X::InField(kill.cell, MAP_A, boars[0].x, boars[0].y) && !X::InField(kill.cell, MAP_A, boars[1].x, boars[1].y),
-        "way-kill: the boars lie out of the place's field (the allowance takes them, not the field)");
+    Check(!X::AtPlace(kill, NO_NODES, FieldKind::Creature, 0, MAP_A, boars[0].x, boars[0].y) &&
+              !X::AtPlace(kill, NO_NODES, FieldKind::Creature, 0, MAP_A, boars[1].x, boars[1].y),
+          "way-kill: the boars lie beyond the place's reach (the allowance takes them, not the place)");
     QuestOrderRun killRun;
     killRun.order = kill;
     killRun.order.walkMinutes = 256.0f / 7.0f / 60.0f;
@@ -1326,7 +1614,8 @@ void WayCases()
     farRun.order.walkMinutes = 238.0f / 7.0f / 60.0f;
     farRun.open = {{6, 0, 1}};
     X::Candidate const garrick{0, FieldKind::Creature, 0, MAP_A, -9056.5f, -460.9f};
-    Check(!X::InField(farRun.order.cell, MAP_A, garrick.x, garrick.y), "way-far: Garrick out of the place's field");
+    Check(!X::AtPlace(farRun.order, NO_NODES, FieldKind::Creature, 0, MAP_A, garrick.x, garrick.y),
+          "way-far: Garrick beyond the place's reach");
     Walked const far = WalkOrder(farRun, -9124.9f, -389.3f, {garrick}, 14.0f, 10);
     Check(far.end == QuestOrderEnd::Arrived && far.picks == 0 && farRun.wayCredits == 0 &&
               X::QuestsCredited(farRun.marks) == 0 &&
@@ -1336,19 +1625,20 @@ void WayCases()
     X::PickAsk const abreast{-9056.5f, -390.3f, true};
     X::Candidate const ahead{0, FieldKind::Creature, 0, MAP_A, -8966.5f, -391.0f};
     std::vector<X::Candidate> const both = {garrick, ahead};
-    std::optional<std::size_t> const held = X::Pick(both, farRun.open, farRun.order, abreast);
-    Check(!X::OnOrder(farRun.order, abreast, MAP_A, garrick.x, garrick.y) &&
-              X::OnOrder(farRun.order, abreast, MAP_A, ahead.x, ahead.y) && held == std::size_t{1},
+    std::optional<std::size_t> const held = X::Pick(both, farRun.open, farRun.order, NO_NODES, abreast);
+    Check(!X::OnOrder(farRun.order, NO_NODES, abreast, FieldKind::Creature, 0, MAP_A, garrick.x, garrick.y) &&
+              X::OnOrder(farRun.order, NO_NODES, abreast, FieldKind::Creature, 0, MAP_A, ahead.x, ahead.y) &&
+              held == std::size_t{1},
           "way-far: abreast of Garrick (70 yards) a target 90 yards ahead on the line is held, not the nearer one off "
           "the way");
     X::PickAsk arrivedAsk = abreast;
     arrivedAsk.onWay = false;
-    Check(X::OnOrder(farRun.order, abreast, MAP_A, -9010.0f, -391.0f) &&
-              !X::InField(farRun.order.cell, MAP_A, -9010.0f, -391.0f) &&
-              !X::OnOrder(farRun.order, arrivedAsk, MAP_A, -9010.0f, -391.0f) &&
-              !X::OnOrder(farRun.order, abreast, MAP_B, -9010.0f, -391.0f),
-          "OnOrder: a point on the line out of the field is on the way; after the arrival the allowance is gone; "
-          "another map is never on the way");
+    Check(X::OnOrder(farRun.order, NO_NODES, abreast, FieldKind::Creature, 0, MAP_A, -9010.0f, -391.0f) &&
+              !X::AtPlace(farRun.order, NO_NODES, FieldKind::Creature, 0, MAP_A, -9010.0f, -391.0f) &&
+              !X::OnOrder(farRun.order, NO_NODES, arrivedAsk, FieldKind::Creature, 0, MAP_A, -9010.0f, -391.0f) &&
+              !X::OnOrder(farRun.order, NO_NODES, abreast, FieldKind::Creature, 0, MAP_B, -9010.0f, -391.0f),
+          "OnOrder: a point on the line beyond the place's reach is on the way; after the arrival the allowance is "
+          "gone; another map is never on the way");
 
     // way-trip
     QuestOrderRun trip;
@@ -1588,27 +1878,27 @@ void NpcOrders()
     std::vector<X::NpcSpot> const spots = {{7, HAND_IN, 180.0f, 150.0f, 5.0f},
                                            {8, TAKE, 120.0f, 150.0f, 6.0f},
                                            {9, HAND_IN, 151.0f, 150.0f, 0.0f},  // no need the order expects
-                                           {8, TAKE, 450.0f, 150.0f, 0.0f}};    // outside the field
-    bool const nearest = X::NearestSpot(run.order, run.open, spots, 170.0f, 150.0f) == std::size_t{0} &&
-                         X::NearestSpot(run.order, run.open, spots, 125.0f, 150.0f) == std::size_t{0} &&
-                         X::NearestSpot(run.order, run.open, spots, 440.0f, 150.0f) == std::size_t{0};
+                                           {8, TAKE, 450.0f, 150.0f, 0.0f}};    // beyond the reach
+    bool const nearest = X::NearestSpot(run.order, NO_NODES, run.open, spots, 170.0f, 150.0f) == std::size_t{0} &&
+                         X::NearestSpot(run.order, NO_NODES, run.open, spots, 125.0f, 150.0f) == std::size_t{0} &&
+                         X::NearestSpot(run.order, NO_NODES, run.open, spots, 440.0f, 150.0f) == std::size_t{0};
     // part 4: a field order walks to its NPCs too and, with none open, to its place; an order at NPCs stays
-    bool const fieldToo = X::NearestSpot(field.order, field.open, spots, 125.0f, 150.0f) == std::size_t{0};
-    std::optional<X::OrderAim> const toEnder = X::AimOf(field.order, field.open, spots, 125.0f, 150.0f);
+    bool const fieldToo = X::NearestSpot(field.order, NO_NODES, field.open, spots, 125.0f, 150.0f) == std::size_t{0};
+    std::optional<X::OrderAim> const toEnder = X::AimOf(field.order, NO_NODES, field.open, spots, 125.0f, 150.0f);
     field.open[0].left = field.open[1].left = 0;
-    std::optional<X::OrderAim> const toPlace = X::AimOf(field.order, field.open, spots, 125.0f, 150.0f);
+    std::optional<X::OrderAim> const toPlace = X::AimOf(field.order, NO_NODES, field.open, spots, 125.0f, 150.0f);
     run.open[0].left = 0;
-    bool const next = X::NearestSpot(run.order, run.open, spots, 180.0f, 150.0f) == std::size_t{1};
+    bool const next = X::NearestSpot(run.order, NO_NODES, run.open, spots, 180.0f, 150.0f) == std::size_t{1};
     run.open[1].left = 0;
-    bool const none = !X::NearestSpot(run.order, run.open, spots, 180.0f, 150.0f);
+    bool const none = !X::NearestSpot(run.order, NO_NODES, run.open, spots, 180.0f, 150.0f);
     bool const aims = toEnder && toEnder->npc && toEnder->x == 180.0f && toEnder->z == 5.0f && toPlace &&
                       !toPlace->npc && toPlace->x == 150.0f && toPlace->y == 150.0f &&
-                      !X::AimOf(run.order, run.open, spots, 180.0f, 150.0f);
+                      !X::AimOf(run.order, NO_NODES, run.open, spots, 180.0f, 150.0f);
     std::vector<X::NpcSpot> const away = {{8, TAKE, 450.0f, 150.0f, 0.0f}};
     run.open = {{7, HAND_IN, 1}, {8, TAKE, 1}};
-    bool const keepsPlace = !X::NearestSpot(run.order, run.open, away, 180.0f, 150.0f);
+    bool const keepsPlace = !X::NearestSpot(run.order, NO_NODES, run.open, away, 180.0f, 150.0f);
     Check(nearest && next && none && fieldToo && aims && keepsPlace,
-          "an order walks to the nearest spot of an expected hand-in still open, within its field, then to its "
+          "an order walks to the nearest spot of an expected hand-in still open, of its place, then to its "
           "takes'; a need done sends it on to the next NPC; with none a field order goes to its place and an order at "
           "NPCs stays (mutants: NearestSpot for orders at NPCs only, the nearest spot whatever its need)");
 }
@@ -1634,8 +1924,8 @@ struct AimWalk
 };
 
 template <typename Gives>
-AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, Gives const& gives, float x, float y,
-                 std::uint32_t creditTicks)
+AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, X::NodeView const& view, Gives const& gives,
+                 float x, float y, std::uint32_t creditTicks)
 {
     AimWalk walk;
     std::uint32_t now = 1000;
@@ -1646,7 +1936,7 @@ AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, Gives
     auto const walkMinutes = [&]() { return static_cast<float>(Yards(x, y, toX, toY)) / 7.0f / 60.0f; };
     auto const aim = [&]()
     {
-        std::optional<X::OrderAim> const next = X::AimOf(run.order, run.open, spots, x, y);
+        std::optional<X::OrderAim> const next = X::AimOf(run.order, view, run.open, spots, x, y);
         if (!next)
             return;
         atNpc = next->npc;
@@ -1699,7 +1989,7 @@ AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, Gives
         {
             walk.end = X::NameEnd(
                 run, *found, [](std::uint32_t) { return false; },
-                [&](std::uint32_t quest) { return X::EnderElsewhere(run.order, spots, quest, x, y); });
+                [&](std::uint32_t quest) { return X::EnderElsewhere(run.order, view, spots, quest, x, y); });
             if (walk.end == QuestOrderEnd::NoEnder)
                 walk.rows = X::NoEnderQuests(run);
             break;
@@ -1717,19 +2007,20 @@ AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, Gives
     return walk;
 }
 
-// Generated orders with one to three NPCs (enders and givers; nine in ten in the order's field, three in four giving),
-// field orders with work at the place among them, each walked from up to 300 yards off
+// Generated orders with one to three NPCs (enders and givers; nine in ten held by the order's node, up to 180 yards
+// from its point, the rest up to 300 yards off; three in four giving), field orders with work at the place among them,
+// each walked from up to 300 yards off
 void EnderWalks(std::uint32_t seed)
 {
     Gen gen{std::mt19937(seed ^ 0x51ED270Bu)};
     Invariant bounded("part 4: every walked order ends");
     Invariant atEnder(
-        "part 4: a no_ender end gives up only a quest whose ender the bot stands at, or that has none in "
-        "the order's field");
+        "part 4: a no_ender end gives up only a quest whose ender the bot stands at, or that has none of "
+        "the order's place");
     Invariant handed(
-        "part 4: with every ender of the field taking its quest, no such hand-in is left when the look "
+        "part 4: with every ender of the place taking its quest, no such hand-in is left when the look "
         "ends the order");
-    Invariant done("part 4: an order whose NPCs all stand in its field and give, with its field's credits, ends done");
+    Invariant done("part 4: an order whose NPCs are all of its place and give, with its place's credits, ends done");
     std::size_t noEnders = 0;
     std::size_t dones = 0;
     std::size_t fieldHandIns = 0;
@@ -1746,8 +2037,13 @@ void EnderWalks(std::uint32_t seed)
         order.x = (static_cast<float>(cellX) + (field ? gen.Real(0.05f, 0.95f) : 0.5f)) * 100.0f;
         order.y = (static_cast<float>(cellY) + (field ? gen.Real(0.05f, 0.95f) : 0.5f)) * 100.0f;
         order.cell = FieldCellKeyAt(MAP_A, order.x, order.y);
+        order.node = NODE_A;
         order.minutes = field ? 5.0f : 0.25f;
         std::vector<X::NpcSpot> spots;
+        std::vector<FieldSpawn> spawns;
+        Members members;
+        auto const member = [&members](X::NpcSpot const& spot)
+        { return members.count({NODE_A, spot.isObject ? FieldKind::Object : FieldKind::Creature, spot.spawn}) > 0; };
         std::set<std::uint32_t> giving;
         bool allGive = true;
         bool endersGive = true;
@@ -1756,20 +2052,29 @@ void EnderWalks(std::uint32_t seed)
         {
             std::uint32_t const quest = FIRST_QUEST + static_cast<std::uint32_t>(n);
             std::uint32_t const objective = gen.Chance(0.7f) ? HAND_IN : TAKE;
-            bool const inField = gen.Chance(0.9f);
+            bool const held = gen.Chance(0.9f);
             bool const gives = gen.Chance(0.75f);
-            // its spot: in one of the field's nine cells, or two cells off
-            float const spotX =
-                (static_cast<float>(cellX + (inField ? gen.Int(-1, 1) : 2)) + gen.Real(0.02f, 0.98f)) * 100.0f;
-            float const spotY = (static_cast<float>(cellY + gen.Int(-1, 1)) + gen.Real(0.02f, 0.98f)) * 100.0f;
+            bool const object = gen.Chance(0.2f);
+            // its spot: a member of the order's node up to 180 yards from its point (beyond the reach too), or a spawn
+            // the node does not hold up to 300 yards off
+            float const angle = gen.Real(0.0f, 6.2831853f);
+            float const yards = gen.Real(0.0f, held ? 180.0f : 300.0f);
+            float const spotX = order.x + yards * std::cos(angle);
+            float const spotY = order.y + yards * std::sin(angle);
+            std::uint32_t const guid = static_cast<std::uint32_t>(n + 1);
+            spawns.push_back(
+                MakeSpawn(object ? FieldKind::Object : FieldKind::Creature, 3000 + guid, MAP_A, spotX, spotY, 10, 10));
+            spawns.back().guid = guid;
+            if (held)
+                members.insert({NODE_A, spawns.back().kind, guid});
             order.expected.push_back({quest, objective, 1});
             run.open.push_back({quest, objective, 1});
-            spots.push_back({quest, objective, spotX, spotY, 0.0f});
+            spots.push_back({quest, objective, spotX, spotY, 0.0f, guid, object});
             if (gives)
                 giving.insert(quest);
-            allGive = allGive && inField && gives;
-            endersGive = endersGive && (objective != HAND_IN || !inField || gives);
-            fieldHandIns += field && inField && objective == HAND_IN ? 1 : 0;
+            allGive = allGive && held && gives;
+            endersGive = endersGive && (objective != HAND_IN || !held || gives);
+            fieldHandIns += field && held && objective == HAND_IN ? 1 : 0;
         }
         std::uint32_t const credits = field && gen.Chance(0.8f) ? static_cast<std::uint32_t>(gen.Int(1, 5)) : 0;
         std::uint32_t const creditTicks = credits && gen.Chance(0.8f) ? static_cast<std::uint32_t>(gen.Int(2, 20)) : 0;
@@ -1780,8 +2085,10 @@ void EnderWalks(std::uint32_t seed)
         }
         float const x = order.x + gen.Real(-300.0f, 300.0f);
         float const y = order.y + gen.Real(-300.0f, 300.0f);
+        NodeTargets const targets = Plant(spawns, members);
         AimWalk const walk = WalkAims(
-            run, spots, [&giving](X::NpcSpot const& spot) { return giving.count(spot.quest) > 0; }, x, y, creditTicks);
+            run, spots, X::ViewOf(&targets), [&giving](X::NpcSpot const& spot) { return giving.count(spot.quest) > 0; },
+            x, y, creditTicks);
         bounded.Note(walk.end.has_value(), at, "no end within an hour");
         if (!walk.end)
             continue;
@@ -1789,25 +2096,25 @@ void EnderWalks(std::uint32_t seed)
         dones += *walk.end == QuestOrderEnd::Done ? 1 : 0;
         for (std::uint32_t const quest : walk.rows)
         {
-            bool inField = false;
+            bool ofPlace = false;
             bool stoodAt = false;
             for (X::NpcSpot const& spot : spots)
-                if (spot.quest == quest && spot.objective == HAND_IN && HarnessInField(order, MAP_A, spot.x, spot.y))
+                if (spot.quest == quest && spot.objective == HAND_IN && member(spot))
                 {
-                    inField = true;
+                    ofPlace = true;
                     stoodAt = stoodAt || Yards(walk.x, walk.y, spot.x, spot.y) <= NPC_REACH + 0.01;
                 }
-            atEnder.Note(!inField || stoodAt, at, "quest " + std::to_string(quest) + " given up away from its ender");
+            atEnder.Note(!ofPlace || stoodAt, at, "quest " + std::to_string(quest) + " given up away from its ender");
         }
         if (endersGive && (*walk.end == QuestOrderEnd::NoEnder || *walk.end == QuestOrderEnd::Dry))
             for (X::NpcSpot const& spot : spots)
-                if (spot.objective == HAND_IN && HarnessInField(order, MAP_A, spot.x, spot.y))
+                if (spot.objective == HAND_IN && member(spot))
                     handed.Note(std::find(walk.handed.begin(), walk.handed.end(), spot.quest) != walk.handed.end(), at,
                                 "quest " + std::to_string(spot.quest) + " not handed in, end " + Name(walk.end));
         if (allGive && (!credits || creditTicks))
             done.Note(*walk.end == QuestOrderEnd::Done, at, Name(walk.end));
     }
-    std::printf("part 4: walked orders=%zu, hand-ins in a field order's field=%zu, ends done %zu, no_ender %zu\n",
+    std::printf("part 4: walked orders=%zu, hand-ins of a field order's place=%zu, ends done %zu, no_ender %zu\n",
                 ENDER_WALKS, fieldHandIns, dones, noEnders);
     Report(bounded);
     Report(atEnder);
@@ -1817,10 +2124,20 @@ void EnderWalks(std::uint32_t seed)
           "the walked orders end no_ender and done, field orders among them");
 }
 
-// part 4, the lab's case: a field order at -5470 -520 that expects quest 313's hand-in (its ender at -5473 -642, in the
-// field, 122 yards from the place) and two credits of quest 317, the bot 285 yards north of the place
+// part 4, the lab's case: a field order at -5470 -520 that expects quest 313's hand-in (its ender at -5473 -642, held
+// by the order's node, 122 yards from the place) and two credits of quest 317, the bot 285 yards north of the place
 void FieldEnder()
 {
+    std::vector<FieldSpawn> const npcs =
+        Numbered({MakeSpawn(FieldKind::Creature, 233, MAP_A, -5473.0f, -642.0f, 10, 10),
+                  MakeSpawn(FieldKind::Creature, 260, MAP_A, -5470.0f, -520.0f, 10, 10),
+                  MakeSpawn(FieldKind::Creature, 261, MAP_A, -5470.0f, -620.0f, 10, 10),
+                  MakeSpawn(FieldKind::Creature, 262, MAP_A, -5470.0f, -820.0f, 10, 10)});
+    Members members;
+    Hold(members, NODE_A, npcs, {0, 1, 2});
+    Hold(members, NODE_B, npcs, {3});
+    NodeTargets const targets = Plant(npcs, members);
+    X::NodeView const view = X::ViewOf(&targets);
     auto const make = []()
     {
         QuestOrderRun run;
@@ -1830,47 +2147,51 @@ void FieldEnder()
         run.order.x = -5470.0f;
         run.order.y = -520.0f;
         run.order.cell = FieldCellKeyAt(MAP_A, -5470.0f, -520.0f);
+        run.order.node = NODE_A;
         run.order.minutes = 5.0f;
         run.order.expected = {{313, HAND_IN, 1}, {317, 0, 2}};
         run.open = {{313, HAND_IN, 1}, {317, 0, 2}};
         return run;
     };
-    std::vector<X::NpcSpot> const spots = {{313, HAND_IN, -5473.0f, -642.0f, 400.0f}};
+    std::vector<X::NpcSpot> const spots = {{313, HAND_IN, -5473.0f, -642.0f, 400.0f, npcs[0].guid, false}};
     QuestOrderRun taken = make();
-    std::optional<X::OrderAim> const first = X::AimOf(taken.order, taken.open, spots, -5494.0f, -235.0f);
-    AimWalk const handedIn = WalkAims(taken, spots, [](X::NpcSpot const&) { return true; }, -5494.0f, -235.0f, 10);
+    std::optional<X::OrderAim> const first = X::AimOf(taken.order, view, taken.open, spots, -5494.0f, -235.0f);
+    AimWalk const handedIn =
+        WalkAims(taken, spots, view, [](X::NpcSpot const&) { return true; }, -5494.0f, -235.0f, 10);
     Check(first && first->npc && first->y == -642.0f && handedIn.end == QuestOrderEnd::Done && taken.handIns == 1 &&
               taken.placeCredits == 2 && handedIn.rows.empty(),
           "part 4, the lab's case: a field order whose ready quest's ender stands 122 yards from its place walks to "
           "the ender first, hands in, works its field and ends done (mutant: NearestSpot for orders at NPCs only)");
     QuestOrderRun refused = make();
-    AimWalk const failed = WalkAims(refused, spots, [](X::NpcSpot const&) { return false; }, -5494.0f, -235.0f, 10);
+    AimWalk const failed =
+        WalkAims(refused, spots, view, [](X::NpcSpot const&) { return false; }, -5494.0f, -235.0f, 10);
     Check(failed.end == QuestOrderEnd::NoEnder && failed.rows == std::vector<std::uint32_t>{313} &&
               Yards(failed.x, failed.y, -5473.0, -642.0) <= WALK_ARRIVE + 1.0,
           "part 4: an ender that does not take the quest: no_ender at the ender after the look time, its one row");
 
-    // The end's name: the bot at quest 60's ender; quest 61's stands 100 yards off in the field, quest 62's outside it
-    std::vector<X::NpcSpot> const enders = {{60, HAND_IN, -5470.0f, -520.0f, 0.0f},
-                                            {61, HAND_IN, -5470.0f, -620.0f, 0.0f},
-                                            {62, HAND_IN, -5470.0f, -820.0f, 0.0f}};
+    // The end's name: the bot at quest 60's ender; quest 61's stands 100 yards off, held by the node, quest 62's is
+    // another node's
+    std::vector<X::NpcSpot> const enders = {{60, HAND_IN, -5470.0f, -520.0f, 0.0f, npcs[1].guid, false},
+                                            {61, HAND_IN, -5470.0f, -620.0f, 0.0f, npcs[2].guid, false},
+                                            {62, HAND_IN, -5470.0f, -820.0f, 0.0f, npcs[3].guid, false}};
     auto const noBags = [](std::uint32_t) { return false; };
     QuestOrderRun three = make();
     three.order.expected = {{60, HAND_IN, 1}, {61, HAND_IN, 1}, {62, HAND_IN, 1}};
     three.open = {{60, HAND_IN, 1}, {61, HAND_IN, 1}, {62, HAND_IN, 1}};
     QuestOrderEnd const named =
         X::NameEnd(three, QuestOrderEnd::NoEnder, noBags, [&](std::uint32_t quest)
-                   { return X::EnderElsewhere(three.order, enders, quest, -5465.0f, -520.0f); });
+                   { return X::EnderElsewhere(three.order, view, enders, quest, -5465.0f, -520.0f); });
     bool const rows = named == QuestOrderEnd::NoEnder && X::NoEnderQuests(three) == std::vector<std::uint32_t>{60, 62};
     QuestOrderRun away = make();
     away.order.expected = {{61, HAND_IN, 1}};
     away.open = {{61, HAND_IN, 1}};
-    bool const dry =
-        X::NameEnd(away, QuestOrderEnd::NoEnder, noBags, [&](std::uint32_t quest)
-                   { return X::EnderElsewhere(away.order, enders, quest, -5465.0f, -520.0f); }) == QuestOrderEnd::Dry &&
-        X::NoEnderQuests(away).empty();
+    bool const dry = X::NameEnd(away, QuestOrderEnd::NoEnder, noBags, [&](std::uint32_t quest)
+                                { return X::EnderElsewhere(away.order, view, enders, quest, -5465.0f, -520.0f); }) ==
+                         QuestOrderEnd::Dry &&
+                     X::NoEnderQuests(away).empty();
     Check(rows && dry,
-          "part 4: a no_ender end names the hand-in whose ender the bot stands at and the one with no ender in the "
-          "field, not the one whose ender stands elsewhere there; with only such left the end is dry with no row "
+          "part 4: a no_ender end names the hand-in whose ender the bot stands at and the one with no ender of the "
+          "place, not the one whose ender stands elsewhere there; with only such left the end is dry with no row "
           "(mutant: NameEnd without the ender's place)");
 }
 
@@ -2283,7 +2604,7 @@ StandSeen RunStand(std::vector<QuestOrderOpen> open, std::vector<StandTarget> co
                     {targets[at].need, FieldKind::Object, 0, MAP_A, order.x + targets[at].yards, order.y});
                 of.push_back(at);
             }
-        std::optional<std::size_t> const pick = X::Pick(candidates, open, order, ask);
+        std::optional<std::size_t> const pick = X::Pick(candidates, open, order, NO_NODES, ask);
         if (!pick)
             break;
         std::size_t const at = of[*pick];
@@ -2584,6 +2905,7 @@ int main(int argc, char** argv)
         show = static_cast<std::size_t>(std::strtoul(argv[2], nullptr, 10));
     std::printf("quest-field-exec selftest (replay: <seed> [order to trace])\n");
     GeneratedOrders(seed, show);
+    NodeMembers();
     FieldAbove();
     FieldTwo();
     FieldDry();

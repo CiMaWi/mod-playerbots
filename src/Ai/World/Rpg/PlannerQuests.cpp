@@ -742,13 +742,15 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 cached->second |= static_cast<uint8>(1u << team);
         return cached->second;
     };
-    auto const spawn = [&input, &related, &targets, &sourceEntries, &factsOf, &hostileTo](
-                           bool isObject, uint32 entry, uint32 mapId, float x, float y, float z, uint32 phaseMask)
+    auto const spawn =
+        [&input, &related, &targets, &sourceEntries, &factsOf, &hostileTo](
+            bool isObject, uint32 guid, uint32 entry, uint32 mapId, float x, float y, float z, uint32 phaseMask)
     {
         uint64 const key = Detail::EntryKey(entry, isObject);
         if (related.count(key))
         {
             QuestPlace place{mapId, x, y, z, entry, isObject};
+            place.spawn = guid;
             if (!ResolveArea(mapId, x, y, z, place.zoneId, place.areaId))
                 ++input.unresolved;
             place.hostileTo = isObject ? 0 : hostileTo(entry);
@@ -786,7 +788,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
         {
-            spawn(false, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }
@@ -794,7 +796,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
         {
-            spawn(true, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            spawn(true, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
             if (std::optional<FieldSpawn> const field = FieldObject(guid, data))
                 fields.push_back(*field);
         }

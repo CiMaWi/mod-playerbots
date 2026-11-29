@@ -215,10 +215,11 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards)
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     WorldObject* nearest = nullptr;
     float nearestYards = range;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     auto const consider = [&](WorldObject* target, UseSeen seen)
     {
-        if (!OnOrder(data, target))
-            return;  // questing WQ20: one the order does not take (off the field, off the way)
+        if (!OnOrder(data, target, nodes.get()))
+            return;  // questing WQ20: one the order does not take (not of its place, off the way)
         seen.pending = false;
         float const yards = bot->GetDistance(target);
         if (Planner::QuestExec::UseVerdict(seen) != UseAct::Skip && yards < nearestYards)
