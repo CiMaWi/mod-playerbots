@@ -1559,9 +1559,10 @@ void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint3
     if (stream.lastCreated.size() > RetireRecordsKept)
         stream.lastCreated.pop_back();
 
-    LOG_INFO("playerbots",
-             "[Population] stream create: {} (#{}, level {}, class {}, race {}, account {}), roster {} of {}, took {} ms",
-             made.name, made.guid, made.level, cell.cls, made.race, account, roster + 1, stream.settings.ceiling, ms);
+    LOG_INFO(
+        "playerbots",
+        "[Population] stream create: {} (#{}, level {}, class {}, race {}, account {}), roster {} of {}, took {} ms",
+        made.name, made.guid, made.level, cell.cls, made.race, account, roster + 1, stream.settings.ceiling, ms);
     WorldLog::Decision(made.guid, WorldLogFormat::DecisionKind::Population, "create", "stream",
                        static_cast<float>(roster + 1),
                        {{"race", static_cast<float>(made.race)}, {"class", static_cast<float>(cell.cls)}});
@@ -1596,8 +1597,11 @@ void StreamTick(Stream& stream, uint32 now)
     stream.settings.opening = options.StreamOpening;
     stream.settings.startAreaLimit = options.StreamStartAreaLimit;
     stream.settings.ceiling = Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots);
-    // A made bot counts from its creation, before its confirm puts it into the roster
-    uint32 const roster = static_cast<uint32>(rotation.roster.Size()) + (stream.confirmGuid ? 1 : 0);
+    // A made bot counts from its creation, before its confirm puts it into the roster; so does a retired bot's owed
+    // replacement (the retired bot left the roster at its delete, the replacement joins at its confirm)
+    Retire& retire = GetRetire();
+    uint32 const roster =
+        static_cast<uint32>(rotation.roster.Size() + retire.creates.owed.size()) + (stream.confirmGuid ? 1 : 0);
     Resize const& resize = GetResize();
     bool const resizing = resize.stage != ResizeStage::Idle || resize.confirming;
     PopulationPolicy::StreamWait const wait =
@@ -1620,7 +1624,6 @@ void StreamTick(Stream& stream, uint32 now)
 
     // A slot on a lab clone account is never taken: the retire's preparation loads them (its callback runs in
     // RetireTick)
-    Retire& retire = GetRetire();
     if (!retire.prepared)
     {
         if (!retire.busy && now >= stream.prepareAt)
@@ -1706,9 +1709,9 @@ void PrintStream(ChatHandler* handler, uint32 now)
 
     PopulationOptions const& options = Population::Options();
     Rotation const& rotation = GetRotation();
-    stream.recent.erase(std::remove_if(stream.recent.begin(), stream.recent.end(),
-                                       [now](uint32 t) { return now >= t + 3600; }),
-                        stream.recent.end());
+    stream.recent.erase(
+        std::remove_if(stream.recent.begin(), stream.recent.end(), [now](uint32 t) { return now >= t + 3600; }),
+        stream.recent.end());
     handler->PSendSysMessage(
         "Stream: on; {} per hour, opening below {} roster bots (a bot every {} s), start area limit {}; ceiling {}, "
         "roster {}; pace now {} per hour",
