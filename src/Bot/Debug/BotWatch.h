@@ -10,6 +10,7 @@
 #include "Define.h"
 
 class ChatHandler;
+class Player;
 
 namespace WorldLogFormat
 {
@@ -19,7 +20,9 @@ struct DecisionRow;
 // The watch (questing WQ53, decision WQ.54): every real player in the world watches one named bot. Once a second the
 // player's camera is put on the bot and its body kept near it, the player's level, money, items and quest log are made
 // the bot's, and the bot's decision rows are sent to the player as system lines. A test tool for test characters on
-// test servers: it changes the watching character freely and restores nothing.
+// test servers: it changes the watching character freely and restores nothing. The login watch (global progression
+// GP38, Playerbots.Watch.OnLogin, on only on worlds): without a named bot, each real player entering the world watches
+// an online bot of its own race and class (none: a normal login), the next one on "playerbots watch next".
 namespace BotWatch
 {
 // World thread, once per world tick (no map update runs); returns at once while no bot is watched
@@ -28,6 +31,12 @@ void Update(uint32 diff);
 void NoteDecision(WorldLogFormat::DecisionRow const& row);
 // "playerbots watch <bot>|off", without a word the state
 bool HandleCommand(ChatHandler* handler, char const* args);
+// "playerbots watch next [<watcher>]": the login watch's next bot of the player's race and class (a watcher named by
+// the console or a game master)
+bool HandleNextCommand(ChatHandler* handler, char const* args);
+// Any thread: the player is a watcher this tick (its level, items and quests are a bot's copy; the world log and the
+// starters leave it out)
+bool IsWatcher(Player const* player);
 }  // namespace BotWatch
 
 #endif

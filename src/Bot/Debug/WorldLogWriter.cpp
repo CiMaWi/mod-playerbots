@@ -17,6 +17,7 @@
 #include "Action.h"
 #include "BotRecordMgr.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
 #include "Creature.h"
 #include "EventWanted.h"
 #include "Group.h"
@@ -96,7 +97,8 @@ void EmitWorldLogEvent(Player* player, EventLog::EventType type, std::string_vie
 void Dispatch(Player* bot, EventLog::EventType type, std::string_view word, std::string_view source, uint32 id,
               int64 amount)
 {
-    if (!bot || word.empty() || !EventLog::Wanted(type))
+    // A watcher's level, money and items are the watched bot's copy (BotWatch): none of its events is the world's
+    if (!bot || word.empty() || !EventLog::Wanted(type) || BotWatch::IsWatcher(bot))
         return;
 
     if (EventLog::ReadBy(type, EventLog::READ_ROW) && WorldLog::Active())
@@ -418,7 +420,7 @@ void WorldLogWriter::StartStatePass(bool focusOnly)
         for (auto const& pair : players)
         {
             Player* player = pair.second;
-            if (!player || !player->IsInWorld())
+            if (!player || !player->IsInWorld() || BotWatch::IsWatcher(player))
                 continue;
 
             if (focusOnly &&

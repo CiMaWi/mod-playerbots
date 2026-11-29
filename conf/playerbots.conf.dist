@@ -1420,7 +1420,7 @@ Playerbots.ExcludedHunterPetFamilies = ""
 
 # Headless test player (for unattended tests; 1 = on, 0 = off)
 # Enables the GM/console commands
-#   .playerbots testplayer login <character> [route=<name>]
+#   .playerbots testplayer login <character> [route=<name>] [race=<id>] [class=<id>]
 #   .playerbots testplayer route <name>|none
 #   .playerbots testplayer logout
 #   .playerbots testplayer status
@@ -1428,12 +1428,24 @@ Playerbots.ExcludedHunterPetFamilies = ""
 #   .playerbots testplayer group <character>|none
 # They log a character of the account below in through a server-side session without a client and without bot AI,
 # so the bots count it as a real player (the force-active rules above apply), and walk it along a named route in a
-# loop (stormwind-loop, elwynn-questing). A missing character is created (human warrior). The account must exist
+# loop (stormwind-loop, elwynn-questing). A missing character is created (human warrior, or the race and class
+# ids given). The account must exist
 # and must not be a random-bot account. The test player does not count as a real player for
 # DisabledWithoutRealPlayer = 1 (it is not registered with the session manager); leave that option at 0 for tests.
 #
 Playerbots.TestPlayer.Enable = 0
 Playerbots.TestPlayer.Account = "WBTEST"
+
+# Login watch (global progression GP38; 1 = on, 0 = off): a real player entering the world watches an online bot of
+# its own race and class, as ".playerbots watch <bot>" makes every player watch one (the camera on the bot, the body
+# near it, invisible, its level, money, items and quests the bot's copy, the bot's decisions as system lines). The
+# first bot by guid at the first login, the same one again at a relog while it is online, the next one by guid when it
+# logs out; ".playerbots watch next" (any player) goes to the next one, round the list. No bot of that race and class
+# online: a normal login (".playerbots watch next" asks again). The watch overwrites the watching character's level,
+# money, equipment, bags and quests and makes it a game master; the world log and the bots' starters leave a watcher
+# out. A named watch (".playerbots watch <bot>") wins while it lasts. Read once a second: ".reload config" switches it.
+# On only on worlds (the hub's world overlays): a test tool, never on a server with players
+Playerbots.Watch.OnLogin = 0
 
 # PvP test harness (for unattended tests; 1 = on, 0 = off)
 # Read once at startup: a ".reload config" does not switch it. With 0 the harness hooks are not registered (the log
