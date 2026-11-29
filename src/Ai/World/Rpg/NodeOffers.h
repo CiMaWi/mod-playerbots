@@ -81,6 +81,7 @@ struct Meter
     std::uint32_t candidates{0};   // nodes handed on as candidates, summed over the searches
     std::uint32_t deadlyAsks{0};   // awareness asked about a node's ground: once per node
     std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
+    std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
 
     void Start() { last = Clock::now(); }
 

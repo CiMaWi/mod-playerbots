@@ -127,8 +127,13 @@ struct QuestOrder
     float z{0.0f};          // the node point's height
 };
 
-// Whether a refreshed route's order is the running one: the same place and the same word
-inline bool SameOrder(QuestOrder const& a, QuestOrder const& b) { return a.cell == b.cell && a.word == b.word; }
+// Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
+// either order names one (questing-2 QS24c) and the square of the place when neither does (way orders, test orders at
+// a point)
+inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
+{
+    return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
+}
 
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left

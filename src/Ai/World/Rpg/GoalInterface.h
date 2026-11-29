@@ -928,8 +928,8 @@ struct PlanView
 };
 
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
-// first order is it (SameOrder: its cell and its word), and the walk goes on behind it: a refreshed route never
-// starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
+// first order is it (SameOrder: its node, or its cell, and its word), and the walk goes on behind it: a refreshed route
+// never starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
 // replaced (the executor ends it by that word), and the bot's next order is the new route's first
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh)
 {

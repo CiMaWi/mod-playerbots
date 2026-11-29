@@ -8,6 +8,7 @@
 #define _PLAYERBOT_GOALROUTE_H
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -20,6 +21,10 @@
 
 #include "FieldMap.h"
 #include "GoalModel.h"
+#include "NodeOffers.h"
+#include "NodeRoute.h"
+#include "NodeTargets.h"
+#include "PlannerRouteCost.h"
 #include "PlannerSnapshot.h"
 #include "QuestCircuit.h"
 #include "QuestFields.h"
@@ -31,8 +36,10 @@
 // route of a bot that is not held on the circuit. It stands after GoalModel.h and QuestRoute.h, which the goal model
 // cannot include (QuestFields.h includes it). From the snapshot's log and the quests the take rules allow the bot on
 // its map it asks Route::Build over the job's field map, far stops priced by the job's route search, and hands the
-// plan on as the goal model's plain data with the risk of its first stop. Pure rules for a planner worker: no game
-// header, no config, no state. tests/quest-route-selftest.cpp proves it on generated logs
+// plan on as the goal model's plain data with the risk of its first stop. Questing-2 QS24c: the build on the travel
+// graph's nodes beside it (NodeRoute::Build, each step's search the job's), which the planner job calls; the cells'
+// build stays for the cost bench until QS24d moves it. Pure rules for a planner worker: no game header, no config, no
+// state. tests/node-route-selftest.cpp proves the node build, the cost bench the cells'
 namespace Planner
 {
 namespace GoalRoute
@@ -47,6 +54,11 @@ constexpr char const* PART_LIST = "planner route list";      // of the stops: th
 constexpr char const* PART_OFFERS = "planner route offers";  // of the stops: the centres' offers and ranking
 constexpr char const* PART_PRICE = "planner route price";    // of the stops: the candidates priced, searches in
 constexpr char const* PART_CHOOSE = "planner route choose";  // of the stops: the choice and the log advanced
+constexpr char const* PART_SEARCH = "planner route search";  // of the stops on nodes: the steps' searches (QS24c)
+
+// Questing-2 QS24c: on nodes the takes are listed from every giver of the bot's map, more yards than a map spans
+// (QuestIndex::GiversNear keeps to the map's giver bounds): the search's bound decides which of them are reached
+constexpr float WHOLE_MAP_YARDS = 40000.0f;
 
 // The job's route search as the route's walk function: both ends at the bot's height (an order names the middle of a
 // cell, which has none; the search snaps its ends to the graph). None for no way and for a place past the job's
@@ -184,6 +196,102 @@ inline Goals::RoutePlan Build(FieldMap const& map, Snapshot const& bot, CircuitC
     return result;
 }
 
+// Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
+// QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
+// quest given on its map (no radius and no far list: a node beyond each step's bound is no candidate). Each step's
+// search is the caller's, from the bot at its point and height, then from the stop before; the ask's run speed is the
+// one the search walks at, so the ender at place reads the search's seconds as yards (NodeSearchSpeed). The gap is
+// `unreached`; no risk is read (DP.23: the danger is the search's and awareness's). The meter, the caller's or one of
+// its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
+// the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
+// of a caller's meter). A failed first search or no search gives no route
+inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
+                              Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
+                              PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr)
+{
+    using Meter = NodeRoute::Meter;
+    Goals::RoutePlan result;
+    if (!context.quests || !search || !Goals::Finite(bot.position))
+        return result;
+    Meter own;
+    if (!meter)
+        meter = &own;
+    std::array<std::uint64_t, Meter::PARTS> const nanosBefore = meter->nanos;
+    std::uint32_t const deadlyBefore = meter->deadlyNodes;
+    std::optional<Meter::Clock::time_point> begun;
+    if (timer)
+        begun = Meter::Clock::now();
+    QuestIndex const& index = *context.quests;
+    float const questItemShare =  // questing WQ44
+        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
+    QuestFields::Pricing const pricing{context.weights, context.unlockBonus, questItemShare, bot.level, bot.race,
+                                       bot.cls,         bot.upgrades};
+    std::vector<QuestFields::Need> needs =
+        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
+
+    std::vector<std::uint32_t> inLog;
+    for (QuestSlot const& slot : bot.quests)
+        if (slot.quest)
+            inLog.push_back(slot.quest);
+    std::sort(inLog.begin(), inLog.end());
+    std::vector<std::uint64_t> closed = situation.closedCells;
+    std::sort(closed.begin(), closed.end());
+
+    NodeRoute::Ask ask;
+    ask.mapId = bot.position.map;
+    ask.x = bot.position.x;
+    ask.y = bot.position.y;
+    ask.z = bot.position.z;
+    ask.level = bot.level;
+    ask.team = bot.team;
+    ask.deadly = &context.deadly;
+    ask.runSpeed = NodeSearchSpeed(bot.route);
+    ask.groupSize = bot.groupSize;
+    ask.givenUp = situation.givenUpQuests;
+    ask.closed = closed;
+    ask.pricing = pricing;
+    ask.meter = meter;
+
+    Take::Facts const facts{.race = bot.race,
+                            .level = bot.level,
+                            .eliteGroup = false,
+                            .rewarded = bot.rewardedQuests,
+                            .inLog = inLog,
+                            .givenUp = situation.givenUpQuests,
+                            .takeable = bot.takeable};
+    std::vector<std::uint32_t> const candidates =
+        QuestFields::TakeCandidates(index, ask.mapId, ask.x, ask.y, WHOLE_MAP_YARDS);
+    for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, ask.mapId, candidates, pricing))
+        needs.push_back(std::move(take));
+    meter->takes += static_cast<std::uint32_t>(candidates.size());
+    std::uint64_t needsMicros = 0;
+    if (begun)
+        needsMicros = static_cast<std::uint64_t>(std::max<long long>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Meter::Clock::now() - *begun).count(), 0));
+
+    NodeRoute::Plan plan = NodeRoute::Build(graph, targets, index, needs, ask, search);
+    result.orders.reserve(plan.stops.size());
+    for (Route::Stop& stop : plan.stops)
+        result.orders.push_back(std::move(stop.order));
+    result.worth = plan.worth;
+    result.minutes = plan.minutes;
+    result.walkCalls = plan.searches;
+    result.gaps = static_cast<std::uint32_t>(plan.unreached.size());
+    result.unreached = std::move(plan.unreached);
+    result.deadlyFields = meter->deadlyNodes - deadlyBefore;
+    if (timer)
+    {
+        auto const micros = [&](Meter::Part part) { return (meter->nanos[part] - nanosBefore[part]) / 1000; };
+        timer(PART_NEEDS, needsMicros);
+        timer(PART_STOPS, micros(Meter::SEARCH) + micros(Meter::LIST) + micros(Meter::OFFERS) + micros(Meter::CHOOSE));
+        timer(PART_SEARCH, micros(Meter::SEARCH));
+        timer(PART_LIST, micros(Meter::LIST));
+        timer(PART_OFFERS, micros(Meter::OFFERS));
+        timer(PART_CHOOSE, micros(Meter::CHOOSE));
+    }
+    return result;
+}
+
 // Goals::PlanGoals' build function over the job's field map; none while the map is not built
 inline Goals::RouteBuild Builder(std::shared_ptr<FieldMap const> map, PartTimer timer = {})
 {
@@ -192,6 +300,20 @@ inline Goals::RouteBuild Builder(std::shared_ptr<FieldMap const> map, PartTimer 
     return [map = std::move(map), timer = std::move(timer)](
                Snapshot const& bot, CircuitContext const& context, Goals::Model const& model,
                Goals::Situation const& situation) { return Build(*map, bot, context, model, situation, timer); };
+}
+
+// Questing-2 QS24c: Goals::PlanGoals' build function over the travel graph's node targets, each step's search the
+// job's (PlannerRouteCost.h's NodeSearch over the bot's route snapshot); none while the targets are not published or
+// there is no search (the graph not ready). The graph and a meter handed in outlive the build function
+inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
+                                 NodeRoute::Search search, PartTimer timer = {}, NodeRoute::Meter* meter = nullptr)
+{
+    if (!targets || !search)
+        return {};
+    return
+        [&graph, targets = std::move(targets), search = std::move(search), timer = std::move(timer), meter](
+            Snapshot const& bot, CircuitContext const& context, Goals::Model const&, Goals::Situation const& situation)
+    { return Build(graph, *targets, search, bot, context, situation, timer, meter); };
 }
 }  // namespace GoalRoute
 }  // namespace Planner

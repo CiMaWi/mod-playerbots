@@ -680,14 +680,18 @@ struct RoutePlan
     std::vector<QuestOrder> orders;
     float worth{0.0f};              // the stops' worth, in the circuit's value units
     float minutes{0.0f};            // the walks and the stays
-    RiskInput risk;                 // of the first stop's field
-    std::uint32_t walkCalls{0};     // the route searches it asked
-    std::uint32_t gaps{0};          // far fields the search found no way to
-    std::uint32_t capped{0};        // needs whose far fields the job's searches left unpriced
-    std::uint32_t deadlyFields{0};  // QS16b: field centres priced with a needed row on deadly ground (Route::Plan)
+    RiskInput risk;                 // of the first stop's field (the cells' build); none on nodes (QS24c, DP.23)
+    std::uint32_t walkCalls{0};     // the route searches it asked (on nodes: one per step)
+    std::uint32_t gaps{0};          // far fields the search found no way to; on nodes the needs `unreached` holds
+    std::uint32_t capped{0};        // needs whose far fields the job's searches left unpriced (none on nodes)
+    std::uint32_t deadlyFields{0};  // QS16b: field centres (on nodes: nodes) priced with a needed row on deadly ground
+    // Questing-2 QS24c: the gap `unreached` of the route on nodes (NodeRoute::Plan): the open needs that are not wide
+    // and that no node holds, each quest and objective once, with its count left; empty for the cells' build
+    std::vector<QuestOrderNeed> unreached;
 };
 
-// What builds the route for PlanGoals: GoalRoute.h's over the job's field map
+// What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c; over a field map
+// for the cost bench)
 using RouteBuild = std::function<RoutePlan(Snapshot const&, CircuitContext const&, Model const&, Situation const&)>;
 
 inline bool Finite(RiskInput const& in)

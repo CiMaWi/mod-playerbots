@@ -75,8 +75,9 @@ struct Plan
     // The gap `unreached`: the bot's open needs that are not wide and that no node holds, each quest and objective
     // once, with its count left
     std::vector<QuestOrderNeed> unreached;
-    std::uint32_t searches{0};                                 // one per step
-    TravelRoute::Failure failure{TravelRoute::Failure::None};  // a search failed: the plan is empty
+    std::uint32_t searches{0};  // one per step
+    // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
+    TravelRoute::Failure failure{TravelRoute::Failure::None};
 };
 
 // A candidate as the next stop: its worth per minute of the search's walk and its stay
@@ -217,7 +218,8 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
 // route's (StopRule::HorizonOnly drops this test). Each stop's order ends when its expected needs are done or its stay
 // has passed, and leaving it pays below the next stop's worth per minute (0 at the last). After a stop the log is
 // advanced as the plan expects it; the offers of the needs it changed are computed anew and the needs it opened are
-// listed. A failed search gives an empty plan; no search function gives one too
+// listed. A failed search at the first step gives an empty plan; at a later one the route ends with the stops found,
+// whose walks their own searches priced (QS24c), and names the failure. No search function gives an empty plan
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestIndex const& index,
                   std::span<Need const> needs, Ask const& ask, Search const& search)
 {
@@ -245,6 +247,11 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         }
         if (costs.failure != TravelRoute::Failure::None)
         {
+            if (!plan.stops.empty())
+            {
+                plan.failure = costs.failure;
+                break;
+            }
             Plan failed;
             failed.searches = plan.searches;
             failed.failure = costs.failure;
