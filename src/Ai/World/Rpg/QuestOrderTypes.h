@@ -114,15 +114,17 @@ struct QuestOrder
     QuestOrderWord word{QuestOrderWord::Field};
     QuestOrderEnd end{QuestOrderEnd::Done};
     std::uint32_t mapId{0};
-    float x{0.0f};  // the place: the middle of its cell
+    float x{0.0f};  // the place: the middle of its cell, or its node's point
     float y{0.0f};
-    std::uint64_t cell{0};                 // FieldMap.h's cell key of the place
+    std::uint64_t cell{0};                 // FieldMap.h's cell key of the place (of a node's point: its square)
     std::vector<QuestOrderNeed> expected;  // hand-ins first
     float allowanceYards{0.0f};            // how far off the way and the place the bot works what it finds
     float walkMinutes{0.0f};               // the plan's walk to the place from where the order before it ends
     float minutes{0.0f};                   // the stay: the order ends when it has been at the place this long
     float worthPerMinute{0.0f};            // what the plan expects of the stay
     float leaveBelow{0.0f};                // the worth per minute below which leaving for the next order pays
+    std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
+    float z{0.0f};          // the node point's height
 };
 
 // Whether a refreshed route's order is the running one: the same place and the same word
