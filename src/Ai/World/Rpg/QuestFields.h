@@ -115,6 +115,9 @@ struct NeedPlace
     float x{0.0f};
     float y{0.0f};
     float radius{0.0f};
+    // QS24b: the area's keys among the nodes' targets (AreaPoint's), by which a need no spawn places finds its nodes
+    std::uint32_t trigger{0};
+    std::vector<std::uint64_t> floors{};
 };
 
 // questing-2 QS.24: an item from more source creature kinds than this is a wide need: it brings no place (no node's
@@ -330,7 +333,7 @@ inline std::vector<NeedPlace> PlacesOf(QuestObjective const& objective, std::uin
     std::vector<NeedPlace> places;
     for (AreaPoint const& area : objective.areas)
         if (team >= SIDES || !(area.notTeams & (1u << team)))
-            places.push_back({area.mapId, area.x, area.y, area.radius});
+            places.push_back({area.mapId, area.x, area.y, area.radius, area.trigger, area.floors});
     return places;
 }
 }  // namespace Detail

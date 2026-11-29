@@ -119,7 +119,18 @@ struct AreaPoint
     // are the sides the ender is hostile to
     std::uint32_t ender{0};
     bool enderObject{false};
+    // questing-2 QS24b: the area's keys among the quest targets per node (NodeTargets.h), set where no spawn entry
+    // names the place: an Explore objective's area trigger, and every floored point of a POI area (a node may hold
+    // one of them and not the area's own point)
+    std::uint32_t trigger{0};
+    std::vector<std::uint64_t> floors{};  // FloorKey per point
 };
+
+// An objective floor's key (NodeTargetKind::Floor): the quest, its POI's id and the point's index in it
+inline std::uint64_t FloorKey(std::uint32_t quest, std::uint32_t poi, std::uint32_t point)
+{
+    return static_cast<std::uint64_t>(quest) * 100000 + static_cast<std::uint64_t>(poi) * 100 + point;
+}
 
 // Where an objective's places come from (PLAN 3.1's six); the census counts objectives by it
 enum class PlaceFrom : std::uint8_t
@@ -883,6 +894,8 @@ private:
                 areas.push_back(Detail::AreaOf(
                     poi.mapId, members, [&poi](std::uint32_t i)
                     { return std::make_tuple(poi.points[i].first, poi.points[i].second, poi.floors[i]); }));
+                for (std::uint32_t const i : members)
+                    areas.back().floors.push_back(FloorKey(questId, poi.poiId, i));
             }
             Detail::KeepLargest(areas);
             return areas;
@@ -899,6 +912,7 @@ private:
                                              POI_NONE,
                                              {{trigger.mapId, trigger.x, trigger.y, trigger.z, trigger.radius, 1}}});
                 quest->objectives.back().placeFrom = PlaceFrom::Trigger;
+                quest->objectives.back().areas.front().trigger = trigger.triggerId;
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 

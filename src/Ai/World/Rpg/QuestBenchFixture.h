@@ -32,7 +32,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 2;           // 2: a field spawn's guid (QS23)
+constexpr std::uint32_t FORMAT = 3;           // 3: an objective area's trigger and floor keys (QS24b)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -47,7 +47,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<AreaPoint> S>
 void Fields(Io& io, S& s)
 {
-    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject);
+    io(s.mapId, s.x, s.y, s.z, s.radius, s.points, s.need, s.notTeams, s.ender, s.enderObject, s.trigger, s.floors);
 }
 
 template <typename Io, Is<TalkCredit> S>

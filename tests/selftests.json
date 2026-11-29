@@ -798,6 +798,16 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "node-route-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "seed=\\d+ worlds=\\d+[\\s\\S]*\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-sources-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
