@@ -6,8 +6,9 @@
 
 // Standalone check of the lifecycle rules (src/Bot/LifecycleRules.h): one case per cell of the table of events by
 // kind of random bot (the consolidation plan's bot-kind design, 4.1, plus upstream's bot), the eight console commands
-// for each kind, creation due for a new character, a bot made at a level and an established bot, and the kind by its
-// inputs.
+// for each kind, creation due for a new character, a bot made at a level and an established bot, the creation step
+// by the character's origin (stream, replacement, made at level, startup fill: global progression GP14), and the kind
+// by its inputs.
 #include <iostream>
 #include <string>
 
@@ -155,50 +156,96 @@ void CheckCreation()
     auto const outcome = [](bool due)
     { return LifecycleRules::WhenDue(LifecycleRules::Kind::Persistent, LifecycleRules::Event::Randomize, due, false); };
     // marked made_at_level, 2 h played: the mark is dropped (a decision row), no creation, at once
-    Check(CreationStepOf(false, true, 7200) == CreationStep::DropMark, "WU35: a played marked bot drops its mark");
+    Check(CreationStepOf(false, true, false, 7200) == CreationStep::DropMark,
+          "WU35: a played marked bot drops its mark");
     Check(outcome(LifecycleRules::CreationDue(false, true, 7200)) == LifecycleRules::Outcome::None,
           "WU35: no Creation for a played character with the mark");
-    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, 7200), true), "WU35: the drop does not wait");
+    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, false, 7200), true), "WU35: the drop does not wait");
     // created 10 min ago, the randomize event run out: the created mark holds, whatever the played time
-    Check(CreationStepOf(true, false, 600) == CreationStep::None, "WU35: a created bot is not created again");
+    Check(CreationStepOf(true, false, false, 600) == CreationStep::None, "WU35: a created bot is not created again");
     Check(outcome(LifecycleRules::CreationDue(true, false, 600)) == LifecycleRules::Outcome::None,
           "WU35: no Creation for a created one");
-    Check(CreationStepOf(true, true, 0) == CreationStep::None, "WU35: a created bot's stale mark creates nothing");
+    Check(CreationStepOf(true, true, false, 0) == CreationStep::None,
+          "WU35: a created bot's stale mark creates nothing");
     // no mark, played time under an hour after hours of play (lost played time): the created mark holds
     Check(!LifecycleRules::CreationDue(true, false, 1200), "WU35: lost played time does not create a created bot");
     // a played character without the mark: nothing
-    Check(CreationStepOf(false, false, 7200) == CreationStep::None, "WU35: a played unmarked bot: nothing");
+    Check(CreationStepOf(false, false, false, 7200) == CreationStep::None, "WU35: a played unmarked bot: nothing");
     Check(outcome(LifecycleRules::CreationDue(false, false, 7200)) == LifecycleRules::Outcome::None,
           "WU35: no Creation for a played character without the mark");
     // an unplayed marked bot: Creation at once (before IsBusy and the randomize event)
-    Check(CreationStepOf(false, true, 0) == CreationStep::Create, "WU35: an unplayed marked bot is created");
+    Check(CreationStepOf(false, true, false, 0) == CreationStep::Create, "WU35: an unplayed marked bot is created");
     Check(outcome(LifecycleRules::CreationDue(false, true, 0)) == LifecycleRules::Outcome::Creation,
           "WU35: Creation for an unplayed marked one");
-    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, 0), true), "WU35: its creation does not wait");
+    Check(LifecycleRules::StepsAtOnce(CreationStepOf(false, true, false, 0), true), "WU35: its creation does not wait");
     // an unmarked new character waits for an idle pass (the held test bots are left alone)
-    Check(!LifecycleRules::StepsAtOnce(CreationStepOf(false, false, 0), false), "WU35: an unmarked creation waits");
+    Check(!LifecycleRules::StepsAtOnce(CreationStepOf(false, false, false, 0), false),
+          "WU35: an unmarked creation waits");
 
-    // Invariant over every input: a creation only for a bot without the created mark and under an hour played; a
-    // dropped mark only for a marked, played, uncreated bot; nothing at once without the mark; the factory's
-    // incremental randomize of a keeper only where the manager would create it
+    // Invariant over every input: a creation only for a bot without the created mark, without the as_player mark and
+    // under an hour played; a dropped mark only for a marked, played, uncreated bot; the created mark alone only for
+    // an uncreated as_player bot; nothing at once without a mark; the factory's incremental randomize of a keeper only
+    // where the manager would create it
     uint32_t const playedValues[] = {0, 1, 599, 3599, 3600, 3601, 7200, 45756, 500000};
     bool invariant = true;
+    bool asPlayerNeverCreates = true;
     for (bool created : {false, true})
         for (bool marked : {false, true})
-            for (uint32_t played : playedValues)
-            {
-                CreationStep const step = CreationStepOf(created, marked, played);
-                if (step == CreationStep::Create && (created || played >= 3600))
-                    invariant = false;
-                if (step == CreationStep::DropMark && (created || !marked || played < 3600))
-                    invariant = false;
-                if (LifecycleRules::StepsAtOnce(step, marked) && !marked)
-                    invariant = false;
-                bool const factory = LifecycleRules::RandomizeAllowed(false, true, created, played);
-                if (factory != (CreationStepOf(created, false, played) == CreationStep::Create))
-                    invariant = false;
-            }
-    Check(invariant, "WU35: creation happens once (every created, mark and played input)");
+            for (bool asPlayer : {false, true})
+                for (uint32_t played : playedValues)
+                {
+                    CreationStep const step = CreationStepOf(created, marked, asPlayer, played);
+                    if (step == CreationStep::Create && (created || asPlayer || played >= 3600))
+                        invariant = false;
+                    if (step == CreationStep::DropMark && (created || !marked || asPlayer || played < 3600))
+                        invariant = false;
+                    if (step == CreationStep::AsPlayer && (created || !asPlayer))
+                        invariant = false;
+                    if (asPlayer && step == CreationStep::Create)
+                        asPlayerNeverCreates = false;
+                    if (LifecycleRules::StepsAtOnce(step, marked) && !marked && !asPlayer)
+                        invariant = false;
+                    bool const factory = LifecycleRules::RandomizeAllowed(false, true, created, played);
+                    if (factory != (CreationStepOf(created, false, false, played) == CreationStep::Create))
+                        invariant = false;
+                }
+    Check(invariant, "WU35: creation happens once (every created, mark, as_player and played input)");
+    Check(asPlayerNeverCreates, "GP14: an as_player bot never gets the factory's creation (any created, played)");
+}
+
+// GP14: one case per origin of a persistent bot's character, its marks as set at the save, then its first manager
+// pass at no played time, after an hour of play before the pass (a stop, a long first session), and once created
+void CheckOrigin()
+{
+    using LifecycleRules::CreationStep;
+    using LifecycleRules::CreationStepOf;
+    using LifecycleRules::Origin;
+    struct OriginCase
+    {
+        Origin origin;
+        char const* name;
+        CreationStep first;   // at the first pass, no played time
+        CreationStep played;  // at the first pass after an hour played
+        bool atOnce;          // the first pass's step does not wait for an idle bot
+    };
+    OriginCase const cases[] = {
+        {Origin::Stream, "stream", CreationStep::AsPlayer, CreationStep::AsPlayer, true},
+        {Origin::Replacement, "replacement", CreationStep::AsPlayer, CreationStep::AsPlayer, true},
+        {Origin::Resize, "made at level", CreationStep::Create, CreationStep::DropMark, true},
+        {Origin::StartupFill, "startup fill", CreationStep::Create, CreationStep::None, false},
+    };
+    for (OriginCase const& c : cases)
+    {
+        bool const madeAtLevel = LifecycleRules::MarksMadeAtLevel(c.origin);
+        bool const asPlayer = LifecycleRules::MarksAsPlayer(c.origin);
+        std::string const name = std::string("GP14 origin ") + c.name;
+        CreationStep const first = CreationStepOf(false, madeAtLevel, asPlayer, 0);
+        Check(first == c.first, name + ": its first pass");
+        Check(CreationStepOf(false, madeAtLevel, asPlayer, 3600) == c.played, name + ": its first pass after an hour");
+        Check(LifecycleRules::StepsAtOnce(first, madeAtLevel) == c.atOnce, name + ": the first step's wait");
+        Check(CreationStepOf(true, madeAtLevel, asPlayer, 0) == CreationStep::None, name + ": once created, nothing");
+        Check(!(madeAtLevel && asPlayer), name + ": one mark at most");
+    }
 }
 
 void CheckRandomizeAllowed()
@@ -230,6 +277,7 @@ int main()
     CheckTable();
     CheckConsole();
     CheckCreation();
+    CheckOrigin();
     CheckRandomizeAllowed();
     CheckKind();
 

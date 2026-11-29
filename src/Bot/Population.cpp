@@ -28,6 +28,7 @@
 #include "GameTime.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
+#include "LifecycleRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -766,6 +767,8 @@ void CreateOwedBots(Retire& retire, uint32 now)
             continue;
         }
 
+        // GP14: the replacement starts as a player's character (its mark at once: a stop before its confirm keeps it)
+        sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Replacement);
         uint32 const ms = GetMSTimeDiffToNow(start);
         ++retire.made;
         retire.createMsTotal += ms;
@@ -830,7 +833,7 @@ Stream& GetStream()
 // WL.14's shares. Deletes are complete (BotStores::Delete) and take offline unprotected bots of the ranges most over
 // their share; additions are the factory's new characters at a level of the ranges most under it, on free character
 // slots of the bot accounts, and their first randomize is a full one at that level
-// (RandomPlayerbotMgr::MarkMadeAtLevel), which gives the starting history. Existing bots keep their levels.
+// (RandomPlayerbotMgr::MarkOrigin), which gives the starting history. Existing bots keep their levels.
 constexpr uint32 ResizeDeletesPerTick = 5;         // the core's delete runs a few synchronous mail queries
 constexpr uint32 ResizeCreatesPerTick = 2;         // the factory's name pick runs up to two synchronous queries
 constexpr uint32 ResizeCharactersPerAccount = 10;  // the startup factory's limit per account
@@ -1242,7 +1245,7 @@ void ResizeCreateTick(Resize& resize)
             continue;
         }
 
-        sRandomPlayerbotMgr.MarkMadeAtLevel(made.guid);
+        sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Resize);
         StartResizeConfirm(resize, made.guid, slot.account);
         --slot.free;
         ++resize.classCounts[classId];
@@ -1523,7 +1526,8 @@ void StartStreamSlots(Stream& stream)
 }
 
 // The owed bot: the pair furthest below its share whose start area has room, made by the startup factory at its
-// class's start level on the slot's account (not marked made at a level), timed; then its confirm
+// class's start level on the slot's account (marked as_player: it starts as a player's character, GP14), timed;
+// then its confirm
 void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint32 now)
 {
     uint32 const account = stream.account;
@@ -1549,6 +1553,8 @@ void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint3
         return;
     }
 
+    // GP14: the stream's bot starts as a player's character (its mark at once: a stop before its confirm keeps it)
+    sRandomPlayerbotMgr.MarkOrigin(made.guid, LifecycleRules::Origin::Stream);
     uint32 const ms = GetMSTimeDiffToNow(start);
     stream.owed = false;
     ++stream.created;
