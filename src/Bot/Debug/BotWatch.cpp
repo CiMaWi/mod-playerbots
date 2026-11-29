@@ -31,6 +31,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestFields.h"
@@ -38,6 +39,7 @@
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "StringFormat.h"
+#include "TestPlayer.h"
 #include "Timer.h"
 #include "WatchChoice.h"
 #include "World.h"
@@ -579,6 +581,17 @@ bool Fresh(Player* bot)
     return true;
 }
 
+// A person who may watch: a client's player or the headless test player, without bot AI and not of a random-bot
+// account. A bot is in the world for a few ticks before its PlayerbotAI is attached (OnBotLoginOperation, after this
+// hook), and has no client then
+bool IsPerson(Player* player)
+{
+    WorldSession* const session = player ? player->GetSession() : nullptr;
+    return session && IsRealPlayer(player) &&
+           (session->HasClient() || TestPlayerMgr::Instance().IsTestPlayer(player)) &&
+           !sPlayerbotAIConfig.IsInRandomAccountList(session->GetAccountId());
+}
+
 std::vector<Player*> Watchers()
 {
     std::vector<Player*> watchers;
@@ -586,7 +599,7 @@ std::vector<Player*> Watchers()
     for (auto const& pair : ObjectAccessor::GetPlayers())
     {
         Player* player = pair.second;
-        if (IsRealPlayer(player) && player->IsInWorld() && !player->IsBeingTeleported() && player->GetSession())
+        if (player && player->IsInWorld() && !player->IsBeingTeleported() && IsPerson(player))
             watchers.push_back(player);
     }
     return watchers;
@@ -822,7 +835,7 @@ bool BotWatch::HandleNextCommand(ChatHandler* handler, char const* args)
     else if (session)
         watcher = session->GetPlayer();
 
-    if (!watcher || !IsRealPlayer(watcher))
+    if (!watcher || !IsPerson(watcher))
     {
         handler->PSendSysMessage("WATCH: next: no player {}in the world", who.empty() ? "" : who + " ");
         return true;
