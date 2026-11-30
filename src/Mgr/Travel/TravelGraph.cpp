@@ -307,22 +307,28 @@ void TravelGraph::Load()
     std::unordered_map<uint32, StopPlace> places;
     // The outdoor flag (navigation G91, WT72) comes with a guarded update: a database without the column loads as if
     // every node had no answer (NULL)
+    // The kind column (pathing PA117b) is required (PlayerbotsRequiredTables.h): the start refuses a database without
+    // it
     bool const hasOutdoor = bool(PlayerbotsDatabase.Query("SHOW COLUMNS FROM playerbots_travelnode LIKE 'outdoor'"));
-    if (QueryResult result =
-            PlayerbotsDatabase.Query(hasOutdoor ? "SELECT id, name, map_id, x, y, z, outdoor FROM playerbots_travelnode"
-                                                : "SELECT id, name, map_id, x, y, z, NULL FROM playerbots_travelnode"))
+    if (QueryResult result = PlayerbotsDatabase.Query(
+            hasOutdoor ? "SELECT id, name, map_id, x, y, z, outdoor, kind FROM playerbots_travelnode"
+                       : "SELECT id, name, map_id, x, y, z, NULL, kind FROM playerbots_travelnode"))
     {
         do
         {
             Field* fields = result->Fetch();
             int8 const outdoor = fields[6].IsNull() ? int8(-1) : (fields[6].Get<uint8>() ? int8(1) : int8(0));
             builder.AddNode(fields[0].Get<uint32>(), fields[1].Get<std::string>(), fields[2].Get<uint32>(),
-                            fields[3].Get<float>(), fields[4].Get<float>(), fields[5].Get<float>(), outdoor);
+                            fields[3].Get<float>(), fields[4].Get<float>(), fields[5].Get<float>(), outdoor,
+                            fields[7].Get<std::string>());
             places[fields[0].Get<uint32>()] = {fields[2].Get<uint32>(), fields[3].Get<float>(), fields[4].Get<float>(),
                                                fields[5].Get<float>()};
             ++rows[0];
         } while (result->NextRow());
     }
+    // The graph round's name (pathing PA117b): one row from the graph build's node file; none loads as an empty name
+    if (QueryResult result = PlayerbotsDatabase.Query("SELECT name FROM playerbots_travelnode_round LIMIT 1"))
+        builder.SetRound(result->Fetch()[0].Get<std::string>());
 
     // The vessels' stored crossings (WT70c, WT.53), after the nodes and before the links that meet them. A row measured
     // on another model than the object template's is not loaded; a ship's or zeppelin's stop takes its window from the
@@ -511,6 +517,11 @@ void TravelGraph::Load()
     LOG_INFO("playerbots", "[Route] travel graph: {} nodes, {} links, {} points loaded in {} ms, {:.1f} MB",
              _stats.nodes, _stats.links, _stats.points, loadMs,
              static_cast<double>(_stats.memoryBytes) / (1024.0 * 1024.0));
+    LOG_INFO("playerbots", "[Route] {}", NodeKindsLine(_stats, _round));
+    if (_stats.unknownNodeKinds)
+        LOG_WARN("playerbots",
+                 "[Route] travel graph kinds: {} nodes have a kind word that names no kind (loaded as old)",
+                 _stats.unknownNodeKinds);
     LOG_INFO(
         "playerbots",
         "[Route] travel graph rows read: {} nodes, {} links, {} points; largest path chunk {} rows; {} links "
@@ -576,6 +587,7 @@ bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/
         stats.nodes, stats.links, stats.linksByType[1], stats.linksByType[2], stats.linksByType[3],
         stats.waitPointLinks, stats.linksByType[4], stats.linksByType[6], stats.linksByType[7], stats.points,
         static_cast<double>(stats.memoryBytes) / (1024.0 * 1024.0), stats.loadMs, stats.peakChunkRows);
+    handler->PSendSysMessage("ROUTE status: {}", NodeKindsLine(stats, graph.RoundName()));
     handler->PSendSysMessage("{}", TravelRoute::RouteServiceStatus());
     return true;
 }

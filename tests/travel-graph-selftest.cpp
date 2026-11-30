@@ -719,6 +719,113 @@ std::uint32_t LockChecks(std::filesystem::path const& root, std::filesystem::pat
     return checks;
 }
 
+// The node kind and the graph round (pathing PA117b): the builder maps the column's words, an unknown word and a
+// missing column load as `old`; the SQL reader takes the ninth value and the round row of a graph build's node file
+// (and not as a node row), and a file without either loads every node as `old` with no round
+std::uint32_t KindChecks(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, char const* what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back(std::string("kinds: ") + what);
+    };
+
+    std::string error;
+    TravelGraphBuilder builder;
+    builder.AddNode(1, "Target trainer 3", 0, 0.0f, 0.0f, 0.0f, 1, "npc");
+    builder.AddNode(2, "Quest a", 0, 70.0f, 0.0f, 0.0f, -1, "quest");
+    builder.AddNode(3, "Scaffold Cars", 0, 140.0f, 0.0f, 0.0f, 1, "lift");
+    builder.AddNode(4, "n", 0, 210.0f, 0.0f, 0.0f, 0, "nonsense");
+    builder.AddNode(5, "n", 0, 280.0f, 0.0f, 0.0f);
+    builder.SetRound("merged-test");
+    builder.AddLink(Walk(1, 2));
+    check(builder.EndLinks(error), "a graph with kinds ends its links");
+    builder.AddPoint(1, 2, 0, 0, 0.0f, 0.0f, 0.0f);
+    TravelGraph graph;
+    check(builder.Finish(graph, error), "a graph with kinds finishes");
+    graph.Publish(0, 0);
+    TravelGraphStats const& stats = graph.Stats();
+    auto const kindOf = [&graph](std::uint32_t id) { return graph.GetNode(graph.IndexOfId(id)).kind; };
+    check(kindOf(1) == TravelNodeKind::Npc && kindOf(2) == TravelNodeKind::Quest && kindOf(3) == TravelNodeKind::Lift,
+          "the column's words name their kinds");
+    check(kindOf(4) == TravelNodeKind::Old && kindOf(5) == TravelNodeKind::Old && stats.unknownNodeKinds == 1,
+          "an unknown word and a missing column load as old; the unknown word is counted");
+    check(stats.nodesByKind[0] == 2 && stats.nodesByKind[1] == 1 && stats.nodesByKind[3] == 1 &&
+              stats.nodesByKind[8] == 1,
+          "nodes counted by kind");
+    check(graph.GetNode(graph.IndexOfId(1)).outdoor == 1 && graph.GetNode(graph.IndexOfId(4)).outdoor == 0,
+          "the outdoor flag stays beside the kind");
+    check(NodeKindsLine(stats, graph.RoundName()) ==
+              "travel graph kinds: old 2, quest 1, hub 0, npc 1, natural 0, road 0, flight 0, transport 0, lift 1; "
+              "round merged-test",
+          "the kinds line and the round");
+    check(NodeKindsLine(stats, "").find("; round -") != std::string::npos, "no round reads as -");
+    for (std::size_t index = 0; index < TRAVEL_NODE_KINDS; ++index)
+    {
+        TravelNodeKind kind = TravelNodeKind::Lift;
+        check(ParseTravelNodeKind(TRAVEL_NODE_KIND_WORDS[index], kind) && static_cast<std::size_t>(kind) == index,
+              "every word parses to its own kind");
+    }
+
+    // Two graph directories of three files: a graph build's node file with the kind and the round row, and one with
+    // neither (the landed builds)
+    std::filesystem::path const dir =
+        std::filesystem::temp_directory_path() /
+        ("travel-graph-kinds-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    auto const write = [](std::filesystem::path const& file, std::string const& text)
+    {
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    std::string const links =
+        "DELETE FROM `playerbots_travelnode_link`;\n"
+        "INSERT INTO `playerbots_travelnode_link` (`node_id`, `to_node_id`, `type`, `object`, "
+        "`distance`, `swim_distance`, `extra_cost`, `calculated`, `max_creature_0`, "
+        "`max_creature_1`, `max_creature_2`) VALUES\n"
+        "(1,2,1,0,70,0,0,1,0,0,0),\n(2,1,1,0,70,0,0,1,0,0,0);\n";
+    std::string const points =
+        "DELETE FROM `playerbots_travelnode_path`;\n"
+        "INSERT INTO `playerbots_travelnode_path` (`node_id`, `to_node_id`, `nr`, `map_id`, "
+        "`x`, `y`, `z`) VALUES\n(1,2,0,0,0,0,0),\n(2,1,0,0,70,0,0);\n";
+    for (bool const kinded : {true, false})
+    {
+        std::filesystem::path const graphDir = dir / (kinded ? "kinded" : "plain");
+        std::string nodes =
+            "DELETE FROM `playerbots_travelnode`;\nINSERT INTO `playerbots_travelnode` (`id`, `name`, "
+            "`map_id`, `x`, `y`, `z`, `linked`, `outdoor`";
+        nodes += kinded ? ", `kind`) VALUES\n(1,'Target vendor 7',0,0,0,0,1,1,'npc'),\n"
+                          "(2,'Quest b',0,70,0,0,1,NULL,'quest');\n"
+                          "DELETE FROM `playerbots_travelnode_round`;\n"
+                          "INSERT INTO `playerbots_travelnode_round` (`name`) VALUES ('merged-sql');\n"
+                        : ") VALUES\n(1,'Target vendor 7',0,0,0,0,1,1),\n(2,'Quest b',0,70,0,0,1,NULL);\n";
+        write(graphDir / "2026_01_01_00_playerbots_travelnode_t.sql", nodes);
+        write(graphDir / "2026_01_01_01_playerbots_travelnode_link_t.sql", links);
+        write(graphDir / "2026_01_01_02_playerbots_travelnode_path_t.sql", points);
+        TravelGraph read;
+        TravelGraphSql::LoadInfo info;
+        bool const loaded = TravelGraphSql::Load(".", {}, read, info, error, graphDir);
+        check(loaded && info.rows[0] == 2, kinded ? "a kinded node file loads two nodes (the round row is none)"
+                                                  : "a node file without the kind loads two nodes");
+        if (!loaded)
+            continue;
+        TravelNodeKind const first = read.GetNode(read.IndexOfId(1)).kind;
+        TravelNodeKind const second = read.GetNode(read.IndexOfId(2)).kind;
+        if (kinded)
+            check(first == TravelNodeKind::Npc && second == TravelNodeKind::Quest && read.RoundName() == "merged-sql" &&
+                      !read.Stats().unknownNodeKinds,
+                  "the SQL reader takes the ninth value as the kind and the round row as the round");
+        else
+            check(first == TravelNodeKind::Old && second == TravelNodeKind::Old && read.RoundName().empty() &&
+                      read.Stats().nodesByKind[0] == 2,
+                  "without the column every node is old and the round is empty");
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    return checks;
+}
+
 // The process's set: filled before the first read, never after
 std::uint32_t ProcessChecks(std::vector<std::string>& failures)
 {
@@ -759,6 +866,7 @@ int main(int argc, char** argv)
     std::cout << "rows read: " << rows[0] << " nodes, " << rows[1] << " links, " << rows[2] << " points\n";
     std::cout << "graph: " << stats.nodes << " nodes, " << stats.links << " links, " << stats.points << " points, "
               << static_cast<double>(stats.memoryBytes) / (1024.0 * 1024.0) << " MB, parsed in " << loadMs << " ms\n";
+    std::cout << NodeKindsLine(stats, graph.RoundName()) << "\n";
 
     // The loader's lines (the server logs the same text; offline: no display check, no stop windows)
     std::cout << CrossingLoadLine(stats.crossings) << " (" << info.crossingRows << " table rows read)\n";
@@ -770,7 +878,8 @@ int main(int argc, char** argv)
     auto const routeStart = std::chrono::steady_clock::now();
     std::uint32_t const checks = graph.Selftest(failures, notes) + BuilderChecks(failures) + JumpChecks(failures) +
                                  CrossingChecks(failures) + LockBuilderChecks(failures) +
-                                 LockChecks(root, graphDir, graph, failures, notes) + ProcessChecks(failures);
+                                 LockChecks(root, graphDir, graph, failures, notes) + KindChecks(failures) +
+                                 ProcessChecks(failures);
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - routeStart).count();
     for (std::string const& note : notes)

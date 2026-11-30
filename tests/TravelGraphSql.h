@@ -218,11 +218,17 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
                                  [&builder](std::vector<std::string> const& v)
                                  {
                                      // The dated update's rows carry the outdoor flag as an eighth value (NULL = none)
+                                     // and a graph build's rows the kind as a ninth (pathing PA117b; none = `old`)
                                      std::int8_t const outdoor = v.size() > 7 && v[7] != "NULL"
                                                                      ? (U(v[7]) ? std::int8_t(1) : std::int8_t(0))
                                                                      : std::int8_t(-1);
-                                     builder.AddNode(U(v[0]), v[1], U(v[2]), F(v[3]), F(v[4]), F(v[5]), outdoor);
+                                     builder.AddNode(U(v[0]), v[1], U(v[2]), F(v[3]), F(v[4]), F(v[5]), outdoor,
+                                                     v.size() > 8 ? std::string_view(v[8]) : std::string_view());
                                  });
+    // The graph round's row comes in the node file, after the node rows: the files that set the node table set it
+    for (auto const& file : files("playerbots_travelnode"))
+        ReadRows(file, "playerbots_travelnode_round",
+                 [&builder](std::vector<std::string> const& v) { builder.SetRound(v[0]); });
     // The vessels' stored crossings (WT70c): no object templates here to check a row's display id against (v[2]), and
     // no core to read a stop's window from
     for (auto const& file : files("playerbots_travelnode_crossing"))

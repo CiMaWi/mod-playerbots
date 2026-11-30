@@ -49,6 +49,11 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
            static_cast<std::size_t>(std::count_if(_links.begin(), _links.end(), IsWaitPointLink)), "wait-point links");
     expect(_stats.skippedLinks, 0, "skipped links");
     expect(_stats.orphanPoints, 0, "points without a link");
+    std::size_t kinded = 0;
+    for (std::uint32_t const count : _stats.nodesByKind)
+        kinded += count;
+    expect(kinded, _nodes.size(), "nodes by kind");
+    expect(_stats.unknownNodeKinds, 0, "nodes whose kind word names no kind");
 
     // 2. Per-node link ranges: contiguous, sorted by target, in range, no link to itself; point ranges disjoint
     std::size_t badLinks = 0;
