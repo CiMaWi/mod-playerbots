@@ -285,6 +285,8 @@ inline char const* LegDoneSource(LegType type)
             return "leg_done:fly";
         case LegType::StaticPortal:
             return "leg_done:static_portal";
+        case LegType::Teleport:
+            return "leg_done:teleport";
     }
     return "leg_done:?";
 }

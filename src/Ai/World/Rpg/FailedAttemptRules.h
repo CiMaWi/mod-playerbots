@@ -42,7 +42,8 @@ enum class Kind : std::uint8_t
 enum class Way : std::uint8_t
 {
     Flying,
-    Hearthstone
+    Hearthstone,
+    ClassTeleport  // a class teleport (TravelRoute::CLASS_TELEPORTS): every one the bot knows
 };
 
 struct Key

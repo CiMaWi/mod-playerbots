@@ -1146,8 +1146,12 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
     // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
     // hearthstone is a leg while its stone is in the bags and it is ready or cooling for at most the wait cap (the
-    // search); not while the record refuses it (a hearth leg failed)
-    snapshot.hasHearthstone = snapshot.hasHearthstone && TestConstraints::HearthAllowed(botAI->testConstraints);
+    // search); not while the record refuses it (a hearth leg failed). A class teleport the bot knows likewise
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+    {
+        snapshot.hasHearthstone = false;
+        snapshot.teleports.clear();
+    }
     snapshot.allowTransport = true;
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
         snapshot.knownTaxi.fill(0);
@@ -1223,12 +1227,13 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
         LOG_DEBUG("playerbots",
                   "[Route] {} has no route: {} from ({}, {:.0f}, {:.0f}, {:.0f}) to ({}, {:.0f}, {:.0f}, {:.0f}), "
                   "replans {}; start nodes {}, goal nodes {}, expanded {}, refused walks {}, places {}, links {}, "
-                  "takeoffs {}, flying {}, hearth {}, no takeoff here {}",
+                  "takeoffs {}, flying {}, hearth {}, teleport {}, no takeoff here {}",
                   bot->GetName(), TravelRoute::FailureWord(route.failure), bot->GetMapId(), bot->GetPositionX(),
                   bot->GetPositionY(), bot->GetPositionZ(), data.dest.GetMapId(), data.dest.GetPositionX(),
                   data.dest.GetPositionY(), data.dest.GetPositionZ(), data.trip.replans, counts.startNodes,
                   counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
-                  counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.noTakeoffHere);
+                  counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.teleportRefused,
+                  counts.noTakeoffHere);
         // A trip refused at its first ask has its goal too (PA56): its start decision, 0 s and no legs
         if (TravelLegs::TakeStartRows(data.trip, false).goal)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start",

@@ -286,8 +286,8 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
         if (!check(found.ok, std::string(route.label) + ": no route"))
             continue;
 
-        static constexpr char const* LEG_NAMES[] = {"walk",   "portal", "flight",       "transport",
-                                                    "hearth", "fly",    "static portal"};
+        static constexpr char const* LEG_NAMES[] = {"walk",   "portal", "flight",        "transport",
+                                                    "hearth", "fly",    "static portal", "teleport"};
         auto const wanted = [&route]()
         {
             switch (route.mustUse)
@@ -304,8 +304,8 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
                     return TravelRoute::LegType::Walk;
             }
         }();
-        std::uint32_t legs[7]{};
-        float legSeconds[7]{};
+        std::uint32_t legs[8]{};
+        float legSeconds[8]{};
         bool usedObject = !route.mustObject;
         std::string chain;
         float sum = 0.0f;

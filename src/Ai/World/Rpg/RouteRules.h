@@ -45,10 +45,15 @@
 //   it is that much shorter than the best route without it, as a flight's fare is weighed (FareSeconds). Only from
 //   the start: using it later arrives no earlier (max(cooldown, t) + 10 s is never less than cooldown + 10 s)
 //   A cooldown above HEARTH_WAIT_CAP_MS (3 min) is no edge: the follower never waits that long
+// - class teleport (PA117g): a spell of the bot's class that carries it to one place (CLASS_TELEPORTS; the place is the
+//   core's spell_target_position), its cast plus the remaining cooldown, from the bot's position to that place, which
+//   joins its END_NODES nearest nodes as the bind point does. Only from the start, as the hearthstone; no worth: a
+//   spell without the stone's long cooldown keeps nothing for later. A cooldown above HEARTH_WAIT_CAP_MS is no edge
 // - an edge flagged by Stuck events costs Params::stuckPenalty times more, and is skipped after STUCK_SKIP_FLAGS
 // - the request's refused entries (Refusals: the live entries of the bot's record of failed attempts and the
 //   search's own closures) leave out what failed: a graph link (either way), a walk off the graph (both ends within
-//   SAME_WALK_YARDS), a graph node within PLACE_YARDS of a refused place as a start or goal node, the hearthstone
+//   SAME_WALK_YARDS), a graph node within PLACE_YARDS of a refused place as a start or goal node, the hearthstone,
+//   the class teleports
 // - fly (own flying mount, WU10, WT61b): for a bot that may fly on the goal's map, not refused flying, edges from
 //   every vertex there that may take off to the goal and to the nodes nearest it that may land (FLY_EDGES_PER_NODE at
 //   most), their straight yards at the bot's air speed plus FLY_OVERHEAD_SECONDS. With flight maps a takeoff or a
@@ -61,7 +66,8 @@
 // link or its fly edge's ends and the search runs again, at most FLY_TRIES times, then once with flying closed
 //
 // Without a goal (CostsFrom; questing QS20, QS.17) the same search gives the bot's seconds to every graph node within
-// a bound: the start's join with its retry, the hearthstone, the links, the fare budget and the refusals as a trip
+// a bound: the start's join with its retry, the hearthstone, the class teleports, the links, the fare budget and the
+// refusals as a trip
 // has them. What a goal brings is not in it: the fly edges, the direct walk, the estimate and the goal's side of the
 // retry. A bot that may fly is priced over the ground and the graph's air links
 
@@ -97,7 +103,7 @@ constexpr float DIRECT_YARDS = 100.0f;          // start and goal this close on 
 constexpr float SAME_WALK_YARDS = 10.0f;        // a walk off the graph with both ends this close to a refused one's
 constexpr float HEARTH_CAST_SECONDS = 10.0f;    // the hearthstone's cast
 constexpr float HEARTH_WORTH_SECONDS = 300.0f;  // a ready hearthstone's worth: the route time its use must save
-constexpr std::uint32_t HEARTH_WAIT_CAP_MS = 3 * 60 * 1000;  // a cooldown longer than this is no hearth edge
+constexpr std::uint32_t HEARTH_WAIT_CAP_MS = 3 * 60 * 1000;  // a longer cooldown: no hearth or class teleport edge
 constexpr float FLIGHT_BOARDING_SECONDS = 5.0f;              // talking to the flight master, mounting and landing
 constexpr float FULL_PURSE_SECONDS = 3600.0f;  // at thrift 100, a fare of all one's money weighs an hour of travel
 // A route answer's life from its request: the service keeps it, the follower waits for it and applies it this long
@@ -132,6 +138,24 @@ inline float Distance(Point const& a, Point const& b)
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// A class's teleport a route may take (PA117g): the class (the core's Classes) and its spell. The core gives where it
+// lands and its cast (RouteService.cpp, ClassTeleports)
+struct ClassTeleportSpell
+{
+    std::uint8_t classId;
+    std::uint32_t spell;
+};
+constexpr std::array<ClassTeleportSpell, 1> CLASS_TELEPORTS{{{11, 18960}}};  // the druid's (CLASS_DRUID 11)
+
+// A class teleport the bot knows, filled from the core: where it lands, its cast and its cooldown left
+struct Teleport
+{
+    std::uint32_t spell{0};
+    Point to;
+    float castSeconds{0.0f};
+    std::uint32_t cooldownMs{0};  // 0 = ready
+};
+
 // A walk off the graph (start to goal, to or from an end's nearest nodes, bind point to goal) is proposed by distance
 // alone and priced as a run over it: the search has no navmesh. The bot's map thread probes such a walk on the navmesh
 // when it starts it (TravelWalk::ProbePiece, WT56); a refused one fails its leg at once, and the replan leaves it out
@@ -151,6 +175,7 @@ struct Snapshot
     bool hasHearthstone{false};         // no hearthstone item, no hearth edge
     Point hearth;                       // the bind point
     std::uint32_t hearthCooldownMs{0};  // 0 = ready
+    std::vector<Teleport> teleports;    // the class teleports the bot knows (CLASS_TELEPORTS): an edge each
     float runSpeed{7.0f};               // yd/s, the mount's speed folded in when mounted
     float swimSpeed{4.72f};
     bool mounted{false};
@@ -245,13 +270,15 @@ inline void RefuseWalk(Request& request, Point const& from, Point const& to)
     request.refused.push_back(entry);
 }
 
-inline void RefuseFlying(Request& request)
+inline void RefuseWay(Request& request, FailedAttempts::Way way)
 {
     FailedAttempts::Entry entry;
     entry.key.kind = FailedAttempts::Kind::Way;
-    entry.key.way = FailedAttempts::Way::Flying;
+    entry.key.way = way;
     request.refused.push_back(entry);
 }
+
+inline void RefuseFlying(Request& request) { RefuseWay(request, FailedAttempts::Way::Flying); }
 
 inline Point RefusedPoint(WorldTravel::SightPoint const& at) { return {at.MapId, at.X, at.Y, at.Z}; }
 
@@ -268,8 +295,9 @@ struct Refusals
     // Other places (a goal without a route, a local piece's place, an inn that did not bind): no start or goal node
     // within PLACE_YARDS. A spot the bot stood at off the mesh is GoTo's (no trip starts there)
     std::vector<Point> places;
-    bool flying{false};  // a fly leg failed: no fly edges and no air links
-    bool hearth{false};  // a hearth leg failed: no hearthstone edge
+    bool flying{false};    // a fly leg failed: no fly edges and no air links
+    bool hearth{false};    // a hearth leg failed: no hearthstone edge
+    bool teleport{false};  // a class teleport leg failed: no class teleport edge
 
     bool AvoidsEdge(std::uint32_t from, std::uint32_t to) const
     {
@@ -322,7 +350,18 @@ inline Refusals RefusalsOf(Request const& request)
                     refusals.places.push_back(RefusedPoint(key.from));
                 break;
             case FailedAttempts::Kind::Way:
-                (key.way == FailedAttempts::Way::Flying ? refusals.flying : refusals.hearth) = true;
+                switch (key.way)
+                {
+                    case FailedAttempts::Way::Flying:
+                        refusals.flying = true;
+                        break;
+                    case FailedAttempts::Way::Hearthstone:
+                        refusals.hearth = true;
+                        break;
+                    case FailedAttempts::Way::ClassTeleport:
+                        refusals.teleport = true;
+                        break;
+                }
                 break;
         }
     }
@@ -352,6 +391,7 @@ struct SearchCounts
     std::uint32_t refusedTakeoffs{0};
     bool flyingRefused{false};  // the record's ways
     bool hearthRefused{false};
+    bool teleportRefused{false};
     bool noTakeoffHere{false};  // the bot may fly on the goal's map but not take off where it stands
 };
 
@@ -367,6 +407,7 @@ inline SearchCounts CountsOf(Refusals const& refusals, std::size_t startNodes, s
     counts.refusedTakeoffs = static_cast<std::uint32_t>(refusals.takeoffs.size());
     counts.flyingRefused = refusals.flying;
     counts.hearthRefused = refusals.hearth;
+    counts.teleportRefused = refusals.teleport;
     counts.noTakeoffHere = noTakeoffHere;
     return counts;
 }
@@ -376,7 +417,8 @@ inline SearchCounts CountsOf(Refusals const& refusals, std::size_t startNodes, s
 inline std::uint32_t RefusedCount(SearchCounts const& counts)
 {
     return counts.refusedWalks + counts.refusedPlaces + counts.refusedLinks + counts.refusedTakeoffs +
-           (counts.flyingRefused ? 1 : 0) + (counts.hearthRefused ? 1 : 0) + (counts.noTakeoffHere ? 1 : 0);
+           (counts.flyingRefused ? 1 : 0) + (counts.hearthRefused ? 1 : 0) + (counts.teleportRefused ? 1 : 0) +
+           (counts.noTakeoffHere ? 1 : 0);
 }
 
 struct Result
@@ -433,6 +475,8 @@ inline char const* LegTypeWord(LegType type)
             return "fly";
         case LegType::StaticPortal:
             return "static_portal";
+        case LegType::Teleport:
+            return "teleport";
     }
     return "?";
 }
@@ -664,9 +708,10 @@ struct NodeEnds
     }
 };
 
-// A* over the graph plus three virtual vertices: the bot's position (linked to its END_NODES nearest nodes, the bind
-// point and, when close, the goal), the goal (linked from its END_NODES nearest nodes) and the bind point; an end at a
-// node (NodeEnds) is linked to that node alone. Straight virtual walks cost distance / run speed. The heuristic is a
+// A* over the graph plus virtual vertices: the bot's position (linked to its END_NODES nearest nodes, the bind point,
+// the class teleports' landings and, when close, the goal), the goal (linked from its END_NODES nearest nodes), the
+// bind point and each landing (linked to their END_NODES nearest nodes); an end at a node (NodeEnds) is linked to that
+// node alone. Straight virtual walks cost distance / run speed. The heuristic is a
 // lower bound: on the goal's map the straight distance at the fastest speed (less the goal's slack off its node), else
 // (and capped by) the cheapest jump onto the goal's map (a portal, flight or transport link arriving there, plus the
 // rest at the fastest speed). Reopening keeps the result optimal; the selftest compares it
@@ -765,6 +810,21 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     std::erase_if(bindNodes, [&graph](std::uint32_t node) { return graph.GetNode(node).waitStop; });
     bool const hearth = !refusals.hearth && bot.hasHearthstone && bot.hearthCooldownMs <= HEARTH_WAIT_CAP_MS &&
                         (!bindNodes.empty() || (!costs && bot.hearth.mapId == goal.mapId));
+    // The class teleports with an edge and their landings' nodes, as the bind point's
+    std::vector<Teleport> teleports;
+    std::vector<std::vector<std::uint32_t>> landNodes;
+    for (Teleport const& teleport : bot.teleports)
+    {
+        if (refusals.teleport || teleport.cooldownMs > HEARTH_WAIT_CAP_MS)
+            continue;
+        std::vector<std::uint32_t> nodes =
+            graph.NearestNodes(teleport.to.mapId, teleport.to.x, teleport.to.y, teleport.to.z, END_NODES);
+        std::erase_if(nodes, [&graph](std::uint32_t node) { return graph.GetNode(node).waitStop; });
+        if (nodes.empty() && (costs || teleport.to.mapId != goal.mapId))
+            continue;
+        teleports.push_back(teleport);
+        landNodes.push_back(std::move(nodes));
+    }
 
     float const runSpeed = std::max(bot.runSpeed, 1.0f);
     float const swimSpeed = std::max(bot.swimSpeed, 1.0f);
@@ -790,6 +850,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     std::uint32_t const source = nodeCount;
     std::uint32_t const target = nodeCount + 1;
     std::uint32_t const bind = nodeCount + 2;
+    std::uint32_t const firstLanding = nodeCount + 3;  // a class teleport's landing: firstLanding + its index
+    std::uint32_t const vertexCount = firstLanding + static_cast<std::uint32_t>(teleports.size());
     auto const pointOf = [&](std::uint32_t vertex) -> Point
     {
         if (vertex == source)
@@ -798,6 +860,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             return goal;
         if (vertex == bind)
             return bot.hearth;
+        if (vertex >= firstLanding)
+            return teleports[vertex - firstLanding].to;
         TravelGraphNode const& node = graph.GetNode(vertex);
         return {node.mapId, node.x, node.y, node.z};
     };
@@ -834,7 +898,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         Link,
         Walk,
         Hearth,
-        Fly
+        Fly,
+        Teleport
     };
     struct Via
     {
@@ -853,10 +918,10 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         }
     };
 
-    std::vector<float> best(nodeCount + 3, UNREACHED);    // the route's choice: road walks at ROAD_PRICE
-    std::vector<float> actual(nodeCount + 3, UNREACHED);  // the seconds of each best way, the road's price left out
-    std::vector<Via> via(nodeCount + 3, Via{});  // a copy: MSVC cannot value-construct a local class of a template
-    std::vector<std::uint32_t> spent(nodeCount + 3, 0);  // copper the best way to each vertex paid for flights
+    std::vector<float> best(vertexCount, UNREACHED);    // the route's choice: road walks at ROAD_PRICE
+    std::vector<float> actual(vertexCount, UNREACHED);  // the seconds of each best way, the road's price left out
+    std::vector<Via> via(vertexCount, Via{});  // a copy: MSVC cannot value-construct a local class of a template
+    std::vector<std::uint32_t> spent(vertexCount, 0);  // copper the best way to each vertex paid for flights
     std::priority_queue<Open, std::vector<Open>, std::greater<Open>> open;
     // discount: the seconds the choice takes off this step's (RoadDiscount)
     auto const relax = [&](std::uint32_t from, std::uint32_t to, float seconds, std::uint32_t link, Step step,
@@ -980,20 +1045,26 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         if (vertex == target)
             break;
 
-        if (vertex == source || vertex == bind)
+        if (vertex == source || vertex == bind || vertex >= firstLanding)
         {
-            std::vector<std::uint32_t> const& ends = vertex == source ? startNodes : bindNodes;
+            std::vector<std::uint32_t> const& ends = vertex == source ? startNodes
+                                                     : vertex == bind ? bindNodes
+                                                                      : landNodes[vertex - firstLanding];
             for (std::size_t i = 0; i < ends.size(); ++i)
                 walkTo(vertex, ends[i], vertex == source && startAtNode,
                        vertex == source && i < startYards.size() ? startYards[i] : 0.0f);
-            if (!costs &&
-                (vertex == source ? direct
-                                  : bot.hearth.mapId == goal.mapId && Distance(bot.hearth, goal) <= DIRECT_YARDS))
+            Point const at = pointOf(vertex);
+            if (!costs && (vertex == source ? direct : at.mapId == goal.mapId && Distance(at, goal) <= DIRECT_YARDS))
                 walkTo(vertex, target, false);
             if (vertex == source && hearth)
                 relax(source, bind,
                       HEARTH_CAST_SECONDS + HEARTH_WORTH_SECONDS + static_cast<float>(bot.hearthCooldownMs) / 1000.0f,
                       NO_LINK, Step::Hearth, 0);
+            if (vertex == source)
+                for (std::size_t i = 0; i < teleports.size(); ++i)
+                    relax(source, firstLanding + static_cast<std::uint32_t>(i),
+                          teleports[i].castSeconds + static_cast<float>(teleports[i].cooldownMs) / 1000.0f, NO_LINK,
+                          Step::Teleport, 0);
             flyFrom(vertex);
             continue;
         }
@@ -1047,7 +1118,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
 
     if (costs)
     {
-        // The start's side of the retry: the start's node led to no other node, by its links or by the hearthstone.
+        // The start's side of the retry: the start's node led to no other node, by its links, by the hearthstone or by
+        // a class teleport.
         // Read from the labels and the bind point's walks, not from what the bound let the search open: a trip from
         // there fails its first try too, whatever its goal beyond the direct walks, and joins its start this way
         if (Ends::Retries() && startAtNode)
@@ -1056,6 +1128,9 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             bool led =
                 hearth && std::any_of(bindNodes.begin(), bindNodes.end(), [&](std::uint32_t node)
                                       { return node != own && !refusals.AvoidsWalk(bot.hearth, pointOf(node)); });
+            for (std::size_t i = 0; i < teleports.size() && !led; ++i)
+                led = std::any_of(landNodes[i].begin(), landNodes[i].end(), [&](std::uint32_t node)
+                                  { return node != own && !refusals.AvoidsWalk(teleports[i].to, pointOf(node)); });
             for (std::uint32_t node = 0; node < nodeCount && !led; ++node)
                 led = node != own && best[node] != UNREACHED;
             if (!led)
@@ -1131,6 +1206,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         LegType type = LegType::Walk;
         if (step.step == Step::Hearth)
             type = LegType::Hearth;
+        else if (step.step == Step::Teleport)
+            type = LegType::Teleport;
         else if (link && link->type == TravelLinkType::Portal)
             type = LegType::Portal;
         else if (link && link->type == TravelLinkType::StaticPortal)
@@ -1166,7 +1243,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             leg.type = type;
             leg.air = air;
             leg.from = pointOf(step.vertex);
-            leg.object = link ? link->object : 0;
+            leg.object = link ? link->object : step.step == Step::Teleport ? teleports[vertex - firstLanding].spell : 0;
             leg.periodMs = link ? link->periodMs : 0;
             if (step.vertex < nodeCount)
                 leg.nodes.push_back(step.vertex);
@@ -1335,7 +1412,8 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
 // (Params::heuristic off), with these differences, which route-rules selftest q) counts:
 // - a stop with a wait point and a node at a refused place are priced through their links, as a trip passes them;
 //   no trip ends at one (its goal joins the nodes beside it)
-// - a goal within DIRECT_YARDS of the bot or of its bind point may be walked straight by a trip, cheaper than here
+// - a goal within DIRECT_YARDS of the bot, its bind point or a class teleport's landing may be walked straight by a
+//   trip, cheaper than here
 // - of two nodes at one point each has its own seconds; a trip to that point ends at the first of them (NearestNodes'
 //   order) and has that node's seconds, which the way between the two sets apart (q1 prints the largest gap)
 // - from a start the retry served (NodeCosts::retried), a trip's goal joins its END_NODES nearest too: Search may be

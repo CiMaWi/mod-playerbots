@@ -293,6 +293,57 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(legCount(Search(graph, noStone, StuckEdges{}, aStar), LegType::Hearth) == 0,
           "c) a hearth leg without a hearthstone");
 
+    // c2) A class teleport (PA117g): a level 20 druid at the Auberdine flight master, no flight points, no hearthstone,
+    //     to a goal in Moonglade 28 yd from where the druid's teleport lands (spell 18960; the place as lab8's
+    //     spell_target_position holds it; the server reads it from the core). With the spell the route is the
+    //     teleport, then the walk; without it, refused or cooling past the cap no teleport leg; a goal near the start
+    //     still walks; and the search without a goal prices the landing's nodes from the teleport
+    Snapshot druid;
+    druid.position = {1, 6343.2f, 561.651f, 16.1047f};
+    druid.team = 0;
+    druid.level = 20;
+    druid.money = 10000;
+    Snapshot teleporter = druid;
+    teleporter.teleports.push_back({18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0});
+    Point const moonGoal{1, 8020.0f, -2678.74f, 524.53f};
+    Request moon{teleporter, moonGoal};
+    Result const teleported = Search(graph, moon, StuckEdges{}, aStar);
+    if (sound(teleported, moon, "c2) Auberdine -> Moonglade, the druid's teleport known"))
+    {
+        optimal(teleported, moon, StuckEdges{}, "c2) teleport");
+        check(teleported.legs.size() == 2 && teleported.legs.front().type == LegType::Teleport &&
+                  teleported.legs.front().object == 18960 && teleported.legs.back().type == LegType::Walk,
+              "c2) the route is not the teleport, then a walk");
+        check(std::fabs(teleported.legs.front().seconds - 10.0f) < 0.01f && teleported.totalSeconds < 20.0f,
+              "c2) the teleport leg " + num(teleported.legs.front().seconds) + " s, the route " +
+                  num(teleported.totalSeconds) + " s (the cast, then 28 yd)");
+    }
+    Request unknownSpell{druid, moonGoal};
+    Result const withoutSpell = Search(graph, unknownSpell, StuckEdges{}, aStar);
+    check(legCount(withoutSpell, LegType::Teleport) == 0, "c2) a teleport leg without the spell");
+    notes.push_back(std::string("c2) Auberdine -> Moonglade without the teleport: ") +
+                    (withoutSpell.ok ? describe(withoutSpell) : FailureWord(withoutSpell.failure)));
+    Request refusedSpell = moon;
+    RefuseWay(refusedSpell, FailedAttempts::Way::ClassTeleport);
+    Result const refusedRoute = Search(graph, refusedSpell, StuckEdges{}, aStar);
+    check(legCount(refusedRoute, LegType::Teleport) == 0 && refusedRoute.counts.teleportRefused,
+          "c2) a refused teleport is taken");
+    Request coolingSpell = moon;
+    coolingSpell.snapshot.teleports.front().cooldownMs = HEARTH_WAIT_CAP_MS + 1000;
+    check(legCount(Search(graph, coolingSpell, StuckEdges{}, aStar), LegType::Teleport) == 0,
+          "c2) a teleport cooling past the wait cap is taken");
+    Request nearGoal{teleporter, {1, 6438.62f, 471.896f, 8.12515f}};
+    Result const walkedNear = Search(graph, nearGoal, StuckEdges{}, aStar);
+    if (sound(walkedNear, nearGoal, "c2) Auberdine flight master -> Auberdine, the teleport known"))
+        check(legCount(walkedNear, LegType::Teleport) == 0, "c2) a goal near the start is reached by the teleport");
+    {
+        Request priced{teleporter, {}};
+        NodeCosts const costs = CostsFrom(graph, priced, StuckEdges{}, aStar, 60.0f);
+        std::vector<std::uint32_t> const landing = graph.NearestNodes(1, 7991.88f, -2679.84f, 512.1f, 1);
+        check(!landing.empty() && landing.front() < costs.seconds.size() && costs.seconds[landing.front()] < 60.0f,
+              "c2) the search without a goal does not price the landing's node from the teleport");
+    }
+
     // d) Stuck edges: flag the first graph edge of the walk in a); one flag makes it dearer or avoided, three skip it,
     //    and the book's flags expire after the avoid window
     std::uint32_t flaggedFrom = TravelGraph::NO_NODE;

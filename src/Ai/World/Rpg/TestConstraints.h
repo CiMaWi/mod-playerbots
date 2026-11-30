@@ -29,7 +29,7 @@ using Set = std::uint64_t;
 constexpr Set PLANNER = 1;      // planner goals and jobs
 constexpr Set STATUS = 2;       // the weighted random status pick
 constexpr Set ERRAND = 4;       // vendor errands and inn binds
-constexpr Set HEARTH = 8;       // hearth legs, the off-mesh hearth and the planner's inn goal
+constexpr Set HEARTH = 8;       // hearth and class teleport legs, the off-mesh hearth and the planner's inn goal
 constexpr Set NOFIGHT = 16;     // starts no fight; creatures ignore the bot and its pets
 constexpr Set NODAMAGE = 32;    // takes no damage
 constexpr Set FLYFAIL = 64;     // a fly leg fails in the air past its middle (the way down, upkeep WU26b)
@@ -131,7 +131,7 @@ constexpr Row ROWS[] = {
     {"planner", Kind::Hold, PLANNER, "planner hook and idle gate"},
     {"status", Kind::Hold, STATUS, "idle status pick"},
     {"errand", Kind::Hold, ERRAND, "errand and inn triggers (an order passes)"},
-    {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, off-mesh hearth"},
+    {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
      "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
