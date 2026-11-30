@@ -108,8 +108,8 @@ constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep 
 constexpr std::size_t FLY_EDGES_PER_NODE = END_NODES + 1;  // a vertex's fly edges: to the goal and its landing nodes
 constexpr std::size_t FLY_LANDING_SCAN = 4 * END_NODES;    // nodes nearest the goal looked at for landing nodes
 constexpr std::size_t JOIN_SCAN = 4 * END_NODES;           // nodes nearest an end looked at for those it is joined to
-// An end's further nodes by walked yards (EndChoice): those whose walk is at most this much longer than its nearest's
-constexpr float END_SPREAD_YARDS = 100.0f;
+// An end's nodes by walked yards (EndChoice) lie within this walk of it; with none so near, its nearest alone
+constexpr float END_REACH_YARDS = 100.0f;
 constexpr std::uint32_t FLY_TRIES = 3;  // searches per route that may fly while flights fail (Search); then one walks
 constexpr float FLY_OWN_SPOT_YARDS = 10.0f;  // route points this close to the bot are its own spot (a walk ends
                                              // within 5 yd of its node)
