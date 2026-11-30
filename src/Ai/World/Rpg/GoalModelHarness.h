@@ -2522,12 +2522,12 @@ inline void Routes(std::vector<Check>& checks)
         ++builds;
         pricedCopper = context.weights.copper;
         RoutePlan made = SampleRoute(bot, 777.0f);
-        made.walkCalls = static_cast<std::uint32_t>(situation.closedCells.size());
+        made.walkCalls = static_cast<std::uint32_t>(situation.remembered.dry.size() + situation.remembered.shut.size());
         return made;
     };
     Situation job = Base();
     job.onCircuit = false;
-    job.closedCells = {7, 9};
+    job.remembered = {{7}, {9}};
     GoalPlan const made = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     GoalPlan const again = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     std::uint32_t const builtTwice = builds;
@@ -2539,7 +2539,7 @@ inline void Routes(std::vector<Check>& checks)
     GoalPlan const heldPlan = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     Add(checks,
         "route: PlanGoals builds the route of a bot that is not held on the circuit, once, at the circuit's prices and "
-        "with the situation's closed cells, and the plan carries it",
+        "with the situation's remembered nodes, and the plan carries it",
         builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
             made.route.worth == 777.0f && made.route.orders.size() == 1 && madeOption && madeOption->expected == 777.0f,
         Summary(made.ranked));

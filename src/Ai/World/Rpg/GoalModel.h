@@ -522,8 +522,8 @@ struct Situation
     // The quest route (questing WQ18a, WQ.43 point 4). onCircuit: the bot is held on the circuit, so no route is
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
-    RoutePlan const* route{nullptr};         // PlanGoals builds it (its build function); a harness hands one in
-    std::vector<std::uint64_t> closedCells;  // FieldCellKeyAt's keys of the squares closed to the bot (a dry order)
+    RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
+    NodeMemory remembered;            // the nodes the bot's failed orders keep it from (GoalApply::RememberedNodes)
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests

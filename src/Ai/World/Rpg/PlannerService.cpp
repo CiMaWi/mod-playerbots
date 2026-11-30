@@ -390,7 +390,7 @@ void NoteStalled(Player* bot, GoalApply::BotGoals& goals)
     std::string const src = row->refused  ? "refused"
                             : row->judged ? std::string(StatusEnd::Word(row->outcome)) + "/" + row->note
                                           : "none";
-    EventLog::Emit(bot, EventLog::EventType::GoalStalled, src.c_str(), static_cast<uint32>(row->kind));
+    EventLog::Emit(bot, EventLog::EventType::GoalStalled, src.c_str(), static_cast<uint32>(row->kind), row->node);
     // A case bot's trace (WT63e)
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot); botAI && TestProbe::On(botAI->testConstraints))
         LOG_INFO("playerbots", "[Probe] {} stalled kind {} last {}", bot->GetName(), static_cast<int>(row->kind), src);
@@ -583,10 +583,10 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         botAI->planner.AskPlan(ASK_OTHER);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
     uint64 const log = LogNow(bot);
-    std::vector<std::uint64_t> const closed = GoalApply::ClosedCells(goals, log, getMSTime(), BlockMs());
-    GoalApply::RouteNext next = GoalApply::NextOrder(goals, open, closed, held);
+    NodeMemory const memory = GoalApply::RememberedNodes(goals, log, getMSTime(), BlockMs());
+    GoalApply::RouteNext next = GoalApply::NextOrder(goals, open, memory, held);
     while (next.step == GoalApply::RouteStep::Order && next.order->mapId != bot->GetMapId())
-        next = GoalApply::AdvanceRoute(goals, open, closed);  // ends: each order is given at most once
+        next = GoalApply::AdvanceRoute(goals, open, memory);  // ends: each order is given at most once
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
@@ -1498,8 +1498,8 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     inputs.situation = SituationOf(botAI, bot);
-    // The cells a dry order closed to the bot (questing WQ18b): its route passes them and their neighbours over
-    inputs.situation.closedCells = GoalApply::ClosedCells(goals, LogNow(bot), now, BlockMs());
+    // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause
+    inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;
@@ -1984,7 +1984,7 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     if (GoalApply::EndRouteOrder(goals, order, end, log, now, BlockMs(), reached))
-        NoteStalled(bot, goals);  // the closed cell's row
+        NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
 }
@@ -2000,9 +2000,50 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     if (GoalApply::FailRouteOrder(goals, order, outcome, note, log, now, BlockMs()))
-        NoteStalled(bot, goals);  // the closed cell's row
+        NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
+}
+
+namespace
+{
+// A test's memory (RememberNode): the order's own end that remembers each cause (GoalApply::FailOfEnd)
+struct RememberEnd
+{
+    std::string_view cause;
+    QuestOrderEnd end;
+    bool reached;
+};
+constexpr std::array<RememberEnd, 3> REMEMBER_ENDS{{{"dry", QuestOrderEnd::Dry, true},
+                                                    {"danger", QuestOrderEnd::Danger, true},
+                                                    {"unreached", QuestOrderEnd::Time, false}}};
+
+RememberEnd const* RememberEndOf(std::string_view cause)
+{
+    auto const found = std::find_if(REMEMBER_ENDS.begin(), REMEMBER_ENDS.end(),
+                                    [&](RememberEnd const& row) { return row.cause == cause; });
+    return found == REMEMBER_ENDS.end() ? nullptr : &*found;
+}
+}  // namespace
+
+bool IsRememberCause(std::string_view cause) { return RememberEndOf(cause) != nullptr; }
+
+bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause)
+{
+    RememberEnd const* const row = RememberEndOf(cause);
+    Player* const bot = botAI->GetBot();
+    if (!row || !node || !bot)
+        return false;
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    QuestOrder order;
+    order.node = node;
+    if (GoalApply::RememberOrder(goals, order, GoalApply::FailOfEnd(row->end, row->reached),
+                                 StatusEnd::Outcome::TimedOut, QuestOrderEndName(row->end), LogNow(bot), getMSTime(),
+                                 BlockMs()))
+        NoteStalled(bot, goals);
+    ++botAI->planner.stateVersion;
+    botAI->planner.AskPlan(ASK_OTHER);
+    return true;
 }
 
 bool Owns(PlayerbotAI* botAI)

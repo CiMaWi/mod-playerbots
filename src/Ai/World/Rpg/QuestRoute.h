@@ -22,8 +22,8 @@
 
 // What a quest route shares with its build on the travel graph's nodes (NodeRoute.h; questing plan WQ17c, WQ.40 to
 // WQ.43): the route's tuning values, the log as the plan expects it to be and its advance after a stop, a stop and its
-// worth per minute, and the squares closed to the bot. Pure rules for a planner worker: no game header, no config, no
-// state. tests/node-route-selftest.cpp proves them
+// worth per minute. Pure rules for a planner worker: no game header, no config, no state. tests/node-route-selftest.cpp
+// proves them
 namespace Planner
 {
 namespace Route
@@ -74,18 +74,6 @@ inline float StopValue(float worth, float walkMinutes, float stayMinutes)
 
 namespace Detail
 {
-inline bool NearClosed(std::span<std::uint64_t const> closed, std::uint64_t key)
-{
-    if (closed.empty())
-        return false;
-    for (std::int32_t dx = -1; dx <= 1; ++dx)
-        for (std::int32_t dy = -1; dy <= 1; ++dy)
-            if (std::binary_search(closed.begin(), closed.end(),
-                                   FieldCellKey(FieldMapOf(key), FieldCellXOf(key) + dx, FieldCellYOf(key) + dy)))
-                return true;
-    return false;
-}
-
 // The credits the plan takes off a need for a stop: the stop's expected credits, rounded
 inline std::uint32_t Taken(QuestFields::Need const& need, float credits)
 {

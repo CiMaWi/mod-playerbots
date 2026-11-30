@@ -418,7 +418,7 @@ inline bool HandInOpen(QuestOrder const& order, std::span<QuestOrderOpen const> 
 // An order at NPCs (word hand_in; questing WQ18b part 3): its planned stay is its hand-ins' and takes' seconds, too
 // short for the walk between two NPCs of a hub and shorter than the look time. Both its bounds last the look time
 // longer, so at the NPC the look's verdict (no_ender, dry) comes before the clock's, and an NPC that gives nothing
-// ends the order by a word that bounds its return (a failure row, a closed cell)
+// ends the order by a word that bounds its return (a failure row: the quest's second give-up ends its need)
 inline std::uint32_t NpcSlackMs(QuestOrder const& order) { return order.word == QuestOrderWord::HandIn ? LOOK_MS : 0; }
 
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its

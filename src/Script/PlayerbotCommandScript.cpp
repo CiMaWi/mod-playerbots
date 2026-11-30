@@ -279,6 +279,7 @@ public:
             {"clientlog", HandleRouteClientLogCommand, SEC_GAMEMASTER, Console::Yes},
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
             {"field", HandleRouteFieldCommand, SEC_GAMEMASTER, Console::Yes},
+            {"remember", HandleRouteRememberCommand, SEC_GAMEMASTER, Console::Yes},
             {"way", HandleRouteWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
@@ -1238,6 +1239,31 @@ public:
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x,
                                  y, z, stay);
+        return true;
+    }
+
+    // `playerbots route remember <bot> <node> dry|danger|unreached` (tests, questing-3 QT25b): the bot's planner
+    // remembers that travel-graph node as a failed route order's, with that cause, for `Planner.BlockMinutes` or until
+    // its quest log changes, and writes the GoalStalled row that order's own end writes (Planner::RememberNode). A
+    // release forgets every memory: post it after `route release` (posted before the bot's update, both are one order
+    // and the memory is applied after the release). The log line is [Route] <bot> remember node <node> <cause>: applied
+    static bool HandleRouteRememberCommand(ChatHandler* handler, PlayerIdentifier target, uint32 node,
+                                           std::string cause)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        if (!node || !Planner::IsRememberCause(cause))
+        {
+            handler->SendErrorMessage("Usage: .playerbots route remember <bot> <node > 0> dry|danger|unreached");
+            return false;
+        }
+        TravelOrder order;
+        order.rememberNode = node;
+        order.remember = cause;
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE remember: {} node {} {} ordered", target.GetName(), node, cause);
         return true;
     }
 

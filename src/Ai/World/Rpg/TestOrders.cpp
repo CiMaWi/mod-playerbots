@@ -21,6 +21,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -46,18 +47,23 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     bool const constrained = order.on || order.off;
     if (constrained)
         TravelOrders::ApplyConstraints(botAI, bot, order, trip);
+    // A memory after the constraints: a release in the same order forgets every memory (GoalApply::Release)
+    bool const remembered = order.rememberNode && Planner::RememberNode(botAI, order.rememberNode, order.remember);
+    if (order.rememberNode)
+        LOG_INFO("playerbots", "[Route] {} remember node {} {}: {}", bot->GetName(), order.rememberNode, order.remember,
+                 remembered ? "applied" : "refused");
     // A constraint change is applied whatever the strategy; the rest of the order needs the new rpg strategy
     if (TestConstraints::NeedsNewRpg(order) && !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
     {
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
-        return constrained;
+        return constrained || remembered;
     }
     if (order.aboard)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
     if (order.flush)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
-    bool const applied = constrained || order.aboard || order.flush;
+    bool const applied = constrained || remembered || order.aboard || order.flush;
     if (!trip)
         return applied;
     if (order.stop)

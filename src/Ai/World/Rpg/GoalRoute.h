@@ -104,8 +104,9 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         if (slot.quest)
             inLog.push_back(slot.quest);
     std::sort(inLog.begin(), inLog.end());
-    std::vector<std::uint64_t> closed = situation.closedCells;
-    std::sort(closed.begin(), closed.end());
+    NodeMemory remembered = situation.remembered;
+    std::sort(remembered.dry.begin(), remembered.dry.end());
+    std::sort(remembered.shut.begin(), remembered.shut.end());
 
     NodeRoute::Ask ask;
     ask.mapId = bot.position.map;
@@ -118,7 +119,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
     ask.givenUp = situation.givenUpQuests;
-    ask.closed = closed;
+    ask.dryNodes = remembered.dry;
+    ask.shutNodes = remembered.shut;
     ask.pricing = pricing;
     ask.meter = meter;
     ask.maxStops = depth.maxStops;

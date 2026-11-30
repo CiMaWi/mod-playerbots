@@ -60,7 +60,8 @@ struct Ask
     float boundMinutes{BOUND_MINUTES};  // each step's search; below the horizon since QS24d
     std::size_t maxStops{Route::MAX_STOPS};
     float allowanceYards{Route::ALLOWANCE_YARDS};
-    std::span<std::uint64_t const> closed;  // squares closed to the bot, sorted (FieldCellKeyAt's keys)
+    std::span<std::uint32_t const> dryNodes;  // sorted: nodes whose field work the bot's memory leaves out (NodeMemory)
+    std::span<std::uint32_t const> shutNodes;  // sorted: nodes the bot's memory leaves out whole
     QuestFields::Pricing pricing{};
     Route::StopRule stopRule{Route::StopRule::RateHolds};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
@@ -154,6 +155,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.team = ask.team;
     offers.deadly = ask.deadly;
     offers.stayMinutes = ask.stayMinutes;
+    offers.dryNodes = ask.dryNodes;
     offers.meter = ask.meter;
     return offers;
 }
@@ -166,7 +168,8 @@ inline bool HandsIn(Offer const& offer, std::span<Need const> needs)
 }  // namespace Detail
 
 // The choices for the next stop from one search's candidates: best worth per minute of walk and stay first, ties by
-// node id. None beyond the ask's bound, none the route used, none whose point lies in a closed square or beside one
+// node id. None beyond the ask's bound, none the route used, none the bot's memory shuts (a dry node's field work is
+// left out by its offer: Offers::List)
 inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask const& ask,
                                    std::span<std::uint32_t const> used = {})
 {
@@ -175,7 +178,7 @@ inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask co
     for (Candidate const& candidate : candidates)
     {
         if (!(candidate.seconds <= bound) || std::find(used.begin(), used.end(), candidate.node) != used.end() ||
-            Route::Detail::NearClosed(ask.closed, FieldCellKeyAt(ask.mapId, candidate.x, candidate.y)))
+            std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
             continue;
         Offer const& offer = *candidate.offer;
         float const value =

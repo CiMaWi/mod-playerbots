@@ -17,7 +17,7 @@
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
-// is done. Its word and its place are its identity (SameOrder; the block of a dry field is keyed by the square). The
+// is done. Its word and its place are its identity (SameOrder; a failed order is remembered by its node). The
 // planner fills it (NodeRoute.h), the executor and the tests read it. No game header and no other planner header:
 // NewRpgInfo.h includes this file
 namespace Planner
@@ -30,8 +30,7 @@ struct Record;  // QuestLogRules.h: a bot's failure record as the accept and the
 constexpr std::uint32_t ORDER_HAND_IN = 0xFFFFFFFFu;  // QuestOrderNeed::objective of a hand-in (QuestFields::HAND_IN)
 constexpr std::uint32_t ORDER_TAKE = 0xFFFFFFFEu;     // and of a quest taken at its giver (QuestFields::TAKE)
 
-// The 100 yd square of a point and its key: what an order's `cell` and the rows of an order and of a stall hold, and
-// what a dry or unreached order closes, with the eight squares around it
+// The 100 yd square of a point and its key: what an order's `cell` and its rows hold
 constexpr float FIELD_CELL_YARDS = 100.0f;
 constexpr std::int32_t FIELD_CELL_BITS = 24;
 constexpr std::uint64_t FIELD_CELL_MASK = (std::uint64_t{1} << FIELD_CELL_BITS) - 1;
@@ -158,7 +157,7 @@ struct QuestOrder
     std::uint32_t mapId{0};
     float x{0.0f};  // the place: its node's point, or a way's or test order's point
     float y{0.0f};
-    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt)
+    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt): rows, SameOrder
     std::vector<QuestOrderNeed> expected;  // hand-ins first
     float allowanceYards{0.0f};            // how far off the way and the place the bot works what it finds
     float walkMinutes{0.0f};               // the plan's walk to the place from where the order before it ends
@@ -176,6 +175,17 @@ inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
 {
     return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
 }
+
+// The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
+// node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
+// No node beside them is touched
+struct NodeMemory
+{
+    std::vector<std::uint32_t> dry;
+    std::vector<std::uint32_t> shut;
+
+    bool operator==(NodeMemory const& other) const = default;
+};
 
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left

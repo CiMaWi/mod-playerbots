@@ -114,8 +114,12 @@ struct OfferAsk
     std::uint8_t team{0};             // 0 Alliance, 1 Horde
     DeadlyAt const* deadly{nullptr};  // the ground at a node's point and height; null: none is deadly
     float stayMinutes{Route::STAY_MINUTES};
-    Meter* meter{nullptr};  // null: nothing is counted and no clock is read
+    std::span<std::uint32_t const> dryNodes;  // sorted: nodes that list only hand-ins and takes (VisitAlone)
+    Meter* meter{nullptr};                    // null: nothing is counted and no clock is read
 };
+
+// A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
+inline bool VisitAlone(NeedKind kind) { return kind == NeedKind::HandIn || kind == NeedKind::Take; }
 
 struct NeedCredits
 {
@@ -393,8 +397,10 @@ inline std::vector<Hit> HitsOf(std::span<NodeSupply const> supply, std::span<Nee
 }  // namespace Detail
 
 // One node offered alone over all the needs, with no listing: the check of the listed offers (the selftest) and a
-// single node's answer for a dump. It asks every need whether the node serves it, so it is no route's way
-inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs, std::uint32_t node, float stayMinutes)
+// single node's answer for a dump. It asks every need whether the node serves it, so it is no route's way. `dry`: the
+// node lists hand-ins and takes alone, as Offers::List does at a dry node
+inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs, std::uint32_t node, float stayMinutes,
+                        bool dry = false)
 {
     std::span<NodeSupply const> const supply = targets.SupplyOf(node);
     std::span<NodeMember const> const members = targets.MembersOf(node);
@@ -407,7 +413,7 @@ inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs,
     for (std::uint32_t i = 0; i < needs.size(); ++i)
     {
         Need const& need = needs[i];
-        if (!need.left || need.wide)
+        if (!need.left || need.wide || (dry && !VisitAlone(need.kind)))
             continue;
         bool const sourced = std::any_of(need.sources.begin(), need.sources.end(), [&targets](NeedSource const& source)
                                          { return !targets.NodesOf(source.kind, source.entry).empty(); });
@@ -465,7 +471,8 @@ public:
     {
     }
 
-    // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map
+    // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map, but
+    // field work not to a node the bot's memory holds dry (VisitAlone)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -482,7 +489,8 @@ public:
                 for (std::uint32_t const id : found.nodes)
                 {
                     std::uint32_t const index = _graph->IndexOfId(id);
-                    if (index == TravelGraph::NO_NODE || _graph->GetNode(index).mapId != _ask.mapId)
+                    if (index == TravelGraph::NO_NODE || _graph->GetNode(index).mapId != _ask.mapId ||
+                        (!VisitAlone(need.kind) && std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
                     _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});
