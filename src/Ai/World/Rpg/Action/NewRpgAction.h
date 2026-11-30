@@ -128,7 +128,8 @@ protected:
     // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold
     bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
-    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature) const;
+    // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
+    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature, Planner::NodeTargets const* nodes) const;
     // Questing-2 QS16a: awareness's judgement of a creature the bot would fight (Awareness::JudgeTarget), with its
     // row and an order's count; leftRows: the last row's time per creature (at most one a minute, as the grind's)
     Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);

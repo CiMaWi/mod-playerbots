@@ -590,7 +590,8 @@ bool NewRpgDoQuestAction::PickNeed(NewRpgInfo::DoQuest& data, uint32 const need)
     return true;
 }
 
-bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature) const
+bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature,
+                                      Planner::NodeTargets const* nodes) const
 {
     // Open (alive, not tapped by another: its kill would bring no credit, not friendly) and not passed over
     if (!SoughtTarget::Open(bot, creature) || Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
@@ -602,7 +603,7 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
         return false;
     // questing WQ20: on an order a creature the order does not take (not of its place and, on the way, beyond the
     // allowance) is left, though nearer than the one the look picked
-    if (!OnOrder(data, creature, data.order ? Planner::Nodes().get() : nullptr))
+    if (!OnOrder(data, creature, nodes))
         return false;
     // A test's nofight bot is immune to NPCs, so it can attack none: it still holds the objective's creature and its
     // attack is refused, so the order runs without progress (the give-up case, WT35c) instead of finding no target
@@ -634,10 +635,11 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards)
     float const range = std::min({maxYards, QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance});
     std::size_t candidates = 0;
     // Questing-2 QS16a: of the valid ones, the nearest that awareness does not leave (Judge, asked nearest first)
-    Creature* nearest = SoughtTarget::Nearest(
-        bot, entries, range, [this, &data](Creature* creature) { return ValidTarget(data, creature); },
-        [this, &data](Creature* creature) { return Judge(data, creature) == Planner::TargetJudgement::Take; },
-        candidates);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
+    auto const valid = [this, &data, &nodes](Creature* creature) { return ValidTarget(data, creature, nodes.get()); };
+    auto const taken = [this, &data](Creature* creature)
+    { return Judge(data, creature) == Planner::TargetJudgement::Take; };
+    Creature* nearest = SoughtTarget::Nearest(bot, entries, range, valid, taken, candidates);
     if (!nearest)
         return false;
     float const nearestYards = bot->GetDistance(nearest);
@@ -677,7 +679,7 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         ClearTarget(data);  // killed (its corpse goes to the loot) or gone: the log says whether it counted
         return true;
     }
-    if (!ValidTarget(data, creature))
+    if (!ValidTarget(data, creature, data.order ? Planner::Nodes().get() : nullptr))
     {
         PassOver(data, "invalid");
         return true;
