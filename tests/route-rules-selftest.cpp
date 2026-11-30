@@ -1488,6 +1488,21 @@ struct SixNodes : TravelRoute::NodeEnds
     }
 };
 
+// Pathing PA115b: the mesh's word of an end's nodes (EndChoice) not taken, a told walk priced by the straight
+// distance, an end at a node within reach straight whatever its walk
+struct ChoiceIgnored : TravelRoute::NodeEnds
+{
+    static bool TakesChoice() { return false; }
+};
+struct StraightPrice : TravelRoute::NodeEnds
+{
+    static float WalkYards(float straightYards, float) { return straightYards; }
+};
+struct ReachStraightOnly : TravelRoute::NodeEnds
+{
+    static bool WalkWithinReach(float) { return true; }
+};
+
 enum JoinedEndNode : std::uint32_t
 {
     JE_R0 = 1,  // map 0: five nodes on the floor 36 yd above the bot at (0, 0, 0)
@@ -1636,6 +1651,45 @@ EndCases JoinedEndCases(TravelGraph const& graph)
     TravelRoute::Result const none = search(bot2, nodeAt(JE_U), all);
     expect(!none.ok && none.failure == TravelRoute::Failure::NoRoute,
            "start: every scanned node refused: the nearest are offered as before and no route is found (no_route)");
+
+    // Pathing PA115b (PA.23 item 4): where the request holds the mesh's word of an end's nodes (EndChoice: one search
+    // run outward from the end, nearest first by walked yards) the search takes those nodes and prices their walks by
+    // the yards told
+    auto const told = [&graph](std::vector<std::pair<std::uint32_t, float>> const& nodes)
+    {
+        TravelRoute::EndChoice choice;
+        choice.known = true;
+        for (auto const& [id, yards] : nodes)
+            choice.nodes.push_back({graph.IndexOfId(id), yards});
+        return choice;
+    };
+    auto const chosen = [&graph](TravelRoute::Point const& from, TravelRoute::Point const& to,
+                                 TravelRoute::EndChoice const& startEnd, TravelRoute::EndChoice const& goalEnd)
+    {
+        TravelRoute::Request request;
+        request.snapshot.position = from;
+        request.goal = to;
+        request.startEnd = startEnd;
+        request.goalEnd = goalEnd;
+        return TravelRoute::GraphSearch<Ends>(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{},
+                                              TravelRoute::FlyClosures{});
+    };
+    TravelRoute::EndChoice const untold;
+    expect(
+        first(chosen(under, goal0, told({{JE_J, 40.0f}}), untold)) == JE_J,
+        "start by walk: the node on the bot's floor (J) is the first node though five lie nearer on the floor above");
+    TravelRoute::Result const noStart = chosen(under, goal0, told({}), untold);
+    expect(!noStart.ok && noStart.failure == TravelRoute::Failure::NoStartNode,
+           "start by walk: no scanned node can be walked to: no start node, the nearest are not offered");
+    expect(last(chosen(bot1, hill, untold, told({{JE_K1, 30.0f}, {JE_K2, 36.0f}}))) == JE_K1,
+           "goal by walk: the hill's own nodes, the last walk from the cheaper (K1: 950 + 30 yd)");
+    expect(last(chosen(bot1, hill, untold, told({{JE_K2, 36.0f}, {JE_K1, 500.0f}}))) == JE_K2,
+           "goal by walk: a node's walk is priced by the yards walked (K1 30 yd straight, 500 walked: K2)");
+    TravelRoute::Point const byU{2, 0.0f, 495.0f, 0.0f};
+    TravelRoute::Result const atU = chosen(bot2, byU, untold, told({{JE_U, 5.0f}}));
+    TravelRoute::Result const underU = chosen(bot2, byU, untold, told({{JE_U, 80.0f}}));
+    expect(atU.ok && underU.ok && underU.totalSeconds > atU.totalSeconds + 2.0f,
+           "goal by walk: a goal 5 yd from a node whose walk is 80 yd is not at that node (the walk is priced)");
     return out;
 }
 
@@ -1661,6 +1715,9 @@ std::uint32_t JoinedEndSelftest(std::vector<std::string>& failures)
     killed(JoinedEndCases<UnjoinedFirst>(graph), "unjoined first");
     killed(JoinedEndCases<NoFallback>(graph), "no fallback");
     killed(JoinedEndCases<SixNodes>(graph), "END_NODES + 1");
+    killed(JoinedEndCases<ChoiceIgnored>(graph), "the mesh's nodes not taken");
+    killed(JoinedEndCases<StraightPrice>(graph), "a told walk priced straight");
+    killed(JoinedEndCases<ReachStraightOnly>(graph), "at a node within reach straight whatever the walk");
     return checks;
 }
 

@@ -589,8 +589,6 @@ int main()
               "PA29: caller word of a local piece");
         check(RefusalReason(Probe::PathType, ProbeWhy::NoJoin) == "path_type:no_join",
               "PA29: an approach refused by the judged path says the search's reason");
-        check(MovePathRefusalReason() == "move_path:none",
-              "PA29: an approach refused by the point move's path says move_path:none");
     }
 
     // Pathing PA54: a link walk's fallback words (PA54's wide orders went with the pools, pathing PA115b)

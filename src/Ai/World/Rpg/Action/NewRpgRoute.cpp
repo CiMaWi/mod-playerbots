@@ -44,6 +44,7 @@
 #include "ItemWorthRules.h"
 #include "MailVisit.h"
 #include "Map.h"
+#include "MapMgr.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
 #include "MountRules.h"
@@ -63,6 +64,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -948,6 +950,66 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     return false;
 }
 
+// A route's end nodes by walked yards (pathing PA115b; PA.23 item 4): of each end's scanned nodes (TravelRoute::
+// EndCandidates) those one corner search, run outward from the end over the bots' floor, reaches first
+// (PathGenerator::NearestByWalk: at most END_NODES, the further ones within END_SPREAD_YARDS of the nearest). So a
+// node a floor away is not taken and a node's walk is priced as walked. Asked here, on the bot's map thread, of the
+// bot's map or of the goal's continent (a continent's mesh never changes and the call takes no query of that map); the
+// route worker reads the answer from the request. An end the mesh says nothing of (no mesh tables, a place off the
+// floor as on a deck or in deep water, an instance that is not the bot's) keeps the straight scan (NodeEnds::Pick).
+// The goal's search leaves the goal, against its walk's direction: it reads a one-way link the wrong way round, and
+// the follower's probe judges the walk itself
+static void EndsByWalk(Player* bot, TravelRoute::Request& request)
+{
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (!graph.IsReady())
+        return;
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::EndNodes")
+                                                    : nullptr);
+    for (bool const isStart : {true, false})
+    {
+        TravelRoute::Point const& end = isStart ? request.snapshot.position : request.goal;
+        Map const* map = nullptr;
+        if (end.mapId == bot->GetMapId())
+            map = isStart && bot->GetTransport() ? nullptr : bot->GetMap();
+        else if (Map const* other = sMapMgr->FindBaseMap(end.mapId); other && !other->Instanceable())
+            map = other;
+        if (!map)
+            continue;
+        std::vector<std::uint32_t> const nodes = TravelRoute::EndCandidates(graph, request, isStart);
+        if (nodes.empty())
+            continue;
+        std::vector<G3D::Vector3> points;
+        points.reserve(nodes.size());
+        for (std::uint32_t const node : nodes)
+        {
+            TravelGraphNode const& at = graph.GetNode(node);
+            points.emplace_back(at.x, at.y, at.z);
+        }
+        PathGenerator::WalkEnds const walked =
+            PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, end.z), points, TravelRoute::END_NODES,
+                                         TravelRoute::END_SPREAD_YARDS, isStart);
+        if (!walked.known)
+            continue;
+        TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
+        choice.known = true;
+        std::string told;
+        for (PathGenerator::WalkEnd const& reached : walked.ends)
+        {
+            choice.nodes.push_back({nodes[reached.index], reached.mapYards});
+            told += " " + std::to_string(graph.GetNode(nodes[reached.index]).id) + ":" +
+                    std::to_string(static_cast<int>(reached.mapYards));
+        }
+        TravelGraphNode const& nearest = graph.GetNode(nodes.front());
+        LOG_DEBUG("playerbots",
+                  "[Route] {} {} nodes by walk (id:yd):{}; {} asked, the nearest straight {} at {:.0f} yd, {} search "
+                  "nodes",
+                  bot->GetName(), isStart ? "start" : "goal", told.empty() ? " none" : told, nodes.size(), nearest.id,
+                  TravelRoute::Distance(end, TravelRoute::Point{nearest.mapId, nearest.x, nearest.y, nearest.z}),
+                  walked.nodes);
+    }
+}
+
 bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 {
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
@@ -966,6 +1028,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    EndsByWalk(bot, request);
     TravelLegs::RouteWait const waiting{snapshot.requestId, snapshot.position.mapId, snapshot.takenMs, true,
                                         snapshot.position};
     auto const submit = [&]

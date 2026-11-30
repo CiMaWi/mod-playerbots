@@ -546,9 +546,6 @@ inline std::string RefusalReason(Probe probe, ProbeWhy why)
 {
     return std::string(ProbeWord(probe)) + ":" + WhyWord(why);
 }
-
-// An approach refused by the point move's own path (the second judge): its reason is not read
-inline std::string MovePathRefusalReason() { return "move_path:none"; }
 }  // namespace TravelWalk
 
 #endif
