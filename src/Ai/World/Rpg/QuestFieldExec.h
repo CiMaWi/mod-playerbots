@@ -101,6 +101,51 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
     run.closerAt = Stamp(now);
 }
 
+// Questing-2 QS25a (QS.23): a field order at a node counts as arrived within the node's reach plus this of its point,
+// so the stay and the dry clock start there; every other aim (an NPC, a way's end, an order at no node) at the aim
+constexpr float ARRIVE_BEYOND_REACH_YARDS = 50.0f;
+constexpr float POINT_YARDS = 10.0f;  // at the aim itself: the bot walks to it and waits there
+
+inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aimNpc)
+{
+    if (order.word == QuestOrderWord::Field && order.node && !aimNpc)
+        return view.reachYards + ARRIVE_BEYOND_REACH_YARDS;
+    return POINT_YARDS;
+}
+
+// Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
+inline bool ArrivesNow(QuestOrderRun const& run, float yards)
+{
+    return !run.arrivedAt && yards <= std::max(run.arriveYards, POINT_YARDS);
+}
+
+// Whether this tick first finds the bot at its node's point (the trace point_reached), once per order
+inline bool PointNow(QuestOrderRun const& run, float yards)
+{
+    return run.arrivedAt && !run.pointAt && run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc &&
+           yards <= POINT_YARDS;
+}
+
+// QS25a (QS.23): one rule for the aim, arrived or not: a target the order takes in sight first; none, to the aim (a
+// node's point, an NPC, a way's end) while farther than POINT_YARDS; there the bot waits and sits out the quiet
+enum class OrderStep : std::uint8_t
+{
+    Target,
+    ToAim,
+    Wait
+};
+
+inline OrderStep StepOf(bool target, float yards)
+{
+    if (target)
+        return OrderStep::Target;
+    return yards > POINT_YARDS ? OrderStep::ToAim : OrderStep::Wait;
+}
+
+// QS25a: the walk's bound at the start: the plan's walk when the order brings one (a route order: its search's
+// seconds), else the straight walk at run speed (a test order)
+inline float StartWalkMinutes(float planned, float straight) { return planned > 0.0f ? planned : straight; }
+
 // Whether the order counts the log again (the executor's tick, NoteOrderCredits): a quest it works turned complete or
 // left the log (worked(quest): its status is neither incomplete nor failed; a failed one keeps its objectives open, so
 // it is not counted each tick). A take's need closes at the counts the takes start. WQ43 (L2): an open hand-in whose
@@ -144,16 +189,22 @@ inline bool NoteJudged(QuestOrderRun& run, TargetJudgement judged, std::uint32_t
 }
 
 // Questing-2 QS7a (the user, 2026-11-28: to tell waiting from being stuck): an arrived order's quiet wait is sat out.
-// The quiet runs from the arrival or the last find; the bot sits once SIT_AFTER_MS of it passed, still and standing,
+// The quiet runs from the arrival, the first stand at a node's point (QS25a: the bot sits only there) or the last
+// find, the latest of them; the bot sits once SIT_AFTER_MS of it passed, still and standing,
 // once per quiet, so a look that finds the next target at once leaves it standing. Its ways out (a target, the
 // order's end, a giver) stand it up and spend the quiet; a stand by something else (a cast, a hit) lets it sit again
 // SIT_AFTER_MS later
 constexpr std::uint32_t SIT_AFTER_MS = 5 * 1000;
 
+// The later of two stamps (0: not yet; stamps wrap, compared as differences)
+inline std::uint32_t Later(std::uint32_t a, std::uint32_t b)
+{
+    return a && (!b || static_cast<std::int32_t>(a - b) > 0) ? a : b;
+}
+
 inline std::uint32_t QuietSince(QuestOrderRun const& run)
 {
-    return run.lastFound && static_cast<std::int32_t>(run.lastFound - run.arrivedAt) > 0 ? run.lastFound
-                                                                                         : run.arrivedAt;
+    return Later(run.lastFound, Later(run.pointAt, run.arrivedAt));
 }
 
 inline bool SitsDown(QuestOrderRun const& run, bool still, std::uint32_t now)
@@ -675,7 +726,7 @@ struct OrderAim
     bool npc{false};  // an NPC's spot, where the bot stays beside it; else the order's place
     float x{0.0f};
     float y{0.0f};
-    float z{0.0f};  // an NPC's spawn height; the place's is the ground's, which the executor reads
+    float z{0.0f};  // an NPC's spawn height; the place's is the order's own (the executor's OrderPlace)
 };
 
 inline std::optional<OrderAim> AimOf(QuestOrder const& order, NodeView const& view,
@@ -778,9 +829,9 @@ inline QuestOrder FieldOrder(NodeView const& view, std::span<QuestFields::Need c
     return order;
 }
 
-// WQ20: a way to a point (the test order `route way`): nothing expected, the end its arrival, the allowance in yards
-// for what the bot's log needs on the way (OnOrder). The caller sets the walk
-inline QuestOrder WayOrder(std::uint32_t mapId, float x, float y, float allowance)
+// WQ20: a way to a point with its height (the test order `route way`): nothing expected, the end its arrival, the
+// allowance in yards for what the bot's log needs on the way (OnOrder). The caller sets the walk
+inline QuestOrder WayOrder(std::uint32_t mapId, float x, float y, float z, float allowance)
 {
     QuestOrder order;
     order.word = QuestOrderWord::Way;
@@ -788,6 +839,7 @@ inline QuestOrder WayOrder(std::uint32_t mapId, float x, float y, float allowanc
     order.mapId = mapId;
     order.x = x;
     order.y = y;
+    order.z = z;
     order.cell = FieldCellKeyAt(mapId, x, y);
     order.allowanceYards = std::max(allowance, 0.0f);
     order.minutes = WAY_MINUTES;

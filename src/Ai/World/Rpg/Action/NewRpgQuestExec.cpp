@@ -432,15 +432,26 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     // A held target is work found: the dry clock waits while the bot works one
     if (!data.targetGuid.IsEmpty())
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
-    if (!run.arrivedAt && bot->GetDistance(data.pos) <= QUEST_ARRIVE_YARDS)
+    float const yards = bot->GetDistance(data.pos);
+    // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
+    // other aim at the aim (QuestFieldExec::ArrivesNow); the stay and the dry clock count from there
+    if (Planner::QuestFieldExec::ArrivesNow(run, yards))
     {
-        ResetWalk(data);
+        if (yards <= Planner::QuestFieldExec::POINT_YARDS)
+            ResetWalk(data);
         run.arrivedAt = Planner::QuestFieldExec::Stamp(now);
-        Trace(bot, "place_reached", "order", bot->GetDistance(data.pos), data.questId,
+        Trace(bot, "place_reached", "order", yards, data.questId,
               {{"open", static_cast<float>(run.open.size())}, {"credits", static_cast<float>(run.wayCredits)}});
     }
+    if (Planner::QuestFieldExec::PointNow(run, yards))
+    {
+        run.pointAt = Planner::QuestFieldExec::Stamp(now);
+        Trace(bot, "point_reached", "order", yards, data.questId,
+              {{"node", static_cast<float>(run.order.node)},
+               {"since_s", (now - run.arrivedAt) / static_cast<float>(IN_MILLISECONDS)}});
+    }
     // Questing WQ43 (L4): a bot still closing on its aim, between its fights, restarts the walk's bound
-    Planner::QuestFieldExec::NoteCloser(run, bot->GetDistance(data.pos), now);
+    Planner::QuestFieldExec::NoteCloser(run, yards, now);
     // The order's own end (QuestFieldExec::End); of its ends only no_ender writes failure rows, and a hand-in the
     // bags refuse is none: the end names the bags (NameEnd, questing WQ18b)
     if (std::optional<Planner::QuestOrderEnd> const found =
@@ -457,11 +468,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
         return true;
     }
-    if (!data.targetGuid.IsEmpty())
+    using Planner::QuestFieldExec::OrderStep;
+    if (Planner::QuestFieldExec::StepOf(!data.targetGuid.IsEmpty(), yards) == OrderStep::Target)
     {
         NewRpgHelpers::StandFromOrderWait(botAI, "target");
         return EngageHeld(data);
     }
+    // A target let go makes the next look due at once (ClearTarget), so one in sight is taken before a step to the aim
     if (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS)
     {
         data.lastScan = getMSTime();
@@ -477,11 +490,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
-    // To the place (travel's walk); there the bot sits out the wait (QS7a; the user, 2026-11-28), and the order's dry
-    // end gives the choice back to the planner
-    if (!run.arrivedAt)
-        return WalkOn(data, data.pos, bot->GetDistance(data.pos), false, 0, QUEST_ARRIVE_YARDS);
-    SitOut(bot, run, data.questId, bot->GetDistance(data.pos));
+    // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
+    // the user, 2026-11-28), and the order's dry end gives the choice back to the planner
+    if (Planner::QuestFieldExec::StepOf(false, yards) == OrderStep::ToAim)
+        return WalkOn(data, data.pos, yards, false, 0, Planner::QuestFieldExec::POINT_YARDS);
+    if (data.walkDest != WorldPosition())
+        ResetWalk(data);
+    SitOut(bot, run, data.questId, yards);
     return false;
 }
 

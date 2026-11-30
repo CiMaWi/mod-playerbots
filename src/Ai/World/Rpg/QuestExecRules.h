@@ -406,6 +406,9 @@ struct ObjectSeen
     // The held object's approach answered There, or cannot end on its stand point (pathing G352): a use within reach
     // waits for the walk to the point, as the visits do. A seek does not ask (true)
     bool approached{true};
+    // Questing-2 QS.28: out of the bot's reach but within the core's own (a container's spell also in sight), and the
+    // approach cannot end nearer (a floor the mesh does not join): the act from here
+    bool shortReach{false};
 };
 
 enum class ObjectAct : std::uint8_t
@@ -426,7 +429,7 @@ inline ObjectAct ObjectVerdict(ObjectSeen const& seen)
         return ObjectAct::Wait;
     if (seen.chest && !seen.needed)
         return ObjectAct::Skip;
-    if (!seen.inReach || !seen.approached)
+    if (!(seen.inReach || seen.shortReach) || !seen.approached)
         return ObjectAct::Walk;
     if (seen.chest)
         return seen.opens ? ObjectAct::Loot : ObjectAct::Locked;
@@ -447,6 +450,9 @@ struct TalkSeen
     bool selected{false};
     bool optionShown{false};
     bool holdOver{false};
+    // Questing-2 QS.28: out of the bot's reach but within the core's own (the hello asks no sight), and the approach
+    // cannot end nearer (a floor the mesh does not join): the hello from here
+    bool shortReach{false};
 };
 
 enum class TalkAct : std::uint8_t
@@ -473,7 +479,7 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
         return TalkAct::Skip;
     if (!seen.usable)
         return TalkAct::NoInteract;
-    return seen.inReach ? TalkAct::Hello : TalkAct::Walk;
+    return seen.inReach || seen.shortReach ? TalkAct::Hello : TalkAct::Walk;
 }
 
 // An area trigger (WT35f): outside it the bot walks to its centre (a sphere counts its height, a box is reached at

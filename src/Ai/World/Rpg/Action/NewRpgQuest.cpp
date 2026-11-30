@@ -207,16 +207,10 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
 constexpr float ORDER_FIELD_ROAM_YARDS = 40.0f;  // round the place as round an objective's widest area
 constexpr float ORDER_NPC_ROAM_YARDS = 5.0f;     // at its NPC the bot stays beside it
 
-// An order's place on the bot's map: an order on a node its point with its height (questing-2 QS24c); else its point
-// on the ground (terrain, no buildings: a field lies in the open)
+// An order's place on the bot's map: its point with its height, a node's (questing-2 QS24c) or the test word's (QS25a)
 WorldPosition OrderPlace(Player* bot, Planner::QuestOrder const& order)
 {
-    if (order.node)
-        return WorldPosition(bot->GetMapId(), order.x, order.y, order.z);
-    float z = bot->GetMap()->GetHeight(bot->GetPhaseMask(), order.x, order.y, MAX_HEIGHT, false);
-    if (z <= INVALID_HEIGHT)
-        z = bot->GetPositionZ();
-    return WorldPosition(bot->GetMapId(), order.x, order.y, z);
+    return WorldPosition(bot->GetMapId(), order.x, order.y, order.z);
 }
 
 // questing WQ18b parts 3 and 4: an order walks to the NPC of an expected hand-in or take that is open
@@ -233,12 +227,15 @@ void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
     Planner::QuestOrderRun& run = *data.order;
     std::vector<Planner::QuestFieldExec::NpcSpot> const spots = OrderSpots(bot, run.order, *index);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
     std::optional<Planner::QuestFieldExec::OrderAim> const aim =
-        Planner::QuestFieldExec::AimOf(run.order, Planner::QuestFieldExec::ViewOf(nodes.get()), run.open, spots,
-                                       bot->GetPositionX(), bot->GetPositionY());
+        Planner::QuestFieldExec::AimOf(run.order, view, run.open, spots, bot->GetPositionX(), bot->GetPositionY());
     if (!aim)
         return;
     data.roam = aim->npc ? ORDER_NPC_ROAM_YARDS : ORDER_FIELD_ROAM_YARDS;
+    // Questing-2 QS25a: a node's point is arrived at from its reach plus 50 yd, an NPC at the NPC
+    run.aimNpc = aim->npc;
+    run.arriveYards = Planner::QuestFieldExec::ArriveYards(run.order, view, aim->npc);
     if (data.pos.GetMapId() == bot->GetMapId() && data.pos.GetExactDist2d(aim->x, aim->y) <= SAME_SPOT_YARDS)
         return;
     data.pos = aim->npc ? WorldPosition(bot->GetMapId(), aim->x, aim->y, aim->z) : OrderPlace(bot, run.order);
@@ -1149,8 +1146,10 @@ bool StartOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder order,
     WorldPosition const place = OrderPlace(bot, order);
     Planner::QuestOrderRun run;
     run.order = std::move(order);
-    // The planned walk: straight yards at the bot's run speed
-    run.order.walkMinutes = bot->GetExactDist2d(x, y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f;
+    // The planned walk: the route's own (its search's seconds, questing-2 QS25a), else straight yards at the bot's run
+    // speed (a test order)
+    run.order.walkMinutes = Planner::QuestFieldExec::StartWalkMinutes(
+        run.order.walkMinutes, bot->GetExactDist2d(x, y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f);
     CountOrder(bot, run, needs);
     bool added = false;
     NoteLog(bot, run.marks, added);
@@ -1196,7 +1195,7 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
     };
 }
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float minutes)
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1206,8 +1205,8 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
     // Questing-2 QS24c: the order goes to the node nearest the point that holds an open need of the log, within the
-    // dataset's reach; with none (or no node targets) it stays at the point and names no node. QS25a: it expects the
-    // needs worked at its node
+    // dataset's reach; with none (or no node targets) it stays at the point with the word's height and names no node.
+    // QS25a: it expects the needs worked at its node
     std::optional<Planner::NodeRoute::NodePoint> at;
     TravelGraph const& graph = TravelGraph::Instance();
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
@@ -1216,13 +1215,13 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
         at = Planner::NodeRoute::NearestNeedNode(*nodes, graph, needs, bot->GetMapId(), x, y, view.reachYards);
     Planner::QuestOrder order =
         at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
-           : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, 0.0f, minutes);
+           : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
     return StartOrder(botAI, bot, std::move(order), needs, "field");
 }
 
-bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float allowance)
+bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1231,7 +1230,7 @@ bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, flo
         return false;
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
-    return StartOrder(botAI, bot, Planner::QuestFieldExec::WayOrder(bot->GetMapId(), x, y, allowance), needs, "way");
+    return StartOrder(botAI, bot, Planner::QuestFieldExec::WayOrder(bot->GetMapId(), x, y, z, allowance), needs, "way");
 }
 
 std::function<bool(Planner::QuestOrderNeed const&)> NewRpgInternal::OrderNeedOpen(PlayerbotAI* botAI, Player* bot)

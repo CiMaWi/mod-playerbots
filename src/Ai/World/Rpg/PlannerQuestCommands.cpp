@@ -66,6 +66,7 @@
 #include "TravelGraph.h"
 #include "Upkeep.h"
 #include "WorldLog.h"
+#include "WorldThread.h"
 
 namespace Planner
 {
@@ -1748,6 +1749,14 @@ bool HandleFieldsAtCommand(ChatHandler* handler, char const* args)
         }
         std::string const word = name;
         bot = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
+        // Typed in game the word runs on the typing player's map thread, which reads no bot of another map (the
+        // console runs on the world thread, between the map updates)
+        Player const* const typing = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (bot && !PlayerbotThreadCheck::IsWorldThread() && (!typing || typing->FindMap() != bot->FindMap()))
+        {
+            handler->SendErrorMessage("FIELDS at: {} is on another map; ask on its map or at the console", word);
+            return false;
+        }
         if (!bot || !bot->IsInWorld())
         {
             handler->SendErrorMessage("FIELDS at: no player {} online", word);

@@ -191,7 +191,8 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     Unit* unit = botAI->GetUnit(data.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     Planner::TalkCredit const talk = TalkOfPlace(data);
-    TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
+    Planner::QuestExec::TalkSeen seen = See(bot, data, creature, talk);
+    TalkAct const act = Planner::QuestExec::TalkVerdict(seen);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     switch (act)
     {
@@ -252,7 +253,14 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     {
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+        // Questing-2 QS.28: within the core's own reach (the hello asks no sight) an approach that cannot end nearer
+        // (a floor the mesh does not join) leaves the hello to that reach; farther, a failed approach passes the
+        // creature over (WalkOn)
+        if (yards > INTERACTION_DISTANCE)
+            return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+        seen.shortReach = Approach(data.targetGuid, QUEST_TALK_REACH_YARDS) == ::GoTo::Answer::Failed;
+        if (Planner::QuestExec::TalkVerdict(seen) == TalkAct::Walk)
+            return true;
     }
 
     // The hello as a client sends it on a click: the handler opens the gossip and runs the creature's hello script

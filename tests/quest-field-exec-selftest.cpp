@@ -604,7 +604,7 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
     bool const isWay = shape >= 2;
     if (isWay)
     {
-        QuestOrder made = X::WayOrder(w.mapId, w.x, w.y, allowance);
+        QuestOrder made = X::WayOrder(w.mapId, w.x, w.y, 0.0f, allowance);
         inv.wayOrder.Note(made.word == QuestOrderWord::Way && made.end == QuestOrderEnd::Arrived &&
                               made.expected.empty() && made.mapId == w.mapId && made.x == w.x && made.y == w.y &&
                               made.cell == FieldCellKeyAt(w.mapId, w.x, w.y) && made.allowanceYards == allowance &&
@@ -1555,7 +1555,7 @@ void WayCases()
     // way-kill
     float const killX = -6257.0f;
     float const killY = 678.1f;
-    QuestOrder const kill = X::WayOrder(MAP_A, killX, killY, 60.0f);
+    QuestOrder const kill = X::WayOrder(MAP_A, killX, killY, 0.0f, 60.0f);
     Check(kill.word == QuestOrderWord::Way && kill.end == QuestOrderEnd::Arrived && kill.expected.empty() &&
               kill.allowanceYards == 60.0f && kill.cell == FieldCellKeyAt(MAP_A, killX, killY) &&
               kill.minutes == X::WAY_MINUTES,
@@ -1610,7 +1610,7 @@ void WayCases()
     float const farX = -8886.7f;
     float const farY = -392.4f;
     QuestOrderRun farRun;
-    farRun.order = X::WayOrder(MAP_A, farX, farY, 20.0f);
+    farRun.order = X::WayOrder(MAP_A, farX, farY, 0.0f, 20.0f);
     farRun.order.walkMinutes = 238.0f / 7.0f / 60.0f;
     farRun.open = {{6, 0, 1}};
     X::Candidate const garrick{0, FieldKind::Creature, 0, MAP_A, -9056.5f, -460.9f};
@@ -1642,7 +1642,7 @@ void WayCases()
 
     // way-trip
     QuestOrderRun trip;
-    trip.order = X::WayOrder(MAP_B, 291.3f, -2745.6f, 60.0f);
+    trip.order = X::WayOrder(MAP_B, 291.3f, -2745.6f, 0.0f, 60.0f);
     trip.order.walkMinutes = 449.0f / 7.0f / 60.0f;  // the plan walks at running speed
     trip.open = {{845, 0, 4}};
     std::vector<X::Candidate> const zhevras = {{0, FieldKind::Creature, 0, MAP_B, 144.4f, -3019.3f},
@@ -2874,6 +2874,129 @@ void ShareAndAmounts()
 // Questing-2 QS7a, field-sit: the quiet wait is sat out once SIT_AFTER_MS of it passed, once per quiet; the wait's own
 // way out spends the quiet, a find starts a new one, a stand by something else lets it sit again SIT_AFTER_MS later;
 // not before the arrival and not while it moves
+// Questing-2 QS25a (QS.23): a field order at a node arrives 150 yards from its point and its clocks start there; a
+// target in sight is the aim, none the point, arrived or not; the bot sits and the order ends dry at the point; the
+// walk's bound is the search's seconds
+void ArrivalAndAim()
+{
+    using X::OrderStep;
+    X::NodeView const view = X::ViewOf(nullptr);  // the reach without a dataset: 100 yards
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.end = QuestOrderEnd::Done;
+    order.mapId = MAP_A;
+    order.node = NODE_A;
+    order.minutes = 15.0f;
+    QuestOrderRun fresh;
+    fresh.order = order;
+    fresh.arriveYards = X::ArriveYards(order, view, false);
+    fresh.startedAt = 1000;
+    Check(fresh.arriveYards == REACH + X::ARRIVE_BEYOND_REACH_YARDS && X::ArrivesNow(fresh, 150.0f) &&
+              !X::ArrivesNow(fresh, 151.0f),
+          "arrive: a field order at a node arrives 150 yards from its point (the reach plus 50), not at 151 (mutant: "
+          "the arrival at the point)");
+    QuestOrder const way = X::WayOrder(MAP_A, 0.0f, 0.0f, 12.5f, 30.0f);
+    QuestOrder atNoNode = order;
+    atNoNode.node = 0;
+    QuestOrder handIn = order;
+    handIn.word = QuestOrderWord::HandIn;
+    QuestOrderRun unset;
+    unset.order = order;
+    Check(
+        X::ArriveYards(order, view, true) == X::POINT_YARDS && X::ArriveYards(way, view, false) == X::POINT_YARDS &&
+            X::ArriveYards(atNoNode, view, false) == X::POINT_YARDS &&
+            X::ArriveYards(handIn, view, false) == X::POINT_YARDS && X::ArrivesNow(unset, 10.0f) &&
+            !X::ArrivesNow(unset, 11.0f) && way.z == 12.5f,
+        "arrive: an NPC aim, a way (its height the word's), an order at no node and a hand-in order arrive at the aim, "
+        "10 yards, as before");
+
+    QuestOrderRun run = fresh;
+    std::uint32_t const arrived = 20000;
+    run.arrivedAt = X::Stamp(arrived);
+    QuestOrderRun working = run;
+    working.lastFound = arrived + X::MinutesMs(order.minutes) - 1000;
+    Check(!X::End(run, arrived + X::LOOK_MS - 1, false).has_value() &&
+              X::End(run, arrived + X::LOOK_MS, false) == QuestOrderEnd::Dry &&
+              !X::End(working, arrived + X::MinutesMs(order.minutes) - 1, false).has_value() &&
+              X::End(working, arrived + X::MinutesMs(order.minutes), false) == QuestOrderEnd::Time,
+          "arrive: the dry clock and the stay run from the arrival at 150 yards");
+
+    Check(X::StepOf(true, 140.0f) == OrderStep::Target && X::StepOf(true, 5.0f) == OrderStep::Target &&
+              X::StepOf(false, 140.0f) == OrderStep::ToAim && X::StepOf(false, 10.5f) == OrderStep::ToAim &&
+              X::StepOf(false, X::POINT_YARDS) == OrderStep::Wait,
+          "aim: a target in sight first, wherever the bot stands; none (none found, or one let go), the node's point, "
+          "arrived or not; there the wait");
+    QuestOrderRun npcRun = run;
+    npcRun.aimNpc = true;
+    QuestOrderRun walking = run;
+    walking.arrivedAt = 0;
+    QuestOrderRun noNode = run;
+    noNode.order.node = 0;
+    Check(X::PointNow(run, X::POINT_YARDS) && !X::PointNow(run, 11.0f) && !X::PointNow(npcRun, 5.0f) &&
+              !X::PointNow(walking, 5.0f) && !X::PointNow(noNode, 5.0f),
+          "point: an arrived field order at a node is at its point within 10 yards; not an NPC aim, an order before "
+          "its arrival or one at no node");
+    QuestOrderRun once = run;
+    once.pointAt = X::Stamp(arrived + 1000);
+    Check(!X::PointNow(once, 2.0f), "point: once per order");
+
+    // A bot 200 yards off that finds nothing: 7 yards a second, a tick each half second
+    constexpr float RUN_YARDS_PER_TICK = 3.5f;
+    constexpr std::uint32_t TICK_MS = 500;
+    QuestOrderRun trip = fresh;
+    float yards = 200.0f;
+    std::uint32_t now = 1000;
+    std::optional<QuestOrderEnd> end;
+    std::uint32_t satAt = 0;
+    float satYards = -1.0f;
+    for (int tick = 0; tick < 1000 && !end; ++tick, now += TICK_MS)
+    {
+        if (X::ArrivesNow(trip, yards))
+            trip.arrivedAt = X::Stamp(now);
+        if (X::PointNow(trip, yards))
+            trip.pointAt = X::Stamp(now);
+        end = X::End(trip, now, false);
+        if (end)
+            break;
+        if (X::StepOf(false, yards) == OrderStep::ToAim)
+            yards = std::max(0.0f, yards - RUN_YARDS_PER_TICK);
+        else if (X::SitsDown(trip, true, now))
+        {
+            X::SatDown(trip, now);
+            satAt = now;
+            satYards = yards;
+        }
+    }
+    Check(end == QuestOrderEnd::Dry && yards <= X::POINT_YARDS && now == trip.arrivedAt + X::LOOK_MS,
+          "trip: the dry end comes at the point, 60 s after the arrival 150 yards off");
+    Check(trip.pointAt && satAt && satYards <= X::POINT_YARDS && satAt - trip.pointAt >= X::SIT_AFTER_MS &&
+              satAt - trip.pointAt < X::SIT_AFTER_MS + TICK_MS,
+          "trip: the bot sits only at the point, SIT_AFTER_MS after it got there (mutant: the quiet from the arrival)");
+
+    // An order as NodeRoute builds it: the walk is its search's seconds
+    constexpr float SEARCH_SECONDS = 270.0f;
+    constexpr float STRAIGHT_MINUTES = 1.0f;
+    QuestOrderRun route = fresh;
+    route.order.walkMinutes = X::StartWalkMinutes(SEARCH_SECONDS / QuestFields::SECONDS_PER_MINUTE, STRAIGHT_MINUTES);
+    std::uint32_t const boundMs =
+        X::MinutesMs(X::WALK_SLACK * route.order.walkMinutes + route.order.minutes) + X::NpcSlackMs(route.order);
+    Check(route.order.walkMinutes == 4.5f && X::StartWalkMinutes(0.0f, STRAIGHT_MINUTES) == STRAIGHT_MINUTES &&
+              !X::End(route, route.startedAt + boundMs - 1, false).has_value() &&
+              X::End(route, route.startedAt + boundMs, false) == QuestOrderEnd::Time,
+          "walk: a route order keeps its search's minutes at the start (mutant: the straight walk), a test order "
+          "without one walks straight; the bound is WALK_SLACK times that walk plus the stay");
+
+    // O5: a way target held at the arrival is the order's no longer unless the place takes it (ValidTarget asks
+    // OnOrder each tick, its way clause before the arrival only)
+    QuestOrder wayHeld = order;
+    wayHeld.allowanceYards = 30.0f;
+    X::PickAsk const before{-160.0f, 0.0f, true};
+    X::PickAsk const after{-140.0f, 0.0f, false};
+    Check(X::OnOrder(wayHeld, view, before, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(wayHeld, view, after, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f),
+          "held: a target on the way is taken before the arrival and passed over after it (O5)");
+}
+
 void SitOut()
 {
     QuestOrderRun run;
@@ -2923,6 +3046,7 @@ int main(int argc, char** argv)
     WalkWhileClosing(seed);
     HandInLeftLog();
     SitOut();
+    ArrivalAndAim();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

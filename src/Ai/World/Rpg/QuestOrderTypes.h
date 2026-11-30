@@ -172,7 +172,7 @@ struct QuestOrderRun
 {
     QuestOrder order;
     std::uint32_t startedAt{0};
-    std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of the place
+    std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of its aim (QuestFieldExec::ArrivesNow)
     std::uint32_t lastFound{0};         // a candidate it may take was seen or a credit came: the dry clock restarts
     std::uint32_t lastCount{0};         // the open needs were counted: the start and after each credit
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
@@ -204,6 +204,11 @@ struct QuestOrderRun
     std::uint32_t satQuiet{0};
     std::uint32_t stoodAt{0};
     std::uint64_t failsVersion{0};
+    // Questing-2 QS25a: the current aim's arrival distance (QuestFieldExec::ArriveYards; 0: at the aim) and whether
+    // it is an NPC (both set by AimOrder), and when the bot first stood at a node's point (QuestFieldExec::PointNow)
+    float arriveYards{0.0f};
+    bool aimNpc{false};
+    std::uint32_t pointAt{0};
 };
 }  // namespace Planner
 
