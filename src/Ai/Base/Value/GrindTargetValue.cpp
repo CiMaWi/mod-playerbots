@@ -171,8 +171,6 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         result = unit;
     }
 
-    if (result)
-        NotePick(result, valued);
     return result;
 }
 
@@ -185,18 +183,6 @@ void GrindTargetValue::KeepValues()
         return;
     _valuesCheckMs = now;
     NewRpgHelpers::KeepLogKillValues(botAI, bot, _valuesLog);
-}
-
-// Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind's pick changes
-// to another target: `value` when its kind is worth something to the bot's quests
-void GrindTargetValue::NotePick(Unit* unit, bool valued)
-{
-    uint64 const guid = unit->GetGUID().GetRawValue();
-    if (guid == _pickRow)
-        return;
-    _pickRow = guid;
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "grind", valued ? "value" : "plain",
-                       static_cast<float>(unit->GetEntry()));
 }
 
 // Awareness::JudgeTarget's answer (INTERFACE.md §3.8): take, or leave with its reason. A candidate the picture does

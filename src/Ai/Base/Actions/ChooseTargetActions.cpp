@@ -9,6 +9,7 @@
 #include "Battleground.h"
 #include "ChooseRpgTargetAction.h"
 #include "Event.h"
+#include "KillValues.h"
 #include "LootObjectStack.h"
 #include "NewRpgStrategy.h"
 #include "Playerbots.h"
@@ -17,6 +18,7 @@
 #include "PvpValues.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
+#include "WorldLog.h"
 #include "WorldPvp.h"
 
 bool AttackEnemyPlayerAction::isUseful()
@@ -143,6 +145,15 @@ bool AttackAnythingAction::Execute(Event event)
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
             bot->GetMotionMaster()->Clear();
             // bot->StopMoving();
+            // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
+            // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests
+            if (Creature const* const creature = grindTarget->ToCreature())
+            {
+                Planner::QuestFields::KillValues const* const values = botAI->planner.killValues.get();
+                bool const valued = values && values->Of(Planner::FieldKind::Creature, creature->GetEntry()) > 0.0f;
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "grind", valued ? "value" : "plain",
+                                   static_cast<float>(creature->GetEntry()));
+            }
         }
     }
 
