@@ -15,6 +15,7 @@
 #include "Creature.h"
 #include "NewRpgInfo.h"
 #include "Player.h"
+#include "Timer.h"
 
 namespace SoughtTarget
 {
@@ -66,5 +67,12 @@ ObjectGuid Held(NewRpgInfo const& info)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         return gather->targetGuid;
     return ObjectGuid::Empty;
+}
+
+bool Engaging(NewRpgInfo const& info, ObjectGuid guid)
+{
+    auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+    return quest && !guid.IsEmpty() && quest->targetGuid == guid &&
+           (!quest->attackedAt || GetMSTimeDiffToNow(quest->attackedAt) < ENGAGE_MS);
 }
 }  // namespace SoughtTarget

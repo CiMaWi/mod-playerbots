@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "AttackersValue.h"
 #include "Awareness.h"
 #include "AwarenessRules.h"
 #include "BotTravel.h"
@@ -83,6 +84,8 @@ constexpr uint32 TARGET_THINK_MIN_MS = 400;
 constexpr uint32 TARGET_THINK_MAX_MS = 1000;
 constexpr uint8 TRACED_ATTACK = 1;
 constexpr uint8 TRACED_WALK = 2;
+// Questing-2 QS28: the attack calls per hold that write a row (the night check counts calls per kill)
+constexpr uint8 ATTACK_ROWS = 10;
 
 // A quest_exec decision row (world-log.md): ref is the quest
 void Trace(Player* bot, std::string_view choice, std::string_view reason, float value, uint32 questId,
@@ -650,7 +653,10 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
     auto const valid = [this, &data, &nodes](Creature* creature) { return ValidTarget(data, creature, nodes.get()); };
     auto const taken = [this, &data](Creature* creature)
-    { return Judge(data, creature) == Planner::TargetJudgement::Take; };
+    {
+        Planner::TargetJudgement const judged = Judge(data, creature);
+        return judged == Planner::TargetJudgement::Take || judged == Planner::TargetJudgement::Unasked;
+    };
     Creature* nearest = SoughtTarget::Nearest(bot, entries, range, valid, taken, candidates);
     if (!nearest)
         return false;
@@ -662,6 +668,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     data.engagedMs = 0;
     data.ticking = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);
+    data.attackCalls = 0;
+    data.attackedAt = 0;
     bool const seen = bot->IsWithinLOSInMap(nearest);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
               data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
@@ -726,10 +734,29 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
         PassOver(data, "left");
         return true;
     }
+    // Questing-2 QS28: the executor attacks only what the combat engine keeps; one it would drop at its first check
+    // (in evade, fighting another's party, a critter whose attack did not start the fight) is passed over, or the
+    // attack and the drop take turns at every check
+    if (!AttackersValue::IsPossibleTarget(creature, bot))
+    {
+        PassOver(data, "invalid");
+        return true;
+    }
     ResetWalk(data);
+    bool const dismounts = bot->IsMounted();  // the action's call on a mount only dismounts; the next one attacks
     bool const attacked = botAI->DoSpecificAction("new rpg attack quest target", Event(), true);
     if (attacked)
         StandWorked(data);
+    if (attacked && !dismounts && data.attackCalls < ATTACK_ROWS)
+    {
+        if (!data.attackedAt)
+            data.attackedAt = std::max<uint32>(getMSTime(), 1);
+        ++data.attackCalls;
+        // Not Trace: an attack hands the bot to the combat engine, no step of the executor follows in this check
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "attack",
+                           creature->IsCritter() ? "critter" : "creature", static_cast<float>(data.attackCalls),
+                           {{"entry", static_cast<float>(creature->GetEntry())}}, data.questId);
+    }
     if (!attacked && !(data.traced & TRACED_ATTACK))
     {
         data.traced |= TRACED_ATTACK;
@@ -838,6 +865,8 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.targetPos = WorldPosition();
     data.engagedMs = 0;
     data.ticking = false;
+    data.attackCalls = 0;
+    data.attackedAt = 0;
     data.actedAt = 0;
     data.selected = false;
     data.useTries = 0;
@@ -852,7 +881,9 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
 // whose every target is left ends danger). One the picture does not hold is unknown: no row, never counted as left
 Planner::TargetJudgement NewRpgDoQuestAction::Judge(NewRpgInfo::DoQuest& data, Creature* creature)
 {
-    if (bot->IsFriendlyTo(creature))
+    // Questing-2 QS28: nor is a critter nobody fights, which cannot fight back (awareness's picture leaves it out, so
+    // its answer would be unknown and the critter of a quest never held)
+    if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
         return Planner::TargetJudgement::Unasked;
     uint64 const guid = creature->GetGUID().GetRawValue();
     AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);

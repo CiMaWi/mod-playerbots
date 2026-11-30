@@ -8,6 +8,7 @@
 #include "CellImpl.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
@@ -165,8 +166,10 @@ bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range
     if (attacker->IsFriendlyTo(bot))
         return false;
 
-    // Critter exception
-    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat())
+    // Critter exception; not for the critter a quest holds while its attack starts the fight: a player's attack puts
+    // no one in combat until it lands, and the drop in between undid every call (questing-2 QS28)
+    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat() &&
+        !SoughtTarget::Engaging(botAI->rpgInfo, attacker->GetGUID()))
         return false;
 
     // Visibility check

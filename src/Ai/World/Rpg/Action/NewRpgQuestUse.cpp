@@ -259,6 +259,8 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
         WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
     data.engagedMs = 0;
     data.ticking = false;
+    data.attackCalls = 0;  // QS28: a use target the use turns into a foe is attacked under this hold
+    data.attackedAt = 0;
     data.actedAt = 0;
     data.useTries = 0;
     data.useAskedAt = 0;
