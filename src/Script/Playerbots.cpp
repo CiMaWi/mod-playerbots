@@ -108,7 +108,9 @@ void RecordCalculatePath(uint32 microseconds)
 // thread. The thread's tally and a test's corner walk count the bots' searches always. While the monitor is on, each
 // search is two rows of its kind of unit (bot; player: a real one; pet: a creature that is a pet or that a player
 // controls; creature): "CornerPath::FindPath <kind>" (samples = searches, their time) and "CornerPath::FindPath nodes
-// <kind>" (the same samples; the nodes made stand where a row has its microseconds).
+// <kind>" (the same samples; the nodes made stand where a row has its microseconds), and for a search that refused
+// its start or its end as no place on the floor "CornerPath::FindPath refused <kind>" (samples = refusals; the core
+// tells only the first 20 in full, pathing G503).
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     if (search.bot)
@@ -139,8 +141,13 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     static constexpr char const* NODE_ROWS[KINDS] = {
         "CornerPath::FindPath nodes bot", "CornerPath::FindPath nodes player", "CornerPath::FindPath nodes pet",
         "CornerPath::FindPath nodes creature"};
+    static constexpr char const* REFUSED_ROWS[KINDS] = {
+        "CornerPath::FindPath refused bot", "CornerPath::FindPath refused player", "CornerPath::FindPath refused pet",
+        "CornerPath::FindPath refused creature"};
+    constexpr uint8 CORNER_BAD_INPUT = 3;  // Acore::CornerPath::Status::BAD_INPUT
     static std::atomic<PerformanceData*> timeRows[KINDS]{};
     static std::atomic<PerformanceData*> nodeRows[KINDS]{};
+    static std::atomic<PerformanceData*> refusedRows[KINDS]{};
     Kind kind = CREATURE;
     if (search.bot)
         kind = BOT;
@@ -164,6 +171,9 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
         data->Record(search.microseconds);
     if (PerformanceData* data = row(nodeRows[kind], NODE_ROWS[kind]))
         data->Record(search.nodes);
+    if (search.status == CORNER_BAD_INPUT)
+        if (PerformanceData* data = row(refusedRows[kind], REFUSED_ROWS[kind]))
+            data->Record(search.microseconds);
 }
 }  // namespace
 
