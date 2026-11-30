@@ -1155,10 +1155,10 @@ private:
         }
     }
 
-    // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth, its minutes and the risk of its
-    // first stop; no crowd factor until batch F3. Kept, it owns the bot's map: the circuit's option and the
-    // deliveries on that map are not offered beside it (AddCircuit, AddDeliveries). Dropped, without an order or
-    // for a bot held on the circuit, they are offered as before
+    // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own
+    // and no crowd factor until batch F3. Kept, it owns the bot's map: the circuit's option and the deliveries on
+    // that map are not offered beside it (AddCircuit, AddDeliveries). Dropped, without an order or for a bot held
+    // on the circuit, they are offered as before
     void AddRoute()
     {
         RoutePlan const* route = _situation.onCircuit ? nullptr : _situation.route;
