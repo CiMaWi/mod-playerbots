@@ -103,6 +103,9 @@ struct NodeTargetTables
     std::array<uint32, NODE_TARGET_KINDS + 1> byKind{};
 };
 NodeTargetTables QueryNodeTargetTables();
+// GP8, PlannerFields.cpp: no quest leads into a place the tier keeps closed. Takes those places out of the gathered
+// quests and field spawns (zones resolved on the world thread, in the gather) and logs what it left out
+void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields);
 }  // namespace Planner
 
 #endif

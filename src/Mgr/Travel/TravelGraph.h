@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "TravelCrossingTypes.h"
 
 class ChatHandler;
@@ -300,6 +301,8 @@ struct TravelGraphStats
     std::uint32_t peakChunkRows{0};       // the largest path chunk the loader held at once
     std::uint32_t taxiPaths{0};           // TaxiPath rows known to the graph
     std::uint32_t flightsWithoutTaxi{0};  // flight links whose TaxiPath is unknown: the search never uses them
+    std::uint32_t lockedNodes{0};         // nodes in a place the tier keeps closed (ContentLocks): they keep no link
+    std::uint32_t lockedLinks{0};         // links left out for a closed end, vessel or trigger
     TravelCrossingStats crossings;
 };
 
@@ -696,6 +699,17 @@ public:
 
     void AddLink(LinkRow const& row) { _linkRows.push_back(row); }
 
+    // The tier's closed places (ContentLocks.h, GP8). EndLinks leaves out every link with an end in a closed place and
+    // every ride or portal over a closed vessel or trigger, so no route leads into, out of or inside a closed place;
+    // the closed nodes stay, without links. zoneOf answers a node's zone on a map with a closed zone (0 = unknown,
+    // open). An empty set changes nothing
+    using ZoneOf = std::function<std::uint32_t(TravelGraphNode const& node)>;
+    void SetLocks(ContentLocks::LockSet locks, ZoneOf zoneOf)
+    {
+        _locks = std::move(locks);
+        _zoneOf = std::move(zoneOf);
+    }
+
     // A row of playerbots_travelnode_crossing as stored; the window is the loader's (the core's stop frame at the
     // pose), none for a car or offline
     struct CrossingRow
@@ -768,6 +782,19 @@ public:
         for (std::uint32_t index = 0; index < _nodes.size(); ++index)
             _indexOfId[_nodes[index].id] = index;
 
+        std::vector<bool> closed;
+        if (!_locks.Empty())
+        {
+            closed.resize(_nodes.size());
+            for (std::uint32_t index = 0; index < _nodes.size(); ++index)
+            {
+                TravelGraphNode const& node = _nodes[index];
+                std::uint32_t const zone = _zoneOf && _locks.HasClosedZones(node.mapId) ? _zoneOf(node) : 0;
+                closed[index] = !_locks.Open(node.mapId, zone);
+                _stats.lockedNodes += closed[index] ? 1 : 0;
+            }
+        }
+
         _links.reserve(_linkRows.size());
         for (LinkRow const& row : _linkRows)
         {
@@ -776,6 +803,12 @@ public:
             if (from == TravelGraph::NO_NODE || to == TravelGraph::NO_NODE || from == to || !KnownType(row.type))
             {
                 ++_stats.skippedLinks;
+                continue;
+            }
+            if (!closed.empty() && (closed[from] || closed[to] || !LinkObjectOpen(row)))
+            {
+                _lockedLinks.push_back(LinkKey(row.fromId, row.toId));
+                ++_stats.lockedLinks;
                 continue;
             }
 
@@ -814,6 +847,7 @@ public:
         }
         _linkRows.clear();
         _linkRows.shrink_to_fit();
+        std::sort(_lockedLinks.begin(), _lockedLinks.end());
         if (_links.empty())
         {
             error = "no travel node links";
@@ -890,8 +924,11 @@ public:
             // A link's points come as one group: a link that already has points is out of order
             if (_current != NO_LINK && _links[_current].pathCount)
                 _current = DISORDERED;
-            // The points of a ride left out for having no crossing go with it: no orphans
-            if (_current == NO_LINK && IsLeftOut(fromId, toId))
+            // The points of a ride left out for having no crossing, or of a link the tier closed, go with it: no
+            // orphans
+            if (_current == NO_LINK &&
+                (IsLeftOut(fromId, toId) ||
+                 std::binary_search(_lockedLinks.begin(), _lockedLinks.end(), LinkKey(fromId, toId))))
                 _current = LEFT_OUT;
         }
 
@@ -1119,6 +1156,21 @@ private:
         return true;
     }
 
+    static std::uint64_t LinkKey(std::uint32_t fromId, std::uint32_t toId)
+    {
+        return (static_cast<std::uint64_t>(fromId) << 32) | toId;
+    }
+
+    // A ride over a closed ship or zeppelin, a portal over a closed trigger
+    bool LinkObjectOpen(LinkRow const& row) const
+    {
+        if (row.type == static_cast<std::uint32_t>(TravelLinkType::Transport) && row.object)
+            return _locks.TransportOpen(row.object);
+        if (row.type == static_cast<std::uint32_t>(TravelLinkType::Portal))
+            return _locks.TriggerOpen(row.object);
+        return true;
+    }
+
     bool IsLeftOut(std::uint32_t fromId, std::uint32_t toId) const
     {
         return std::any_of(_ridesLeftOut.begin(), _ridesLeftOut.end(), [fromId, toId](TravelRideLeftOut const& ride)
@@ -1148,6 +1200,9 @@ private:
     std::vector<CrossingRow> _crossingRows;
     TravelCrossing::Index _crossings;
     std::vector<TravelRideLeftOut> _ridesLeftOut;
+    ContentLocks::LockSet _locks;
+    ZoneOf _zoneOf;
+    std::vector<std::uint64_t> _lockedLinks;  // LinkKey of each link the tier closed, sorted: their points go too
     std::vector<TravelGraphLink> _links;
     std::vector<TravelGraphPoint> _points;
     std::vector<std::uint32_t> _indexOfId;

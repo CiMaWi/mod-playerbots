@@ -33,6 +33,12 @@ constexpr std::array<PopulationRow, 4> RetireRows = {{
     {"TestTarget", &PopulationOptions::RetireTestTarget, 0, Unbounded, ConfigKind::Test},
 }};
 
+constexpr std::array<PopulationRow, 3> StreamRows = {{
+    {"PerHour", &PopulationOptions::StreamPerHour, 0, Unbounded, ConfigKind::TuningListed},
+    {"Opening", &PopulationOptions::StreamOpening, 0, Unbounded, ConfigKind::TuningListed},
+    {"StartAreaLimit", &PopulationOptions::StreamStartAreaLimit, 0, Unbounded, ConfigKind::TuningListed},
+}};
+
 // One family for the one key: the prefix is the whole key and the row's key is empty
 constexpr std::array<PopulationRow, 1> FollowRows = {{
     {"", &PopulationOptions::FollowTargets, 0, 0, ConfigKind::Role},
@@ -41,4 +47,5 @@ constexpr std::array<PopulationRow, 1> FollowRows = {{
 
 ConfigFamily<PopulationOptions> const PopulationRotationFamily{"Playerbots.Population.Rotation.", RotationRows};
 ConfigFamily<PopulationOptions> const PopulationRetireFamily{"Playerbots.Population.Retire.", RetireRows};
+ConfigFamily<PopulationOptions> const PopulationStreamFamily{"Playerbots.Population.Stream.", StreamRows};
 ConfigFamily<PopulationOptions> const PopulationFollowFamily{"Playerbots.Population.FollowTargets", FollowRows};

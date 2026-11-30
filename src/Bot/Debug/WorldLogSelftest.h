@@ -101,7 +101,7 @@ private:
 inline void CheckRows(Checker& checker)
 {
     checker.Equal(StreamName(Stream::Recorder), "recorder", "stream names in enum order");
-    checker.Check(FieldCount(StreamHeader(Stream::Event)) == 11, "event header has 11 columns");
+    checker.Check(FieldCount(StreamHeader(Stream::Event)) == 12, "event header has 12 columns");
     checker.Check(FieldCount(StreamHeader(Stream::State)) == 19, "state header has 19 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Meta)) == 5, "meta header has 5 columns");
     checker.Check(FieldCount(StreamHeader(Stream::Decision)) == 13, "decision header has 13 columns");
@@ -122,7 +122,12 @@ inline void CheckRows(Checker& checker)
     checker.Check(FieldCount(eventRow) == FieldCount(StreamHeader(Stream::Event)), "event row field count");
     checker.Check(!eventRow.empty() && eventRow.back() == ROW_END && eventRow.find(ROW_END) == eventRow.size() - 1,
                   "event row is one LF-terminated line");
-    checker.Equal(eventRow, "1794231912000,4242,Gold_In_,other,7,-350,0,12,87,-8913.3,554.0\n", "event row");
+    checker.Equal(eventRow, "1794231912000,4242,Gold_In_,other,7,-350,0,12,87,-8913.3,554.0,\n", "event row");
+    EventRow level = event;
+    level.type = "Level";
+    level.played = 3725;
+    checker.Equal(FormatEventRow(level), "1794231912000,4242,Level,other,7,-350,0,12,87,-8913.3,554.0,3725\n",
+                  "a Level row ends in the played seconds");
 
     StateRow state;
     state.t = T_2026_11_09_13_45_12;
@@ -344,7 +349,7 @@ inline void CheckEventWords(Checker& checker)
         row.amount = -3;
         fields = fields && FieldCount(FormatEventRow(row)) == FieldCount(StreamHeader(Stream::Event));
     }
-    checker.Check(fields, "every WL6 event type formats 11 fields");
+    checker.Check(fields, "every WL6 event type formats 12 fields");
 
     std::string ranks;
     for (uint32_t rank = 0; rank <= EventLog::RANK_COUNT; ++rank)
@@ -437,7 +442,7 @@ inline void CheckDecisions(Checker& checker)
         "rpg_status route trip errand inn upkeep death circuit goal fight_start fight_join mail bank "
         "quest_use fight_leave item_spend item_buff profession quest_exec combat_action combat_reject combat_known "
         "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
-        "combat_offengine target auction gear way leave quest_field other ",
+        "combat_offengine target auction gear way leave population quest_field other ",
         "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);

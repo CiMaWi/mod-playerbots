@@ -555,10 +555,11 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(WorldLogFamily, 8, "World log");
         visit(PopulationRotationFamily, 6, "Population rotation");
         visit(PopulationRetireFamily, 4, "Population retire");
+        visit(PopulationStreamFamily, 3, "Population stream");
         visit(PopulationFollowFamily, 1, "Population follow");
         visit(WorldPvpFamily, 5, "World PvP");
         visit(WorldPvpEnthusiasmFamily, 34, "World PvP enthusiasm");
-        visit(WorldTravelFamily, 20, "World travel");
+        visit(WorldTravelFamily, 18, "World travel");
         visit(PvpGearFamily, 8, "PvP gear");
         visit(ArenaRecruitFamily, 8, "Arena recruit");
         visit(ArenaTeamFamily, 28, "Arena team");
@@ -1107,15 +1108,15 @@ void TestWorldFamilies()
                            {"Playerbots.WorldTravel.Bags.HorizonHours", "1,2,3"},
                            {"Playerbots.WorldTravel.Slots.LootPerHour", "9999999,2,3,4,5"},
                            {"Playerbots.WorldTravel.RouteThreads", "0"},
-                           {"Playerbots.WorldTravel.Planner.ResultStaleSeconds", "1"},
+                           {"Playerbots.WorldTravel.Planner.Threads", "99"},
                            {"Playerbots.WorldTravel.Traits.AllowEdit", "1"}};
     uint32_t const travelWarnings = LoadConfigFamily(WorldTravelFamily, travel, travelReader, warn);
     Check(travelWarnings == 3 && travel.SlotBands[4].TripMinutes == 5 && travel.SlotBands[0].TripMinutes == 1 &&
               travel.SlotBands[0].LootSlotsPerHour == 1000000 && travel.SlotBands[1].LootSlotsPerHour == 2 &&
               travel.SlotBands[0].BagHorizonHours == 20 && travel.SlotBands[4].BagHorizonHours == 100 &&
-              travel.RouteThreads == 1 && travel.PlannerStaleSeconds == 5 && travel.TraitsAllowEdit,
+              travel.RouteThreads == 1 && travel.PlannerThreads == 16 && travel.TraitsAllowEdit,
           "travel: a band list sets each band (a value above 1000000 is cut), a list of another length keeps the "
-          "defaults, the clamps lift to 1 and 5");
+          "defaults, the clamps lift to 1 and cut to 16");
 
     WorldPvpConfig pvp;
     FakeReader pvpEmpty;

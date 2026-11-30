@@ -24,7 +24,9 @@
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
+#include "Bag.h"
 #include "BotKind.h"
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
@@ -33,6 +35,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "DisableMgr.h"
+#include "EventLog.h"
 #include "GameObjectData.h"
 #include "GoalInterface.h"
 #include "GoalModel.h"
@@ -40,6 +43,8 @@
 #include "GoalModelLog.h"
 #include "GoalRoute.h"
 #include "GossipDef.h"
+#include "Item.h"
+#include "ItemUseIndex.h"
 #include "Log.h"
 #include "NodeTargets.h"
 #include "ObjectAccessor.h"
@@ -997,8 +1002,81 @@ ClassQuests::BotFacts FactsOf(Player* bot, bool governed, ClassQuests::When when
     return facts;
 }
 
+// The engine's answers to QuestTool. The vendors' items are gathered once, at the first reward a spell needs
+class ToolFacts
+{
+public:
+    explicit ToolFacts(Player* bot) : _bot(bot) {}
+
+    bool Fits(uint32 item, uint32 category) const
+    {
+        ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item);
+        return proto && _bot->IsTotemCategoryCompatiableWith(proto, category);
+    }
+
+    bool Sold(uint32 item) const
+    {
+        static std::unordered_set<uint32> const sold = ItemUseIndex::VendorSoldItems();
+        return sold.count(item) > 0;
+    }
+
+    bool Holds(uint32 item) const { return _bot->HasItemCount(item, 1, true); }
+
+    // Equipment, bags and keyring (the core's check), then the bank
+    bool HoldsFitting(uint32 category) const
+    {
+        if (_bot->HasItemTotemCategory(category))
+            return true;
+        auto const serves = [this, category](Item const* item)
+        { return item && _bot->IsTotemCategoryCompatiableWith(item->GetTemplate(), category); };
+        for (uint8 slot = BANK_SLOT_ITEM_START; slot < BANK_SLOT_ITEM_END; ++slot)
+            if (serves(_bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)))
+                return true;
+        for (uint8 bagSlot = BANK_SLOT_BAG_START; bagSlot < BANK_SLOT_BAG_END; ++bagSlot)
+            if (Bag const* const bag = _bot->GetBagByPos(bagSlot))
+                for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                    if (serves(bag->GetItemByPos(static_cast<uint8>(slot))))
+                        return true;
+        return false;
+    }
+
+private:
+    Player* _bot;
+};
+
+// The completed quest's reward item that the taught spell needs (QuestTool), into the bags, else by mail
+void GiveQuestTool(Player* bot, ClassQuests::Due const& due)
+{
+    Quest const* const quest = sObjectMgr->GetQuestTemplate(due.quest);
+    SpellInfo const* const spell = sSpellMgr->GetSpellInfo(due.spell);
+    if (!quest || !spell)
+        return;
+    ClassQuests::ToolNeed need;
+    for (std::size_t i = 0; i < need.items.size(); ++i)
+    {
+        need.items[i] = spell->Totem[i];
+        need.categories[i] = spell->TotemCategory[i];
+    }
+    std::vector<uint32> rewards(std::begin(quest->RewardItemId), std::end(quest->RewardItemId));
+    rewards.insert(rewards.end(), std::begin(quest->RewardChoiceItemId), std::end(quest->RewardChoiceItemId));
+    uint32 const item = ClassQuests::QuestTool(need, rewards, ToolFacts(bot));
+    if (!item)
+        return;
+    ItemPosCountVec dest;
+    Item* stored = nullptr;
+    if (bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item, 1) == EQUIP_ERR_OK)
+        stored = bot->StoreNewItem(dest, item, true);
+    if (stored)
+        bot->SendNewItem(stored, 1, true, false);
+    else
+        bot->SendItemRetrievalMail(item, 1);
+    EventLog::Honesty(bot, EventLog::HonestyKind::Item, "class_quest_item", item, 1);
+    LOG_INFO("playerbots", "[ClassQuest] {} gets item {} of class quest {} ({})", bot->GetName(), item, due.quest,
+             stored ? "in the bags" : "by mail");
+}
+
 // One due quest: the chain's steps leave the log and are rewarded with the class quest, its reward spell is cast; no
-// XP, gold or items (Player::RewardQuest is not called)
+// XP, gold or items (Player::RewardQuest is not called) but the tool its spell needs (GiveQuestTool)
 bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFacts const& facts,
                  ClassQuests::Due const& due, bool creation, char const* source)
 {
@@ -1041,6 +1119,7 @@ bool CompleteOne(Player* bot, ClassQuests::Rows const& rows, ClassQuests::BotFac
         if (!bot->HasSpell(due.spell))
             bot->learnSpell(due.spell);
     }
+    GiveQuestTool(bot, due);
     Upkeep::Note(bot, UpkeepKind::ClassQuest, source, due.quest);
     LOG_INFO("playerbots",
              "[ClassQuest] {} completes class quest {} ({}): {} quests rewarded, spell {} {} (cast {} result {}, "

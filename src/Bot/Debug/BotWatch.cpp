@@ -14,14 +14,17 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "Action.h"
 #include "Bag.h"
 #include "BankMailState.h"
 #include "BotEvents.h"
+#include "BridgeTexts.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "Config.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "Mail.h"
@@ -32,6 +35,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestFields.h"
@@ -39,7 +43,9 @@
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "StringFormat.h"
+#include "TestPlayer.h"
 #include "Timer.h"
+#include "WatchChoice.h"
 #include "World.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -53,15 +59,43 @@ constexpr float TETHER_YARDS = 40.0f;
 // Decision rows kept between two ticks; more than a bot writes in a second
 constexpr size_t THOUGHT_CAP = 200;
 
+// Distinct watched bots, and watchers, at once: one player and his alts on a world, the command's one bot on a lab
+constexpr size_t WATCH_SLOTS = 16;
+
 struct Thought
 {
+    uint32 bot;
     WorldLogFormat::DecisionKind kind;
     uint32 ref;
     std::string text;
 };
 
-// The watched bot's guid counter, 0 for none: read by NoteDecision and the hooks on any thread
-std::atomic<uint32> watchedKey{0};
+using Keys = std::array<std::atomic<uint32>, WATCH_SLOTS>;
+// The watched bots' and the watchers' guid counters (0: a free slot), written once a tick on the world thread, read
+// by NoteDecision, IsWatcher and the hooks on any thread; anyWatch while a slot holds a bot
+Keys watchedKeys{};
+Keys watcherKeys{};
+std::atomic<bool> anyWatch{false};
+// The command's watch: every real player watches the named bot (a test lab); it wins over the login watch
+std::atomic<bool> namedOn{false};
+
+bool Holds(Keys const& keys, uint32 key)
+{
+    if (!key)
+        return false;
+
+    for (std::atomic<uint32> const& slot : keys)
+        if (slot.load(std::memory_order_relaxed) == key)
+            return true;
+    return false;
+}
+
+void Store(Keys& keys, std::vector<uint32> const& values)
+{
+    for (size_t i = 0; i < WATCH_SLOTS; ++i)
+        keys[i].store(i < values.size() ? values[i] : 0, std::memory_order_relaxed);
+}
+
 // World thread only
 ObjectGuid watchedGuid;
 std::string watchedName;
@@ -69,18 +103,31 @@ uint32 tickTimer = 0;
 // Decision lines sent to watchers since the server's start
 uint32 linesSent = 0;
 
+// The login watch (GP38, Playerbots.Watch.OnLogin): a real player entering the world watches an online bot of its
+// race and class. World thread; the logout hook and the next command (any thread) under autoLock
+std::mutex autoLock;
+// watcher -> its bot; kept over the watcher's logout, so a relog watches the same bot while it is online
+std::unordered_map<uint32, ObjectGuid> autoBots;
+// the watchers whose login the watch has handled (watching, or left alone); a logout takes the watcher out
+std::unordered_set<uint32> decided;
+// the watchers that asked for the next bot, and those told that none of their race and class is online
+std::unordered_set<uint32> nextAsked;
+std::unordered_set<uint32> waiting;
+
+bool AutoOn() { return sConfigMgr->GetOption<bool>("Playerbots.Watch.OnLogin", false, false); }
+
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;
 
-// The watched bot's progress per held quest at the last tick, what the progress lines are said against
+// A watched bot's progress per held quest at the last tick, what its progress lines are said against
 struct QuestProgress
 {
     std::array<uint32, QUEST_OBJECTIVES_COUNT> targets{};
     std::array<uint32, QUEST_ITEM_OBJECTIVES_COUNT> items{};
     bool complete{false};
 };
-// World thread only
-std::unordered_map<uint32, QuestProgress> progress;
+// Per watched bot (its guid counter), each compared only with itself; world thread only
+std::unordered_map<uint32, std::unordered_map<uint32, QuestProgress>> progress;
 
 // The slots mirrored outside the bags' contents: equipment and the four bags, the backpack, keys and currencies
 struct SlotRange
@@ -238,10 +285,17 @@ void MirrorQuests(Player* watcher, Player* bot)
     }
 
     RewardedQuestSet const& rewarded = bot->getRewardedQuests();
-    if (!changed && rewarded.size() == watcher->getRewardedQuests().size())
+    if (!changed && rewarded == watcher->getRewardedQuests())
         return;
 
     watcher->getQuestStatusMap() = bot->getQuestStatusMap();
+    // A bot watched before (the rotation): its rewarded quests go
+    std::vector<uint32> extra;
+    for (uint32 quest : watcher->getRewardedQuests())
+        if (!rewarded.count(quest))
+            extra.push_back(quest);
+    for (uint32 quest : extra)
+        watcher->RemoveRewardedQuest(quest);
     for (uint32 quest : rewarded)
         if (!watcher->getRewardedQuests().count(quest))
             watcher->SetRewardedQuest(quest);
@@ -257,7 +311,8 @@ void Mirror(Player* watcher, Player* bot)
     MirrorQuests(watcher, bot);
 }
 
-// A game master no one sees or attacks, flying; set again whenever a login dropped it
+// A game master no one sees or attacks, flying; set again whenever a login dropped it. Not undone: a relog of a
+// player account drops it
 void Prepare(Player* watcher)
 {
     if (watcher->IsGameMaster() && !watcher->isGMVisible())
@@ -315,7 +370,7 @@ void EndViews(Player* bot)
     }
 }
 
-std::vector<std::string> TakeThoughts()
+std::unordered_map<uint32, std::vector<std::string>> TakeThoughts()
 {
     std::vector<Thought> taken;
     {
@@ -323,8 +378,7 @@ std::vector<std::string> TakeThoughts()
         taken.swap(thoughts);
     }
 
-    std::vector<std::string> lines;
-    lines.reserve(taken.size());
+    std::unordered_map<uint32, std::vector<std::string>> lines;
     for (Thought& thought : taken)
     {
         // The two quest executor kinds carry their quest as the row's ref
@@ -335,7 +389,7 @@ std::vector<std::string> TakeThoughts()
             thought.text += Acore::StringFormat(" [{}]", quest->GetTitle());
         else if (thought.ref)
             thought.text += Acore::StringFormat(" ref {}", thought.ref);
-        lines.push_back(std::move(thought.text));
+        lines[thought.bot].push_back(std::move(thought.text));
     }
     return lines;
 }
@@ -351,20 +405,29 @@ public:
     bool OnPlayerBeforeTeleport(Player* player, uint32 mapId, float /*x*/, float /*y*/, float /*z*/,
                                 float /*orientation*/, uint32 /*options*/, Unit* /*target*/) override
     {
-        uint32 const key = watchedKey.load(std::memory_order_relaxed);
-        if (key && player->GetGUID().GetCounter() == key && player->GetMapId() != mapId)
+        if (anyWatch.load(std::memory_order_relaxed) && player->GetMapId() != mapId &&
+            Holds(watchedKeys, player->GetGUID().GetCounter()))
             EndViews(player);
         return true;
     }
 
-    // The bot's object goes: no watcher keeps it as its seer. A watcher that goes gives its viewpoint back
+    // The bot's object goes: no watcher keeps it as its seer. A watcher that goes gives its viewpoint back; its next
+    // login is handled again (its bot is kept)
     void OnPlayerLogout(Player* player) override
     {
-        uint32 const key = watchedKey.load(std::memory_order_relaxed);
-        if (!key)
+        uint32 const key = player->GetGUID().GetCounter();
+        if (IsRealPlayer(player))
+        {
+            std::lock_guard<std::mutex> guard(autoLock);
+            decided.erase(key);
+            nextAsked.erase(key);
+            waiting.erase(key);
+        }
+
+        if (!anyWatch.load(std::memory_order_relaxed))
             return;
 
-        if (player->GetGUID().GetCounter() == key)
+        if (Holds(watchedKeys, key))
             EndViews(player);
         else if (Player* bot = ObjectAccessor::FindConnectedPlayer(player->GetGuidValue(PLAYER_FARSIGHT)))
             player->SetViewpoint(bot, false);
@@ -425,6 +488,7 @@ std::string StateOf(Player* watcher, Player* bot)
 // A quest seen for the first time is only noted. Also a "[Watch]" line in Playerbots.log
 void ProgressLines(Player* bot, std::vector<std::string>& lines)
 {
+    std::unordered_map<uint32, QuestProgress>& last = progress[bot->GetGUID().GetCounter()];
     std::unordered_map<uint32, QuestProgress> now;
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
@@ -433,8 +497,8 @@ void ProgressLines(Player* bot, std::vector<std::string>& lines)
         if (!quest)
             continue;
 
-        auto const found = progress.find(id);
-        QuestProgress const* const before = found == progress.end() ? nullptr : &found->second;
+        auto const found = last.find(id);
+        QuestProgress const* const before = found == last.end() ? nullptr : &found->second;
         QuestProgress& mine = now[id];
         auto const say = [&](std::string const& what)
         {
@@ -485,7 +549,7 @@ void ProgressLines(Player* bot, std::vector<std::string>& lines)
         if (before && mine.complete && !before->complete)
             say("complete");
     }
-    progress.swap(now);
+    last.swap(now);
 }
 
 // The idle line: a watched bot that stands (alive, out of combat, no move, no cast, no flight) for IDLE_FIRST_S says
@@ -493,11 +557,19 @@ void ProgressLines(Player* bot, std::vector<std::string>& lines)
 // as a "[Watch]" line, to Playerbots.log
 constexpr uint32 IDLE_FIRST_S = 2;
 constexpr uint32 IDLE_AGAIN_S = 3;
-uint32 idleSinceMs = 0;
-uint32 idleNextS = 0;
+struct Idle
+{
+    uint32 sinceMs = 0;
+    uint32 nextS = 0;
+};
+// Per watched bot, world thread
+std::unordered_map<uint32, Idle> idles;
 
 void IdleLine(Player* bot, std::vector<std::string>& lines)
 {
+    Idle& state = idles[bot->GetGUID().GetCounter()];
+    uint32& idleSinceMs = state.sinceMs;
+    uint32& idleNextS = state.nextS;
     PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
     uint32 const nowMs = getMSTime();
     bool const idle = botAI && bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() &&
@@ -626,6 +698,17 @@ bool Fresh(Player* bot, uint32& mails)
     return true;
 }
 
+// A person who may watch: a client's player or the headless test player, without bot AI and not of a random-bot
+// account. A bot is in the world for a few ticks before its PlayerbotAI is attached (OnBotLoginOperation, after this
+// hook), and has no client then
+bool IsPerson(Player* player)
+{
+    WorldSession* const session = player ? player->GetSession() : nullptr;
+    return session && IsRealPlayer(player) &&
+           (session->HasClient() || TestPlayerMgr::Instance().IsTestPlayer(player)) &&
+           !sPlayerbotAIConfig.IsInRandomAccountList(session->GetAccountId());
+}
+
 std::vector<Player*> Watchers()
 {
     std::vector<Player*> watchers;
@@ -633,33 +716,126 @@ std::vector<Player*> Watchers()
     for (auto const& pair : ObjectAccessor::GetPlayers())
     {
         Player* player = pair.second;
-        if (IsRealPlayer(player) && player->IsInWorld() && !player->IsBeingTeleported() && player->GetSession())
+        if (player && player->IsInWorld() && !player->IsBeingTeleported() && IsPerson(player))
             watchers.push_back(player);
     }
     return watchers;
 }
 
+// The command's watch ends: no watcher keeps its bot as seer (the login watch, where on, goes on at the next tick)
 void End()
 {
-    idleSinceMs = 0;
-    progress.clear();
+    progress.erase(watchedGuid.GetCounter());
     if (Player* bot = ObjectAccessor::FindConnectedPlayer(watchedGuid))
         EndViews(bot);
-    watchedKey.store(0, std::memory_order_relaxed);
+    namedOn.store(false, std::memory_order_relaxed);
     watchedGuid.Clear();
     watchedName.clear();
-    std::lock_guard<std::mutex> guard(thoughtLock);
-    thoughts.clear();
+}
+
+// The watcher's viewpoint given back when it is on a player other than `keep` (the bot watched before: the rotation,
+// a bot gone, a switch between the command's and the login watch, the login watch switched off)
+void Release(Player* watcher, ObjectGuid keep)
+{
+    ObjectGuid const seen = watcher->GetGuidValue(PLAYER_FARSIGHT);
+    if (seen && seen != keep)
+        if (Player* before = ObjectAccessor::FindConnectedPlayer(seen))
+            watcher->SetViewpoint(before, false);
+}
+
+// The online bots of the watcher's race and class outside an instance (the watch follows into none)
+std::vector<uint32> CandidatesOf(Player* watcher)
+{
+    std::vector<uint32> found;
+    std::shared_lock<std::shared_mutex> guard(*HashMapHolder<Player>::GetLock());
+    for (auto const& pair : ObjectAccessor::GetPlayers())
+    {
+        Player* const bot = pair.second;
+        if (bot && !IsRealPlayer(bot) && bot->IsInWorld() && bot->getRace() == watcher->getRace() &&
+            bot->getClass() == watcher->getClass() && !bot->GetMap()->Instanceable())
+            found.push_back(bot->GetGUID().GetCounter());
+    }
+    return found;
+}
+
+std::string Describe(Player* bot, std::vector<uint32> const& candidates)
+{
+    uint8 const race = bot->getRace();
+    uint8 const cls = bot->getClass();
+    return Acore::StringFormat(
+        "{}, level {} {} {} on map {}, {} of {} online", bot->GetName(), bot->GetLevel(),
+        race < std::size(BridgeTexts::Facts::RACE_WORDS) ? BridgeTexts::Facts::RACE_WORDS[race] : "",
+        cls < std::size(BridgeTexts::Facts::CLASS_WORDS) ? BridgeTexts::Facts::CLASS_WORDS[cls] : "", bot->GetMapId(),
+        WatchChoice::PlaceOf(candidates, bot->GetGUID().GetCounter()), WatchChoice::CountOf(candidates));
+}
+
+void Say(Player* watcher, std::string const& line)
+{
+    ChatHandler(watcher->GetSession()).SendSysMessage(line);
+    LOG_INFO("playerbots", "[Watch] login watch: {} {}", watcher->GetName(), line);
+}
+
+// The login watch's bot of one watcher this tick, empty when the watcher is left alone. At its login (and on its
+// next command while alone) the watch picks the online bot of its race and class it watched last, else the first
+// by guid; when that bot is gone, or on the next command, the next one. Under autoLock
+ObjectGuid AutoBotOf(Player* watcher)
+{
+    uint32 const key = watcher->GetGUID().GetCounter();
+    auto const held = autoBots.find(key);
+    ObjectGuid const before = held == autoBots.end() ? ObjectGuid() : held->second;
+    bool const fresh = decided.insert(key).second;
+    bool const next = nextAsked.erase(key) > 0;
+    if (!fresh && before.IsEmpty())
+        return ObjectGuid();
+
+    bool const there = !before.IsEmpty() && ObjectAccessor::FindConnectedPlayer(before);
+    if (!fresh && !next && there)
+        return before;
+
+    std::vector<uint32> const candidates = CandidatesOf(watcher);
+    uint32 const pick = WatchChoice::Pick(candidates, before.GetCounter(), !next);
+    if (!pick)
+    {
+        if (fresh)
+        {
+            autoBots.erase(key);
+            Say(watcher,
+                "WATCH: no bot of your race and class is online, so this login stays a normal one "
+                "(.playerbots watch next asks again)");
+            return ObjectGuid();
+        }
+
+        if (waiting.insert(key).second)
+            Say(watcher,
+                "WATCH: the bot you watched is gone and no other bot of your race and class is online; the "
+                "watch waits for one");
+        return before;
+    }
+
+    ObjectGuid const guid = ObjectGuid::Create<HighGuid::Player>(pick);
+    Player* const bot = ObjectAccessor::FindConnectedPlayer(guid);
+    if (next && guid == before)
+    {
+        Say(watcher, "WATCH: no other bot of your race and class is online");
+        return before;
+    }
+
+    autoBots[key] = guid;
+    waiting.erase(key);
+    if (bot)
+        Say(watcher,
+            Acore::StringFormat("WATCH: {}you watch {} (.playerbots watch next: the next one)",
+                                !fresh && !next ? "the bot you watched is gone; " : "", Describe(bot, candidates)));
+    return guid;
 }
 }  // namespace
 
 void BotWatch::NoteDecision(WorldLogFormat::DecisionRow const& row)
 {
-    uint32 const key = watchedKey.load(std::memory_order_relaxed);
-    if (!key || row.bot != key)
+    if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, row.bot))
         return;
 
-    Thought thought{row.kind, row.ref,
+    Thought thought{row.bot, row.kind, row.ref,
                     Acore::StringFormat("> {}: {} ({}) {:.2f}", WorldLogFormat::DecisionKindWord(row.kind), row.choice,
                                         row.reason, row.value)};
     for (size_t i = 0; i < row.alternatives.Count(); ++i)
@@ -670,38 +846,140 @@ void BotWatch::NoteDecision(WorldLogFormat::DecisionRow const& row)
         thoughts.push_back(std::move(thought));
 }
 
+bool BotWatch::IsWatcher(Player const* player)
+{
+    return player && anyWatch.load(std::memory_order_relaxed) && Holds(watcherKeys, player->GetGUID().GetCounter());
+}
+
 void BotWatch::Update(uint32 diff)
 {
-    if (!watchedKey.load(std::memory_order_relaxed))
-        return;
-
     tickTimer += diff;
     if (tickTimer < TICK_MS)
         return;
     tickTimer = 0;
 
-    std::vector<std::string> lines = TakeThoughts();
-    Player* bot = ObjectAccessor::FindConnectedPlayer(watchedGuid);
-    bool const there = bot && bot->IsInWorld() && !bot->IsBeingTeleported();
-    if (there)
+    bool const named = namedOn.load(std::memory_order_relaxed);
+    bool const autoOn = !named && AutoOn();
+    if (!named && !autoOn && !anyWatch.load(std::memory_order_relaxed))
     {
-        ProgressLines(bot, lines);
-        IdleLine(bot, lines);
+        std::lock_guard<std::mutex> guard(autoLock);
+        autoBots.clear();
+        decided.clear();
+        nextAsked.clear();
+        waiting.clear();
+        return;
     }
-    for (Player* watcher : Watchers())
+
+    // Who watches whom this tick: every real player the command's bot, else each the login watch's bot of its own
+    std::vector<Player*> const watchers = Watchers();
+    std::vector<std::pair<Player*, ObjectGuid>> pairs;
+    if (named)
+        for (Player* watcher : watchers)
+            pairs.emplace_back(watcher, watchedGuid);
+    else if (autoOn)
     {
+        std::lock_guard<std::mutex> guard(autoLock);
+        for (Player* watcher : watchers)
+            if (ObjectGuid const bot = AutoBotOf(watcher))
+                pairs.emplace_back(watcher, bot);
+    }
+
+    // The command's bot is watched with or without a watcher (its idle lines go to the log)
+    std::vector<uint32> bots;
+    if (named)
+        bots.push_back(watchedGuid.GetCounter());
+    std::vector<uint32> watcherIds;
+    std::vector<std::pair<Player*, ObjectGuid>> served;
+    for (auto const& [watcher, guid] : pairs)
+    {
+        bool const known = std::find(bots.begin(), bots.end(), guid.GetCounter()) != bots.end();
+        if ((!known && bots.size() >= WATCH_SLOTS) || watcherIds.size() >= WATCH_SLOTS)
+            continue;
+        if (!known)
+            bots.push_back(guid.GetCounter());
+        watcherIds.push_back(watcher->GetGUID().GetCounter());
+        served.emplace_back(watcher, guid);
+    }
+
+    // A watcher of the last tick that watches nothing now gives its viewpoint back before its bot leaves the keys
+    for (Player* watcher : watchers)
+        if (Holds(watcherKeys, watcher->GetGUID().GetCounter()) &&
+            std::find(watcherIds.begin(), watcherIds.end(), watcher->GetGUID().GetCounter()) == watcherIds.end())
+            Release(watcher, ObjectGuid());
+    Store(watchedKeys, bots);
+    Store(watcherKeys, watcherIds);
+    anyWatch.store(!bots.empty(), std::memory_order_relaxed);
+    for (auto it = idles.begin(); it != idles.end();)
+        it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? idles.erase(it) : std::next(it);
+    for (auto it = progress.begin(); it != progress.end();)
+        it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
+
+    std::unordered_map<uint32, std::vector<std::string>> lines = TakeThoughts();
+    for (uint32 const key : bots)
+    {
+        Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(key));
+        if (bot && bot->IsInWorld() && !bot->IsBeingTeleported())
+        {
+            ProgressLines(bot, lines[key]);
+            IdleLine(bot, lines[key]);
+        }
+    }
+
+    for (auto const& [watcher, guid] : served)
+    {
+        Release(watcher, guid);
         Prepare(watcher);
-        if (there)
+        Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
+        if (bot && bot->IsInWorld() && !bot->IsBeingTeleported())
         {
             Follow(watcher, bot);
             Mirror(watcher, bot);
         }
 
+        auto const said = lines.find(guid.GetCounter());
+        if (said == lines.end())
+            continue;
+
         ChatHandler chat(watcher->GetSession());
-        for (std::string const& line : lines)
+        for (std::string const& line : said->second)
             chat.SendSysMessage(line);
-        linesSent += uint32(lines.size());
+        linesSent += uint32(said->second.size());
     }
+}
+
+bool BotWatch::HandleNextCommand(ChatHandler* handler, char const* args)
+{
+    WorldSession* const session = handler->GetSession();
+    std::string who = args ? args : "";
+    who = who.substr(0, who.find(' '));
+    Player* watcher = nullptr;
+    if (!who.empty() && (!session || session->GetSecurity() >= SEC_GAMEMASTER))
+        watcher = normalizePlayerName(who) ? ObjectAccessor::FindPlayerByName(who) : nullptr;
+    else if (session)
+        watcher = session->GetPlayer();
+
+    if (!watcher || !IsPerson(watcher))
+    {
+        handler->PSendSysMessage("WATCH: next: no player {}in the world", who.empty() ? "" : who + " ");
+        return true;
+    }
+
+    if (namedOn.load(std::memory_order_relaxed) || !AutoOn())
+    {
+        handler->PSendSysMessage("WATCH: next: the login watch is off here");
+        return true;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(autoLock);
+        uint32 const key = watcher->GetGUID().GetCounter();
+        // Left alone at its login: the login is handled again
+        if (!autoBots.count(key))
+            decided.erase(key);
+        nextAsked.insert(key);
+    }
+    handler->PSendSysMessage("WATCH: next: {} switches within a second", watcher->GetName());
+    return true;
 }
 
 bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
@@ -727,9 +1005,7 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
 
     if (name.empty())
     {
-        if (watchedName.empty())
-            handler->PSendSysMessage("WATCH: none (usage: playerbots watch <bot name>|off|fresh <bot name>)");
-        else
+        if (!watchedName.empty())
         {
             Player* bot = ObjectAccessor::FindConnectedPlayer(watchedGuid);
             std::string watchers;
@@ -738,6 +1014,26 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
             handler->PSendSysMessage("WATCH: {} (guid {}), watchers:{}", watchedName, watchedGuid.GetCounter(),
                                      watchers.empty() ? " none" : watchers);
         }
+        else if (AutoOn())
+        {
+            // The login watch: "<watcher> > <bot> (guid N) (state)" or "<watcher> alone" per real player
+            std::string watchers;
+            std::lock_guard<std::mutex> guard(autoLock);
+            for (Player* watcher : Watchers())
+            {
+                auto const held = autoBots.find(watcher->GetGUID().GetCounter());
+                Player* bot = held == autoBots.end() ? nullptr : ObjectAccessor::FindConnectedPlayer(held->second);
+                if (held == autoBots.end())
+                    watchers += " " + watcher->GetName() + " alone;";
+                else
+                    watchers += Acore::StringFormat(
+                        " {} > {} (guid {}){};", watcher->GetName(), bot ? bot->GetName() : std::string("gone"),
+                        held->second.GetCounter(), bot ? StateOf(watcher, bot) : std::string());
+            }
+            handler->PSendSysMessage("WATCH: login watch, watchers:{}", watchers.empty() ? " none" : watchers);
+        }
+        else
+            handler->PSendSysMessage("WATCH: none (usage: playerbots watch <bot name>|off|fresh <bot name>|next)");
         return true;
     }
 
@@ -759,7 +1055,7 @@ bool BotWatch::HandleCommand(ChatHandler* handler, char const* args)
     watchedGuid = guid;
     watchedName = name;
     tickTimer = TICK_MS;
-    watchedKey.store(guid.GetCounter(), std::memory_order_relaxed);
+    namedOn.store(true, std::memory_order_relaxed);
 
     Player* bot = ObjectAccessor::FindConnectedPlayer(guid);
     if (bot)

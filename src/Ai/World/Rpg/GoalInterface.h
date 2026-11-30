@@ -366,7 +366,7 @@ enum class IdleAction : std::uint8_t
 struct IdleInput
 {
     bool ready{false};           // the indexes and the quest index are built, the node targets final
-    bool freshPlan{false};       // an unused plan within the stale limit
+    bool freshPlan{false};       // an unused plan of the bot's situation, whatever its age
     bool jobComing{false};       // a job is out or due
     std::uint32_t idleForMs{0};  // since the bot went idle without a plan
     bool lastRejected{false};
@@ -853,6 +853,7 @@ struct BotGoals
     std::uint8_t noOptionRun{0};  // no-option answers in a row since the last started goal (BoundNoOption)
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
+    std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
     bool situationChanged{false};  // level, zone, life or group changed since the last plan
     QuestLog::Round pickups;       // a bot on an order: the accepts since its last plan (NotePickup)
     SeenQuests seen;

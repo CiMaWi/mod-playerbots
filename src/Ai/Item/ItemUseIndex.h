@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,6 +36,8 @@ public:
 
     // World thread, once; the only writer
     static void Build();
+    // The items a vendor sells for gold, gathered anew at each call from the loaded stores (no DB query)
+    static std::unordered_set<std::uint32_t> VendorSoldItems();
     // The immutable index; empty before Build
     static ItemUseIndex const& Get();
 

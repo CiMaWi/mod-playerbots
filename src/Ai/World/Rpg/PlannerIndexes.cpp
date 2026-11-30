@@ -494,6 +494,11 @@ void StartPlannerIndexes()
 
     auto const gatherStart = std::chrono::steady_clock::now();
     auto input = std::make_shared<GatherInput>(GatherWorld());
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    GatherLeftOut const closed = LeaveOutClosed(*input, locks);
+    if (!locks.Empty())
+        LOG_INFO("server.loading", "Planner indexes: tier {}: {} services and {} zones in closed places left out",
+                 locks.tier, closed.spawns, closed.zones);
     uint32 const gatherMs = MsSince(gatherStart);
     LOG_INFO("server.loading", "Planner indexes: gathered {} spawns and {} zones in {} ms ({} unresolved)",
              input->spawns.size(), input->zones.size(), gatherMs, input->unresolved);

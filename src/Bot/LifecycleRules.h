@@ -71,35 +71,62 @@ constexpr char const* CreatedEvent = "created";
 // Creation happens once (upkeep WU35). What a persistent bot's creation asks of the manager: nothing (created, or a
 // character that has played an hour or more), the creation, or the drop of a made_at_level mark on a character that
 // has played (one decision row upkeep created/skipped_played, no factory call). The mark never expires, so a marked
-// bot busy for hours would otherwise be created over its earned progress (night lab5-20261119-054001: 17 bots)
+// bot busy for hours would otherwise be created over its earned progress (night lab5-20261119-054001: 17 bots).
+// AsPlayer (global progression GP14): the created mark alone, no factory call, for a bot that starts as a player's
+// character (one decision row upkeep created/as_player)
 enum class CreationStep : uint8_t
 {
     None,
     Create,
     DropMark,
+    AsPlayer,
 };
 
-// created: the bot's lasting created mark; madeAtLevel: its made_at_level mark (the population resize); a new
-// character by played time (under an hour)
-inline CreationStep CreationStepOf(bool created, bool madeAtLevel, uint32_t playedSeconds)
+// Where a persistent bot's character comes from (GP14): the startup fill (RandomPlayerbotFactory, no mark), the
+// level-1 stream and a retired bot's replacement (made at the class's start level: they start as a player's
+// character), the population resize (made at a level above it: it needs the factory's creation)
+enum class Origin : uint8_t
+{
+    StartupFill,
+    Stream,
+    Replacement,
+    Resize,
+};
+
+// The never-expiring marks an origin leaves on its new character, set as soon as the character is saved (a stop
+// before the bot's first manager pass keeps them)
+constexpr bool MarksMadeAtLevel(Origin origin) { return origin == Origin::Resize; }
+constexpr bool MarksAsPlayer(Origin origin) { return origin == Origin::Stream || origin == Origin::Replacement; }
+
+// created: the bot's lasting created mark; madeAtLevel: its made_at_level mark (the population resize); asPlayer: its
+// as_player mark (the stream, a replacement; it gets nothing, so its played time does not matter); a new character by
+// played time (under an hour)
+inline CreationStep CreationStepOf(bool created, bool madeAtLevel, bool asPlayer, uint32_t playedSeconds)
 {
     if (created)
         return CreationStep::None;
+    if (asPlayer)
+        return CreationStep::AsPlayer;
     if (StartingHistory::NewCharacter(playedSeconds))
         return CreationStep::Create;
     return madeAtLevel ? CreationStep::DropMark : CreationStep::None;
 }
 
-// A persistent bot still to be created: not created yet and under an hour played (marked made_at_level or not)
+// A persistent bot still to be created by the factory: not created yet and under an hour played (marked
+// made_at_level or not; an as_player bot is never created by the factory, its callers do not ask)
 inline bool CreationDue(bool created, bool madeAtLevel, uint32_t playedSeconds)
 {
-    return CreationStepOf(created, madeAtLevel, playedSeconds) == CreationStep::Create;
+    return CreationStepOf(created, madeAtLevel, false, playedSeconds) == CreationStep::Create;
 }
 
 // Whether the step runs at the bot's first manager pass whatever the bot is doing (before WorldTravel::IsBusy and the
-// randomize event): a marked bot's step. A new character without a mark is created at an idle pass whose randomize
-// event has run out, so the held, unmarked bots of a test lab are left alone
-constexpr bool StepsAtOnce(CreationStep step, bool madeAtLevel) { return madeAtLevel && step != CreationStep::None; }
+// randomize event): a marked bot's step (as_player always: it gives nothing, and an unmarked new character would
+// meanwhile count as one the factory may randomize). A new character without a mark is created at an idle pass whose
+// randomize event has run out, so the held, unmarked bots of a test lab are left alone
+constexpr bool StepsAtOnce(CreationStep step, bool madeAtLevel)
+{
+    return step == CreationStep::AsPlayer || (madeAtLevel && step != CreationStep::None);
+}
 
 // Whether the factory may randomize the bot: one that keeps its possessions (a persistent bot nobody at a game client
 // leads) only as its creation (CreationDue) or by a full init, so every randomize that runs gives the fresh kit

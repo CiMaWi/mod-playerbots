@@ -35,6 +35,39 @@ namespace
 // again for the world thread after each chunk
 constexpr uint32 PATH_CHUNK_NODES = 100;
 
+// GP8: the tier's closed places and the zone of each node on a map with a closed zone. Start() reads them on the world
+// thread before the loader starts (the engine's area lookup is not for the loader thread); the loader only reads them
+ContentLocks::LockSet graphLocks;
+std::unordered_map<uint32, uint32> lockedMapZones;  // node id -> zone, on the maps with a closed zone
+
+void ReadGraphLocks()
+{
+    graphLocks = ContentLocks::Current();
+    if (graphLocks.zoneMaps.empty())
+        return;
+    std::string maps;
+    for (uint32 const map : graphLocks.zoneMaps)
+        maps += (maps.empty() ? "" : ",") + std::to_string(map);
+    uint32 unresolved = 0;
+    if (QueryResult result = PlayerbotsDatabase.Query(
+            "SELECT id, map_id, x, y, z FROM playerbots_travelnode WHERE map_id IN ({})", maps))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 zone = 0;
+            uint32 area = 0;
+            if (Planner::ResolveArea(fields[1].Get<uint32>(), fields[2].Get<float>(), fields[3].Get<float>(),
+                                     fields[4].Get<float>(), zone, area))
+                lockedMapZones[fields[0].Get<uint32>()] = zone;
+            else
+                ++unresolved;
+        } while (result->NextRow());
+    }
+    LOG_INFO("playerbots", "[Route] travel graph: {} nodes on maps with a closed zone resolved, {} unresolved (open)",
+             lockedMapZones.size(), unresolved);
+}
+
 // A transport link's object must be a transport gameobject (a ship, zeppelin, elevator or tram car): the follower
 // looks for it among the map's transports; object 0 is a wait point's link to its stop. The templates are loaded before
 // OnBeforeWorldInitialized starts the loader and never change afterwards
@@ -235,6 +268,7 @@ void TravelGraph::Start()
     if (!_state.compare_exchange_strong(expected, State::Loading))
         return;
 
+    ReadGraphLocks();
     _loader = std::thread([this] { Load(); });
 }
 
@@ -258,6 +292,12 @@ void TravelGraph::Load()
     };
 
     TravelGraphBuilder builder;
+    builder.SetLocks(graphLocks,
+                     [](TravelGraphNode const& node)
+                     {
+                         auto const it = lockedMapZones.find(node.id);
+                         return it != lockedMapZones.end() ? it->second : 0u;
+                     });
     uint32 rows[3]{};
     uint32 notTransports = 0;
     uint32 noVessel = 0;
@@ -487,6 +527,10 @@ void TravelGraph::Load()
     LOG_INFO("playerbots",
              "[Route] portal links: {} left out (no use the core carries out), {} with a side or level gate",
              portalsLeftOut, portalsGated);
+    if (!graphLocks.Empty())
+        LOG_INFO("playerbots",
+                 "[Route] tier {}: {} nodes in closed places, {} links into, out of or inside them left out",
+                 graphLocks.tier, _stats.lockedNodes, _stats.lockedLinks);
     // No crossing, no ride (WT.53): what the crossing table gave, and each ride it left out, for the navigation plan
     LOG_INFO("playerbots", "[Route] {} ({} table rows read)", CrossingLoadLine(_stats.crossings), crossingRows);
     if (stopsWithoutFrame)

@@ -637,11 +637,12 @@ void WorldLog::Decision(Player* bot, WorldLogFormat::DecisionKind kind, std::str
     WorldLog::Decision(bot->GetGUID().GetCounter(), kind, choice, reason, value, alternatives, ref);
 }
 
-void WorldLog::Decision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::string_view choice,
-                        std::string_view reason, float value, WorldLogFormat::Alternatives const& alternatives,
-                        uint32 ref)
+// One decision row for botKey (0: the server's own), when the world log is on
+static void WriteDecision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::string_view choice,
+                          std::string_view reason, float value, WorldLogFormat::Alternatives const& alternatives,
+                          uint32 ref)
 {
-    if (!botKey || !WorldLog::Active())
+    if (!WorldLog::Active())
         return;
 
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "WorldLog decision");
@@ -661,6 +662,20 @@ void WorldLog::Decision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::s
 
     if (pmo)
         pmo->finish();
+}
+
+void WorldLog::Decision(uint32 botKey, WorldLogFormat::DecisionKind kind, std::string_view choice,
+                        std::string_view reason, float value, WorldLogFormat::Alternatives const& alternatives,
+                        uint32 ref)
+{
+    if (botKey)
+        WriteDecision(botKey, kind, choice, reason, value, alternatives, ref);
+}
+
+void WorldLog::ServerDecision(WorldLogFormat::DecisionKind kind, std::string_view choice, std::string_view reason,
+                              float value, WorldLogFormat::Alternatives const& alternatives, uint32 ref)
+{
+    WriteDecision(0, kind, choice, reason, value, alternatives, ref);
 }
 
 void WorldLog::NoteQuestAbandon(Player* bot, uint32_t questId, char const* reason)

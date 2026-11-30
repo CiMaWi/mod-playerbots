@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -382,6 +383,46 @@ struct QuestGather
     SourceGather sources;         // loot rows, their owners and the owners' spawns (WT32a)
     std::uint32_t unresolved{0};  // places without a zone
 };
+
+// GP8: a point's zone (the engine's area lookup, world thread only; 0 = unknown, open)
+using ZoneAt = std::function<std::uint32_t(std::uint32_t mapId, float x, float y, float z)>;
+
+struct QuestLeftOut
+{
+    std::size_t places{0};
+    std::size_t targets{0};
+    std::size_t sources{0};
+    std::size_t pois{0};
+    std::size_t triggers{0};
+};
+
+// GP8: the quest places, targets, loot owners' spawns, POIs and area triggers in a place the tier keeps closed go
+// before the build, so no quest leads there. A place carries its zone; the others ask zoneAt, only on a map with a
+// closed zone, a POI by its first point. A closed trigger goes wherever it is
+inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet const& locks, ZoneAt const& zoneAt)
+{
+    QuestLeftOut left;
+    auto const at = [&zoneAt](auto const& record) { return zoneAt(record.mapId, record.x, record.y, record.z); };
+    left.places =
+        ContentLocks::LeaveOutClosed(input.places, locks, [](QuestPlace const& place) { return place.zoneId; });
+    left.targets = ContentLocks::LeaveOutClosed(input.targets, locks, at);
+    left.sources = ContentLocks::LeaveOutClosed(input.sources.spawns, locks, at);
+    left.pois = ContentLocks::LeaveOutClosed(
+        input.pois, locks,
+        [&zoneAt](PoiInput const& poi) -> std::uint32_t
+        {
+            if (poi.points.empty())
+                return 0;
+            float const z = poi.floors.empty() || std::isnan(poi.floors.front()) ? 0.0f : poi.floors.front();
+            return zoneAt(poi.mapId, poi.points.front().first, poi.points.front().second, z);
+        });
+    auto const kept = std::remove_if(input.triggers.begin(), input.triggers.end(), [&locks](TriggerInput const& trigger)
+                                     { return !locks.TriggerOpen(trigger.triggerId); });
+    left.triggers = static_cast<std::size_t>(input.triggers.end() - kept);
+    input.triggers.erase(kept, input.triggers.end());
+    left.triggers += ContentLocks::LeaveOutClosed(input.triggers, locks, at);
+    return left;
+}
 
 struct QuestIndexStats
 {

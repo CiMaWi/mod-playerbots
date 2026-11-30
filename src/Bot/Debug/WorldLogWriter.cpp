@@ -17,6 +17,7 @@
 #include "Action.h"
 #include "BotRecordMgr.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
 #include "Creature.h"
 #include "EventWanted.h"
 #include "Group.h"
@@ -59,7 +60,7 @@ WorldLogFormat::Place PlaceOf(Player* player)
 
 // One world-log event row of the player with guid counter `bot` at `place` (any thread)
 void EnqueueEventRow(uint32 bot, WorldLogFormat::Place const& place, std::string_view type, std::string_view source,
-                     uint32 id, int64 amount)
+                     uint32 id, int64 amount, std::optional<uint32> played = std::nullopt)
 {
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "WorldLog event");
 
@@ -71,6 +72,7 @@ void EnqueueEventRow(uint32 bot, WorldLogFormat::Place const& place, std::string
     row.id = id;
     row.amount = amount;
     row.place = place;
+    row.played = played;
     WorldLogWriter::Instance().EnqueueWorldLog(Stream::Event, WorldLogFormat::FormatEventRow(row), 1, row.t);
 
     if (pmo)
@@ -81,7 +83,10 @@ void EnqueueEventRow(uint32 bot, WorldLogFormat::Place const& place, std::string
 void EmitWorldLogEvent(Player* player, EventLog::EventType type, std::string_view word, std::string_view source,
                        uint32 id, int64 amount)
 {
-    EnqueueEventRow(player->GetGUID().GetCounter(), PlaceOf(player), word, source, id, amount);
+    std::optional<uint32> played;
+    if (type == EventLog::EventType::Level)
+        played = player->GetTotalPlayedTime();
+    EnqueueEventRow(player->GetGUID().GetCounter(), PlaceOf(player), word, source, id, amount, played);
 
     // A bot's event also goes into its recorder ring (WL8; its own PerfMonitor row)
     WorldLog::NoteEvent(player, type, word, source, id, amount);
@@ -92,7 +97,8 @@ void EmitWorldLogEvent(Player* player, EventLog::EventType type, std::string_vie
 void Dispatch(Player* bot, EventLog::EventType type, std::string_view word, std::string_view source, uint32 id,
               int64 amount)
 {
-    if (!bot || word.empty() || !EventLog::Wanted(type))
+    // A watcher's level, money and items are the watched bot's copy (BotWatch): none of its events is the world's
+    if (!bot || word.empty() || !EventLog::Wanted(type) || BotWatch::IsWatcher(bot))
         return;
 
     if (EventLog::ReadBy(type, EventLog::READ_ROW) && WorldLog::Active())
@@ -414,7 +420,7 @@ void WorldLogWriter::StartStatePass(bool focusOnly)
         for (auto const& pair : players)
         {
             Player* player = pair.second;
-            if (!player || !player->IsInWorld())
+            if (!player || !player->IsInWorld() || BotWatch::IsWatcher(player))
                 continue;
 
             if (focusOnly &&

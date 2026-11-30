@@ -5,8 +5,9 @@
  */
 
 // The node targets' spawns (questing WQ13, questing-2 QS23): a continent spawn's row, taken in the quest index's gather
-// (PlannerQuests.cpp), and the post of the node targets' build from them. Apart from PlannerQuests.cpp since landing
-// WQL5a (consolidation CS37's line ceiling).
+// (PlannerQuests.cpp), and the post of the node targets' build from them; and the tier's closed places left out of the
+// quest gather and the field spawns (global progression GP8). Apart from PlannerQuests.cpp since landing WQL5a
+// (consolidation CS37's line ceiling).
 
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "GatherRules.h"
 #include "Log.h"
 #include "ObjectMgr.h"
+#include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerService.h"
@@ -114,6 +116,25 @@ std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData c
     spawn.share = FieldPoolShare<GameObject>(guid);
     spawn.guid = guid;
     return spawn;
+}
+
+void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields)
+{
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    ZoneAt const zoneAt = [](uint32 mapId, float x, float y, float z)
+    {
+        uint32 zone = 0;
+        uint32 area = 0;
+        return ResolveArea(mapId, x, y, z, zone, area) ? zone : 0u;
+    };
+    QuestLeftOut const closed = LeaveOutClosed(input, locks, zoneAt);
+    std::size_t const leftFields = ContentLocks::LeaveOutClosed(
+        fields, locks, [&zoneAt](FieldSpawn const& spawn) { return zoneAt(spawn.mapId, spawn.x, spawn.y, spawn.z); });
+    if (!locks.Empty())
+        LOG_INFO("server.loading",
+                 "Quest index: tier {}: left out in closed places {} giver and ender spawns, {} target spawns, {} "
+                 "source spawns, {} POIs, {} area triggers, {} field spawns",
+                 locks.tier, closed.places, closed.targets, closed.sources, closed.pois, closed.triggers, leftFields);
 }
 
 void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns)

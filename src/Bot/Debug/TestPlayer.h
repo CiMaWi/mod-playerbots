@@ -86,7 +86,8 @@ private:
 
     TestPlayerMgr() = default;
 
-    bool Login(ChatHandler* handler, std::string name, std::string const& route);
+    // race and cls: those of a character it creates (the login watch's test, GP38); an existing one keeps its own
+    bool Login(ChatHandler* handler, std::string name, std::string const& route, uint8 race, uint8 cls);
     bool SetRoute(ChatHandler* handler, std::string const& route);
     bool Logout(ChatHandler* handler);
     void Status(ChatHandler* handler);

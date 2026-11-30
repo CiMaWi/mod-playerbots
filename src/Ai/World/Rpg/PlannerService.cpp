@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -106,8 +107,23 @@ static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest o
 static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
 
 std::atomic<uint64> snapshotsBuilt{0};
-std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS without a result: dropped or failed
+std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
 RouteCostTotals routeCosts;          // every goals job's route cost (JobTravel)
+// A job this long is counted, and nothing ends it: the nights show first what a time limit would cut
+constexpr std::uint64_t SLOW_JOB_US = 1000000;
+std::atomic<uint64> slowJobs{0};
+// Jobs by what asked for them (Planner::AskClass), and the status-end asks whose bot went on with its goal meanwhile
+constexpr std::array<char const*, static_cast<std::size_t>(AskClass::Count)> ASK_ROWS = {
+    "planner ask first", "planner ask situation", "planner ask other", "planner ask status end", "planner ask renewal"};
+std::array<std::atomic<uint64>, static_cast<std::size_t>(AskClass::Count)> asks{};
+std::atomic<uint64> asksSpare{0};
+
+// A count's PerfMonitor row (its calls are the count), for the nights
+void CountRow(char const* name)
+{
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, name))
+        row->Record(0);
+}
 
 // On a worker: PerfMonitor rows record from any thread (one shard per thread)
 void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
@@ -116,6 +132,11 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
         row->Record(computeUs);
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner queue wait"))
         row->Record(waitUs);
+    if (computeUs < SLOW_JOB_US)
+        return;
+    slowJobs.fetch_add(1, std::memory_order_relaxed);
+    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner job over 1 s"))
+        row->Record(computeUs);
 }
 
 // Level, zone, life and group: cached fields, no scan. A change bumps the bot's state version
@@ -127,12 +148,6 @@ uint32 StateKey(Player* bot)
     if (bot->GetGroup())
         key |= STATE_GROUP_BIT;
     return key;
-}
-
-Limits ConfiguredLimits()
-{
-    WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
-    return {config.PlannerStaleSeconds * IN_MILLISECONDS, static_cast<float>(config.PlannerRecheckYards)};
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -303,8 +318,6 @@ std::atomic<uint64> scopeRefused{0};      // a bot found out of scope right befo
 std::atomic<uint64> stalledSkips{0};      // an option not started: its key stalled (GoalApply::MayStart)
 std::atomic<uint64> switchNotStarted{0};  // a switch or a fallback's plan started nothing: no executor, stall, refusal
 std::atomic<uint64> retrySkips{0};        // an interlude passed over: its kind failed within the retry time (WT63c)
-std::atomic<uint64> routeResults{0};      // results taken by bots on a route goal (questing WQ18b)
-std::atomic<uint64> routeRejectedMoved{0};  // of those, rejected because the bot had moved over the recheck yards
 std::array<std::atomic<uint64>, static_cast<std::size_t>(GoalApply::Fallback::Count)> fallbacks{};
 
 // What `planner goal <bot>` shows, published by the bot's map thread when it changes (a goal, a plan, a fallback)
@@ -566,7 +579,7 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
 {
     bool const held = TestConstraints::HeldOnCircuit(botAI->testConstraints);
     if (held)
-        botAI->planner.snapshotDue = true;
+        botAI->planner.AskPlan(ASK_OTHER);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
     uint64 const log = LogNow(bot);
     std::vector<std::uint64_t> const closed = GoalApply::ClosedCells(goals, log, getMSTime(), BlockMs());
@@ -994,6 +1007,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     GoalApply::TakePlan(goals, answer->plan, result.takenMs);
+    goals.planVersion = result.stateVersion;
     // A plan with no option starts no goal, so no start writes its row: written here, so every plan taken that ranked
     // nothing shows in the log (none:0)
     if (answer->plan->ranked.options.empty())
@@ -1012,7 +1026,7 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     Goals::GoalPlan const& taken = *answer->plan;
     // A due stop of its own whose list this plan's snapshot left out (NR14c): the next snapshot seeks it
     if (taken.ownStopsSkipped)
-        botAI->planner.snapshotDue = true;
+        botAI->planner.AskPlan(ASK_OTHER);
     if (taken.gatherRefusedItem && WorldLog::Active() &&
         (!lastPlan || lastPlan->gatherRefusedItem != taken.gatherRefusedItem))
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Profession,
@@ -1452,9 +1466,23 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     situation.closedCells = GoalApply::ClosedCells(goals, LogNow(bot), now, BlockMs());
     Compute compute = GoalsCompute(goals.keep, GoalApply::ProgressOf(goals.seen, now), situation,
                                    BotNeedRates(botAI, snapshot), PathInputsOf(botAI));
+    // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
+    if (TestConstraints::PlansSlowed(botAI->testConstraints))
+        compute = [inner = std::move(compute)](Snapshot const& taken)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(TestConstraints::SLOW_PLAN_MS));
+            return inner(taken);
+        };
     Job job{JobKind::Goals, std::move(snapshot), std::move(compute)};
+    state.jobClass = AskClassOf(!state.lastSnapshotMs, state.dueWhy);
+    asks[static_cast<std::size_t>(state.jobClass)].fetch_add(1, std::memory_order_relaxed);
+    CountRow(ASK_ROWS[static_cast<std::size_t>(state.jobClass)]);
+    // A count noted while this job was only due (OnIdle) is this job's; one noted for a job that was out is not
+    state.spareNoted = state.spareNoted && !state.pending;
     state.lastSnapshotMs = std::max<uint32>(now, 1);
     state.snapshotDue = false;
+    state.dueWhy = 0;
+    state.jobVersion = state.stateVersion;
     goals.jobOut = Pool().Submit(bot->GetGUID().GetRawValue(), std::move(job));
     state.pending = goals.jobOut;
 }
@@ -1917,7 +1945,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
 {
     Planner::BotState& state = botAI->planner;
     if (toIdle)
-        state.snapshotDue = true;  // a goal ended
+        state.AskPlan(ASK_STATUS_END);  // a goal ended
     if (state.goals)
     {
         GoalApply::NoteStatusEnd(*state.goals, outcome, toIdle, note);
@@ -1971,7 +1999,7 @@ void SituationChanged(PlayerbotAI* botAI)
 {
     Planner::BotState& state = botAI->planner;
     ++state.stateVersion;  // a job out from before the change would answer the old situation and spend the flag
-    state.snapshotDue = true;
+    state.AskPlan(ASK_SITUATION);
     if (state.goals)
         state.goals->situationChanged = true;
 }
@@ -2193,7 +2221,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     {
         state.stateKey = key;
         ++state.stateVersion;
-        state.snapshotDue = true;
+        state.AskPlan(ASK_SITUATION);
         if (state.goals)
             state.goals->situationChanged = true;
     }
@@ -2214,21 +2242,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             // The pool keeps only the newest job's result (Submit), so this is the job the bot waits for; after a
             // reset of the AI (no job out) it is taken and counted but applied to nothing
             state.pending = false;
-            Verdict const verdict =
-                Recheck(*result, {bot->IsAlive(), state.stateVersion, PlaceOf(bot), now}, ConfiguredLimits());
+            state.spareNoted = false;
+            Verdict const verdict = Recheck(*result, {bot->IsAlive(), state.stateVersion});
             Pool().CountVerdict(verdict);
-            // A bot on a route walks: how often its results are rejected for the position (questing WQ18b)
-            if (goals && GoalApply::RunsRoute(goals->slot.Query()))
-            {
-                routeResults.fetch_add(1, std::memory_order_relaxed);
-                if (verdict == Verdict::Position)
-                {
-                    routeRejectedMoved.fetch_add(1, std::memory_order_relaxed);
-                    // The night list plans_rejected_moved counts these rows (part 3): one per rejected result
-                    if (WorldLog::Active())
-                        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Circuit, "plan:rejected", "moved", 0.0f);
-                }
-            }
             if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63c): a result not used is no plan
                 LOG_INFO("playerbots", "[Probe] {} plan result verdict {}", bot->GetName(), static_cast<int>(verdict));
             if (goals && goals->jobOut)
@@ -2243,13 +2259,17 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
                 }
             }
         }
-        else if (getMSTimeDiff(state.lastSnapshotMs, now) > RESULT_KEEP_MS)
+        // A job that still waits or runs is waited for however long the queue is: only one that left no result
+        // (failed, or its result expired untaken) is lost
+        else if (getMSTimeDiff(state.lastSnapshotMs, now) > RESULT_KEEP_MS &&
+                 !Pool().Outstanding(bot->GetGUID().GetRawValue()))
         {
             state.pending = false;  // the bot keeps today's pick and asks again when due
+            state.spareNoted = false;
             if (goals)
             {
                 goals->jobOut = false;
-                goals->lastFailed = true;  // a lost job (dropped at the queue cap or at Stop)
+                goals->lastFailed = true;  // a lost job (failed, or waiting at Stop)
                 goals->lastRejected = false;
             }
             // An expired result is counted by the pool already: lost counts only jobs that left none
@@ -2257,7 +2277,10 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
                 pendingLost.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    if (state.pending)
+    // The job out answers the bot's situation: its result is waited for. One asked before the situation changed would
+    // be refused (Recheck), so the next goes out without waiting for it: the pool puts it in the old one's place in
+    // the queue and keeps no result of the old one
+    if (state.pending && state.jobVersion == state.stateVersion)
         return;
 
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
@@ -2281,7 +2304,6 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     Planner::BotState& state = botAI->planner;
     if (!(state.stateKey & STATE_SCOPE_BIT))
         return {};
-    WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
     uint32 const now = getMSTime();
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
     QuestTests const tests = TestsOf(bot, workable);
@@ -2303,6 +2325,16 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                                   (GoalApply::RunsRoute(current) && StartRoute(botAI, bot, goals)));
         if (goesOn)
         {
+            // The bot holds its next order, and the status's end alone asked for a plan: counted, for the question
+            // whether such an end needs one (once a job)
+            AskClass const asked = state.pending       ? state.jobClass
+                                   : state.snapshotDue ? AskClassOf(!state.lastSnapshotMs, state.dueWhy)
+                                                       : AskClass::Count;
+            if (asked == AskClass::StatusEnd && !std::exchange(state.spareNoted, true))
+            {
+                asksSpare.fetch_add(1, std::memory_order_relaxed);
+                CountRow("planner ask spare");
+            }
             GoalApply::ContinueRun(goals);
             goalsContinued.fetch_add(1, std::memory_order_relaxed);
             Publish(bot, goals);
@@ -2342,8 +2374,9 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
 
     GoalApply::IdleInput in;
     in.ready = GoalsDataReady();
-    in.freshPlan = goals.plan && !goals.planUsed &&
-                   getMSTimeDiff(goals.planMs, now) <= config.PlannerStaleSeconds * IN_MILLISECONDS;
+    // An unused plan is the bot's next step whatever its age; one from before a change of its situation is not (as
+    // Recheck refuses a result), and the plan asked for at the change is waited for
+    in.freshPlan = goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion;
     in.jobComing = state.pending || state.snapshotDue;
     if (!goals.idleSinceMs)
         goals.idleSinceMs = std::max<uint32>(now, 1);
@@ -2456,7 +2489,7 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
         if (GoalApply::BridgePause(goals, order == BridgeOrder::Pause, now))
             RpgStatus::End(botAI, StatusEnd::Outcome::Ordered);
         if (order == BridgeOrder::Resume)
-            state.snapshotDue = true;
+            state.AskPlan(ASK_OTHER);
         Publish(bot, goals);
         return BridgeAnswer::Done;
     }
@@ -2581,14 +2614,20 @@ std::vector<std::string> PlannerStatus()
                             stats.failures, stats.waiting, stats.peakWaiting, us(stats.computeP50Ns),
                             us(stats.computeP95Ns), stats.run ? us(stats.computeNs) / stats.run : 0.0,
                             us(stats.waitP50Ns), us(stats.waitP95Ns), stats.posted, stats.tasksRun),
-        Acore::StringFormat("PLANNER results: {} made, {} taken ({} used; rejected {} dead, {} version, {} age, {} "
-                            "position), {} expired, {} superseded, {} waiting; {} snapshots built, {} lost (no "
-                            "result: dropped or failed)",
+        Acore::StringFormat("PLANNER results: {} made, {} taken ({} used; rejected {} dead, {} version), {} "
+                            "expired, {} superseded, {} waiting; {} snapshots built, {} lost (no result: failed)",
                             stats.made, stats.taken, verdict(Verdict::Use), verdict(Verdict::Dead),
-                            verdict(Verdict::Version), verdict(Verdict::Age), verdict(Verdict::Position), stats.expired,
-                            stats.superseded, stats.results, snapshotsBuilt.load(std::memory_order_relaxed),
+                            verdict(Verdict::Version), stats.expired, stats.superseded, stats.results,
+                            snapshotsBuilt.load(std::memory_order_relaxed),
                             pendingLost.load(std::memory_order_relaxed)),
     };
+    auto const asked = [](AskClass c) { return asks[static_cast<std::size_t>(c)].load(std::memory_order_relaxed); };
+    lines.push_back(
+        Acore::StringFormat("PLANNER asks: jobs asked for by first {}, situation {}, status end {} ({} while the "
+                            "goal went on), other {}, renewal {}; {} jobs over 1 s",
+                            asked(AskClass::First), asked(AskClass::Situation), asked(AskClass::StatusEnd),
+                            asksSpare.load(std::memory_order_relaxed), asked(AskClass::Other), asked(AskClass::Renewal),
+                            slowJobs.load(std::memory_order_relaxed)));
     std::size_t plannerBots = 0;
     {
         std::lock_guard<std::mutex> lock(viewsMutex);
@@ -2617,10 +2656,6 @@ std::vector<std::string> PlannerStatus()
                             routeJobs, count(routeCosts.asked), routeSearches,
                             routeJobs ? static_cast<double>(routeSearches) / routeJobs : 0.0, ROUTE_SEARCHES_PER_JOB,
                             count(routeCosts.noRoute), count(routeCosts.capped)));
-    lines.push_back(
-        Acore::StringFormat("PLANNER route goals: {} results of bots on a route, {} rejected for the "
-                            "position (moved over the recheck yards)",
-                            count(routeResults), count(routeRejectedMoved)));
     for (std::string& line : IndexStatus())
         lines.push_back(std::move(line));
     return lines;
