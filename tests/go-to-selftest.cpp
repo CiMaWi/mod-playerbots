@@ -834,7 +834,6 @@ void BeginRefused(AfterBeginFn afterBegin, Counts& c)
     c.Check(GoTo::KnownOutcome(GoTo::BEGIN_REFUSED).has_value(), "begin: the refusal's word is in the cause table");
 }
 // Pathing PA5: which judge asks the wide search, the order point on its path, and the point move's own path
-using WideFn = bool (*)(bool trips, bool instanceable);
 using Path = std::vector<TravelWalk::ProbePoint>;
 using OrderFn = std::uint32_t (*)(Path const& points, float lookahead);
 using OrderCarriedFn = bool (*)(std::uint32_t, float, bool, float, float, float);
@@ -850,12 +849,8 @@ Path Line(int points)
     return path;
 }
 
-void ApproachOrders(WideFn wide, OrderFn order, OrderCarriedFn orderCarried, Counts& c)
+void ApproachOrders(OrderFn order, OrderCarriedFn orderCarried, Counts& c)
 {
-    c.Check(wide(false, false), "PA5: an approach on an open map asks the wide search");
-    c.Check(!wide(true, false), "PA5: a local piece (its failure asks a trip) keeps the engine's search");
-    c.Check(!wide(false, true), "PA5: an approach on an instance or battleground map asks no wide search");
-
     constexpr float LOOK = TravelWalk::LOOKAHEAD_YARDS;
     c.Check(order(Line(51), LOOK) == 22,
             "PA5: a path over the lookahead orders its furthest point within 90 yd along it (88 yd)");
@@ -873,7 +868,7 @@ void ApproachOrders(WideFn wide, OrderFn order, OrderCarriedFn orderCarried, Cou
         c.Check(order(path, LOOK) == 25, "PA5: a path that doubles back by the bot orders the first point past it");
     }
 
-    // The point move's own path (1,024 nodes) to the order
+    // The point move's own path to the order
     c.Check(orderCarried(NORMAL, 3.0f, true, 0.0f, 1.0f, REACH), "PA5: the move to the end, carried to the place");
     c.Check(orderCarried(INCOMPLETE, 3.0f, true, 2.0f, 3.0f, REACH),
             "PA5: the move to the end, partial but ending within the place's reach (as the judge's rule)");
@@ -887,13 +882,11 @@ void ApproachOrders(WideFn wide, OrderFn order, OrderCarriedFn orderCarried, Cou
             "PA5: a move to a point on the way ending far from a polygon is refused");
     c.Check(!orderCarried(NORMAL, 3.0f, false, 12.0f, 60.0f, REACH),
             "PA5: a move ending beyond REACH_YARDS of its point is refused");
-    // The judge's own rule on the wide path is the old one
+    // The judge's own rule on its path
     c.Check(GoTo::Carried(NORMAL, 3.0f, 1.0f, REACH) && !GoTo::Carried(INCOMPLETE, 7.0f, 1.0f, REACH),
             "PA5: the judge's carried rule: a NORMAL end at the place carried, an INCOMPLETE hop refused");
 }
 
-bool WideForPieces(bool, bool instanceable) { return !instanceable; }
-bool WideOnInstances(bool trips, bool) { return !trips; }
 std::uint32_t OrderThePlace(Path const& points, float)
 {
     return points.size() < 2 ? TravelWalk::NO_POINT : static_cast<std::uint32_t>(points.size() - 1);
@@ -1080,7 +1073,7 @@ int main()
         counts.Check(silent.failures > 0, "mutant killed: a quiet order's give-up writes the Stuck row and the avoid");
     }
 
-    ApproachOrders(TravelWalk::ApproachAsksWide, RealOrder, GoTo::OrderCarried, counts);
+    ApproachOrders(RealOrder, GoTo::OrderCarried, counts);
     LocalCuts(RealCut, counts);
     {
         struct CutMutant
@@ -1104,27 +1097,23 @@ int main()
         struct OrderMutant
         {
             char const* name;
-            WideFn wide;
             OrderFn order;
             OrderCarriedFn orderCarried;
         };
         OrderMutant const orderMutants[] = {
-            {"mutant killed: a local piece asks the wide search", WideForPieces, RealOrder, GoTo::OrderCarried},
-            {"mutant killed: an instance map asks the wide search", WideOnInstances, RealOrder, GoTo::OrderCarried},
-            {"mutant killed: the order is the place (the path's end), not a point within the lookahead",
-             TravelWalk::ApproachAsksWide, OrderThePlace, GoTo::OrderCarried},
-            {"mutant killed: the order kept at a point by the bot (a path that doubles back)",
-             TravelWalk::ApproachAsksWide, OrderWithoutSkip, GoTo::OrderCarried},
-            {"mutant killed: a partial point move short of its point taken (the ping-pong)",
-             TravelWalk::ApproachAsksWide, RealOrder, OrderCarriedPartial},
-            {"mutant killed: the point move's own path not judged", TravelWalk::ApproachAsksWide, RealOrder,
-             OrderTakenUnjudged},
+            {"mutant killed: the order is the place (the path's end), not a point within the lookahead", OrderThePlace,
+             GoTo::OrderCarried},
+            {"mutant killed: the order kept at a point by the bot (a path that doubles back)", OrderWithoutSkip,
+             GoTo::OrderCarried},
+            {"mutant killed: a partial point move short of its point taken (the ping-pong)", RealOrder,
+             OrderCarriedPartial},
+            {"mutant killed: the point move's own path not judged", RealOrder, OrderTakenUnjudged},
         };
         for (OrderMutant const& mutant : orderMutants)
         {
             Counts silent;
             silent.loud = false;
-            ApproachOrders(mutant.wide, mutant.order, mutant.orderCarried, silent);
+            ApproachOrders(mutant.order, mutant.orderCarried, silent);
             counts.Check(silent.failures > 0, mutant.name);
         }
     }

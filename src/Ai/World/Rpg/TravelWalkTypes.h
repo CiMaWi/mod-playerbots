@@ -64,21 +64,20 @@ enum class Probe : std::uint8_t
 {
     None,      // not probed
     Walk,      // a real path to the walk's end: the bot walks its points
-    PathType,  // refused: a call's answer the judge does not carry (GoTo::ProbeCarried; WT64i)
-    Stall,     // refused: a path gained under PROGRESS_YARDS on the point it asked from the last one's end
-    Steps,     // refused: still farther than arriveYards (the waypoint's reach) from the end after PROBE_STEPS calls
+    PathType,  // refused: the search's answer the judge does not carry (GoTo::ProbeCarried; WT64i), or a way that
+               // ends farther than arriveYards (the waypoint's reach) from the walk's end (pathing PA115b)
     Fragment   // refused: an end lies on a navmesh fragment, which no path leaves (WT64i: no path call)
 };
 
-// Why a refused probe's search fell short of the walk's end (pathing PA4; TravelWalk::SearchWhy), read at the step
-// that refused it; None where the search reached the end's polygon or none ran (a fragment end)
+// Why a refused probe's search fell short of the walk's end (pathing PA4; TravelWalk::SearchWhy); None where the
+// search found its way (one that ends short) or none ran (a fragment end)
 enum class ProbeWhy : std::uint8_t
 {
     None,
-    NoStart,  // no polygon at the bot: none in the engine's search boxes, or the nearest over 7 yd away
-    NoEnd,    // no polygon at the place, the same way
-    NoJoin,   // the search spent the piece of mesh the bot stands on, nodes to spare, short of the end's polygon
-    Nodes     // the search ran out of nodes before it reached the end's polygon
+    NoStart,  // no floor polygon at the bot within 7 yd (or no tile there)
+    NoEnd,    // none at the place, the same way
+    NoJoin,   // no way joins the bot's floor and the place's (the search's pieces, or the search spent its piece)
+    Nodes     // the search reached its node limit: nothing is known
 };
 
 // The walk off the graph the bot walks now (Trip::piece; StartLeg resets it): its leg and the waypoint it heads for,
@@ -89,7 +88,7 @@ struct PieceWalk
     std::uint32_t next{NO_POINT};
     Probe probe{Probe::None};
     ProbeWhy why{ProbeWhy::None};  // a refusal's reason (ProbePiece)
-    std::uint8_t steps{0};
+    std::uint8_t steps{0};         // the probe's searches: 1, 0 unprobed (until PA115b a chain of up to 10)
     std::vector<ProbePoint> orders;
     std::uint32_t index{0};
     bool standEnd{false};  // the trip's goal walk ends at the stand point around the goal (LastWalkEnd), not on it

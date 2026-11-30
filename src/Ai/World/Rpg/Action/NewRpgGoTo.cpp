@@ -360,10 +360,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     }
     facts.moveStamp = walk.moveSeq;
 
-    // The judge: one path query, asked by step 4 alone and only for a new place or a changed move. An approach asks
-    // the walk probe's wide search (pathing PA5: one of 1,024 nodes ran out on last yards the mesh joins) and orders
-    // the furthest point of that path within the follower's lookahead (TravelWalk::OrderPoint), judged once more as the
-    // point move's own path of 1,024 nodes (GoTo::OrderCarried); a local piece asks and orders as before
+    // The judge: one path query, asked by step 4 alone and only for a new place or a changed move: one search (pathing
+    // PA5, PA115b). An approach orders the furthest point of that path within the follower's lookahead
+    // (TravelWalk::OrderPoint); a local piece asks and orders as before
     struct
     {
         float x, y, z;
@@ -372,13 +371,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     } order{};
     auto const judge = [&]
     {
-        bool const wide = TravelWalk::ApproachAsksWide(trips, bot->GetMap()->Instanceable());
         TravelWalk::ProbePoint const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         TravelWalk::ProbePoint const to{target.GetPositionX(), target.GetPositionY(), target.GetPositionZ()};
-        // Count and time of the wide judges (pathing PA5), as Travel::WalkProbe's
-        PerfMonitorScope scope(
-            wide && PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::ApproachJudge") : nullptr);
-        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, to, false, wide);
+        // Count and time of the judges, one search each (pathing PA5, PA115b; until PA115b the wide ones only)
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::ApproachJudge")
+                                                        : nullptr);
+        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, to);
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
@@ -394,23 +392,17 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             order.y = cut.y;
             order.z = cut.z;
         }
-        // The point move's own path (wide only: a local piece's move asks the judged call again)
-        char const* refusedBy = "judged path";
-        bool byMove = false;
-        if (carried && wide && answer.points.size() >= 2)
+        // An approach orders the furthest point of the judged way within the follower's lookahead
+        // (TravelWalk::OrderPoint). The judged call is the point move's own (one search, pathing PA115b; until then a
+        // second judge asked the point move's path of 1,024 nodes)
+        char const* const refusedBy = "judged path";
+        if (carried && !trips && answer.points.size() >= 2)
         {
-            std::uint32_t const index = TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS);
-            TravelWalk::ProbePoint const point = answer.points[index];
-            bool const toEnd = index + 1 == answer.points.size();
-            PathGenerator move(bot);
-            move.CalculatePath(point.x, point.y, point.z);
-            G3D::Vector3 const& moved = move.GetActualEndPosition();
-            order = {point.x, point.y, point.z, static_cast<uint32>(move.GetPathType()),
-                     MeshMove::LastStep(move.GetPath())};
-            carried = ::GoTo::OrderCarried(order.type, order.lastStep, toEnd, TravelWalk::Distance(moved, point),
-                                           yardsTo(moved.x, moved.y, moved.z), reach);
-            refusedBy = "point move's path";
-            byMove = true;
+            TravelWalk::ProbePoint const point =
+                answer.points[TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS)];
+            order.x = point.x;
+            order.y = point.y;
+            order.z = point.z;
         }
         // The judge's refusal with its inputs (debug level), as the follower's "refused by the navmesh" line: the
         // place is near and a trip is asked instead, or the approach ends; then the search's reason word (PA4's) and
@@ -421,18 +413,17 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip,
                                TravelWalk::RefusalChoice(trips ? TravelWalk::RefusalCaller::LocalPiece
                                                                : TravelWalk::RefusalCaller::Approach),
-                               byMove ? TravelWalk::MovePathRefusalReason()
-                                      : TravelWalk::RefusalReason(TravelWalk::Probe::PathType, answer.why),
+                               TravelWalk::RefusalReason(TravelWalk::Probe::PathType, answer.why),
                                TravelWalk::Distance(from, to), {{"to_x", to.x}, {"to_y", to.y}, {"steps", 0.0f}}, 0);
             LOG_DEBUG("playerbots",
                       "[Route] {} {} to ({:.1f}, {:.1f}, {:.1f}) {:.0f} yd, reach {:.1f}: type 0x{:x}, last step "
-                      "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from the place: not carried; {} search {}, {} "
+                      "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from the place: not carried; search {}, {} "
                       "points; refused by the {} (type 0x{:x}, last step {:.1f} yd); asked from ({:.1f}, {:.1f}, "
                       "{:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
                       bot->GetName(), trips ? "local piece" : "approach", place.GetPositionX(), place.GetPositionY(),
                       place.GetPositionZ(), facts.yards, reach, answer.type, lastStep, end.x, end.y, end.z, endYards,
-                      wide ? "wide" : "plain", TravelWalk::WhyWord(answer.why), answer.points.size(), refusedBy,
-                      order.type, order.lastStep, from.x, from.y, from.z, to.x, to.y, to.z);
+                      TravelWalk::WhyWord(answer.why), answer.points.size(), refusedBy, order.type, order.lastStep,
+                      from.x, from.y, from.z, to.x, to.y, to.z);
         }
         return carried;
     };

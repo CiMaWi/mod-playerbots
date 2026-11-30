@@ -111,11 +111,10 @@ inline bool LegCarried(std::uint32_t pathType, float lastStep, bool hopTaken, fl
     return yards <= LOCAL_RANGE_YARDS ? endToPlaceYards <= reach : endToPlaceYards + LEG_GAIN_YARDS < yards;
 }
 
-// A walk off the graph's probe step (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
-// follower's order from the step's start to the point the step asked, its aim (a corner on the way or the walk's end;
-// LegCarried without a counted hop, TravelWalk::REACH_YARDS as the follower's), on an answer with points. The probe
-// asks the order's own smooth path (TravelWalk::OrderStep), so the engine's one line refuses the piece before the bot
-// sets out, and so does an end the follower's order from there would refuse (WT64i round 4: a partial path that stops
+// A walk off the graph's probe (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
+// follower's order from the walk's start to its end, aim (LegCarried without a counted hop, TravelWalk::REACH_YARDS as
+// the follower's), on an answer with points. The probe asks the order's own call (one search since pathing PA115b), so
+// an end the follower's order would refuse refuses the piece before the bot sets out (WT64i round 4: a way that stops
 // more than REACH_YARDS short within the local range)
 inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::ProbePoint const& start,
                          TravelWalk::ProbePoint const& aim)

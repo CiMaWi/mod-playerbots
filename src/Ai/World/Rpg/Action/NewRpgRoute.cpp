@@ -186,8 +186,8 @@ bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
 }
 
 // WT56: a walk leg's walk off the graph (the bot's start to its first node, the last node to the goal, a direct walk)
-// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: the
-// chain of mod-playerbots PR #2747, each step the order's own smooth path, judged as the order). A walk to a point
+// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: one
+// search, the order's own call to the walk's end, judged as the order; pathing PA115b). A walk to a point
 // on an unloaded tile, or on a map without a navmesh, is not probed (the follower's judged order to the waypoint
 // itself); one with an end on a navmesh fragment (NavMeshSnap::IsFragment), which no path leaves, is refused (WT64i,
 // WT.59).
@@ -259,9 +259,9 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         if (piece.Refused())
             LOG_INFO("playerbots",
                      "[Route] {} walk leg {}/{} off the graph from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, "
-                     "{:.1f}) refused by the navmesh: {} after {} probe steps; {}",
+                     "{:.1f}) refused by the navmesh: {} {}",
                      bot->GetName(), trip.legIdx + 1, trip.legs.size(), at.x, at.y, at.z, to.at.x, to.at.y, to.at.z,
-                     TravelWalk::ProbeWord(piece.probe), piece.steps, RefusedWalkMeshWords(bot, aim));
+                     TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why));
     }
     if (piece.Refused())
         return false;

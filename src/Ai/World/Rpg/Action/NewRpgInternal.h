@@ -132,23 +132,20 @@ TravelRoute::Point GraphNodeAt(std::uint32_t index);
 // A fly leg's landing check near its end (NewRpgFlyLanding.cpp; pathing PA56, PA73): TravelLegs::ChooseLanding on the
 // engine's ground, open sky and navmesh walk, before the descent; one fly_landing trip row; bot's map thread
 TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint32 tripId);
-// A walk off the graph as the bot starts it (NewRpgTravelWalk.cpp; WT56, WT64i): TravelWalk::StartPiece on the judge's
-// reader, GoTo::ProbeCarried; per probe step a straight path that aims and the order's smooth path that is judged
-// (TravelWalk::OrderStep), done within arriveYards (the waypoint's reach), on the bot's map thread
+// A walk off the graph as the bot starts it (NewRpgTravelWalk.cpp; WT56, WT64i, pathing PA115b): TravelWalk::StartPiece
+// on the judge's reader, GoTo::ProbeCarried; one search (AskTravelPath), done within arriveYards (the waypoint's
+// reach), on the bot's map thread
 TravelWalk::PieceWalk ProbeWalkPiece(Player* bot, TravelRoute::Point const& from, TravelRoute::Point const& to,
                                      float arriveYards, bool fragment, bool tilesLoaded);
-// A refused walk off the graph's trace words (NewRpgTravelWalk.cpp; pathing PA55): whether the mesh joins the bot's
-// spot and the walk's end, and the spot's nearest polygon; one wide search, so the info log's refusal line only
-std::string RefusedWalkMeshWords(Player* bot, TravelRoute::Point const& to);
 // The stand points a target's rule must leave free (NewRpgGoTo.cpp; pathing PA47): the other players and the points
 // claimed in the last minute within StandRules::OccupantYards of its place, whatever they were asked for. Every caller
 // of NavMeshSnap::StandPoint for a bot asks these and claims the point it walks to (ClaimStand); bot's map thread
 std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target const& target, uint32 now);
 void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
-// One engine path call as the probe's steps and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5):
-// the result, the path's type, its points (forceDest off) and why it fell short; wide: the map's wide query
+// One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
+// the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
-                                     TravelWalk::ProbePoint const& end, bool straight, bool wide);
+                                     TravelWalk::ProbePoint const& end);
 }  // namespace NewRpgInternal
 
 #endif
