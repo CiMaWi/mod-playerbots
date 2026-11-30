@@ -26,6 +26,7 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
+#include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -76,7 +77,7 @@ Planner::QuestExec::ObjectSeen See(Player* bot, NewRpgInfo::DoQuest const& data,
 }
 }  // namespace
 
-bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards)
+bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
@@ -95,6 +96,8 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards)
     }
     if (entries.empty())
         return false;
+    if (Planner::QuestFieldExec::Lists(entries, only))
+        entries.assign(1, only);
 
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<GameObject*> objects;

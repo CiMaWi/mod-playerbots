@@ -16,6 +16,11 @@ namespace Planner::GoalApply
 struct BotGoals;  // GoalInterface.h
 }
 
+namespace Planner::QuestFields
+{
+class KillValues;  // KillValues.h
+}
+
 namespace Planner
 {
 // The planner's view of the bot (PlayerbotAI::planner; Planner::PlannerHook, PlannerService.cpp); a reset
@@ -28,6 +33,9 @@ struct BotState
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
     bool pending{false};       // a job is out; its result is taken before the next one is submitted
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
+    // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
+    // (NewRpgInternal::KeepKillValues); null: none built yet
+    std::shared_ptr<Planner::QuestFields::KillValues const> killValues;
 };
 }  // namespace Planner
 

@@ -353,25 +353,26 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
     return objects ? EngageObject(data) : (talk ? EngageTalk(data) : (uses ? EngageUse(data) : EngageTarget(data)));
 }
 
-bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data)
+bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
 {
     using Planner::QuestExec::Work;
     bool const objects = data.work == static_cast<uint8>(Work::Object) || data.work == static_cast<uint8>(Work::Chest);
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
     if (objects)
-        return SeekObject(data, QUEST_SCAN_YARDS);
+        return SeekObject(data, QUEST_SCAN_YARDS, only);
     if (talk)
         return SeekTalk(data, QUEST_SCAN_YARDS);
     if (uses)
     {
         UseChain const chain = ChainOf(data);
         return (chain.talker && SeekTalk(data, QUEST_SCAN_YARDS)) ||
-               (!chain.foes.empty() && SeekTarget(data, QUEST_SCAN_YARDS)) || SeekUse(data, QUEST_SCAN_YARDS);
+               (!chain.foes.empty() && SeekTarget(data, QUEST_SCAN_YARDS, only)) ||
+               SeekUse(data, QUEST_SCAN_YARDS, only);
     }
     if (data.work == static_cast<uint8>(Work::Kill) || data.work == static_cast<uint8>(Work::Loot))
     {
-        if (!SeekTarget(data, QUEST_SCAN_YARDS))
+        if (!SeekTarget(data, QUEST_SCAN_YARDS, only))
             return false;
         // Choosing the next target takes a moment (questing WQ55): the bot goes for it at its next check, exactly then
         botAI->SetThinkDelay(urand(TARGET_THINK_MIN_MS, TARGET_THINK_MAX_MS));
@@ -393,11 +394,12 @@ bool BagsRefuseHandIn(Player* bot, uint32 questId)
 }
 
 // questing WQ20: the order's ask of the bot: where it stands, its level, and whether it walks to the place (before the
-// arrival the way's allowance applies, QuestFieldExec::OnOrder)
+// arrival the way's allowance applies, QuestFieldExec::OnOrder); questing-2 QS25b: its run speed, for the pick's walk
 Planner::QuestFieldExec::PickAsk OrderAsk(Player const* bot, NewRpgInfo::DoQuest const& data)
 {
     Planner::QuestFieldExec::PickAsk ask{bot->GetPositionX(), bot->GetPositionY()};
     ask.onWay = data.order && !data.order->arrivedAt;
+    ask.runSpeed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     return ask;
 }
 }  // namespace
@@ -519,12 +521,17 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     float const range = std::min(QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance);
     uint32 const mapId = bot->GetMapId();
     std::vector<Candidate> candidates;
-    auto const add = [&run, &candidates, mapId](uint32 entry, bool object, uint64 guid, uint32 spawn, float x, float y)
+    // Questing-2 QS25b: each candidate carries its kind's worth to the bot (the values of its last count)
+    std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
+    auto const add =
+        [&run, &candidates, &values, mapId](uint32 entry, bool object, uint64 guid, uint32 spawn, float x, float y)
     {
+        Planner::FieldKind const kind = object ? Planner::FieldKind::Object : Planner::FieldKind::Creature;
+        float const value = values ? values->Of(kind, entry) : 0.0f;
         for (Planner::QuestOrderSeek const& seek : run.seeks)
             if (seek.entry == entry && seek.object == object)
-                candidates.push_back({seek.need, object ? Planner::FieldKind::Object : Planner::FieldKind::Creature,
-                                      guid, mapId, x, y, Planner::TargetJudgement::Unasked, spawn});
+                candidates.push_back(
+                    {seek.need, kind, guid, mapId, x, y, Planner::TargetJudgement::Unasked, spawn, entry, value});
     };
     if (!creatureEntries.empty())
     {
@@ -548,22 +555,25 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
     std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();  // QS25a: once per look
     Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
-    // Questing-2 QS16a: the creature a pick would return is asked of awareness first (Judge), nearest first, and one
-    // it leaves gives way to the next nearest
+    // Questing-2 QS16a: the creature a pick would return is asked of awareness first (Judge), in the pick's order
+    // (QS25b: the most worth per second first), and one it leaves gives way to the next
     auto const judge = [this, &data](Candidate const& candidate)
     {
         Creature* const creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(candidate.guid));
         return creature ? Judge(data, creature) : Planner::TargetJudgement::Unknown;
     };
-    // The nearest candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
-    // target (its checks are the one-quest executor's); a need whose targets that seek refuses is left for this look
+    // The picked candidate's need becomes the executor's quest and objective, and that objective's own seek holds the
+    // target of the picked kind (QS25b; its checks are the one-quest executor's); a kind of a need that seek refuses
+    // is left for this look
     while (std::optional<std::size_t> const at =
                Planner::QuestFieldExec::PickJudged(candidates, run.open, run.order, view, ask, judge))
     {
         uint32 const need = candidates[*at].need;
-        if (PickNeed(data, need) && SeekHeld(data))
+        uint32 const entry = candidates[*at].entry;
+        if (PickNeed(data, need) && SeekHeld(data, entry))
             return true;
-        std::erase_if(candidates, [need](Candidate const& candidate) { return candidate.need == need; });
+        std::erase_if(candidates, [need, entry](Candidate const& candidate)
+                      { return candidate.need == need && candidate.entry == entry; });
     }
     return false;
 }
@@ -610,7 +620,7 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
     return !TestConstraints::StartsFights(botAI->testConstraints) || bot->IsValidAttackTarget(creature);
 }
 
-bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards)
+bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
@@ -631,6 +641,8 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards)
         entries.push_back(static_cast<uint32>(quest->RequiredNpcOrGo[slot]));
     if (entries.empty())
         return false;
+    if (Planner::QuestFieldExec::Lists(entries, only))
+        entries.assign(1, only);
 
     float const range = std::min({maxYards, QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance});
     std::size_t candidates = 0;
@@ -695,12 +707,13 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
                                        creature->GetPositionZ());
     float const yards = bot->GetDistance(creature);
 
-    // A switch needs a target twice as close, so equally near creatures do not take turns
+    // A switch needs a target twice as close, so equally near creatures do not take turns; on an order only to one of
+    // the held kind, which its pick chose by worth (questing-2 QS25b)
     if (yards > QUEST_ENGAGE_YARDS && (!data.lastScan || GetMSTimeDiffToNow(data.lastScan) >= QUEST_SCAN_MS))
     {
         data.lastScan = getMSTime();
         ObjectGuid const held = data.targetGuid;
-        if (SeekTarget(data, yards * 0.5f) && data.targetGuid != held)
+        if (SeekTarget(data, yards * 0.5f, data.order ? creature->GetEntry() : 0) && data.targetGuid != held)
             return true;
     }
 

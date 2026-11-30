@@ -27,6 +27,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestExecRules.h"
+#include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "QuestUseExecRules.h"
 #include "Timer.h"
@@ -195,7 +196,7 @@ std::string LastUseResult(PlayerbotAI* botAI)
 }
 }  // namespace
 
-bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards)
+bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
     std::shared_ptr<Planner::QuestIndex const> index;
     char const* word = nullptr;
@@ -211,7 +212,12 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards)
         return true;
     }
 
-    // The nearest target the verdict does not skip; a pending use of another caller does not hide one
+    // The nearest target the verdict does not skip, of the picked kind when the rule lists it (questing-2 QS25b); a
+    // pending use of another caller does not hide one
+    std::vector<uint32> picked;
+    if (Planner::QuestFieldExec::Lists(rule->entries, only))
+        picked.assign(1, only);
+    std::vector<uint32> const& entries = picked.empty() ? rule->entries : picked;
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     WorldObject* nearest = nullptr;
     float nearestYards = range;
@@ -232,7 +238,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards)
     if (Planner::QuestExec::UsesObject(rule->kind))
     {
         std::list<GameObject*> objects;
-        bot->GetGameObjectListWithEntryInGrid(objects, rule->entries, range);
+        bot->GetGameObjectListWithEntryInGrid(objects, entries, range);
         for (GameObject* go : objects)
             consider(go, SeeObject(bot, data, *rule, go));
         candidates = objects.size();
@@ -240,7 +246,7 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards)
     else
     {
         std::list<Creature*> creatures;
-        bot->GetCreatureListWithEntryInGrid(creatures, rule->entries, range);
+        bot->GetCreatureListWithEntryInGrid(creatures, entries, range);
         for (Creature* creature : creatures)
             consider(creature, See(bot, data, *rule, creature));
         candidates = creatures.size();

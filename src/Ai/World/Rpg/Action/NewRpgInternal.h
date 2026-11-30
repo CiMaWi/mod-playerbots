@@ -29,6 +29,11 @@ class PlayerbotAI;
 class Transport;
 struct Position;
 
+namespace Planner::QuestFields
+{
+struct Need;  // QuestFields.h
+}
+
 // The RPG action layer's shared helpers: each is defined in one file of the layer and called from another (design
 // rpg-action-layer §5.2). Private to src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
 namespace NewRpgInternal
@@ -127,6 +132,9 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too): the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);
+// Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
+// (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread
+void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs);
 
 // The route follower, called by the transport legs (a trip's onward waypoints)
 TravelRoute::Point GraphNodeAt(std::uint32_t index);

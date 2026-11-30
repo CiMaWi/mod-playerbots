@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "FieldMap.h"
+#include "KillValues.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
 #include "QuestFields.h"
@@ -48,7 +49,8 @@ constexpr float WAY_MINUTES = 5.0f;    // WQ20: a way's stay, the slack for the 
 constexpr float CLOSER_YARDS = 10.0f;  // WQ43: nearer the aim than ever by this much restarts the walk's bound
 
 // What a look found for an open need: a creature or an object, where it stands; questing-2 QS16a: a creature's
-// judgement by awareness, asked only of the one a pick would return (PickJudged)
+// judgement by awareness, asked only of the one a pick would return (PickJudged); QS25b: its kind's entry and the
+// worth of one kill or use of it to the bot (KillValues::Of)
 struct Candidate
 {
     std::uint32_t need{0};  // into QuestOrderRun::open
@@ -59,15 +61,18 @@ struct Candidate
     float y{0.0f};
     TargetJudgement judged{TargetJudgement::Unasked};
     std::uint32_t spawn{0};  // questing-2 QS25a: its spawn's guid (AtPlace); 0: summoned
+    std::uint32_t entry{0};
+    float value{0.0f};
 };
 
 // The bot as Pick asks of it: where it stands; WQ20: whether it walks to the place (not arrived), when the way's
-// allowance applies
+// allowance applies; questing-2 QS25b: its run speed, yards per second
 struct PickAsk
 {
     float x{0.0f};
     float y{0.0f};
     bool onWay{false};
+    float runSpeed{Circuit::DEFAULT_RUN_SPEED};
 };
 
 // Questing-2 QS25a (QS.16, QS.20): what the rules ask of the node targets: the dataset (null: none built) and its
@@ -326,33 +331,37 @@ inline bool Takes(Candidate const& candidate, std::span<QuestOrderOpen const> op
            OnOrder(order, view, ask, candidate.kind, candidate.spawn, candidate.mapId, candidate.x, candidate.y);
 }
 
-// The nearest candidate the order takes (ties: the first); none when it takes none
+// Questing-2 QS25b (QS.25): the candidate the order takes that is worth most per second, the walk to it at run speed
+// and its kill's or use's seconds counted (ties, and candidates worth nothing, go to the nearer; then the first); none
+// when it takes none. One worth nothing is picked only when the order takes no candidate with a value
 inline std::optional<std::size_t> Pick(std::span<Candidate const> candidates, std::span<QuestOrderOpen const> open,
                                        QuestOrder const& order, NodeView const& view, PickAsk const& ask)
 {
     std::optional<std::size_t> best;
-    float bestSquare = 0.0f;
+    float bestScore = 0.0f;
+    float bestYards = 0.0f;
+    float const speed = std::max(ask.runSpeed, 1.0f);
     for (std::size_t at = 0; at < candidates.size(); ++at)
     {
         Candidate const& candidate = candidates[at];
         if (!Takes(candidate, open, order, view, ask))
             continue;
-        float const dx = candidate.x - ask.x;
-        float const dy = candidate.y - ask.y;
-        float const square = dx * dx + dy * dy;
-        if (!best || square < bestSquare)
+        float const yards = std::hypot(candidate.x - ask.x, candidate.y - ask.y);
+        float const score = candidate.value / (yards / speed + QuestFields::SecondsPerTarget(candidate.kind));
+        if (!best || score > bestScore || (score == bestScore && yards < bestYards))
         {
             best = at;
-            bestSquare = square;
+            bestScore = score;
+            bestYards = yards;
         }
     }
     return best;
 }
 
-// Questing-2 QS16a: Pick, asking awareness of each creature the pick would return, nearest first, until one is taken
-// (judge: a candidate to its answer; Unasked, a creature it does not ask of, is a take). A left or unknown one keeps
-// its answer for the look and the next nearest is tried; an object is never asked, nor a candidate twice, so every
-// call ends after at most one answer per candidate
+// Questing-2 QS16a: Pick, asking awareness of each creature the pick would return, in Pick's order (QS25b: the most
+// worth per second first), until one is taken (judge: a candidate to its answer; Unasked, a creature it does not ask
+// of, is a take). A left or unknown one keeps its answer for the look and the next by Pick is tried; an object is
+// never asked, nor a candidate twice, so every call ends after at most one answer per candidate
 template <typename Judge>
 std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span<QuestOrderOpen const> open,
                                       QuestOrder const& order, NodeView const& view, PickAsk const& ask,
@@ -369,6 +378,13 @@ std::optional<std::size_t> PickJudged(std::span<Candidate> candidates, std::span
             return at;
     }
     return std::nullopt;
+}
+
+// Questing-2 QS25b: whether a seek's entries list the kind a pick chose (0: none chosen); a seek that does searches
+// that kind alone, so the pick holds for a need of several kinds
+inline bool Lists(std::span<std::uint32_t const> entries, std::uint32_t entry)
+{
+    return entry && std::find(entries.begin(), entries.end(), entry) != entries.end();
 }
 
 // Whether a need the order expects still has credits left in the log

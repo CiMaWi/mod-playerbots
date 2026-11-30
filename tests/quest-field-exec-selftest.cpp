@@ -483,7 +483,9 @@ struct Invariants
     Invariant dangerEnd{"a quiet end is danger exactly when a target was left since the quiet began, else dry"};
     Invariant pickField{
         "a pick after the arrival is of the order's place (a member, or no spawn and within the reach)"};
-    Invariant pickNearest{"Pick: the nearest candidate it may take; none only when there is none"};
+    Invariant pickBest{
+        "Pick: a candidate it may take worth most per second (walk at run speed and its seconds), the "
+        "nearest among equals; none only when there is none (QS25b)"};
     Invariant neverDone{"an order never ends done while an expected need is open"};
     Invariant neverDry{"an order never ends dry or danger while a candidate it may take is in reach"};
     Invariant doneLive{"an order ends done once its expected needs are closed"};
@@ -586,7 +588,28 @@ X::Candidate WayCandidate(Gen& way, QuestOrderRun const& run, World const& w, fl
 }
 
 // One generated order ticked to its end; show traces it. way draws what WQ20 adds, so gen's draws stay WQ19's
-void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t at, bool show)
+// QS25b: a candidate's worth per second as the step's text gives it (its own sum, not Pick's)
+float HarnessPerSecond(X::Candidate const& candidate, X::PickAsk const& ask)
+{
+    float const seconds =
+        candidate.kind == FieldKind::Object ? Planner::Circuit::OBJECT_SECONDS : Planner::Circuit::KILL_SECONDS;
+    return candidate.value /
+           (std::hypot(candidate.x - ask.x, candidate.y - ask.y) / std::max(ask.runSpeed, 1.0f) + seconds);
+}
+
+// Whether a candidate beats another for Pick: more worth per second, or as much and nearer
+bool HarnessBeats(X::Candidate const& one, X::Candidate const& other, X::PickAsk const& ask)
+{
+    constexpr float SAME = 1e-5f;
+    float const a = HarnessPerSecond(one, ask);
+    float const b = HarnessPerSecond(other, ask);
+    if (a > b * (1.0f + SAME) + 1e-9f)
+        return true;
+    return std::abs(a - b) <= b * SAME &&
+           std::hypot(one.x - ask.x, one.y - ask.y) + 1e-3f < std::hypot(other.x - ask.x, other.y - ask.y);
+}
+
+void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, std::size_t at, bool show)
 {
     X::NodeView const view = ViewOf(w);
     Members const* const members = MembersOf(w);
@@ -748,6 +771,14 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
                     candidates.push_back(candidate);
             }
         }
+        // QS25b: each candidate's kind and its worth (a third worth nothing: a talk's, a kind of no open need; some
+        // equal), and the bot's run speed, from their own stream so the rest of the run stays as it was
+        ask.runSpeed = worth.Real(0.5f, 14.0f);
+        for (X::Candidate& candidate : candidates)
+        {
+            candidate.entry = static_cast<std::uint32_t>(worth.Int(1, 6));
+            candidate.value = worth.Chance(0.3f) ? 0.0f : (worth.Chance(0.3f) ? 1.0f : worth.Real(0.05f, 5.0f));
+        }
         // QS16a: the look asks the harness's awareness of the creature each pick would return (NoteJudged as the
         // executor's Judge)
         std::size_t asked = 0;
@@ -877,9 +908,12 @@ void RunOrder(Gen& gen, Gen& way, World const& w, Invariants& inv, std::size_t a
             if (back && !HarnessAtPlace(order, members, back->kind, back->spawn, back->mapId, back->x, back->y))
                 inv.wayBehind.Note(!X::Takes(*back, run.open, order, view, ask), at, "tick " + std::to_string(k));
         }
-        float const pickYards = pick ? std::hypot(candidates[*pick].x - ask.x, candidates[*pick].y - ask.y) : 0.0f;
-        inv.pickNearest.Note(pick.has_value() == nearest.has_value() && (!pick || pickYards <= nearestYards), at,
-                             "tick " + std::to_string(k));
+        bool beaten = false;
+        if (pick)
+            for (X::Candidate const& candidate : candidates)
+                beaten = beaten || (HarnessTakes(candidate, run.open, order, members, ask) &&
+                                    HarnessBeats(candidate, candidates[*pick], ask));
+        inv.pickBest.Note(pick.has_value() == nearest.has_value() && !beaten, at, "tick " + std::to_string(k));
 
         bool const working = pick.has_value();
         if (working)
@@ -995,11 +1029,12 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
 {
     Gen gen{std::mt19937(seed)};
     Gen way{std::mt19937(seed ^ 0x9E3779B9u)};
+    Gen worth{std::mt19937(seed ^ 0x85EBCA6Bu)};
     Invariants inv;
     for (std::size_t at = 0; at < ORDERS; ++at)
     {
         World const w = Generate(gen);
-        RunOrder(gen, way, w, inv, at, at == show);
+        RunOrder(gen, way, worth, w, inv, at, at == show);
     }
     std::printf(
         "seed=%u orders=%zu with expected needs=%zu (hand-ins %zu) ends: done %zu, arrived %zu, time %zu, dry %zu, "
@@ -1014,7 +1049,7 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
     Report(inv.leftCounted);
     Report(inv.dangerEnd);
     Report(inv.pickField);
-    Report(inv.pickNearest);
+    Report(inv.pickBest);
     Report(inv.neverDone);
     Report(inv.neverDry);
     Report(inv.doneLive);
@@ -3018,6 +3053,67 @@ void SitOut()
     Check(X::SIT_AFTER_MS < X::LOOK_MS, "sit: before the dry end");
 }
 
+// Questing-2 QS25b (QS.25): the pick by worth per second, the walk at run speed and the kill's or use's seconds counted
+void PickByWorth()
+{
+    QuestOrder order;
+    order.mapId = MAP_A;
+    order.cell = FieldCellKeyAt(MAP_A, order.x, order.y);
+    X::PickAsk const ask{0.0f, 0.0f, false};
+    std::vector<QuestOrderOpen> open = {{50, 0, 5}, {51, 0, 1}};
+    auto const at = [](std::uint64_t guid, float x, std::uint32_t entry, float value, std::uint32_t need = 0)
+    {
+        return X::Candidate{need, FieldKind::Creature, guid, MAP_A, x, 0.0f, TargetJudgement::Unasked, 0, entry, value};
+    };
+    auto const pick = [&](std::vector<X::Candidate> const& candidates, X::PickAsk const& by)
+    { return X::Pick(candidates, open, order, NO_NODES, by); };
+
+    // one need, two kinds: one worth twice as much, 70 yards farther
+    std::vector<X::Candidate> two = {at(1, 10.0f, 40, 1.0f), at(2, 80.0f, 41, 2.0f)};
+    std::vector<X::Candidate> eaten = {at(1, 10.0f, 40, 1.0f), at(2, 95.0f, 41, 1.2f)};
+    std::vector<X::Candidate> none = {at(1, 10.0f, 40, 0.0f), at(2, 80.0f, 41, 0.0f)};
+    X::PickAsk slow = ask;
+    slow.runSpeed = 1.0f;
+    Check(
+        pick(two, ask) == std::size_t{1} && pick(eaten, ask) == std::size_t{0} && pick(none, ask) == std::size_t{0} &&
+            pick(two, slow) == std::size_t{0},
+        "pick-worth: of two in sight the one worth more per second is picked though it is farther; the nearer when "
+        "the walk eats the difference (or the bot walks slowly); worth nothing alike, the nearer (mutant: the nearest "
+        "always)");
+
+    // an object costs its use's seconds, fewer than a kill's: as far and worth as much, it goes first
+    std::vector<X::Candidate> use = {at(1, 40.0f, 40, 1.0f), at(0, 40.0f, 42, 1.0f)};
+    use[1].kind = FieldKind::Object;
+    Check(pick(use, ask) == std::size_t{1}, "pick-worth: a kill's seconds and a use's are counted");
+
+    // a talk's need (51) has no kill value: its creature is picked only when the order takes nothing worth something
+    std::vector<X::Candidate> talk = {at(1, 5.0f, 60, 0.0f, 1), at(2, 90.0f, 41, 0.5f)};
+    bool const valuedFirst = pick(talk, ask) == std::size_t{1};
+    open[0].left = 0;
+    bool const talkWhenAlone = pick(talk, ask) == std::size_t{0};
+    open[0].left = 5;
+    Check(valuedFirst && talkWhenAlone,
+          "pick-worth: a target worth nothing (a talk's) is picked only when no target worth something is taken");
+
+    // awareness is asked in the pick's order: the best left, the next by worth is asked and taken, the nearest (worth
+    // nothing) never asked
+    std::vector<X::Candidate> judged = {at(1, 90.0f, 40, 3.0f), at(2, 60.0f, 41, 1.5f), at(3, 5.0f, 43, 0.0f)};
+    std::vector<std::uint64_t> asked;
+    auto const judge = [&asked](X::Candidate const& candidate)
+    {
+        asked.push_back(candidate.guid);
+        return candidate.guid == 1 ? TargetJudgement::Left : TargetJudgement::Take;
+    };
+    std::optional<std::size_t> const taken = X::PickJudged(judged, open, order, NO_NODES, ask, judge);
+    Check(
+        taken == std::size_t{1} && asked == std::vector<std::uint64_t>{1, 2},
+        "pick-worth: awareness is asked by worth per second; the best left, the next is taken, the nearest not asked");
+
+    std::vector<std::uint32_t> const entries = {40, 41};
+    Check(X::Lists(entries, 41) && !X::Lists(entries, 42) && !X::Lists(entries, 0),
+          "pick-worth: a seek narrows to the picked kind only when its entries list it");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -3047,6 +3143,7 @@ int main(int argc, char** argv)
     HandInLeftLog();
     SitOut();
     ArrivalAndAim();
+    PickByWorth();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -30,6 +30,7 @@
 #include "HandInRoomRules.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
+#include "KillValues.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -77,6 +78,12 @@
 #include "WorldLogStatus.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+
+void NewRpgInternal::KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs)
+{
+    if (botAI)
+        botAI->planner.killValues = std::make_shared<Planner::QuestFields::KillValues const>(needs);
+}
 
 namespace
 {
@@ -165,6 +172,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
+    NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
     run.seeks.clear();
     uint32 at = 0;
     for (Planner::QuestFields::Need const& need : needs)

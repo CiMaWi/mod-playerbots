@@ -125,8 +125,9 @@ public:
 protected:
     bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
-    // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold
-    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards);
+    // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
+    // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
+    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
     // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
     bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature, Planner::NodeTargets const* nodes) const;
@@ -147,7 +148,7 @@ protected:
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
     // WT35e (NewRpgQuestObject.cpp): the seek of the objective's object or container, and its engagement
-    bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards);
+    bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageObject(NewRpgInfo::DoQuest& data);
     // WT35f: the seek of the objective's talk creature and its gossip (NewRpgQuestTalk.cpp); the walk into the
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
@@ -155,12 +156,12 @@ protected:
     bool EngageTalk(NewRpgInfo::DoQuest& data);
     bool EngageTrigger(NewRpgInfo::DoQuest& data);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
-    bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards);
+    bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
-    bool SeekHeld(NewRpgInfo::DoQuest& data);
+    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
     // questing WQ19a: the executor on an order (QuestFieldExec.h): its tick, its look (one per kind over every open
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
