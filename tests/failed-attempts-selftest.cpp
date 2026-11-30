@@ -725,6 +725,51 @@ void Picks(Counts& counts)
     counts.Check(FailedAttempts::StartRefusedBy<R>(spot, SPOT, MINUTE) == "off_mesh" &&
                      FailedAttempts::StartRefusedBy<R>(route, GOAL, 3000).empty(),
                  "pick: a spot's start refusal names its cause; a goal's entry names none");
+
+    // 10. QS31: wander npc's pick asks what its start walks to: of the quest giver and the NPCs in view, those still
+    // in the world that the record offers. Here a candidate is its place, std::nullopt an object that is gone
+    using Seen = std::vector<std::optional<SightPoint>>;
+    auto const walkable = [](Record const& record, Seen seen, SightPoint const& here)
+    {
+        FailedAttempts::KeepPresentOffered<R>(record, seen, here, MINUTE,
+                                              [](std::optional<SightPoint> const& place) { return place; });
+        return seen;
+    };
+    auto const canStart = [&walkable](Record const& record, Seen const& npcs, Seen const& giver, SightPoint const& here)
+    {
+        return FailedAttempts::NpcWalkCanStart(
+            npcs.size(), [&] { return walkable(record, npcs, here); }, [&] { return walkable(record, giver, here); });
+    };
+    Seen const crowd = {GOAL, other, At(2000.0f, 0.0f)};
+    Seen const gone = {std::nullopt, std::nullopt, std::nullopt};
+    counts.Check(canStart(Record{}, crowd, {}, away), "npc walk: three NPCs in view and nothing refused");
+    counts.Check(!canStart(Record{}, {GOAL, other}, {GOAL}, away) && !canStart(Record{}, {}, {}, away),
+                 "npc walk: fewer than three NPCs in view, with a giver or none");
+    counts.Check(!canStart(spot, crowd, {other}, SPOT), "npc walk: none from a refused spot, whatever is in view");
+    Record every = route;
+    FailedAttempts::NoteFailure<R>(every, "no_path", On(Leg::LocalPiece), 0, BASE);
+    FailedAttempts::Note<R>(every, PlaceKey(other), "no_route", 0, BASE);
+    FailedAttempts::Note<R>(every, PlaceKey(At(2000.0f, 0.0f)), "no_route", 0, BASE);
+    counts.Check(!canStart(every, crowd, {}, away) && !canStart(every, crowd, {GOAL}, away),
+                 "npc walk: every place refused, the giver's too");
+    counts.Check(canStart(every, crowd, {At(3000.0f, 0.0f)}, away), "npc walk: an offered giver alone starts it");
+    Seen const left = walkable(route, crowd, away);
+    counts.Check(canStart(route, crowd, {}, away) && left.size() == 2 && Same(*left[0], other),
+                 "npc walk: with one place refused the start draws among the others");
+    Seen const oneThere = walkable(Record{}, {std::nullopt, other, std::nullopt}, away);
+    counts.Check(oneThere.size() == 1 && oneThere[0] && Same(*oneThere[0], other),
+                 "npc walk: a gone object is not drawn");
+    counts.Check(!canStart(Record{}, gone, {}, away) && !canStart(route, {std::nullopt, GOAL, GOAL}, {}, away),
+                 "npc walk: nothing to draw among the gone and the refused");
+    int giverSearches = 0;
+    bool const targetsEnough = FailedAttempts::NpcWalkCanStart(
+        3, [&] { return walkable(Record{}, crowd, away); },
+        [&]
+        {
+            ++giverSearches;
+            return Seen{};
+        });
+    counts.Check(targetsEnough && giverSearches == 0, "npc walk: the giver search is asked only when no NPC is left");
 }
 
 template <typename R>

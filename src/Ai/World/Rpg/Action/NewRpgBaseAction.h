@@ -136,6 +136,10 @@ protected:
     // the row's ref (a fallback's note, Planner::IdleStep)
     bool RandomChangeStatus(std::vector<NewRpgStatus> candidateStatus, char const* reason = "weights", uint32 ref = 0);
     bool CheckRpgStatusAvailable(NewRpgStatus status);
+    // What wander npc may walk to now, asked by its start and by the pick's test (QS31): of the quest giver found and
+    // of the NPCs in view, those still in the world that the record of failed attempts offers
+    GuidVector OfferedNpcGiver();
+    GuidVector OfferedNpcTargets();
 
     /* FLIGHTS (the random flight status and RPG_TRAVEL's flight legs) */
     enum class TaxiStart : uint8
