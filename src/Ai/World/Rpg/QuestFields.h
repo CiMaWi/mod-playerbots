@@ -131,11 +131,16 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
 // The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
 // by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5)
+inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
+{
+    return Take::PartsOf(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
+                         pricing.weights.copper, Take::UpgradeOf(pricing.upgrades, quest.id),
+                         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
+}
+
 inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    return Take::Worth(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
-                       pricing.weights.copper, Take::UpgradeOf(pricing.upgrades, quest.id),
-                       [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
+    return QuestParts(quest, pricing, index).Sum();
 }
 
 namespace Detail

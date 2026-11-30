@@ -240,29 +240,49 @@ inline std::uint32_t UpgradeOf(std::span<std::pair<std::uint32_t, std::uint32_t>
 // better and lasts longer, so it is the one term that may lift an orange quest above a green one (the user, QS.6).
 // The item adds at most (1 - SIDE_COLOUR_SHARE) of the quest's full worth (its own as a yellow quest, without the
 // item and the follow-up): an upgrade lifts a green or orange quest at most to a yellow quest of its size, never
-// above it, and a yellow quest to at most 2 - SIDE_COLOUR_SHARE times its own (yellow stays the most valuable, QS.6)
+// above it, and a yellow quest to at most 2 - SIDE_COLOUR_SHARE times its own (yellow stays the most valuable, QS.6).
+// The worth is the sum of its parts (WorthParts): the one formula, which the route's print lists by term
+struct WorthParts
+{
+    float xp{0.0f};           // its XP and the class quest's bonus as a yellow quest, weighted
+    float money{0.0f};        // its money as a yellow quest, weighted
+    float colourShare{0.0f};  // ColourShare: the share of xp and money its colour gives
+    float followUp{0.0f};     // CHAIN_SHARE of the follow-up's own worth
+    float item{0.0f};         // the reward item's upgrade, bounded
+
+    float Sum() const { return colourShare * (xp + money) + followUp + item; }
+};
+
+template <typename BonusOf>
+WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race,
+                   std::uint8_t cls, float xpWeight, float copperWeight, std::uint32_t upgradeCopper,
+                   BonusOf const& bonusOf)
+{
+    // its XP, class bonus and money at the bot's level, as a yellow quest; ColourShare takes the colour's share
+    auto const xpOf = [&](QuestRecord const& record)
+    { return (static_cast<float>(record.xpBase) * LevelFactor(record, level) + bonusOf(record.id)) * xpWeight; };
+    auto const moneyOf = [&](QuestRecord const& record)
+    { return static_cast<float>(std::max(record.copperReward, 0)) * LevelFactor(record, level) * copperWeight; };
+    WorthParts parts;
+    parts.xp = xpOf(quest);
+    parts.money = moneyOf(quest);
+    parts.colourShare = ColourShare(ColourOf(quest, level));
+    QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
+    if (next && Follows(*next, race, cls))
+        parts.followUp = CHAIN_SHARE * (ColourShare(ColourOf(*next, level)) * (xpOf(*next) + moneyOf(*next)));
+    if (upgradeCopper)
+    {
+        float const item = static_cast<float>(upgradeCopper) * parts.colourShare * copperWeight;
+        parts.item = std::min(item, (1.0f - SIDE_COLOUR_SHARE) * (parts.xp + parts.money));
+    }
+    return parts;
+}
+
 template <typename BonusOf>
 float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race, std::uint8_t cls,
             float xpWeight, float copperWeight, std::uint32_t upgradeCopper, BonusOf const& bonusOf)
 {
-    // its XP, class bonus and money at the bot's level, as a yellow quest; ColourShare takes the colour's share
-    auto const full = [&](QuestRecord const& record)
-    {
-        float const size = LevelFactor(record, level);
-        return (static_cast<float>(record.xpBase) * size + bonusOf(record.id)) * xpWeight +
-               static_cast<float>(std::max(record.copperReward, 0)) * size * copperWeight;
-    };
-    auto const own = [&](QuestRecord const& record) { return ColourShare(ColourOf(record, level)) * full(record); };
-    float worth = own(quest);
-    QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
-    if (next && Follows(*next, race, cls))
-        worth += CHAIN_SHARE * own(*next);
-    if (upgradeCopper)
-    {
-        float const item = static_cast<float>(upgradeCopper) * ColourShare(ColourOf(quest, level)) * copperWeight;
-        worth += std::min(item, (1.0f - SIDE_COLOUR_SHARE) * full(quest));
-    }
-    return worth;
+    return PartsOf(index, quest, level, race, cls, xpWeight, copperWeight, upgradeCopper, bonusOf).Sum();
 }
 
 // The plan's own rules, without the game's answer: the circuit asks these alone of a quest its own turn-ins unlock,

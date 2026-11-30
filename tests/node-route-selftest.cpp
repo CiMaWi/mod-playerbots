@@ -27,6 +27,7 @@
 //     tests/node-route-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1893,6 +1894,101 @@ void UpgradeReward()
           "route QS5: an orange quest's very large upgrade does not draw the bot from an equal yellow quest");
 }
 
+// Questing-3 QT24: seven field nodes around the bot, each a quest's; one quest with money, one with an upgrade, one
+// with a follow-up, one green. The print's listing of the first step: five choices in value order, each worth the sum
+// of its quests' parts, its value the stop's, the first stop marked; the route the same with and without the listing
+void ListedChoices()
+{
+    Fixed f;
+    f.p.Node(1, Mid(0), Mid(0));
+    std::array<std::pair<std::int32_t, std::int32_t>, 7> const cells = {
+        {{2, 0}, {-2, 0}, {0, 3}, {0, -3}, {4, 1}, {-4, -1}, {1, 5}}};
+    std::vector<QuestRecord> quests;
+    std::vector<QuestSlot> log;
+    for (std::uint32_t i = 0; i < cells.size(); ++i)
+    {
+        std::uint32_t const node = 2 + i;
+        std::uint32_t const creature = 370 + i;
+        f.p.Node(node, Mid(cells[i].first), Mid(cells[i].second));
+        f.p.Link(1, node);
+        f.p.Spawns(node, creature, 8, 60);
+        QuestRecord quest = MakeQuest(170 + i, 300 + 100 * i, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        quest.level = 10;
+        quests.push_back(quest);
+        log.push_back({quest.id, 0, {}});
+    }
+    quests[1].copperReward = 2000;
+    quests[2].nextInChain = 180;
+    quests[2].xpBase = 1200;
+    quests[3].level = 7;
+    quests[3].xpBase = 3000;
+    quests.push_back(MakeQuest(180, 900, {MakeObjective(ObjectiveKind::Kill, 390, 4, 0)}));
+    quests.back().level = 10;
+    PlantFixed(f, "the listed choices");
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.index = FixedIndex(quests);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{174, 4000}};
+    Pricing pricing;
+    pricing.level = 10;
+    pricing.upgrades = upgrades;
+    f.ask.pricing = pricing;
+    f.needs = Needs(f.index, log, 0, pricing, 1);
+    NodeRoute::Plan const plain = RouteOf(f);
+    NodeRoute::Meter meter;
+    std::vector<NodeRoute::ListedChoice> listed;
+    meter.choices = &listed;
+    f.ask.meter = &meter;
+    NodeRoute::Plan const plan = RouteOf(f);
+    std::printf("info: route, the listed choices: %s\n", RouteText(plan).c_str());
+    Check(RouteText(plan) == RouteText(plain), "route QT24: the listing leaves the route as it is");
+    Check(listed.size() == NodeRoute::LISTED_CHOICES, "route QT24: seven choices, five listed");
+    std::size_t taken = 0;
+    bool ordered = true;
+    bool adds = true;
+    bool priced = true;
+    std::set<std::string> terms;
+    for (std::size_t i = 0; i < listed.size(); ++i)
+    {
+        NodeRoute::ListedChoice const& one = listed[i];
+        std::printf("info:   node %u value %.4f worth %.4f walk %.3f stay %.3f%s\n", one.node,
+                    static_cast<double>(one.value), static_cast<double>(one.worth),
+                    static_cast<double>(one.walkMinutes), static_cast<double>(one.stayMinutes),
+                    one.taken ? " taken" : "");
+        if (i && listed[i - 1].value < one.value)
+            ordered = false;
+        if (one.taken)
+            taken += !plan.stops.empty() && plan.stops.front().order.node == one.node ? 1 : 2;
+        priced = priced && one.value == Route::StopValue(one.worth, one.walkMinutes, one.stayMinutes) &&
+                 one.kind == NodeRoute::ChoiceKind::Field;
+        float shares = 0.0f;
+        float parts = 0.0f;
+        for (NodeRoute::QuestPart const& part : one.quests)
+        {
+            shares += part.worth;
+            parts += part.xp + part.money + part.followUp + part.item;
+            if (part.money > 0.0f)
+                terms.insert("money");
+            if (part.followUp > 0.0f)
+                terms.insert("follow-up");
+            if (part.item > 0.0f)
+                terms.insert("item");
+            if (part.colourShare < 1.0f)
+                terms.insert("colour");
+        }
+        float const tolerance = 1e-4f * std::max(1.0f, one.worth);
+        adds = adds && !one.quests.empty() && std::fabs(shares - one.worth) <= tolerance &&
+               std::fabs(parts - one.worth) <= tolerance;
+    }
+    std::string named;
+    for (std::string const& term : terms)
+        named += " " + term;
+    Check(ordered, "route QT24: the listed choices come in value order");
+    Check(taken == 1, "route QT24: one listed choice is marked taken, the route's first stop");
+    Check(priced, "route QT24: each listed value is the stop's value of its worth, walk and stay; all are fields");
+    Check(adds, "route QT24: each listed worth is its quests' shares and the sum of their parts");
+    Check(terms.size() == 4, "route QT24: the listing shows money, follow-up, item and colour terms:" + named);
+}
+
 // A far node within the bound routes: node 2 lies 5,000 yd from the bot (11.9 minutes), node 3 15,000 yd beyond it
 // (35.7 minutes, beyond the bound from either), node 9 on another map. Quest 83's creature spawns nowhere: it is the
 // gap `unreached`, once for its two needs of one objective; the needs at node 3 and on the other map are no gap
@@ -3176,6 +3272,7 @@ int main(int argc, char** argv)
     ValleyOrHub();
     ChainOpener();
     UpgradeReward();
+    ListedChoices();
     FarNodeAndUnreached();
     MemberTakenOnce();
     TieByNode();

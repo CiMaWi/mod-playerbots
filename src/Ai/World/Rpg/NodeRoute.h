@@ -86,6 +86,41 @@ struct Choice
     float value{0.0f};
 };
 
+// Questing-3 QT24: the print's listing of the first step's choices (Meter::choices)
+constexpr std::size_t LISTED_CHOICES = 5;
+
+enum class ChoiceKind : std::uint8_t
+{
+    Field,
+    HandIn,
+    Take
+};
+
+// A quest's share of a choice's worth (its credits there times their worth per credit) and that share split by the
+// quest's worth's terms (Take::WorthParts, scaled to the share): xp, money, followUp and item add up to the share
+struct QuestPart
+{
+    std::uint32_t quest{0};
+    float worth{0.0f};
+    float xp{0.0f};     // with the colour's share
+    float money{0.0f};  // with the colour's share
+    float followUp{0.0f};
+    float item{0.0f};
+    float colourShare{0.0f};
+};
+
+struct ListedChoice
+{
+    std::uint32_t node{0};
+    ChoiceKind kind{ChoiceKind::Field};
+    float worth{0.0f};
+    float walkMinutes{0.0f};
+    float stayMinutes{0.0f};
+    float value{0.0f};              // Route::StopValue of the worth, the walk and the stay
+    bool taken{false};              // the route's first stop
+    std::vector<QuestPart> quests;  // in the order of their first need
+};
+
 inline void Price(Plan& plan)
 {
     plan.worth = 0.0f;
@@ -163,6 +198,61 @@ inline Choice const* AtHand(std::span<Choice const> choices, std::span<Need cons
         if (choice.candidate.seconds <= within && Detail::HandsIn(*choice.candidate.offer, needs))
             return &choice;
     return nullptr;
+}
+
+// A choice as the print lists it: its values copied (an offer lives only until the next List or Changed), its worth
+// split per quest and by the quest's terms at the ask's prices
+inline ListedChoice ListedOf(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask,
+                             bool taken)
+{
+    Offer const& offer = *choice.candidate.offer;
+    ListedChoice listed;
+    listed.node = choice.candidate.node;
+    listed.kind = !offer.visitOnly                ? ChoiceKind::Field
+                  : Detail::HandsIn(offer, needs) ? ChoiceKind::HandIn
+                                                  : ChoiceKind::Take;
+    listed.worth = offer.worth;
+    listed.walkMinutes = choice.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
+    listed.stayMinutes = offer.minutes;
+    listed.value = choice.value;
+    listed.taken = taken;
+    for (NeedCredits const& one : offer.needs)
+    {
+        Need const& need = needs[one.need];
+        auto part = std::find_if(listed.quests.begin(), listed.quests.end(),
+                                 [&need](QuestPart const& known) { return known.quest == need.quest; });
+        if (part == listed.quests.end())
+            part = listed.quests.insert(listed.quests.end(), QuestPart{need.quest});
+        part->worth += one.credits * need.worthPerCredit;
+    }
+    for (QuestPart& part : listed.quests)
+    {
+        QuestRecord const* record = index.Find(part.quest);
+        if (!record)
+            continue;
+        Take::WorthParts const whole = QuestFields::QuestParts(*record, ask.pricing, index);
+        float const sum = whole.Sum();
+        float const scale = sum > 0.0f ? part.worth / sum : 0.0f;
+        part.xp = whole.colourShare * whole.xp * scale;
+        part.money = whole.colourShare * whole.money * scale;
+        part.followUp = whole.followUp * scale;
+        part.item = whole.item * scale;
+        part.colourShare = whole.colourShare;
+    }
+    return listed;
+}
+
+// The best LISTED_CHOICES choices in value order and the taken one when it ranks below them (AtHand), marked
+inline std::vector<ListedChoice> ListChoices(std::span<Choice const> choices, Choice const& taken,
+                                             std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
+{
+    std::vector<ListedChoice> listed;
+    std::size_t const shown = std::min(choices.size(), LISTED_CHOICES);
+    for (std::size_t i = 0; i < shown; ++i)
+        listed.push_back(ListedOf(choices[i], needs, index, ask, &choices[i] == &taken));
+    if (static_cast<std::size_t>(&taken - choices.data()) >= shown)
+        listed.push_back(ListedOf(taken, needs, index, ask, true));
+    return listed;
 }
 
 // A choice as an order, without leaveBelow (the stop after it sets it): the node and its point with its height, the
@@ -248,6 +338,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         Choice const* next = plan.stops.empty() ? AtHand(choices, log.needs, ask) : nullptr;
         if (!next)
             next = &choices.front();
+        if (plan.stops.empty() && ask.meter && ask.meter->choices)
+            *ask.meter->choices = ListChoices(choices, *next, log.needs, index, ask);
         if (!plan.stops.empty())
         {
             if (ask.stopRule == Route::StopRule::RateHolds && next->value < WorthPerMinute(plan))

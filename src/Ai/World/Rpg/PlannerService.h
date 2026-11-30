@@ -368,9 +368,20 @@ namespace Goals
 struct InnSeen;
 struct Situation;
 }  // namespace Goals
+namespace NodeRoute
+{
+struct Meter;
+}  // namespace NodeRoute
 // The live Situation a goals job gets (health, mana, vendor, repairer, bag offers, the inns when the bind is far); map
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
+// Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
+// print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the kept quests, the log's
+// progress, the situation with what is closed, the need rates and the skill path's inputs. Map thread, or the world
+// thread while no map updates. It creates the bot's goals on first use and caches the game's answers there, as the
+// job does; the log's sightings it returns are the caller's to keep
+struct GoalsInputs;
+GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
 // nearest first, each with its bind spot and whether its zone fits the bot's level: the planner's inns and the bind
 // entry's pick (planning WT63d). Map thread
@@ -389,10 +400,12 @@ bool RunGoalsHarness(ChatHandler* handler);
 // The calling thread: a goals job (PlanGoals) over the published data, with the plan's kept quests protected and the
 // log quests' progress. Answers a GoalsAnswer, also for a failed ranking; none when the quest index was not ready.
 // The rates (BotNeedRates, map thread) let the job compute the needs list for the need factor (upkeep WU16)
-// The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are copied in on the map thread too
+// The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are copied in on the map thread too.
+// A meter (QT24, the print's) gets the route build's counts and, when it asks, the first step's choices; it must
+// outlive the compute
 Compute GoalsCompute(std::vector<std::uint32_t> const& protectedQuests, std::vector<QuestProgress> const& progress,
                      Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
-                     SkillPath::PathInputs pathInputs);
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter = nullptr);
 // `playerbots planner goals selftest | <player name>`: the harness, or the ranked goals of an online player (read
 // only; writes a `goal` decision row when the world log is on)
 bool HandleGoalsCommand(ChatHandler* handler, char const* args);

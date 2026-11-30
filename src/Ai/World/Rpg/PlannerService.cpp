@@ -38,6 +38,7 @@
 #include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
+#include "GoalsJobInputs.h"
 #include "Group.h"
 #include "InterludeInputs.h"
 #include "ItemUsageValue.h"
@@ -1440,32 +1441,18 @@ void WriteSickArea(PlayerbotAI* botAI)
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
 void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
 {
+    GoalsInputs inputs = GoalsInputsOf(botAI, bot, state.stateVersion, now);
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
-    Snapshot snapshot = TimedSnapshot(bot, state.stateVersion, goals);
     // NR3c: the job plans from the snapshot's hand-over (the sick gate), so the edge is the snapshot's as much as the
     // errand trigger's (NoteSickOpen): an edge seen here writes its row only, the job is the plan; a hand-over this
     // snapshot found closed is the trigger's edge again (run 1: a plan that rested on a closed snapshot after the
     // trigger had seen it open waited 290 s for another change; an errand begun on the snapshot's hand-over wrote its
     // row only at its end)
-    if (snapshot.sickMs && GoalApply::SickOpenChanged(goals, snapshot.sickErrandOpen))
+    if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
         WriteSickArea(botAI);
-    // A test keeping the hearth off: no hearth or inn goal either (GoalModel AddHearth)
-    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
-        snapshot.hasHearthstone = false;
-    GoalApply::Active const& current = goals.slot.Query();
-    snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
-    std::vector<uint32> log;
-    log.reserve(snapshot.quests.size());
-    for (QuestSlot const& slot : snapshot.quests)
-        log.push_back(slot.quest);
-    GoalApply::UpdateSeen(goals.seen, std::move(log), now);
-    // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
-    // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
-    Goals::Situation situation = SituationOf(botAI, bot);
-    // The cells a dry order closed to the bot (questing WQ18b): its route passes them and their neighbours over
-    situation.closedCells = GoalApply::ClosedCells(goals, LogNow(bot), now, BlockMs());
-    Compute compute = GoalsCompute(goals.keep, GoalApply::ProgressOf(goals.seen, now), situation,
-                                   BotNeedRates(botAI, snapshot), PathInputsOf(botAI));
+    goals.seen = std::move(inputs.seen);
+    Compute compute =
+        GoalsCompute(inputs.keep, inputs.progress, inputs.situation, inputs.rates, std::move(inputs.pathInputs));
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
         compute = [inner = std::move(compute)](Snapshot const& taken)
@@ -1473,7 +1460,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
             std::this_thread::sleep_for(std::chrono::milliseconds(TestConstraints::SLOW_PLAN_MS));
             return inner(taken);
         };
-    Job job{JobKind::Goals, std::move(snapshot), std::move(compute)};
+    Job job{JobKind::Goals, std::move(inputs.snapshot), std::move(compute)};
     state.jobClass = AskClassOf(!state.lastSnapshotMs, state.dueWhy);
     asks[static_cast<std::size_t>(state.jobClass)].fetch_add(1, std::memory_order_relaxed);
     CountRow(ASK_ROWS[static_cast<std::size_t>(state.jobClass)]);
@@ -1489,6 +1476,34 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
 }  // namespace
 
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot) { return SituationOf(botAI, bot); }
+
+GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, uint32 now)
+{
+    GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
+    GoalsInputs inputs;
+    inputs.snapshot = TimedSnapshot(bot, stateVersion, goals);
+    // A test keeping the hearth off: no hearth or inn goal either (GoalModel AddHearth)
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+        inputs.snapshot.hasHearthstone = false;
+    GoalApply::Active const& current = goals.slot.Query();
+    inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
+    std::vector<uint32> log;
+    log.reserve(inputs.snapshot.quests.size());
+    for (QuestSlot const& slot : inputs.snapshot.quests)
+        log.push_back(slot.quest);
+    inputs.seen = goals.seen;
+    GoalApply::UpdateSeen(inputs.seen, std::move(log), now);
+    inputs.progress = GoalApply::ProgressOf(inputs.seen, now);
+    inputs.keep = goals.keep;
+    // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
+    // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
+    inputs.situation = SituationOf(botAI, bot);
+    // The cells a dry order closed to the bot (questing WQ18b): its route passes them and their neighbours over
+    inputs.situation.closedCells = GoalApply::ClosedCells(goals, LogNow(bot), now, BlockMs());
+    inputs.rates = BotNeedRates(botAI, inputs.snapshot);
+    inputs.pathInputs = PathInputsOf(botAI);
+    return inputs;
+}
 
 std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards)
 {

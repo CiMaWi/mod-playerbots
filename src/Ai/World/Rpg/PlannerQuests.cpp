@@ -1087,12 +1087,12 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
 
 Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<QuestProgress> const& progress,
                      Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
-                     SkillPath::PathInputs pathInputs)
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
     CircuitData data = CircuitDataNow();
     return [data = std::move(data), route = RouteCostInputsNow(), protectedQuests, progress, situation, rates,
-            pathInputs = std::move(pathInputs), pathData = PathDataNow(),
-            upkeep = CurrentUpkeepIndex()](Snapshot const& snapshot) -> std::optional<Payload>
+            pathInputs = std::move(pathInputs), pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
+            meter](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1149,9 +1149,10 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             if (PerfMonitor::IsEnabled())
                 timer = routePart;
             TravelGraph const& graph = TravelGraph::Instance();
-            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
-                snapshot, std::move(context), filled,
-                GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route), std::move(timer))));
+            plan = std::make_shared<Goals::GoalPlan const>(
+                Goals::PlanGoals(snapshot, std::move(context), filled,
+                                 GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route),
+                                                    std::move(timer), meter)));
         }
         catch (...)
         {

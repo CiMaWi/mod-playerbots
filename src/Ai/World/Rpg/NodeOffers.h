@@ -62,6 +62,8 @@ constexpr char const* GAP_UNREACHED = "unreached";  // the gap's word
 // bound by the caller to the graph and the bot's request)
 using Search = std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds)>;
 
+struct ListedChoice;  // NodeRoute.h
+
 // The parts' times and the loop counts of one route build
 struct Meter
 {
@@ -88,6 +90,8 @@ struct Meter
     std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
     std::uint32_t fieldStops{0};   // QS24d, NodeRoute::Build: field stops chosen (not hand-ins and takes alone)
     std::uint32_t shortStays{0};   // of them: their work (the offer's seconds) ends before the stay
+    // Asked by a print (questing-3 QT24): the first step's best choices with their worth's parts; null: none listed
+    std::vector<ListedChoice>* choices{nullptr};
 
     void Start() { last = Clock::now(); }
 
