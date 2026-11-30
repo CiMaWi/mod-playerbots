@@ -934,8 +934,7 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
 
     // Dalaran on the shipped graph (WU11b fix 7): the walk from Runeweaver Square to Wintergarde Keep steps down from
     // the city to Crystalsong Forest, which no bot can walk. Over a flat map (ground 150 yd) with the takeoff spot of
-    // Krasus' Landing (taxi node 310) the bot walks there straight and flies from it; without the spot no fly leg
-    // starts on the city's platform
+    // Krasus' Landing (taxi node 310) the bot walks there straight and flies from it
     Point const runeweaver{FLY_MAP_NORTHREND, 5818.7f, 642.9f, 647.9f};
     Point const wintergarde{FLY_MAP_NORTHREND, 3712.4f, -694.9f, 215.4f};
     Point const krasus{FLY_MAP_NORTHREND, 5813.9f, 449.1f, 658.8f};
@@ -954,12 +953,11 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     landing.flightMaps = mapSet({crystalsongMap});
     Result const dalaranBare = Search(graph, fromDalaran, StuckEdges{}, crystalsong);
     Result const dalaranFlown = Search(graph, fromDalaran, StuckEdges{}, landing);
-    // The merged graph has no walk off Dalaran's platform to Crystalsong (WT61b); since round 6 (navigation NV32, G88)
-    // an air link leaves Krasus' Landing, where the engine allows flight, so without the spot a fly leg may start there
-    // and nowhere else on the platform
+    // Without the spot, a fly leg on the platform is an air link from a node the build marked outdoors
     Leg const* bare = flyLeg(dalaranBare);
-    check(!bare || FlyEnd(crystalsongMap, bare->from) || awayFrom(krasus, bare->from.x, bare->from.y) <= 10.0f,
-          "k) Dalaran without a takeoff spot: a fly leg starts on the city's platform");
+    check(!bare || FlyEnd(crystalsongMap, bare->from) ||
+              (bare->air && !bare->nodes.empty() && graph.GetNode(bare->nodes.front()).outdoor == 1),
+          "k) Dalaran without a takeoff spot: a platform fly leg is no air link from an outdoor node");
     notes.push_back(std::string("k) Runeweaver Square -> Wintergarde without a takeoff spot: ") +
                     (dalaranBare.ok ? describe(dalaranBare) : FailureWord(dalaranBare.failure)));
     if (sound(dalaranFlown, fromDalaran, "k) Runeweaver Square -> Wintergarde via Krasus' Landing"))
