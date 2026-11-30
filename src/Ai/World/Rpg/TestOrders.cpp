@@ -142,6 +142,7 @@ struct CornerWalk
 {
     float x = 0.0f, y = 0.0f, z = 0.0f;              // the ordered point
     bool ordered = false;                            // MovePoint was called
+    bool judged = false;                             // the order's first search was read: found, the walk goes on
     float lastX = 0.0f, lastY = 0.0f, lastZ = 0.0f;  // the bot's place at its last update
     float mapYards = 0.0f, yards = 0.0f;             // walked since the order: on the map, and with heights
     float searchMapYards = 0.0f;                     // the last search's way on the map
@@ -205,6 +206,13 @@ bool UpdateCornerWalk(Player* bot)
             kept.orderedMs = getMSTime();
             walk = kept;
         }
+    }
+
+    // The order is judged by its first search (pathing PA115d2, G501). MovePoint searches at once for a bot that can
+    // move; one that cannot yet (it casts, it is stunned) gets its generator without a search, which then comes
+    // with the generator's first update. Until it has come the walk only waits, bounded as every walk below.
+    if (!walk.judged && walk.searches)
+    {
         if (walk.status != CORNER_FOUND)
         {
             {
@@ -219,6 +227,10 @@ bool UpdateCornerWalk(Player* bot)
                      walk.microseconds, walk.x, walk.y, walk.z);
             EventLog::Emit(bot, EventLog::EventType::Travel, "corner:noway", walk.searches, walk.status);
             return false;
+        }
+        {
+            std::lock_guard<std::mutex> guard(cornerWalksLock);
+            cornerWalks[guid].judged = true;
         }
         LOG_INFO("playerbots",
                  "[Route] {} corner order: status found searches {} nodes {} search_us {} search_map "
