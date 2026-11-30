@@ -36,6 +36,7 @@ static_assert(TravelGraph::NO_NODE == NO_NODE, "TravelLegs and TravelWalk share 
 constexpr float SAME_POINT_YARDS = 0.5f;       // a leg end this close to a graph node is that node
 constexpr float WAYPOINT_YARDS = 5.0f;         // a walk waypoint is reached this close
 constexpr float GOAL_YARDS = 10.0f;            // the route's last waypoint
+constexpr float LEAVE_YARDS = 150.0f;          // a trip leaves or joins its route by a walk this long (AskLeave)
 constexpr float NOOP_SECONDS = 1.0f;           // a walk leg this short with ends within WAYPOINT_YARDS is no step
 constexpr float PORTAL_EXIT_YARDS = 50.0f;     // a portal within one map has put the bot this close to its exit
 constexpr float FLIGHT_MASTER_YARDS = 15.0f;   // the flight leg's node stands at the master: talk from here
@@ -887,6 +888,12 @@ void StartLeg(Trip& trip, std::uint32_t index, std::uint32_t nowMs, NodeAt const
     trip.attempted = false;
     trip.boardCombatMs = 0;
     trip.followersWoken = false;
+    trip.leaveAsked = 0;
+    trip.joinAsked = 0;
+    trip.shortcut = Shortcut::None;
+    trip.shortcutAt = 0;
+    trip.shortcutNode = NO_NODE;
+    trip.shortcutSkipped = 0;
     trip.record = NextRecord(trip.record, nowMs);
     trip.waypoints.clear();
     if (index < trip.legs.size())
@@ -2008,6 +2015,235 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
     return attempted ? FailReason::Stuck : FailReason::None;
 }
 
+// PA117c (pathing PA.26 item 2): a trip leaves its route for its goal near the goal, and joins its route at a node
+// ahead near its start, decided as the bot gets there. LEAVE_YARDS is the walk of questing 2's field orders (QS.23: a
+// field order is at its place 150 yd from its node); that executor's own arrival (NewRpgQuestExec,
+// QuestFieldExec::ArrivesNow) measures straight yards and stays as it is. The follower asks the mesh, whose walked
+// yards are these rules' inputs. The invariant (travel-legs selftest CheckShortcuts):
+// - a leave or a join is taken only when the mesh found a way of at most LEAVE_YARDS walked and of at most the yards
+//   of the route's part it replaces (RouteRestYards, RouteYardsTo: a lower bound, straight where no walked yards are
+//   known, so doubt stays on the route);
+// - each is asked at most once per waypoint of a leg (AskLeave, AskJoin mark it; StartLeg clears the marks, so a new
+//   route asks anew);
+// - only over walk legs: a leave when every leg left is a walk, a join within the walk leg in hand from its start off
+//   the graph, never past a flight, ride or portal;
+// - afterwards the walk ends as every walk does: arrived, refused (NoWalk) or at its clock, which keeps the dropped
+//   legs' seconds; a leave's or a join's failed walk replans once outside MAX_REPLANS, is no refused end (EndRefused)
+//   nor a second stuck walk (StuckAgain), and none of its kind is taken again on the trip (ShortcutFailed)
+
+// A pair of waypoints' yards: the walked yards known for it (knownYards(from, to) < 0: none), never below its straight
+// line. knownYards(Waypoint const&, Waypoint const&) -> float
+template <class KnownYards>
+float PairYards(Waypoint const& from, Waypoint const& to, KnownYards const& knownYards)
+{
+    return std::max(Distance(from.at, to.at), knownYards(from, to));
+}
+
+// The route's yards from the bot to the leg in hand's waypoint `to` (trip.next at least): the straight line to the
+// next waypoint, then each waypoint pair's (PairYards)
+template <class KnownYards>
+float RouteYardsTo(Trip const& trip, Point const& bot, std::uint32_t to, KnownYards const& knownYards)
+{
+    float yards = Distance(bot, trip.waypoints[trip.next].at);
+    for (std::uint32_t index = trip.next; index < to; ++index)
+        yards += PairYards(trip.waypoints[index], trip.waypoints[index + 1], knownYards);
+    return yards;
+}
+
+// The route's rest: RouteYardsTo the leg's last waypoint, then the waypoint pairs of every leg after it
+template <class NodeAt, class KnownYards>
+float RouteRestYards(Trip const& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards)
+{
+    float yards = RouteYardsTo(trip, bot, static_cast<std::uint32_t>(trip.waypoints.size() - 1), knownYards);
+    for (std::size_t index = trip.legIdx + 1; index < trip.legs.size(); ++index)
+    {
+        std::vector<Waypoint> const points = Waypoints(trip.legs[index], nodeAt);
+        for (std::size_t at = 1; at < points.size(); ++at)
+            yards += PairYards(points[at - 1], points[at], knownYards);
+    }
+    return yards;
+}
+
+// A walk the follower asks the mesh for (AskLeave, AskJoin): its end, and the most walked yards that take it
+struct ShortcutAsk
+{
+    Point to;
+    float boundYards{0.0f};
+};
+
+// Whether the follower asks the mesh for a leave now: the goal (the last leg's end) lies on the bot's map within
+// LEAVE_YARDS straight, the leave was not asked at this waypoint, none failed on the trip, the leg in hand and every
+// leg after it are walks and a graph node is left to walk onto. The ask's bound is LEAVE_YARDS or the route's rest
+// (RouteRestYards) where that is less; asking marks the waypoint (Trip::leaveAsked). O(1) while the goal is farther,
+// then once per waypoint O(the route's rest)
+template <class NodeAt, class KnownYards>
+std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards)
+{
+    if (trip.leaveFailed || trip.legIdx >= trip.legs.size() || trip.next >= trip.waypoints.size() ||
+        trip.leaveAsked == trip.next || trip.shortcut == Shortcut::Leave)
+        return std::nullopt;
+    Point const goal = trip.legs.back().to;
+    if (bot.mapId != goal.mapId || Distance(bot, goal) > LEAVE_YARDS)
+        return std::nullopt;
+    trip.leaveAsked = trip.next;
+    bool nodeAhead = false;
+    for (std::uint32_t index = trip.next; index < trip.waypoints.size() && !nodeAhead; ++index)
+        nodeAhead = trip.waypoints[index].node != NO_NODE;
+    for (std::size_t index = trip.legIdx; index < trip.legs.size(); ++index)
+    {
+        if (trip.legs[index].type != LegType::Walk)
+            return std::nullopt;
+        nodeAhead = nodeAhead || (index > trip.legIdx && !trip.legs[index].nodes.empty());
+    }
+    if (!nodeAhead)
+        return std::nullopt;
+    float const bound = std::min(LEAVE_YARDS, RouteRestYards(trip, bot, nodeAt, knownYards));
+    if (Distance(bot, goal) > bound)
+        return std::nullopt;
+    return ShortcutAsk{goal, bound};
+}
+
+// The graph nodes of a walk leg's waypoints, in order: the leg's nodes as Waypoints reads them
+inline std::vector<std::uint32_t> WaypointNodes(std::vector<Waypoint> const& points)
+{
+    std::vector<std::uint32_t> nodes;
+    for (Waypoint const& point : points)
+    {
+        if (point.node != NO_NODE)
+            nodes.push_back(point.node);
+    }
+    return nodes;
+}
+
+// The mesh's answer to a leave (AskLeave): the walked yards of its way, none without one. A way within the ask's bound
+// is taken: the leg in hand walks from the waypoint the bot heads on from to the goal, the legs after it are dropped
+// and their seconds join its clock (LegTimeoutMs), and its nodes are the ones passed. Returns whether it was taken
+inline bool TakeLeave(Trip& trip, ShortcutAsk const& ask, std::optional<float> walkedYards)
+{
+    if (!walkedYards || *walkedYards > ask.boundYards || trip.legIdx >= trip.legs.size() ||
+        trip.next >= trip.waypoints.size())
+        return false;
+    std::uint32_t last = NO_NODE;
+    std::uint32_t skipped = 0;
+    auto const skip = [&last, &skipped](std::uint32_t node)
+    {
+        if (node == NO_NODE || node == last)
+            return;
+        last = node;
+        ++skipped;
+    };
+    for (std::uint32_t index = trip.next; index < trip.waypoints.size(); ++index)
+        skip(trip.waypoints[index].node);
+    float seconds = 0.0f;
+    for (std::size_t index = trip.legIdx + 1; index < trip.legs.size(); ++index)
+    {
+        for (std::uint32_t const node : trip.legs[index].nodes)
+            skip(node);
+        seconds += trip.legs[index].seconds;
+    }
+    trip.legs.erase(trip.legs.begin() + trip.legIdx + 1, trip.legs.end());
+    trip.waypoints.erase(trip.waypoints.begin() + trip.next, trip.waypoints.end());
+    trip.waypoints.push_back({ask.to, NO_NODE});
+    Leg& leg = trip.legs[trip.legIdx];
+    leg.to = ask.to;
+    leg.seconds += seconds;
+    leg.nodes = WaypointNodes(trip.waypoints);
+    trip.walk = {};
+    trip.piece = {};
+    trip.shortcut = Shortcut::Leave;
+    trip.shortcutAt = trip.next;
+    trip.shortcutNode = last;
+    trip.shortcutSkipped = skipped;
+    trip.joinAsked = trip.next;
+    return true;
+}
+
+// A node ahead a join may reach (AskJoin): its index in the leg's waypoints, the node, and the walk to it
+struct JoinCandidate
+{
+    std::uint32_t index{0};
+    std::uint32_t node{NO_NODE};
+    ShortcutAsk ask;
+};
+
+// The nodes ahead the follower asks the mesh about for a join, farthest first. Asked when the bot heads from the walk
+// leg's start off the graph (waypoints[0], no node) for its first waypoint, the join was not asked on this leg, none
+// failed on the trip and no change is in hand: each graph node after the first waypoint on this leg that lies within
+// LEAVE_YARDS straight of the bot and not farther straight than the route up to it (RouteYardsTo), the smaller of the
+// two its bound. Asking marks the waypoint (Trip::joinAsked), so an empty answer is not asked again. O(the leg's
+// waypoints), once per leg
+template <class KnownYards>
+std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards const& knownYards)
+{
+    std::vector<JoinCandidate> candidates;
+    if (trip.joinFailed || trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk ||
+        trip.next != 1 || trip.waypoints.size() < 3 || trip.waypoints[0].node != NO_NODE ||
+        trip.joinAsked == trip.next || trip.shortcut != Shortcut::None)
+        return candidates;
+    trip.joinAsked = trip.next;
+    float yards = Distance(bot, trip.waypoints[1].at);
+    for (std::uint32_t index = 2; index < trip.waypoints.size(); ++index)
+    {
+        Waypoint const& point = trip.waypoints[index];
+        yards += PairYards(trip.waypoints[index - 1], point, knownYards);
+        if (point.node == NO_NODE || point.at.mapId != bot.mapId)
+            continue;  // the goal is a leave's
+        float const bound = std::min(LEAVE_YARDS, yards);
+        if (Distance(bot, point.at) <= bound)
+            candidates.push_back({index, point.node, {point.at, bound}});
+    }
+    std::reverse(candidates.begin(), candidates.end());
+    return candidates;
+}
+
+// The mesh's answers to a join's candidates (AskJoin; walked yards in the same order, none without a way): the first,
+// the farthest, within its bound is taken: the waypoints between the bot's start and its node are dropped, and the
+// leg's nodes are the ones left. Returns whether one was taken
+inline bool TakeJoin(Trip& trip, std::vector<JoinCandidate> const& candidates,
+                     std::vector<std::optional<float>> const& walkedYards)
+{
+    if (trip.legIdx >= trip.legs.size() || trip.next != 1 || trip.shortcut != Shortcut::None)
+        return false;
+    for (std::size_t asked = 0; asked < candidates.size() && asked < walkedYards.size(); ++asked)
+    {
+        JoinCandidate const& candidate = candidates[asked];
+        std::optional<float> const& walked = walkedYards[asked];
+        if (!walked || *walked > candidate.ask.boundYards || candidate.index <= trip.next ||
+            candidate.index >= trip.waypoints.size() || trip.waypoints[candidate.index].node != candidate.node)
+            continue;
+        std::uint32_t skipped = 0;
+        for (std::uint32_t index = trip.next; index < candidate.index; ++index)
+            skipped += trip.waypoints[index].node != NO_NODE ? 1 : 0;
+        trip.waypoints.erase(trip.waypoints.begin() + trip.next, trip.waypoints.begin() + candidate.index);
+        trip.legs[trip.legIdx].nodes = WaypointNodes(trip.waypoints);
+        trip.walk = {};
+        trip.piece = {};
+        trip.shortcut = Shortcut::Join;
+        trip.shortcutAt = trip.next;
+        trip.shortcutNode = candidate.node;
+        trip.shortcutSkipped = skipped;
+        trip.leaveAsked = 0;  // a new waypoint in hand
+        return true;
+    }
+    return false;
+}
+
+// A leave's or a join's walk failed (AfterFailure): the leg in hand is the one it changed, the bot still headed for
+// its waypoint, and the walk failed as a walk does (refused, stuck, timed out). No change of that kind is taken again
+// on the trip
+inline bool ShortcutFailed(Trip& trip, FailReason reason)
+{
+    if (trip.shortcut == Shortcut::None || trip.next != trip.shortcutAt ||
+        (reason != FailReason::NoWalk && reason != FailReason::NoPath && reason != FailReason::Stuck &&
+         reason != FailReason::Timeout))
+        return false;
+    if (trip.shortcut == Shortcut::Leave)
+        trip.leaveFailed = true;
+    else
+        trip.joinFailed = true;
+    return true;
+}
+
 // How close a walk leg's waypoint counts as reached: the route's last one GOAL_YARDS, the others WAYPOINT_YARDS. The
 // follower orders a waypoint until then, and the probe of a walk off the graph is done there (TravelWalk::ProbePiece)
 inline float WaypointReach(Trip const& trip, std::uint32_t index)
@@ -2532,7 +2768,9 @@ inline TravelRoute::Request NextRequest(TravelRoute::Snapshot const& snapshot, P
 // Deaths: TRIP_DEATHS on the trip end it. A takeoff refused where the bot stands (spotClosed: a no-fly area, a battle,
 // indoors, water) replans flying: the record refuses that spot (cause takeoff) and the ones before, so the bot walks to
 // the next open point and tries there. Such replans have their own bound, MAX_SPOT_FAILS, outside MAX_REPLANS (a city
-// like Dalaran has many closed points in a row); a later one is an ordinary takeoff failure
+// like Dalaran has many closed points in a row); a later one is an ordinary takeoff failure. A leave's or a join's
+// failed walk (PA117c, ShortcutFailed) replans once per kind and trip outside MAX_REPLANS: the route it changed may
+// still finish
 inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = false)
 {
     bool const spotRetry = reason == FailReason::Takeoff && spotClosed && trip.spotFails < MAX_SPOT_FAILS;
@@ -2545,7 +2783,11 @@ inline Recovery AfterFailure(Trip& trip, FailReason reason, bool spotClosed = fa
         return Recovery::Replan;
     }
     if (reason == FailReason::Unsupported || reason == FailReason::NoRoute || reason == FailReason::OffMesh ||
-        (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS) || trip.replans >= MAX_REPLANS)
+        (reason == FailReason::Death && trip.deaths >= TRIP_DEATHS))
+        return Recovery::Abort;
+    if (ShortcutFailed(trip, reason))
+        return Recovery::Replan;
+    if (trip.replans >= MAX_REPLANS)
         return Recovery::Abort;
     if (reason == FailReason::Stuck && StuckAgain(trip))
         return Recovery::Abort;

@@ -123,6 +123,15 @@ struct Waypoint
     std::uint32_t node{NO_NODE};  // the graph node at this point; NO_NODE for the bot's start or the goal
 };
 
+// PA117c: a walk leg's change in hand (TravelLegs::TakeLeave, TakeJoin): its route left for the goal, or joined at a
+// node ahead of its start
+enum class Shortcut : std::uint8_t
+{
+    None,
+    Leave,
+    Join
+};
+
 // A transport leg's transport as the follower's scan saw it (every TRANSPORT_SCAN_MS, on the bot's map only): the one
 // the bot rides, else the nearest of the leg's entry to the leg's start
 struct TransportSight
@@ -308,6 +317,19 @@ struct Trip
     Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
     bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt
     Point endRefusedAt;
+    // PA117c (TravelLegs::LeaveAsk, JoinAsk): the waypoint (index in waypoints; 0: none) the leave and the join were
+    // last asked at on the leg in hand; the change taken on it, at waypoint shortcutAt, with the last graph node a
+    // leave did not walk onto or the node a join reached, and the graph nodes it skipped (StartLeg resets these);
+    // whether a leave's or a join's walk failed on this trip (ShortcutFailed: then none is taken again, the replan's
+    // routes included)
+    std::uint32_t leaveAsked{0};
+    std::uint32_t joinAsked{0};
+    Shortcut shortcut{Shortcut::None};
+    std::uint32_t shortcutAt{0};
+    std::uint32_t shortcutNode{NO_NODE};
+    std::uint32_t shortcutSkipped{0};
+    bool leaveFailed{false};
+    bool joinFailed{false};
     LegRecord record;         // the current leg's (StartLeg starts it anew)
     std::uint8_t deaths{0};   // on the whole trip
     bool goalWritten{false};  // the trip decision with the goal was written (TakeStartRows)
