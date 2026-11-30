@@ -688,15 +688,6 @@
             "success": "seed=\\d+ orders=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
-            "file": "quest-route-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel"
-            ],
-            "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
-        },
-        {
             "file": "quest-route-bench-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -782,13 +773,6 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
-            ],
-            "success": "\\d+ passed, 0 failed"
-        },
-        {
-            "file": "field-map-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"
         },

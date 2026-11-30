@@ -1662,24 +1662,9 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     return true;
 }
 
-// WQ13: `fields status`: the field map's counters; QS23: the node targets' lines, also before the field map is ready
+// QS23: `fields status`: the node targets' lines
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* /*args*/)
 {
-    std::shared_ptr<FieldMap const> const fields = FieldsReady() ? Fields() : nullptr;
-    if (!fields)
-    {
-        handler->SendErrorMessage("PLANNER: the field map is not ready yet (built at startup beside the quest index)");
-        for (std::string const& line : NodeTargetsStatusLines())
-            handler->PSendSysMessage("{}", line);
-        return false;
-    }
-    FieldMapStats const& s = fields->Stats();
-    std::size_t const bytes = fields->ApproxBytes();
-    handler->PSendSysMessage(
-        "FIELDS ready: {} rows ({} creature, {} object), {} cells of {} yd, {} spawns ({} hostile), {} bytes (about "
-        "{:.1f} MB), gathered in {} ms with the quest index, built in {} ms",
-        s.rows, s.creatureRows, s.objectRows, s.cells, FIELD_CELL_YARDS, s.spawns, s.hostiles, bytes,
-        static_cast<double>(bytes) / (1024.0 * 1024.0), s.gatherMs, s.buildMs);
     for (std::string const& line : NodeTargetsStatusLines())
         handler->PSendSysMessage("{}", line);
     return true;
@@ -1849,7 +1834,7 @@ struct DumpRow
 };
 
 // A node's rows: its supply by kind then entry (the template's name, type, npcflag and levels; elites its spawns when
-// the template's rank is an elite's, as the field map counts them), then its areatriggers and floors
+// the template's rank is an elite's), then its areatriggers and floors
 std::vector<DumpRow> DumpRowsOf(NodeTargets const& nodes, uint32 nodeId)
 {
     std::vector<DumpRow> rows;

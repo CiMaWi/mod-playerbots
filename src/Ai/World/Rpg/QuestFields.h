@@ -9,36 +9,30 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
-#include "FieldMap.h"
-#include "GoalModel.h"
+#include "NodeTargets.h"
 #include "PlannerSnapshot.h"
 #include "QuestCircuit.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestTakeRules.h"
 
-// What the quest log needs and what a field is worth (questing plan WQ14, PLAN 3.10 parts 2 and 3): one list of needs
-// from the log and the two indexes, and per field (a cell of the field map with its eight neighbours) the credits a
-// bot can expect in a stay, their worth per minute and the risk of the creatures there. WQ17b: the quests the bot may
-// take are needs too (TakeNeeds), a quest's worth is split by step, a need no spawn places takes the index's places.
-// Pure: the quest index, the field map and the log's slots; no game object, no config.
+// What the quest log needs (questing plan WQ14, PLAN 3.10 parts 2 and 3): one list of needs from the log and the two
+// indexes, each credit with its worth and seconds. WQ17b: the quests the bot may take are needs too (TakeNeeds), and a
+// quest's worth is split by step. NodeOffers.h reads what a node offers them.
+// Pure: the quest index and the log's slots; no game object, no config.
 // tests/quest-fields-selftest.cpp checks it over generated logs; `playerbots fields census` reads it over every quest
 // the feed offers
 namespace Planner
 {
 namespace QuestFields
 {
-constexpr float FIELD_WALK_YARDS = 600.0f;      // WQ.37 (2): straight yards at run speed this far; a route beyond
 constexpr std::uint32_t HAND_IN = 0xFFFFFFFFu;  // Need::objective of a ready quest's hand-in
 constexpr std::uint32_t TAKE = 0xFFFFFFFEu;     // Need::objective of a quest the bot may take, at its givers
 constexpr float SECONDS_PER_MINUTE = 60.0f;
@@ -76,31 +70,6 @@ constexpr std::array<char const*, NEED_KINDS> NEED_KIND_NAMES = {"kill",    "loo
 
 inline char const* NeedKindName(NeedKind kind) { return NEED_KIND_NAMES[static_cast<std::size_t>(kind)]; }
 
-// Explore is done at an area trigger and talk at a friendly creature: neither is worked over a field of spawns. WQ17b:
-// they are worked at the index's places for the objective (UsesPlaces)
-inline bool Fieldless(NeedKind kind)
-{
-    return kind == NeedKind::Explore || kind == NeedKind::Talk || kind == NeedKind::Other;
-}
-
-// Why a need has no field, in the order they are told apart
-enum class NoField : std::uint8_t
-{
-    Fieldless,    // explore, talk: needs no field, and the index has no place for it
-    NoSource,     // no entry gives it: an item without a source above SOURCE_CHANCE_FLOOR, a quest without an ender
-    NoCredit,     // its count left is 0, or its spawns stand no share of the time
-    NoSpawn,      // its entries spawn nowhere on the field map
-    OtherMap,     // they spawn, but not on this map
-    OutOfRadius,  // not within the radius
-    TooRisky,     // only in fields refused for risk, or at rows on ground awareness calls deadly for the bot
-    Count
-};
-constexpr std::size_t NO_FIELDS = static_cast<std::size_t>(NoField::Count);
-constexpr std::array<char const*, NO_FIELDS> NO_FIELD_NAMES = {
-    "no_field_needed", "no_source", "no_credit", "no_spawn", "other_map", "out_of_radius", "too_risky"};
-
-inline char const* NoFieldName(NoField why) { return NO_FIELD_NAMES[static_cast<std::size_t>(why)]; }
-
 struct NeedSource
 {
     FieldKind kind{FieldKind::Creature};
@@ -134,7 +103,7 @@ struct Need
     std::uint32_t left{0};
     float worthPerCredit{0.0f};     // the credits' share of the quest's worth over them; a hand-in's or take's share
     float seconds{0.0f};            // per credit: the circuit's fixed seconds
-    std::vector<NeedPlace> places;  // WQ17b: the objective's places, used when no spawn places it (UsesPlaces)
+    std::vector<NeedPlace> places;  // WQ17b: the objective's places, used when no node holds a source's spawn
     bool wide{false};               // QS.24: a loot need with more than WIDE_SOURCES source creatures
 };
 
@@ -364,18 +333,6 @@ inline QuestShares SharesOf(QuestRecord const& quest, Pricing const& pricing, Qu
     return shares;
 }
 
-// Whether the need is worked at its places, not at a field of spawns: its kind needs no spawns, or none of its
-// entries spawns on the field map. Places it has none of leave it a named gap
-inline bool UsesPlaces(FieldMap const& map, Need const& need)
-{
-    if (need.places.empty())
-        return false;
-    if (Fieldless(need.kind))
-        return true;
-    return std::none_of(need.sources.begin(), need.sources.end(),
-                        [&map](NeedSource const& source) { return !map.CellsOf(source.kind, source.entry).empty(); });
-}
-
 // What a held quest is worth (WQ34, decision WQ.46; the log keeps it until it is grey): every open objective of the log
 // as a need, and a ready quest as its hand-in. A given-up quest (givenUp, sorted: QuestLog::Record::givenUp, a failed
 // hand-in too) gives none, its hand-in neither. A ready quest gives its hand-in, whatever its kind: a lone bot can hand
@@ -492,424 +449,6 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
     return needs;
 }
 
-// questing WQ18b part 3: the takes a route walks far for. A route that prices far stops listed every quest given on
-// the bot's map, and each of them is a need that every field of every stop is asked about: a goals job's cost grew
-// with the map's quests (lab13, 2026-11-25: 65.8 ms a job against 3.8 ms without a route). Now, beyond the near
-// radius: the quests of the giver places within the bot's reach, nearest place first, that the take rules allow the
-// bot (TakeNeeds' test), at most FAR_TAKES of them: the next hubs, not the continent. Both are tuning values; a bot
-// with nothing to take in reach has no far take, and without an order the circuit plans its move as before
-constexpr float FAR_TAKE_YARDS = 3000.0f;  // about seven minutes' straight run: the bot's zone and its edges
-constexpr std::size_t FAR_TAKES = 24;      // as many as a route's walk calls (QuestRoute.h WALK_BUDGET)
-
-// `listed`: the near candidates, ascending (TakeCandidates within nearYards). The answer is ascending and holds none of
-// them
-inline std::vector<std::uint32_t> FarTakeCandidates(QuestIndex const& index, Take::Facts const& facts,
-                                                    std::uint32_t mapId, float x, float y, float nearYards,
-                                                    std::span<std::uint32_t const> listed, Pricing const& pricing)
-{
-    Take::Facts bot = facts;
-    bot.eliteGroup = false;
-    std::uint8_t const team = SideOfRace(facts.race);
-    std::vector<std::uint32_t> ids;
-    for (std::uint32_t const place : index.GiversNear(mapId, x, y, FAR_TAKE_YARDS))
-    {
-        if (ids.size() >= FAR_TAKES)
-            break;
-        if (place >= index.places.size() ||
-            std::hypot(index.places[place].x - x, index.places[place].y - y) <= nearYards)
-            continue;
-        for (std::uint32_t const id : index.QuestsGivenAt(place))
-        {
-            if (ids.size() >= FAR_TAKES)
-                break;
-            if (std::binary_search(listed.begin(), listed.end(), id) ||
-                std::find(ids.begin(), ids.end(), id) != ids.end())
-                continue;
-            QuestRecord const* quest = index.Find(id);
-            if (!quest || Take::May(*quest, bot) || !TakeNeed(index, *quest, team, pricing, mapId))
-                continue;
-            ids.push_back(id);
-        }
-    }
-    std::sort(ids.begin(), ids.end());
-    return ids;
-}
-
-// Questing-2 QS21: where a route build's time goes, part by part, with the loop counts that explain it. The caller
-// owns one per build (a local of the worker or the bench: no shared state) and hands it in through the asks; without
-// one no clock is read. A part's time is a sum of laps: each lap runs from the end of the lap before to the end of its
-// part, so the parts cover the build from Start to its last lap without a gap. Search time lies inside PRICE (the
-// job's RouteCostCounts::micros tells it apart)
-struct RouteMeter
-{
-    using Clock = std::chrono::steady_clock;
-    enum Part : std::uint8_t
-    {
-        NEEDS,   // the log's needs and the takes listed (GoalRoute::Build)
-        LIST,    // TopFields: the centres around the needs' cells
-        OFFERS,  // TopFields: a FieldOffer per centre, the ranking; the first stop's risk
-        PRICE,   // Route::Priced: the candidates, the far ones priced by the walk function
-        CHOOSE,  // the candidates' order, the stop chosen, the log advanced; the plan handed on
-        PARTS
-    };
-
-    std::array<std::uint64_t, PARTS> nanos{};
-    Clock::time_point last{};
-    // The loop counts of one build (a bench sums them over builds)
-    std::uint32_t logSlots{0};        // quests in the log
-    std::uint32_t needs{0};           // needs the route starts from, the takes' among them
-    std::uint32_t takeCandidates{0};  // quests whose takes were listed, near and far
-    std::uint32_t passes{0};          // Route::Priced calls
-    std::uint32_t centres{0};         // TopFields' centres, summed over the passes
-    std::uint32_t offers{0};          // FieldOffer calls
-    std::uint32_t candidates{0};      // ranked fields Priced looked at
-    std::uint32_t priced{0};          // candidates Priced returned
-    std::uint32_t stops{0};
-
-    void Start() { last = Clock::now(); }
-
-    void Lap(Part part)
-    {
-        Clock::time_point const now = Clock::now();
-        nanos[part] += static_cast<std::uint64_t>(
-            std::max<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(), 0));
-        last = now;
-    }
-
-    std::uint64_t Micros(Part part) const { return nanos[part] / 1000; }
-    // The stops' part: everything after the needs (PerfMonitor's "planner route stops")
-    std::uint64_t StopsMicros() const { return (nanos[LIST] + nanos[OFFERS] + nanos[PRICE] + nanos[CHOOSE]) / 1000; }
-};
-
-// What a field is asked about: the bot (map, point, level, side, speed, caution, group), the stay and awareness's
-// ground
-struct FieldAsk
-{
-    std::uint32_t mapId{0};
-    float x{0.0f};
-    float y{0.0f};
-    float radius{FIELD_WALK_YARDS};  // TopFields: centres within this many yards
-    std::uint8_t level{1};
-    std::uint8_t team{0};             // 0 Alliance, 1 Horde
-    DeadlyAt const* deadly{nullptr};  // questing-2 QS16b: the ground at the rows; null: nothing is deadly
-    float stayMinutes{10.0f};
-    float runSpeed{0.0f};  // yards per second; 0: Circuit::DEFAULT_RUN_SPEED
-    float caution{1.0f};   // the planner's caution weight; 1 is neutral
-    std::uint8_t groupSize{0};
-    float crowd{1.0f};           // PLAN 3.10 part 6 scales the worth by it later; 1 for now
-    std::size_t limit{0};        // TopFields keeps the best this many; 0: all
-    RouteMeter* meter{nullptr};  // QS21: TopFields laps LIST and OFFERS into it; null: no clock
-};
-
-struct NeedOffer
-{
-    std::uint32_t need{0};  // into the needs
-    float targets{0.0f};    // what stands plus what respawns in the stay, times the chance, within reach
-    float credits{0.0f};    // capped by the count left and by what one bot does in the stay
-    bool deadly{false};     // a row of it was left out: awareness calls the row's place deadly for the bot
-};
-
-struct Offer
-{
-    std::uint64_t centre{0};
-    float x{0.0f};  // the centre cell's middle
-    float y{0.0f};
-    std::vector<NeedOffer> needs;  // the needs with a row in the field
-    float worth{0.0f};             // the credits times their worth per credit, over the stay
-    float worthPerMinute{0.0f};    // worth x crowd over the stay's minutes, before risk and walk
-    Goals::RiskInput risk{};
-};
-
-namespace Detail
-{
-// A row the bot is not sent to (questing-2 QS16b, DP.23): awareness calls the ground at its point deadly for the bot's
-// level and side, at the row's own height (a wrong height would read quiet). Asked of every row, an ender's too: the
-// ground is the place's, not the creature's level
-inline bool DeadlyRow(FieldRow const& row, std::uint32_t mapId, FieldAsk const& ask)
-{
-    return Deadly(ask.deadly, {mapId, row.x, row.y, row.z}, ask.level, ask.team);
-}
-
-inline FieldRow const* FindRow(FieldMap const& map, std::uint64_t cell, FieldKind kind, std::uint32_t entry)
-{
-    std::span<FieldRow const> const rows = map.RowsOf(cell);
-    auto const it = std::lower_bound(rows.begin(), rows.end(), std::make_pair(kind, entry),
-                                     [](FieldRow const& row, std::pair<FieldKind, std::uint32_t> const& key)
-                                     { return std::make_pair(row.kind, row.entry) < key; });
-    return it != rows.end() && it->kind == kind && it->entry == entry ? &*it : nullptr;
-}
-
-inline float CentreOf(std::int32_t cell) { return (static_cast<float>(cell) + 0.5f) * FIELD_CELL_YARDS; }
-
-// Whether one of the need's places lies in the field around the centre cell (its cell or a neighbour)
-inline bool PlaceInField(Need const& need, std::uint32_t mapId, std::int32_t cellX, std::int32_t cellY)
-{
-    for (NeedPlace const& place : need.places)
-    {
-        if (place.mapId != mapId)
-            continue;
-        std::uint64_t const key = FieldCellKeyAt(place.mapId, place.x, place.y);
-        if (std::abs(FieldCellXOf(key) - cellX) <= 1 && std::abs(FieldCellYOf(key) - cellY) <= 1)
-            return true;
-    }
-    return false;
-}
-}  // namespace Detail
-
-// The field around a centre cell for the needs and a stay: per need the targets of its entries there plus those that
-// respawn in the stay, times the chance, capped by the count left and by the stay over the need's seconds (a need
-// worked at its places: its count left when a place lies in the field); the worth per minute; and the risk input: the
-// larger of the needed creatures' and the cells' hostiles' elite shares. Questing-2 QS16b (DP.23): a row on ground
-// awareness calls deadly for the bot is left out; the level is no risk of its own (the quest's colour, QS.6, and
-// awareness's ground judge it). A need worked at its places is not judged: its places have no height
-inline Offer FieldOffer(FieldMap const& map, std::span<Need const> needs, std::uint64_t centre, FieldAsk const& ask)
-{
-    Offer offer;
-    offer.centre = centre;
-    std::uint32_t const mapId = FieldMapOf(centre);
-    std::int32_t const cellX = FieldCellXOf(centre);
-    std::int32_t const cellY = FieldCellYOf(centre);
-    offer.x = Detail::CentreOf(cellX);
-    offer.y = Detail::CentreOf(cellY);
-    float const stay = ask.stayMinutes * SECONDS_PER_MINUTE;
-    if (!(stay > 0.0f))
-        return offer;
-    std::array<FieldCell const*, 9> cells{};
-    std::size_t cellCount = 0;
-    for (std::int32_t dx = -1; dx <= 1; ++dx)
-        for (std::int32_t dy = -1; dy <= 1; ++dy)
-            if (FieldCell const* cell = map.Cell(FieldCellKey(mapId, cellX + dx, cellY + dy)))
-                cells[cellCount++] = cell;
-    float neededSpawns = 0.0f;
-    float neededElites = 0.0f;
-    for (std::uint32_t i = 0; i < needs.size(); ++i)
-    {
-        Need const& need = needs[i];
-        float const byTime = need.seconds > 0.0f ? stay / need.seconds : static_cast<float>(need.left);
-        if (UsesPlaces(map, need))
-        {
-            if (!Detail::PlaceInField(need, mapId, cellX, cellY))
-                continue;
-            NeedOffer one{i};
-            one.targets = static_cast<float>(need.left);
-            one.credits = std::min(one.targets, byTime);
-            offer.worth += one.credits * need.worthPerCredit;
-            offer.needs.push_back(one);
-            continue;
-        }
-        if (Fieldless(need.kind))
-            continue;
-        NeedOffer one{i};
-        bool found = false;
-        bool const atNpc = need.kind == NeedKind::HandIn || need.kind == NeedKind::Take;  // a friendly giver, ender
-        for (std::size_t c = 0; c < cellCount; ++c)
-            for (NeedSource const& source : need.sources)
-            {
-                FieldRow const* row = Detail::FindRow(map, cells[c]->key, source.kind, source.entry);
-                if (!row)
-                    continue;
-                found = true;
-                if (Detail::DeadlyRow(*row, mapId, ask))
-                {
-                    one.deadly = true;
-                    continue;
-                }
-                float const respawns = row->medianRespawn ? stay / static_cast<float>(row->medianRespawn) : 0.0f;
-                one.targets += row->weight * (1.0f + respawns) * source.chance;
-                if (row->kind == FieldKind::Creature && !atNpc && need.left)
-                {
-                    neededSpawns += static_cast<float>(row->spawns);
-                    neededElites += static_cast<float>(row->elites);
-                }
-            }
-        if (!found)
-            continue;
-        one.credits = std::min({one.targets, static_cast<float>(need.left), byTime});
-        offer.worth += one.credits * need.worthPerCredit;
-        offer.needs.push_back(one);
-    }
-    float hostiles = 0.0f;
-    float hostileElites = 0.0f;
-    for (std::size_t c = 0; c < cellCount; ++c)
-    {
-        hostiles += static_cast<float>(cells[c]->hostiles);
-        hostileElites += static_cast<float>(cells[c]->hostileElites);
-    }
-    offer.risk.eliteShare = std::max(neededSpawns > 0.0f ? neededElites / neededSpawns : 0.0f,
-                                     hostiles > 0.0f ? hostileElites / hostiles : 0.0f);
-    offer.worthPerMinute = offer.worth * ask.crowd / ask.stayMinutes;
-    return offer;
-}
-
-struct Ranked
-{
-    Offer offer;
-    float walkMinutes{0.0f};
-    float riskFactor{1.0f};  // 1 / (1 + weighted risk), as the planner's Add
-    float value{0.0f};       // worth x risk factor x crowd over the walk's and the stay's minutes
-};
-
-struct Missing
-{
-    std::uint32_t need{0};
-    NoField why{NoField::NoSource};
-};
-
-struct Ranking
-{
-    std::vector<Ranked> fields;         // best first; ties by centre cell
-    std::vector<Missing> noField;       // every need no ranked field gives a credit, with why
-    std::uint32_t considered{0};        // centres priced
-    std::uint32_t refused{0};           // of them refused for risk
-    std::vector<std::uint64_t> deadly;  // QS16b: the centres priced with a needed row left for deadly ground
-};
-
-// The fields whose centre lies within the radius of the bot, ranked by worth over walk plus stay (straight yards at run
-// speed), scaled by the planner's risk term and refused above it, without the rows on deadly ground (FieldOffer); a
-// need no ranked field gives a credit is in the list with its reason. Centres: the cells of every needed entry's rows
-// on the map and their neighbours
-inline Ranking TopFields(FieldMap const& map, std::span<Need const> needs, FieldAsk const& ask)
-{
-    Ranking ranking;
-    std::vector<std::uint64_t> centres;
-    std::vector<std::uint8_t> anyCell(needs.size(), 0);
-    std::vector<std::uint8_t> onMap(needs.size(), 0);
-    std::vector<std::uint8_t> inRadius(needs.size(), 0);
-    std::vector<std::uint8_t> placed(needs.size(), 0);
-    Circuit::Point const bot{ask.x, ask.y, 0.0f};
-    auto const around = [&](std::uint32_t i, std::uint64_t key)
-    {
-        onMap[i] = 1;
-        for (std::int32_t dx = -1; dx <= 1; ++dx)
-            for (std::int32_t dy = -1; dy <= 1; ++dy)
-            {
-                std::int32_t const cellX = FieldCellXOf(key) + dx;
-                std::int32_t const cellY = FieldCellYOf(key) + dy;
-                if (Circuit::Yards(bot, {Detail::CentreOf(cellX), Detail::CentreOf(cellY), 0.0f}) > ask.radius)
-                    continue;
-                inRadius[i] = 1;
-                centres.push_back(FieldCellKey(ask.mapId, cellX, cellY));
-            }
-    };
-    for (std::uint32_t i = 0; i < needs.size(); ++i)
-    {
-        placed[i] = UsesPlaces(map, needs[i]) ? 1 : 0;
-        if (!needs[i].left)
-            continue;
-        if (placed[i])
-        {
-            for (NeedPlace const& place : needs[i].places)
-                if (place.mapId == ask.mapId)
-                    around(i, FieldCellKeyAt(place.mapId, place.x, place.y));
-            continue;
-        }
-        if (Fieldless(needs[i].kind))
-            continue;
-        for (NeedSource const& source : needs[i].sources)
-            for (std::uint64_t const key : map.CellsOf(source.kind, source.entry))
-            {
-                anyCell[i] = 1;
-                if (FieldMapOf(key) == ask.mapId)
-                    around(i, key);
-            }
-    }
-    std::sort(centres.begin(), centres.end());
-    centres.erase(std::unique(centres.begin(), centres.end()), centres.end());
-    if (ask.meter)
-    {
-        ask.meter->Lap(RouteMeter::LIST);
-        ask.meter->centres += static_cast<std::uint32_t>(centres.size());
-        ask.meter->offers += static_cast<std::uint32_t>(centres.size());
-    }
-    std::vector<std::uint8_t> covered(needs.size(), 0);
-    std::vector<std::uint8_t> risky(needs.size(), 0);
-    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
-    for (std::uint64_t const centre : centres)
-    {
-        Offer offer = FieldOffer(map, needs, centre, ask);
-        ++ranking.considered;
-        bool deadly = false;
-        for (NeedOffer const& one : offer.needs)
-        {
-            risky[one.need] |= one.deadly ? 1 : 0;
-            deadly = deadly || one.deadly;
-        }
-        if (deadly)
-            ranking.deadly.push_back(centre);
-        if (!(offer.worth > 0.0f))
-            continue;
-        float const weighted = Goals::RawRisk(offer.risk, ask.groupSize) * ask.caution;
-        if (weighted > Goals::RISK_REFUSE)
-        {
-            ++ranking.refused;
-            for (NeedOffer const& one : offer.needs)
-                risky[one.need] |= one.credits > 0.0f ? 1 : 0;
-            continue;
-        }
-        Ranked field;
-        field.walkMinutes = Circuit::Yards(bot, {offer.x, offer.y, 0.0f}) / speed / SECONDS_PER_MINUTE;
-        field.riskFactor = 1.0f / (1.0f + weighted);
-        field.value = offer.worth * field.riskFactor * ask.crowd / (field.walkMinutes + ask.stayMinutes);
-        for (NeedOffer const& one : offer.needs)
-            covered[one.need] |= one.credits > 0.0f ? 1 : 0;
-        field.offer = std::move(offer);
-        ranking.fields.push_back(std::move(field));
-    }
-    std::sort(ranking.fields.begin(), ranking.fields.end(), [](Ranked const& a, Ranked const& b)
-              { return a.value != b.value ? a.value > b.value : a.offer.centre < b.offer.centre; });
-    if (ask.limit && ranking.fields.size() > ask.limit)
-        ranking.fields.resize(ask.limit);
-    for (std::uint32_t i = 0; i < needs.size(); ++i)
-    {
-        if (covered[i])
-            continue;
-        Need const& need = needs[i];
-        NoField const why = placed[i]              ? (!need.left     ? NoField::NoCredit
-                                                      : !onMap[i]    ? NoField::OtherMap
-                                                      : !inRadius[i] ? NoField::OutOfRadius
-                                                      : risky[i]     ? NoField::TooRisky
-                                                                     : NoField::NoCredit)
-                            : Fieldless(need.kind) ? NoField::Fieldless
-                            : need.sources.empty() ? NoField::NoSource
-                            : !need.left           ? NoField::NoCredit
-                            : !anyCell[i]          ? NoField::NoSpawn
-                            : !onMap[i]            ? NoField::OtherMap
-                            : !inRadius[i]         ? NoField::OutOfRadius
-                            : risky[i]             ? NoField::TooRisky
-                                                   : NoField::NoCredit;
-        ranking.noField.push_back({i, why});
-    }
-    if (ask.meter)
-        ask.meter->Lap(RouteMeter::OFFERS);
-    return ranking;
-}
-
-// The census's question: whether the need has a field of its entries on one of these maps (any map when empty), and
-// if not, why: none needed, no entry gives it, they spawn nowhere on the field map, or on other maps only. WQ17b: a
-// need worked at its places has one when a place lies on those maps, else they are on other maps
-inline std::optional<NoField> MapGap(FieldMap const& map, Need const& need, std::span<std::uint32_t const> maps)
-{
-    if (UsesPlaces(map, need))
-    {
-        for (NeedPlace const& place : need.places)
-            if (maps.empty() || std::find(maps.begin(), maps.end(), place.mapId) != maps.end())
-                return std::nullopt;
-        return NoField::OtherMap;
-    }
-    if (Fieldless(need.kind))
-        return NoField::Fieldless;
-    if (need.sources.empty())
-        return NoField::NoSource;
-    bool spawned = false;
-    for (NeedSource const& source : need.sources)
-        for (std::uint64_t const key : map.CellsOf(source.kind, source.entry))
-        {
-            spawned = true;
-            if (maps.empty() || std::find(maps.begin(), maps.end(), FieldMapOf(key)) != maps.end())
-                return std::nullopt;
-        }
-    return spawned ? NoField::OtherMap : NoField::NoSpawn;
-}
 }  // namespace QuestFields
 }  // namespace Planner
 

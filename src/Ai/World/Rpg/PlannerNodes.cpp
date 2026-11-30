@@ -5,8 +5,8 @@
  */
 
 // The quest node targets' server side (questing-2 QS23; the pure part: NodeTargets.h): the startup load of the
-// dataset, its build on the field map's planner worker, and the publish once both that build and the travel graph are
-// done, whichever comes last. A dataset built for another graph is refused whole and never published
+// dataset, its build on a planner worker, and the publish once both that build and the travel graph are done,
+// whichever comes last. A dataset built for another graph is refused whole and never published
 
 #include <algorithm>
 #include <array>
@@ -185,7 +185,7 @@ void LoadNodeTargets()
     LOG_INFO("server.loading",
              ">> Loaded quest node targets {}: navmesh {}, graph {} of {} nodes, reach {} yd, world {}; {} rows of "
              "the build row's {} ({} creature, {} object, {} areatrigger, {} floor, {} of an unknown kind) in {} ms; "
-             "built on a planner worker with the field map",
+             "built on a planner worker after the quest index's gather",
              build.build, build.navmesh, build.graphTag, build.graphNodes, build.reachYards, build.worldFingerprint,
              rows.size(), build.rowCount, byKind[0], byKind[1], byKind[2], byKind[3], byKind[NODE_TARGET_KINDS],
              GetMSTimeDiffToNow(started));
@@ -289,7 +289,7 @@ std::vector<std::string> NodeTargetsStatusLines()
             verdict = "no dataset: " + why;
             break;
         case NodeTargetsState::Loaded:
-            verdict = "loaded, building with the field map";
+            verdict = "loaded, building";
             break;
         case NodeTargetsState::WaitingForGraph:
             verdict = "built, waiting for the graph";

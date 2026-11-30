@@ -8,8 +8,8 @@
 #define _PLAYERBOT_PLANNERQUESTINTERNAL_H
 
 // What the quest index's server side (PlannerQuests.cpp) shares with its GM commands and harnesses
-// (PlannerQuestCommands.cpp), the field map's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
-// the circuit job's published data, the field map's gather and build, and a few statistics and census helpers.
+// (PlannerQuestCommands.cpp), the spawn gather's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
+// the circuit job's published data, the node targets' spawns and build, and a few statistics and census helpers.
 // Included by those .cpp files only, never by a header
 
 #include <array>
@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "Define.h"
-#include "FieldMap.h"
 #include "NodeTargets.h"
 #include "ObjectGuid.h"
 #include "QuestCircuit.h"
@@ -44,7 +43,6 @@ struct CircuitData
     std::shared_ptr<QuestIndex const> quests;
     std::shared_ptr<QuestStatsView const> stats;
     std::shared_ptr<CrowdingSnapshot const> crowding;
-    std::shared_ptr<FieldMap const> fields;  // WQ13: held by a planner job like the other indexes; WQ14 reads it
     // Questing-2 QS24c: the route's node targets, held by the job (null until published, or refused)
     std::shared_ptr<NodeTargets const> nodes;
 
@@ -87,16 +85,14 @@ void SendQuestStats(ChatHandler* handler, uint32 questId);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 
-// WQ13, PlannerFields.cpp: a continent's creature or object spawn as a field map row (world thread, in the gather);
+// WQ13, PlannerFields.cpp: a continent's creature or object spawn for the node targets (world thread, in the gather);
 // none off the continents or without a template
 std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data);
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
-// The gather has started: FieldsReady stays false until the build publishes
-void FieldMapGatherStarted();
-// Posts the field map's build of the gathered spawns to the planner pool; logs its size and time, then publishes it
-void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 gatherMs);
-// QS23, PlannerNodes.cpp: on the field map's worker, before its build: the loaded node target rows joined to the
-// gathered spawns; published once the travel graph is ready too. Nothing without loaded rows; never throws
+// Posts the node targets' build of the gathered spawns (BuildNodeTargets) to the planner pool
+void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
+// QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published
+// once the travel graph is ready too. Nothing without loaded rows; never throws
 void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
 // QS24d, PlannerNodes.cpp: the node targets' two tables as they stand, read synchronously on the world thread (the
 // startup load and the lab's `planner benchfixture`); byKind counts the rows per kind, the last an unknown kind

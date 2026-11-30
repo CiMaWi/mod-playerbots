@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "FieldMap.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
 #include "QuestCircuit.h"
@@ -61,7 +60,7 @@ struct Ask
     float boundMinutes{BOUND_MINUTES};  // each step's search; below the horizon since QS24d
     std::size_t maxStops{Route::MAX_STOPS};
     float allowanceYards{Route::ALLOWANCE_YARDS};
-    std::span<std::uint64_t const> closed;  // squares closed to the bot, sorted (FieldMap.h's keys)
+    std::span<std::uint64_t const> closed;  // squares closed to the bot, sorted (FieldCellKeyAt's keys)
     QuestFields::Pricing pricing{};
     Route::StopRule stopRule{Route::StopRule::RateHolds};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
@@ -105,22 +104,10 @@ namespace Detail
 inline Route::Ask RouteAskOf(Ask const& ask)
 {
     Route::Ask route;
-    route.mapId = ask.mapId;
-    route.x = ask.x;
-    route.y = ask.y;
-    route.level = ask.level;
     route.team = ask.team;
-    route.deadly = ask.deadly;
-    route.runSpeed = ask.runSpeed;
     route.groupSize = ask.groupSize;
     route.givenUp = ask.givenUp;
-    route.stayMinutes = ask.stayMinutes;
-    route.horizonMinutes = ask.horizonMinutes;
-    route.maxStops = ask.maxStops;
-    route.allowanceYards = ask.allowanceYards;
-    route.closed = ask.closed;
     route.pricing = ask.pricing;
-    route.stopRule = ask.stopRule;
     return route;
 }
 
@@ -190,10 +177,7 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
     for (NeedCredits const& one : offer.needs)
     {
         Need const& need = needs[one.need];
-        QuestFields::NeedOffer credited;
-        credited.need = one.need;
-        credited.credits = one.credits;
-        QuestOrderNeed const expected{need.quest, need.objective, Route::Detail::Taken(need, credited)};
+        QuestOrderNeed const expected{need.quest, need.objective, Route::Detail::Taken(need, one.credits)};
         (need.kind == NeedKind::HandIn ? order.expected : rest).push_back(expected);
     }
     order.expected.insert(order.expected.end(), rest.begin(), rest.end());

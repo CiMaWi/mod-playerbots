@@ -2513,25 +2513,6 @@ inline void Routes(std::vector<Check>& checks)
     Add(checks, "route: a dry hub's move stays offered beside the route",
         routeOf(dryRanked) && Find(dryRanked, GoalKind::MoveZone, DRY_CAMP), Summary(dryRanked));
 
-    RoutePlan wary = route;
-    wary.risk.levelsAbove = 2.0f;
-    questing.route = &wary;
-    Ranked const cautious = Goals::Rank(bot, questing);
-    Option const* waryOption = routeOf(cautious);
-    RoutePlan deadly = route;
-    deadly.risk.levelsAbove = 40.0f;
-    deadly.risk.eliteShare = 1.0f;
-    deadly.risk.deaths = 50.0f;
-    questing.route = &deadly;
-    Ranked const refused = Goals::Rank(bot, questing);
-    Add(checks, "route: the risk of its first stop lowers its value, as any option's",
-        option && waryOption && waryOption->risk < 1.0f && waryOption->value < option->value, Summary(cautious));
-    Add(checks,
-        "route: a route the risk rule drops leaves the circuit's option and the deliveries as they were (mutant: the "
-        "route owns the map before it is kept)",
-        !routeOf(refused) && SameOptions(plain, refused), Summary(refused));
-    questing.route = &route;
-
     // PlanGoals: the build function for a bot not held on the circuit; a route handed in is taken as it is
     std::uint32_t builds = 0;
     float pricedCopper = 0.0f;
@@ -2541,7 +2522,7 @@ inline void Routes(std::vector<Check>& checks)
         ++builds;
         pricedCopper = context.weights.copper;
         RoutePlan made = SampleRoute(bot, 777.0f);
-        made.capped = static_cast<std::uint32_t>(situation.closedCells.size());
+        made.walkCalls = static_cast<std::uint32_t>(situation.closedCells.size());
         return made;
     };
     Situation job = Base();
@@ -2559,7 +2540,7 @@ inline void Routes(std::vector<Check>& checks)
     Add(checks,
         "route: PlanGoals builds the route of a bot that is not held on the circuit, once, at the circuit's prices and "
         "with the situation's closed cells, and the plan carries it",
-        builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.capped == 2 &&
+        builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
             made.route.worth == 777.0f && made.route.orders.size() == 1 && madeOption && madeOption->expected == 777.0f,
         Summary(made.ranked));
     Add(checks, "route: a route handed in is taken as it is; a bot held on the circuit gets none and no build",

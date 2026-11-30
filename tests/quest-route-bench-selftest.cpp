@@ -266,8 +266,7 @@ BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
         x = gen.Real(BOX_X_LOW, BOX_X_HIGH);
         y = gen.Real(BOX_Y_LOW, BOX_Y_HIGH);
     };
-    auto const field =
-        [&fixture](FieldKind kind, std::uint32_t entry, float x, float y, std::uint8_t level, bool hostile)
+    auto const field = [&fixture](FieldKind kind, std::uint32_t entry, float x, float y)
     {
         FieldSpawn spawn;
         spawn.kind = kind;
@@ -276,9 +275,6 @@ BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
         spawn.x = x;
         spawn.y = y;
         spawn.z = GROUND_Z;
-        spawn.minLevel = kind == FieldKind::Object ? 0 : level;
-        spawn.maxLevel = kind == FieldKind::Object ? 0 : static_cast<std::uint8_t>(level + 1);
-        spawn.hostile = hostile;
         spawn.respawnSecs = 300;
         spawn.guid = static_cast<std::uint32_t>(fixture.fieldSpawns.size() + 1);
         fixture.fieldSpawns.push_back(spawn);
@@ -293,13 +289,12 @@ BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
         place.zoneId = 12;
         place.areaId = 12;
         gather.places.push_back(place);
-        field(FieldKind::Creature, place.entry, place.x, place.y, 30, false);
+        field(FieldKind::Creature, place.entry, place.x, place.y);
     }
     for (std::uint32_t at = 0; at < CREATURES + OBJECTS; ++at)
     {
         bool const object = at >= CREATURES;
         std::uint32_t const entry = object ? FIRST_OBJECT + at - CREATURES : FIRST_CREATURE + at;
-        std::uint8_t const level = static_cast<std::uint8_t>(gen.Int(1, 20));
         float cx = 0.0f;
         float cy = 0.0f;
         point(cx, cy);
@@ -308,7 +303,7 @@ BenchFixture::Fixture Generate(Gen& gen, TravelGraph const& graph)
             float const x = cx + gen.Real(-60.0f, 60.0f);
             float const y = cy + gen.Real(-60.0f, 60.0f);
             gather.targets.push_back({entry, object, MAP, x, y, GROUND_Z});
-            field(object ? FieldKind::Object : FieldKind::Creature, entry, x, y, level, !object);
+            field(object ? FieldKind::Object : FieldKind::Creature, entry, x, y);
             if (!object)
             {
                 SourceSpawn spawn;
@@ -617,8 +612,7 @@ std::string Canon(Goals::RoutePlan const& plan)
             out << " (" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
         out << '\n';
     }
-    out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.gaps << ' ' << plan.noWay << ' '
-        << plan.deadlyFields;
+    out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.noWay << ' ' << plan.deadlyFields;
     for (QuestOrderNeed const& need : plan.unreached)
         out << " u(" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
     return out.str();
@@ -863,7 +857,7 @@ struct Bench
             t.deadlyAsks += meter.deadlyAsks;
             t.deadlyNodes += meter.deadlyNodes;
             t.awareness += timed.asks;
-            t.unreached += plan.gaps;
+            t.unreached += plan.unreached.size();
             t.noWay += plan.noWay ? 1 : 0;
             ++t.stopCounts[std::min(plan.orders.size(), STOP_COUNTS - 1)];
             routesWithStops += plan.orders.empty() ? 0 : 1;

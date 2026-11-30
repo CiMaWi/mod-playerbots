@@ -19,15 +19,33 @@
 #include <utility>
 #include <vector>
 
-#include "FieldMap.h"
-
 // The quest targets per travel graph node (questing-2 QS23; decisions QS.16, QS.20, QS.22): the rows of
-// playerbots_quest_node_target joined by guid to the spawns the world thread gathered for the field map. Per node the
-// members by kind and key with their walked yards, and per (node, kind, entry) the supply a FieldRow holds (spawns,
-// pool weight, median respawn). Node ids, not indices: the build may finish before the graph. Built once on a planner
-// worker; immutable. No game header: tests/node-targets-selftest.cpp builds it from made-up rows and spawns
+// playerbots_quest_node_target joined by guid to the continent spawns the quest index's gather copies. Per node the
+// members by kind and key with their walked yards, and per (node, kind, entry) its supply (spawns, pool weight, median
+// respawn). Node ids, not indices: the build may finish before the graph. Built once on a planner worker; immutable.
+// No game header: tests/node-targets-selftest.cpp builds it from made-up rows and spawns
 namespace Planner
 {
+enum class FieldKind : std::uint8_t
+{
+    Creature = 0,
+    Object = 1
+};
+
+// One spawn as the world thread gathered it: its point, its respawn and its pool share
+struct FieldSpawn
+{
+    FieldKind kind{FieldKind::Creature};
+    std::uint32_t entry{0};
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::uint32_t respawnSecs{0};  // 0 = no respawn time
+    float share{1.0f};             // the share of the time the spawn stands (pools); 1 outside a pool
+    std::uint32_t guid{0};         // the spawn's id: the node targets join their rows by it (QS23)
+};
+
 // Creature and Object equal FieldKind's values
 enum class NodeTargetKind : std::uint8_t
 {
@@ -76,7 +94,7 @@ struct NodeMember
     NodeTargetKind kind{NodeTargetKind::Creature};
 };
 
-// One entry's spawns at one node, as a FieldRow counts them
+// One entry's spawns at one node
 struct NodeSupply
 {
     std::uint32_t node{0};

@@ -55,7 +55,6 @@ namespace QuestFailRows
 struct Sums;  // QuestFailRows.h
 }
 
-class FieldMap;
 class NodeTargets;
 class PlannerIndexes;
 class PlannerPool;
@@ -248,12 +247,9 @@ std::shared_ptr<QuestIndex const> Quests();
 bool QuestsReady();
 // The quest index line of `playerbots planner status|indexes`
 std::string QuestIndexStatus();
-// Any thread: the published field map (questing WQ13; null before the build, built beside the quest index)
-std::shared_ptr<FieldMap const> Fields();
-// False until the field map's build finished
-bool FieldsReady();
 // World thread, at startup before the quest index's gather (questing-2 QS23): reads playerbots_quest_node_build and
-// playerbots_quest_node_target once and holds the rows for the build beside the field map's. Never refuses the start
+// playerbots_quest_node_target once and holds the rows for the build from the gathered spawns. Never refuses the
+// start
 void LoadNodeTargets();
 // The travel graph's loader thread, once the graph is ready: the node targets publish when their build is done too
 void NodeTargetsGraphReady();
@@ -270,17 +266,17 @@ std::vector<std::string> NodeTargetsStatusLines();
 // Map thread: the bot's quest log as the planner reads it, one entry per slot (its quest, state, counters and items
 // held); the executor's order counts the log's needs from it (questing WQ19a)
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests);
-// `playerbots fields status`: the field map's state, rows, cells, bytes and build ms (WQ13)
+// `playerbots fields status`: the node targets' lines (NodeTargetsStatusLines)
 bool HandleFieldsStatusCommand(ChatHandler* handler, char const* args);
 // `playerbots fields at <bot> | <map> <x> <y> <z>`: the graph nodes within 150 yd with their quest targets by kind;
 // for a bot also the nodes of its selected creature with their walked yards (QS23)
 bool HandleFieldsAtCommand(ChatHandler* handler, char const* args);
-// `playerbots fields dump <map> <zone>`: the rows of the zone's cells as a TSV in the log folder (WQ13)
+// `playerbots fields dump <map> <zone>`: the rows of the zone's nodes as a TSV in the log folder (WQ13)
 bool HandleFieldsDumpCommand(ChatHandler* handler, char const* args);
-// `playerbots planner benchfixture`: the quest index's and field map's inputs gathered again and written to
+// `playerbots planner benchfixture`: the quest index's and node targets' inputs gathered again and written to
 // <LogsDir>/quest-bench-fixture.bin for the route's cost bench (questing-2 QS21)
 bool HandleBenchFixtureCommand(ChatHandler* handler, char const* args);
-// `playerbots fields census`: per side the offered quests' needs without a field on their maps, by kind and
+// `playerbots fields census`: per side the offered quests' needs no node holds on their maps, by kind and
 // cause; writes <LogsDir>/fieldcensus.txt (questing WQ14)
 bool HandleFieldsCensusCommand(ChatHandler* handler, char const* args);
 // `playerbots planner quest <id> | stats | flush`: the quest's entry and statistics, the book's state, a flush now

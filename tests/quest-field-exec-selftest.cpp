@@ -130,8 +130,7 @@ struct Gen
     bool Chance(float p) { return Real(0.0f, 1.0f) < p; }
 };
 
-FieldSpawn MakeSpawn(FieldKind kind, std::uint32_t entry, std::uint32_t mapId, float x, float y, std::uint8_t minLevel,
-                     std::uint8_t maxLevel)
+FieldSpawn MakeSpawn(FieldKind kind, std::uint32_t entry, std::uint32_t mapId, float x, float y)
 {
     FieldSpawn spawn;
     spawn.kind = kind;
@@ -139,9 +138,6 @@ FieldSpawn MakeSpawn(FieldKind kind, std::uint32_t entry, std::uint32_t mapId, f
     spawn.mapId = mapId;
     spawn.x = x;
     spawn.y = y;
-    spawn.minLevel = minLevel;
-    spawn.maxLevel = maxLevel;
-    spawn.hostile = kind == FieldKind::Creature;
     spawn.respawnSecs = 300;
     return spawn;
 }
@@ -378,9 +374,6 @@ World Generate(Gen& gen)
     std::vector<std::pair<std::int32_t, std::int32_t>> homes(CREATURES + OBJECTS);
     for (auto& home : homes)
         home = {gen.Int(CELL_LOW, CELL_HIGH), gen.Int(CELL_LOW, CELL_HIGH)};
-    std::vector<std::uint8_t> levels(CREATURES);
-    for (std::uint8_t& level : levels)
-        level = static_cast<std::uint8_t>(gen.Int(std::max(1, w.level - 6), w.level + 12));
     std::vector<FieldSpawn> spawns;
     int const count = gen.Int(20, 120);
     for (int i = 0; i < count; ++i)
@@ -392,11 +385,8 @@ World Generate(Gen& gen)
         std::uint32_t const mapId = gen.Chance(0.85f) ? MAP_A : MAP_B;
         float const x = (static_cast<float>(home.first + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) * FIELD_CELL_YARDS;
         float const y = (static_cast<float>(home.second + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) * FIELD_CELL_YARDS;
-        if (object)
-            spawns.push_back(MakeSpawn(FieldKind::Object, FIRST_OBJECT + at, mapId, x, y, 0, 0));
-        else
-            spawns.push_back(MakeSpawn(FieldKind::Creature, FIRST_CREATURE + at, mapId, x, y, levels[at],
-                                       static_cast<std::uint8_t>(levels[at] + gen.Int(0, 2))));
+        spawns.push_back(MakeSpawn(object ? FieldKind::Object : FieldKind::Creature,
+                                   (object ? FIRST_OBJECT : FIRST_CREATURE) + at, mapId, x, y));
     }
     w.mapId = MAP_A;
     if (gen.Chance(0.75f))
@@ -1132,8 +1122,7 @@ void FieldAbove()
         {98, 17}, {124, 15}, {125, 19}, {452, 16}, {453, 18}};
     for (std::size_t i = 0; i < gnolls.size(); ++i)
         spawns.push_back(MakeSpawn(FieldKind::Creature, gnolls[i].first, MAP_A, x + 20.0f * static_cast<float>(i),
-                                   y - 15.0f * static_cast<float>(i), gnolls[i].second,
-                                   static_cast<std::uint8_t>(gnolls[i].second + 1)));
+                                   y - 15.0f * static_cast<float>(i)));
     Members members;
     for (std::size_t i = 0; i < spawns.size(); ++i)
     {
@@ -1231,11 +1220,11 @@ void FieldAbove()
 void NodeMembers()
 {
     std::vector<FieldSpawn> const spawns =
-        Numbered({MakeSpawn(FieldKind::Creature, 40, MAP_A, 120.0f, 0.0f, 10, 10),   // 1: A's, 120 yards off
-                  MakeSpawn(FieldKind::Creature, 41, MAP_A, 0.0f, 40.0f, 10, 10),    // 2: B's alone, 40 yards off
-                  MakeSpawn(FieldKind::Object, 42, MAP_A, -30.0f, 0.0f, 0, 0),       // 3: A's object
-                  MakeSpawn(FieldKind::Creature, 43, MAP_A, 20.0f, 20.0f, 10, 10),   // 4: an ender A holds
-                  MakeSpawn(FieldKind::Creature, 44, MAP_A, 10.0f, 0.0f, 10, 10)});  // 5: no node's
+        Numbered({MakeSpawn(FieldKind::Creature, 40, MAP_A, 120.0f, 0.0f),   // 1: A's, 120 yards off
+                  MakeSpawn(FieldKind::Creature, 41, MAP_A, 0.0f, 40.0f),    // 2: B's alone, 40 yards off
+                  MakeSpawn(FieldKind::Object, 42, MAP_A, -30.0f, 0.0f),     // 3: A's object
+                  MakeSpawn(FieldKind::Creature, 43, MAP_A, 20.0f, 20.0f),   // 4: an ender A holds
+                  MakeSpawn(FieldKind::Creature, 44, MAP_A, 10.0f, 0.0f)});  // 5: no node's
     Members members;
     Hold(members, NODE_A, spawns, {0, 2, 3});
     Hold(members, NODE_B, spawns, {0, 1});
@@ -1336,11 +1325,10 @@ void FieldTwo()
     std::vector<FieldSpawn> spawns;
     for (int i = 0; i < 6; ++i)
     {
-        spawns.push_back(MakeSpawn(FieldKind::Creature, 38, MAP_A, x + 9.0f * static_cast<float>(i), y + 7.0f, 3, 4));
-        spawns.push_back(
-            MakeSpawn(FieldKind::Object, 161557, MAP_A, x - 11.0f * static_cast<float>(i), y - 5.0f, 0, 0));
+        spawns.push_back(MakeSpawn(FieldKind::Creature, 38, MAP_A, x + 9.0f * static_cast<float>(i), y + 7.0f));
+        spawns.push_back(MakeSpawn(FieldKind::Object, 161557, MAP_A, x - 11.0f * static_cast<float>(i), y - 5.0f));
     }
-    spawns.push_back(MakeSpawn(FieldKind::Creature, 197, MAP_A, -8902.6f, -162.6f, 10, 10));  // an ender at the abbey
+    spawns.push_back(MakeSpawn(FieldKind::Creature, 197, MAP_A, -8902.6f, -162.6f));  // an ender at the abbey
     spawns = Numbered(std::move(spawns));
     Members members;
     for (std::size_t i = 0; i + 1 < spawns.size(); ++i)
@@ -1395,9 +1383,8 @@ void FieldTwo()
 // expected, so never done; dry after the look time, never before
 void FieldDry()
 {
-    std::vector<FieldSpawn> const spawns =
-        Numbered({MakeSpawn(FieldKind::Creature, 98, MAP_A, -11161.0f, 845.0f, 17, 18),
-                  MakeSpawn(FieldKind::Creature, 6, MAP_A, -8903.0f, -150.0f, 1, 2)});
+    std::vector<FieldSpawn> const spawns = Numbered({MakeSpawn(FieldKind::Creature, 98, MAP_A, -11161.0f, 845.0f),
+                                                     MakeSpawn(FieldKind::Creature, 6, MAP_A, -8903.0f, -150.0f)});
     Members members;
     Hold(members, NODE_B, spawns, {0});
     Hold(members, NODE_A, spawns, {1});
@@ -1425,11 +1412,10 @@ void HandIns()
 {
     float const x = -369.7f;
     float const y = -3005.3f;
-    std::vector<FieldSpawn> const spawns =
-        Numbered({MakeSpawn(FieldKind::Creature, 3391, MAP_A, x + 6.0f, y - 4.0f, 20, 20),
-                  MakeSpawn(FieldKind::Object, 181643, MAP_A, x, y, 0, 0),
-                  MakeSpawn(FieldKind::Creature, 3390, MAP_A, x + 900.0f, y, 20, 20),
-                  MakeSpawn(FieldKind::Creature, 3255, MAP_A, x + 20.0f, y + 15.0f, 13, 14)});
+    std::vector<FieldSpawn> const spawns = Numbered(
+        {MakeSpawn(FieldKind::Creature, 3391, MAP_A, x + 6.0f, y - 4.0f),
+         MakeSpawn(FieldKind::Object, 181643, MAP_A, x, y), MakeSpawn(FieldKind::Creature, 3390, MAP_A, x + 900.0f, y),
+         MakeSpawn(FieldKind::Creature, 3255, MAP_A, x + 20.0f, y + 15.0f)});
     Members members;
     Hold(members, NODE_A, spawns, {0, 1, 3});
     Hold(members, NODE_B, spawns, {2});
@@ -2098,7 +2084,7 @@ void EnderWalks(std::uint32_t seed)
             float const spotY = order.y + yards * std::sin(angle);
             std::uint32_t const guid = static_cast<std::uint32_t>(n + 1);
             spawns.push_back(
-                MakeSpawn(object ? FieldKind::Object : FieldKind::Creature, 3000 + guid, MAP_A, spotX, spotY, 10, 10));
+                MakeSpawn(object ? FieldKind::Object : FieldKind::Creature, 3000 + guid, MAP_A, spotX, spotY));
             spawns.back().guid = guid;
             if (held)
                 members.insert({NODE_A, spawns.back().kind, guid});
@@ -2163,11 +2149,10 @@ void EnderWalks(std::uint32_t seed)
 // by the order's node, 122 yards from the place) and two credits of quest 317, the bot 285 yards north of the place
 void FieldEnder()
 {
-    std::vector<FieldSpawn> const npcs =
-        Numbered({MakeSpawn(FieldKind::Creature, 233, MAP_A, -5473.0f, -642.0f, 10, 10),
-                  MakeSpawn(FieldKind::Creature, 260, MAP_A, -5470.0f, -520.0f, 10, 10),
-                  MakeSpawn(FieldKind::Creature, 261, MAP_A, -5470.0f, -620.0f, 10, 10),
-                  MakeSpawn(FieldKind::Creature, 262, MAP_A, -5470.0f, -820.0f, 10, 10)});
+    std::vector<FieldSpawn> const npcs = Numbered({MakeSpawn(FieldKind::Creature, 233, MAP_A, -5473.0f, -642.0f),
+                                                   MakeSpawn(FieldKind::Creature, 260, MAP_A, -5470.0f, -520.0f),
+                                                   MakeSpawn(FieldKind::Creature, 261, MAP_A, -5470.0f, -620.0f),
+                                                   MakeSpawn(FieldKind::Creature, 262, MAP_A, -5470.0f, -820.0f)});
     Members members;
     Hold(members, NODE_A, npcs, {0, 1, 2});
     Hold(members, NODE_B, npcs, {3});

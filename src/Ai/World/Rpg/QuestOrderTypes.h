@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTORDERTYPES_H
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,9 +17,9 @@
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
-// is done. Its cell and its word are its identity (the block of a dry field is keyed by the cell). The planner fills
-// it (QuestRoute.h), the executor and the tests read it. No game header and no other planner header: NewRpgInfo.h
-// includes this file
+// is done. Its word and its place are its identity (SameOrder; the block of a dry field is keyed by the square). The
+// planner fills it (NodeRoute.h), the executor and the tests read it. No game header and no other planner header:
+// NewRpgInfo.h includes this file
 namespace Planner
 {
 namespace QuestLog
@@ -28,6 +29,47 @@ struct Record;  // QuestLogRules.h: a bot's failure record as the accept and the
 
 constexpr std::uint32_t ORDER_HAND_IN = 0xFFFFFFFFu;  // QuestOrderNeed::objective of a hand-in (QuestFields::HAND_IN)
 constexpr std::uint32_t ORDER_TAKE = 0xFFFFFFFEu;     // and of a quest taken at its giver (QuestFields::TAKE)
+
+// The 100 yd square of a point and its key: what an order's `cell` and the rows of an order and of a stall hold, and
+// what a dry or unreached order closes, with the eight squares around it
+constexpr float FIELD_CELL_YARDS = 100.0f;
+constexpr std::int32_t FIELD_CELL_BITS = 24;
+constexpr std::uint64_t FIELD_CELL_MASK = (std::uint64_t{1} << FIELD_CELL_BITS) - 1;
+constexpr std::uint64_t FIELD_MAP_MASK = 0xFFFF;
+
+// The square's index of one coordinate; floor, so 100.0 is square 1 and -0.01 is square -1
+inline std::int32_t FieldCellOf(float coordinate)
+{
+    return static_cast<std::int32_t>(std::floor(coordinate / FIELD_CELL_YARDS));
+}
+
+// Map and the two signed square indices in 64 bits (16 + 24 + 24)
+inline std::uint64_t FieldCellKey(std::uint32_t mapId, std::int32_t cellX, std::int32_t cellY)
+{
+    return ((static_cast<std::uint64_t>(mapId) & FIELD_MAP_MASK) << (2 * FIELD_CELL_BITS)) |
+           ((static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellX)) & FIELD_CELL_MASK) << FIELD_CELL_BITS) |
+           (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellY)) & FIELD_CELL_MASK);
+}
+
+inline std::uint64_t FieldCellKeyAt(std::uint32_t mapId, float x, float y)
+{
+    return FieldCellKey(mapId, FieldCellOf(x), FieldCellOf(y));
+}
+
+inline std::uint32_t FieldMapOf(std::uint64_t key) { return static_cast<std::uint32_t>(key >> (2 * FIELD_CELL_BITS)); }
+
+inline std::int32_t FieldSignExtend(std::uint64_t bits)
+{
+    constexpr std::uint64_t SIGN = std::uint64_t{1} << (FIELD_CELL_BITS - 1);
+    return static_cast<std::int32_t>(static_cast<std::int64_t>((bits ^ SIGN)) - static_cast<std::int64_t>(SIGN));
+}
+
+inline std::int32_t FieldCellXOf(std::uint64_t key)
+{
+    return FieldSignExtend((key >> FIELD_CELL_BITS) & FIELD_CELL_MASK);
+}
+
+inline std::int32_t FieldCellYOf(std::uint64_t key) { return FieldSignExtend(key & FIELD_CELL_MASK); }
 
 // What the plan expects at the place, as the log's word
 enum class QuestOrderWord : std::uint8_t
@@ -114,9 +156,9 @@ struct QuestOrder
     QuestOrderWord word{QuestOrderWord::Field};
     QuestOrderEnd end{QuestOrderEnd::Done};
     std::uint32_t mapId{0};
-    float x{0.0f};  // the place: the middle of its cell, or its node's point
+    float x{0.0f};  // the place: its node's point, or a way's or test order's point
     float y{0.0f};
-    std::uint64_t cell{0};                 // FieldMap.h's cell key of the place (of a node's point: its square)
+    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt)
     std::vector<QuestOrderNeed> expected;  // hand-ins first
     float allowanceYards{0.0f};            // how far off the way and the place the bot works what it finds
     float walkMinutes{0.0f};               // the plan's walk to the place from where the order before it ends

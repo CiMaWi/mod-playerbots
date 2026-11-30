@@ -17,7 +17,6 @@
 #include <string_view>
 #include <vector>
 
-#include "FieldMap.h"
 #include "KillValues.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
@@ -240,13 +239,6 @@ inline std::uint32_t StoodUp(QuestOrderRun& run, std::uint32_t now, bool byOther
         run.stoodAt = Stamp(now);
     }
     return sat;
-}
-
-// Whether a point lies in the field of the order's cell: the cell and its eight neighbours, on its map
-inline bool InField(std::uint64_t cell, std::uint32_t mapId, float x, float y)
-{
-    return mapId == FieldMapOf(cell) && std::abs(FieldCellOf(x) - FieldCellXOf(cell)) <= 1 &&
-           std::abs(FieldCellOf(y) - FieldCellYOf(cell)) <= 1;
 }
 
 // WQ20: whether a point is on the way: walking to it and on to the place is at most the allowance longer than
@@ -519,19 +511,6 @@ inline void CarryRefusals(std::span<QuestOrderOpen const> before, std::span<Ques
         for (QuestOrderOpen const& was : before)
             if (was.quest == need.quest && was.objective == need.objective)
                 need.refusals = was.left == need.left ? was.refusals : 0;
-}
-
-// Whether one of a need's sources (a creature, an object; a hand-in's enders) has a row in the given cells
-inline bool SourceInField(FieldMap const& map, std::span<std::uint64_t const> cells, QuestFields::Need const& need)
-{
-    return std::any_of(
-        need.sources.begin(), need.sources.end(),
-        [&map, &cells](QuestFields::NeedSource const& source)
-        {
-            return std::any_of(
-                cells.begin(), cells.end(), [&map, &source](std::uint64_t cell)
-                { return QuestFields::Detail::FindRow(map, cell, source.kind, source.entry) != nullptr; });
-        });
 }
 
 // Questing-2 QS25a: whether the need is worked at the node as the route finds its nodes (NodeRoute::NodesOfNeed: the

@@ -21,7 +21,6 @@
 #include <utility>
 #include <vector>
 
-#include "FieldMap.h"
 #include "KillValues.h"
 #include "NodeTargets.h"
 #include "QuestCircuit.h"

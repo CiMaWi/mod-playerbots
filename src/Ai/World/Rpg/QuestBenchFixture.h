@@ -17,7 +17,6 @@
 #include <utility>
 #include <vector>
 
-#include "FieldMap.h"
 #include "NodeTargets.h"
 #include "QuestIndex.h"
 
@@ -34,7 +33,7 @@ namespace Planner
 namespace BenchFixture
 {
 constexpr std::uint32_t MAGIC = 0x46514250u;  // "PBQF"
-constexpr std::uint32_t FORMAT = 5;           // 5: a quest place's spawn (QS25a)
+constexpr std::uint32_t FORMAT = 6;           // 6: a field spawn without levels, rank and hostility (QS27)
 
 template <typename S, typename T>
 concept Is = std::is_same_v<std::remove_const_t<S>, T>;
@@ -179,8 +178,7 @@ void Fields(Io& io, S& s)
 template <typename Io, Is<FieldSpawn> S>
 void Fields(Io& io, S& s)
 {
-    io(s.kind, s.entry, s.mapId, s.x, s.y, s.z, s.minLevel, s.maxLevel, s.elite, s.hostile, s.respawnSecs, s.share,
-       s.guid);
+    io(s.kind, s.entry, s.mapId, s.x, s.y, s.z, s.respawnSecs, s.share, s.guid);
 }
 
 template <typename Io, Is<NodeTargetBuildRow> S>

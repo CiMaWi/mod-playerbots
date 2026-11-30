@@ -4,10 +4,10 @@
  * or (at your option) any later version.
  */
 
-// Offline proof of the quest log's needs, a field's worth (questing WQ14, QuestFields.h) and a kill's worth (questing-2
-// QS24a, KillValues.h): generated logs over made-up maps (the seed is printed; argv[1] replays it) checked against
-// the step's invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
-// (CircuitWeights{}), the caution weight 1.
+// Offline proof of the quest log's needs and takes (questing WQ14, QuestFields.h) and a kill's worth (questing-2
+// QS24a, KillValues.h): generated logs (the seed is printed; argv[1] replays it) checked against the step's
+// invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
+// (CircuitWeights{}). What a node offers the needs is node-route-selftest.cpp's.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/quest-fields-selftest.cpp
@@ -21,9 +21,9 @@
 #include <string>
 #include <vector>
 
-#include "DangerRules.h"
 #include "KillValues.h"
 #include "QuestFields.h"
+#include "QuestOrderTypes.h"
 #include "QuestTakeFixture.h"
 
 using namespace Planner;
@@ -37,7 +37,7 @@ constexpr std::uint32_t ALONE = 1;  // WQ38: the group size Needs is asked with:
 constexpr std::uint32_t PARTY = 5;
 constexpr std::uint32_t MAP_A = 0;
 constexpr std::uint32_t MAP_B = 1;
-constexpr std::int32_t CELL_LOW = -6;  // the made-up maps span cells -6 to 5: a cell border and negative coordinates
+constexpr std::int32_t CELL_LOW = -6;  // the made-up places span cells -6 to 5: a cell border and negative coordinates
 constexpr std::int32_t CELL_HIGH = 5;
 constexpr std::uint32_t FIRST_CREATURE = 100;
 constexpr std::uint32_t CREATURES = 32;
@@ -53,22 +53,8 @@ constexpr std::uint32_t FIRST_QUEST = 10;
 constexpr std::uint32_t USE_ITEM = 3000;
 constexpr std::uint32_t EVENT_SPELL = 5000;
 constexpr std::uint32_t UNKNOWN_QUEST = 99999;
-constexpr float FAR_RADIUS = 1.0e6f;
-constexpr std::uint32_t FIRST_ORDINARY = 1200;  // WQ17b: ordinary hostiles added to a field
-constexpr std::uint8_t HUMAN = 1;               // a race of each side
+constexpr std::uint8_t HUMAN = 1;  // a race of each side
 constexpr std::uint8_t ORC = 2;
-constexpr float SLACK = 1.0e-4f;  // relative slack of float comparisons
-
-// Questing-2 QS16b: a generated danger store, a stand-in for awareness's ground: one 25-yard cell in four (by the cell
-// and the side) is deadly below level 40. NO_DANGER: an empty one
-DeadlyAt const GENERATED_DEADLY = [](Place const& place, std::uint8_t level, std::uint8_t side)
-{
-    int const cx = static_cast<int>(std::floor(place.x / 25.0f));
-    int const cy = static_cast<int>(std::floor(place.y / 25.0f));
-    return ((cx * 7 + cy * 13 + side) % 4 + 4) % 4 == 0 && level < 40;
-};
-DeadlyAt const NO_DANGER;
-
 int passed = 0;
 int failed = 0;
 
@@ -84,8 +70,6 @@ void Check(bool ok, std::string const& what)
 }
 
 bool Near(float a, double b) { return std::fabs(static_cast<double>(a) - b) <= 1e-3 * std::max(1.0, std::fabs(b)); }
-
-bool AtLeast(float a, float b) { return a >= b - SLACK * std::max(1.0f, std::fabs(b)); }
 
 // One invariant over every generated log: the first violation names its log so it replays alone
 struct Invariant
@@ -126,13 +110,12 @@ struct Gen
 
 struct World
 {
-    std::vector<FieldSpawn> spawns;
-    FieldMap map;
     QuestIndex index;
     std::vector<QuestSlot> log;
     std::uint8_t team{0};
     std::uint32_t groupSize{ALONE};  // WQ38
-    FieldAsk ask;
+    std::uint32_t mapId{MAP_A};      // the bot's map and level, for the takes
+    std::uint8_t level{1};
 };
 
 struct Home
@@ -140,24 +123,7 @@ struct Home
     std::uint32_t mapId{MAP_A};
     std::int32_t cellX{0};
     std::int32_t cellY{0};
-    std::uint8_t level{1};
 };
-
-FieldSpawn MakeSpawn(FieldKind kind, std::uint32_t entry, std::uint32_t mapId, float x, float y, std::uint8_t minLevel,
-                     std::uint8_t maxLevel, bool hostile, std::uint32_t respawn)
-{
-    FieldSpawn spawn;
-    spawn.kind = kind;
-    spawn.entry = entry;
-    spawn.mapId = mapId;
-    spawn.x = x;
-    spawn.y = y;
-    spawn.minLevel = minLevel;
-    spawn.maxLevel = maxLevel;
-    spawn.hostile = hostile;
-    spawn.respawnSecs = respawn;
-    return spawn;
-}
 
 // Cell-centred coordinates for hand-built cases
 float Mid(std::int32_t cell) { return (static_cast<float>(cell) + 0.5f) * FIELD_CELL_YARDS; }
@@ -200,65 +166,14 @@ World Generate(Gen& gen)
     World w;
     w.team = static_cast<std::uint8_t>(gen.Int(0, 1));
     w.groupSize = gen.Chance(0.7f) ? ALONE : static_cast<std::uint32_t>(gen.Int(2, 5));
-    std::uint8_t const level = static_cast<std::uint8_t>(gen.Int(1, 60));
-    // Homes: an entry's spawns lie in and around one cell; creatures within a few levels of the bot, some far above
-    std::vector<Home> creatureHomes(CREATURES);
-    std::vector<Home> objectHomes(OBJECTS);
+    w.level = static_cast<std::uint8_t>(gen.Int(1, 60));
     std::vector<Home> enderHomes(ENDERS);
-    auto const home = [&gen, level](Home& h)
+    for (Home& h : enderHomes)
     {
         h.mapId = gen.Chance(0.8f) ? MAP_A : MAP_B;
         h.cellX = gen.Int(CELL_LOW, CELL_HIGH);
         h.cellY = gen.Int(CELL_LOW, CELL_HIGH);
-        h.level = static_cast<std::uint8_t>(gen.Int(std::max(1, level - 8), level + 10));
-    };
-    for (Home& h : creatureHomes)
-        home(h);
-    for (Home& h : objectHomes)
-        home(h);
-    for (Home& h : enderHomes)
-        home(h);
-
-    int const spawnCount = gen.Int(20, 160);
-    for (int i = 0; i < spawnCount; ++i)
-    {
-        int const roll = gen.Int(0, 99);
-        FieldKind kind = FieldKind::Creature;
-        std::uint32_t entry = 0;
-        Home const* h = nullptr;
-        bool hostile = false;
-        if (roll < 70)
-        {
-            std::uint32_t const at = static_cast<std::uint32_t>(gen.Int(0, CREATURES - 1));
-            entry = FIRST_CREATURE + at;
-            h = &creatureHomes[at];
-            hostile = gen.Chance(0.7f);
-        }
-        else if (roll < 85)
-        {
-            std::uint32_t const at = static_cast<std::uint32_t>(gen.Int(0, OBJECTS - 1));
-            kind = FieldKind::Object;
-            entry = FIRST_OBJECT + at;
-            h = &objectHomes[at];
-        }
-        else
-        {
-            std::uint32_t const at = static_cast<std::uint32_t>(gen.Int(0, ENDERS - 1));
-            entry = FIRST_ENDER + at;
-            h = &enderHomes[at];
-        }
-        float const x = (static_cast<float>(h->cellX + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) * FIELD_CELL_YARDS;
-        float const y = (static_cast<float>(h->cellY + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) * FIELD_CELL_YARDS;
-        std::uint8_t const minLevel = kind == FieldKind::Object ? 0 : h->level;
-        std::uint8_t const maxLevel =
-            kind == FieldKind::Object ? 0 : static_cast<std::uint8_t>(minLevel + gen.Int(0, 3));
-        FieldSpawn spawn = MakeSpawn(kind, entry, h->mapId, x, y, minLevel, maxLevel, hostile,
-                                     gen.Chance(0.1f) ? 0 : static_cast<std::uint32_t>(gen.Int(30, 900)));
-        spawn.elite = kind == FieldKind::Creature && gen.Chance(0.1f);
-        spawn.share = gen.Chance(0.8f) ? 1.0f : 0.5f;
-        w.spawns.push_back(spawn);
     }
-    w.map = FieldMap::Build(w.spawns);
 
     // Item sources: corpses (some of creatures that never spawn), skins and chests, some below the chance floor
     SourceGather gather;
@@ -414,14 +329,7 @@ World Generate(Gen& gen)
     if (gen.Chance(0.1f))
         w.log.push_back({UNKNOWN_QUEST, 0, {}});
 
-    w.ask.mapId = gen.Chance(0.8f) ? MAP_A : MAP_B;
-    w.ask.x = (static_cast<float>(gen.Int(CELL_LOW, CELL_HIGH)) + gen.Real(0.0f, 1.0f)) * FIELD_CELL_YARDS;
-    w.ask.y = (static_cast<float>(gen.Int(CELL_LOW, CELL_HIGH)) + gen.Real(0.0f, 1.0f)) * FIELD_CELL_YARDS;
-    w.ask.radius = gen.Real(100.0f, 900.0f);
-    w.ask.level = level;
-    w.ask.stayMinutes = gen.Real(1.0f, 15.0f);
-    w.ask.runSpeed = gen.Chance(0.5f) ? 0.0f : gen.Real(5.0f, 10.0f);
-    w.ask.groupSize = gen.Chance(0.2f) ? 2 : 0;
+    w.mapId = gen.Chance(0.8f) ? MAP_A : MAP_B;
     return w;
 }
 
@@ -483,67 +391,6 @@ std::string NeedsText(std::vector<Need> const& needs)
     return text;
 }
 
-std::string RankingText(Ranking const& ranking)
-{
-    std::string text;
-    char line[160];
-    for (Ranked const& field : ranking.fields)
-    {
-        std::snprintf(line, sizeof(line), "%llx %.6f %.6f %.6f %.6f|",
-                      static_cast<unsigned long long>(field.offer.centre), static_cast<double>(field.value),
-                      static_cast<double>(field.offer.worth), static_cast<double>(field.walkMinutes),
-                      static_cast<double>(field.riskFactor));
-        text += line;
-        for (NeedOffer const& one : field.offer.needs)
-        {
-            std::snprintf(line, sizeof(line), "%u:%.6f,", one.need, static_cast<double>(one.credits));
-            text += line;
-        }
-    }
-    for (Missing const& missing : ranking.noField)
-    {
-        std::snprintf(line, sizeof(line), "m%u:%s,", missing.need, NoFieldName(missing.why));
-        text += line;
-    }
-    return text;
-}
-
-Ranked const* FindField(Ranking const& ranking, std::uint64_t centre)
-{
-    for (Ranked const& field : ranking.fields)
-        if (field.offer.centre == centre)
-            return &field;
-    return nullptr;
-}
-
-float Weighted(Goals::RiskInput const& risk, FieldAsk const& ask)
-{
-    return Goals::RawRisk(risk, ask.groupSize) * ask.caution;
-}
-
-// Whether a row of a needed entry in the field lies on ground the ask's danger does not call deadly, worked out again
-bool AnyNeededSafe(FieldMap const& map, std::vector<Need> const& needs, std::uint64_t centre, FieldAsk const& ask)
-{
-    std::int32_t const cellX = FieldCellXOf(centre);
-    std::int32_t const cellY = FieldCellYOf(centre);
-    for (std::int32_t dx = -1; dx <= 1; ++dx)
-        for (std::int32_t dy = -1; dy <= 1; ++dy)
-            for (FieldRow const& row : map.RowsOf(FieldCellKey(FieldMapOf(centre), cellX + dx, cellY + dy)))
-                for (Need const& need : needs)
-                {
-                    if (!need.left || Fieldless(need.kind))
-                        continue;
-                    for (NeedSource const& source : need.sources)
-                    {
-                        if (source.kind != row.kind || source.entry != row.entry)
-                            continue;
-                        if (!Deadly(ask.deadly, {FieldMapOf(centre), row.x, row.y, row.z}, ask.level, ask.team))
-                            return true;
-                    }
-                }
-    return false;
-}
-
 // The generated logs, every invariant over all of them
 void GeneratedLogs(std::uint32_t seed)
 {
@@ -552,23 +399,11 @@ void GeneratedLogs(std::uint32_t seed)
     Invariant emptyLog{"the needs of an empty log are empty"};
     Invariant perQuest{"a ready quest gives one hand-in, a refused open one none, an open one a need per objective"};
     Invariant needShape{"every need has a count left, a finite worth per credit, its seconds, chances in (0, 1]"};
-    Invariant zeroField{"a field with no open need is worth 0"};
-    Invariant zeroNeed{"a need whose count left is 0 adds nothing"};
-    Invariant finite{"every field's worth is finite and not negative, every ranked value finite and above 0"};
-    Invariant spawnsUp{"more spawns of a needed entry never lower a field's worth or its ranked value"};
-    Invariant walkUp{"a longer walk never raises a field's ranked value"};
-    Invariant refuse{"a field refused for risk, or whose needed rows all lie on deadly ground, is never ranked"};
-    Invariant same{"the same input gives the same output (twice, and from spawns in another order)"};
-    Invariant covered{"every need has a field within the radius or is in the no-field list, never both or lost"};
-    Invariant sorted{"the fields are sorted by worth over walk and stay, ties by cell"};
-    std::size_t ranked = 0;
-    std::size_t missing = 0;
+    Invariant same{"the same input gives the same needs"};
     std::size_t needCount = 0;
-    std::array<std::size_t, NO_FIELDS> reasons{};
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
     {
         World w = Generate(gen);
-        FieldAsk const& ask = w.ask;
         std::vector<Need> const needs = Needs(w.index, w.log, w.team, pricing, w.groupSize);
         needCount += needs.size();
 
@@ -602,182 +437,11 @@ void GeneratedLogs(std::uint32_t seed)
             needShape.Note(ok, logIndex, "quest " + std::to_string(need.quest));
         }
 
-        Ranking const ranking = TopFields(w.map, needs, ask);
-        // QS16b: over a generated danger store no field is ranked whose every needed row lies on deadly ground; an
-        // empty store changes nothing
-        FieldAsk guarded = ask;
-        guarded.deadly = &GENERATED_DEADLY;
-        for (Ranked const& field : TopFields(w.map, needs, guarded).fields)
-            refuse.Note(Weighted(field.offer.risk, guarded) <= Goals::RISK_REFUSE &&
-                            AnyNeededSafe(w.map, needs, field.offer.centre, guarded),
-                        logIndex, "a field on deadly ground ranked");
-        FieldAsk quiet = ask;
-        quiet.deadly = &NO_DANGER;
-        refuse.Note(RankingText(TopFields(w.map, needs, quiet)) == RankingText(ranking), logIndex,
-                    "an empty danger store changed the ranking");
-        ranked += ranking.fields.size();
-        missing += ranking.noField.size();
-        for (Missing const& m : ranking.noField)
-            ++reasons[static_cast<std::size_t>(m.why)];
-
-        // Coverage: a need with credit in a ranked field, or in the list, exactly one of both
-        std::vector<int> seen(needs.size(), 0);
-        for (Ranked const& field : ranking.fields)
-            for (NeedOffer const& one : field.offer.needs)
-                if (one.credits > 0.0f && one.need < needs.size())
-                    seen[one.need] |= 1;
-        bool listOk = true;
-        for (Missing const& m : ranking.noField)
-        {
-            listOk = listOk && m.need < needs.size() && !(seen[m.need] & 2) &&
-                     (m.why == NoField::Fieldless) == Fieldless(needs[m.need].kind);
-            if (m.need < needs.size())
-                seen[m.need] |= 2;
-        }
-        covered.Note(listOk && std::all_of(seen.begin(), seen.end(), [](int s) { return s == 1 || s == 2; }), logIndex,
-                     "a need lost or in both");
-
-        bool order = true;
-        for (std::size_t i = 1; i < ranking.fields.size(); ++i)
-        {
-            Ranked const& a = ranking.fields[i - 1];
-            Ranked const& b = ranking.fields[i];
-            order = order && (a.value > b.value || (a.value == b.value && a.offer.centre < b.offer.centre));
-        }
-        sorted.Note(order, logIndex, "out of order");
-
-        same.Note(NeedsText(needs) == NeedsText(Needs(w.index, w.log, w.team, pricing, w.groupSize)) &&
-                      RankingText(ranking) == RankingText(TopFields(w.map, needs, ask)),
-                  logIndex, "a second call differs");
-        {
-            std::vector<FieldSpawn> shuffled = w.spawns;
-            std::shuffle(shuffled.begin(), shuffled.end(), gen.random);
-            FieldMap const other = FieldMap::Build(shuffled);
-            same.Note(RankingText(ranking) == RankingText(TopFields(other, needs, ask)), logIndex,
-                      "spawns in another order differ");
-        }
-
-        for (std::size_t f = 0; f < ranking.fields.size(); ++f)
-        {
-            Ranked const& field = ranking.fields[f];
-            Offer const& offer = field.offer;
-            finite.Note(std::isfinite(offer.worth) && offer.worth >= 0.0f && std::isfinite(field.value) &&
-                            field.value > 0.0f && std::isfinite(field.walkMinutes),
-                        logIndex, "field worth or value");
-            refuse.Note(
-                Weighted(offer.risk, ask) <= Goals::RISK_REFUSE && AnyNeededSafe(w.map, needs, offer.centre, ask),
-                logIndex, "a refused field ranked");
-            if (f >= 3)
-                continue;
-
-            // Zero: no needs, every count left at 0, one need's count left at 0
-            zeroField.Note(FieldOffer(w.map, std::span<Need const>(), offer.centre, ask).worth == 0.0f, logIndex,
-                           "no needs");
-            std::vector<Need> none = needs;
-            for (Need& need : none)
-                need.left = 0;
-            Offer const empty = FieldOffer(w.map, none, offer.centre, ask);
-            zeroField.Note(empty.worth == 0.0f && std::all_of(empty.needs.begin(), empty.needs.end(),
-                                                              [](NeedOffer const& one) { return one.credits == 0.0f; }),
-                           logIndex, "every count left 0");
-            for (NeedOffer const& one : offer.needs)
-            {
-                std::vector<Need> less = needs;
-                less[one.need].left = 0;
-                Offer const without = FieldOffer(w.map, less, offer.centre, ask);
-                float credits = -1.0f;
-                for (NeedOffer const& other : without.needs)
-                    if (other.need == one.need)
-                        credits = other.credits;
-                float const expect = offer.worth - one.credits * needs[one.need].worthPerCredit;
-                zeroNeed.Note(
-                    credits == 0.0f && std::fabs(without.worth - expect) <= SLACK * std::max(1.0f, offer.worth),
-                    logIndex, "need " + std::to_string(one.need));
-            }
-
-            // A longer walk: the bot farther out on the ray from the field's centre
-            FieldAsk nearAsk = ask;
-            nearAsk.radius = FAR_RADIUS;
-            FieldAsk farAsk = nearAsk;
-            float dx = ask.x - offer.x;
-            float dy = ask.y - offer.y;
-            float const length = std::hypot(dx, dy);
-            if (length < 1.0f)
-            {
-                dx = 1.0f;
-                dy = 0.0f;
-            }
-            else
-            {
-                dx /= length;
-                dy /= length;
-            }
-            float const farther = length + gen.Real(50.0f, 500.0f);
-            farAsk.x = offer.x + dx * farther;
-            farAsk.y = offer.y + dy * farther;
-            Ranking const nearRanking = TopFields(w.map, needs, nearAsk);
-            Ranked const* nearField = FindField(nearRanking, offer.centre);
-            Ranking const farRanking = TopFields(w.map, needs, farAsk);
-            Ranked const* farField = FindField(farRanking, offer.centre);
-            walkUp.Note(nearField && farField && farField->value <= nearField->value * (1.0f + SLACK), logIndex,
-                        "field " + std::to_string(offer.centre));
-        }
-
-        // More spawns: copy a spawn of a needed entry in the best field (not elite, at its row's median respawn, at
-        // the same point and levels), so the field's level ranges and medians stay as they were
-        if (!ranking.fields.empty())
-        {
-            Ranked const& best = ranking.fields.front();
-            std::int32_t const cellX = FieldCellXOf(best.offer.centre);
-            std::int32_t const cellY = FieldCellYOf(best.offer.centre);
-            std::uint32_t const mapId = FieldMapOf(best.offer.centre);
-            bool copied = false;
-            std::vector<FieldSpawn> more = w.spawns;
-            for (NeedOffer const& one : best.offer.needs)
-            {
-                if (one.credits <= 0.0f || copied)
-                    continue;
-                for (NeedSource const& source : needs[one.need].sources)
-                {
-                    for (FieldSpawn const& spawn : w.spawns)
-                    {
-                        std::uint64_t const cell = FieldCellKeyAt(spawn.mapId, spawn.x, spawn.y);
-                        if (spawn.kind != source.kind || spawn.entry != source.entry || spawn.mapId != mapId ||
-                            std::abs(FieldCellXOf(cell) - cellX) > 1 || std::abs(FieldCellYOf(cell) - cellY) > 1)
-                            continue;
-                        FieldSpawn copy = spawn;
-                        copy.elite = false;
-                        for (FieldRow const& row : w.map.RowsOf(cell))
-                            if (row.kind == spawn.kind && row.entry == spawn.entry)
-                                copy.respawnSecs = row.medianRespawn;
-                        more.push_back(copy);
-                        copied = true;
-                        break;
-                    }
-                    if (copied)
-                        break;
-                }
-            }
-            if (copied)
-            {
-                FieldMap const bigger = FieldMap::Build(more);
-                Offer const after = FieldOffer(bigger, needs, best.offer.centre, ask);
-                Ranking const biggerRanking = TopFields(bigger, needs, ask);
-                Ranked const* again = FindField(biggerRanking, best.offer.centre);
-                spawnsUp.Note(AtLeast(after.worth, best.offer.worth) &&
-                                  Weighted(after.risk, ask) <= Weighted(best.offer.risk, ask) + SLACK && again &&
-                                  AtLeast(again->value, best.value),
-                              logIndex, "field " + std::to_string(best.offer.centre));
-            }
-        }
+        same.Note(NeedsText(needs) == NeedsText(Needs(w.index, w.log, w.team, pricing, w.groupSize)), logIndex,
+                  "a second call differs");
     }
-    std::printf("seed=%u logs=%zu needs=%zu ranked fields=%zu no-field needs=%zu (", seed, LOGS, needCount, ranked,
-                missing);
-    for (std::size_t r = 0; r < NO_FIELDS; ++r)
-        std::printf("%s%s %zu", r ? ", " : "", NO_FIELD_NAMES[r], reasons[r]);
-    std::printf(")\n");
-    for (Invariant const* inv : {&emptyLog, &perQuest, &needShape, &zeroField, &zeroNeed, &finite, &spawnsUp, &walkUp,
-                                 &refuse, &same, &covered, &sorted})
+    std::printf("seed=%u logs=%zu needs=%zu\n", seed, LOGS, needCount);
+    for (Invariant const* inv : {&emptyLog, &perQuest, &needShape, &same})
     {
         std::string what = std::string(inv->name) + ": " + std::to_string(inv->checked) + " checks";
         if (inv->broken)
@@ -809,14 +473,6 @@ QuestRecord MakeQuest(std::uint32_t id, std::uint32_t xp, std::vector<QuestObjec
     return quest;
 }
 
-void AddSpawns(std::vector<FieldSpawn>& spawns, std::uint32_t entry, std::int32_t cellX, std::int32_t cellY, int count,
-               std::uint8_t minLevel, std::uint8_t maxLevel, std::uint32_t respawn)
-{
-    for (int i = 0; i < count; ++i)
-        spawns.push_back(MakeSpawn(FieldKind::Creature, entry, MAP_A, Mid(cellX) + static_cast<float>(i), Mid(cellY),
-                                   minLevel, maxLevel, true, respawn));
-}
-
 // The research's minute 10 (WQ35-run-fields.md D): Harvest Watchers 20, Goretusk Liver 8, Murloc Eye 3, worked by hand
 void MomentTen()
 {
@@ -825,11 +481,6 @@ void MomentTen()
     constexpr std::uint32_t MURLOC = 458;
     constexpr std::uint32_t LIVER = 723;
     constexpr std::uint32_t EYE = 730;
-    std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, WATCHER, 0, 0, 6, 10, 11, 300);
-    AddSpawns(spawns, GORETUSK, 1, 0, 4, 10, 11, 300);
-    AddSpawns(spawns, MURLOC, 20, 20, 3, 11, 12, 300);
-    FieldMap const map = FieldMap::Build(spawns);
     SourceGather gather;
     AddSource(gather, SourceKind::Corpse, GORETUSK, LIVER, 50.0f, true);
     AddSource(gather, SourceKind::Corpse, MURLOC, EYE, 40.0f, true);
@@ -852,41 +503,14 @@ void MomentTen()
     Check(
         needs[1].sources.size() == 1 && needs[1].sources[0].entry == GORETUSK && Near(needs[1].sources[0].chance, 0.5),
         "minute 10: the liver from Goretusks at 50 %");
-    FieldAsk ask;
-    ask.mapId = MAP_A;
-    ask.x = Mid(0);
-    ask.y = Mid(0);
-    ask.level = 12;
-    ask.stayMinutes = 10.0f;
-    Ranking const ranking = TopFields(map, needs, ask);
-    // Watchers 6 x (1 + 600 / 300) = 18 of 20 (the cap 600 / 30 = 20); livers 4 x 3 x 0.5 = 6 of 8 (cap 13.3)
-    double const worth = 18.0 * 16.8 + 6.0 * 43.75;
-    Check(!ranking.fields.empty() && ranking.fields[0].offer.centre == FieldCellKey(MAP_A, 0, 0) &&
-              Near(ranking.fields[0].offer.worth, worth) && Near(ranking.fields[0].value, worth / 10.0) &&
-              Near(ranking.fields[0].offer.worthPerMinute, worth / 10.0),
-          "minute 10: the field on the watchers is first, worth 564.9 over 10 minutes");
-    Check(ranking.noField.size() == 1 && ranking.noField[0].need == 2 && ranking.noField[0].why == NoField::OutOfRadius,
-          "minute 10: the eyes' murlocs lie 2,000 yd off: out of the radius");
-    Offer const offer = FieldOffer(map, needs, FieldCellKey(MAP_A, 0, 0), ask);
-    Check(offer.needs.size() == 2 && Near(offer.needs[0].credits, 18.0) && Near(offer.needs[1].credits, 6.0) &&
-              offer.risk.levelsAbove == 0.0f,
-          "minute 10: 18 kills and 6 livers, no level above the bot");
-    FieldAsk shortStay = ask;
-    shortStay.stayMinutes = 1.0f;  // 6 x (1 + 0.2) = 7.2 watchers, capped at 60 / 30 = 2; livers capped at 1.33
-    Offer const brief = FieldOffer(map, needs, FieldCellKey(MAP_A, 0, 0), shortStay);
-    Check(brief.needs.size() == 2 && Near(brief.needs[0].credits, 2.0) && Near(brief.needs[1].credits, 60.0 / 45.0),
-          "minute 10: one minute caps the credits at what one bot kills");
 }
 
-// An item from two sources at different chances: 2 x 0.6 (no respawn) + 5 x (1 + 600 / 600) x 0.1 = 2.2
+// An item from two sources at different chances: one need that holds both with their chances
 void TwoSources()
 {
     constexpr std::uint32_t STRONG = 300;
     constexpr std::uint32_t WEAK = 301;
     constexpr std::uint32_t ITEM = 800;
-    std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, STRONG, 0, 0, 2, 5, 5, 0);
-    AddSpawns(spawns, WEAK, 0, 0, 5, 5, 5, 600);
     SourceGather gather;
     AddSource(gather, SourceKind::Corpse, STRONG, ITEM, 60.0f, true);
     AddSource(gather, SourceKind::Corpse, WEAK, ITEM, 10.0f, true);
@@ -894,15 +518,17 @@ void TwoSources()
         FixedIndex({MakeQuest(50, 100, {MakeObjective(ObjectiveKind::Item, ITEM, 10, POI_FIRST_ITEM)})}, gather);
     std::vector<QuestSlot> const log = {{50, 0, {}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
-    FieldAsk ask;
-    ask.x = Mid(0);
-    ask.y = Mid(0);
-    ask.level = 5;
-    ask.stayMinutes = 10.0f;
-    Offer const offer = FieldOffer(FieldMap::Build(spawns), needs, FieldCellKey(MAP_A, 0, 0), ask);
-    Check(needs.size() == 1 && needs[0].sources.size() == 2 && offer.needs.size() == 1 &&
-              Near(offer.needs[0].credits, 2.2),
-          "two sources at 60 % and 10 %: 2.2 items in ten minutes");
+    auto const chance = [&needs](std::uint32_t entry) -> float
+    {
+        for (Need const& need : needs)
+            for (NeedSource const& source : need.sources)
+                if (source.entry == entry)
+                    return source.chance;
+        return 0.0f;
+    };
+    Check(needs.size() == 1 && needs[0].left == 10 && needs[0].sources.size() == 2 && Near(chance(STRONG), 0.6) &&
+              Near(chance(WEAK), 0.1),
+          "two sources at 60 % and 10 %: one need of ten items with both");
 }
 
 // questing-2 QS.6: a held quest by its colour for the bot: a red one gives no need, its hand-in neither; an orange
@@ -943,94 +569,104 @@ void Colours()
           "colours: an orange quest's worth is 0.3 of its size at the bot's level; no bot level, the quest's own XP");
 }
 
-// Questing-2 QS16b (DP.23): needed targets on ground awareness calls deadly for the bot (DangerRules over a one-row
-// store, as Awareness::GroundAt judges it) are never ranked and are listed too risky; the same field ten levels later,
-// for the other side or without a danger store is ranked. The level is no risk of its own: targets 5 levels above the
-// bot on quiet ground are ranked at full value
-void DeadlyGround()
+// QS5 (d): an opener's worth: a quarter of its yellow follow-up's own, one step deep; a red follow-up and one the
+// bot can never work add nothing
+void ChainWorth()
 {
-    constexpr std::uint32_t HIGH = 310;
-    constexpr std::uint32_t ABOVE = 311;
-    std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, HIGH, 0, 0, 5, 20, 20, 300);
-    AddSpawns(spawns, ABOVE, 5, 5, 5, 15, 15, 300);
-    QuestIndex const index = FixedIndex({MakeQuest(60, 500, {MakeObjective(ObjectiveKind::Kill, HIGH, 5, 0)}),
-                                         MakeQuest(61, 500, {MakeObjective(ObjectiveKind::Kill, ABOVE, 5, 0)})},
-                                        SourceGather{});
-    std::vector<QuestSlot> const log = {{60, 0, {}}, {61, 0, {}}};
-    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
-    FieldMap const map = FieldMap::Build(spawns);
-
-    // The store: five level-20 creatures in the 25-yard cell of the needed row, for the Alliance only
-    FieldRow const* row = QuestFields::Detail::FindRow(map, FieldCellKey(MAP_A, 0, 0), FieldKind::Creature, HIGH);
-    DangerRules::Row danger;
-    danger.map = static_cast<std::uint16_t>(MAP_A);
-    danger.cx = static_cast<std::int16_t>(std::floor(row ? row->x / DangerRules::CELL_YARDS : 0.0f));
-    danger.cy = static_cast<std::int16_t>(std::floor(row ? row->y / DangerRules::CELL_YARDS : 0.0f));
-    danger.side = 0;
-    danger.value.zLo = -5;
-    danger.value.zHi = 5;
-    danger.value.facts.level[static_cast<std::size_t>(AwarenessRules::Rank::Normal)] = 20;
-    danger.value.facts.count[static_cast<std::size_t>(AwarenessRules::Rank::Normal)] = 5;
-    DangerRules::BuildRow build;
-    build.build = "qs16b";
-    build.cellYards = DangerRules::CELL_YARDS;
-    build.heightReachYards = DangerRules::HEIGHT_REACH_YARDS;
-    build.rowCount = 1;
-    build.maxLayers = 1;
-    DangerRules::Known known;
-    std::string const refusal = DangerRules::Assemble({build}, {danger}, known);
-    DeadlyAt const deadly = [&known](Place const& place, std::uint8_t level, std::uint8_t side)
+    QuestIndex index;
+    auto const quest = [](std::uint32_t id, std::uint32_t creature, std::int32_t level, std::uint32_t next)
     {
-        return DangerRules::GroundOfPlace(&known, {place.map, place.x, place.y, place.z}, side, level) ==
-               DangerRules::Ground::Deadly;
+        QuestRecord record = MakeQuest(id, 900, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        record.level = level;
+        record.nextInChain = next;
+        return record;
     };
-    Place const at = row ? Place{MAP_A, row->x, row->y, row->z} : Place{};
-    Check(row && refusal.empty() && deadly(at, 10, 0) && !deadly(at, 20, 0) && !deadly(at, 10, 1),
-          "deadly ground: the store calls the row's place deadly for an Alliance bot of level 10, not of 20 or the "
-          "Horde");
-
-    auto const ranked = [&](std::uint8_t level, std::uint8_t team, DeadlyAt const* with, Ranking& ranking)
-    {
-        FieldAsk ask;
-        ask.x = Mid(2);
-        ask.y = Mid(2);
-        ask.level = level;
-        ask.team = team;
-        ask.deadly = with;
-        ask.stayMinutes = 10.0f;
-        ranking = TopFields(map, needs, ask);
-        bool high = false;
-        for (Ranked const& field : ranking.fields)
-            for (NeedOffer const& one : field.offer.needs)
-                high = high || (one.need == 0 && one.credits > 0.0f);
-        return high;
-    };
-    Ranking low;
-    Ranking later;
-    Ranking horde;
-    Ranking none;
-    bool const lowRanked = ranked(10, 0, &deadly, low);
-    Check(
-        !lowRanked && low.noField.size() == 1 && low.noField[0].need == 0 && low.noField[0].why == NoField::TooRisky &&
-            !low.deadly.empty(),
-        "deadly ground: the field of targets on it is not offered at level 10, listed too risky, its centres counted");
-    Check(ranked(20, 0, &deadly, later) && later.deadly.empty(),
-          "deadly ground: the same field ten levels later is offered");
-    Check(ranked(10, 1, &deadly, horde) && ranked(10, 0, nullptr, none),
-          "deadly ground: the same field for the other side, and without a danger store (no level rule), is offered");
-    Ranked const* above = FindField(low, FieldCellKey(MAP_A, 5, 5));
-    Check(above && Near(above->riskFactor, 1.0), "targets 5 levels above on quiet ground: ranked at full value");
+    index.quests = {quest(70, 340, 10, 72), quest(71, 341, 10, 0),  quest(72, 340, 10, 0),  quest(73, 341, 10, 74),
+                    quest(74, 341, 16, 0),  quest(75, 341, 10, 76), quest(76, 341, 10, 77), quest(77, 341, 10, 0)};
+    Pricing pricing;
+    pricing.level = 10;
+    float const plain = QuestWorth(*index.Find(71), pricing, index);
+    Check(plain > 0.0f && Near(QuestWorth(*index.Find(70), pricing, index), 1.25 * plain) &&
+              Near(QuestWorth(*index.Find(73), pricing, index), plain) &&
+              Near(QuestWorth(*index.Find(75), pricing, index), 1.25 * plain),
+          "QS5: an opener adds a quarter of its yellow follow-up's own worth; a red follow-up adds nothing; the "
+          "follow-up's own follow-up adds nothing to the opener");
+    // A follow-up the bot can never work adds nothing: one for another class, one for another race, a group quest
+    std::uint32_t constexpr HUMAN = 1;
+    std::uint32_t constexpr WARRIOR = 1;
+    std::uint32_t constexpr ROGUE = 4;
+    QuestRecord classOnly = quest(79, 341, 10, 0);
+    classOnly.classMask = 1u << (WARRIOR - 1);
+    QuestRecord raceOnly = quest(81, 341, 10, 0);
+    raceOnly.raceMask = 1u << (2 - 1);  // orc
+    QuestRecord group = quest(83, 341, 10, 0);
+    group.flags = Take::GROUP_FLAGS;
+    QuestIndex barred;
+    barred.quests = {quest(78, 341, 10, 79), classOnly, quest(80, 341, 10, 81), raceOnly,
+                     quest(82, 341, 10, 83), group};
+    Pricing rogue = pricing;
+    rogue.race = HUMAN;
+    rogue.cls = ROGUE;
+    Pricing warrior = rogue;
+    warrior.cls = WARRIOR;
+    Check(Near(QuestWorth(*barred.Find(78), rogue, barred), plain) &&
+              Near(QuestWorth(*barred.Find(78), warrior, barred), 1.25 * plain) &&
+              Near(QuestWorth(*barred.Find(80), rogue, barred), plain) &&
+              Near(QuestWorth(*barred.Find(82), rogue, barred), plain),
+          "QS5: a follow-up for another class or race, or a group quest, adds nothing to its opener");
 }
 
-// Explore and talk need no field; a refused quest gives no need; a ready quest is a hand-in at its ender
+// QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
+// may lift an orange quest above an equal green one; it adds at most 1 - the side colour share of the quest's own worth
+// as a yellow quest, so no gain lifts an orange quest above an equal yellow one
+void UpgradeWorth()
+{
+    QuestIndex index;
+    auto const quest = [](std::uint32_t id, std::uint32_t creature, std::int32_t level)
+    {
+        QuestRecord record = MakeQuest(id, 900, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        record.level = level;
+        return record;
+    };
+    // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
+    index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
+    constexpr std::uint32_t COPPER = 3000;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}, {88, COPPER}};
+    Pricing plain;
+    plain.level = 10;
+    Pricing pricing = plain;
+    pricing.upgrades = upgrades;
+    float const item = static_cast<float>(COPPER) * pricing.weights.copper;
+    auto const atLeast = [](float a, float b) { return a >= b - 1e-4f * std::max(1.0f, std::fabs(b)); };
+    auto const worth = [&index](std::uint32_t id, Pricing const& with)
+    { return QuestWorth(*index.Find(id), with, index); };
+    float const cap = 1.0f - Take::SIDE_COLOUR_SHARE;
+    Check(Near(worth(86, pricing), worth(86, plain)) &&
+              Near(worth(87, pricing) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, pricing) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
+          "QS5: an upgrade adds its copper at the copper weight, by the quest's colour, the same for orange quests of "
+          "two levels (no level factor); a quest without one is unchanged");
+    Check(item > cap * worth(85, plain) && Near(worth(85, pricing), (1.0f + cap) * worth(85, plain)),
+          "QS5: a yellow quest's upgrade adds at most 1 - the side colour share of its own worth");
+    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, pricing),
+          "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
+    // A very large gain: the orange quest rises to its own size as a yellow quest and no further, so it stays below
+    // (88: two levels above, a smaller size) or at (86 as orange's size) an equal yellow quest
+    Pricing huge = plain;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
+    huge.upgrades = hugeUpgrades;
+    float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
+    Check(Near(worth(87, huge), orangeSize) && atLeast(worth(85, plain), worth(87, huge)) &&
+              atLeast(worth(86, plain), worth(88, huge)),
+          "QS5: an orange quest's upgrade, however large, lifts it to a yellow quest of its size and not above an "
+          "equal yellow quest");
+}
+
+// The log's needs by kind: a refused quest gives no need; a ready quest is a hand-in at its ender
 void Kinds()
 {
     constexpr std::uint32_t TALKER = 720;
     constexpr std::uint32_t ENDER = 721;
-    std::vector<FieldSpawn> spawns;
-    spawns.push_back(MakeSpawn(FieldKind::Creature, TALKER, MAP_A, Mid(0), Mid(0), 20, 20, false, 300));
-    spawns.push_back(MakeSpawn(FieldKind::Creature, ENDER, MAP_A, Mid(1), Mid(1), 20, 20, false, 300));
     QuestObjective talk = MakeObjective(ObjectiveKind::Kill, TALKER, 1, 0);
     talk.talk.how = TalkHow::Select;
     talk.talk.friendlyTo = TEAM_BOTH;
@@ -1055,30 +691,6 @@ void Kinds()
               needs[2].sources[0].entry == ENDER && needs[2].seconds == Circuit::TURNIN_SECONDS &&
               Near(needs[2].worthPerCredit, 300.0 * 0.5),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its ender");
-    FieldAsk ask;
-    ask.x = Mid(0);
-    ask.y = Mid(0);
-    ask.level = 20;
-    ask.stayMinutes = 5.0f;
-    Ranking const ranking = TopFields(FieldMap::Build(spawns), needs, ask);
-    Check(ranking.noField.size() == 2 && ranking.noField[0].why == NoField::Fieldless &&
-              ranking.noField[1].why == NoField::Fieldless && !ranking.fields.empty() &&
-              ranking.fields[0].offer.needs.size() == 1 && ranking.fields[0].offer.needs[0].need == 2 &&
-              Near(ranking.fields[0].offer.needs[0].credits, 1.0),
-          "explore and talk need no field; the hand-in's field holds its ender");
-    FieldAsk low = ask;
-    low.level = 1;
-    Ranking const lowRanking = TopFields(FieldMap::Build(spawns), needs, low);
-    Check(lowRanking.noField.size() == 2 && !lowRanking.fields.empty() &&
-              lowRanking.fields[0].offer.needs.size() == 1 && lowRanking.fields[0].offer.needs[0].need == 2 &&
-              Near(lowRanking.fields[0].offer.needs[0].credits, 1.0),
-          "the hand-in's ender 19 levels above the bot: a friendly creature, its field still ranked");
-    std::array<std::uint32_t, 1> const maps = {MAP_A};
-    std::array<std::uint32_t, 1> const otherMaps = {MAP_B};
-    FieldMap const map = FieldMap::Build(spawns);
-    Check(!MapGap(map, needs[2], maps) && MapGap(map, needs[2], otherMaps) == NoField::OtherMap &&
-              MapGap(map, needs[0], maps) == NoField::Fieldless,
-          "the census's gap: a field on the quest's map, another map, none needed");
 }
 
 // WQ17b: a quest's worth by step: the take 10 %, the credits 40 % spread over them, the hand-in 50 %; a quest without
@@ -1116,54 +728,8 @@ void Steps()
           "steps: the take 100 at the giver");
 }
 
-// WQ17b, the replay's moments 22 and 29: a level-26 rare alone in a cell beside a level-12 field does not close it.
-// QS16b: the level is no risk of its own (the ground is awareness's), so the rare adds nothing and a camp of level-20
-// elites beside the field weighs by its elite share alone
-void LoneRare()
-{
-    constexpr std::uint32_t BOAR = 330;  // needed, level 11-12
-    constexpr std::uint32_t WOLF = 331;  // ordinary hostiles around
-    constexpr std::uint32_t RARE = 332;
-    constexpr std::uint32_t GUARD = 333;
-    std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, BOAR, 0, 0, 6, 11, 12, 300);
-    AddSpawns(spawns, WOLF, -1, 0, 5, 10, 12, 300);
-    AddSpawns(spawns, WOLF, 0, -1, 5, 10, 12, 300);
-    AddSpawns(spawns, RARE, 1, 1, 1, 26, 26, 0);
-    QuestIndex const index =
-        FixedIndex({MakeQuest(95, 800, {MakeObjective(ObjectiveKind::Kill, BOAR, 10, 0)})}, SourceGather{});
-    std::vector<QuestSlot> const log = {{95, 0, {}}};
-    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
-    FieldAsk ask;
-    ask.x = Mid(0);
-    ask.y = Mid(0);
-    ask.level = 12;
-    ask.stayMinutes = 5.0f;
-    std::uint64_t const centre = FieldCellKey(MAP_A, 0, 0);
-    FieldMap const lone = FieldMap::Build(spawns);
-    Offer const open = FieldOffer(lone, needs, centre, ask);
-    Check(
-        open.risk.levelsAbove == 0.0f && open.risk.eliteShare == 0.0f && FindField(TopFields(lone, needs, ask), centre),
-        "a level-26 rare alone beside a level-12 field: the field open at no risk");
-    std::vector<FieldSpawn> camp = spawns;
-    for (std::pair<std::int32_t, std::int32_t> const& cell :
-         {std::make_pair(1, 0), std::make_pair(1, -1), std::make_pair(0, 1)})
-    {
-        std::size_t const first = camp.size();
-        AddSpawns(camp, GUARD, cell.first, cell.second, 5, 20, 20, 300);
-        for (std::size_t i = first; i < camp.size(); ++i)
-            camp[i].elite = true;
-    }
-    FieldMap const guarded = FieldMap::Build(camp);
-    Offer const closed = FieldOffer(guarded, needs, centre, ask);
-    Ranked const* camped = FindField(TopFields(guarded, needs, ask), centre);
-    Check(closed.risk.levelsAbove == 0.0f && Near(closed.risk.eliteShare, 15.0 / 32.0) && camped &&
-              Near(camped->riskFactor, 1.0 / (1.0 + 15.0 / 32.0)),
-          "a camp of fifteen level-20 elites beside the field: ranked at its elite share, no level term");
-}
-
-// WQ17b: an explore with a place in the index gets a field there and no gap, one without stays a named gap; the takes
-// are the quests given near the bot that the rules allow, at their givers
+// WQ17b: an explore with a place in the index gives a need that carries it, one without a need without a place; the
+// takes are the quests given near the bot that the rules allow, at their givers
 void PlacesAndTakes()
 {
     QuestObjective placedExplore = MakeObjective(ObjectiveKind::Explore, 4003, 0, POI_NONE);
@@ -1179,23 +745,8 @@ void PlacesAndTakes()
                    SourceGather{});
     std::vector<QuestSlot> const log = {{100, 0, {}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
-    std::vector<FieldSpawn> spawns;
-    AddSpawns(spawns, 340, 3, 3, 2, 5, 5, 300);
-    FieldMap const map = FieldMap::Build(spawns);
-    FieldAsk ask;
-    ask.x = Mid(2);
-    ask.y = Mid(2);
-    ask.level = 5;
-    ask.stayMinutes = 5.0f;
-    Ranking const ranking = TopFields(map, needs, ask);
-    std::array<std::uint32_t, 1> const maps = {MAP_A};
-    Check(needs.size() == 2 && needs[0].places.size() == 1 && needs[1].places.empty() && UsesPlaces(map, needs[0]) &&
-              !ranking.fields.empty() && ranking.fields[0].offer.needs.size() == 1 &&
-              ranking.fields[0].offer.needs[0].need == 0 && Near(ranking.fields[0].offer.needs[0].credits, 1.0) &&
-              ranking.noField.size() == 1 && ranking.noField[0].need == 1 &&
-              ranking.noField[0].why == NoField::Fieldless && !MapGap(map, needs[0], maps) &&
-              MapGap(map, needs[1], maps) == NoField::Fieldless,
-          "an explore with a place: a field there, no gap; one without a place: a named gap");
+    Check(needs.size() == 2 && needs[0].places.size() == 1 && needs[1].places.empty(),
+          "places: an explore with a place in the index carries it, one without has none");
 
     QuestGather gather;
     QuestRecord high = MakeQuest(111, 400, {});
@@ -1234,17 +785,11 @@ void PlacesAndTakes()
               Near(takes[0].worthPerCredit, 40.0),
           "takes: of the quests given near the bot the one the rules allow (not too low, in the log or elite)");
 
-    // WQ18b part 3 (fault F5): the far takes. Forty givers in a row, a hundred yards apart, one quest each
+    // Forty givers in a row, a hundred yards apart, one quest each: only the one within the radius is a candidate
     QuestGather wide;
-    std::vector<std::uint32_t> nearest;
     for (std::uint32_t i = 0; i < 40; ++i)
     {
-        QuestRecord quest = MakeQuest(200 + i, 400, {});
-        if (i == 5)
-            quest.minLevel = 30;  // refused: the next giver's quest takes its turn
-        else if (i >= 1 && nearest.size() < FAR_TAKES)
-            nearest.push_back(200 + i);
-        wide.quests.push_back(quest);
+        wide.quests.push_back(MakeQuest(200 + i, 400, {}));
         QuestPlace place = near;
         place.x = Mid(0) + 100.0f * static_cast<float>(i + 1);
         place.entry = 800 + i;
@@ -1252,45 +797,12 @@ void PlacesAndTakes()
         wide.relations.push_back({200 + i, 800 + i, false, false});
     }
     QuestIndex const row = QuestIndex::Build(wide);
-    std::vector<std::uint32_t> const rowAnswer = TakeFixture::Answer(row, HUMAN, 1, 10, {}, {});
-    Take::Facts roamer = facts;
-    roamer.inLog = {};
-    roamer.takeable = rowAnswer;
-    std::vector<std::uint32_t> const close = TakeCandidates(row, MAP_A, Mid(0), Mid(0), 150.0f);
-    std::vector<std::uint32_t> const far =
-        FarTakeCandidates(row, roamer, MAP_A, Mid(0), Mid(0), 150.0f, close, Pricing{});
-    // From 2000 yd before the row: its first ten givers lie within reach, none within the near radius
-    std::vector<std::uint32_t> const reached =
-        FarTakeCandidates(row, roamer, MAP_A, Mid(0) - 2000.0f, Mid(0), 150.0f, {}, Pricing{});
-    Check(close == std::vector<std::uint32_t>{200} && far.size() == FAR_TAKES && far == nearest && far.back() == 225 &&
-              reached == std::vector<std::uint32_t>{200, 201, 202, 203, 204, 206, 207, 208, 209},
-          "far takes: beyond the near radius the quests of the nearest givers within reach that the rules allow, at "
-          "most FAR_TAKES, none of the near ones (mutants: no count limit, no reach)");
-
-    // One far giver place with more quests than the cap: the count stops inside the place too (WQL5b review L9)
-    QuestGather crowded;
-    for (std::uint32_t i = 0; i < FAR_TAKES + 2; ++i)
-    {
-        crowded.quests.push_back(MakeQuest(300 + i, 400, {}));
-        crowded.relations.push_back({300 + i, 900, false, false});
-    }
-    QuestPlace hub = near;
-    hub.x = Mid(0) + 500.0f;
-    hub.entry = 900;
-    crowded.places.push_back(hub);
-    QuestIndex const busy = QuestIndex::Build(crowded);
-    std::vector<std::uint32_t> const busyAnswer = TakeFixture::Answer(busy, HUMAN, 1, 10, {}, {});
-    Take::Facts busyRoamer = roamer;
-    busyRoamer.takeable = busyAnswer;
-    std::vector<std::uint32_t> const capped =
-        FarTakeCandidates(busy, busyRoamer, MAP_A, Mid(0), Mid(0), 150.0f, {}, Pricing{});
-    Check(capped.size() == FAR_TAKES,
-          "far takes: a far place that gives more quests than FAR_TAKES gives at most FAR_TAKES (mutant: the cap "
-          "inside a place removed)");
+    Check(TakeCandidates(row, MAP_A, Mid(0), Mid(0), 150.0f) == std::vector<std::uint32_t>{200},
+          "take candidates: of givers a hundred yards apart only the one within the radius");
 }
 
 // WQ17b: the generated worlds again (their own stream of the seed) with givers, the take rules' fields and objective
-// places added: the shares, the takes, the places and ordinary hostiles over every log
+// places added: the shares and the takes over every log
 // WQ38, WQ34: a quest on the list of impossible quests gives no objective need; an elite, group or dungeon quest gives
 // a lone bot none and a party all of them; a ready quest of any of them gives its hand-in. A given-up quest gives none,
 // its ready hand-in neither (a failed hand-in is a give-up: no trip back to the ender)
@@ -1356,16 +868,12 @@ void GeneratedSteps(std::uint32_t seed)
     Invariant handIn{"a ready quest's hand-in is worth more than one of its credits was"};
     Invariant takeLog{"a quest in the log gives no take"};
     Invariant takeRule{"a quest Take::May refuses gives no need, one it allows with a giver on the map exactly one"};
-    Invariant noGap{"a need with a place in the index is never returned as a gap"};
-    Invariant ordinary{"more ordinary hostiles of a level the bot can fight never close a field"};
     std::size_t takeCount = 0;
     std::size_t refusedCount = 0;
-    std::size_t placedCount = 0;
-    std::size_t grownCount = 0;
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
     {
         World w = Generate(gen);
-        int const level = w.ask.level;
+        int const level = w.level;
         for (QuestRecord& quest : w.index.quests)
         {
             for (int g = gen.Int(0, 2); g > 0; --g)
@@ -1425,10 +933,10 @@ void GeneratedSteps(std::uint32_t seed)
         }
         candidates.push_back(UNKNOWN_QUEST);
         std::vector<std::uint32_t> const answer =
-            TakeFixture::Answer(w.index, w.team ? ORC : HUMAN, 1, w.ask.level, rewarded, inLog);
+            TakeFixture::Answer(w.index, w.team ? ORC : HUMAN, 1, w.level, rewarded, inLog);
         Take::Facts facts;
         facts.race = w.team ? ORC : HUMAN;
-        facts.level = w.ask.level;
+        facts.level = w.level;
         facts.eliteGroup = gen.Chance(0.5f);
         facts.rewarded = rewarded;
         facts.inLog = inLog;
@@ -1436,7 +944,7 @@ void GeneratedSteps(std::uint32_t seed)
         facts.takeable = answer;
         Take::Facts strict = facts;
         strict.eliteGroup = false;
-        std::vector<Need> const takes = TakeNeeds(w.index, facts, w.ask.mapId, candidates, pricing);
+        std::vector<Need> const takes = TakeNeeds(w.index, facts, w.mapId, candidates, pricing);
         takeCount += takes.size();
 
         for (QuestRecord const& quest : w.index.quests)
@@ -1448,8 +956,7 @@ void GeneratedSteps(std::uint32_t seed)
             for (std::uint32_t const at : quest.givers)
             {
                 QuestPlace const& place = w.index.places[at];
-                giver =
-                    giver || (place.mapId == w.ask.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)));
+                giver = giver || (place.mapId == w.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)));
             }
             std::optional<Take::Reason> const why = Take::May(quest, strict);
             refusedCount += why ? 1 : 0;
@@ -1480,55 +987,9 @@ void GeneratedSteps(std::uint32_t seed)
             if (worth > 0.0f && !credits.empty() && handIns.size() == 1)
                 handIn.Note(handIns[0].worthPerCredit > most, logIndex, "quest " + std::to_string(quest.id));
         }
-
-        std::vector<Need> needs = Needs(w.index, w.log, w.team, pricing, PARTY);
-        needs.insert(needs.end(), takes.begin(), takes.end());
-        Ranking const ranking = TopFields(w.map, needs, w.ask);
-        for (std::uint32_t i = 0; i < needs.size(); ++i)
-        {
-            if (needs[i].places.empty())
-                continue;
-            placedCount += UsesPlaces(w.map, needs[i]) ? 1 : 0;
-            bool ok = !MapGap(w.map, needs[i], {});
-            for (Missing const& m : ranking.noField)
-                ok = ok && (m.need != i ||
-                            (m.why != NoField::NoSource && m.why != NoField::NoSpawn && m.why != NoField::Fieldless));
-            noGap.Note(ok, logIndex, "need " + std::to_string(i) + " of quest " + std::to_string(needs[i].quest));
-        }
-
-        // Ordinary hostiles: new creatures, not elite, at levels up to the one the field is judged by (or the bot's),
-        // in the field's nine cells
-        for (std::size_t f = 0; f < ranking.fields.size() && f < 3; ++f)
-        {
-            Ranked const& field = ranking.fields[f];
-            std::uint64_t const centre = field.offer.centre;
-            int const top = std::clamp(
-                static_cast<int>(std::floor(static_cast<float>(level) + field.offer.risk.levelsAbove)), 1, 250);
-            std::vector<FieldSpawn> more = w.spawns;
-            for (int k = gen.Int(1, 12); k > 0; --k)
-            {
-                float const x = (static_cast<float>(FieldCellXOf(centre) + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) *
-                                FIELD_CELL_YARDS;
-                float const y = (static_cast<float>(FieldCellYOf(centre) + gen.Int(-1, 1)) + gen.Real(0.01f, 0.99f)) *
-                                FIELD_CELL_YARDS;
-                std::uint8_t const low = static_cast<std::uint8_t>(gen.Int(1, top));
-                more.push_back(MakeSpawn(FieldKind::Creature, FIRST_ORDINARY + static_cast<std::uint32_t>(k),
-                                         FieldMapOf(centre), x, y, low, static_cast<std::uint8_t>(low + gen.Int(0, 3)),
-                                         true, static_cast<std::uint32_t>(gen.Int(30, 900))));
-            }
-            FieldMap const bigger = FieldMap::Build(more);
-            Offer const after = FieldOffer(bigger, needs, centre, w.ask);
-            float const was = Weighted(field.offer.risk, w.ask);
-            float const now = Weighted(after.risk, w.ask);
-            ordinary.Note(now <= was + SLACK && now <= Goals::RISK_REFUSE &&
-                              FindField(TopFields(bigger, needs, w.ask), centre) != nullptr,
-                          logIndex, "field " + std::to_string(centre));
-            ++grownCount;
-        }
     }
-    std::printf("steps seed=%u logs=%zu takes=%zu refused takes=%zu needs at places=%zu grown fields=%zu\n", seed, LOGS,
-                takeCount, refusedCount, placedCount, grownCount);
-    for (Invariant const* inv : {&sums, &handIn, &takeLog, &takeRule, &noGap, &ordinary})
+    std::printf("steps seed=%u logs=%zu takes=%zu refused takes=%zu\n", seed, LOGS, takeCount, refusedCount);
+    for (Invariant const* inv : {&sums, &handIn, &takeLog, &takeRule})
     {
         std::printf("  %s: %u checks\n", inv->name, inv->checked);
         std::string what = std::string(inv->name) + ": " + std::to_string(inv->checked) + " checks";
@@ -1731,12 +1192,12 @@ int main(int argc, char** argv)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     MomentTen();
     TwoSources();
-    DeadlyGround();
     Colours();
+    ChainWorth();
+    UpgradeWorth();
     Kinds();
     GeneratedLogs(seed);
     Steps();
-    LoneRare();
     PlacesAndTakes();
     ListedAndAlone();
     GeneratedSteps(seed);

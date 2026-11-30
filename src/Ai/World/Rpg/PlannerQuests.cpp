@@ -616,7 +616,7 @@ void GatherSources(SourceGather& sources)
 
 // World thread only: copies the quest templates, relations, POIs, area triggers and the spawns of givers, enders and
 // kill or object targets (GM commands change these stores at runtime), so the worker reads only this copy. WT33b: each
-// POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the field map
+// POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the node targets
 QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& fields)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherQuests");
@@ -834,7 +834,6 @@ CircuitData CircuitDataNow()
     data.quests = QuestsReady() ? Quests() : nullptr;
     data.stats = QuestStats();
     data.crowding = Crowding();
-    data.fields = FieldsReady() ? Fields() : nullptr;
     data.nodes = Nodes();
     return data;
 }
@@ -909,7 +908,6 @@ void StartQuestIndex()
     // dropped after the gather: the index carries them
     std::shared_ptr<QuestGather> input;
     auto fieldSpawns = std::make_shared<std::vector<FieldSpawn>>();  // WQ13: apart from `input`, which a worker moves
-    FieldMapGatherStarted();
     {
         QuestPoiZStore floors;
         floors.Load();
@@ -988,8 +986,8 @@ void StartQuestIndex()
         questState.store(QuestIndexState::Failed, std::memory_order_release);
         LOG_ERROR("server.loading", "Quest index: the planner pool is not running; no quest index");
     }
-    // WQ13: the field map's own build, posted after the quest index's so that one's ready time stays as it was
-    PostFieldMapBuild(std::move(fieldSpawns), gatherMs);
+    // QS23: the node targets' build, posted after the quest index's so that one's ready time stays as it was
+    PostNodeTargetsBuild(std::move(fieldSpawns));
     LoadQuestStats();
 }
 

@@ -11,35 +11,17 @@
 // need is credited above its count left, no kind above its supply, the stay is never exceeded, and the input's row
 // order changes nothing. The hand-built cases are worked by hand.
 //
-// From quest-fields-selftest.cpp, carried over: zeroField, zeroNeed, finite, spawnsUp, same, covered, sorted, walkUp,
-// refuse, noGap (in `covered`), MomentTen, TwoSources, DeadlyGround, Kinds, PlacesAndTakes (its places, now by key,
-// and a take). Going with the cells (QS27 deletes them): `ordinary`, LoneRare and every risk part (a node has no
-// summary of hostiles: the danger is awareness's), the radius of MomentTen and the far takes of PlacesAndTakes (no
-// near and far: a node the search prices is a candidate). Staying there, their code unchanged: emptyLog, perQuest,
-// needShape, Colours, Steps, sums, handIn, takeLog, takeRule, ListedAndAlone, KillWorth, WideNeeds (they prove
-// QuestFields::Needs, the takes and KillValues).
+// The needs, the takes and KillValues themselves are quest-fields-selftest.cpp's.
 //
 // Part 2, NodeRoute.h: the route's steps, one search each, the order on its node, at hand, the gap. Generated routes
 // (quests, a log and the takes over a grid of nodes that hold the spawns within reach; the seed is the given one with
 // ROUTE_SALT's bits flipped) are replayed stop by stop with the log as the plan expects it (Route::Advance), and each
 // stop is asked again of the node offered alone with the harness's own questions.
-// From quest-route-selftest.cpp, carried over: work (with the credits half of `risk`), same, shut, reach (a node
-// within the bound), giver, atHand (150 yd at run speed), longer, closing, cells (now nodes), rise, bounds, sums,
-// bags, none, prefix; farOnly as FarNodeAndUnreached (a far node within the bound routes), refused as `unreached`
-// once (`gaps` and FarNodeAndUnreached); FieldThenHandIn, ClosedAndEmpty, HandInHere, HandInBeside (the bound now
-// beyond 150 yd), ItemsPreferHandIn, ItemsPreferFinishing, ValleyOrHub, ChainOpener, UpgradeReward (their routes;
-// their pricing checks stay there). New: searches (at most one per step), best (each stop is the harness's own
-// choice among all nodes), TieByNode, MemberTakenOnce, FailedSearch. Going with
-// the cells (QS27 deletes them): `risk`'s risk half (a node has no summary of hostiles: the danger is awareness's),
-// `budget`, `nearFirst`, `plain` and FarField (there is no near and far and no walk budget: a node the search prices
-// is a candidate), FieldThenHandIn's thinning and `thin` (the listers' thinning, QS24d's).
 //
 // Part 3 (QS24c), GoalRoute.h's build on nodes as Goals::PlanGoals calls it, the search the job's (PlannerRouteCost.h's
-// NodeSearch). From quest-route-selftest.cpp, carried over: GoalRoutes (carried, twice, shut, held, owner, searches; on
-// the generated routes' worlds, the bot sometimes mounted), GoalRouteTakes (the parts are the node build's six, the
-// meter's counts), the goals' half of ItemsPreferHandIn (GoalItems). Going with the cells: GoalRouteTakes' risk of the
-// first stop (a node has no risk) and `searches`' cap (the route bounds its own searches). New: AtHandMounted (the
-// ender at place at the speed the search walks), FailedSearch's later step (the stops before it stay).
+// NodeSearch): GoalRoutes' invariants on the generated routes' worlds (the bot sometimes mounted), GoalRouteTakes (the
+// parts are the node build's six, the meter's counts), GoalItems, AtHandMounted (the ender at place at the speed the
+// search walks) and a failed later step (the stops before it stay).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/node-route-selftest.cpp
@@ -1844,7 +1826,7 @@ void ValleyOrHub()
 }
 
 // QS5 (d): two equal yellow quests at two nodes equally far, one opening a yellow follow-up: the opener's node comes
-// first (the pricing's checks stay in quest-route-selftest)
+// first (the pricing's checks are quest-fields-selftest.cpp's)
 void ChainOpener()
 {
     Fixed f;
@@ -2167,7 +2149,7 @@ LootRow MakeLoot(std::uint32_t lootId, std::uint32_t item, float percent)
     return row;
 }
 
-// quest-route-selftest's made-up world on nodes: creatures and objects around their homes, friendly NPCs at theirs,
+// A made-up world on nodes: creatures and objects around their homes, friendly NPCs at theirs,
 // quests with givers and enders at the NPCs, a log (empty in some worlds), the takes the rules allow, a bot (in some
 // worlds at the ender of a ready quest), closed squares in some, deadly ground in some, and the route's tuning values
 // at their defaults or varied
@@ -2905,7 +2887,7 @@ void GoalRouteTakes()
         "candidates\n",
         meter.takes, meter.searches, meter.listed, meter.priced, meter.offers, meter.candidates);
     Check(names == parts && meter.takes == 1 && meter.searches == plan.route.walkCalls && meter.searches >= 2 &&
-              meter.offers > 0 && plan.route.unreached.empty() && plan.route.gaps == 0 && plan.route.capped == 0,
+              meter.offers > 0 && plan.route.unreached.empty(),
           "goals: the build's six parts reported once each; the meter counts its searches, offers and the take asked");
 
     Goals::Situation gaveUp = situation;
@@ -3055,8 +3037,8 @@ void GoalRoutes(std::uint32_t seed)
         "goals: a bot held on the circuit is offered no route: its options are those of a situation without one"};
     Invariant owner{"goals: a route is offered as the route's option when it has an order, and only then"};
     Invariant searches{
-        "goals: each step searched once by the job's search; the gap and the deadly nodes are the "
-        "route's; no cap and no take without a giver grid"};
+        "goals: each step searched once by the job's search; the deadly nodes are the route's; no take "
+        "without a giver grid"};
     std::size_t routes = 0;
     std::size_t mounted = 0;
     std::size_t skipped = 0;
@@ -3117,8 +3099,7 @@ void GoalRoutes(std::uint32_t seed)
         routes += route.orders.empty() ? 0 : 1;
         gapCount += route.unreached.size();
         searches.Note(route.walkCalls == job.calls && job.calls == direct.calls && meter.searches == job.calls &&
-                          route.gaps == route.unreached.size() && route.deadlyFields == meter.deadlyNodes &&
-                          route.capped == 0 && meter.takes == 0,
+                          route.deadlyFields == meter.deadlyNodes && meter.takes == 0,
                       w, text);
 
         JobSearch again{NodeSearch(world.graph, bot.route, {})};

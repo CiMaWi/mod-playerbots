@@ -1098,7 +1098,7 @@ public:
 
     // `playerbots route way <bot> <x> <y> <z> [allowance]` (tests, questing WQ20): a way to that point of the bot's
     // map; on the walk the executor works what the log needs within `allowance` yards of the way (default the user's
-    // median detour, as Planner::Route::ALLOWANCE_YARDS; 0: the place's field only), the end the arrival
+    // median detour, as Planner::Route::ALLOWANCE_YARDS; 0: the place only), the end the arrival
     // (NewRpgInternal::StartWayOrder); the world-log rows are Status order 5 0 and, at its end, QuestOrder way:<end>.
     // It rides on the field order's fields: place "way", minutes the allowance
     static bool HandleRouteWayCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y, float z,

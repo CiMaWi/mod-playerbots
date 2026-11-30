@@ -21,12 +21,12 @@
 #include <vector>
 
 #include "BridgeGoals.h"
-#include "FieldMap.h"
 #include "GatherRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
+#include "QuestOrderTypes.h"
 #include "SkillPathTypes.h"
 #include "StatusEndRules.h"
 
@@ -633,8 +633,9 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 
 // A route's own key is blocked only when its orders end in place (questing WQ42, EndInPlace; WQ18a, WQ.43 point 6):
 // what a route remembers is the cell of an order that ended dry, a block in the same list under a key of its own kind.
-// The tag is bit 63, which no other key sets: FieldMap.h's cell key holds the map in bits 48 to 63 and the game's map
-// ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing above bit 32
+// The tag is bit 63, which no other key sets: the square's key (FieldCellKeyAt) holds the map in bits 48 to 63 and
+// the game's map ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing
+// above bit 32
 constexpr std::uint64_t CELL_KEY = 1ULL << 63;
 static_assert(static_cast<std::uint64_t>(Executor::Route) < 128);
 
@@ -647,7 +648,7 @@ inline bool IsCellBlock(std::uint64_t key) { return (key & CELL_KEY) != 0; }
 inline std::uint64_t CellOfBlock(std::uint64_t key) { return key & ~CELL_KEY; }
 
 // The cell is closed to the bot: one of the closed cells or a neighbour of one, as the route's build leaves them out
-// (Route::Detail::NearClosed; tests/quest-route-selftest.cpp holds the two together)
+// (Route::Detail::NearClosed; tests/node-route-selftest.cpp holds the two together)
 inline bool CellClosed(std::span<std::uint64_t const> closed, std::uint64_t cell)
 {
     return std::any_of(closed.begin(), closed.end(),

@@ -523,7 +523,7 @@ struct Situation
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
     RoutePlan const* route{nullptr};         // PlanGoals builds it (its build function); a harness hands one in
-    std::vector<std::uint64_t> closedCells;  // FieldMap.h's keys of the cells closed to the bot (a dry order)
+    std::vector<std::uint64_t> closedCells;  // FieldCellKeyAt's keys of the squares closed to the bot (a dry order)
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests
@@ -672,23 +672,19 @@ struct RiskInput
     float enemyShare{0.0f};
 };
 
-// The quest route beside the circuit (questing WQ18a): QuestRoute.h's plan as a plan of goals carries it, plain data
-// (QuestRoute.h includes this header, so GoalRoute.h makes the one from the other). Its orders in walk order; none:
-// no route, and the circuit plans as before
+// The quest route beside the circuit (questing WQ18a): NodeRoute.h's plan as a plan of goals carries it, plain data
+// (GoalRoute.h makes the one from the other). Its orders in walk order; none: no route, and the circuit plans as before
 struct RoutePlan
 {
     std::vector<QuestOrder> orders;
     float worth{0.0f};              // the stops' worth, in the circuit's value units
     float minutes{0.0f};            // the walks and the stays
-    RiskInput risk;                 // of the first stop's field (the cells' build); none on nodes (QS24c, DP.23)
-    std::uint32_t walkCalls{0};     // the route searches it asked (on nodes: one per step)
-    std::uint32_t gaps{0};          // far fields the search found no way to; on nodes the needs `unreached` holds
-    std::uint32_t capped{0};        // needs whose far fields the job's searches left unpriced (none on nodes)
-    std::uint32_t deadlyFields{0};  // QS16b: field centres (on nodes: nodes) priced with a needed row on deadly ground
-    // Questing-2 QS24c: the gap `unreached` of the route on nodes (NodeRoute::Plan): the open needs that are not wide
-    // and that no node holds, each quest and objective once, with its count left; empty for the cells' build
+    std::uint32_t walkCalls{0};     // the route searches it asked (one per step)
+    std::uint32_t deadlyFields{0};  // QS16b: nodes priced with a needed row on deadly ground
+    // Questing-2 QS24c: the route's gap (NodeRoute::Plan): the open needs that are not wide and that no node holds,
+    // each quest and objective once, with its count left
     std::vector<QuestOrderNeed> unreached;
-    bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route on nodes
+    bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route
     bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
 };
 
@@ -1172,13 +1168,13 @@ private:
         Option option;
         option.kind = GoalKind::Quest;
         option.targetType = TargetType::Route;
-        // An order on a node has its point's height (questing-2 QS24c); a cell's has none: the bot's
+        // An order on a node has its point's height (questing-2 QS24c); one without a node has none: the bot's
         option.place = {first.mapId, first.x, first.y, first.node ? first.z : _bot.position.z};
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
         std::size_t const before = _options.size();
-        Add(std::move(option), route->risk);
+        Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
     }
 
