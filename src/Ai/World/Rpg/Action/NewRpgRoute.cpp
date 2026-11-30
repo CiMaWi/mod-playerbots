@@ -603,6 +603,20 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
             [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
         return rows.link ? rows.link->pathLength : -1.0f;
     };
+    // The piece in hand's walked yards on a held walk link: its stored points from the bot onward (pathing G509,
+    // TravelLegs::StoredYardsLeft); -1 (straight) off the graph or on a link without points
+    auto const pieceYards =
+        [&graph](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to, TravelRoute::Point const& bot)
+    {
+        if (from.node == TravelLegs::NO_NODE || to.node == TravelLegs::NO_NODE)
+            return -1.0f;
+        TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
+            [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
+        if (!rows.link)
+            return -1.0f;
+        std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
+        return points.empty() ? -1.0f : TravelLegs::StoredYardsLeft(points, rows.reversed, bot, graph.GetNode(to.node));
+    };
     // The record's refused walks off the graph (TravelRoute::Refusals), read at the first ask that needs them
     std::optional<TravelRoute::Refusals> refusals;
     auto const refused = [&](TravelRoute::Point const& from, TravelRoute::Point const& to)
@@ -615,9 +629,10 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         }
         return refusals->AvoidsWalk(from, to);
     };
-    if (std::optional<TravelLegs::ShortcutAsk> const ask = TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards))
+    if (std::optional<TravelLegs::ShortcutAsk> const ask =
+            TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards, pieceYards))
     {
-        float const rest = TravelLegs::RouteRestYards(trip, at, GraphNodeAt, knownYards);
+        float const rest = TravelLegs::RouteRestYards(trip, at, GraphNodeAt, knownYards, pieceYards);
         std::optional<float> walked;
         if (!refused(trip.waypoints[trip.next - 1].at, ask->to))
         {
