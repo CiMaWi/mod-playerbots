@@ -110,6 +110,9 @@ constexpr float UNREACHED = std::numeric_limits<float>::infinity();
 constexpr std::uint32_t FLY_MAP_OUTLAND = 530;  // the two maps 3.3.5 lets players fly on
 constexpr std::uint32_t FLY_MAP_NORTHREND = 571;
 constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep climb and descent, and dismount
+// A walk between two road nodes counts this share of its walk seconds in the route's choice (PA117j, PA.26 item 4:
+// bots prefer roads on longer trips); the seconds a route reports stay the walk's
+constexpr float ROAD_PRICE = 0.8f;
 constexpr std::size_t FLY_EDGES_PER_NODE = END_NODES + 1;  // a vertex's fly edges: to the goal and its landing nodes
 constexpr std::size_t FLY_LANDING_SCAN = 4 * END_NODES;    // nodes nearest the goal looked at for landing nodes
 constexpr std::size_t JOIN_SCAN = 4 * END_NODES;           // nodes nearest an end looked at for those it is joined to
@@ -499,8 +502,16 @@ inline float WalkModifier(TravelGraphLink const& link, Snapshot const& bot)
     return modifier;
 }
 
+// The seconds a walk link's yards take, its swum yards at the swim speed
+inline float WalkSeconds(TravelGraphLink const& link, float runSpeed, float swimSpeed)
+{
+    float const swim = std::clamp(link.swim, 0.0f, link.distance);
+    return (link.distance - swim) / runSpeed + swim / swimSpeed;
+}
+
 // The seconds of one graph link for this bot, before stuck flags; negative when the bot cannot use it. fare gets the
-// copper a flight costs; a fare above the whole purse is refused here, Search also counts the fares paid before it
+// copper a flight costs; a fare above the whole purse is refused here, Search also counts the fares paid before it.
+// What the route's choice counts less is RoadDiscount's
 inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, Snapshot const& bot,
                          Params const& params, float runSpeed, float swimSpeed, std::uint32_t& fare)
 {
@@ -508,11 +519,8 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
     switch (link.type)
     {
         case TravelLinkType::Walk:
-        {
-            float const swim = std::clamp(link.swim, 0.0f, link.distance);
-            return ((link.distance - swim) / runSpeed + swim / swimSpeed) +
+            return WalkSeconds(link, runSpeed, swimSpeed) +
                    DangerRules::LinkTerm(graph.LinkCount(), graph.IndexOfLink(link), bot.team, bot.level);
-        }
         case TravelLinkType::Portal:
         case TravelLinkType::StaticPortal:
         {
@@ -547,6 +555,16 @@ inline float LinkSeconds(TravelGraph const& graph, TravelGraphLink const& link, 
             return link.distance / bot.flySpeed + FLY_OVERHEAD_SECONDS;
     }
     return -1.0f;
+}
+
+// The seconds the route's choice takes off a link's LinkSeconds: a walk between two road nodes counts ROAD_PRICE of
+// its walk, its danger term in full; every other link (a road node's link to another kind too) 0
+inline float RoadDiscount(TravelGraph const& graph, TravelGraphLink const& link, float runSpeed, float swimSpeed)
+{
+    if (link.type != TravelLinkType::Walk || graph.GetNode(link.from).kind != TravelNodeKind::Road ||
+        graph.GetNode(link.to).kind != TravelNodeKind::Road)
+        return 0.0f;
+    return (1.0f - ROAD_PRICE) * WalkSeconds(link, runSpeed, swimSpeed);
 }
 
 // A fly leg may start or end at the point: an open cell, and no more than FLY_PLATFORM_YARDS above the cell's ground
@@ -765,9 +783,11 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
 
     float const runSpeed = std::max(bot.runSpeed, 1.0f);
     float const swimSpeed = std::max(bot.swimSpeed, 1.0f);
-    // Fly edges and air links fly at the bot's air speed: the bound must not be slower
+    // Fly edges and air links fly at the bot's air speed, a road's walk counts as if run at speed / ROAD_PRICE: the
+    // bound must not be slower
     bool const mayFly = !refusals.flying && (bot.flyOutland || bot.flyNorthrend);
-    float const fastest = std::max({runSpeed, swimSpeed, params.flightSpeed, mayFly ? bot.flySpeed : 0.0f});
+    float const fastest =
+        std::max({runSpeed / ROAD_PRICE, swimSpeed / ROAD_PRICE, params.flightSpeed, mayFly ? bot.flySpeed : 0.0f});
     // Fly edges on the goal's map; without flight maps every point may take off and land (the offline harnesses and
     // the map threads' checks: priced, never flown). Without a goal no fly edges, and indoors reads the start's map's
     FlightRules::FlightMapSet const* maps = params.flightMaps.get();
@@ -848,20 +868,23 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         }
     };
 
-    std::vector<float> best(nodeCount + 3, UNREACHED);
+    std::vector<float> best(nodeCount + 3, UNREACHED);    // the route's choice: road walks at ROAD_PRICE
+    std::vector<float> actual(nodeCount + 3, UNREACHED);  // the seconds of each best way, the road's price left out
     std::vector<Via> via(nodeCount + 3, Via{});  // a copy: MSVC cannot value-construct a local class of a template
     std::vector<std::uint32_t> spent(nodeCount + 3, 0);  // copper the best way to each vertex paid for flights
     std::priority_queue<Open, std::vector<Open>, std::greater<Open>> open;
-    auto const relax =
-        [&](std::uint32_t from, std::uint32_t to, float seconds, std::uint32_t link, Step step, std::uint32_t fare)
+    // discount: the seconds the choice takes off this step's (RoadDiscount)
+    auto const relax = [&](std::uint32_t from, std::uint32_t to, float seconds, std::uint32_t link, Step step,
+                           std::uint32_t fare, float discount = 0.0f)
     {
-        float const next = best[from] + seconds;
+        float const next = best[from] + seconds - discount;
         if (next >= best[to])
             return;
         float const rest = estimate(to);
         if (rest == UNREACHED)
             return;  // off the goal's map with no portal, flight or transport onto it: the goal is out of reach
         best[to] = next;
+        actual[to] = actual[from] + seconds;
         via[to] = {from, link, step};
         spent[to] = spent[from] + fare;
         open.push({next + rest, next, to});
@@ -957,6 +980,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     };
 
     best[source] = 0.0f;
+    actual[source] = 0.0f;
     open.push({estimate(source), 0.0f, source});
     while (!open.empty())
     {
@@ -1002,6 +1026,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             float seconds = LinkSeconds(graph, link, bot, params, runSpeed, swimSpeed, fare);
             if (seconds < 0.0f || graph.OffWaitStop(link))
                 continue;
+            float discount = RoadDiscount(graph, link, runSpeed, swimSpeed);
             if (TravelGraph::IsWaitPointLink(link) && (waitEntered || (!stop && !graph.GetNode(link.to).waitStop)))
                 continue;
             if (request.freeRides && link.type == TravelLinkType::Transport)
@@ -1021,9 +1046,10 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                     if (flagged->second >= STUCK_SKIP_FLAGS)
                         continue;
                     seconds *= std::max(params.stuckPenalty, 1.0f);
+                    discount *= std::max(params.stuckPenalty, 1.0f);
                 }
             }
-            relax(vertex, link.to, seconds, graph.IndexOfLink(link), Step::Link, fare);
+            relax(vertex, link.to, seconds, graph.IndexOfLink(link), Step::Link, fare, discount);
         }
         if (auto const node = std::find(goalNodes.begin(), goalNodes.end(), vertex); node != goalNodes.end())
         {
@@ -1055,11 +1081,12 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                 return retried;
             }
         }
-        // A label beyond the bound is no price: the search ended before it was final
+        // A label beyond the bound is no price: the search ended before it was final. A price is its way's seconds,
+        // never below the choice's label, so a node priced within the bound has a final label
         costs->seconds.assign(nodeCount, UNREACHED);
         for (std::uint32_t node = 0; node < nodeCount; ++node)
-            if (best[node] <= costs->boundSeconds)
-                costs->seconds[node] = best[node];
+            if (actual[node] <= costs->boundSeconds)
+                costs->seconds[node] = actual[node];
         return result;
     }
     if (best[target] == UNREACHED)
@@ -1082,7 +1109,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     // The open transport leg: has it a ride, did its last link reach a wait point after the ride
     bool legRides = false;
     bool legLanded = false;
-    float freeRideSeconds = 0.0f;  // what freeride's rides cost in time, left out of best[]
+    float freeRideSeconds = 0.0f;  // what freeride's rides cost in time, left out of best[] and actual[]
     auto const walkLeg = [](Point const& from, Point const& to, float seconds)
     {
         Leg walk;
@@ -1109,7 +1136,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                 fly.nodes.push_back(step.vertex);
             if (vertex < nodeCount && landing->walkSeconds <= 0.0f)
                 fly.nodes.push_back(vertex);
-            fly.seconds = best[vertex] - best[step.vertex] - takeoff->walkSeconds - landing->walkSeconds;
+            fly.seconds = actual[vertex] - actual[step.vertex] - takeoff->walkSeconds - landing->walkSeconds;
             result.legs.push_back(std::move(fly));
             if (landing->walkSeconds > 0.0f)
                 result.legs.push_back(walkLeg(landing->at, pointOf(vertex), landing->walkSeconds));
@@ -1177,7 +1204,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         else if (type == LegType::Transport && legRides)
             leg.waitTo = true;
         leg.to = pointOf(vertex);
-        float stepSeconds = best[vertex] - best[step.vertex];
+        float stepSeconds = actual[vertex] - actual[step.vertex];
         if (request.freeRides && link && link->type == TravelLinkType::Transport)
         {
             std::uint32_t fare = 0;
@@ -1215,7 +1242,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     result.legs = std::move(legs);
 
     result.ok = true;
-    result.totalSeconds = best[target] + freeRideSeconds;
+    result.totalSeconds = actual[target] + freeRideSeconds;
     // One label per vertex: a vertex reopened with a new fare total can leave a successor's way through it on the old
     // total, so the rebuilt route may cost more than the purse. Then the route goes without paid flights (no loop: with
     // no money every paid flight link is pruned)

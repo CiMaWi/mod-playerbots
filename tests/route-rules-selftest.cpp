@@ -1954,6 +1954,158 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     return checks;
 }
 
+// road) The road's price (PA117j): a walk link between two road nodes counts ROAD_PRICE of its walk seconds in the
+//    route's choice. A hand-made graph on one map: a straight off-road chain O (a node every 25 yd, so an end's
+//    END_NODES nearest are all its own) and beside it, ROAD_OFFSET yd away, a road chain R (a node every 50 yd) that
+//    old links join to O at three places. The long trip's detour onto the road and off it is under 1 / ROAD_PRICE of
+//    the straight walk: the road wins; on the short trip the walk onto and off the road outweighs its price: the
+//    straight chain wins. A road node's link to an old node is not discounted; the seconds a route and CostsFrom
+//    report are the walk's, not the choice's; the heuristic on and off choose the same route
+std::uint32_t RoadPriceSelftest(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("road) " + what);
+    };
+    constexpr std::uint32_t MAP = 0;
+    constexpr std::uint32_t OFF_NODES = 81;  // O0 at x 0 to O80 at x 2000, 25 yd apart
+    constexpr float OFF_STEP = 25.0f;
+    constexpr std::uint32_t ROAD_NODES = 41;  // R0 at x 0 to R40 at x 2000, 50 yd apart
+    constexpr float ROAD_STEP = 50.0f;
+    constexpr std::uint32_t ROAD_ID = 1000;   // R's ids from here
+    constexpr float ROAD_OFFSET = 120.0f;     // beyond DIRECT_YARDS and every end's nearest nodes
+    constexpr std::uint32_t SHORT_GOAL = 16;  // O16 at x 400, the middle place R8 joins O
+    constexpr float RUN = 7.0f;
+    constexpr float ROAD_BOUND_SECONDS = 1800.0f;  // CostsFrom's
+
+    TravelGraph graph;
+    TravelGraphBuilder builder;
+    for (std::uint32_t i = 0; i < OFF_NODES; ++i)
+        builder.AddNode(i, "O" + std::to_string(i), MAP, OFF_STEP * static_cast<float>(i), 0.0f, 0.0f);
+    for (std::uint32_t j = 0; j < ROAD_NODES; ++j)
+        builder.AddNode(ROAD_ID + j, "R" + std::to_string(j), MAP, ROAD_STEP * static_cast<float>(j), ROAD_OFFSET, 0.0f,
+                        -1, "road");
+    auto const walk = [&builder](std::uint32_t a, std::uint32_t b, float yards)
+    {
+        for (auto const& [from, to] : {std::pair{a, b}, std::pair{b, a}})
+        {
+            TravelGraphBuilder::LinkRow row;
+            row.fromId = from;
+            row.toId = to;
+            row.type = 1;
+            row.distance = yards;
+            builder.AddLink(row);
+        }
+    };
+    for (std::uint32_t i = 0; i + 1 < OFF_NODES; ++i)
+        walk(i, i + 1, OFF_STEP);
+    for (std::uint32_t j = 0; j + 1 < ROAD_NODES; ++j)
+        walk(ROAD_ID + j, ROAD_ID + j + 1, ROAD_STEP);
+    for (std::uint32_t const i : {0u, SHORT_GOAL, OFF_NODES - 1})
+        walk(i, ROAD_ID + i / 2, ROAD_OFFSET);
+    std::string error;
+    builder.EndLinks(error);
+    builder.AddPoint(0, 1, 0, MAP, 0.0f, 0.0f, 0.0f);
+    builder.Finish(graph, error);
+    graph.Publish(0, 0);
+    if (!error.empty() || !graph.IsReady())
+    {
+        check(false, "the road graph builds: " + error);
+        return checks;
+    }
+
+    std::uint32_t roadLinks = 0;
+    std::uint32_t joins = 0;
+    bool priced = true;
+    for (std::uint32_t node = 0; node < graph.NodeCount(); ++node)
+    {
+        for (TravelGraphLink const& link : graph.LinksOf(node))
+        {
+            bool const road = graph.GetNode(link.from).kind == TravelNodeKind::Road &&
+                              graph.GetNode(link.to).kind == TravelNodeKind::Road;
+            bool const join = !road && (graph.GetNode(link.from).kind == TravelNodeKind::Road ||
+                                        graph.GetNode(link.to).kind == TravelNodeKind::Road);
+            float const discount = TravelRoute::RoadDiscount(graph, link, RUN, RUN);
+            roadLinks += road;
+            joins += join;
+            priced =
+                priced &&
+                std::fabs(discount - (road ? (1.0f - TravelRoute::ROAD_PRICE) * link.distance / RUN : 0.0f)) < 0.001f;
+        }
+    }
+    check(roadLinks == 2 * (ROAD_NODES - 1) && joins == 6 && priced,
+          "a road link is discounted by its walk's share, a road node's link to an old node and an old link not (" +
+              std::to_string(roadLinks) + " road links, " + std::to_string(joins) + " joins)");
+
+    auto const nodesOf = [&graph](TravelRoute::Result const& route)
+    {
+        std::vector<std::uint32_t> ids;
+        for (TravelRoute::Leg const& leg : route.legs)
+            for (std::uint32_t const node : leg.nodes)
+                if (ids.empty() || ids.back() != graph.GetNode(node).id)
+                    ids.push_back(graph.GetNode(node).id);
+        return ids;
+    };
+    auto const onRoad = [](std::vector<std::uint32_t> const& ids)
+    {
+        return static_cast<std::uint32_t>(
+            std::count_if(ids.begin(), ids.end(), [](std::uint32_t id) { return id >= ROAD_ID; }));
+    };
+    auto const legSeconds = [](TravelRoute::Result const& route)
+    {
+        float sum = 0.0f;
+        for (TravelRoute::Leg const& leg : route.legs)
+            sum += leg.seconds;
+        return sum;
+    };
+    TravelRoute::Request request;
+    request.snapshot.runSpeed = RUN;
+    request.snapshot.swimSpeed = RUN;
+    request.snapshot.position = {MAP, 0.0f, 0.0f, 0.0f};
+    request.goal = {MAP, OFF_STEP * static_cast<float>(OFF_NODES - 1), 0.0f, 0.0f};
+    TravelRoute::Params dijkstra;
+    dijkstra.heuristic = false;
+
+    // Long: the straight walk 2000 yd; the road 120 + 2000 + 120 yd, at ROAD_PRICE on its 2000 (1840 < 2000)
+    float const longWalk = (2.0f * ROAD_OFFSET + ROAD_STEP * static_cast<float>(ROAD_NODES - 1)) / RUN;
+    TravelRoute::Result const longTrip = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+    std::vector<std::uint32_t> const longNodes = nodesOf(longTrip);
+    check(longTrip.ok && onRoad(longNodes) == ROAD_NODES,
+          "a long trip whose road detour is under 1 / ROAD_PRICE of the straight walk takes the whole road (" +
+              std::to_string(onRoad(longNodes)) + " of " + std::to_string(longNodes.size()) + " nodes on it)");
+    check(longTrip.ok && std::fabs(longTrip.totalSeconds - longWalk) < 0.05f &&
+              std::fabs(legSeconds(longTrip) - longWalk) < 0.05f,
+          "the long trip reports its walk's seconds, not the choice's: total " + std::to_string(longTrip.totalSeconds) +
+              " s, legs " + std::to_string(legSeconds(longTrip)) + " s, walk " + std::to_string(longWalk) + " s");
+    TravelRoute::Result const longReference = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, dijkstra);
+    check(longReference.ok && nodesOf(longReference) == longNodes &&
+              std::fabs(longReference.totalSeconds - longTrip.totalSeconds) < 0.01f,
+          "A* and Dijkstra choose the same road route");
+    TravelRoute::NodeCosts const costs =
+        TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, {}, ROAD_BOUND_SECONDS);
+    float priceAtGoal = -1.0f;
+    for (std::uint32_t node = 0; node < costs.seconds.size(); ++node)
+        if (graph.GetNode(node).id == OFF_NODES - 1)
+            priceAtGoal = costs.seconds[node];
+    check(std::fabs(priceAtGoal - longWalk) < 0.05f,
+          "CostsFrom prices the long trip's goal node at its walk's seconds: " + std::to_string(priceAtGoal) + " s");
+
+    // Short: the straight walk 400 yd; the road 120 + 400 + 120 yd, at ROAD_PRICE on its 400 (560 > 400)
+    request.goal = {MAP, OFF_STEP * static_cast<float>(SHORT_GOAL), 0.0f, 0.0f};
+    TravelRoute::Result const shortTrip = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, {});
+    std::vector<std::uint32_t> const shortNodes = nodesOf(shortTrip);
+    check(shortTrip.ok && onRoad(shortNodes) == 0 &&
+              std::fabs(shortTrip.totalSeconds - OFF_STEP * static_cast<float>(SHORT_GOAL) / RUN) < 0.05f,
+          "a short trip, where the walk onto and off the road outweighs its price, stays off the road (" +
+              std::to_string(onRoad(shortNodes)) + " road nodes, " + std::to_string(shortTrip.totalSeconds) + " s)");
+    TravelRoute::Result const shortReference = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, dijkstra);
+    check(shortReference.ok && nodesOf(shortReference) == shortNodes, "A* and Dijkstra choose the same short route");
+    return checks;
+}
+
 // q) The search without a goal (TravelRoute::CostsFrom, questing QS20) held against the trip's search, node by node,
 //    on hand-made graphs and on the shipped graph from COSTS_STARTS starts of a logged seed:
 //    q1) a bot that does not fly: every node it prices that is no wait stop and lies beyond DIRECT_YARDS of the start
@@ -2763,7 +2915,7 @@ int main(int argc, char** argv)
         NoWalkReplanSelftest(graph, root, failures, notes) + WaitPointSelftest(failures) + AirSelftest(failures) +
         FreeRideSelftest(failures) + RideEndsSelftest(graph, failures, notes) + WaitLinkWalkSelftest(graph, failures) +
         NodeEndSelftest(failures) + JoinedEndSelftest(failures) + NoneCountSelftest(failures) +
-        PortalGateSelftest(failures) + CostsSelftest(graph, everyNode, failures, notes);
+        PortalGateSelftest(failures) + RoadPriceSelftest(failures) + CostsSelftest(graph, everyNode, failures, notes);
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     for (std::string const& note : notes)
