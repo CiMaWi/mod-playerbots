@@ -8,7 +8,6 @@
 #define PLAYERBOTS_ROUTECHECKPROBE_H
 
 #include <cstdint>
-#include <optional>
 #include <string>
 
 #include "TravelWalkTypes.h"
@@ -25,12 +24,11 @@ class WorldObject;
 
 namespace RouteCheckProbe
 {
-// The check's polygons, as its Ask sets them on a PathGenerator (RouteCheck.cpp: the bots' exclusions and costs)
+// The check's polygons, as its Ask sets them on a PathGenerator (RouteCheck.cpp: the bots' exclusions)
 struct Filter
 {
     std::uint16_t include{0};
     std::uint16_t exclude{0};
-    std::optional<float> steepCost;  // none: steep ground excluded
 };
 
 // Where the bots' walk is done: a label's last `@<yards>` (`a-W9@10`: a route's last waypoint, GOAL_YARDS; pathing

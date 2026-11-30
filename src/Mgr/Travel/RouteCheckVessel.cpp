@@ -454,36 +454,6 @@ void ProbePoints(Request const& request, dtQueryFilterExt const& filter, std::ve
         EndSurface(vessel, filter, request.start), NearestDeck(vessel, filter, request.start),
         EndSurface(vessel, filter, request.end), NearestDeck(vessel, filter, request.end), result.pointsOff,
         result.segmentsOff, result.maxMiss, result.micros));
-    // the corridor as the search sees it: Detour's answer between the two ends' polygons (the search's boxes)
-    float startDistance = 0.0f;
-    float endDistance = 0.0f;
-    dtPolyRef const startRef = EndPoly(vessel, filter, request.start, startDistance);
-    dtPolyRef const endRef = EndPoly(vessel, filter, request.end, endDistance);
-    if (startRef && endRef)
-    {
-        float from[3];
-        float to[3];
-        ToDetour(request.start, from);
-        ToDetour(request.end, to);
-        dtPolyRef corridor[MAX_PATH_LENGTH];
-        int corridorLength = 0;
-        dtStatus const status =
-            vessel.query->findPath(startRef, endRef, from, to, &filter, corridor, &corridorLength, MAX_PATH_LENGTH);
-        float straight[MAX_POINT_PATH_LENGTH * 3];
-        int straightCount = 0;
-        if (corridorLength)
-            vessel.query->findStraightPath(from, to, corridor, corridorLength, straight, nullptr, nullptr,
-                                           &straightCount, MAX_POINT_PATH_LENGTH);
-        lines.push_back(Acore::StringFormat(
-            "{}corridor: {} {} polygons (limit {}), {}{}{}, ends at the end's polygon {}; straight path {} points; "
-            "{:.2f} yd between the ends",
-            PREFIX, dtStatusSucceed(status) ? "found" : "failed", corridorLength, MAX_PATH_LENGTH,
-            dtStatusDetail(status, DT_PARTIAL_RESULT) ? "partial" : "whole",
-            dtStatusDetail(status, DT_OUT_OF_NODES) ? ", out of nodes" : "",
-            dtStatusDetail(status, DT_BUFFER_TOO_SMALL) ? ", buffer too small" : "",
-            corridorLength && corridor[corridorLength - 1] == endRef ? "yes" : "no", straightCount,
-            (request.end - request.start).length()));
-    }
     std::string text;
     for (G3D::Vector3 const& point : points)
         text += Acore::StringFormat(" ({:.2f} {:.2f} {:.2f})", point.x, point.y, point.z);

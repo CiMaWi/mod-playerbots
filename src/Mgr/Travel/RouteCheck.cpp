@@ -51,10 +51,11 @@ using Clock = std::chrono::steady_clock;
 constexpr std::chrono::milliseconds SLICE{20};  // world-thread time per slice; slices come at most every 50 ms
 constexpr std::uint32_t CONTINENTS[] = {0, 1, 530, 571};
 // The bots' polygons (PathGenerator::CreateFilter for a headless player, core v21): ground, steep ground and water;
-// no lava, slime or fatigue water; steep ground costs more (STEEP_COST); water costs its length (pathing PA115b: its
-// price of 5 went; the bots' corner search prices an entry, PA.23). `model=v20` allows fatigue water
-// and leaves steep ground out; `steep=` sets steep ground apart (BotIncludeFlags, BotExcludeFlags). Fatigue water is
-// NAV_DEEP_WATER on core v21 and an unused area (NAV_UNUSED2) on v20: a literal, so the module builds on both
+// no lava, slime or fatigue water. Every polygon the filter lets pass costs its length and water an entry (the corner
+// search every unit walks by, PA.23 items 2, 3, 8; pathing PA115d3: steep ground's area cost went with Detour's
+// search). `model=v20` allows fatigue water and leaves steep ground out; `steep=` sets steep ground apart
+// (BotIncludeFlags, BotExcludeFlags). Fatigue water is NAV_DEEP_WATER on core v21 and an unused area (NAV_UNUSED2) on
+// v20: a literal, so the module builds on both
 constexpr std::uint16_t NAV_FATIGUE_WATER = 0x20;
 constexpr float HAZARD_PLAIN = 0.5f;  // yd: a point this near a plain polygon is not on a hazard
 
@@ -383,8 +384,6 @@ WalkAnswer Ask(Probe const* probe, Vec const& at, Vec const& target, bool keepPo
 {
     PathGenerator path(probe);
     path.SetExcludeFlags(BotExcludeFlags());
-    if (!job.options.SteepExcluded())
-        path.SetNavTerrainCost(NAV_GROUND_STEEP, job.options.steepCost);
     WalkAnswer answer;
     answer.result = path.CalculatePath(at.x, at.y, at.z, target.x, target.y, target.z, false);
     answer.type = path.GetPathType();
@@ -571,9 +570,7 @@ void CheckPair(PairSpec const& pair)
         job.rows.push_back(Line("pair.path.rev", key, PathValue(both.revPath)));
     if (!job.probeWalk)
         return;
-    RouteCheckProbe::Filter filter{BotIncludeFlags(), BotExcludeFlags(), std::nullopt};
-    if (!job.options.SteepExcluded())
-        filter.steepCost = job.options.steepCost;
+    RouteCheckProbe::Filter const filter{BotIncludeFlags(), BotExcludeFlags()};
     job.rows.push_back(Line("pair.probe", key,
                             RouteCheckProbe::PairValue(job.probe.get(), {pair.from.x, pair.from.y, pair.from.z},
                                                        {pair.to.x, pair.to.y, pair.to.z}, filter,
