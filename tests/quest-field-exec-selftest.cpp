@@ -3112,6 +3112,22 @@ void PickByWorth()
     std::vector<std::uint32_t> const entries = {40, 41};
     Check(X::Lists(entries, 41) && !X::Lists(entries, 42) && !X::Lists(entries, 0),
           "pick-worth: a seek narrows to the picked kind only when its entries list it");
+
+    // QS26: the kinds a seek searches, given its list (capped), the pick and an order's loot or chest objective
+    auto const sought = [](std::vector<std::uint32_t> list, std::uint32_t only, bool orderSource)
+    {
+        X::Narrow(list, only, orderSource);
+        return list;
+    };
+    using Kinds = std::vector<std::uint32_t>;
+    Check(sought(entries, 42, true) == Kinds{42} && sought({}, 42, true) == Kinds{42},
+          "pick-seek: on an order a loot or chest seek searches the pick, though the capped list lacks it");
+    Check(sought(entries, 42, false) == entries && sought({}, 42, false).empty(),
+          "pick-seek: any other seek keeps its list for a pick the list lacks");
+    Check(sought(entries, 41, false) == Kinds{41} && sought(entries, 41, true) == Kinds{41},
+          "pick-seek: a listed pick is searched alone");
+    Check(sought(entries, 0, true) == entries && sought(entries, 0, false) == entries,
+          "pick-seek: without a pick the list is searched");
 }
 
 int main(int argc, char** argv)

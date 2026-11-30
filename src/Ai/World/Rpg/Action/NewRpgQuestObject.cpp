@@ -94,10 +94,10 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, 
         if (record && objective < record->objectives.size())
             entries = record->objectives[objective].seekObjects;
     }
+    Planner::QuestFieldExec::Narrow(entries, only,
+                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
     if (entries.empty())
         return false;
-    if (Planner::QuestFieldExec::Lists(entries, only))
-        entries.assign(1, only);
 
     float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
     std::list<GameObject*> objects;

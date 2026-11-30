@@ -642,10 +642,10 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
     }
     if (entries.empty() && quest && slot >= 0 && slot < QUEST_OBJECTIVES_COUNT && quest->RequiredNpcOrGo[slot] > 0)
         entries.push_back(static_cast<uint32>(quest->RequiredNpcOrGo[slot]));
+    Planner::QuestFieldExec::Narrow(entries, only,
+                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Loot));
     if (entries.empty())
         return false;
-    if (Planner::QuestFieldExec::Lists(entries, only))
-        entries.assign(1, only);
 
     float const range = std::min({maxYards, QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance});
     std::size_t candidates = 0;

@@ -387,6 +387,16 @@ inline bool Lists(std::span<std::uint32_t const> entries, std::uint32_t entry)
     return entry && std::find(entries.begin(), entries.end(), entry) != entries.end();
 }
 
+// Questing-2 QS26: narrows a seek's entries to the kind a pick chose (0: none chosen). On an order the pick of a loot
+// or chest objective (orderSource) is one of the order's seeks, which hold every source of the need above the chance
+// floor, while the objective's list stops at SEEK_ENTRIES: the pick is sought though the list lacks it. Any other seek
+// narrows only to a kind its list holds (a use chain's seek of its foes is not for a picked use target)
+inline void Narrow(std::vector<std::uint32_t>& entries, std::uint32_t only, bool orderSource)
+{
+    if (only && (orderSource || Lists(entries, only)))
+        entries.assign(1, only);
+}
+
 // Whether a need the order expects still has credits left in the log
 inline bool ExpectedOpen(QuestOrder const& order, std::span<QuestOrderOpen const> open)
 {
