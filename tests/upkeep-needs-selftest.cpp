@@ -1315,14 +1315,23 @@ void ProfessionNeeds()
     auto const hold = [](Snapshot& bot, std::uint16_t skill, std::uint16_t value, std::uint16_t cap)
     { bot.skills.push_back({skill, value, cap}); };
 
-    Snapshot bot = Bot(index, CLASS_WARRIOR, 5, 20 * GOLD, 5);
+    Snapshot bot = Bot(index, CLASS_WARRIOR, PROFESSION_MIN_LEVEL, 20 * GOLD, 5);
     bot.person = person(Skill::Mining, Skill::Blacksmithing);
     ladders(bot);
     NeedList const fresh = ComputeNeeds(bot, index, Rates(5));
     Need const* learn = need(fresh, ProfessionStep::Learn, MINING);
     Check(learn && learn->kind == UpkeepKind::Profession && learn->item == MINING_APPRENTICE &&
               learn->trainer == TRAINER_MINING && learn->due && ProfessionErrandDue(*learn) && AnyErrandDue(fresh),
-          "a bot with a person and no professions has a learn need for its gatherer at level 5");
+          "a bot with a person and no professions has a learn need for its gatherer at level 6");
+    Snapshot five = bot;
+    five.level = PROFESSION_MIN_LEVEL - 1;
+    hold(five, MINING, 75, 75);
+    NeedList const atFive = ComputeNeeds(five, index, Rates(5));
+    bool anyProfession = false;
+    for (Need const& candidate : atFive.needs)
+        anyProfession = anyProfession || candidate.kind == UpkeepKind::Profession;
+    Check(!anyProfession && atFive.reserveProfession == 0,
+          "at level 5 no profession need at all (no learn, rank or tool; the user, QS32), at level 6 the learn");
     Check(need(fresh, ProfessionStep::Learn, SMITHING), "its craft is a need once the bot can pay for it (20 g)");
     Check(fresh.reserveProfession == 10 + 5 * GOLD && fresh.reserve >= fresh.reserveProfession,
           "the professions' prices are in the reserve (" + Money(fresh.reserveProfession) + ")");
