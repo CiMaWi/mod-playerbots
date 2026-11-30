@@ -322,6 +322,14 @@ void PerfMonitor::CountBlock(PerformanceData* data)
     data->CountBlock();
 }
 
+void PerfMonitor::CountCall(PerformanceData* data)
+{
+    if (!data)
+        return;
+
+    data->Record(0);
+}
+
 PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack)
 {
     if (!IsEnabled())

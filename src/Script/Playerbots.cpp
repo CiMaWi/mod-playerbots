@@ -12,6 +12,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
 #include "BotProfessionMgr.h"

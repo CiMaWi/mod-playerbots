@@ -19,6 +19,7 @@
 #include "Action.h"
 #include "Bag.h"
 #include "BankMailState.h"
+#include "BotEvents.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "DBCStores.h"

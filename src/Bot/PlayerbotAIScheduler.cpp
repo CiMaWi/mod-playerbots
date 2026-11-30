@@ -1,0 +1,194 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The bot's scheduler (BotEvents.h): the events of an update, the timers and the work chain of a check. Moved out of
+// PlayerbotAI.cpp unchanged (QS33)
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+#include "AiObjectContext.h"
+#include "BotEvents.h"
+#include "BotTactics.h"
+#include "GameTime.h"
+#include "LastSpellCastValue.h"
+#include "PerfMonitor.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+#include "World.h"
+
+// The scheduler's events of this update (BotEvents.h): the bits the server's hooks set, and the edges of the bot's
+// own state (combat, a move's end, a cast's end, a victim gone). They bring the next check: at once for what the bot
+// foresaw, one reaction time later for a surprise, and through a wait an action asked for only for a combat edge
+void PlayerbotAI::TakeEvents(bool isCasting)
+{
+    uint32 seen = events.exchange(0, std::memory_order_relaxed);
+
+    if (bot->IsInCombat() != inCombat)
+    {
+        inCombat = !inCombat;
+        // "attackers" is cached for 1 s; refresh it so the assist actions see the new attacker this tick
+        if (inCombat)
+            aiObjectContext->GetValue<GuidVector>("attackers")->Reset();
+        seen |= inCombat ? BotEvents::CombatBegin : BotEvents::CombatEnd;
+    }
+
+    bool const moving = bot->isMoving();
+    if (wasMoving && !moving)
+        seen |= BotEvents::MoveEnd;
+    wasMoving = moving;
+
+    bool const casting = bot->IsNonMeleeSpellCast(false);
+    if (wasCasting && !casting)
+        seen |= BotEvents::CastEnd;
+    wasCasting = casting;
+
+    Unit const* const victim = bot->GetVictim();
+    ObjectGuid const victimGuid = victim ? victim->GetGUID() : ObjectGuid::Empty;
+    if (lastVictim && victimGuid != lastVictim)
+        seen |= BotEvents::VictimGone;
+    lastVictim = victimGuid;
+
+    if (!seen)
+        return;
+
+    wokenBy |= seen;
+    BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
+    if (wake.urgent && !isCasting)
+    {
+        ResetActionDuration();
+        sleepCause = BotEvents::Cause::Event;
+    }
+    else if (WakeIn(wake.inMs))
+        sleepCause = BotEvents::Cause::Event;
+}
+
+uint32 PlayerbotAI::EventReactMs()
+{
+    // The natural cadence's contexts time each reaction themselves (NaturalReaction.h); a real player's bot keeps
+    // its player's pace
+    if (tactics->cadenceCombat || HasGameClientMaster())
+        return 0;
+    float const factor = IsSkillExempt() ? 1.0f : tactics->GetEffectiveSkillReactFactor();
+    return static_cast<uint32>(urand(BotEvents::REACT_MIN_MS, BotEvents::REACT_MAX_MS) * factor);
+}
+
+bool PlayerbotAI::GcdRunning(uint32* leftMs)
+{
+    LastSpellCast const& last = aiObjectContext->GetValue<LastSpellCast&>("last spell cast")->Get();
+    SpellInfo const* const info = last.id ? sSpellMgr->GetSpellInfo(last.id) : nullptr;
+    if (!info || !info->StartRecoveryCategory || !bot->GetGlobalCooldownMgr().HasGlobalCooldown(info))
+        return false;
+    if (leftMs)
+        *leftMs = bot->GetGlobalCooldownMgr().GetGlobalCooldown(info);
+    return true;
+}
+
+// The first thing the bot waits for and can foresee: its cast's end, and in combat the end of its global cooldown,
+// the next cooldown to end, the energy a trigger found missing, a short wait an action asked for (a turn before a
+// cast). UINT32_MAX for none
+uint32 PlayerbotAI::NextTimerMs()
+{
+    uint32 next = std::numeric_limits<uint32>::max();
+    if (!bot->IsAlive())
+        return next;
+
+    if (Spell* const spell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        spell && spell->getState() == SPELL_STATE_PREPARING)
+        return static_cast<uint32>(std::max(0, spell->GetCastTimeRemaining()));
+
+    if (!bot->IsInCombat())
+        return next;
+
+    if (uint32 left = 0; GcdRunning(&left))
+        next = std::min(next, left);
+
+    // The cooldowns' ends are on the game time's clock
+    uint32 const gameMs = static_cast<uint32>(GameTime::GetGameTimeMS().count());
+    for (auto const& [spellId, cooldown] : bot->GetSpellCooldownMap())
+        if (cooldown.end > gameMs)
+            next = std::min(next, cooldown.end - gameMs);
+
+    if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick())
+    {
+        float const perSecond =
+            (10.0f + bot->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY))) *
+            sWorld->getRate(RATE_POWER_ENERGY);
+        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_ENERGY), powerGate.Amount(), perSecond))
+            next = std::min(next, wait);
+    }
+
+    if (holdDelay && !thinkDelay)
+        next = std::min(next, std::max(holdDelay, BotEvents::STEP_CHECK_MS));
+
+    return next;
+}
+
+void PlayerbotAI::Sleep()
+{
+    // Where the natural cadence sets the check its interval is the sleep (the tactics' timing is built on it)
+    SleepUntil(tactics->cadenceCombat ? std::numeric_limits<uint32>::max() : NextTimerMs());
+}
+
+void PlayerbotAI::SleepUntil(uint32 timerMs)
+{
+    uint32 const fallbackMs = GetReactDelay();
+    bool byTimer = false;
+    uint32 const sleepMs = BotEvents::SleepMs(fallbackMs, timerMs, byTimer);
+    if (!byTimer)
+    {
+        YieldThread(bot, fallbackMs);
+        if (holdDelay >= fallbackMs)
+            sleepCause = BotEvents::Cause::Hold;
+        else
+            sleepCause = fallbackMs <= BotEvents::STEP_CHECK_MS ? BotEvents::Cause::Step : BotEvents::Cause::Fallback;
+        return;
+    }
+
+    if (nextAICheckDelay < sleepMs && !thinkDelay)
+        nextAICheckDelay = sleepMs;
+    sleepCause = holdDelay >= sleepMs ? BotEvents::Cause::Hold : BotEvents::Cause::Timer;
+}
+
+bool PlayerbotAI::TookTime()
+{
+    if (nextAICheckDelay || !bot->IsInWorld() || !bot->IsAlive() || bot->IsBeingTeleported() || bot->IsInFlight() ||
+        bot->IsNonMeleeSpellCast(false))
+        return true;
+    // The tactics' own timing: one decision a check
+    if (bot->InBattleground() || tactics->cadenceCombat)
+        return true;
+    // Out of combat the move is the work; in combat a bot runs and strikes, and waits for its global cooldown
+    return bot->IsInCombat() ? GcdRunning() : bot->isMoving();
+}
+
+// The check goes on while its steps take no time (BotEvents::ChainGoesOn), in combat too: a piece of work (drop the
+// dead target, pick the loot, walk to it; an ability off the global cooldown, then the strike) is one check and not
+// one regular check per step. A pass goes on after an action other than the last one run, or after a step that asked
+// for it (ChainOn); it ends at an action that takes time and after BotEvents::CHAIN_PASSES.
+void PlayerbotAI::RunWorkChain(bool minimal)
+{
+    for (uint32 pass = 1; pass <= BotEvents::CHAIN_PASSES; ++pass)
+    {
+        Action* const ran = std::exchange(chainRan, nullptr);
+        bool const asked = std::exchange(chainOn, false);
+        bool const fresh = ran && (ran != chainLast || asked);
+        if (ran)
+        {
+            chainLast = ran;
+            chainLastMs = getMSTime();
+        }
+        if (minimal || HasGameClientMaster() || !BotEvents::ChainGoesOn(pass, fresh, TookTime()))
+            return;
+        if (PerfMonitor::IsEnabled())
+            PerfMonitor::CountCall(sPerfMonitor.acquire(PERF_MON_TOTAL, "Scheduler chain pass"));
+        UpdateAIInternal(0, minimal);
+    }
+}
