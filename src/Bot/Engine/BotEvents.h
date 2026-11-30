@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <string>
 
+#include "BotEventTypes.h"
+
 // The bot's scheduler (questing WQ56): when a bot's AI looks next. A bot sleeps until something wakes it:
 //  - an event: what happened to it or around it (the server's hooks in BotEvents.cpp, the state edges its own update
 //    sees) is noted as a bit, and its next update turns the bits into a wake;
@@ -180,16 +182,6 @@ inline std::string Names(std::uint32_t events)
     }
     return out.empty() ? "none" : out;
 }
-
-// What woke the bot's last check (the watch's idle line, the scheduler's counts)
-enum class Cause : std::uint8_t
-{
-    Fallback,  // the regular check
-    Event,
-    Timer,
-    Step,  // the standing work's short check
-    Hold   // the end of a wait an action asked for
-};
 
 inline char const* CauseName(Cause cause)
 {

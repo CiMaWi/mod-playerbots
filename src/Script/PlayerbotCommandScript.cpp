@@ -306,10 +306,12 @@ public:
             {"circuit", Planner::HandleCircuitCommand, SEC_GAMEMASTER, Console::Yes},
             {"goals", Planner::HandleGoalsCommand, SEC_GAMEMASTER, Console::Yes},
             {"goal", Planner::HandleGoalCommand, SEC_GAMEMASTER, Console::Yes},
+            {"benchfixture", Planner::HandleBenchFixtureCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable playerbotsFieldsCommandTable = {
             {"status", Planner::HandleFieldsStatusCommand, SEC_GAMEMASTER, Console::Yes},
+            {"at", Planner::HandleFieldsAtCommand, SEC_PLAYER, Console::Yes},
             {"dump", Planner::HandleFieldsDumpCommand, SEC_GAMEMASTER, Console::Yes},
             {"census", Planner::HandleFieldsCensusCommand, SEC_PLAYER, Console::Yes},
         };
@@ -1210,10 +1212,11 @@ public:
         return true;
     }
 
-    // `playerbots route field <bot> <x> <y> [minutes]` (tests, questing WQ19a): a field order at that point of the
-    // bot's map, the stay `minutes` (default 15): the executor works every open need of the log it finds there
-    // (NewRpgInternal::StartFieldOrder); the world-log rows are Status order 5 0 and, at its end, one QuestOrder row
-    static bool HandleRouteFieldCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y,
+    // `playerbots route field <bot> <x> <y> <z> [minutes]` (tests, questing WQ19a; questing-2 QS25a: the height): a
+    // field order at the node nearest that point of the bot's map that holds an open need of the log (none: at the
+    // point), the stay `minutes` (default 15): the executor works the node's members (NewRpgInternal::StartFieldOrder);
+    // the world-log rows are Status order 5 0 and, at its end, one QuestOrder row
+    static bool HandleRouteFieldCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y, float z,
                                         Optional<float> minutes)
     {
         constexpr float FIELD_ORDER_MINUTES = 15.0f;
@@ -1223,27 +1226,27 @@ public:
         float const stay = minutes.value_or(FIELD_ORDER_MINUTES);
         if (stay <= 0.0f)
         {
-            handler->SendErrorMessage("Usage: .playerbots route field <bot> <x> <y> [minutes > 0]");
+            handler->SendErrorMessage("Usage: .playerbots route field <bot> <x> <y> <z> [minutes > 0]");
             return false;
         }
         TravelOrder order;
         order.field = true;
-        order.dest = WorldPosition(0, x, y, 0.0f);  // the bot's map, taken where the order is applied
+        order.dest = WorldPosition(0, x, y, z);  // the bot's map, taken where the order is applied
         order.minutes = stay;
         order.place = "field";
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
-        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x, y,
-                                 stay);
+        handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x,
+                                 y, z, stay);
         return true;
     }
 
-    // `playerbots route way <bot> <x> <y> [allowance]` (tests, questing WQ20): a way to that point of the bot's map; on
-    // the walk the executor works what the log needs within `allowance` yards of the way (default the user's median
-    // detour, as Planner::Route::ALLOWANCE_YARDS; 0: the place's field only), the end the arrival
+    // `playerbots route way <bot> <x> <y> <z> [allowance]` (tests, questing WQ20): a way to that point of the bot's
+    // map; on the walk the executor works what the log needs within `allowance` yards of the way (default the user's
+    // median detour, as Planner::Route::ALLOWANCE_YARDS; 0: the place only), the end the arrival
     // (NewRpgInternal::StartWayOrder); the world-log rows are Status order 5 0 and, at its end, QuestOrder way:<end>.
     // It rides on the field order's fields: place "way", minutes the allowance
-    static bool HandleRouteWayCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y,
+    static bool HandleRouteWayCommand(ChatHandler* handler, PlayerIdentifier target, float x, float y, float z,
                                       Optional<float> allowance)
     {
         // A copy of QuestRoute.h's ALLOWANCE_YARDS (Planner::Route): the planner's header is not included here
@@ -1254,18 +1257,18 @@ public:
         float const yards = allowance.value_or(WAY_ALLOWANCE_YARDS);
         if (yards < 0.0f)
         {
-            handler->SendErrorMessage("Usage: .playerbots route way <bot> <x> <y> [allowance >= 0]");
+            handler->SendErrorMessage("Usage: .playerbots route way <bot> <x> <y> <z> [allowance >= 0]");
             return false;
         }
         TravelOrder order;
         order.field = true;
-        order.dest = WorldPosition(0, x, y, 0.0f);  // the bot's map, taken where the order is applied
+        order.dest = WorldPosition(0, x, y, z);  // the bot's map, taken where the order is applied
         order.minutes = yards;
         order.place = "way";
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
-        handler->PSendSysMessage("ROUTE way: {} to {:.0f} {:.0f}, allowance {:.0f} yd, ordered", target.GetName(), x, y,
-                                 yards);
+        handler->PSendSysMessage("ROUTE way: {} to {:.0f} {:.0f} {:.0f}, allowance {:.0f} yd, ordered",
+                                 target.GetName(), x, y, z, yards);
         return true;
     }
 

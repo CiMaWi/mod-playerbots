@@ -346,8 +346,12 @@ inline float DetourCost(SlotRates const& rates, float walkMinutes)
     return (rates.TripMinutes + walkMinutes) * rates.EarnCopperPerMinute;
 }
 
-// A due need is worth a trip of its own: more than the detour to any stop within the walk limit
-inline float DueWorth(SlotRates const& rates) { return DetourCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
+// The most a trip of its own to a stop this walk away costs: there and back to the bot's work (QS5; CostMinutes adds
+// at most the walk there again, as the way back to the work is never longer than the way there and on)
+inline float RoundTripCost(SlotRates const& rates, float walkMinutes) { return DetourCost(rates, 2.0f * walkMinutes); }
+
+// A due need is worth a trip of its own: more than the round trip to any stop within the walk limit
+inline float DueWorth(SlotRates const& rates) { return RoundTripCost(rates, ERRAND_MAX_WALK_MINUTES) + 1.0f; }
 
 // The services of a vendor stop: repairing, the stock kinds it sells the bot (UpkeepNeeds::VendorCover), the mount
 inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEntry, bool repairs, uint16_t stockKinds)
@@ -778,6 +782,7 @@ struct TripStop
     bool OnRoute = false;  // a stop the bot makes anyway
     float DetourMinutes = 0.0f;
     std::vector<ErrandOffer> Errands;
+    float CostMinutes = 0.0f;  // the minutes its detour is priced by (CostMinutes: with the way back to the work)
 };
 
 struct TripRequest
@@ -786,6 +791,9 @@ struct TripRequest
     std::vector<TripStop> Route;  // the stops the bot makes anyway, in order; may be empty
     float YardsPerSecond = 0.0f;
     SlotRates Rates;
+    // The bot's work, where it goes on after the trip (its route's next stop, QS5); none: no route, a test
+    bool HasWork = false;
+    ErrandPlace Work;
 };
 
 struct Refusal
@@ -794,6 +802,7 @@ struct Refusal
     char const* Reason = "";  // detour_not_worth, detour_cap, too_far, no_stop; place_refused (KeepUnrefusedErrands)
     float CostCopper = 0.0f;  // the cheapest detour it would need (detour_not_worth, detour_cap)
     float WalkMinutes = 0.0f;
+    float BackMinutes = 0.0f;  // what the way back to the work adds to WalkMinutes in the cost (CostMinutes)
 };
 
 struct TripPlan
@@ -917,6 +926,24 @@ inline float InsertYards(ErrandPlace const& start, std::vector<TripStop> const& 
         }
     }
     return best;
+}
+
+// The minutes a detour is priced by (QS5, an errand trip is a round trip): passing `place` at `index` of `stops`
+// (InsertYards' point, `minutes` its walk). After the last stop, with the bot's work on the same map, the way on to
+// the work replaces the way from the last stop to it: a stop on the way back costs about nothing, one behind the bot
+// up to twice its walk. Between two stops, or without work (none known, another map), the walk as InsertYards counts
+// it. The walk limit keeps the walk there (`minutes`)
+inline float CostMinutes(TripRequest const& request, std::vector<TripStop> const& stops, ErrandPlace const& place,
+                         std::size_t index, float minutes)
+{
+    if (index < stops.size() || !request.HasWork || !std::isfinite(minutes) || request.YardsPerSecond <= 0.0f)
+        return minutes;
+
+    ErrandPlace const& last = stops.empty() ? request.Start : stops.back().Place;
+    float const back = Yards(place, request.Work) - Yards(last, request.Work);
+    if (!std::isfinite(back))
+        return minutes;
+    return std::max(0.0f, minutes + WalkMinutes(back, request.YardsPerSecond));
 }
 
 // The tame that follows a pet swap at the stable (WU21c, WUL11): the beast joins the rest of the trip (the stops after
@@ -1100,6 +1127,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
 
         TripStop stop = candidates[bestCandidate];
         stop.DetourMinutes = bestMinutes;
+        stop.CostMinutes = CostMinutes(request, plan.Stops, stop.Place, bestIndex, bestMinutes);
         plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestIndex), std::move(stop));
         join();
     };
@@ -1272,8 +1300,9 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             float const minutes =
                 WalkMinutes(InsertYards(request.Start, plan.Stops, candidates[c].Place, index), request.YardsPerSecond);
             bool const inReach = minutes <= ERRAND_MAX_WALK_MINUTES;
+            float const priced = CostMinutes(request, plan.Stops, candidates[c].Place, index, minutes);
             if (takes && inReach)
-                consider(c, index, minutes, worth, DetourCost(request.Rates, minutes), StockPair(), false);
+                consider(c, index, minutes, worth, DetourCost(request.Rates, priced), StockPair(), false);
             if (!stockPending)
                 continue;
 
@@ -1281,7 +1310,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             // The stop takes the pending auction: the banker before it comes too (a second stop when of its own)
             if (inReach && auction < offers.size() && !done[auction] && StopTakes(candidates[c], offers[auction]))
             {
-                StockPair const pair = pairWith(c, index, minutes);
+                StockPair const pair = pairWith(c, index, priced);
                 if (pair.Found && (!pair.Banker || pair.Insert.Minutes <= ERRAND_MAX_WALK_MINUTES))
                     consider(c, index, minutes, withStock, pair.Cost, pair, true);
             }
@@ -1297,12 +1326,14 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
 
         TripStop stop = candidates[bestCandidate];
         stop.DetourMinutes = bestMinutes;
+        stop.CostMinutes = CostMinutes(request, plan.Stops, stop.Place, bestIndex, bestMinutes);
         plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestIndex), std::move(stop));
         ++detours;
         if (bestPair.Banker)
         {
             TripStop banker = candidates[bestPair.Insert.Candidate];
             banker.DetourMinutes = bestPair.Insert.Minutes;
+            banker.CostMinutes = bestPair.Insert.Minutes;
             plan.Stops.insert(plan.Stops.begin() + static_cast<std::ptrdiff_t>(bestPair.Insert.Index),
                               std::move(banker));
             ++detours;
@@ -1350,10 +1381,12 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             std::size_t index = 0;
             float minutes =
                 WalkMinutes(InsertYards(request.Start, plan.Stops, candidates[c].Place, index), request.YardsPerSecond);
-            float cost = DetourCost(request.Rates, minutes);
+            float const priced = CostMinutes(request, plan.Stops, candidates[c].Place, index, minutes);
+            float const back = priced - minutes;
+            float cost = DetourCost(request.Rates, priced);
             // Banked stock alone: the pair's banker must be in reach too, and its detour adds to the cost
             StockPair const pair =
-                paired && minutes <= ERRAND_MAX_WALK_MINUTES ? pairWith(c, index, minutes) : StockPair();
+                paired && minutes <= ERRAND_MAX_WALK_MINUTES ? pairWith(c, index, priced) : StockPair();
             if (paired && minutes <= ERRAND_MAX_WALK_MINUTES && !pair.Found)
                 continue;
             if (!(minutes <= ERRAND_MAX_WALK_MINUTES) ||
@@ -1372,6 +1405,7 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
             {
                 refusal.CostCopper = cost;
                 refusal.WalkMinutes = minutes;
+                refusal.BackMinutes = back;
             }
             reachable = true;
         }

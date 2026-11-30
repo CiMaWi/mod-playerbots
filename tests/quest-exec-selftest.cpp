@@ -398,6 +398,21 @@ void ObjectVerdicts()
     earlyChest.needed = true;
     earlyChest.opens = true;
     Check(ObjectVerdict(earlyChest) == ObjectAct::Walk, "a container in reach is opened once its approach is there");
+    // Questing-2 QS.28: an object on a floor the mesh does not join (a dais) is used from short of the bot's own
+    // reach, within the core's, once the approach cannot end nearer; out of the core's reach it is walked to (a
+    // failed walk there passes it over)
+    ObjectSeen dais = goober;
+    dais.inReach = false;
+    dais.shortReach = true;
+    ObjectSeen daisChest = dais;
+    daisChest.chest = true;
+    daisChest.needed = true;
+    daisChest.opens = true;
+    ObjectSeen beyond = dais;
+    beyond.shortReach = false;
+    Check(ObjectVerdict(dais) == ObjectAct::Use && ObjectVerdict(daisChest) == ObjectAct::Loot &&
+              ObjectVerdict(beyond) == ObjectAct::Walk,
+          "an object the approach cannot reach is used from within the core's reach; beyond it, walked to");
     ObjectSeen inUse = goober;
     inUse.ready = false;
     Check(ObjectVerdict(inUse) == ObjectAct::Wait, "an object in use is waited for, not passed over");
@@ -861,6 +876,15 @@ void TalkVerdicts()
     Check(TalkVerdict(npc) == TalkAct::Walk, "a talk creature out of reach is walked to");
     npc.inReach = true;
     Check(TalkVerdict(npc) == TalkAct::Hello, "in reach and in sight: the hello through its handler");
+    // Questing-2 QS.28: a creature on a floor the mesh does not join (Thrall's dais) is greeted from within the core's
+    // reach once the approach cannot end nearer; beyond it, walked to
+    TalkSeen dais = npc;
+    dais.inReach = false;
+    dais.shortReach = true;
+    TalkSeen beyond = dais;
+    beyond.shortReach = false;
+    Check(TalkVerdict(dais) == TalkAct::Hello && TalkVerdict(beyond) == TalkAct::Walk,
+          "a talk creature the approach cannot reach is greeted from within the core's reach; beyond it, walked to");
     TalkSeen busy = npc;
     busy.usable = false;
     Check(TalkVerdict(busy) == TalkAct::NoInteract, "a creature the bot cannot talk to now is not held");

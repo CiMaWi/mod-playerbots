@@ -60,6 +60,11 @@ constexpr std::uint32_t OPEN_CARRIED = 611;  // in the log with its objective le
 constexpr std::uint32_t BARE_TAKE = 612;     // a take with no objective but the turn-in
 constexpr std::uint32_t OPEN_TAKE = 613;     // a take with an objective, carried for later
 constexpr std::uint32_t CARRIED_ENDER = 90002;
+constexpr std::uint32_t INSIDE_QUEST = 620;   // every ender inside a dungeon
+constexpr std::uint32_t ELITE_CARRIED = 621;  // elite, its ender on an open map
+constexpr std::uint32_t MIXED_QUEST = 622;    // an ender inside and one outside
+constexpr std::uint32_t INSIDE_ENDER = 90003;
+constexpr std::uint32_t DUNGEON_MAP = 36;
 constexpr std::uint32_t OUTSIDE_TARGET = 700;
 constexpr std::uint32_t KALIMDOR = 1;
 constexpr std::uint32_t WETLANDS = 11;
@@ -929,6 +934,25 @@ inline void Outlevelled(std::vector<Check>& checks)
         hubs == expected && listed.hubs.front().zone == WESTFALL && listed.hubs.front().travelMinutes > 0.0f &&
             listed.hubs.front().travelMinutes < listed.hubs.back().travelMinutes,
         "hubs " + CampNames(world, hubs));
+
+    // Questing-2 QS16b (DP.23): Westfall's first hub on ground awareness calls deadly below level 17 (a stand-in for
+    // Awareness::GroundAt) is not offered at 16, its zone's second hub stands for Westfall; at 17 it is offered again
+    auto const& w1 = world.indexes.hubs[world.hubs[W1_CAMP]];
+    CircuitContext guarded = context;
+    guarded.deadly = [&w1](Place const& place, std::uint8_t level, std::uint8_t)
+    { return place.map == w1.mapId && place.x == w1.x && place.y == w1.y && level < 17; };
+    auto const has = [](std::vector<std::uint32_t> const& hubs, std::uint32_t hub)
+    { return std::find(hubs.begin(), hubs.end(), hub) != hubs.end(); };
+    Situation deadlyLow = live;
+    std::vector<std::uint32_t> const left = Filled(outlevelled, guarded, deadlyLow);
+    Situation deadlyLater = live;
+    std::vector<std::uint32_t> const back = Filled(Bot(17, FLUSH), guarded, deadlyLater);
+    Add(checks,
+        "next zones (QS16b): a hub on deadly ground is not offered, its zone's next hub is; once the level "
+        "allows it, it is",
+        !has(left, world.hubs[W1_CAMP]) && has(left, world.hubs[W2_CAMP]) && deadlyLow.routeGaps.deadly == 1 &&
+            has(back, world.hubs[W1_CAMP]) && deadlyLater.routeGaps.deadly == 0,
+        "at 16 " + CampNames(world, left) + ", at 17 " + CampNames(world, back));
 
     Situation beyond = live;
     std::vector<std::uint32_t> const past = Filled(Bot(40, FLUSH), context, beyond);
@@ -1824,6 +1848,75 @@ inline void DryMovesAndDeliveries(std::vector<Check>& checks)
         "due " + dueText + "| " + Summary(offered));
 }
 
+// questing-2 QS30: a quest every ender of which is inside a dungeon is no delivery and no move of a bot alone
+inline void DungeonEnders(std::vector<Check>& checks)
+{
+    QuestGather gather;
+    gather.places.push_back({EASTERN, -9000.0f, 300.0f, 0.0f, CARRIED_ENDER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
+    gather.places.push_back({DUNGEON_MAP, -100.0f, -400.0f, 0.0f, INSIDE_ENDER, false, 0, 0, NO_CAMP});
+    for (std::uint32_t const id : {INSIDE_QUEST, ELITE_CARRIED, MIXED_QUEST})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 10;
+        quest.minLevel = 7;
+        quest.xpBase = 500;
+        if (id == ELITE_CARRIED)
+            quest.flags = QuestFlag::ELITE;
+        if (id != ELITE_CARRIED)
+            gather.relations.push_back({id, INSIDE_ENDER, false, true});
+        if (id != INSIDE_QUEST)
+            gather.relations.push_back({id, CARRIED_ENDER, false, true});
+        gather.quests.push_back(std::move(quest));
+    }
+    MarkDungeonEnders(gather, [](std::uint32_t map) { return map == DUNGEON_MAP; });
+    QuestIndex const index = QuestIndex::Build(std::move(gather));
+    auto const marked = [&index](std::uint32_t id)
+    {
+        QuestRecord const* record = index.Find(id);
+        return record && record->Has(QuestFlag::DUNGEON_ENDER);
+    };
+    Add(checks, "dungeon ender: a quest is marked only when every ender is inside",
+        marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
+
+    CircuitContext context;
+    context.quests = &index;
+    context.travel = [](auto const&, auto const&) { return 300.0f; };
+    for (std::uint8_t const groupSize : {std::uint8_t{1}, std::uint8_t{5}})
+    {
+        bool const alone = groupSize <= 1;
+        std::string const who = alone ? "alone" : "in a group";
+        Snapshot bot = Bot(10, FLUSH);
+        bot.groupSize = groupSize;
+        bot.quests = {{INSIDE_QUEST, Circuit::SLOT_COMPLETE, {}}};
+        CircuitPlan const dry = PlanCircuit(bot, context);
+        bool const moves = dry.moveOn.reason == MoveReason::Delivery && dry.moveOn.quest == INSIDE_QUEST &&
+                           dry.moveOn.place.map == DUNGEON_MAP;
+        Add(checks, "dungeon ender: the dry move to its camp, " + who,
+            dry.ok && (alone ? dry.moveOn.reason != MoveReason::Delivery : moves),
+            "move " + std::to_string(static_cast<int>(dry.moveOn.reason)));
+
+        Snapshot within = bot;  // inside the dungeon, beside the ender
+        within.position = {DUNGEON_MAP, -100.0f, -390.0f, 0.0f};
+        CircuitPlan const there = PlanCircuit(within, context);
+        Add(checks, "dungeon ender: the circuit's turn-in beside it, " + who,
+            there.ok && there.turnIns.size() == (alone ? 0u : 1u), "turn-ins " + std::to_string(there.turnIns.size()));
+
+        bot.quests.push_back({ELITE_CARRIED, Circuit::SLOT_COMPLETE, {}});
+        CircuitPlan held = PlanCircuit(bot, context);
+        held.carried = {INSIDE_QUEST, ELITE_CARRIED};
+        Situation carrying = Base();
+        carrying.circuit = &held;
+        carrying.deliveries = Deliveries(bot, context, held, bot.runSpeed);
+        Ranked const offered = Rank(bot, carrying);
+        bool const inside = Find(offered, GoalKind::Quest, INSIDE_QUEST) != nullptr;
+        Add(checks, "dungeon ender: its delivery beside an elite quest's with an open ender, " + who,
+            carrying.deliveries.size() == (alone ? 1u : 2u) && inside != alone &&
+                Find(offered, GoalKind::Quest, ELITE_CARRIED),
+            Summary(offered));
+    }
+}
+
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
 // stop worth more breaks in
 inline void OutsideGoal(std::vector<Check>& checks)
@@ -2420,25 +2513,6 @@ inline void Routes(std::vector<Check>& checks)
     Add(checks, "route: a dry hub's move stays offered beside the route",
         routeOf(dryRanked) && Find(dryRanked, GoalKind::MoveZone, DRY_CAMP), Summary(dryRanked));
 
-    RoutePlan wary = route;
-    wary.risk.levelsAbove = 2.0f;
-    questing.route = &wary;
-    Ranked const cautious = Goals::Rank(bot, questing);
-    Option const* waryOption = routeOf(cautious);
-    RoutePlan deadly = route;
-    deadly.risk.levelsAbove = 40.0f;
-    deadly.risk.eliteShare = 1.0f;
-    deadly.risk.deaths = 50.0f;
-    questing.route = &deadly;
-    Ranked const refused = Goals::Rank(bot, questing);
-    Add(checks, "route: the risk of its first stop lowers its value, as any option's",
-        option && waryOption && waryOption->risk < 1.0f && waryOption->value < option->value, Summary(cautious));
-    Add(checks,
-        "route: a route the risk rule drops leaves the circuit's option and the deliveries as they were (mutant: the "
-        "route owns the map before it is kept)",
-        !routeOf(refused) && SameOptions(plain, refused), Summary(refused));
-    questing.route = &route;
-
     // PlanGoals: the build function for a bot not held on the circuit; a route handed in is taken as it is
     std::uint32_t builds = 0;
     float pricedCopper = 0.0f;
@@ -2448,7 +2522,7 @@ inline void Routes(std::vector<Check>& checks)
         ++builds;
         pricedCopper = context.weights.copper;
         RoutePlan made = SampleRoute(bot, 777.0f);
-        made.capped = static_cast<std::uint32_t>(situation.closedCells.size());
+        made.walkCalls = static_cast<std::uint32_t>(situation.closedCells.size());
         return made;
     };
     Situation job = Base();
@@ -2466,7 +2540,7 @@ inline void Routes(std::vector<Check>& checks)
     Add(checks,
         "route: PlanGoals builds the route of a bot that is not held on the circuit, once, at the circuit's prices and "
         "with the situation's closed cells, and the plan carries it",
-        builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.capped == 2 &&
+        builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
             made.route.worth == 777.0f && made.route.orders.size() == 1 && madeOption && madeOption->expected == 777.0f,
         Summary(made.ranked));
     Add(checks, "route: a route handed in is taken as it is; a bot held on the circuit gets none and no build",
@@ -2487,6 +2561,25 @@ inline void Routes(std::vector<Check>& checks)
             std::to_string(tally.replaced) + " replacing the circuit or a delivery; differs " +
             std::to_string(tally.differs) + ", beside " + std::to_string(tally.beside) + ", added " +
             std::to_string(tally.added) + (tally.first.empty() ? "" : "; first: " + tally.first));
+
+    // questing-2 QS5 (d): the route a poor bot is planned is priced with its need factor as the copper weight
+    float routeCopper = 0.0f;
+    RouteBuild const priceOnly =
+        [&](Snapshot const& planned, CircuitContext const& context, Model const&, Situation const&)
+    {
+        routeCopper = context.weights.copper;
+        return SampleRoute(planned, 777.0f);
+    };
+    Snapshot const poor = Bot(10, 10);
+    Situation poorJob = Base();
+    poorJob.onCircuit = false;
+    GoalPlan const poorPlan = Goals::PlanGoals(poor, CircuitContext{}, poorJob, priceOnly);
+    float const poorFactor = Prepare(poor, poorJob).need.factor;
+    float const flushFactor = Prepare(bot, poorJob).need.factor;
+    Add(checks, "route: a poor bot's route weighs copper by its need factor, above a flush bot's",
+        !poorPlan.route.orders.empty() && routeCopper == poorFactor && poorFactor > flushFactor,
+        "copper weight " + std::to_string(routeCopper) + ", need factor " + std::to_string(poorFactor) + " (flush " +
+            std::to_string(flushFactor) + ")");
 }
 
 // A test bot held from quests (TestConstraints noquest, Situation::questsHeld) is offered no quest goal: the circuit
@@ -3031,6 +3124,7 @@ inline std::vector<Check> SyntheticChecks()
     Robust(checks);
     LogRows(checks);
     DryMovesAndDeliveries(checks);
+    DungeonEnders(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
     TargetsAndRepairs(checks);

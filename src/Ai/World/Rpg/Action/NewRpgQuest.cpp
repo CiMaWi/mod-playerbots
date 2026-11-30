@@ -9,6 +9,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -23,12 +24,14 @@
 #include "Formulas.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
 #include "HandInRoomRules.h"
 #include "InventorySlots.h"
 #include "ItemUsageValue.h"
+#include "KillValues.h"
 #include "Log.h"
 #include "LootObjectStack.h"
 #include "Map.h"
@@ -38,6 +41,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "NodeOffers.h"
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
@@ -67,6 +71,7 @@
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
+#include "TravelGraph.h"
 #include "TravelMgr.h"
 #include "World.h"
 #include "WorldLog.h"
@@ -74,6 +79,12 @@
 #include "WorldLogStatus.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+
+void NewRpgInternal::KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs)
+{
+    if (botAI)
+        botAI->planner.killValues = std::make_shared<Planner::QuestFields::KillValues const>(needs);
+}
 
 namespace
 {
@@ -125,38 +136,33 @@ char const* TickPursuit(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& da
                            status == QUEST_STATUS_COMPLETE ? Pursuit::NO_ENDER : Pursuit::TIMEOUT);
 }
 
-// questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices), each item
-// objective's credits left read from the log (a slot holds only the creature and object counters). WQ38: as the
-// bot's group sees them (a lone bot works no elite, group or instance quest). WQ34: a given-up quest gives none
-std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
+// questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices; the slots
+// carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works no
+// elite, group or instance quest). WQ34: a given-up quest gives none
+std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestIndex const& index,
+                                                  std::vector<Planner::QuestSlot> const& slots,
+                                                  std::vector<uint32> const& givenUp)
+{
+    Planner::QuestFields::Pricing pricing{};
+    pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
+    Group const* group = bot->GetGroup();
+    return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
+                                       group ? group->GetMembersCount() : 1, givenUp);
+}
+
+std::vector<Planner::QuestSlot> LogSlots(Player* bot)
 {
     std::vector<Planner::QuestSlot> slots;
     slots.reserve(bot->GetQuestLogSize());
     Planner::FillSlots(bot, slots);
-    Planner::QuestFields::Pricing const pricing{};
-    Group const* group = bot->GetGroup();
+    return slots;
+}
+
+std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
+{
     std::shared_ptr<Planner::QuestLog::Record const> const record =
         NewRpgHelpers::OrderRecord(GET_PLAYERBOT_AI(bot), bot);
-    std::vector<Planner::QuestFields::Need> needs =
-        Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
-                                    group ? group->GetMembersCount() : 1, record->givenUp);
-    for (Planner::QuestFields::Need& need : needs)
-    {
-        if (need.objective == Planner::QuestFields::HAND_IN || need.objective == Planner::QuestFields::TAKE)
-            continue;
-        Planner::QuestRecord const* record = index.Find(need.quest);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(need.quest);
-        auto const it = bot->getQuestStatusMap().find(need.quest);
-        if (!record || !quest || it == bot->getQuestStatusMap().end())
-            continue;
-        int32 const item = Planner::QuestExec::ObjectiveAt(*record, need.objective).poiIndex - QUEST_OBJECTIVES_COUNT;
-        if (item < 0 || item >= QUEST_ITEM_OBJECTIVES_COUNT || !quest->RequiredItemId[item])
-            continue;
-        uint32 const have = it->second.ItemCount[item];
-        uint32 const wanted = quest->RequiredItemCount[item];
-        need.left = have >= wanted ? 0 : wanted - have;
-    }
-    return needs;
+    return SlotNeeds(bot, index, LogSlots(bot), record->givenUp);
 }
 
 // Whether the bot can still take a quest an order expects it to take (questing WQ18b): not in its log, not handed
@@ -179,6 +185,7 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
                                        [&](uint32 questId) { return Takeable(bot, *record, questId); });
     // questing WQ33: a need's refused stand points stay counted until it gains a credit
     Planner::QuestFieldExec::CarryRefusals(before, run.open);
+    NewRpgInternal::KeepKillValues(GET_PLAYERBOT_AI(bot), needs);  // questing-2 QS25b: the pick's values
     run.seeks.clear();
     uint32 at = 0;
     for (Planner::QuestFields::Need const& need : needs)
@@ -212,7 +219,7 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
                 continue;
             Planner::QuestPlace const& place = index.places[at];
             if (place.mapId == bot->GetMapId() && !place.otherPhase && !(place.hostileTo & side))
-                spots.push_back({need.quest, need.objective, place.x, place.y, place.z});
+                spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
     return spots;
@@ -221,13 +228,10 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
 constexpr float ORDER_FIELD_ROAM_YARDS = 40.0f;  // round the place as round an objective's widest area
 constexpr float ORDER_NPC_ROAM_YARDS = 5.0f;     // at its NPC the bot stays beside it
 
-// An order's place on the bot's map: its point on the ground (terrain, no buildings: a field lies in the open)
+// An order's place on the bot's map: its point with its height, a node's (questing-2 QS24c) or the test word's (QS25a)
 WorldPosition OrderPlace(Player* bot, Planner::QuestOrder const& order)
 {
-    float z = bot->GetMap()->GetHeight(bot->GetPhaseMask(), order.x, order.y, MAX_HEIGHT, false);
-    if (z <= INVALID_HEIGHT)
-        z = bot->GetPositionZ();
-    return WorldPosition(bot->GetMapId(), order.x, order.y, z);
+    return WorldPosition(bot->GetMapId(), order.x, order.y, order.z);
 }
 
 // questing WQ18b parts 3 and 4: an order walks to the NPC of an expected hand-in or take that is open
@@ -243,11 +247,16 @@ void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
         return;
     Planner::QuestOrderRun& run = *data.order;
     std::vector<Planner::QuestFieldExec::NpcSpot> const spots = OrderSpots(bot, run.order, *index);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
     std::optional<Planner::QuestFieldExec::OrderAim> const aim =
-        Planner::QuestFieldExec::AimOf(run.order, run.open, spots, bot->GetPositionX(), bot->GetPositionY());
+        Planner::QuestFieldExec::AimOf(run.order, view, run.open, spots, bot->GetPositionX(), bot->GetPositionY());
     if (!aim)
         return;
     data.roam = aim->npc ? ORDER_NPC_ROAM_YARDS : ORDER_FIELD_ROAM_YARDS;
+    // Questing-2 QS25a: a node's point is arrived at from its reach plus 50 yd, an NPC at the NPC
+    run.aimNpc = aim->npc;
+    run.arriveYards = Planner::QuestFieldExec::ArriveYards(run.order, view, aim->npc);
     if (data.pos.GetMapId() == bot->GetMapId() && data.pos.GetExactDist2d(aim->x, aim->y) <= SAME_SPOT_YARDS)
         return;
     data.pos = aim->npc ? WorldPosition(bot->GetMapId(), aim->x, aim->y, aim->z) : OrderPlace(bot, run.order);
@@ -364,6 +373,30 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
 }
 }  // namespace
 
+void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!botAI || !bot || !index)
+        return;
+    std::vector<Planner::QuestSlot> const slots = LogSlots(bot);
+    std::vector<uint16> items;
+    items.reserve(slots.size() * Planner::QUEST_ITEMS);
+    for (Planner::QuestSlot const& slot : slots)
+        items.insert(items.end(), slot.items.begin(), slot.items.end());
+    std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
+    Group const* group = bot->GetGroup();
+    // LogNeeds also reads the group's size and the given-up quests
+    constexpr std::uint64_t MIX_PRIME = 1099511628211ULL;  // FNV-1a's, as LogSignature's
+    std::uint64_t now = Planner::GoalApply::LogSignature(slots, bot->GetLevel(), items);
+    now = (now ^ (group ? group->GetMembersCount() : 1)) * MIX_PRIME;
+    for (uint32 const quest : record->givenUp)
+        now = (now ^ quest) * MIX_PRIME;
+    if (now == log && botAI->planner.killValues)
+        return;
+    log = now;
+    NewRpgInternal::KeepKillValues(botAI, SlotNeeds(bot, *index, slots, record->givenUp));
+}
+
 void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, char const* cause)
 {
     Player* const bot = botAI->GetBot();
@@ -447,7 +480,11 @@ bool NewRpgDoQuestAction::Execute(Event /*event*/)
     }
 
     if (SearchQuestGiverAndAcceptOrReward())
+    {
+        // A giver in reach ends the order's quiet wait (QS7a)
+        NewRpgHelpers::StandFromOrderWait(botAI, "giver");
         return true;
+    }
 
     auto* dataPtr = std::get_if<NewRpgInfo::DoQuest>(&info.data);
     if (!dataPtr)
@@ -1023,13 +1060,25 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         return false;
     }
 
+    // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
+    // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
+    // bot hands in from its stand point in front of the giver, not from wherever the walk passes its reach
+    BotTravel& travel = botAI->GetTravel();
+    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
+    if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&
+                                                    !StatusEnd::TripEndsHolder(status) &&
+                                                    object->GetExactDist(trip->dest) <= INTERACTION_DISTANCE)
+        RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+    ::GoTo::Answer const approach = Approach(npcOrGo);
+    if (approach == ::GoTo::Answer::Going)
+        return true;
     if (bot->CanInteractWithQuestGiver(object))
     {
         InteractWithNpcOrGameObjectForQuest(npcOrGo);
         ForceToWait(5000);
         return true;
     }
-    if (Approach(npcOrGo) != ::GoTo::Answer::Failed)
+    if (approach != ::GoTo::Answer::Failed)
         return true;
     // Its stand point is not carried (the approach's Stuck row): skipped as a giver given up on
     memo.ignoredQuestGivers.insert(npcOrGo);
@@ -1142,8 +1191,10 @@ bool StartOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder order,
     WorldPosition const place = OrderPlace(bot, order);
     Planner::QuestOrderRun run;
     run.order = std::move(order);
-    // The planned walk: straight yards at the bot's run speed
-    run.order.walkMinutes = bot->GetExactDist2d(x, y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f;
+    // The planned walk: the route's own (its search's seconds, questing-2 QS25a), else straight yards at the bot's run
+    // speed (a test order)
+    run.order.walkMinutes = Planner::QuestFieldExec::StartWalkMinutes(
+        run.order.walkMinutes, bot->GetExactDist2d(x, y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f);
     CountOrder(bot, run, needs);
     bool added = false;
     NoteLog(bot, run.marks, added);
@@ -1182,26 +1233,40 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
         std::make_shared<std::vector<Planner::QuestFieldExec::NpcSpot> const>(OrderSpots(bot, order, *index));
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
-    return [order, spots, x, y](uint32 questId)
-    { return Planner::QuestFieldExec::EnderElsewhere(order, *spots, questId, x, y); };
+    return [order, spots, x, y, nodes = Planner::Nodes()](uint32 questId)
+    {
+        return Planner::QuestFieldExec::EnderElsewhere(order, Planner::QuestFieldExec::ViewOf(nodes.get()), *spots,
+                                                       questId, x, y);
+    };
 }
 
-bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float minutes)
+bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
-    std::shared_ptr<Planner::FieldMap const> const fields = Planner::Fields();
-    if (!index || !fields)
+    if (!index)
     {
-        LOG_INFO("playerbots", "[Route] {} field order refused: the quest index or the field map is building",
-                 bot->GetName());
+        LOG_INFO("playerbots", "[Route] {} field order refused: the quest index is building", bot->GetName());
         return false;
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
-    return StartOrder(botAI, bot, Planner::QuestFieldExec::FieldOrder(*fields, needs, bot->GetMapId(), x, y, minutes),
-                      needs, "field");
+    // Questing-2 QS24c: the order goes to the node nearest the point that holds an open need of the log, within the
+    // dataset's reach; with none (or no node targets) it stays at the point with the word's height and names no node.
+    // QS25a: it expects the needs worked at its node
+    std::optional<Planner::NodeRoute::NodePoint> at;
+    TravelGraph const& graph = TravelGraph::Instance();
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    Planner::QuestFieldExec::NodeView const view = Planner::QuestFieldExec::ViewOf(nodes.get());
+    if (nodes && graph.IsReady())
+        at = Planner::NodeRoute::NearestNeedNode(*nodes, graph, needs, bot->GetMapId(), x, y, view.reachYards);
+    Planner::QuestOrder order =
+        at ? Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), at->node, at->x, at->y, at->z, minutes)
+           : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
+    LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
+             bot->GetName(), x, y, order.node, order.x, order.y, order.z);
+    return StartOrder(botAI, bot, std::move(order), needs, "field");
 }
 
-bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float allowance)
+bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index)
@@ -1210,7 +1275,7 @@ bool NewRpgInternal::StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, flo
         return false;
     }
     std::vector<Planner::QuestFields::Need> const needs = LogNeeds(bot, *index);
-    return StartOrder(botAI, bot, Planner::QuestFieldExec::WayOrder(bot->GetMapId(), x, y, allowance), needs, "way");
+    return StartOrder(botAI, bot, Planner::QuestFieldExec::WayOrder(bot->GetMapId(), x, y, z, allowance), needs, "way");
 }
 
 std::function<bool(Planner::QuestOrderNeed const&)> NewRpgInternal::OrderNeedOpen(PlayerbotAI* botAI, Player* bot)
@@ -1234,6 +1299,12 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index || order.mapId != bot->GetMapId())
         return false;
+    // Questing-2 QS24c: a field order's node (0: none) and the plan's walk to it, its search's minutes (StartOrder
+    // sets the executor's own straight walk), and its stay
+    if (order.word == Planner::QuestOrderWord::Field)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node",
+                           Planner::QuestOrderWordName(order.word), static_cast<float>(order.node),
+                           {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
     // The planner's start: the Status row's word is its own (a switch, a resume), a running status ends as interrupted
     return StartOrder(botAI, bot, order, LogNeeds(bot, *index), Planner::QuestOrderWordName(order.word),
                       {word, StatusEnd::Outcome::Interrupted, false});
@@ -1295,9 +1366,11 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     EventLog::Emit(bot, EventLog::EventType::QuestOrder, Planner::QuestFieldExec::RowSource(run.order.word, end),
                    quests, Planner::QuestFieldExec::RowAmount(placeCredits, wayCredits, minutes, run.order.cell));
     // The QuestOrder row holds every field of this line, so it is a debug line (WQ18b part 3: 2.6 % of a lab's log)
-    LOG_DEBUG("playerbots", "[Quest] {} order {} ended {}: {} credits at the place, {} on the way, {} quests, {} min",
+    LOG_DEBUG("playerbots",
+              "[Quest] {} order {} ended {}: {} credits at the place, {} on the way, {} quests, {} min, {} left by "
+              "awareness",
               bot->GetName(), Planner::QuestOrderWordName(run.order.word), Planner::QuestOrderEndName(end),
-              placeCredits, wayCredits, quests, minutes);
+              placeCredits, wayCredits, quests, minutes, run.refused);
     // A case bot's trace (WQ18b part 3, fault F4): an order at NPCs that the clock ended, with what tells a bound
     // too short from an arrival that never came
     bool const expectsHandIn =

@@ -12,6 +12,7 @@
 #include "BankMailState.h"
 #include "BattleGroundTactics.h"
 #include "BattlefieldScript.h"
+#include "BotEvents.h"
 #include "BotKind.h"
 #include "BotLinkCensus.h"
 #include "BotProfessionMgr.h"
@@ -736,6 +737,7 @@ public:
             TravelRoute::StartRouteService();
             Planner::StartPlanner();
             Planner::StartPlannerIndexes();  // gathers on this thread, builds on a planner worker
+            Planner::LoadNodeTargets();      // QS23: one query per table; built from the quest gather, below
             Planner::StartQuestIndex();      // the same for the quest index
             // On this thread, from the loaded stores; immutable afterwards. Before the upkeep index, whose gather reads
             // which food and water restore something (NE8a)

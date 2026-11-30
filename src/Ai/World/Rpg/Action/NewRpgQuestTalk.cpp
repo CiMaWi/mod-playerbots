@@ -141,10 +141,11 @@ bool NewRpgDoQuestAction::SeekTalk(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
     Creature* nearest = nullptr;
     float nearestYards = range;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (Creature* creature : creatures)
     {
-        if (!OnOrder(data, creature))
-            continue;  // questing WQ20: one the order does not take (off the field, off the way)
+        if (!OnOrder(data, creature, nodes.get()))
+            continue;  // questing WQ20: one the order does not take (not of its place, off the way)
         Planner::QuestExec::TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
         // One busy (a script's phase, a fight) is waited for: the look round of the place is held while it is in sight
         if (act == Planner::QuestExec::TalkAct::NoInteract)
@@ -190,7 +191,8 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     Unit* unit = botAI->GetUnit(data.targetGuid);
     Creature* creature = unit ? unit->ToCreature() : nullptr;
     Planner::TalkCredit const talk = TalkOfPlace(data);
-    TalkAct const act = Planner::QuestExec::TalkVerdict(See(bot, data, creature, talk));
+    Planner::QuestExec::TalkSeen seen = See(bot, data, creature, talk);
+    TalkAct const act = Planner::QuestExec::TalkVerdict(seen);
     float const entry = static_cast<float>(data.targetGuid.GetEntry());
     switch (act)
     {
@@ -251,7 +253,14 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
     {
         data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
                                        creature->GetPositionZ());
-        return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+        // Questing-2 QS.28: within the core's own reach (the hello asks no sight) an approach that cannot end nearer
+        // (a floor the mesh does not join) leaves the hello to that reach; farther, a failed approach passes the
+        // creature over (WalkOn)
+        if (yards > INTERACTION_DISTANCE)
+            return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+        seen.shortReach = Approach(data.targetGuid, QUEST_TALK_REACH_YARDS) == ::GoTo::Answer::Failed;
+        if (Planner::QuestExec::TalkVerdict(seen) == TalkAct::Walk)
+            return true;
     }
 
     // The hello as a client sends it on a click: the handler opens the gossip and runs the creature's hello script

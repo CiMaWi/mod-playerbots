@@ -638,6 +638,14 @@ void Scenarios()
     std::printf("info: the orc warrior's bonuses:%s\n", BonusList(bonuses).c_str());
     Check(BonusHas(bonuses, 1498) && BonusHas(bonuses, 1818) && bonuses.size() == 2,
           "the orc warrior's bonuses: 1498 and 1819's step 1818 (objective, doable from WU39)");
+    BotFacts stepDone = warrior;
+    stepDone.rewarded.push_back(1818);
+    std::sort(stepDone.rewarded.begin(), stepDone.rewarded.end());
+    auto const later = Bonuses(R(), stepDone, noTrainer, anyRoute);
+    std::printf("info: with 1818 rewarded:%s\n", BonusList(later).c_str());
+    Check(BonusHas(later, 1498) && !BonusHas(later, 1818) && later.size() == 2,
+          "questing-2 QS5 (d): the bonus covers a class quest's leading steps, each while it is the next: with 1818 "
+          "rewarded the step after it takes the bonus");
     BotFacts const warlock = Bot(WARLOCK, UNDEAD, 30);
     Walk const felhunter = WalkChain(R(), *Find(R(), 1795), warlock);
     std::vector<std::uint32_t> const felhunterSteps = CompletionSteps(R(), *Find(R(), 1795), warlock);

@@ -42,7 +42,6 @@ namespace Planner
 namespace Circuit
 {
 // All values are estimates [E] that WT14/WT17 tune
-constexpr std::int32_t MAX_LEVELS_ABOVE = Take::MAX_LEVELS_ABOVE;
 constexpr std::size_t LOG_RESERVE = 2;          // free log slots kept, as today's drop pass keeps them
 constexpr float HUB_GIVER_YARDS = 120.0f;       // the quest givers this near the bot make its hub
 constexpr float FAR_YARDS = 4000.0f;            // objectives farther from the hub (about a zone's width) belong
@@ -102,6 +101,16 @@ using TravelCost = std::function<float(Place const&, Place const&)>;
 constexpr float TRAVEL_NO_ROUTE = -1.0f;  // the search found no way there
 constexpr float TRAVEL_CAPPED = -2.0f;    // past the job's searches (PlannerRouteCost.h): not searched
 
+// Whether awareness calls a place's own ground deadly for a healthy bot of this level and side (0 Alliance, 1 Horde),
+// at the place's own height (questing-2 QS16b, DP.23: the danger is awareness's, the plan only asks it). The service's
+// is Awareness::GroundAt; empty (a harness without danger): nothing is deadly
+using DeadlyAt = std::function<bool(Place const& place, std::uint8_t level, std::uint8_t side)>;
+
+inline bool Deadly(DeadlyAt const* deadly, Place const& place, std::uint8_t level, std::uint8_t side)
+{
+    return deadly && *deadly && (*deadly)(place, level, side);
+}
+
 // Who asked a way the cost left out (planning WN1b): the plan counts its candidates without a route per asker
 enum class RouteCaller : std::uint8_t
 {
@@ -125,6 +134,13 @@ struct RouteGaps
     std::array<std::uint16_t, static_cast<std::size_t>(RouteCaller::Count)> noRoute{};
     std::array<std::uint16_t, static_cast<std::size_t>(RouteCaller::Count)> capped{};
     bool noNextZone{false};
+    std::uint16_t deadly{0};  // hubs and camps left out, each once: their own ground is deadly for the bot (QS16b)
+
+    void NoteDeadly()
+    {
+        if (deadly < std::numeric_limits<std::uint16_t>::max())
+            ++deadly;
+    }
 
     void Note(RouteCaller caller, float seconds)
     {
@@ -144,6 +160,8 @@ struct RouteGaps
                 std::min<std::uint32_t>(capped[i] + other.capped[i], std::numeric_limits<std::uint16_t>::max()));
         }
         noNextZone = noNextZone || other.noNextZone;
+        deadly = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(deadly + other.deadly, std::numeric_limits<std::uint16_t>::max()));
     }
 };
 
@@ -173,6 +191,7 @@ struct CircuitContext
     // worked or turned in, it waits in the log until it is grey; none is taken
     std::vector<std::uint32_t> givenUp;
     TravelCost travel;  // moving on; empty = straight yards at the run speed (same map only)
+    DeadlyAt deadly;    // the ground of the hubs, camps and fields offered (QS16b); empty = nothing is deadly
 };
 
 enum class SkipReason : std::uint8_t
@@ -181,7 +200,7 @@ enum class SkipReason : std::uint8_t
     InLog,
     Repeatable,
     Refused,  // the executor refuses it for the side, or it is listed as impossible
-    TooHigh,
+    Red,      // red for the bot (Take::ColourOf)
     Grey,
     Instance,    // dungeon, raid or PvP
     Solo,        // elite or group quest while solo
@@ -195,8 +214,8 @@ enum class SkipReason : std::uint8_t
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(SkipReason::Count)> SKIP_NAMES = {
-    "rewarded", "in log",    "repeatable", "refused", "too high", "grey",    "instance", "elite/group solo",
-    "game",     "exclusive", "breadcrumb", "risky",   "no area",  "too far", "log full"};
+    "rewarded", "in log",    "repeatable", "refused", "red",     "grey",    "instance", "elite/group solo",
+    "game",     "exclusive", "breadcrumb", "risky",   "no area", "too far", "log full"};
 
 enum class AbandonReason : std::uint8_t
 {
@@ -236,8 +255,8 @@ inline SkipReason SkipOf(Take::Reason reason)
             return SkipReason::InLog;
         case Take::Reason::Repeatable:
             return SkipReason::Repeatable;
-        case Take::Reason::TooHigh:
-            return SkipReason::TooHigh;
+        case Take::Reason::Red:
+            return SkipReason::Red;
         case Take::Reason::GivenUp:  // the circuit passes no given-up list
         case Take::Reason::Impossible:
         case Take::Reason::Unsupported:
@@ -784,8 +803,12 @@ private:
             placement.tasks.push_back({quest.id, static_cast<std::uint8_t>(i), best->x, best->y, best->z});
         }
         placement.enderYards = std::numeric_limits<float>::infinity();
+        // questing-2 QS30: a bot alone has no ender for a quest that ends inside a dungeon, so no turn-in here
+        bool const noEnder = Take::EndsInDungeonAlone(quest, _bot.groupSize);
         for (std::uint32_t const place : quest.enders)
         {
+            if (noEnder)
+                break;
             QuestPlace const& ender = _quests.places[place];
             float const yards = Yards(origin, PointOf(ender));
             if (ender.mapId == from.map && yards < placement.enderYards)
@@ -808,10 +831,14 @@ private:
         return it != bonus.end() && it->first == quest ? it->second : 0.0f;
     }
 
+    // The quest's XP and money as the plan counts them for the bot (Take::RewardShare: the quest's size at the bot's
+    // level, by its colour; questing-2 QS.6), the class quest's bonus by its colour, a share of its follow-up's and its
+    // reward item's upgrade (QS5): Take::Worth, as the route's needs price it
     float Value(QuestRecord const& quest) const
     {
-        return (static_cast<float>(quest.xpBase) + UnlockBonus(quest.id)) * _weights.xp +
-               static_cast<float>(std::max(quest.copperReward, 0)) * _weights.copper;
+        return Take::Worth(&_quests, quest, _bot.level, _bot.race, _bot.cls, _weights.xp, _weights.copper,
+                           Take::UpgradeOf(_bot.upgrades, quest.id),
+                           [this](std::uint32_t id) { return UnlockBonus(id); });
     }
 
     QuestStatSummary const* Stats(std::uint32_t quest) const
@@ -866,7 +893,7 @@ private:
         Reason("carry " + std::to_string(quest) + ": " + why);
     }
 
-    // Elite, group and instance quests wait for a group
+    // Elite, group and instance quests wait for a group, and so does one that ends inside a dungeon
     bool NeedsGroup(QuestRecord const& quest) const
     {
         return (quest.flags & (GROUP_FLAGS | INSTANCE_FLAGS)) && _bot.groupSize <= 1;
@@ -1106,12 +1133,14 @@ private:
 
     // Log quests join the circuit when what is left of them lies in reach and the bot can do it now. A quest with
     // nothing left to do whose ender is at another hub is carried there, never walked to from here. A given-up quest
-    // never joins (WQ34: it waits in the log until it is grey); a listed or group quest joins only to be handed in
+    // never joins (WQ34: it waits in the log until it is grey); a listed or group quest joins only to be handed in, and
+    // a bot alone only carries one that ends inside a dungeon (questing-2 QS30)
     void AddLogMembers()
     {
         for (LogQuest const& quest : _log)
         {
             if (Abandoned(quest.slot.quest) || Contains(_context.givenUp, quest.slot.quest) ||
+                Take::IsRed(*quest.record, _bot.level) ||  // held, and waits for the bot's levels (QS.6)
                 (!(quest.slot.state & SLOT_COMPLETE) && Waits(*quest.record)))
                 continue;
             Placement placement = Locate(*quest.record, &quest.slot);
@@ -1545,6 +1574,20 @@ private:
 
     static Place CampPlace(QuestCamp const& camp) { return {camp.mapId, camp.x, camp.y, camp.z}; }
 
+    // A camp whose own ground awareness calls deadly for the bot is no place to move on to (questing-2 QS16b, DP.23):
+    // left out of the chain, delivery and bracket moves and counted once in the plan's gaps
+    bool DeadlyCamp(std::uint32_t index)
+    {
+        if (!Deadly(&_context.deadly, CampPlace(_quests.camps[index]), _bot.level, _bot.team))
+            return false;
+        if (std::find(_deadlyCamps.begin(), _deadlyCamps.end(), index) == _deadlyCamps.end())
+        {
+            _deadlyCamps.push_back(index);
+            _plan.routeGaps.NoteDeadly();
+        }
+        return true;
+    }
+
     // Why moving on found nowhere: the chain and camp targets in reach that failed the arrival test
     struct MoveTally
     {
@@ -1597,7 +1640,7 @@ private:
         auto const consider = [&](QuestRecord const& quest, std::uint32_t place, MoveReason reason)
         {
             QuestPlace const& at = _quests.places[place];
-            if (at.camp == NO_CAMP || AtHub(_quests.camps[at.camp]))
+            if (at.camp == NO_CAMP || AtHub(_quests.camps[at.camp]) || DeadlyCamp(at.camp))
                 return;
             QuestCamp const& camp = _quests.camps[at.camp];
             float const seconds =
@@ -1617,7 +1660,8 @@ private:
                     for (std::uint32_t const giver : record->givers)
                         consider(*record, giver, MoveReason::Chain);
         for (std::uint32_t const id : _plan.carried)
-            if (QuestRecord const* record = _quests.Find(id))
+            if (QuestRecord const* record = _quests.Find(id);
+                record && !Take::EndsInDungeonAlone(*record, _bot.groupSize))
                 for (std::uint32_t const ender : record->enders)
                     consider(*record, ender, MoveReason::Delivery);
         if (best.reason == MoveReason::None)
@@ -1730,7 +1774,7 @@ private:
         {
             QuestCamp const& camp = _quests.camps[index];
             if (std::find(zones.begin(), zones.end(), camp.zoneId) != zones.end() || AtHub(camp) || Crowded(camp) ||
-                !ZoneOffered(_context.indexes->FindZone(camp.zoneId), _bot.level, _bot.team))
+                !ZoneOffered(_context.indexes->FindZone(camp.zoneId), _bot.level, _bot.team) || DeadlyCamp(index))
                 return;
             Place const at = CampPlace(camp);
             std::uint32_t offered = 0;
@@ -1792,7 +1836,8 @@ private:
     std::vector<std::uint32_t> _rewarded;
     std::vector<std::uint32_t> _protected;
     std::vector<std::uint32_t> _logIds;
-    std::vector<std::uint32_t> _unindexed;  // log quests without an index record
+    std::vector<std::uint32_t> _unindexed;    // log quests without an index record
+    std::vector<std::uint32_t> _deadlyCamps;  // camps left for their deadly ground (DeadlyCamp)
     std::vector<LogQuest> _log;
     std::vector<std::uint32_t> _unlocked;  // the quests the turn-ins unlock, while PredictTurnIns holds (sorted)
     std::vector<std::pair<std::uint32_t, std::uint32_t>> _offered;

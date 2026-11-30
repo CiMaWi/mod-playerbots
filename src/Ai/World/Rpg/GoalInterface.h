@@ -21,12 +21,12 @@
 #include <vector>
 
 #include "BridgeGoals.h"
-#include "FieldMap.h"
 #include "GatherRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
+#include "QuestOrderTypes.h"
 #include "SkillPathTypes.h"
 #include "StatusEndRules.h"
 
@@ -365,7 +365,7 @@ enum class IdleAction : std::uint8_t
 
 struct IdleInput
 {
-    bool ready{false};           // the indexes and the quest index
+    bool ready{false};           // the indexes and the quest index are built, the node targets final
     bool freshPlan{false};       // an unused plan of the bot's situation, whatever its age
     bool jobComing{false};       // a job is out or due
     std::uint32_t idleForMs{0};  // since the bot went idle without a plan
@@ -633,8 +633,9 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 
 // A route's own key is blocked only when its orders end in place (questing WQ42, EndInPlace; WQ18a, WQ.43 point 6):
 // what a route remembers is the cell of an order that ended dry, a block in the same list under a key of its own kind.
-// The tag is bit 63, which no other key sets: FieldMap.h's cell key holds the map in bits 48 to 63 and the game's map
-// ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing above bit 32
+// The tag is bit 63, which no other key sets: the square's key (FieldCellKeyAt) holds the map in bits 48 to 63 and
+// the game's map ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing
+// above bit 32
 constexpr std::uint64_t CELL_KEY = 1ULL << 63;
 static_assert(static_cast<std::uint64_t>(Executor::Route) < 128);
 
@@ -647,7 +648,7 @@ inline bool IsCellBlock(std::uint64_t key) { return (key & CELL_KEY) != 0; }
 inline std::uint64_t CellOfBlock(std::uint64_t key) { return key & ~CELL_KEY; }
 
 // The cell is closed to the bot: one of the closed cells or a neighbour of one, as the route's build leaves them out
-// (Route::Detail::NearClosed; tests/quest-route-selftest.cpp holds the two together)
+// (Route::Detail::NearClosed; tests/node-route-selftest.cpp holds the two together)
 inline bool CellClosed(std::span<std::uint64_t const> closed, std::uint64_t cell)
 {
     return std::any_of(closed.begin(), closed.end(),
@@ -842,6 +843,7 @@ struct BotGoals
     Run run;                                             // the current goal's run (the stall rule)
     std::optional<Stalled> stalled;                      // keys blocked: no progress, or a refused start
     bool circuitLogged{false};                           // this plan's circuit rows are written
+    std::uint32_t dangerLoggedMs{0};                     // the last quest_field danger rows (QS16b, once a minute)
     bool inFallback{false};                              // the status is the idle step's fallback (NoteFallback)
     bool jobOut{false};            // a job is out; Submit drops an older one, so its result is the one
     std::uint32_t idleSinceMs{0};  // waiting for a plan since; 0 = not waiting
@@ -881,6 +883,11 @@ struct BotGoals
     std::uint64_t takeKey{0};
     std::uint32_t takeMs{0};
     std::vector<std::uint32_t> takeable;
+    // questing-2 QS5 (d): the reward upgrades as last read (Snapshot::upgrades), the key of what they depend on
+    // (PlannerService.cpp UpgradeKey) and when they were read: read again when the key changed or after TAKE_ANSWER_MS
+    std::uint64_t upgradeKey{0};
+    std::uint32_t upgradeMs{0};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
     std::uint32_t pathMs{0};  // its snapshot's time
@@ -923,8 +930,8 @@ struct PlanView
 };
 
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
-// first order is it (SameOrder: its cell and its word), and the walk goes on behind it: a refreshed route never
-// starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
+// first order is it (SameOrder: its node, or its cell, and its word), and the walk goes on behind it: a refreshed route
+// never starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
 // replaced (the executor ends it by that word), and the bot's next order is the new route's first
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh)
 {
@@ -1038,11 +1045,12 @@ inline void LiftStalls(BotGoals& goals, std::uint64_t log)
 }
 
 // Whether an order's own end closes its cell (questing WQ18b part 3: the coordinator's ruling, which revises WQ.43
-// point 6 narrowly). One rule: the place gave nothing (dry) or could not be reached (`time` before the arrival: the
+// point 6 narrowly). One rule: the place gave nothing (dry; questing-2 QS16a: danger, its targets were all ones
+// awareness leaves, so the same order would only return) or could not be reached (`time` before the arrival: the
 // walk's bound passed). A stay that passed at the place, a done, a replaced, a no_ender and a bags end close nothing
 constexpr bool ClosesCell(QuestOrderEnd end, bool reached)
 {
-    return end == QuestOrderEnd::Dry || (end == QuestOrderEnd::Time && !reached);
+    return end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger || (end == QuestOrderEnd::Time && !reached);
 }
 
 // The same rule for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,

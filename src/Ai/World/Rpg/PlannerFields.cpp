@@ -4,15 +4,11 @@
  * or (at your option) any later version.
  */
 
-// The field map's server side (questing WQ13): a continent spawn's row, taken in the quest index's gather
-// (PlannerQuests.cpp), the worker build and the published map; and the tier's closed places left out of the quest
-// gather and the field spawns (global progression GP8). Apart from PlannerQuests.cpp since landing WQL5a
+// The node targets' spawns (questing WQ13, questing-2 QS23): a continent spawn's row, taken in the quest index's gather
+// (PlannerQuests.cpp), and the post of the node targets' build from them; and the tier's closed places left out of the
+// quest gather and the field spawns (global progression GP8). Apart from PlannerQuests.cpp since landing WQL5a
 // (consolidation CS37's line ceiling).
 
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <exception>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -33,19 +29,6 @@ namespace Planner
 {
 namespace
 {
-enum class FieldMapState : uint8
-{
-    NotStarted,
-    Building,
-    Ready,
-    Failed
-};
-
-constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
-
-std::atomic<FieldMapState> fieldState{FieldMapState::NotStarted};
-SharedSlot<FieldMap> fieldBook;
-
 // WQ13: one level of a spawn's pool chain (GatherNodeMgr.cpp's LevelOf, for creatures too)
 template <class T>
 Gather::PoolLevel FieldPoolLevel(PoolGroup<T> const& group, uint32 maxLimit, uint32 member)
@@ -99,14 +82,11 @@ bool OnContinent(uint32 mapId)
 }
 }  // namespace
 
-// WQ13: a continent's creature spawn for the field map; hostile as GatherNodeMgr's risk cells count it (hostile to
-// players, no critter, trigger or unattackable creature)
+// WQ13: a continent's creature spawn for the node targets
 std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data)
 {
-    CreatureTemplate const* info = OnContinent(data.mapid) ? sObjectMgr->GetCreatureTemplate(data.id) : nullptr;
-    if (!info)
+    if (!OnContinent(data.mapid) || !sObjectMgr->GetCreatureTemplate(data.id))
         return std::nullopt;
-    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(info->faction);
     FieldSpawn spawn;
     spawn.kind = FieldKind::Creature;
     spawn.entry = data.id;
@@ -114,19 +94,13 @@ std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData c
     spawn.x = data.posX;
     spawn.y = data.posY;
     spawn.z = data.posZ;
-    spawn.minLevel = info->minlevel;
-    spawn.maxLevel = std::max(info->minlevel, info->maxlevel);
-    spawn.elite = info->rank == CREATURE_ELITE_ELITE || info->rank == CREATURE_ELITE_RAREELITE ||
-                  info->rank == CREATURE_ELITE_WORLDBOSS;
-    spawn.hostile = faction && faction->IsHostileToPlayers() && info->type != CREATURE_TYPE_CRITTER &&
-                    !(info->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) &&
-                    !(info->unit_flags & (UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE));
     spawn.respawnSecs = data.spawntimesecs;
     spawn.share = FieldPoolShare<Creature>(guid);
+    spawn.guid = guid;
     return spawn;
 }
 
-// WQ13: a continent's object spawn for the field map; a respawn of 0 or less (spawned by a script) is none
+// WQ13: a continent's object spawn for the node targets; a respawn of 0 or less (spawned by a script) is none
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data)
 {
     if (!OnContinent(data.mapid) || !sObjectMgr->GetGameObjectTemplate(data.id))
@@ -140,10 +114,9 @@ std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData c
     spawn.z = data.posZ;
     spawn.respawnSecs = data.spawntimesecs > 0 ? static_cast<uint32>(data.spawntimesecs) : 0;
     spawn.share = FieldPoolShare<GameObject>(guid);
+    spawn.guid = guid;
     return spawn;
 }
-
-void FieldMapGatherStarted() { fieldState.store(FieldMapState::Building, std::memory_order_release); }
 
 void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields)
 {
@@ -164,40 +137,10 @@ void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields)
                  locks.tier, closed.places, closed.targets, closed.sources, closed.pois, closed.triggers, leftFields);
 }
 
-void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 gatherMs)
+void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns)
 {
-    bool const posted = Pool().Post(
-        [spawns = std::move(spawns), gatherMs]
-        {
-            auto const buildStart = std::chrono::steady_clock::now();
-            try
-            {
-                auto fields = std::make_shared<FieldMap>(FieldMap::Build(std::move(*spawns)));
-                FieldMapStats& s = fields->MutableStats();
-                s.gatherMs = gatherMs;
-                s.buildMs = MsSince(buildStart);
-                LOG_INFO("playerbots",
-                         "Field map built in {} ms on a worker: {} rows ({} creature, {} object), {} cells, {} "
-                         "spawns ({} hostile), about {:.1f} MB (estimate)",
-                         s.buildMs, s.rows, s.creatureRows, s.objectRows, s.cells, s.spawns, s.hostiles,
-                         static_cast<double>(fields->ApproxBytes()) / BYTES_PER_MB);
-                fieldBook.Publish(std::move(fields));
-                fieldState.store(FieldMapState::Ready, std::memory_order_release);
-            }
-            catch (std::exception const& e)
-            {
-                fieldState.store(FieldMapState::Failed, std::memory_order_release);
-                LOG_ERROR("playerbots", "Field map: the build failed: {}", e.what());
-            }
-        });
+    bool const posted = Pool().Post([spawns = std::move(spawns)] { BuildNodeTargets(*spawns); });  // never throws
     if (!posted)
-    {
-        fieldState.store(FieldMapState::Failed, std::memory_order_release);
-        LOG_ERROR("server.loading", "Field map: the planner pool is not running; no field map");
-    }
+        LOG_ERROR("server.loading", "Quest node targets: the planner pool is not running; not built");
 }
-
-std::shared_ptr<FieldMap const> Fields() { return fieldBook.Current(); }
-
-bool FieldsReady() { return fieldState.load(std::memory_order_acquire) == FieldMapState::Ready; }
 }  // namespace Planner

@@ -102,7 +102,8 @@ enum class Refusal : std::uint8_t
 {
     Retry,
     PassOver,
-    GiveUp
+    GiveUp,
+    Repoint  // QS29: another stand point at the object (AfterUseRefusal only)
 };
 
 // One row per cause, in ItemUse::Cause order (CAUSE_WORDS)
@@ -149,6 +150,32 @@ inline Refusal AfterRefusal(ItemUse::Cause cause, std::uint8_t tries)
 {
     Refusal const refusal = RefusalOf(cause);
     return refusal == Refusal::Retry && tries + 1 >= USE_RETRIES ? Refusal::PassOver : refusal;
+}
+
+// Questing-2 QS29: a sight refusal at an object is not asked again where the bot stands: one request per stand point,
+// then the walk to another point of the object (the points this hold refused are avoided, NewRpgBaseAction::Approach),
+// and after SIGHT_POINTS points the object is left for the status (Leave). `points`: the points refused at this
+// object before. A unit's sight refusal and every other cause as AfterRefusal
+constexpr std::uint8_t SIGHT_POINTS = 3;
+constexpr std::uint32_t REPOINT_MS = 10000;  // the walk to the next point; over it, the object is left
+constexpr std::size_t LEFT_TARGETS = 32;     // the objects left for sight in the status: no seek or look holds them
+
+inline Refusal AfterUseRefusal(ItemUse::Cause cause, std::uint8_t tries, bool object, std::uint8_t points)
+{
+    if (!object || cause != ItemUse::Cause::Sight)
+        return AfterRefusal(cause, tries);
+    return points + 1 < SIGHT_POINTS ? Refusal::Repoint : Refusal::PassOver;
+}
+
+// The objects left, a ring of LEFT_TARGETS apart from the passed ring (an empty id is none); Remembered reads it
+template <typename Id, std::size_t N>
+void Leave(std::array<Id, N>& left, std::uint8_t& next, Id const& id)
+{
+    static_assert(N == LEFT_TARGETS, "the left set holds LEFT_TARGETS");
+    if (id == Id{} || Remembered(left, id))
+        return;
+    left[next % N] = id;
+    next = static_cast<std::uint8_t>((next + 1) % N);
 }
 
 // The order's end word of a cause that ends it: no_item for the item's absence (PLAN 4 WT35b), else

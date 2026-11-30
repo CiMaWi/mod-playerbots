@@ -7,6 +7,10 @@
 #ifndef PLAYERBOTS_NEWRPGACTION_H
 #define PLAYERBOTS_NEWRPGACTION_H
 
+#include <ctime>
+#include <string>
+#include <unordered_map>
+
 #include "AttackAction.h"
 #include "Duration.h"
 #include "HeldTrip.h"
@@ -20,10 +24,14 @@
 #include "PlayerbotAI.h"
 #include "QuestDef.h"
 #include "TravelMgr.h"
-#include <string>
 
 class Creature;
 class Player;
+
+namespace Planner
+{
+class NodeTargets;  // NodeTargets.h
+}
 
 namespace TravelLegs
 {
@@ -117,10 +125,15 @@ public:
 protected:
     bool DoIncompleteQuest(NewRpgInfo::DoQuest& data);
     bool DoCompletedQuest(NewRpgInfo::DoQuest& data);
-    // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold
-    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards);
+    // WT35a: the seek of a target among the objective's entries, its engagement, and the end of a hold. only (here and
+    // in the other seeks): the kind an order's pick chose, sought alone when the entries list it (questing-2 QS25b)
+    bool SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageTarget(NewRpgInfo::DoQuest& data);
-    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature) const;
+    // nodes: Planner::Nodes() on an order, taken once per seek or tick by the caller (questing-2 QS25a)
+    bool ValidTarget(NewRpgInfo::DoQuest const& data, Creature* creature, Planner::NodeTargets const* nodes) const;
+    // Questing-2 QS16a: awareness's judgement of a creature the bot would fight (Awareness::JudgeTarget), with its
+    // row and an order's count; leftRows: the last row's time per creature (at most one a minute, as the grind's)
+    Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);
     void ClearTarget(NewRpgInfo::DoQuest& data);
     void PassOver(NewRpgInfo::DoQuest& data, char const* reason);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
@@ -135,7 +148,7 @@ protected:
     bool WalkOn(NewRpgInfo::DoQuest& data, WorldPosition dest, float yards, bool toTarget, uint32 id, float reach);
     void ResetWalk(NewRpgInfo::DoQuest& data);
     // WT35e (NewRpgQuestObject.cpp): the seek of the objective's object or container, and its engagement
-    bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards);
+    bool SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageObject(NewRpgInfo::DoQuest& data);
     // WT35f: the seek of the objective's talk creature and its gossip (NewRpgQuestTalk.cpp); the walk into the
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
@@ -143,24 +156,28 @@ protected:
     bool EngageTalk(NewRpgInfo::DoQuest& data);
     bool EngageTrigger(NewRpgInfo::DoQuest& data);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
-    bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards);
+    bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
     bool StallTriesPlace(NewRpgInfo::DoQuest const& data) const;  // WQL2b note 2: a stalled walk to a place
     // The held target's engagement and the seek of the objective being worked, by its work (WT35a-g)
     bool EngageHeld(NewRpgInfo::DoQuest& data);
-    bool SeekHeld(NewRpgInfo::DoQuest& data);
+    bool SeekHeld(NewRpgInfo::DoQuest& data, uint32 only = 0);
     // questing WQ19a: the executor on an order (QuestFieldExec.h): its tick, its look (one per kind over every open
     // need's entries) and the need it picks, which becomes the executor's quest and objective
     bool DoOrder(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
-    // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: the field, or on the
-    // way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held
-    bool OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target) const;
+    // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
+    // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
+    // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)
+    bool OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target, Planner::NodeTargets const* nodes) const;
 
 public:
     // The bot's AI held through the channel of its pending quest use (PlayerbotAI::UpdateAI, as HoldTameChannel)
     static bool HoldUseChannel(PlayerbotAI* botAI);
+
+private:
+    std::unordered_map<uint64, std::time_t> leftRows;
 };
 
 // Attacks the target the quest executor or the gather status holds (questing WT35a, professions WR20c;

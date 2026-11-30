@@ -58,6 +58,7 @@ constexpr std::uint16_t DAILY = 0x0020;
 constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
+constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -100,6 +101,7 @@ struct QuestPlace
     std::uint32_t camp{NO_CAMP};
     std::uint8_t hostileTo{0};  // WT35h: 1 << team for each side the creature is hostile to (no hand-in for it)
     bool otherPhase{false};     // WT35h: spawned outside the default phase (no ender for a bot in it)
+    std::uint32_t spawn{0};     // questing-2 QS25a: the spawn's guid, its key among the node targets
 };
 
 // Where an objective is done: a group of spawns or a POI polygon's floored points, as the member nearest the group's
@@ -120,7 +122,18 @@ struct AreaPoint
     // are the sides the ender is hostile to
     std::uint32_t ender{0};
     bool enderObject{false};
+    // questing-2 QS24b: the area's keys among the quest targets per node (NodeTargets.h), set where no spawn entry
+    // names the place: an Explore objective's area trigger, and every floored point of a POI area (a node may hold
+    // one of them and not the area's own point)
+    std::uint32_t trigger{0};
+    std::vector<std::uint64_t> floors{};  // FloorKey per point
 };
+
+// An objective floor's key (NodeTargetKind::Floor): the quest, its POI's id and the point's index in it
+inline std::uint64_t FloorKey(std::uint32_t quest, std::uint32_t poi, std::uint32_t point)
+{
+    return static_cast<std::uint64_t>(quest) * 100000 + static_cast<std::uint64_t>(poi) * 100 + point;
+}
 
 // Where an objective's places come from (PLAN 3.1's six); the census counts objectives by it
 enum class PlaceFrom : std::uint8_t
@@ -546,6 +559,32 @@ inline std::vector<Nearby> NearestFirst(std::vector<Nearby> found, std::size_t k
 }
 }  // namespace Detail
 
+// questing-2 QS30: marks the quests whose every ender spawn lies on a dungeon's map (QuestFlag::DUNGEON_ENDER), from
+// the gather's ender relations and places. A quest without an ender spawn stays unmarked
+template <typename IsDungeonMap>
+void MarkDungeonEnders(QuestGather& gather, IsDungeonMap const& isDungeonMap)
+{
+    std::unordered_map<std::uint64_t, bool> entries;  // EntryKey: all its spawns are on dungeon maps
+    for (QuestPlace const& place : gather.places)
+    {
+        bool& inside = entries.try_emplace(Detail::EntryKey(place.entry, place.isObject), true).first->second;
+        inside = inside && isDungeonMap(place.mapId);
+    }
+    std::unordered_map<std::uint32_t, bool> quests;  // quest: all its enders' spawns are
+    for (QuestRelation const& relation : gather.relations)
+    {
+        auto const entry =
+            relation.ender ? entries.find(Detail::EntryKey(relation.entry, relation.isObject)) : entries.end();
+        if (entry == entries.end())
+            continue;
+        bool& inside = quests.try_emplace(relation.questId, true).first->second;
+        inside = inside && entry->second;
+    }
+    for (QuestRecord& quest : gather.quests)
+        if (auto const it = quests.find(quest.id); it != quests.end() && it->second)
+            quest.flags |= QuestFlag::DUNGEON_ENDER;
+}
+
 // Immutable once built. Readers on any thread hold a shared_ptr to it
 class QuestIndex
 {
@@ -924,6 +963,8 @@ private:
                 areas.push_back(Detail::AreaOf(
                     poi.mapId, members, [&poi](std::uint32_t i)
                     { return std::make_tuple(poi.points[i].first, poi.points[i].second, poi.floors[i]); }));
+                for (std::uint32_t const i : members)
+                    areas.back().floors.push_back(FloorKey(questId, poi.poiId, i));
             }
             Detail::KeepLargest(areas);
             return areas;
@@ -940,6 +981,7 @@ private:
                                              POI_NONE,
                                              {{trigger.mapId, trigger.x, trigger.y, trigger.z, trigger.radius, 1}}});
                 quest->objectives.back().placeFrom = PlaceFrom::Trigger;
+                quest->objectives.back().areas.front().trigger = trigger.triggerId;
                 quest->event = QuestEvent::None;  // its event is the trigger's
             }
 

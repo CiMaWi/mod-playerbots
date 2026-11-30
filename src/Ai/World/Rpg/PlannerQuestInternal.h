@@ -8,9 +8,11 @@
 #define _PLAYERBOT_PLANNERQUESTINTERNAL_H
 
 // What the quest index's server side (PlannerQuests.cpp) shares with its GM commands and harnesses
-// (PlannerQuestCommands.cpp) and the field map's (PlannerFields.cpp): the circuit job's published data, the field map's
-// gather and build, and a few statistics and census helpers. Included by those .cpp files only, never by a header
+// (PlannerQuestCommands.cpp), the spawn gather's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
+// the circuit job's published data, the node targets' spawns and build, and a few statistics and census helpers.
+// Included by those .cpp files only, never by a header
 
+#include <array>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -18,7 +20,7 @@
 #include <vector>
 
 #include "Define.h"
-#include "FieldMap.h"
+#include "NodeTargets.h"
 #include "ObjectGuid.h"
 #include "QuestCircuit.h"
 
@@ -30,6 +32,10 @@ namespace Planner
 {
 class UpkeepIndex;
 
+// Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
+// the planner's DeadlyAt (questing-2 QS16b)
+bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side);
+
 // The published data a circuit job reads, taken on the calling thread with the core's grey level difference
 struct CircuitData
 {
@@ -37,7 +43,8 @@ struct CircuitData
     std::shared_ptr<QuestIndex const> quests;
     std::shared_ptr<QuestStatsView const> stats;
     std::shared_ptr<CrowdingSnapshot const> crowding;
-    std::shared_ptr<FieldMap const> fields;  // WQ13: held by a planner job like the other indexes; WQ14 reads it
+    // Questing-2 QS24c: the route's node targets, held by the job (null until published, or refused)
+    std::shared_ptr<NodeTargets const> nodes;
 
     // The pointers stay valid while this data (or a copy of its shared pointers) lives; travel: the way's price
     // (a goals job's JobTravel), empty = straight yards
@@ -45,6 +52,7 @@ struct CircuitData
     {
         CircuitContext context;
         context.travel = std::move(travel);
+        context.deadly = DeadlyByAwareness;
         context.quests = quests.get();
         context.indexes = indexes.get();
         context.stats = stats.get();
@@ -65,6 +73,9 @@ inline uint32 MsSince(std::chrono::steady_clock::time_point start)
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
 }
 
+// PlannerQuestStats.cpp. World thread, at startup before any bot logs in (StartQuestIndex): the stored totals, one
+// query; events before the load are not counted
+void LoadQuestStats();
 // Whether the quest statistics are loaded; events before the load are not counted
 bool QuestStatsLoaded();
 // `planner quest stats`: the statistics' counts, load and flushes
@@ -74,17 +85,27 @@ void SendQuestStats(ChatHandler* handler, uint32 questId);
 // WT36a: the capability census's log line at the index build (`planner capability` prints it in full)
 void LogCapabilityCensus(QuestIndex const& quests);
 
-// WQ13, PlannerFields.cpp: a continent's creature or object spawn as a field map row (world thread, in the gather);
+// WQ13, PlannerFields.cpp: a continent's creature or object spawn for the node targets (world thread, in the gather);
 // none off the continents or without a template
 std::optional<FieldSpawn> FieldCreature(ObjectGuid::LowType guid, CreatureData const& data);
 std::optional<FieldSpawn> FieldObject(ObjectGuid::LowType guid, GameObjectData const& data);
-// The gather has started: FieldsReady stays false until the build publishes
-void FieldMapGatherStarted();
+// Posts the node targets' build of the gathered spawns (BuildNodeTargets) to the planner pool
+void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
+// QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published
+// once the travel graph is ready too. Nothing without loaded rows; never throws
+void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
+// QS24d, PlannerNodes.cpp: the node targets' two tables as they stand, read synchronously on the world thread (the
+// startup load and the lab's `planner benchfixture`); byKind counts the rows per kind, the last an unknown kind
+struct NodeTargetTables
+{
+    std::vector<NodeTargetBuildRow> builds;
+    std::vector<NodeTargetRow> rows;
+    std::array<uint32, NODE_TARGET_KINDS + 1> byKind{};
+};
+NodeTargetTables QueryNodeTargetTables();
 // GP8, PlannerFields.cpp: no quest leads into a place the tier keeps closed. Takes those places out of the gathered
 // quests and field spawns (zones resolved on the world thread, in the gather) and logs what it left out
 void LeaveOutClosedPlaces(QuestGather& input, std::vector<FieldSpawn>& fields);
-// Posts the field map's build of the gathered spawns to the planner pool; logs its size and time, then publishes it
-void PostFieldMapBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns, uint32 gatherMs);
 }  // namespace Planner
 
 #endif

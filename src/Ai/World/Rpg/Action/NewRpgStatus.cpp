@@ -85,6 +85,19 @@ void KeepOffered(Player* bot, std::vector<T>& candidates, Place const& placeOf)
     if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot))
         FailedAttempts::KeepOffered(ai->GetTravel().Failures(), candidates, SightOf(*bot), getMSTime(), placeOf);
 }
+
+// The same for objects named by guid, one no longer in the world dropped (QS31)
+void KeepPresentOffered(Player* bot, FailedAttempts::Record const& record, GuidVector& guids)
+{
+    auto const placeOf = [bot](ObjectGuid const& guid) -> std::optional<WorldTravel::SightPoint>
+    {
+        WorldObject const* const object = ObjectAccessor::GetWorldObject(*bot, guid);
+        if (object && object->IsInWorld())
+            return SightOf(*object);
+        return std::nullopt;
+    };
+    FailedAttempts::KeepPresentOffered(record, guids, SightOf(*bot), getMSTime(), placeOf);
+}
 }  // namespace
 
 bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
@@ -309,28 +322,13 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
     {
         // Prefer a giver with something to accept or reward, else any nearby npc; none -> IDLE. One whose place the
         // record of failed attempts refuses (its approach failed a moment ago) is not picked again
-        auto const placeOf = [this](ObjectGuid const& guid) -> std::optional<WorldTravel::SightPoint>
-        {
-            if (WorldObject* const object = ObjectAccessor::GetWorldObject(*bot, guid))
-                return SightOf(*object);
-            return std::nullopt;
-        };
-        GuidVector giver;
-        if (ObjectGuid const found = NewRpgHelpers::FindQuestGiver(botAI); !found.IsEmpty())
-            giver.push_back(found);
-        KeepOffered(bot, giver, placeOf);
+        GuidVector const giver = OfferedNpcGiver();
         ObjectGuid npcOrGo = giver.empty() ? ObjectGuid() : giver.front();
         if (npcOrGo.IsEmpty())
         {
-            GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
-            KeepOffered(bot, possibleTargets, placeOf);
-            if (!possibleTargets.empty())
-            {
-                uint32 idx = urand(0, possibleTargets.size() - 1);
-                WorldObject* object = ObjectAccessor::GetWorldObject(*bot, possibleTargets[idx]);
-                if (object && object->IsInWorld())
-                    npcOrGo = object->GetGUID();
-            }
+            GuidVector const targets = OfferedNpcTargets();
+            if (!targets.empty())
+                npcOrGo = targets[urand(0, targets.size() - 1)];
         }
         if (npcOrGo.IsEmpty())
         {
@@ -723,6 +721,22 @@ bool NewRpgBaseAction::RandomChangeStatus(std::vector<NewRpgStatus> candidateSta
     return started;
 }
 
+GuidVector NewRpgBaseAction::OfferedNpcGiver()
+{
+    GuidVector giver;
+    if (ObjectGuid const found = NewRpgHelpers::FindQuestGiver(botAI); !found.IsEmpty())
+        giver.push_back(found);
+    KeepPresentOffered(bot, botAI->GetTravel().Failures(), giver);
+    return giver;
+}
+
+GuidVector NewRpgBaseAction::OfferedNpcTargets()
+{
+    GuidVector targets = AI_VALUE(GuidVector, "possible new rpg targets");
+    KeepPresentOffered(bot, botAI->GetTravel().Failures(), targets);
+    return targets;
+}
+
 bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
 {
     switch (status)
@@ -746,10 +760,10 @@ bool NewRpgBaseAction::CheckRpgStatusAvailable(NewRpgStatus status)
             return pos != WorldPosition();
         }
         case RPG_WANDER_NPC:
-        {
-            GuidVector possibleTargets = AI_VALUE(GuidVector, "possible new rpg targets");
-            return possibleTargets.size() >= 3;
-        }
+            // The start's own candidates (QS31): a status picked here does not end at once with no_target
+            return FailedAttempts::NpcWalkCanStart(
+                AI_VALUE(GuidVector, "possible new rpg targets").size(), [this] { return OfferedNpcTargets(); },
+                [this] { return OfferedNpcGiver(); });
         case RPG_DO_QUEST:
         {
             std::vector<uint32> const givenUp = NewRpgInternal::GivenUpQuests(bot);

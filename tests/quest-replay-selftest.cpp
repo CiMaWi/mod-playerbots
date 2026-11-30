@@ -4,33 +4,48 @@
  * or (at your option) any later version.
  */
 
-// The replay of questing WQ16: where would the field ranking (QuestFields.h: FieldOffer, TopFields) have sent the user
-// of the Westfall fixture (tests/fixtures/quest-replay/westfall-3301, WQ15)? For every moment of the fixture it builds
-// the needs from the log as it stood, ranks the fields around the user's position and prints the top five, the rank
-// and worth of the field the user worked next, and the sweeps of WQ.37 (a field of one cell or nine, stays of 2, 5 and
-// 10 minutes, the crowd of other characters on or off). WQ17d appends the replay by route (RouteReplay: Route::Build at
-// every moment, beside where the user went next). Prints only: no share is a pass mark (WQ.34, WQ.42). It fails on an
-// unreadable fixture, a moment not processed or an internal sanity check. Nothing here reads the census.
-// Notes: the fixture holds the log's open needs (kind, entry, count left) but not the quest index, so the needs are
-// built here by the rules of Needs (kill: the creature; item: the corpses above SOURCE_CHANCE_FLOOR, else the
-// objects) from sources.tsv, with one worth per credit (the unit is credits per minute). A field of one cell is
-// the same field map with every cell moved apart (x3) so that no neighbour is left.
+// The replay of questing WQ16 and WQ17d, on travel graph nodes since questing-2 QS24d: where would the quest route
+// (NodeRoute.h: NodeRoute::Build) have sent the user of the Westfall fixture
+// (tests/fixtures/quest-replay/westfall-3301, WQ15)? For every moment of the fixture it builds the needs from the log
+// as it stood and the route from the user's position, and prints its stops beside where the user went next, for stays
+// of 2, 5 and 10 minutes and for the route without its rate test (StopRule::HorizonOnly). Prints only: no share is a
+// pass mark (WQ.34, WQ.42). It fails on an unreadable fixture, a moment not processed or an internal sanity check.
+// Nothing here reads the census.
+//
+// Notes: fields.tsv is `playerbots fields dump` of map 0's zones 40, 1581, 10 and 12 (lab13, QS24d part 3): one row
+// per node, kind and entry (a key for area triggers and floors), with the node's point and its supply. Each row
+// becomes its count of made-up spawns held by that node alone: the dump names no spawn, so one that two nodes hold
+// counts at both; levels and elites are not read (a node's danger is awareness's, none here). The graph is the dump's
+// nodes; the search is made up: straight yards x ROUTE_DETOUR at run speed to every node of map 0 within the bound,
+// none within REFUSED_YARDS of REFUSED_X/Y. The fixture holds the log's open needs but not the quest index, so the
+// needs are built here by the rules of Needs (kill: the creature; item: the corpses above SOURCE_CHANCE_FLOOR, else
+// the objects) from sources.tsv, with one worth per credit (the unit is credits per minute). The givers and enders
+// are made-up creatures at the quest events' points, held by every node within NODE_REACH_YARDS, else by a node of
+// their own.
+//
+// Gone with the cells (QS24d): the field ranking and its sweeps (a field of one cell or nine, the crowd), a cell's
+// hostiles, the walk budget, the near and far radius and the user's kills by cell; crowd.tsv is no longer read.
+//
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel tests/quest-replay-selftest.cpp
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <set>
-#include <sstream>
 #include <string>
-#include <tuple>
+#include <utility>
 #include <vector>
 
-#include "QuestRoute.h"
+#include "NodeRoute.h"
+#include "NodeTargets.h"
+#include "TravelGraph.h"
 
 using namespace Planner;
 using namespace Planner::QuestFields;
@@ -40,16 +55,26 @@ namespace
 using Row = std::vector<std::string>;
 
 constexpr std::uint32_t MAP_ID = 0;
-constexpr int SPREAD = 3;               // the one-cell field's map: cells x3 apart
-constexpr float SPREAD_SHIFT = 100.0f;  // 3 x centre - shift = the spread centre
-constexpr float WALK_RADIUS = FIELD_WALK_YARDS;
-constexpr std::size_t SHOWN = 5;
-constexpr std::int64_t HAND_IN_ROUND_MIN = 3;  // quests handed in between a moment and the next work stay
-constexpr std::uint32_t CROWDED_OTHERS = 3;    // the research's 3+ others
-constexpr float KILLS_ALONE = 2.17f;           // WQ35 research: kills per minute alone, with 1-2 others, 3+
-constexpr float KILLS_FEW = 1.45f;
-constexpr float KILLS_MANY = 0.43f;
-constexpr std::uint32_t HOSTILE_ENTRY = 0xF0000000u;
+constexpr std::int64_t HAND_IN_ROUND_MIN = 3;     // quests handed in between a moment and the next work stay
+constexpr float ROUTE_DETOUR = 1.3f;              // the made-up search: straight yards times this at run speed
+constexpr float NODE_REACH_YARDS = 100.0f;        // QS.23's reach (walked there, straight here)
+constexpr float AT_YARDS = NODE_REACH_YARDS;      // a stop at the user's next stay: its node within the reach of it
+constexpr float BESIDE_YARDS = 200.0f;            // a stop beside it
+constexpr std::uint32_t NPC_ENTRY = 0xE0000000u;  // the made-up givers and enders: this plus the place's index
+constexpr float REFUSED_X = -9547.0f;  // the made-up search finds no way within REFUSED_YARDS of here: the farm east
+constexpr float REFUSED_Y = -1403.0f;  // of Elwynn where the user handed in two quests (a named no_route)
+constexpr float REFUSED_YARDS = 150.0f;
+constexpr char const* REFUSED_NAME = "the farm east of Elwynn (-9547,-1403)";
+constexpr float CHEAP_STOP_MINUTES = 1.0f;
+constexpr float STAYS[] = {2.0f, Route::STAY_MINUTES, 10.0f};  // the stays swept; the default is DEFAULT_STAY's
+constexpr std::size_t SWEPT = sizeof(STAYS) / sizeof(STAYS[0]);
+constexpr std::size_t DEFAULT_STAY = 1;
+// The moments WQ16's report named as missed by the ranking: a hand-in round, a target outside the radius, the user's
+// field refused by risk (WQ17b's lone-rare rule has since lifted the last two refusals)
+constexpr std::pair<int, char const*> WQ16_MISSES[] = {
+    {18, "hand-in round"},      {19, "hand-in round"},      {21, "hand-in round"},
+    {1, "outside the radius"},  {23, "outside the radius"}, {24, "outside the radius"},
+    {28, "outside the radius"}, {22, "refused by risk"},    {29, "refused by risk"}};
 
 int failed = 0;
 
@@ -94,6 +119,16 @@ std::vector<Row> ReadTsv(std::string const& path)
     return rows;
 }
 
+std::string FirstLine(std::string const& path)
+{
+    std::ifstream in(path);
+    std::string line;
+    std::getline(in, line);
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    return line;
+}
+
 double Num(Row const& row, std::size_t at) { return at < row.size() ? std::atof(row[at].c_str()) : 0.0; }
 std::int64_t Int(Row const& row, std::size_t at) { return static_cast<std::int64_t>(Num(row, at)); }
 
@@ -107,15 +142,12 @@ struct Moment
     int level{0};
     int quests{0};
     int stay{0};
-    int cellI{0}, cellJ{0};
-    int kills{0};
+    float nextX{0}, nextY{0};  // the next stay's centre
 };
 
 struct Stay
 {
     std::int64_t arr{0}, dep{0};
-    int cellI{0}, cellJ{0};
-    bool work{false};
 };
 
 struct Walk
@@ -140,76 +172,30 @@ struct QuestEvent
     std::string name;
 };
 
+// One row of the node dump: what a node holds of one kind and entry (c creature, o object), or one key of a place
+// (a area trigger, f objective floor)
+struct DumpRow
+{
+    std::uint32_t node{0};
+    float x{0}, y{0}, z{0};
+    char kind{'c'};
+    std::uint64_t entry{0};
+    std::uint32_t spawns{0};
+    float weight{0};
+    std::uint32_t medianRespawn{0};
+};
+
 struct Fixture
 {
     std::vector<QuestEvent> questEvents;
     std::vector<Row> questRows;
     std::vector<Moment> moments;
     std::map<int, std::vector<Row>> needs;
-    std::map<int, std::map<std::pair<int, int>, std::pair<int, int>>> crowd;  // moment -> cell -> (kills, bots)
     std::map<int, Stay> stays;
     std::map<int, Walk> walkTo;
-    std::vector<std::int64_t> handIns;
-    std::vector<std::vector<std::int64_t>> killEvents;  // t, x, y
     std::vector<SourceRow> sources;
-    std::vector<FieldSpawn> nine;
-    std::vector<FieldSpawn> one;
-    std::size_t fieldRows{0};
+    std::vector<DumpRow> dump;  // map 0's rows
 };
-
-void AddSpawns(Fixture& f, Row const& r)
-{
-    // The aggregated row of fields.tsv back into spawns: the same count, weight, respawn, elites and levels
-    int const cellX = static_cast<int>(Int(r, 1));
-    int const cellY = static_cast<int>(Int(r, 2));
-    std::uint32_t const spawns = static_cast<std::uint32_t>(Int(r, 8));
-    for (std::uint32_t i = 0; i < spawns; ++i)
-    {
-        FieldSpawn s;
-        s.kind = r[3] == "o" ? FieldKind::Object : FieldKind::Creature;
-        s.entry = static_cast<std::uint32_t>(Int(r, 4));
-        s.mapId = static_cast<std::uint32_t>(Int(r, 0));
-        s.x = static_cast<float>(Num(r, 14));
-        s.y = static_cast<float>(Num(r, 15));
-        s.z = static_cast<float>(Num(r, 16));
-        s.minLevel = static_cast<std::uint8_t>(Int(r, 10));
-        s.maxLevel = static_cast<std::uint8_t>(Int(r, 11));
-        s.elite = i < Int(r, 12);
-        s.respawnSecs = static_cast<std::uint32_t>(Int(r, 13));
-        s.share = spawns ? static_cast<float>(Num(r, 9) / spawns) : 0.0f;
-        f.nine.push_back(s);
-        s.x += static_cast<float>(cellX) * (SPREAD - 1) * FIELD_CELL_YARDS;
-        s.y += static_cast<float>(cellY) * (SPREAD - 1) * FIELD_CELL_YARDS;
-        f.one.push_back(s);
-    }
-}
-
-void AddHostiles(Fixture& f, Row const& r, std::uint32_t serial)
-{
-    // The cell's hostile summary (count, weight, lowest and highest level, elites) as spawns of one made-up entry
-    std::uint32_t const count = static_cast<std::uint32_t>(Int(r, 20));
-    int const cellX = static_cast<int>(Int(r, 1));
-    int const cellY = static_cast<int>(Int(r, 2));
-    for (std::uint32_t i = 0; i < count; ++i)
-    {
-        FieldSpawn s;
-        s.entry = HOSTILE_ENTRY + serial;
-        s.mapId = static_cast<std::uint32_t>(Int(r, 0));
-        s.x = (static_cast<float>(cellX) + 0.5f) * FIELD_CELL_YARDS;
-        s.y = (static_cast<float>(cellY) + 0.5f) * FIELD_CELL_YARDS;
-        s.hostile = true;
-        s.minLevel = static_cast<std::uint8_t>(i == 0 || count == 1 ? Int(r, 22) : Int(r, 23));
-        s.maxLevel = static_cast<std::uint8_t>(i + 1 == count ? Int(r, 23) : Int(r, 22));
-        if (count > 1 && i + 1 < count && i > 0)
-            s.minLevel = static_cast<std::uint8_t>(Int(r, 22));
-        s.elite = i < Int(r, 24);
-        s.share = static_cast<float>(Num(r, 21) / count);
-        f.nine.push_back(s);
-        s.x += static_cast<float>(cellX) * (SPREAD - 1) * FIELD_CELL_YARDS;
-        s.y += static_cast<float>(cellY) * (SPREAD - 1) * FIELD_CELL_YARDS;
-        f.one.push_back(s);
-    }
-}
 
 bool Load(std::string const& dir, Fixture& f)
 {
@@ -225,59 +211,52 @@ bool Load(std::string const& dir, Fixture& f)
         m.level = static_cast<int>(Int(r, 7));
         m.quests = static_cast<int>(Int(r, 8));
         m.stay = static_cast<int>(Int(r, 9));
-        m.cellI = static_cast<int>(Int(r, 10));
-        m.cellJ = static_cast<int>(Int(r, 11));
-        m.kills = static_cast<int>(Int(r, 14));
+        m.nextX = static_cast<float>(Num(r, 12));
+        m.nextY = static_cast<float>(Num(r, 13));
         f.moments.push_back(m);
     }
     for (Row const& r : ReadTsv(dir + "/needs.tsv"))
         f.needs[static_cast<int>(Int(r, 0))].push_back(r);
-    for (Row const& r : ReadTsv(dir + "/crowd.tsv"))
-        f.crowd[static_cast<int>(Int(r, 0))][{static_cast<int>(Int(r, 1)), static_cast<int>(Int(r, 2))}] = {
-            static_cast<int>(Int(r, 3)), static_cast<int>(Int(r, 4))};
     for (Row const& r : ReadTsv(dir + "/stays.tsv"))
-    {
-        Stay s;
-        s.arr = Int(r, 1);
-        s.dep = Int(r, 2);
-        s.cellI = static_cast<int>(Int(r, 7));
-        s.cellJ = static_cast<int>(Int(r, 8));
-        s.work = Int(r, 12) != 0;
-        f.stays[static_cast<int>(Int(r, 0))] = s;
-    }
+        f.stays[static_cast<int>(Int(r, 0))] = {Int(r, 1), Int(r, 2)};
     for (Row const& r : ReadTsv(dir + "/walks.tsv"))
         f.walkTo[static_cast<int>(Int(r, 1))] = {Num(r, 5), Num(r, 6), Num(r, 8)};
     for (Row const& r : ReadTsv(dir + "/events.tsv"))
-    {
-        if (r.size() > 1 && r[1] == "QuestDone")
-            f.handIns.push_back(Int(r, 0));
         if (r.size() > 10 && (r[1] == "QuestAccept" || r[1] == "QuestDone" || r[1] == "QuestAbandon"))
             f.questEvents.push_back({Int(r, 0), r[1], static_cast<std::uint32_t>(Int(r, 3)),
                                      static_cast<float>(Num(r, 8)), static_cast<float>(Num(r, 9)), r[10]});
-        if (r.size() > 9 && r[1] == "Kill")
-            f.killEvents.push_back({Int(r, 0), Int(r, 8), Int(r, 9)});
-    }
     f.questRows = ReadTsv(dir + "/quests.tsv");
     for (Row const& r : ReadTsv(dir + "/sources.tsv"))
         f.sources.push_back({r[0][0], static_cast<std::uint32_t>(Int(r, 1)), static_cast<std::uint32_t>(Int(r, 2)),
                              static_cast<float>(Num(r, 3) / 100.0)});
-    std::set<std::tuple<int, int, int>> hostileDone;
-    std::uint32_t serial = 0;
-    for (Row const& r : ReadTsv(dir + "/fields.tsv"))
+    std::string const fields = dir + "/fields.tsv";
+    if (FirstLine(fields).rfind("map\tnode\tx\ty\tz\tkind\tentry\t", 0) != 0)
     {
-        ++f.fieldRows;
-        AddSpawns(f, r);
-        if (Int(r, 20) &&
-            hostileDone.insert({static_cast<int>(Int(r, 0)), static_cast<int>(Int(r, 1)), static_cast<int>(Int(r, 2))})
-                .second)
-            AddHostiles(f, r, serial++);
+        Fail(fields + " is no node dump (playerbots fields dump, questing-2 QS24d)");
+        return false;
     }
-    return !f.moments.empty() && f.fieldRows != 0;
+    for (Row const& r : ReadTsv(fields))
+    {
+        if (r.size() < 16 || Int(r, 0) != static_cast<std::int64_t>(MAP_ID) || r[5].empty())
+            continue;
+        DumpRow d;
+        d.node = static_cast<std::uint32_t>(Int(r, 1));
+        d.x = static_cast<float>(Num(r, 2));
+        d.y = static_cast<float>(Num(r, 3));
+        d.z = static_cast<float>(Num(r, 4));
+        d.kind = r[5][0];
+        d.entry = std::strtoull(r[6].c_str(), nullptr, 10);
+        d.spawns = static_cast<std::uint32_t>(Int(r, 10));
+        d.weight = static_cast<float>(Num(r, 11));
+        d.medianRespawn = static_cast<std::uint32_t>(Int(r, 15));
+        f.dump.push_back(d);
+    }
+    return !f.moments.empty() && !f.dump.empty();
 }
 
 // The needs of a moment as Needs would make them from the log: a kill objective's creature, an item's corpses above
 // the floor (the skins are not in the fixture), else its objects. Worth 1 a credit, so a worth is credits
-std::vector<Need> NeedsOf(Fixture const& f, int moment, std::vector<std::string>& labels)
+std::vector<Need> NeedsOf(Fixture const& f, int moment)
 {
     std::vector<Need> needs;
     auto const found = f.needs.find(moment);
@@ -309,204 +288,28 @@ std::vector<Need> NeedsOf(Fixture const& f, int moment, std::vector<std::string>
                     QuestFields::Detail::AddSource(need.sources, corpses ? FieldKind::Creature : FieldKind::Object,
                                                    s.entry, std::min(s.chance, 1.0f));
         }
-        labels.push_back(r[5] == "-" ? std::string(r[1]) + " " + r[2] : r[5]);
         needs.push_back(std::move(need));
     }
     return needs;
 }
 
-struct Config
-{
-    int cells;   // 1 or 9
-    float stay;  // minutes
-    bool crowd;
-};
-
-struct Field
-{
-    int cellI{0}, cellJ{0};
-    float value{0};
-    float perMinute{0};  // worth over the stay, before walk and risk
-    float walkMinutes{0};
-    float risk{1};
-    float factor{1};
-    std::uint32_t others{0};
-    float worth{0};
-    float walkYards{0};
-    std::size_t needCount{0};
-};
-
-struct Ranked2
-{
-    std::vector<Field> fields;
-    std::uint32_t refused{0};  // centres TopFields refused by risk
-    std::map<NoField, int> gaps;
-    std::vector<std::uint8_t> gapKinds;
-};
-
-float CrowdFactor(std::uint32_t others)
-{
-    return others == 0 ? 1.0f : (others < CROWDED_OTHERS ? KILLS_FEW / KILLS_ALONE : KILLS_MANY / KILLS_ALONE);
-}
-
-int Mod(int a, int b) { return ((a % b) + b) % b; }
-
-FieldAsk AskOf(Moment const& m, Config const& cfg)
-{
-    bool const spread = cfg.cells == 1;
-    float const scale = spread ? static_cast<float>(SPREAD) : 1.0f;
-    FieldAsk ask;
-    ask.mapId = MAP_ID;
-    ask.x = m.x * scale - (spread ? SPREAD_SHIFT : 0.0f);
-    ask.y = m.y * scale - (spread ? SPREAD_SHIFT : 0.0f);
-    ask.radius = WALK_RADIUS * scale;
-    ask.runSpeed = Circuit::DEFAULT_RUN_SPEED * scale;
-    ask.level = static_cast<std::uint8_t>(m.level);
-    ask.stayMinutes = cfg.stay;
-    return ask;
-}
-
-// Whether TopFields refuses the nine-cell field at the user's next cell by its risk (the same test as TopFields)
-bool RefusedAtUser(FieldMap const& nineMap, Moment const& m, std::vector<Need> const& needs, Config const& cfg)
-{
-    FieldAsk const ask = AskOf(m, cfg);
-    Offer const offer = FieldOffer(nineMap, needs, FieldCellKey(MAP_ID, m.cellI, m.cellJ), ask);
-    return offer.worth > 0.0f && Goals::RawRisk(offer.risk, ask.groupSize) * ask.caution > Goals::RISK_REFUSE;
-}
-
-Ranked2 Rank(FieldMap const& nineMap, FieldMap const& oneMap, Fixture const& f, Moment const& m,
-             std::vector<Need> const& needs, Config const& cfg)
-{
-    bool const spread = cfg.cells == 1;
-    FieldMap const& map = spread ? oneMap : nineMap;
-    Ranking const ranking = TopFields(map, needs, AskOf(m, cfg));
-    Ranked2 out;
-    out.refused = ranking.refused;
-    auto const crowdIt = f.crowd.find(m.n);
-    for (Ranked const& r : ranking.fields)
-    {
-        int const cx = FieldCellXOf(r.offer.centre);
-        int const cy = FieldCellYOf(r.offer.centre);
-        if (spread && (Mod(cx, SPREAD) || Mod(cy, SPREAD)))
-            continue;  // a centre beside a cell: the one-cell field has no such field
-        Field field;
-        field.cellI = spread ? cx / SPREAD : cx;
-        field.cellJ = spread ? cy / SPREAD : cy;
-        int const reach = spread ? 0 : 1;
-        if (crowdIt != f.crowd.end())
-            for (int dx = -reach; dx <= reach; ++dx)
-                for (int dy = -reach; dy <= reach; ++dy)
-                {
-                    auto const cell = crowdIt->second.find({field.cellI + dx, field.cellJ + dy});
-                    if (cell != crowdIt->second.end())
-                        field.others =
-                            std::max<std::uint32_t>(field.others, static_cast<std::uint32_t>(cell->second.second));
-                }
-        field.factor = CrowdFactor(field.others);
-        field.value = r.value * (cfg.crowd ? field.factor : 1.0f);
-        field.worth = r.offer.worth;
-        field.perMinute = r.offer.worth / cfg.stay;
-        field.walkMinutes = r.walkMinutes;
-        field.risk = r.riskFactor;
-        field.walkYards = r.walkMinutes * Circuit::DEFAULT_RUN_SPEED * SECONDS_PER_MINUTE;
-        for (NeedOffer const& one : r.offer.needs)
-            field.needCount += one.credits > 0.0f ? 1 : 0;
-        out.fields.push_back(field);
-    }
-    std::sort(out.fields.begin(), out.fields.end(),
-              [](Field const& a, Field const& b)
-              {
-                  if (a.value != b.value)
-                      return a.value > b.value;
-                  return std::make_pair(a.cellI, a.cellJ) < std::make_pair(b.cellI, b.cellJ);
-              });
-    for (Missing const& g : ranking.noField)
-        ++out.gaps[g.why];
-    return out;
-}
-
-int RankOf(Ranked2 const& r, int cellI, int cellJ)
-{
-    for (std::size_t i = 0; i < r.fields.size(); ++i)
-        if (r.fields[i].cellI == cellI && r.fields[i].cellJ == cellJ)
-            return static_cast<int>(i) + 1;
-    return 0;
-}
-
-// Whether a field within `top` ranks lies at or beside the cell (the walk would pass the user's work)
-bool NearTop(Ranked2 const& r, int cellI, int cellJ, std::size_t top)
-{
-    for (std::size_t i = 0; i < std::min(top, r.fields.size()); ++i)
-        if (std::abs(r.fields[i].cellI - cellI) <= 1 && std::abs(r.fields[i].cellJ - cellJ) <= 1)
-            return true;
-    return false;
-}
-
-constexpr Config SWEEP[] = {{9, 5.0f, false},  {9, 5.0f, true}, {1, 5.0f, false}, {1, 5.0f, true},  {9, 2.0f, false},
-                            {9, 10.0f, false}, {9, 2.0f, true}, {9, 10.0f, true}, {1, 2.0f, false}, {1, 10.0f, false}};
-constexpr std::size_t CONFIGS = sizeof(SWEEP) / sizeof(SWEEP[0]);
-
-std::string Name(Config const& c)
-{
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "%dc/%.0fm/%s", c.cells, static_cast<double>(c.stay), c.crowd ? "crowd" : "plain");
-    return buf;
-}
-
-enum class Miss
-{
-    HandIn,
-    Crowded,
-    OutsideRadius,
-    Refused,
-    Walk,
-    Unranked,
-    Other,
-    Count
-};
-constexpr char const* MISS_NAMES[] = {"hand-in round",
-                                      "crowded field",
-                                      "target outside the radius",
-                                      "the user's field refused by risk",
-                                      "walk the straight line misjudges",
-                                      "no worth at the user's field (other)",
-                                      "other"};
-
-// WQ17d: the replay by route. The fixture holds no quest index, so one is made here from what it holds: the quests of
-// quests.tsv with their objectives (kill: the creature; item: the sources of sources.tsv), a giver at each QuestAccept
-// event's position and an ender at each QuestDone event's (the user stood at the NPC), with a made-up friendly NPC
-// spawn there so the field map finds its cell. At a moment the log is the quests accepted and neither handed in nor
-// abandoned before it; one with no open row in needs.tsv is ready (its hand-in is a need); the quests the user took
-// from the moment to the end of the next stay are the takes on offer. A quest's worth is 2.5 times its credits, so an
-// objective credit is worth 1 as in WQ16 (the planner's split by step: a take 10 %, the credits 40 %, the hand-in 50
-// %). Far stops are priced by a made-up walk (straight yards x ROUTE_DETOUR at run speed) that finds no way to one
-// place
-constexpr float ROUTE_DETOUR = 1.3f;
-constexpr std::uint32_t NPC_ENTRY = 0xE0000000u;  // the made-up givers and enders: this plus the place's index
-constexpr std::uint8_t NPC_LEVEL = 10;
-constexpr float REFUSED_X = -9547.0f;  // the made-up walk finds no way within REFUSED_YARDS of here: the farm east
-constexpr float REFUSED_Y = -1403.0f;  // of Elwynn where the user handed in two quests (a named no_route)
-constexpr float REFUSED_YARDS = 150.0f;
-constexpr char const* REFUSED_NAME = "the farm east of Elwynn (-9547,-1403)";
-constexpr float CHEAP_STOP_MINUTES = 1.0f;
-// The moments WQ16's report named as missed by the ranking: a hand-in round, a target outside the radius, the user's
-// field refused by risk (WQ17b's lone-rare rule has since lifted the last two refusals)
-constexpr std::pair<int, char const*> WQ16_MISSES[] = {
-    {18, "hand-in round"},      {19, "hand-in round"},      {21, "hand-in round"},
-    {1, "outside the radius"},  {23, "outside the radius"}, {24, "outside the radius"},
-    {28, "outside the radius"}, {22, "refused by risk"},    {29, "refused by risk"}};
-
 struct RouteWorld
 {
     QuestIndex index;
-    FieldMap map;
+    TravelGraph graph;
+    std::optional<NodeTargets> targets;
     std::map<std::uint32_t, std::string> names;
     Pricing pricing;
+    std::size_t dumpNodes{0};
+    std::size_t ownNodes{0};  // nodes of a made-up giver or ender with no dump node within the reach
+    std::size_t spawns{0};
+    std::size_t rows{0};
 };
 
-RouteWorld MakeRouteWorld(Fixture const& f)
+// The made-up index (the quests, the sources, the givers and enders at the events' points), the graph of the dump's
+// nodes and the node targets of its rows and the givers and enders
+bool MakeRouteWorld(Fixture const& f, RouteWorld& rw)
 {
-    RouteWorld rw;
     SourceGather gather;
     std::set<std::pair<SourceKind, std::uint32_t>> owners;
     for (SourceRow const& s : f.sources)
@@ -554,7 +357,61 @@ RouteWorld MakeRouteWorld(Fixture const& f)
         }
         quest.objectives.push_back(objective);
     }
-    std::vector<FieldSpawn> spawns = f.nine;
+
+    struct Point
+    {
+        float x, y, z;
+    };
+    std::map<std::uint32_t, Point> nodes;
+    for (DumpRow const& d : f.dump)
+        nodes.emplace(d.node, Point{d.x, d.y, d.z});
+    rw.dumpNodes = nodes.size();
+    std::vector<FieldSpawn> spawns;
+    std::vector<NodeTargetRow> rows;
+    auto const hold = [&rows](std::uint32_t node, NodeTargetKind kind, std::uint64_t key)
+    {
+        NodeTargetRow row;
+        row.node = node;
+        row.kind = static_cast<std::uint8_t>(kind);
+        row.key = key;
+        rows.push_back(row);
+    };
+    auto const spawn =
+        [&spawns](FieldKind kind, std::uint32_t entry, float x, float y, float z, std::uint32_t respawn, float share)
+    {
+        FieldSpawn s;
+        s.kind = kind;
+        s.entry = entry;
+        s.mapId = MAP_ID;
+        s.x = x;
+        s.y = y;
+        s.z = z;
+        s.respawnSecs = respawn;
+        s.share = share;
+        s.guid = static_cast<std::uint32_t>(spawns.size()) + 1;
+        spawns.push_back(s);
+        return s.guid;
+    };
+    for (DumpRow const& d : f.dump)
+    {
+        if (d.kind == 'c' || d.kind == 'o')
+        {
+            FieldKind const kind = d.kind == 'o' ? FieldKind::Object : FieldKind::Creature;
+            float const share = d.spawns ? d.weight / static_cast<float>(d.spawns) : 0.0f;
+            for (std::uint32_t i = 0; i < d.spawns; ++i)
+                hold(d.node, NodeKindOf(kind),
+                     spawn(kind, static_cast<std::uint32_t>(d.entry), d.x, d.y, d.z, d.medianRespawn, share));
+        }
+        else if (d.kind == 'a' || d.kind == 'f')
+            hold(d.node, d.kind == 'a' ? NodeTargetKind::AreaTrigger : NodeTargetKind::Floor, d.entry);
+        else
+        {
+            Fail(std::string("fields.tsv: unknown kind ") + d.kind + " at node " + std::to_string(d.node));
+            return false;
+        }
+    }
+
+    std::uint32_t nextId = nodes.empty() ? 1 : nodes.rbegin()->first + 1;
     for (QuestEvent const& e : f.questEvents)
     {
         if (e.type == "QuestAbandon")
@@ -570,27 +427,72 @@ RouteWorld MakeRouteWorld(Fixture const& f)
         (e.type == "QuestDone" ? quest.enders : quest.givers)
             .push_back(static_cast<std::uint32_t>(rw.index.places.size()));
         rw.index.places.push_back(place);
-        FieldSpawn npc;
-        npc.kind = FieldKind::Creature;
-        npc.entry = place.entry;
-        npc.mapId = MAP_ID;
-        npc.x = e.x;
-        npc.y = e.y;
-        npc.minLevel = NPC_LEVEL;
-        npc.maxLevel = NPC_LEVEL;
-        npc.hostile = false;
-        npc.respawnSecs = 300;
-        npc.share = 1.0f;
-        spawns.push_back(npc);
+        std::uint32_t const guid = spawn(FieldKind::Creature, place.entry, e.x, e.y, 0.0f, 300, 1.0f);
+        bool held = false;
+        for (auto const& [id, at] : nodes)
+            if (std::hypot(at.x - e.x, at.y - e.y) <= NODE_REACH_YARDS)
+            {
+                hold(id, NodeTargetKind::Creature, guid);
+                held = true;
+            }
+        if (!held)
+        {
+            nodes.emplace(nextId, Point{e.x, e.y, 0.0f});
+            hold(nextId++, NodeTargetKind::Creature, guid);
+            ++rw.ownNodes;
+        }
     }
     for (auto& [id, quest] : quests)
     {
         quest.xpBase = std::max<std::uint32_t>(1, QuestFields::Detail::ObjectiveCredits(quest));
         rw.index.quests.push_back(quest);
     }
-    rw.map = FieldMap::Build(spawns);
     rw.pricing.weights.xp = 1.0f / CREDITS_SHARE;
-    return rw;
+    if (nodes.size() < 2)
+    {
+        Fail("fewer than two nodes");
+        return false;
+    }
+
+    TravelGraphBuilder builder;
+    for (auto const& [id, at] : nodes)
+        builder.AddNode(id, "n" + std::to_string(id), MAP_ID, at.x, at.y, at.z);
+    // The loader wants a link with a path point: one between the first two nodes. The made-up search reads no link
+    auto const one = nodes.begin();
+    auto const two = std::next(one);
+    for (auto const& [from, to] : {std::pair{one, two}, std::pair{two, one}})
+    {
+        TravelGraphBuilder::LinkRow row;
+        row.fromId = from->first;
+        row.toId = to->first;
+        row.type = 1;
+        row.distance = std::hypot(from->second.x - to->second.x, from->second.y - to->second.y);
+        builder.AddLink(row);
+    }
+    std::string error;
+    if (builder.EndLinks(error))
+        builder.AddPoint(one->first, two->first, 0, MAP_ID, one->second.x, one->second.y, one->second.z);
+    if (!error.empty() || !builder.Finish(rw.graph, error))
+    {
+        Fail("the graph: " + error);
+        return false;
+    }
+    rw.graph.Publish(0, 0);
+
+    NodeTargetBuildRow build;
+    build.build = "westfall-3301";
+    build.graphNodes = static_cast<std::uint32_t>(rw.graph.NodeCount());
+    rw.targets.emplace(NodeTargets::Build(build, rows, spawns));
+    std::string const refused = rw.targets->Refusal(
+        rw.graph.NodeCount(), [&rw](std::uint32_t id) { return rw.graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    if (!refused.empty())
+    {
+        Fail("the node targets are refused: " + refused);
+        return false;
+    }
+    rw.spawns = spawns.size();
+    rw.rows = rows.size();
+    return true;
 }
 
 struct Held
@@ -632,8 +534,7 @@ Held HeldAt(Fixture const& f, Moment const& m)
 // ready quests' hand-ins and the takes
 std::vector<Need> RouteNeeds(Fixture const& f, RouteWorld const& rw, Moment const& m, Held const& held, int& ready)
 {
-    std::vector<std::string> labels;
-    std::vector<Need> needs = NeedsOf(f, m.n, labels);
+    std::vector<Need> needs = NeedsOf(f, m.n);
     auto const rows = f.needs.find(m.n);
     std::set<std::uint32_t> open;
     for (std::size_t i = 0; i < needs.size(); ++i)
@@ -665,6 +566,54 @@ std::vector<Need> RouteNeeds(Fixture const& f, RouteWorld const& rw, Moment cons
     return needs;
 }
 
+// The made-up search: every node of the start's map within the bound at straight yards x ROUTE_DETOUR at run speed,
+// none at the refused farm
+TravelRoute::NodeCosts SearchFrom(TravelGraph const& graph, Place const& from, float boundSeconds)
+{
+    TravelRoute::NodeCosts costs;
+    costs.boundSeconds = boundSeconds;
+    costs.seconds.assign(graph.NodeCount(), TravelRoute::UNREACHED);
+    for (std::uint32_t i = 0; i < graph.NodeCount(); ++i)
+    {
+        TravelGraphNode const& node = graph.GetNode(i);
+        if (node.mapId != from.map || std::hypot(node.x - REFUSED_X, node.y - REFUSED_Y) < REFUSED_YARDS)
+            continue;
+        float const seconds = std::hypot(node.x - from.x, node.y - from.y) * ROUTE_DETOUR / Circuit::DEFAULT_RUN_SPEED;
+        if (seconds <= boundSeconds)
+            costs.seconds[i] = seconds;
+    }
+    return costs;
+}
+
+NodeRoute::Ask AskAt(Moment const& m, RouteWorld const& rw, float stayMinutes)
+{
+    NodeRoute::Ask ask;
+    ask.mapId = MAP_ID;
+    ask.x = m.x;
+    ask.y = m.y;
+    ask.level = static_cast<std::uint8_t>(m.level);
+    ask.team = 0;
+    ask.stayMinutes = stayMinutes;
+    ask.pricing = rw.pricing;
+    return ask;
+}
+
+// Sanity: one search a step at most, no node twice, no walk beyond the bound
+void CheckPlan(NodeRoute::Plan const& plan, NodeRoute::Ask const& ask, int moment, char const* which)
+{
+    std::string const at = std::string(which) + ", moment " + std::to_string(moment);
+    if (plan.searches > plan.stops.size() + 1)
+        Fail("more searches than steps, " + at);
+    std::set<std::uint32_t> nodes;
+    for (Route::Stop const& stop : plan.stops)
+    {
+        if (!nodes.insert(stop.order.node).second)
+            Fail("a node twice in the route, " + at);
+        if (stop.order.walkMinutes > ask.boundMinutes * 1.001f)
+            Fail("a walk beyond the bound, " + at);
+    }
+}
+
 enum class RouteEnd
 {
     Empty,
@@ -676,7 +625,7 @@ enum class RouteEnd
 };
 constexpr char const* ROUTE_END_NAMES[] = {"no route", "the rule", "the horizon", "the stop count", "none left"};
 
-RouteEnd EndOf(Route::Plan const& plan, Route::Plan const& longer, Route::Ask const& ask)
+RouteEnd EndOf(NodeRoute::Plan const& plan, NodeRoute::Plan const& longer, NodeRoute::Ask const& ask)
 {
     if (plan.stops.empty())
         return RouteEnd::Empty;
@@ -687,39 +636,61 @@ RouteEnd EndOf(Route::Plan const& plan, Route::Plan const& longer, Route::Ask co
     return plan.minutes >= ask.horizonMinutes ? RouteEnd::Horizon : RouteEnd::NoneLeft;
 }
 
-// 1 or 2: the stop at or beside the user's next cell among the first two; 0: neither. exact: the very cell
-int HitOf(Route::Plan const& plan, Moment const& m, bool& exact)
+float YardsTo(Route::Stop const& stop, Moment const& m)
 {
-    exact = false;
+    return std::hypot(stop.order.x - m.nextX, stop.order.y - m.nextY);
+}
+
+// 1 or 2: the stop among the first two whose node lies within BESIDE_YARDS of the user's next stay; 0: neither. at:
+// within AT_YARDS
+int HitOf(NodeRoute::Plan const& plan, Moment const& m, bool& at)
+{
+    at = false;
     for (std::size_t k = 0; k < std::min<std::size_t>(2, plan.stops.size()); ++k)
     {
-        std::uint64_t const cell = plan.stops[k].order.cell;
-        int const di = FieldCellXOf(cell) - m.cellI;
-        int const dj = FieldCellYOf(cell) - m.cellJ;
-        if (std::abs(di) <= 1 && std::abs(dj) <= 1)
+        float const yards = YardsTo(plan.stops[k], m);
+        if (yards <= BESIDE_YARDS)
         {
-            exact = !di && !dj;
+            at = yards <= AT_YARDS;
             return static_cast<int>(k) + 1;
         }
     }
     return 0;
 }
 
+std::string HitText(int hit, bool at)
+{
+    return hit ? "stop " + std::to_string(hit) + (at ? " at" : " beside") : std::string("neither");
+}
+
+std::string Title(RouteWorld const& rw, std::uint32_t quest)
+{
+    auto const name = rw.names.find(quest);
+    return name != rw.names.end() ? name->second : std::to_string(quest);
+}
+
+std::string NeedText(RouteWorld const& rw, std::uint32_t quest, std::uint32_t objective)
+{
+    std::string const what = objective == HAND_IN ? "hand_in"
+                             : objective == TAKE  ? "take"
+                                                  : "obj " + std::to_string(objective);
+    return Title(rw, quest) + "/" + what;
+}
+
 std::string StopText(RouteWorld const& rw, Route::Stop const& stop, float yards)
 {
     QuestOrder const& order = stop.order;
     char line[256];
-    std::snprintf(line, sizeof(line), "%s cell (%d,%d) %s %.0f yd, walk %.1f min, stay %.2f min, worth %.1f, %.2f/min:",
-                  QuestOrderWordName(order.word), FieldCellXOf(order.cell), FieldCellYOf(order.cell),
-                  yards > WALK_RADIUS ? "far" : "near", static_cast<double>(yards),
-                  static_cast<double>(order.walkMinutes), static_cast<double>(order.minutes),
-                  static_cast<double>(stop.worth),
+    std::snprintf(line, sizeof(line),
+                  "%s node %u (%.0f,%.0f) %.0f yd, walk %.1f min, stay %.2f min, worth %.1f, %.2f/min:",
+                  QuestOrderWordName(order.word), order.node, static_cast<double>(order.x),
+                  static_cast<double>(order.y), static_cast<double>(yards), static_cast<double>(order.walkMinutes),
+                  static_cast<double>(order.minutes), static_cast<double>(stop.worth),
                   static_cast<double>(Route::StopValue(stop.worth, order.walkMinutes, order.minutes)));
     std::string text = line;
     for (QuestOrderNeed const& need : order.expected)
     {
-        auto const name = rw.names.find(need.quest);
-        std::string const title = name != rw.names.end() ? name->second : std::to_string(need.quest);
+        std::string const title = Title(rw, need.quest);
         if (need.objective == HAND_IN)
             text += " hand in " + title + ";";
         else if (need.objective == TAKE)
@@ -735,17 +706,20 @@ struct RouteTally
     int stops[4]{0, 0, 0, 0};  // 0, 1, 2, 3+
     int ends[static_cast<int>(RouteEnd::Count)]{};
     int hits[3]{0, 0, 0};  // neither, stop 1, stop 2
-    int exact[3]{0, 0, 0};
+    int at[3]{0, 0, 0};
     int handInStops{0};
     double minutes{0};
+    int firstOther{0};  // routes whose first node is not the default route's
+    std::uint32_t fieldStops{0};
+    std::uint32_t shortStays{0};  // field stops whose work ends before the stay
 };
 
-void Tally(RouteTally& t, Route::Plan const& plan, RouteEnd end, int hit, bool exact)
+void Tally(RouteTally& t, NodeRoute::Plan const& plan, RouteEnd end, int hit, bool at)
 {
     ++t.stops[std::min<std::size_t>(3, plan.stops.size())];
     ++t.ends[static_cast<int>(end)];
     ++t.hits[hit];
-    t.exact[hit] += exact ? 1 : 0;
+    t.at[hit] += at ? 1 : 0;
     t.minutes += static_cast<double>(plan.minutes);
     for (Route::Stop const& stop : plan.stops)
         t.handInStops += stop.order.word == QuestOrderWord::HandIn ? 1 : 0;
@@ -757,113 +731,149 @@ void PrintTally(char const* name, RouteTally const& t, int moments)
                 t.stops[2], t.stops[3], moments ? t.minutes / moments : 0.0);
     for (int e = 0; e < static_cast<int>(RouteEnd::Count); ++e)
         std::printf(" %s %d%s", ROUTE_END_NAMES[e], t.ends[e], e + 1 < static_cast<int>(RouteEnd::Count) ? "," : "");
-    std::printf("; the user's next stay at stop 1 %d (exact %d), stop 2 %d (exact %d), neither %d; hand_in stops %d\n",
-                t.hits[1], t.exact[1], t.hits[2], t.exact[2], t.hits[0], t.handInStops);
+    std::printf("; the user's next stay at stop 1 %d (at %d), stop 2 %d (at %d), neither %d; hand_in stops %d\n",
+                t.hits[1], t.at[1], t.hits[2], t.at[2], t.hits[0], t.handInStops);
 }
 
-int RouteReplay(Fixture const& f)
+std::uint32_t FirstNode(NodeRoute::Plan const& plan) { return plan.stops.empty() ? 0 : plan.stops.front().order.node; }
+
+int RouteReplay(Fixture const& f, RouteWorld const& rw)
 {
-    RouteWorld const rw = MakeRouteWorld(f);
+    NodeRoute::Search const search = [&rw](Place const& from, float boundSeconds)
+    { return SearchFrom(rw.graph, from, boundSeconds); };
     std::printf(
-        "\n== the replay by route (WQ17d): made-up index %zu quests, %zu giver and ender places; walk = straight "
-        "yards x %.1f at run speed, no way to %s; budget %u calls a route\n",
-        rw.index.quests.size(), rw.index.places.size(), static_cast<double>(ROUTE_DETOUR), REFUSED_NAME,
-        Route::WALK_BUDGET);
-    RouteTally tally[2];
-    RouteTally rounds[2];
+        "\n== the replay by route on nodes (WQ17d, questing-2 QS24d): made-up index %zu quests, %zu giver and ender "
+        "places; search = straight yards x %.1f at run speed to the nodes within %.0f min, no way to %s\n",
+        rw.index.quests.size(), rw.index.places.size(), static_cast<double>(ROUTE_DETOUR),
+        static_cast<double>(NodeRoute::BOUND_MINUTES), REFUSED_NAME);
+    RouteTally tally[SWEPT + 1];  // the stays swept, then the default stay without the rate test
+    RouteTally rounds[2];         // the default, horizon only
     int roundMoments = 0;
     int processed = 0;
     int cheap = 0;
     int cheapEnds = 0;
     int cheapField = 0;
     std::string cheapList;
-    std::uint32_t calls = 0;
-    int farStops = 0;
-    int noRoute = 0;
-    std::uint32_t capped = 0;
+    std::uint32_t searches = 0;
+    std::size_t unreached = 0;
+    std::size_t leftOut = 0;
+    std::size_t leftWide = 0;
     std::string missList;
     for (Moment const& m : f.moments)
     {
         Held const held = HeldAt(f, m);
         int ready = 0;
         std::vector<Need> const needs = RouteNeeds(f, rw, m, held, ready);
-        Route::Ask ask;
-        ask.mapId = MAP_ID;
-        ask.x = m.x;
-        ask.y = m.y;
-        ask.level = static_cast<std::uint8_t>(m.level);
-        ask.team = 0;
-        ask.stayMinutes = 5.0f;
-        ask.pricing = rw.pricing;
-        ask.walk = [](float fromX, float fromY, float toX, float toY) -> std::optional<float>
+        // Each stay's route and its route without the rate test, which tells the rule's end apart
+        NodeRoute::Plan plans[SWEPT];
+        NodeRoute::Plan longers[SWEPT];
+        RouteEnd ends[SWEPT]{};
+        for (std::size_t s = 0; s < SWEPT; ++s)
         {
-            if (std::hypot(toX - REFUSED_X, toY - REFUSED_Y) < REFUSED_YARDS)
-                return std::nullopt;
-            return std::hypot(toX - fromX, toY - fromY) * ROUTE_DETOUR / Circuit::DEFAULT_RUN_SPEED /
-                   SECONDS_PER_MINUTE;
-        };
-        Route::Plan const plan = Route::Build(rw.map, rw.index, needs, ask);
-        Route::Ask alt = ask;
+            NodeRoute::Meter meter;
+            NodeRoute::Ask ask = AskAt(m, rw, STAYS[s]);
+            ask.meter = &meter;
+            plans[s] = NodeRoute::Build(rw.graph, *rw.targets, rw.index, needs, ask, search);
+            ask.meter = nullptr;
+            ask.stopRule = Route::StopRule::HorizonOnly;
+            longers[s] = NodeRoute::Build(rw.graph, *rw.targets, rw.index, needs, ask, search);
+            CheckPlan(plans[s], ask, m.n, "a stay's route");
+            CheckPlan(longers[s], ask, m.n, "a stay's route without the rate test");
+            bool prefix = longers[s].stops.size() >= plans[s].stops.size();
+            for (std::size_t k = 0; prefix && k < plans[s].stops.size(); ++k)
+                prefix = longers[s].stops[k].order.node == plans[s].stops[k].order.node;
+            if (!prefix)
+                Fail("the horizon-only route does not begin with the route, moment " + std::to_string(m.n));
+            ends[s] = EndOf(plans[s], longers[s], ask);
+            tally[s].fieldStops += meter.fieldStops;
+            tally[s].shortStays += meter.shortStays;
+        }
+        NodeRoute::Ask alt = AskAt(m, rw, STAYS[DEFAULT_STAY]);
         alt.stopRule = Route::StopRule::HorizonOnly;
-        Route::Plan const longer = Route::Build(rw.map, rw.index, needs, alt);
-        bool prefix = longer.stops.size() >= plan.stops.size();
-        for (std::size_t k = 0; prefix && k < plan.stops.size(); ++k)
-            prefix = longer.stops[k].order.cell == plan.stops[k].order.cell;
-        if (!prefix)
-            Fail("the horizon-only route does not begin with the default route, moment " + std::to_string(m.n));
-        if (plan.walkCalls > ask.walkBudget || longer.walkCalls > ask.walkBudget)
-            Fail("walk calls beyond the budget, moment " + std::to_string(m.n));
-        RouteEnd const end = EndOf(plan, longer, ask);
-        bool exact = false;
-        bool altExact = false;
-        int const hit = HitOf(plan, m, exact);
-        int const altHit = HitOf(longer, m, altExact);
-        Tally(tally[0], plan, end, hit, exact);
-        Tally(tally[1], longer, longer.stops.empty() ? RouteEnd::Empty : EndOf(longer, longer, alt), altHit, altExact);
+        NodeRoute::Plan const& plan = plans[DEFAULT_STAY];
+        NodeRoute::Plan const& longer = longers[DEFAULT_STAY];
+        RouteEnd const end = ends[DEFAULT_STAY];
+        RouteEnd const altEnd = longer.stops.empty() ? RouteEnd::Empty : EndOf(longer, longer, alt);
+        bool at = false;
+        bool altAt = false;
+        int const hit = HitOf(plan, m, at);
+        int const altHit = HitOf(longer, m, altAt);
+        std::string sweep;
+        for (std::size_t s = 0; s < SWEPT; ++s)
+        {
+            bool sAt = false;
+            int const sHit = HitOf(plans[s], m, sAt);
+            Tally(tally[s], plans[s], ends[s], sHit, sAt);
+            bool const other = FirstNode(plans[s]) != FirstNode(plan);
+            tally[s].firstOther += other ? 1 : 0;
+            if (s != DEFAULT_STAY)
+                sweep += (sweep.empty() ? "" : ", ") + std::to_string(static_cast<int>(STAYS[s])) + " min " +
+                         (other ? "another" : "the same");
+        }
+        Tally(tally[SWEPT], longer, altEnd, altHit, altAt);
         bool const round = held.handIns >= HAND_IN_ROUND_MIN;
         if (round)
         {
             ++roundMoments;
-            Tally(rounds[0], plan, end, hit, exact);
-            Tally(rounds[1], longer, EndOf(longer, longer, alt), altHit, altExact);
+            Tally(rounds[0], plan, end, hit, at);
+            Tally(rounds[1], longer, altEnd, altHit, altAt);
         }
-        calls += plan.walkCalls;
-        capped += plan.capped;
-        noRoute += static_cast<int>(plan.gaps.size());
+        searches += plan.searches;
+        unreached += plan.unreached.size();
+        std::vector<QuestOrder> orders;
+        for (Route::Stop const& stop : plan.stops)
+            orders.push_back(stop.order);
+        std::vector<NodeRoute::LeftOut> const left =
+            NodeRoute::LeftOutNeeds(*rw.targets, rw.graph, needs, orders, MAP_ID);
+        leftOut += left.size();
 
         std::printf(
             "moment %d route: log %zu quests (fixture %d), %d ready, %zu takes on offer, needs %zu; %zu stops, "
-            "%.1f min, worth %.1f, %.2f/min; ends by %s; walk calls %u, no_route %zu, capped %u\n",
+            "%.1f min, worth %.1f, %.2f/min; ends by %s; searches %u, unreached %zu, left out %zu\n",
             m.n, held.log.size(), m.quests, ready, held.takes.size(), needs.size(), plan.stops.size(),
             static_cast<double>(plan.minutes), static_cast<double>(plan.worth),
-            static_cast<double>(Route::WorthPerMinute(plan)), ROUTE_END_NAMES[static_cast<int>(end)], plan.walkCalls,
-            plan.gaps.size(), plan.capped);
+            static_cast<double>(NodeRoute::WorthPerMinute(plan)), ROUTE_END_NAMES[static_cast<int>(end)], plan.searches,
+            plan.unreached.size(), left.size());
         float x = m.x;
         float y = m.y;
         for (std::size_t k = 0; k < longer.stops.size(); ++k)
         {
             Route::Stop const& stop = longer.stops[k];
             float const yards = std::hypot(stop.order.x - x, stop.order.y - y);
-            farStops += k < plan.stops.size() && yards > WALK_RADIUS ? 1 : 0;
             std::printf("    %s%zu %s\n", k < plan.stops.size() ? "" : "(alt) ", k + 1,
                         StopText(rw, stop, yards).c_str());
             x = stop.order.x;
             y = stop.order.y;
         }
-        for (Route::FarGap const& gap : plan.gaps)
+        if (!plan.unreached.empty())
         {
-            std::string quests;
-            for (QuestOrderNeed const& need : gap.needs)
-                quests += " " + std::to_string(need.quest);
-            std::printf("    no_route: cell (%d,%d), quests%s\n", FieldCellXOf(gap.cell), FieldCellYOf(gap.cell),
-                        quests.c_str());
+            std::string text;
+            for (QuestOrderNeed const& need : plan.unreached)
+                text += " " + NeedText(rw, need.quest, need.objective) + " " + std::to_string(need.credits) + " left;";
+            std::printf("    unreached:%s\n", text.c_str());
+        }
+        if (!left.empty())
+        {
+            std::string text;
+            for (NodeRoute::LeftOut const& one : left)
+            {
+                Need const& need = needs[one.need];
+                leftWide += one.wide ? 1 : 0;
+                text += " " + NeedText(rw, need.quest, need.objective) + " " + std::to_string(need.left) + " left (" +
+                        (one.wide ? std::string("wide") : std::to_string(one.mapNodes) + " nodes") + ");";
+            }
+            std::printf("    left out:%s\n", text.c_str());
         }
         auto const walk = f.walkTo.find(m.stay);
         std::printf(
-            "    user: next stay %d at (%d,%d), %d hand-ins before it%s; default: %s, horizon only: %s", m.stay,
-            m.cellI, m.cellJ, held.handIns, round ? " (a hand-in round)" : "",
-            hit ? ("stop " + std::to_string(hit) + (exact ? " exact" : " beside")).c_str() : "neither",
-            altHit ? ("stop " + std::to_string(altHit) + (altExact ? " exact" : " beside")).c_str() : "neither");
+            "    user: next stay %d at (%.0f,%.0f), %d hand-ins before it%s; first stop %s; default: %s, "
+            "horizon only: %s; the first stop with a stay of %s",
+            m.stay, static_cast<double>(m.nextX), static_cast<double>(m.nextY), held.handIns,
+            round ? " (a hand-in round)" : "",
+            plan.stops.empty()
+                ? "none"
+                : (std::to_string(static_cast<int>(YardsTo(plan.stops.front(), m))) + " yd from it").c_str(),
+            HitText(hit, at).c_str(), HitText(altHit, altAt).c_str(), sweep.c_str());
         if (walk != f.walkTo.end())
             std::printf("; the user's walk into it %.0f yd%s = %.1f min", walk->second.yards,
                         walk->second.taxiMin > 0 ? " with a flight" : "",
@@ -901,16 +911,34 @@ int RouteReplay(Fixture const& f)
                           "default %s, horizon only %s\n",
                           m.n, why, first ? QuestOrderWordName(first->order.word) : "none",
                           plan.stops.size() > 1 ? QuestOrderWordName(plan.stops[1].order.word) : "the end",
-                          plan.stops.size(), longer.stops.size(),
-                          hit ? ("stop " + std::to_string(hit)).c_str() : "neither",
-                          altHit ? ("stop " + std::to_string(altHit)).c_str() : "neither");
+                          plan.stops.size(), longer.stops.size(), HitText(hit, at).c_str(),
+                          HitText(altHit, altAt).c_str());
             missList += item;
         }
         ++processed;
     }
-    std::printf("\n== route shares over %d moments (default = WQ17c's rule; horizon only = no rate test)\n", processed);
-    PrintTally("default", tally[0], processed);
-    PrintTally("horizon only", tally[1], processed);
+    std::printf(
+        "\n== route shares over %d moments (default = a stay of %.0f min with the rate test; horizon only = no rate "
+        "test; at = the node within %.0f yd of the user's next stay, beside = within %.0f yd)\n",
+        processed, static_cast<double>(STAYS[DEFAULT_STAY]), static_cast<double>(AT_YARDS),
+        static_cast<double>(BESIDE_YARDS));
+    PrintTally("default", tally[DEFAULT_STAY], processed);
+    PrintTally("horizon only", tally[SWEPT], processed);
+    for (std::size_t s = 0; s < SWEPT; ++s)
+    {
+        if (s == DEFAULT_STAY)
+            continue;
+        std::string const name = "stay " + std::to_string(static_cast<int>(STAYS[s])) + " min";
+        PrintTally(name.c_str(), tally[s], processed);
+    }
+    std::printf("== the stays: first stop another node than the default's in");
+    for (std::size_t s = 0; s < SWEPT; ++s)
+        if (s != DEFAULT_STAY)
+            std::printf(" %d routes at %.0f min;", tally[s].firstOther, static_cast<double>(STAYS[s]));
+    std::printf(" field stops whose work ends before the stay:");
+    for (std::size_t s = 0; s < SWEPT; ++s)
+        std::printf(" %u of %u at %.0f min%s", tally[s].shortStays, tally[s].fieldStops, static_cast<double>(STAYS[s]),
+                    s + 1 < SWEPT ? "," : "\n");
     std::printf("== the hand-in rounds (%d moments with %lld or more hand-ins before the next stay)\n", roundMoments,
                 static_cast<long long>(HAND_IN_ROUND_MIN));
     PrintTally("default", rounds[0], roundMoments);
@@ -920,8 +948,10 @@ int RouteReplay(Fixture const& f)
         " stop 1 against the next candidate:%s\n",
         static_cast<double>(CHEAP_STOP_MINUTES), cheap, cheapEnds, cheapField, cheapList.c_str());
     std::printf("== WQ16's misses, what the route does now\n%s", missList.c_str());
-    std::printf("== far: walk calls %u, far stops %d, no_route gaps %d, needs capped by the budget %u\n", calls,
-                farStops, noRoute, capped);
+    std::printf(
+        "== needs (default, summed over the moments): searches %u (%.2f a route), unreached %zu (no node holds them), "
+        "left out %zu (of them wide %zu; the others held by nodes the route did not take)\n",
+        searches, processed ? static_cast<double>(searches) / processed : 0.0, unreached, leftOut, leftWide);
     return processed;
 }
 }  // namespace
@@ -939,203 +969,14 @@ int main(int argc, char** argv)
         Fail("fixture unreadable or empty: " + dir);
     if (failed)
         return 1;
-    FieldMap const nineMap = FieldMap::Build(f.nine);
-    FieldMap const oneMap = FieldMap::Build(f.one);
-    std::printf("fixture %s: %zu moments, %zu field rows (%u cells, one-cell map %u)\n", dir.c_str(), f.moments.size(),
-                f.fieldRows, nineMap.Stats().cells, oneMap.Stats().cells);
-    if (nineMap.Stats().cells != oneMap.Stats().cells)
-        Fail("the one-cell map has other cells than the nine-cell map");
-
-    struct Tally
-    {
-        int exact[3]{0, 0, 0};  // top 1, 3, 5
-        int beside[3]{0, 0, 0};
-        int unlisted{0};
-    };
-    Tally tally[CONFIGS];
-    int missKinds[static_cast<int>(Miss::Count)]{};
-    std::string missExamples[static_cast<int>(Miss::Count)];
-    std::map<NoField, int> gapTotal;
-    int processed = 0;
-    int walkFlip = 0;
-    int walkKnown = 0;
-    int refusedMoments = 0;
-    int userRefused = 0;
-    std::uint32_t refusedTotal = 0;
-    constexpr std::size_t TOPS[3] = {1, 3, 5};
-
-    for (Moment const& m : f.moments)
-    {
-        std::vector<std::string> labels;
-        std::vector<Need> const needs = NeedsOf(f, m.n, labels);
-        std::printf("moment %d %s minute %.1f at (%.0f,%.0f) level %d quests %d needs %zu\n", m.n, m.kind.c_str(),
-                    m.minute, static_cast<double>(m.x), static_cast<double>(m.y), m.level, m.quests, needs.size());
-        std::string line = "  needs:";
-        for (std::size_t i = 0; i < needs.size() && i < 8; ++i)
-            line += " " + labels[i] + " " + std::to_string(needs[i].left) + ";";
-        std::printf("%s\n", line.c_str());
-        Ranked2 base;
-        int baseRank = 0;
-        std::string ranks;
-        for (std::size_t c = 0; c < CONFIGS; ++c)
-        {
-            Ranked2 const r = Rank(nineMap, oneMap, f, m, needs, SWEEP[c]);
-            int const rank = RankOf(r, m.cellI, m.cellJ);
-            for (int k = 0; k < 3; ++k)
-            {
-                tally[c].exact[k] += rank && rank <= static_cast<int>(TOPS[k]);
-                tally[c].beside[k] += NearTop(r, m.cellI, m.cellJ, TOPS[k]);
-            }
-            tally[c].unlisted += rank == 0;
-            ranks += " " + Name(SWEEP[c]) + "=" + (rank ? std::to_string(rank) : "-") + "/" +
-                     std::to_string(r.fields.size());
-            if (c == 0)
-            {
-                base = r;
-                baseRank = rank;
-            }
-        }
-        for (std::size_t i = 0; i < std::min(SHOWN, base.fields.size()); ++i)
-        {
-            Field const& fd = base.fields[i];
-            std::printf(
-                "  #%zu cell (%d,%d) %.2f credits/min over the stay, value %.3f, walk %.0f yd (%.1f min), "
-                "risk factor %.2f, others %u, needs %zu\n",
-                i + 1, fd.cellI, fd.cellJ, static_cast<double>(fd.perMinute), static_cast<double>(fd.value),
-                static_cast<double>(fd.walkYards), static_cast<double>(fd.walkMinutes), static_cast<double>(fd.risk),
-                fd.others, fd.needCount);
-        }
-        // sanity: the printed list is the one the rank was read from
-        if (baseRank && (base.fields[static_cast<std::size_t>(baseRank - 1)].cellI != m.cellI ||
-                         base.fields[static_cast<std::size_t>(baseRank - 1)].cellJ != m.cellJ))
-            Fail("rank does not point at the user's cell, moment " + std::to_string(m.n));
-        for (std::size_t i = 1; i < base.fields.size(); ++i)
-            if (base.fields[i].value > base.fields[i - 1].value)
-                Fail("list not sorted, moment " + std::to_string(m.n));
-        double userWorth = 0.0;
-        if (baseRank)
-            userWorth = static_cast<double>(base.fields[static_cast<std::size_t>(baseRank - 1)].perMinute);
-        auto const walk = f.walkTo.find(m.stay);
-        bool const refusedHere = !baseRank && RefusedAtUser(nineMap, m, needs, SWEEP[0]);
-        refusedMoments += base.refused != 0;
-        refusedTotal += base.refused;
-        userRefused += refusedHere;
-        std::printf("  user: next stay %d at cell (%d,%d): rank %s of %zu, %.2f credits/min, %d kills on the way",
-                    m.stay, m.cellI, m.cellJ,
-                    baseRank ? std::to_string(baseRank).c_str() : (refusedHere ? "refused by risk" : "not listed"),
-                    base.fields.size(), userWorth, m.kills);
-        if (walk != f.walkTo.end())
-            std::printf(", walked %.0f yd (straight %.0f yd%s)", walk->second.yards, walk->second.straight,
-                        walk->second.taxiMin > 0 ? ", with a flight" : "");
-        std::printf(", %u fields refused by risk", base.refused);
-        std::printf("\n  ranks (cell/stay/crowd = rank/listed):%s\n", ranks.c_str());
-        // the walk with the user's real path, in the default setting
-        int actualRank = baseRank;
-        if (baseRank && walk != f.walkTo.end())
-        {
-            Field user = base.fields[static_cast<std::size_t>(baseRank - 1)];
-            float const actualMinutes = static_cast<float>(
-                walk->second.taxiMin > 0
-                    ? walk->second.taxiMin +
-                          walk->second.straight / (static_cast<double>(Circuit::DEFAULT_RUN_SPEED) * 60.0)
-                    : walk->second.yards / (static_cast<double>(Circuit::DEFAULT_RUN_SPEED) * 60.0));
-            float const value = user.worth * user.risk / (actualMinutes + SWEEP[0].stay);
-            actualRank = 1;
-            for (Field const& other : base.fields)
-                if (!(other.cellI == m.cellI && other.cellJ == m.cellJ) && other.value > value)
-                    ++actualRank;
-            ++walkKnown;
-            walkFlip += (actualRank <= 5) != (baseRank <= 5);
-            std::printf("  with the walk as the user walked it (%.1f min): rank %d\n",
-                        static_cast<double>(actualMinutes), actualRank);
-        }
-        for (auto const& [why, count] : base.gaps)
-            gapTotal[why] += count;
-        if (!baseRank || baseRank > 5)
-        {
-            Miss kind = Miss::Other;
-            Stay const& next = f.stays[m.stay];
-            std::int64_t done = 0;
-            for (std::int64_t const t : f.handIns)
-                done += t >= m.t && t <= next.arr;
-            float const dx = (static_cast<float>(m.cellI) + 0.5f) * FIELD_CELL_YARDS - m.x;
-            float const dy = (static_cast<float>(m.cellJ) + 0.5f) * FIELD_CELL_YARDS - m.y;
-            Ranked2 const withCrowd = Rank(nineMap, oneMap, f, m, needs, SWEEP[1]);
-            int const crowdRank = RankOf(withCrowd, m.cellI, m.cellJ);
-            if (done >= HAND_IN_ROUND_MIN)
-                kind = Miss::HandIn;
-            else if (std::sqrt(dx * dx + dy * dy) > WALK_RADIUS)
-                kind = Miss::OutsideRadius;
-            else if (refusedHere)
-                kind = Miss::Refused;
-            else if (walk != f.walkTo.end() && baseRank && actualRank && actualRank <= 5)
-                kind = Miss::Walk;
-            else if (!base.fields.empty() && (base.fields[0].others >= CROWDED_OTHERS || (crowdRank && crowdRank <= 5)))
-                kind = Miss::Crowded;
-            else if (!baseRank)
-                kind = Miss::Unranked;
-            ++missKinds[static_cast<int>(kind)];
-            char example[160];
-            std::snprintf(example, sizeof(example),
-                          "%s moment %d (minute %.1f, rank %s, %lld hand-ins before the stay)",
-                          missExamples[static_cast<int>(kind)].empty() ? "" : "; ", m.n, m.minute,
-                          baseRank ? std::to_string(baseRank).c_str() : "-", static_cast<long long>(done));
-            if (missExamples[static_cast<int>(kind)].size() < 400)
-                missExamples[static_cast<int>(kind)] += example;
-            std::printf("  miss kind: %s\n", MISS_NAMES[static_cast<int>(kind)]);
-        }
-        ++processed;
-    }
-
+    RouteWorld rw;
+    if (!MakeRouteWorld(f, rw))
+        return 1;
     std::printf(
-        "\n== shares: the user's next stay in the top 1 / 3 / 5 fields (exact cell; or the cell beside a field's "
-        "centre)\n");
-    for (std::size_t c = 0; c < CONFIGS; ++c)
-        std::printf("  %-14s exact %d/%d/%d  within a cell %d/%d/%d  of %d, not listed %d\n", Name(SWEEP[c]).c_str(),
-                    tally[c].exact[0], tally[c].exact[1], tally[c].exact[2], tally[c].beside[0], tally[c].beside[1],
-                    tally[c].beside[2], processed, tally[c].unlisted);
-    std::printf("== misses (default 9c/5m/plain, outside the top 5)\n");
-    for (int k = 0; k < static_cast<int>(Miss::Count); ++k)
-        std::printf("  %-38s %d  %s\n", MISS_NAMES[k], missKinds[k], missExamples[k].c_str());
-    std::printf("== walks: moments with the user's own walk %d, of them the top 5 changes with the real walk %d\n",
-                walkKnown, walkFlip);
-    std::printf(
-        "== risk (default): moments with a field refused %d, refusals summed %u, moments whose next field "
-        "was refused %d\n",
-        refusedMoments, refusedTotal, userRefused);
-    std::printf("== needs no field gave a credit (default, summed over moments)\n");
-    for (auto const& [why, count] : gapTotal)
-        std::printf("  %-16s %d\n", NoFieldName(why), count);
-
-    // the user's kills at each work stay: in its own cell, within the ring of nine
-    int stays = 0;
-    int ownCell = 0;
-    int ringKills = 0;
-    int allKills = 0;
-    std::set<int> seen;
-    for (Moment const& m : f.moments)
-    {
-        if (!seen.insert(m.stay).second || !f.stays[m.stay].work)
-            continue;
-        ++stays;
-        Stay const& s = f.stays[m.stay];
-        for (std::vector<std::int64_t> const& k : f.killEvents)
-            if (k[0] >= s.arr && k[0] <= s.dep)
-            {
-                ++allKills;
-                int const i = FieldCellOf(static_cast<float>(k[1]));
-                int const j = FieldCellOf(static_cast<float>(k[2]));
-                ownCell += i == s.cellI && j == s.cellJ;
-                ringKills += std::abs(i - s.cellI) <= 1 && std::abs(j - s.cellJ) <= 1;
-            }
-    }
-    std::printf(
-        "== the user's kills during the %d work stays that follow a moment: %d, in the stay's cell %d, within "
-        "its ring of nine %d\n",
-        stays, allKills, ownCell, ringKills);
-
-    if (RouteReplay(f) != static_cast<int>(f.moments.size()))
-        Fail("a moment was not processed by the route");
+        "fixture %s: %zu moments, %zu node rows on map %u at %zu nodes (and %zu nodes of a made-up giver or "
+        "ender alone); %zu target rows, %zu spawns\n",
+        dir.c_str(), f.moments.size(), f.dump.size(), MAP_ID, rw.dumpNodes, rw.ownNodes, rw.rows, rw.spawns);
+    int const processed = RouteReplay(f, rw);
     if (processed != static_cast<int>(f.moments.size()))
         Fail("a moment was not processed");
     std::printf("replayed %d moments\n", processed);

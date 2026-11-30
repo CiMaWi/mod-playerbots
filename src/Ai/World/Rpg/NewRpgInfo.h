@@ -88,7 +88,11 @@ struct NewRpgInfo
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
-        uint8 traced{0};              // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
+        uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
+        // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
+        // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)
+        uint8 attackCalls{0};
+        uint32 attackedAt{0};
         bool ordered{false};          // started by an order (its first tick is traced)
         std::vector<uint16> tried{};  // QuestExec::PlaceKey of the places tried without a target
         uint16 place{0};              // QuestExec::PlaceKey of the place being worked
@@ -104,6 +108,19 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
+        // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
+        // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
+        std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
+        uint8 sightPoints{0};
+        uint32 repointAt{0};
+        std::array<ObjectGuid, 32> sightLeft{};  // QuestExec::LEFT_TARGETS
+        uint8 sightLeftNext{0};
+        // The held object's refused points, which its approach avoids (empty for every other target)
+        std::vector<std::array<float, 3>> SightAvoid() const
+        {
+            std::size_t const count = sightPoints < sightRefused.size() ? sightPoints : sightRefused.size();
+            return {sightRefused.begin(), sightRefused.begin() + static_cast<std::ptrdiff_t>(count)};
+        }
         uint8 standRefusals{0};  // questing WQ33: a lone quest's refused stand points or walks (QuestFieldExec.h)
         // questing WQ19a: set, the bot is on an order (QuestOrderTypes.h): the executor works each open need of the log
         // it finds at the order's place, and the order's own end ends it (QuestFieldExec.h); questId, objectiveIdx,

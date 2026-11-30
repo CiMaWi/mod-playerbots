@@ -5,25 +5,26 @@
  */
 
 // The server side of the quest index (travel plan WT13a): the world-thread gather, the worker build, the published
-// index; and the population's quest statistics: the events, the load, the flush and the view.
+// index. The population's quest statistics are PlannerQuestStats.cpp's.
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
-#include <variant>
 
-#include "BotKind.h"
+#include "Awareness.h"
 #include "Chat.h"
 #include "ClassQuestJoin.h"
 #include "ConditionMgr.h"
+#include "Config.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameObjectData.h"
@@ -32,7 +33,6 @@
 #include "GoalRoute.h"
 #include "Log.h"
 #include "NeedGoalBridge.h"
-#include "NewRpgInfo.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "PlannerFishing.h"
@@ -47,6 +47,7 @@
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
+#include "QuestBenchFixture.h"
 #include "QuestCircuit.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
@@ -72,7 +73,6 @@ static_assert(QuestType::ELITE == QUEST_TYPE_ELITE && QuestType::PVP == QUEST_TY
                   QuestType::RAID_25 == QUEST_TYPE_RAID_25,
               "the planner's quest types are the core's");
 static_assert(POI_FIRST_ITEM == QUEST_OBJECTIVES_COUNT, "item POIs follow the creature or object slots");
-static_assert(Circuit::MAX_LEVELS_ABOVE == QUEST_MAX_LEVELS_ABOVE_BOT, "the circuit's level limit is today's");
 static_assert(Circuit::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
               "the circuit reads the log slot's complete flag");
 
@@ -92,121 +92,6 @@ constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
 std::atomic<QuestIndexState> questState{QuestIndexState::NotStarted};
 QuestBook questBook;
 
-// The quest statistics (QuestStats.h): the book takes events from map threads; the rest is the world thread's
-constexpr uint32 STATS_FLUSH_MS = 300 * IN_MILLISECONDS;  // the world thread writes the changed cells this often
-
-std::atomic<bool> statsOn{false};  // set after the load; events before it are not counted
-QuestStatsBook statsBook;
-QuestStatsSlot statsSlot;
-uint32 statsLoadedRows = 0;
-uint32 statsBadRows = 0;  // rows whose minutes column did not parse: counts kept, samples dropped
-uint32 statsFlushTimer = 0;
-uint32 statsFlushes = 0;
-uint32 statsLastRows = 0;
-uint64 statsRowsWritten = 0;
-std::optional<std::chrono::steady_clock::time_point> statsLastFlush;
-
-uint64 StatsNowMs()
-{
-    return static_cast<uint64>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
-
-// Map threads: the event with its scope check (persistent random bots, as the planner hook), timed as PerfMonitor
-// row `planner quest event`
-template <typename Event>
-void TimedEvent(Player* bot, Event const& event)
-{
-    auto const started = std::chrono::steady_clock::now();
-    if (BotKind::KeepsPossessions(bot))
-        event(bot->GetGUID().GetCounter(), static_cast<uint32>(bot->GetLevel()));
-    auto const us =
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
-    if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner quest event"))
-        row->Record(static_cast<uint64>(std::max<long long>(us, 0)));
-}
-
-bool StatsOn(Player* bot) { return bot && statsOn.load(std::memory_order_acquire); }
-
-// World thread, at startup before any bot logs in (one query, as BotTraitMgr): the stored totals
-void LoadQuestStats()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("Planner::LoadQuestStats");
-    if (QueryResult result = PlayerbotsDatabase.Query(
-            "SELECT quest_id, band, accepted, completed, abandoned, deaths, minutes FROM playerbots_quest_stats"))
-    {
-        do
-        {
-            Field* fields = result->Fetch();
-            QuestStatCell cell;
-            cell.accepted = fields[2].Get<uint32>();
-            cell.completed = fields[3].Get<uint32>();
-            cell.abandoned = fields[4].Get<uint32>();
-            cell.deaths = fields[5].Get<uint32>();
-            if (!DecodeMinutes(fields[6].Get<std::string>(), cell))
-                ++statsBadRows;
-            statsBook.Restore(fields[0].Get<uint32>(), fields[1].Get<uint8>(), cell);
-            ++statsLoadedRows;
-        } while (result->NextRow());
-    }
-    statsSlot.Publish(statsBook.View());
-    statsOn.store(true, std::memory_order_release);
-    LOG_INFO("playerbots", "Quest stats: loaded {} rows{}", statsLoadedRows,
-             statsBadRows ? Acore::StringFormat(" ({} with a bad minutes column)", statsBadRows) : "");
-}
-
-std::string MinutesText(float minutes) { return minutes < 0.0f ? "-" : Acore::StringFormat("{:.1f}", minutes); }
-
-}  // namespace
-
-bool HandleQuestStats(ChatHandler* handler)
-{
-    QuestBookCounts const c = statsBook.Counts();
-    std::shared_ptr<QuestStatsView const> const view = QuestStats();
-    std::string const load = statsOn.load(std::memory_order_acquire)
-                                 ? Acore::StringFormat("loaded {} rows", statsLoadedRows)
-                                 : std::string("not loaded");
-    std::string const last =
-        statsLastFlush
-            ? Acore::StringFormat("last {} s ago ({} rows)", MsSince(*statsLastFlush) / IN_MILLISECONDS, statsLastRows)
-            : std::string("none yet");
-    handler->PSendSysMessage("QUEST stats: {}; {} rows in memory, {} dirty, {} open quests; view {} rows", load,
-                             c.cells, c.dirty, c.open, view ? view->rows.size() : 0);
-    handler->PSendSysMessage(
-        "QUEST stats events: {} accepts, {} turn-ins ({} with minutes, {} without), {} abandons, {} drops, {} "
-        "deaths; {} open quests pruned, {} accepts without a start (full)",
-        c.accepts, c.turnIns, c.samples, c.unsampled, c.abandons, c.drops, c.deaths, c.pruned, c.full);
-    handler->PSendSysMessage("QUEST stats flushes: {} every {} s, {}, {} rows written since startup", statsFlushes,
-                             STATS_FLUSH_MS / IN_MILLISECONDS, last, statsRowsWritten);
-    return true;
-}
-
-void SendQuestStats(ChatHandler* handler, uint32 questId)
-{
-    if (!statsOn.load(std::memory_order_acquire))
-    {
-        handler->PSendSysMessage("  statistics: not loaded");
-        return;
-    }
-    std::vector<std::pair<uint8, QuestStatCell>> const cells = statsBook.CellsOf(questId);
-    if (cells.empty())
-        handler->PSendSysMessage("  statistics: none recorded yet");
-    for (auto const& [band, cell] : cells)
-    {
-        QuestStatSummary const s = Summarize(cell);
-        handler->PSendSysMessage(
-            "  stats band {} (levels {}-{}): accepted {}, completed {}, median {} min ({} samples), deaths per "
-            "completion {}, abandoned {}, deaths {}",
-            band, band * LEVEL_BAND_LEVELS, band * LEVEL_BAND_LEVELS + LEVEL_BAND_LEVELS - 1, s.accepted, s.completed,
-            MinutesText(s.medianMinutes), s.samples,
-            s.deathsPerCompletion < 0.0f ? std::string("-") : Acore::StringFormat("{:.2f}", s.deathsPerCompletion),
-            s.abandoned, s.deaths);
-    }
-}
-
-namespace
-{
 uint16 FlagsOf(Quest const* quest)
 {
     uint32 const type = quest->GetType();
@@ -731,7 +616,7 @@ void GatherSources(SourceGather& sources)
 
 // World thread only: copies the quest templates, relations, POIs, area triggers and the spawns of givers, enders and
 // kill or object targets (GM commands change these stores at runtime), so the worker reads only this copy. WT33b: each
-// POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the field map
+// POI point carries its baked floor from `floors`. WQ13: `fields` gets every continent spawn for the node targets
 QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& fields)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("Planner::GatherQuests");
@@ -857,13 +742,15 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 cached->second |= static_cast<uint8>(1u << team);
         return cached->second;
     };
-    auto const spawn = [&input, &related, &targets, &sourceEntries, &factsOf, &hostileTo](
-                           bool isObject, uint32 entry, uint32 mapId, float x, float y, float z, uint32 phaseMask)
+    auto const spawn =
+        [&input, &related, &targets, &sourceEntries, &factsOf, &hostileTo](
+            bool isObject, uint32 guid, uint32 entry, uint32 mapId, float x, float y, float z, uint32 phaseMask)
     {
         uint64 const key = Detail::EntryKey(entry, isObject);
         if (related.count(key))
         {
             QuestPlace place{mapId, x, y, z, entry, isObject};
+            place.spawn = guid;
             if (!ResolveArea(mapId, x, y, z, place.zoneId, place.areaId))
                 ++input.unresolved;
             place.hostileTo = isObject ? 0 : hostileTo(entry);
@@ -901,7 +788,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
         if (!creatureEvents.count(guid))
         {
-            spawn(false, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            spawn(false, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
             if (std::optional<FieldSpawn> const field = FieldCreature(guid, data))
                 fields.push_back(*field);
         }
@@ -909,7 +796,7 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     for (auto const& [guid, data] : sObjectMgr->GetAllGOData())
         if (!objectEvents.count(guid))
         {
-            spawn(true, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
+            spawn(true, guid, data.id, data.mapid, data.posX, data.posY, data.posZ, data.phaseMask);
             if (std::optional<FieldSpawn> const field = FieldObject(guid, data))
                 fields.push_back(*field);
         }
@@ -923,10 +810,22 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         float const radius = at->radius > 0.0f ? at->radius : 0.5f * std::hypot(at->length, at->width);
         input.triggers.push_back({questId, trigger, at->map, at->x, at->y, at->z, radius});
     }
+    MarkDungeonEnders(input,
+                      [](uint32 mapId)
+                      {
+                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                          return map && map->IsDungeon();
+                      });
     return input;
 }
 
 }  // namespace
+
+bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side)
+{
+    return Awareness::GroundAt(place.map, place.x, place.y, place.z, level, side ? TEAM_HORDE : TEAM_ALLIANCE) ==
+           DangerRules::Ground::Deadly;
+}
 
 CircuitData CircuitDataNow()
 {
@@ -935,7 +834,7 @@ CircuitData CircuitDataNow()
     data.quests = QuestsReady() ? Quests() : nullptr;
     data.stats = QuestStats();
     data.crowding = Crowding();
-    data.fields = FieldsReady() ? Fields() : nullptr;
+    data.nodes = Nodes();
     return data;
 }
 
@@ -994,12 +893,21 @@ void StartQuestIndex()
     if (!questState.compare_exchange_strong(expected, QuestIndexState::Building))
         return;  // once: quest data is static after startup (WT.12)
 
+    // questing-2 QS.6: the plan's copy of the standard quest XP per level (Take::LEVEL_XP) is the server's table
+    for (std::size_t level = 1; level <= Take::LEVEL_XP.size(); ++level)
+    {
+        QuestXPEntry const* entry = sQuestXPStore.LookupEntry(static_cast<uint32>(level));
+        if (entry && entry->Exp[Take::LEVEL_XP_COLUMN] == Take::LEVEL_XP[level - 1])
+            continue;
+        LOG_ERROR("playerbots", "Planner quests: Take::LEVEL_XP differs from QuestXP.dbc at level {}", level);
+        break;
+    }
+
     auto const gatherStart = std::chrono::steady_clock::now();
     // WT33b: the floors are read here on the world thread (a startup query, as the gather's WorldDatabase reads) and
     // dropped after the gather: the index carries them
     std::shared_ptr<QuestGather> input;
     auto fieldSpawns = std::make_shared<std::vector<FieldSpawn>>();  // WQ13: apart from `input`, which a worker moves
-    FieldMapGatherStarted();
     {
         QuestPoiZStore floors;
         floors.Load();
@@ -1079,102 +987,56 @@ void StartQuestIndex()
         questState.store(QuestIndexState::Failed, std::memory_order_release);
         LOG_ERROR("server.loading", "Quest index: the planner pool is not running; no quest index");
     }
-    // WQ13: the field map's own build, posted after the quest index's so that one's ready time stays as it was
-    PostFieldMapBuild(std::move(fieldSpawns), gatherMs);
+    // QS23: the node targets' build, posted after the quest index's so that one's ready time stays as it was
+    PostNodeTargetsBuild(std::move(fieldSpawns));
     LoadQuestStats();
 }
 
-std::shared_ptr<QuestStatsView const> QuestStats() { return statsSlot.Current(); }
-
-void QuestStatAccepted(Player* bot, uint32 questId)
+// Questing-2 QS21, QS24d: `playerbots planner benchfixture`: the quest index's and the node targets' inputs gathered
+// again as StartQuestIndex and LoadNodeTargets gather them (read-only, on the world thread; a stall of seconds, for a
+// lab) and written to <LogsDir>/quest-bench-fixture.bin for tests/quest-route-bench-selftest.cpp. The counts are the
+// startup line's. Nothing is written while the node targets' tables hold no dataset (one build row and its rows)
+bool HandleBenchFixtureCommand(ChatHandler* handler, char const* /*args*/)
 {
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Accept(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatRewarded(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Reward(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatAbandoned(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot,
-                   [questId](uint32 guid, uint32 level) { statsBook.Abandon(guid, questId, level, StatsNowMs()); });
-}
-
-void QuestStatDropped(Player* bot, uint32 questId)
-{
-    if (StatsOn(bot))
-        TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Drop(guid, questId, level); });
-}
-
-void QuestStatDeath(Player* bot)
-{
-    if (!StatsOn(bot))
-        return;
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI)
-        return;
-    // The death counts for the quest the bot's rpg status is doing (its map thread, like the status update)
-    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    if (!doing || !doing->questId)
-        return;
-    uint32 const questId = doing->questId;
-    TimedEvent(bot, [questId](uint32 guid, uint32 level) { statsBook.Death(guid, questId, level); });
-}
-
-bool QuestStatsLoaded() { return statsOn.load(std::memory_order_acquire); }
-
-uint32 QuestStatsFlushNow()
-{
-    PLAYERBOT_CHECK_WORLD_THREAD("Planner::QuestStatsFlushNow");
-    if (!statsOn.load(std::memory_order_acquire))
-        return 0;
-    statsFlushTimer = 0;
-    std::vector<std::pair<uint64, QuestStatCell>> const rows = statsBook.TakeDirty(StatsNowMs());
-    if (!rows.empty())
+    auto const start = std::chrono::steady_clock::now();
+    BenchFixture::Fixture fixture;
     {
-        // Totals with explicit values: a repeated or late write leaves the same row
-        PlayerbotsDatabaseTransaction transaction = PlayerbotsDatabase.BeginTransaction();
-        for (auto const& [key, cell] : rows)
-        {
-            std::string const minutes = EncodeMinutes(cell);
-            transaction->Append(Acore::StringFormat(
-                "INSERT INTO playerbots_quest_stats (quest_id, band, accepted, completed, abandoned, deaths, minutes) "
-                "VALUES ({}, {}, {}, {}, {}, {}, '{}') ON DUPLICATE KEY UPDATE accepted = {}, completed = {}, "
-                "abandoned = {}, deaths = {}, minutes = '{}'",
-                StatQuest(key), StatBand(key), cell.accepted, cell.completed, cell.abandoned, cell.deaths, minutes,
-                cell.accepted, cell.completed, cell.abandoned, cell.deaths, minutes));
-        }
-        PlayerbotsDatabase.CommitTransaction(transaction);
-        statsRowsWritten += rows.size();
+        QuestPoiZStore floors;
+        floors.Load();
+        fixture.gather = GatherQuests(floors, fixture.fieldSpawns);
+        MarkImpossible(fixture.gather.quests);
     }
-    statsSlot.Publish(statsBook.View());
-    ++statsFlushes;
-    statsLastRows = static_cast<uint32>(rows.size());
-    statsLastFlush = std::chrono::steady_clock::now();
-    return statsLastRows;
-}
-
-void UpdateQuestStats(uint32 diff)
-{
-    if (!statsOn.load(std::memory_order_relaxed))
-        return;
-    statsFlushTimer += diff;
-    if (statsFlushTimer >= STATS_FLUSH_MS)
-        QuestStatsFlushNow();
-}
-
-void QuestStatsShutdown()
-{
-    if (!statsOn.load(std::memory_order_acquire))
-        return;
-    uint32 const rows = QuestStatsFlushNow();
-    statsOn.store(false, std::memory_order_release);
-    LOG_INFO("playerbots", "Quest stats: {} rows written at shutdown, {} since startup", rows, statsRowsWritten);
+    NodeTargetTables tables = QueryNodeTargetTables();
+    if (tables.builds.size() != 1 || tables.rows.empty())
+    {
+        handler->SendErrorMessage(
+            "BENCH: the node targets' tables hold {} build rows and {} target rows, not one build row and its rows: "
+            "no fixture written",
+            tables.builds.size(), tables.rows.size());
+        return false;
+    }
+    fixture.nodeBuild = std::move(tables.builds.front());
+    fixture.nodeRows = std::move(tables.rows);
+    uint32 const gatherMs = MsSince(start);
+    std::string const bytes = BenchFixture::Write(fixture);
+    std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", "", false);
+    if (!dir.empty() && dir.back() != '/' && dir.back() != '\\')
+        dir += '/';
+    std::string const path = dir + "quest-bench-fixture.bin";
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file || !file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())))
+    {
+        handler->SendErrorMessage("BENCH: cannot write {}", path);
+        return false;
+    }
+    std::string counts;
+    for (BenchFixture::Count const& count : BenchFixture::CountsOf(fixture))
+        counts += Acore::StringFormat("{}{} {}", counts.empty() ? "" : ", ", count.value, count.name);
+    handler->PSendSysMessage(
+        "BENCH fixture format {}: gathered in {} ms: {}; node targets {} (graph {} of {} nodes); {} bytes; file {}",
+        BenchFixture::FORMAT, gatherMs, counts, fixture.nodeBuild.build, fixture.nodeBuild.graphTag,
+        fixture.nodeBuild.graphNodes, bytes.size(), path);
+    return true;
 }
 
 std::shared_ptr<QuestIndex const> Quests() { return questBook.Current(); }
@@ -1273,15 +1135,23 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 // A fishing trip in the zone at the same prices (professions WR16b)
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }
-            // The route's build over the field map (questing WQ18a): PlanGoals calls it for a bot not held on the
-            // circuit (WQ18b: every planner bot but a test's). Its two parts are PerfMonitor rows (part 3)
+            // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
+            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for a bot not held on
+            // the circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (QS21; the search's
+            // own since QS24c); with the monitor off no timer is handed in and the needs are not timed, while the
+            // build's own meter (its count of deadly nodes) still laps a clock about a dozen times a job
             auto const routePart = [](char const* part, std::uint64_t micros)
             {
                 if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, part))
                     row->Record(micros);
             };
-            plan = std::make_shared<Goals::GoalPlan const>(
-                Goals::PlanGoals(snapshot, std::move(context), filled, GoalRoute::Builder(data.fields, routePart)));
+            GoalRoute::PartTimer timer;
+            if (PerfMonitor::IsEnabled())
+                timer = routePart;
+            TravelGraph const& graph = TravelGraph::Instance();
+            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
+                snapshot, std::move(context), filled,
+                GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route), std::move(timer))));
         }
         catch (...)
         {

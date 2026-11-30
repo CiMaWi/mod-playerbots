@@ -288,6 +288,7 @@ void TravelGraph::Load()
         _error = why;
         _state.store(State::Failed, std::memory_order_release);
         LOG_ERROR("playerbots", "[Route] travel graph not loaded: {}", why);
+        Planner::NodeTargetsGraphFailed();  // questing-2 QS24c: the planner's jobs wait for the node targets no longer
     };
 
     TravelGraphBuilder builder;
@@ -545,6 +546,7 @@ void TravelGraph::Load()
         LOG_INFO("playerbots", "[Route] {}", RideLeftOutLine(ride));
     DangerRules::FoldBeforeReady(*this);  // awareness (AW37a): the graph is ready only with its ways' danger folded
     Publish(loadMs, peakChunkRows);
+    Planner::NodeTargetsGraphReady();  // questing-2 QS23: the quest node targets publish once the graph is ready too
 }
 
 bool TravelGraph::HandleStatusCommand(ChatHandler* handler, char const* /*args*/)

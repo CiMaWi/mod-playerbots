@@ -6,12 +6,16 @@
 
 #include "NewRpgSoughtTarget.h"
 
+#include <algorithm>
 #include <list>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "Creature.h"
 #include "NewRpgInfo.h"
 #include "Player.h"
+#include "Timer.h"
 
 namespace SoughtTarget
 {
@@ -27,23 +31,33 @@ bool Open(Player* bot, Creature* creature)
 Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
                   std::function<bool(Creature*)> const& valid, std::size_t& candidates)
 {
+    return Nearest(bot, entries, range, valid, [](Creature*) { return true; }, candidates);
+}
+
+Creature* Nearest(Player* bot, std::vector<uint32> const& entries, float range,
+                  std::function<bool(Creature*)> const& valid, std::function<bool(Creature*)> const& take,
+                  std::size_t& candidates)
+{
     std::list<Creature*> creatures;
     bot->GetCreatureListWithEntryInGrid(creatures, entries, range);
     candidates = creatures.size();
-    Creature* nearest = nullptr;
-    float nearestYards = range;
+    std::vector<std::pair<float, Creature*>> open;
     for (Creature* creature : creatures)
     {
         if (!valid(creature))
             continue;
         float const yards = bot->GetDistance(creature);
-        if (yards < nearestYards)
-        {
-            nearest = creature;
-            nearestYards = yards;
-        }
+        if (yards < range)
+            open.emplace_back(yards, creature);
     }
-    return nearest;
+    // ties keep the grid's order, as the single pass did
+    std::stable_sort(open.begin(), open.end(),
+                     [](std::pair<float, Creature*> const& a, std::pair<float, Creature*> const& b)
+                     { return a.first < b.first; });
+    for (auto const& [yards, creature] : open)
+        if (take(creature))
+            return creature;
+    return nullptr;
 }
 
 ObjectGuid Held(NewRpgInfo const& info)
@@ -53,5 +67,12 @@ ObjectGuid Held(NewRpgInfo const& info)
     if (auto const* gather = std::get_if<NewRpgInfo::DoGather>(&info.data))
         return gather->targetGuid;
     return ObjectGuid::Empty;
+}
+
+bool Engaging(NewRpgInfo const& info, ObjectGuid guid)
+{
+    auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data);
+    return quest && !guid.IsEmpty() && quest->targetGuid == guid &&
+           (!quest->attackedAt || GetMSTimeDiffToNow(quest->attackedAt) < ENGAGE_MS);
 }
 }  // namespace SoughtTarget

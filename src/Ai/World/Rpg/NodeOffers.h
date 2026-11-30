@@ -1,0 +1,628 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_NODEOFFERS_H
+#define _PLAYERBOT_NODEOFFERS_H
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <span>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "KillValues.h"
+#include "NodeTargets.h"
+#include "QuestCircuit.h"
+#include "QuestFields.h"
+#include "QuestRoute.h"
+#include "RouteRules.h"
+#include "TravelGraph.h"
+
+// What a travel graph node offers a bot's needs in one stay (questing-2 QS24b; decisions QS.17, QS.24, QS.25), and
+// the offers of a route listed need-first.
+// - The offer: everything at the node competes for the stay's seconds by worth per second. A kill or use of a kind
+//   the node holds is worth the chance times a credit's worth, summed over the open needs the kind serves, and costs
+//   its seconds once (KillValues.h); a hand-in, a take, a talk, an explore and a need found at its places are worked
+//   at their own seconds. No more of a kind than its spawns and respawns give in the stay, no more credits to a need
+//   than it has left. The offer is the worth of the credits those kills are expected to bring.
+// - Need-first: each open need that is not wide adds itself to the nodes that hold its sources, or, when none holds
+//   one, its places' keys (NodesOfNeed). The work of a route is the sum of the needs' nodes, not nodes times needs;
+//   an offer is computed when a search first prices its node and again only after one of its needs changed.
+// - The gap: an open need that is not wide and that no node holds is `unreached`. A wide need is in no offer and is
+//   no gap; a node on another map, beyond the search's bound or on deadly ground is no candidate and no gap.
+// Pure rules for a planner worker: no game header, no config. tests/node-route-selftest.cpp proves them on planted
+// graphs and node targets, the listed offers against each node offered alone over all needs
+namespace Planner
+{
+namespace NodeRoute
+{
+using QuestFields::Need;
+using QuestFields::NeedKind;
+using QuestFields::NeedSource;
+
+// Questing-2 QS24d: 20, not 30: over the cost bench's 60 recorded states no first stop and no route's worth per minute
+// differed at a bound of 20 minutes against 30 (4 first stops did at 10), for 41 % less route time. The route's horizon
+// (Route::HORIZON_MINUTES) stays 30: cut to 20 it saved 5 % and ended routes earlier (decision QS.17; the user may
+// veto)
+constexpr float BOUND_MINUTES = 20.0f;              // a step's search prices no node beyond it
+constexpr char const* GAP_UNREACHED = "unreached";  // the gap's word
+
+// One search of a route step: the bot's seconds from a place to every node within the bound (TravelRoute::CostsFrom,
+// bound by the caller to the graph and the bot's request)
+using Search = std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds)>;
+
+// The parts' times and the loop counts of one route build
+struct Meter
+{
+    using Clock = std::chrono::steady_clock;
+    enum Part : std::uint8_t
+    {
+        SEARCH,  // the steps' searches
+        LIST,    // Offers::List: the needs' nodes
+        OFFERS,  // Offers::Priced: the offers of the nodes a search priced
+        CHOOSE,  // the stop chosen, the log advanced
+        PARTS
+    };
+
+    std::array<std::uint64_t, PARTS> nanos{};
+    Clock::time_point last{};
+    std::uint32_t searches{0};     // one per step
+    std::uint32_t needs{0};        // open needs that are not wide, as listed
+    std::uint32_t listed{0};       // the listing's work: a need added to a node of the route's map, summed
+    std::uint32_t priced{0};       // per node a search priced the needs listed there, summed over the searches
+    std::uint32_t offers{0};       // node offers computed; one kept from an earlier search is not counted
+    std::uint32_t candidates{0};   // nodes handed on as candidates, summed over the searches
+    std::uint32_t deadlyAsks{0};   // awareness asked about a node's ground: once per node
+    std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
+    std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
+    std::uint32_t fieldStops{0};   // QS24d, NodeRoute::Build: field stops chosen (not hand-ins and takes alone)
+    std::uint32_t shortStays{0};   // of them: their work (the offer's seconds) ends before the stay
+
+    void Start() { last = Clock::now(); }
+
+    void Lap(Part part)
+    {
+        Clock::time_point const now = Clock::now();
+        nanos[part] += static_cast<std::uint64_t>(
+            std::max<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count(), 0));
+        last = now;
+    }
+
+    std::uint64_t Micros(Part part) const { return nanos[part] / 1000; }
+};
+
+// What the offers are asked for: the route's map, the bot for awareness's ground, and the stay
+struct OfferAsk
+{
+    std::uint32_t mapId{0};
+    std::uint8_t level{1};
+    std::uint8_t team{0};             // 0 Alliance, 1 Horde
+    DeadlyAt const* deadly{nullptr};  // the ground at a node's point and height; null: none is deadly
+    float stayMinutes{Route::STAY_MINUTES};
+    Meter* meter{nullptr};  // null: nothing is counted and no clock is read
+};
+
+struct NeedCredits
+{
+    std::uint32_t need{0};  // into the needs
+    float credits{0.0f};    // expected in the stay, at most the need's count left
+};
+
+struct KindKills
+{
+    FieldKind kind{FieldKind::Creature};
+    std::uint32_t entry{0};
+    float kills{0.0f};  // kills or uses in the stay, at most what stands and respawns in it
+};
+
+struct Offer
+{
+    std::uint32_t node{0};           // playerbots_travelnode.id
+    std::vector<NeedCredits> needs;  // the needs with credits, ascending
+    std::vector<KindKills> kills;    // the kinds killed or used, by kind then entry
+    float worth{0.0f};               // the credits times their worth per credit
+    float seconds{0.0f};             // of the stay spent on them
+    float minutes{0.0f};    // the stop's stay: the ask's, or the visits' own when it is hand-ins and takes alone
+    bool visitOnly{false};  // hand-ins and takes alone
+};
+
+// The nodes of one need
+struct NeedNodes
+{
+    std::vector<std::uint32_t> nodes;  // node ids, ascending, each once
+    bool atPlaces{false};              // no node holds a source of it: these hold a key of its places
+};
+
+// Where a need is worked: the nodes that hold a spawn of one of its sources; only when there is none, the nodes that
+// hold a key of its places (an area trigger, an objective floor). A wide need has none (QS.24)
+inline NeedNodes NodesOfNeed(NodeTargets const& targets, Need const& need)
+{
+    NeedNodes found;
+    if (need.wide)
+        return found;
+    for (NeedSource const& source : need.sources)
+    {
+        std::vector<std::uint32_t> const nodes = targets.NodesOf(source.kind, source.entry);
+        found.nodes.insert(found.nodes.end(), nodes.begin(), nodes.end());
+    }
+    if (found.nodes.empty())
+    {
+        auto const add = [&targets, &found](NodeTargetKind kind, std::uint64_t key)
+        {
+            for (NodeMember const& member : targets.NodesOf(kind, key))
+                found.nodes.push_back(member.node);
+        };
+        for (QuestFields::NeedPlace const& place : need.places)
+        {
+            if (place.trigger)
+                add(NodeTargetKind::AreaTrigger, place.trigger);
+            for (std::uint64_t const key : place.floors)
+                add(NodeTargetKind::Floor, key);
+        }
+        found.atPlaces = !found.nodes.empty();
+    }
+    std::sort(found.nodes.begin(), found.nodes.end());
+    found.nodes.erase(std::unique(found.nodes.begin(), found.nodes.end()), found.nodes.end());
+    return found;
+}
+
+// A graph node and its point
+struct NodePoint
+{
+    std::uint32_t node{0};  // playerbots_travelnode.id
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+};
+
+// Questing-2 QS24c: the node of a test order at a point (`route field`): of the nodes on the map that hold an open need
+// of the log (NodesOfNeed), the one whose point is nearest the given point, within the reach (the dataset's); the lower
+// id at a tie. None: the order stays at the point and names no node
+inline std::optional<NodePoint> NearestNeedNode(NodeTargets const& targets, TravelGraph const& graph,
+                                                std::span<Need const> needs, std::uint32_t mapId, float x, float y,
+                                                float reachYards)
+{
+    std::optional<NodePoint> best;
+    float bestSquared = reachYards * reachYards;
+    for (Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        for (std::uint32_t const id : NodesOfNeed(targets, need).nodes)
+        {
+            std::uint32_t const index = graph.IndexOfId(id);
+            if (index == TravelGraph::NO_NODE)
+                continue;
+            TravelGraphNode const& at = graph.GetNode(index);
+            if (at.mapId != mapId)
+                continue;
+            float const dx = at.x - x;
+            float const dy = at.y - y;
+            float const squared = dx * dx + dy * dy;
+            if (squared > bestSquared || (best && squared == bestSquared && id >= best->node))
+                continue;
+            bestSquared = squared;
+            best = NodePoint{id, at.x, at.y, at.z};
+        }
+    }
+    return best;
+}
+
+// Whether the need is worked at its own seconds, not through its sources' kills and uses: a visit (a hand-in, a take,
+// a talk), an explore, and any need found at its places
+inline bool WorkedAlone(Need const& need, bool atPlaces) { return atPlaces || !QuestFields::KilledOrUsed(need.kind); }
+
+namespace Detail
+{
+constexpr std::uint32_t NO_ROW = 0xFFFFFFFFu;
+
+// A need listed at the node
+struct Working
+{
+    std::uint32_t need{0};  // into the needs
+    bool alone{false};      // WorkedAlone
+};
+
+// A supply row of the node that serves a listed need: a kill or use of it gives the need `chance` credits
+struct Hit
+{
+    std::uint32_t row{0};  // into the node's supply
+    std::uint32_t at{0};   // into the listed needs
+    float chance{0.0f};
+};
+
+// One thing to spend the stay on: a kind's kills or uses, or a need worked alone
+struct Item
+{
+    std::uint32_t first{0};  // its hits
+    std::uint32_t count{0};
+    float supply{0.0f};  // how many the stay can give
+    float seconds{0.0f};
+    float taken{0.0f};
+    std::uint32_t row{NO_ROW};  // a kind's supply row; NO_ROW: a need worked alone
+};
+
+// The stay at one node: the best worth per second first, as much of it as its supply, the stay's seconds and the
+// credits left of the needs it serves allow, then the next, a kind's worth counted over the needs still open. Each
+// pass ends a kind, a need or the stay. Ties: the needs worked alone in the needs' order, then the kinds by kind and
+// entry. `hits` are ordered by row then need; a need with no count left takes no credit
+inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::span<Need const> needs,
+                  std::span<Working const> listed, std::span<Hit const> hits, float stayMinutes)
+{
+    Offer offer;
+    offer.node = node;
+    offer.minutes = stayMinutes;
+    float const stay = stayMinutes * QuestFields::SECONDS_PER_MINUTE;
+    if (!(stay > 0.0f) || listed.empty())
+        return offer;
+    std::vector<float> left(listed.size());
+    std::vector<Hit> serves;
+    std::vector<Item> items;
+    serves.reserve(listed.size() + hits.size());
+    for (std::uint32_t at = 0; at < listed.size(); ++at)
+    {
+        Need const& need = needs[listed[at].need];
+        left[at] = static_cast<float>(need.left);
+        if (!listed[at].alone)
+            continue;
+        items.push_back({static_cast<std::uint32_t>(serves.size()), 1, left[at], need.seconds, 0.0f, NO_ROW});
+        serves.push_back({NO_ROW, at, 1.0f});
+    }
+    for (std::size_t i = 0; i < hits.size();)
+    {
+        std::size_t j = i;
+        while (j < hits.size() && hits[j].row == hits[i].row)
+            ++j;
+        NodeSupply const& row = supply[hits[i].row];
+        float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
+        items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
+                         row.weight * (1.0f + respawns), QuestFields::SecondsPerTarget(row.kind), 0.0f, hits[i].row});
+        serves.insert(serves.end(), hits.begin() + static_cast<std::ptrdiff_t>(i),
+                      hits.begin() + static_cast<std::ptrdiff_t>(j));
+        i = j;
+    }
+
+    float time = stay;
+    while (time > 0.0f)
+    {
+        Item* best = nullptr;
+        float bestRate = 0.0f;
+        for (Item& item : items)
+        {
+            if (!(item.supply > 0.0f))
+                continue;
+            float value = 0.0f;
+            for (std::uint32_t s = item.first; s < item.first + item.count; ++s)
+                if (left[serves[s].at] > 0.0f)
+                    value += serves[s].chance * needs[listed[serves[s].at].need].worthPerCredit;
+            if (!(value > 0.0f))
+                continue;
+            float const rate = item.seconds > 0.0f ? value / item.seconds : std::numeric_limits<float>::infinity();
+            if (!best || rate > bestRate)
+            {
+                best = &item;
+                bestRate = rate;
+            }
+        }
+        if (!best)
+            break;
+        std::span<Hit const> const served(serves.data() + best->first, best->count);
+        bool const timed = best->seconds > 0.0f;
+        float count = best->supply;
+        if (timed)
+            count = std::min(count, time / best->seconds);
+        for (Hit const& hit : served)
+            if (left[hit.at] > 0.0f)
+                count = std::min(count, left[hit.at] / hit.chance);
+        if (!(count > 0.0f))
+            break;
+        // Whatever bounds the count is used up exactly, so every pass ends a kind, a need or the stay
+        for (Hit const& hit : served)
+            if (left[hit.at] > 0.0f)
+                left[hit.at] =
+                    left[hit.at] / hit.chance <= count ? 0.0f : std::max(left[hit.at] - count * hit.chance, 0.0f);
+        best->taken += count;
+        bool const ends = timed && time / best->seconds <= count;
+        best->supply = best->supply <= count ? 0.0f : best->supply - count;
+        time = ends ? 0.0f : time - count * best->seconds;
+    }
+
+    offer.seconds = stay - std::max(time, 0.0f);
+    bool visitOnly = true;
+    for (std::uint32_t at = 0; at < listed.size(); ++at)
+    {
+        Need const& need = needs[listed[at].need];
+        float const credits = static_cast<float>(need.left) - left[at];
+        if (!(credits > 0.0f))
+            continue;
+        offer.needs.push_back({listed[at].need, credits});
+        offer.worth += credits * need.worthPerCredit;
+        visitOnly = visitOnly && (need.kind == NeedKind::HandIn || need.kind == NeedKind::Take);
+    }
+    for (Item const& item : items)
+        if (item.row != NO_ROW && item.taken > 0.0f)
+            offer.kills.push_back({supply[item.row].kind, supply[item.row].entry, item.taken});
+    offer.visitOnly = visitOnly && !offer.needs.empty();
+    if (offer.visitOnly)
+        offer.minutes = std::min(
+            stayMinutes, std::max(Route::NPC_STAY_FLOOR_MINUTES, offer.seconds / QuestFields::SECONDS_PER_MINUTE));
+    return offer;
+}
+
+inline bool SupplyBefore(NodeSupply const& row, std::pair<FieldKind, std::uint32_t> const& key)
+{
+    return std::make_pair(row.kind, row.entry) < key;
+}
+
+// The supply rows that serve the listed needs' sources, by row then need
+inline std::vector<Hit> HitsOf(std::span<NodeSupply const> supply, std::span<Need const> needs,
+                               std::span<Working const> listed)
+{
+    std::vector<Hit> hits;
+    for (std::uint32_t at = 0; at < listed.size(); ++at)
+    {
+        if (listed[at].alone)
+            continue;
+        for (NeedSource const& source : needs[listed[at].need].sources)
+        {
+            auto const row =
+                std::lower_bound(supply.begin(), supply.end(), std::make_pair(source.kind, source.entry), SupplyBefore);
+            if (row != supply.end() && row->kind == source.kind && row->entry == source.entry && source.chance > 0.0f)
+                hits.push_back({static_cast<std::uint32_t>(row - supply.begin()), at, source.chance});
+        }
+    }
+    std::sort(hits.begin(), hits.end(),
+              [](Hit const& a, Hit const& b) { return std::tie(a.row, a.at) < std::tie(b.row, b.at); });
+    return hits;
+}
+}  // namespace Detail
+
+// One node offered alone over all the needs, with no listing: the check of the listed offers (the selftest) and a
+// single node's answer for a dump. It asks every need whether the node serves it, so it is no route's way
+inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs, std::uint32_t node, float stayMinutes)
+{
+    std::span<NodeSupply const> const supply = targets.SupplyOf(node);
+    std::span<NodeMember const> const members = targets.MembersOf(node);
+    auto const holdsKey = [&members](NodeTargetKind kind, std::uint64_t key)
+    {
+        return std::any_of(members.begin(), members.end(),
+                           [kind, key](NodeMember const& member) { return member.kind == kind && member.key == key; });
+    };
+    std::vector<Detail::Working> listed;
+    for (std::uint32_t i = 0; i < needs.size(); ++i)
+    {
+        Need const& need = needs[i];
+        if (!need.left || need.wide)
+            continue;
+        bool const sourced = std::any_of(need.sources.begin(), need.sources.end(), [&targets](NeedSource const& source)
+                                         { return !targets.NodesOf(source.kind, source.entry).empty(); });
+        bool here = false;
+        if (sourced)
+        {
+            for (NodeSupply const& row : supply)
+                for (NeedSource const& source : need.sources)
+                    here = here || (row.kind == source.kind && row.entry == source.entry);
+        }
+        else
+        {
+            for (QuestFields::NeedPlace const& place : need.places)
+            {
+                here = here || (place.trigger && holdsKey(NodeTargetKind::AreaTrigger, place.trigger));
+                for (std::uint64_t const key : place.floors)
+                    here = here || holdsKey(NodeTargetKind::Floor, key);
+            }
+        }
+        if (here)
+            listed.push_back({i, WorkedAlone(need, !sourced)});
+    }
+    std::vector<Detail::Hit> hits;
+    for (std::uint32_t row = 0; row < supply.size(); ++row)
+        for (std::uint32_t at = 0; at < listed.size(); ++at)
+        {
+            if (listed[at].alone)
+                continue;
+            for (NeedSource const& source : needs[listed[at].need].sources)
+                if (supply[row].kind == source.kind && supply[row].entry == source.entry && source.chance > 0.0f)
+                    hits.push_back({row, at, source.chance});
+        }
+    return Detail::Stay(node, supply, needs, listed, hits, stayMinutes);
+}
+
+// A listed node one search priced, with its offer
+struct Candidate
+{
+    std::uint32_t node{0};   // playerbots_travelnode.id
+    std::uint32_t index{0};  // the graph's node index
+    float x{0.0f};           // the node's point, with its height
+    float y{0.0f};
+    float z{0.0f};
+    float seconds{0.0f};          // the search's
+    Offer const* offer{nullptr};  // kept by the Offers; good until its next List or Changed
+};
+
+// The offers of one route, listed need-first. The needs are the route's log: List takes each need once, in the log's
+// order, as it appears; the log may grow and its counts left may fall (Changed), a need is never removed or reordered
+class Offers
+{
+public:
+    Offers(NodeTargets const& targets, TravelGraph const& graph, OfferAsk const& ask)
+        : _targets(&targets), _graph(&graph), _ask(ask)
+    {
+    }
+
+    // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map
+    void List(std::span<Need const> needs)
+    {
+        for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
+        {
+            Need const& need = needs[i];
+            Listed listed;
+            if (need.left && !need.wide)
+            {
+                NeedNodes const found = NodesOfNeed(*_targets, need);
+                listed.atPlaces = found.atPlaces;
+                listed.held = !found.nodes.empty();
+                if (_ask.meter)
+                    ++_ask.meter->needs;
+                for (std::uint32_t const id : found.nodes)
+                {
+                    std::uint32_t const index = _graph->IndexOfId(id);
+                    if (index == TravelGraph::NO_NODE || _graph->GetNode(index).mapId != _ask.mapId)
+                        continue;
+                    std::uint32_t const slot = SlotOf(id, index);
+                    _nodes[slot].needs.push_back({i, WorkedAlone(need, found.atPlaces)});
+                    _nodes[slot].fresh = false;
+                    listed.slots.push_back(slot);
+                    if (_ask.meter)
+                        ++_ask.meter->listed;
+                }
+            }
+            _needs.push_back(std::move(listed));
+        }
+        if (_ask.meter)
+            _ask.meter->Lap(Meter::LIST);
+    }
+
+    // A listed need's count left fell: the offers of its nodes are computed anew when a search next prices them
+    void Changed(std::uint32_t need)
+    {
+        if (need < _needs.size())
+            for (std::uint32_t const slot : _needs[need].slots)
+                _nodes[slot].fresh = false;
+    }
+
+    // The candidates of one search, by node id: the listed nodes it priced whose stay is worth something and whose
+    // ground awareness does not call deadly for the bot (asked once per node, at the node's point and height)
+    std::vector<Candidate> Priced(std::span<Need const> needs, TravelRoute::NodeCosts const& costs)
+    {
+        std::vector<Candidate> candidates;
+        for (Node& node : _nodes)
+        {
+            if (node.index >= costs.seconds.size() || !(costs.seconds[node.index] < TravelRoute::UNREACHED))
+                continue;
+            if (_ask.meter)
+                _ask.meter->priced += static_cast<std::uint32_t>(node.needs.size());
+            if (!node.fresh)
+            {
+                std::span<NodeSupply const> const supply = _targets->SupplyOf(node.id);
+                node.offer = Detail::Stay(node.id, supply, needs, node.needs, Detail::HitsOf(supply, needs, node.needs),
+                                          _ask.stayMinutes);
+                node.fresh = true;
+                if (_ask.meter)
+                    ++_ask.meter->offers;
+            }
+            if (!(node.offer.worth > 0.0f) || DeadlyNode(node))
+                continue;
+            TravelGraphNode const& at = _graph->GetNode(node.index);
+            candidates.push_back({node.id, node.index, at.x, at.y, at.z, costs.seconds[node.index], &node.offer});
+        }
+        std::sort(candidates.begin(), candidates.end(),
+                  [](Candidate const& a, Candidate const& b) { return a.node < b.node; });
+        if (_ask.meter)
+        {
+            _ask.meter->candidates += static_cast<std::uint32_t>(candidates.size());
+            _ask.meter->Lap(Meter::OFFERS);
+        }
+        return candidates;
+    }
+
+    // The gap `unreached`: the open needs that are not wide and that no node holds, on any map; into the needs,
+    // ascending, one per quest and objective
+    std::vector<std::uint32_t> Unreached(std::span<Need const> needs) const
+    {
+        std::vector<std::uint32_t> gaps;
+        for (std::uint32_t i = 0; i < needs.size() && i < _needs.size(); ++i)
+            if (needs[i].left && !needs[i].wide && !_needs[i].held)
+                gaps.push_back(i);
+        auto const key = [&needs](std::uint32_t i) { return std::make_pair(needs[i].quest, needs[i].objective); };
+        std::stable_sort(gaps.begin(), gaps.end(),
+                         [&key](std::uint32_t a, std::uint32_t b) { return key(a) < key(b); });
+        gaps.erase(std::unique(gaps.begin(), gaps.end(),
+                               [&key](std::uint32_t a, std::uint32_t b) { return key(a) == key(b); }),
+                   gaps.end());
+        std::sort(gaps.begin(), gaps.end());
+        return gaps;
+    }
+
+    // The needs listed at a node of the route's map, ascending
+    std::vector<std::uint32_t> NeedsAt(std::uint32_t node) const
+    {
+        std::vector<std::uint32_t> needs;
+        auto const slot = _slotOf.find(node);
+        if (slot != _slotOf.end())
+            for (Detail::Working const& listed : _nodes[slot->second].needs)
+                needs.push_back(listed.need);
+        return needs;
+    }
+
+    std::size_t ListedNeeds() const { return _needs.size(); }
+    std::size_t ListedNodes() const { return _nodes.size(); }
+
+private:
+    struct Node
+    {
+        std::uint32_t id{0};
+        std::uint32_t index{0};
+        std::vector<Detail::Working> needs;  // ascending
+        Offer offer;
+        bool fresh{false};       // the offer is that of the needs as they are
+        std::int8_t deadly{-1};  // awareness's answer; -1: not asked
+    };
+
+    struct Listed
+    {
+        std::vector<std::uint32_t> slots;  // its nodes on the route's map, into _nodes
+        bool atPlaces{false};
+        bool held{false};  // a node holds it, on any map
+    };
+
+    std::uint32_t SlotOf(std::uint32_t id, std::uint32_t index)
+    {
+        auto const [slot, added] = _slotOf.try_emplace(id, static_cast<std::uint32_t>(_nodes.size()));
+        if (added)
+        {
+            Node node;
+            node.id = id;
+            node.index = index;
+            _nodes.push_back(std::move(node));
+        }
+        return slot->second;
+    }
+
+    bool DeadlyNode(Node& node)
+    {
+        if (node.deadly < 0)
+        {
+            TravelGraphNode const& at = _graph->GetNode(node.index);
+            node.deadly = Deadly(_ask.deadly, {at.mapId, at.x, at.y, at.z}, _ask.level, _ask.team) ? 1 : 0;
+            if (_ask.meter)
+            {
+                ++_ask.meter->deadlyAsks;
+                _ask.meter->deadlyNodes += node.deadly ? 1 : 0;
+            }
+        }
+        return node.deadly > 0;
+    }
+
+    NodeTargets const* _targets;
+    TravelGraph const* _graph;
+    OfferAsk _ask;
+    std::vector<Node> _nodes;                                  // the nodes with a listed need, as first listed
+    std::unordered_map<std::uint32_t, std::uint32_t> _slotOf;  // node id to its place in _nodes
+    std::vector<Listed> _needs;                                // by need
+};
+}  // namespace NodeRoute
+}  // namespace Planner
+
+#endif

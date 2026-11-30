@@ -15,7 +15,7 @@
 #include <unordered_set>
 
 #include "BankMailState.h"
-#include "BotEvents.h"
+#include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"

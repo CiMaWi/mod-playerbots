@@ -409,6 +409,25 @@ std::shared_ptr<Goals::GoalPlan const> RouteOf(std::vector<QuestOrder> orders)
     return plan;
 }
 
+// The square's key (QuestOrderTypes.h), which the order's rows and the closing keep: floor, negative indices, round
+// trip
+void SquareKeys()
+{
+    Check(FieldCellOf(0.0f) == 0 && FieldCellOf(99.99f) == 0 && FieldCellOf(100.0f) == 1 && FieldCellOf(-0.01f) == -1 &&
+              FieldCellOf(-100.0f) == -1 && FieldCellOf(-100.01f) == -2,
+          "square key: a coordinate's cell is its floor over 100 yd, negative ones too");
+    std::size_t wrong = 0;
+    for (std::int32_t const cx : {-171, -2, -1, 0, 1, 170})
+        for (std::int32_t const cy : {-170, -1, 0, 3, 171})
+        {
+            std::uint64_t const key = FieldCellKey(571, cx, cy);
+            wrong += FieldMapOf(key) != 571 || FieldCellXOf(key) != cx || FieldCellYOf(key) != cy;
+        }
+    Check(!wrong, "square key: the key of a map and a cell decodes to them");
+    Check(FieldCellKey(0, 0, 0) != FieldCellKey(1, 0, 0) && FieldCellKeyAt(1, -0.01f, 100.0f) == FieldCellKey(1, -1, 1),
+          "square key: the map is part of the key, a point's key is its cell's");
+}
+
 // Questing WQ18a: the rules that walk a bot through its route (AdvanceRoute, EndOrder, the block of a dry cell,
 // TakePlan's keep rule)
 void RouteRules()
@@ -816,6 +835,18 @@ void RouteSwitch()
               "EndOrder without the row)");
     }
     {
+        // questing-2 QS16a: an order whose every target awareness left ends danger, which closes its cell as dry does
+        // (else the same order returns), with its own word in the row, reached or not
+        BotGoals goals = running({a, b});
+        bool const blocked = EndRouteOrder(goals, a, QuestOrderEnd::Danger, LOG0, 2000, BLOCK_MS, false);
+        bool const row = goals.stallRow && goals.stallRow->outcome == StatusEnd::Outcome::TimedOut &&
+                         std::string(goals.stallRow->note) == "danger";
+        std::vector<std::uint64_t> const closed = ClosedCells(goals, LOG0, 2000, BLOCK_MS);
+        Check(
+            blocked && row && closed.size() == 1 && closed.front() == a.cell && ClosesCell(QuestOrderEnd::Danger, true),
+            "danger: the order's cell closes with one row (quest, timed_out/danger)");
+    }
+    {
         BotGoals goals = running({a, b});
         bool const unmarked = !OrderReplaced(goals);
         TakePlan(goals, RouteOf({c, b}), 2000);
@@ -1172,6 +1203,7 @@ void RouteInPlace()
 
 int main()
 {
+    SquareKeys();
     RouteRules();
     RouteSwitch();
     RouteInPlace();

@@ -35,6 +35,7 @@
 #include "EventLog.h"
 #include "Formulas.h"
 #include "GatherLive.h"
+#include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
 #include "Group.h"
@@ -103,6 +104,7 @@ static_assert(SNAPSHOT_SKILLS ==
 
 static_assert(TAXI_WORDS == TaxiMaskSize, "the snapshot's taxi mask has PlayerTaxi's layout");
 static_assert(QUEST_COUNTERS == QUEST_OBJECTIVES_COUNT, "one counter per quest objective");
+static_assert(QUEST_ITEMS == QUEST_ITEM_OBJECTIVES_COUNT, "one held count per item objective");
 
 std::atomic<uint64> snapshotsBuilt{0};
 std::atomic<uint64> pendingLost{0};  // jobs out longer than RESULT_KEEP_MS that left no result: failed
@@ -241,6 +243,7 @@ void FillBags(Player* bot, Snapshot& snapshot)
 
 void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
 {
+    QuestStatusMap const& statuses = bot->getQuestStatusMap();
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const quest = bot->GetQuestSlotQuestId(slot);
@@ -251,6 +254,9 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
         entry.state = bot->GetQuestSlotState(slot);
         for (uint8 counter = 0; counter < QUEST_OBJECTIVES_COUNT; ++counter)
             entry.counters[counter] = bot->GetQuestSlotCounter(slot, counter);
+        auto const it = statuses.find(quest);
+        if (it != statuses.end())
+            std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
         quests.push_back(entry);
     }
 }
@@ -285,14 +291,16 @@ void FillBankMail(Player* bot, Snapshot& snapshot)
 }
 
 void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals);
 
 // FillSnapshot and the game's answer about takes with its PerfMonitor row (map-thread microseconds per snapshot; rows
-// `planner take key` and `planner take set` are the answer's share)
+// `planner take key` and `planner take set` are the answer's share, `planner upgrades` the reward items' scoring)
 Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& goals)
 {
     auto const started = std::chrono::steady_clock::now();
     Snapshot snapshot = FillSnapshot(bot, stateVersion);
     AnswerTakes(bot, snapshot, goals);
+    AnswerUpgrades(bot, snapshot, goals);
     auto const us =
         std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
     if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner snapshot"))
@@ -489,14 +497,9 @@ uint64 LogNow(Player* bot)
     quests.reserve(bot->GetQuestLogSize());
     FillSlots(bot, quests);
     std::vector<uint16> items;
-    items.reserve(quests.size() * QUEST_ITEM_OBJECTIVES_COUNT);
-    QuestStatusMap& statuses = bot->getQuestStatusMap();
+    items.reserve(quests.size() * QUEST_ITEMS);
     for (QuestSlot const& slot : quests)
-    {
-        auto const it = statuses.find(slot.quest);
-        if (it != statuses.end())
-            items.insert(items.end(), std::begin(it->second.ItemCount), std::end(it->second.ItemCount));
-    }
+        items.insert(items.end(), slot.items.begin(), slot.items.end());
     return GoalApply::LogSignature(quests, bot->GetLevel(), items);
 }
 
@@ -759,6 +762,61 @@ void LogRouteGoal(Player* bot, Goals::Ranked const& ranked)
         }
 }
 
+// The quest places a plan left out because awareness calls their ground deadly for the bot (questing-2 QS16b): one
+// row for the fields and one for the hubs and camps, each with its count, at most once a minute per bot
+constexpr uint32 DANGER_ROW_MS = 60 * IN_MILLISECONDS;
+
+void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan const& plan)
+{
+    std::uint32_t const fields = plan.route.deadlyFields;
+    std::uint32_t const hubs = plan.routeGaps.deadly;
+    if (!fields && !hubs)
+        return;
+    uint32 const now = std::max<uint32>(getMSTime(), 1);
+    if (goals.dangerLoggedMs && getMSTimeDiff(goals.dangerLoggedMs, now) < DANGER_ROW_MS)
+        return;
+    goals.dangerLoggedMs = now;
+    if (fields)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "field", "danger",
+                           static_cast<float>(fields));
+    if (hubs)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "hub", "danger", static_cast<float>(hubs));
+}
+
+// Questing-2 QS24c: the quest route on nodes as an applied plan built it, one `route` row per plan whose build
+// searched: reason (Goals::RouteWord, the first that holds) `no_way` (the first search failed), `cut_short` (QS24d: a
+// later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
+// gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
+// first order's node and up to two unreached quests. With the node targets final but not published (no dataset,
+// refused, failed; the server log holds the cause) every plan writes reason `no_nodes`: no route is built and no field
+// order given
+constexpr std::size_t ROUTE_ROW_QUESTS = 2;
+
+void LogRoute(Player* bot, Goals::GoalPlan const& plan)
+{
+    Goals::RoutePlan const& route = plan.route;
+    if (!route.walkCalls)
+    {
+        if (!Nodes())
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", "no_nodes", 0.0f);
+        return;
+    }
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"node", route.orders.empty() ? 0.0f : static_cast<float>(route.orders.front().node)});
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : route.unreached)
+        if (quests.size() < ROUTE_ROW_QUESTS && std::find(quests.begin(), quests.end(), need.quest) == quests.end())
+            quests.push_back(need.quest);
+    for (std::uint32_t const quest : quests)
+        alternatives.Add({"quest", static_cast<float>(quest)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
+                       static_cast<float>(route.unreached.size()), alternatives);
+}
+
+// The published data a goals job needs: the indexes, the quest index and the node targets once they are final
+// (questing-2 QS24c: the job waits for them as for the indexes; until then the bot takes the fallback's pick)
+bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPending(); }
+
 void LogCircuit(Player* bot, GoalApply::BotGoals& goals)
 {
     if (goals.circuitLogged || !goals.plan || !WorldLog::Active())
@@ -998,8 +1056,12 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     if (botAI->KeepsPossessions() && bot->IsAlive() && !bot->IsInCombat())
         botAI->DoSpecificAction("use random recipe", Event(), true);
     if (WorldLog::Active())
+    {
         for (CircuitLog::Row const& row : CircuitLog::PlanRows(answer->plan->routeGaps))
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Circuit, row.choice, row.reason, row.value);
+        LogDangerLeft(bot, goals, *answer->plan);
+        LogRoute(bot, *answer->plan);
+    }
     Goals::Ranked const& ranked = answer->plan->ranked;
     switch (GoalApply::NoteShort(goals, ranked.shortfallCopper, ranked.shortKind))
     {
@@ -1632,6 +1694,56 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     }
 }
 
+// questing-2 QS5 (d): the gear plan's worth of an upgrade (GearWorth::Worth: the copper the gain earns while the bot
+// wears the item), read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth
+// nothing); per quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once
+// it has the level counts: the quest is done later. The worn gear's scores are read once per fill
+void FillUpgrades(Player* bot, Snapshot& snapshot)
+{
+    if (PlannerPool::IsWorkerThread())
+        LOG_ERROR("playerbots", "Thread check: planner upgrades read on a worker");
+    RowTimer const timer("planner upgrades");
+    snapshot.upgrades.clear();
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
+    if (!botAI || !quests)
+        return;
+    std::vector<std::uint32_t> asked = snapshot.takeable;
+    for (QuestSlot const& slot : snapshot.quests)
+        if (slot.quest)
+            asked.push_back(slot.quest);
+    std::sort(asked.begin(), asked.end());
+    asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
+    std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
+    for (std::uint32_t const id : asked)
+    {
+        QuestRecord const* record = quests->Find(id);
+        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
+        if (!record || !quest || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
+            continue;
+        std::uint32_t best = 0;
+        auto const read = [&](uint32 item)
+        {
+            ItemTemplate const* proto = item ? sObjectMgr->GetItemTemplate(item) : nullptr;
+            if (!proto || proto->InventoryType == INVTYPE_NON_EQUIP)
+                return;
+            InventoryResult const use = bot->CanUseItem(proto);
+            if (use != EQUIP_ERR_OK && use != EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                return;
+            if (!reader)
+                reader.emplace(botAI);
+            if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
+                best = std::max(best, GearWorth::Worth(input->worth));
+        };
+        for (uint32 const item : quest->RewardItemId)
+            read(item);
+        for (uint32 const item : quest->RewardChoiceItemId)
+            read(item);
+        if (best)
+            snapshot.upgrades.emplace_back(id, best);
+    }
+}
+
 namespace
 {
 // What the game's answer depends on, as the plan text names it (WQ41a): the level, the log (its quests and their
@@ -1683,6 +1795,47 @@ void AnswerTakes(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
     goals.takeKey = key;
     goals.takeMs = nowMs;
     goals.takeable = snapshot.takeable;
+}
+
+// What the reward upgrades depend on: the level, the worn items, the quests asked (the log's and the takeable). The
+// earn rate and the proficiencies wait for the next change, at most TAKE_ANSWER_MS
+std::uint64_t UpgradeKey(Player* bot, Snapshot const& snapshot)
+{
+    std::uint64_t key = 14695981039346656037ull;  // FNV-1a over 64-bit words
+    auto const mix = [&key](std::uint64_t value)
+    {
+        key ^= value;
+        key *= 1099511628211ull;
+    };
+    mix(snapshot.level);
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item const* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        mix(item ? (static_cast<std::uint64_t>(item->GetEntry()) << 32) |
+                       static_cast<std::uint32_t>(item->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID))
+                 : 0);
+    }
+    for (QuestSlot const& slot : snapshot.quests)
+        mix(slot.quest);
+    mix(snapshot.takeable.size());
+    for (std::uint32_t const quest : snapshot.takeable)
+        mix(quest);
+    return key;
+}
+
+void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
+{
+    std::uint64_t const key = UpgradeKey(bot, snapshot);
+    uint32 const nowMs = getMSTime();
+    if (key == goals.upgradeKey && getMSTimeDiff(goals.upgradeMs, nowMs) < TAKE_ANSWER_MS)
+    {
+        snapshot.upgrades = goals.upgrades;
+        return;
+    }
+    FillUpgrades(bot, snapshot);
+    goals.upgradeKey = key;
+    goals.upgradeMs = nowMs;
+    goals.upgrades = snapshot.upgrades;
 }
 }  // namespace
 
@@ -2134,7 +2287,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     bool const first = !state.lastSnapshotMs;
     bool const due =
         first || state.snapshotDue || sinceSnapshot >= config.PlannerSnapshotMinutes * MINUTE * IN_MILLISECONDS;
-    if (IndexesReady() && QuestsReady())
+    if (GoalsDataReady())
     {
         if (!due || (!first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS))
             return;
@@ -2220,7 +2373,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         Publish(bot, goals);
 
     GoalApply::IdleInput in;
-    in.ready = IndexesReady() && QuestsReady();
+    in.ready = GoalsDataReady();
     // An unused plan is the bot's next step whatever its age; one from before a change of its situation is not (as
     // Recheck refuses a result), and the plan asked for at the change is waited for
     in.freshPlan = goals.plan && !goals.planUsed && goals.planVersion == state.stateVersion;

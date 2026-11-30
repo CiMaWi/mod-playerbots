@@ -2612,8 +2612,7 @@ BandOutcome WaysBand(Planner::PlannerIndexes const& indexes, std::uint8_t team, 
             if (known)
                 offPart = DangerRules::WayDanger(*known, DangerRules::WalkLinksOf(graph, off[r].legs), start, goal,
                                                  team, level);
-            float const plain = result.totalSeconds - part.penaltySeconds -
-                                DangerRules::FIGHT_SECONDS * static_cast<float>(part.fights);
+            float const plain = result.totalSeconds - part.penaltySeconds - part.fightSeconds;
             changedLines.push_back(Acore::StringFormat(
                 "AW ways {} {} changed {} -> hub #{} {} / {}: off {} deadly links {:.0f} yd {} fights {:.0f} s; on {} "
                 "deadly links {:.0f} yd {} fights {:.0f} s plain ({:+.0f} s)",

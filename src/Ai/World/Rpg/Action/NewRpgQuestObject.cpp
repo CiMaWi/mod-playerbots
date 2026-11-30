@@ -26,6 +26,7 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
+#include "QuestFieldExec.h"
 #include "QuestIndex.h"
 #include "Timer.h"
 #include "WorldLog.h"
@@ -62,19 +63,21 @@ Planner::QuestExec::ObjectSeen See(Player* bot, NewRpgInfo::DoQuest const& data,
                  (!go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) || go->ActivateToQuest(bot));
     seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID());
     seen.chest = go->GetGoType() == GAMEOBJECT_TYPE_CHEST;
-    seen.inReach = bot->GetDistance(go) <= QUEST_OBJECT_REACH_YARDS;
+    float const yards = bot->GetDistance(go);
+    seen.inReach = yards <= QUEST_OBJECT_REACH_YARDS;
     if (seen.chest)
     {
-        // LootObject reads the container's quest items and its lock; its IsLootPossible the bot's key or skill
+        // LootObject reads the container's quest items and its lock; its IsLootPossible the bot's key or skill, asked
+        // within the core's reach (questing-2 QS.28: an act from short of the bot's own)
         LootObject loot(bot, go->GetGUID());
         seen.needed = !loot.IsEmpty();
-        seen.opens = seen.needed && seen.inReach && loot.IsLootPossible(bot);
+        seen.opens = seen.needed && yards <= INTERACTION_DISTANCE && loot.IsLootPossible(bot);
     }
     return seen;
 }
 }  // namespace
 
-bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards)
+bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards, uint32 only)
 {
     Quest const* quest = data.quest;
     int32 const slot = data.objectiveIdx;
@@ -91,6 +94,8 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards)
         if (record && objective < record->objectives.size())
             entries = record->objectives[objective].seekObjects;
     }
+    Planner::QuestFieldExec::Narrow(entries, only,
+                                    data.order && data.work == static_cast<uint8>(Planner::QuestExec::Work::Chest));
     if (entries.empty())
         return false;
 
@@ -99,10 +104,11 @@ bool NewRpgDoQuestAction::SeekObject(NewRpgInfo::DoQuest& data, float maxYards)
     bot->GetGameObjectListWithEntryInGrid(objects, entries, range);
     GameObject* nearest = nullptr;
     float nearestYards = range;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
     for (GameObject* go : objects)
     {
-        if (!OnOrder(data, go))
-            continue;  // questing WQ20: one the order does not take (off the field, off the way)
+        if (!OnOrder(data, go, nodes.get()))
+            continue;  // questing WQ20: one the order does not take (not of its place, off the way)
         Planner::QuestExec::ObjectAct const act = Planner::QuestExec::ObjectVerdict(See(bot, data, go));
         // An object in use is waited for: the look round of the place is held while one is in sight
         if (act == Planner::QuestExec::ObjectAct::Wait)
@@ -160,7 +166,7 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
     }
 
     Planner::QuestExec::ObjectSeen seen = See(bot, data, go);
-    ObjectAct const act = Planner::QuestExec::ObjectVerdict(seen);
+    ObjectAct act = Planner::QuestExec::ObjectVerdict(seen);
     if (act == ObjectAct::Skip || act == ObjectAct::Wait)
     {
         // Gone or in use: not remembered, so the seek takes it again once it is back or ready
@@ -181,13 +187,19 @@ bool NewRpgDoQuestAction::EngageObject(NewRpgInfo::DoQuest& data)
         return true;
     }
     float const yards = bot->GetDistance(go);
-    if (act == ObjectAct::Walk)
+    // Questing-2 QS.28: out of the core's own reach (a container's spell also asks sight) the walk; a failed approach
+    // there passes the object over (WalkOn)
+    if (act == ObjectAct::Walk && (yards > INTERACTION_DISTANCE || (seen.chest && !bot->IsWithinLOSInMap(go))))
         return WalkOn(data, data.targetPos, yards, true, go->GetEntry(), QUEST_OBJECT_REACH_YARDS);
     // In reach: the use or the loot waits for the approach's There on its stand point (pathing G352, as the visits
-    // do); an approach that cannot end there (Failed) leaves the act to the reach, which the core's own check allows.
-    // The pursuit clock bounds the last yards
-    seen.approached = Approach(data.targetGuid, QUEST_OBJECT_REACH_YARDS) != ::GoTo::Answer::Going;
-    if (Planner::QuestExec::ObjectVerdict(seen) == ObjectAct::Walk)
+    // do); an approach that cannot end there (Failed) leaves the act to the reach, which the core's own check allows,
+    // also short of the bot's own reach (QS.28: a floor the mesh does not join). The pursuit clock bounds the last
+    // yards
+    ::GoTo::Answer const approach = Approach(data.targetGuid, QUEST_OBJECT_REACH_YARDS);
+    seen.approached = approach != ::GoTo::Answer::Going;
+    seen.shortReach = !seen.inReach && approach == ::GoTo::Answer::Failed;
+    act = Planner::QuestExec::ObjectVerdict(seen);
+    if (act == ObjectAct::Walk)
         return true;
 
     ResetWalk(data);

@@ -8,6 +8,7 @@
 #define _PLAYERBOT_QUESTORDERTYPES_H
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,9 +17,9 @@
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
-// is done. Its cell and its word are its identity (the block of a dry field is keyed by the cell). The planner fills
-// it (QuestRoute.h), the executor and the tests read it. No game header and no other planner header: NewRpgInfo.h
-// includes this file
+// is done. Its word and its place are its identity (SameOrder; the block of a dry field is keyed by the square). The
+// planner fills it (NodeRoute.h), the executor and the tests read it. No game header and no other planner header:
+// NewRpgInfo.h includes this file
 namespace Planner
 {
 namespace QuestLog
@@ -28,6 +29,47 @@ struct Record;  // QuestLogRules.h: a bot's failure record as the accept and the
 
 constexpr std::uint32_t ORDER_HAND_IN = 0xFFFFFFFFu;  // QuestOrderNeed::objective of a hand-in (QuestFields::HAND_IN)
 constexpr std::uint32_t ORDER_TAKE = 0xFFFFFFFEu;     // and of a quest taken at its giver (QuestFields::TAKE)
+
+// The 100 yd square of a point and its key: what an order's `cell` and the rows of an order and of a stall hold, and
+// what a dry or unreached order closes, with the eight squares around it
+constexpr float FIELD_CELL_YARDS = 100.0f;
+constexpr std::int32_t FIELD_CELL_BITS = 24;
+constexpr std::uint64_t FIELD_CELL_MASK = (std::uint64_t{1} << FIELD_CELL_BITS) - 1;
+constexpr std::uint64_t FIELD_MAP_MASK = 0xFFFF;
+
+// The square's index of one coordinate; floor, so 100.0 is square 1 and -0.01 is square -1
+inline std::int32_t FieldCellOf(float coordinate)
+{
+    return static_cast<std::int32_t>(std::floor(coordinate / FIELD_CELL_YARDS));
+}
+
+// Map and the two signed square indices in 64 bits (16 + 24 + 24)
+inline std::uint64_t FieldCellKey(std::uint32_t mapId, std::int32_t cellX, std::int32_t cellY)
+{
+    return ((static_cast<std::uint64_t>(mapId) & FIELD_MAP_MASK) << (2 * FIELD_CELL_BITS)) |
+           ((static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellX)) & FIELD_CELL_MASK) << FIELD_CELL_BITS) |
+           (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cellY)) & FIELD_CELL_MASK);
+}
+
+inline std::uint64_t FieldCellKeyAt(std::uint32_t mapId, float x, float y)
+{
+    return FieldCellKey(mapId, FieldCellOf(x), FieldCellOf(y));
+}
+
+inline std::uint32_t FieldMapOf(std::uint64_t key) { return static_cast<std::uint32_t>(key >> (2 * FIELD_CELL_BITS)); }
+
+inline std::int32_t FieldSignExtend(std::uint64_t bits)
+{
+    constexpr std::uint64_t SIGN = std::uint64_t{1} << (FIELD_CELL_BITS - 1);
+    return static_cast<std::int32_t>(static_cast<std::int64_t>((bits ^ SIGN)) - static_cast<std::int64_t>(SIGN));
+}
+
+inline std::int32_t FieldCellXOf(std::uint64_t key)
+{
+    return FieldSignExtend((key >> FIELD_CELL_BITS) & FIELD_CELL_MASK);
+}
+
+inline std::int32_t FieldCellYOf(std::uint64_t key) { return FieldSignExtend(key & FIELD_CELL_MASK); }
 
 // What the plan expects at the place, as the log's word
 enum class QuestOrderWord : std::uint8_t
@@ -47,7 +89,19 @@ enum class QuestOrderEnd : std::uint8_t
     Dry = 3,       // the place gave nothing
     Replaced = 4,  // a newer route gave another order
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
-    Bags = 6       // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
+    Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
+    Danger = 7  // questing-2 QS16a: as dry, but the place showed targets since its quiet began, each one awareness left
+};
+
+// Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
+// executor's NewRpgDoQuestAction::Judge). Unasked: not asked (an object, a friendly creature, or one no pick reached),
+// which a pick may take
+enum class TargetJudgement : std::uint8_t
+{
+    Unasked = 0,
+    Take = 1,
+    Left = 2,    // strong or many: the bot starts no such fight; on an order it counts (QuestOrderRun::refused)
+    Unknown = 3  // the bot's picture does not hold it: skipped for now, never counted as left
 };
 
 constexpr char const* QuestOrderWordName(QuestOrderWord word)
@@ -79,6 +133,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "no_ender";
         case QuestOrderEnd::Bags:
             return "bags";
+        case QuestOrderEnd::Danger:
+            return "danger";
         default:
             return "done";
     }
@@ -100,19 +156,26 @@ struct QuestOrder
     QuestOrderWord word{QuestOrderWord::Field};
     QuestOrderEnd end{QuestOrderEnd::Done};
     std::uint32_t mapId{0};
-    float x{0.0f};  // the place: the middle of its cell
+    float x{0.0f};  // the place: its node's point, or a way's or test order's point
     float y{0.0f};
-    std::uint64_t cell{0};                 // FieldMap.h's cell key of the place
+    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt)
     std::vector<QuestOrderNeed> expected;  // hand-ins first
     float allowanceYards{0.0f};            // how far off the way and the place the bot works what it finds
     float walkMinutes{0.0f};               // the plan's walk to the place from where the order before it ends
     float minutes{0.0f};                   // the stay: the order ends when it has been at the place this long
     float worthPerMinute{0.0f};            // what the plan expects of the stay
     float leaveBelow{0.0f};                // the worth per minute below which leaving for the next order pays
+    std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
+    float z{0.0f};          // the node point's height
 };
 
-// Whether a refreshed route's order is the running one: the same place and the same word
-inline bool SameOrder(QuestOrder const& a, QuestOrder const& b) { return a.cell == b.cell && a.word == b.word; }
+// Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
+// either order names one (questing-2 QS24c) and the square of the place when neither does (way orders, test orders at
+// a point)
+inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
+{
+    return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
+}
 
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left
@@ -151,7 +214,7 @@ struct QuestOrderRun
 {
     QuestOrder order;
     std::uint32_t startedAt{0};
-    std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of the place
+    std::uint32_t arrivedAt{0};         // the bot came within the arrival yards of its aim (QuestFieldExec::ArrivesNow)
     std::uint32_t lastFound{0};         // a candidate it may take was seen or a credit came: the dry clock restarts
     std::uint32_t lastCount{0};         // the open needs were counted: the start and after each credit
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
@@ -164,7 +227,8 @@ struct QuestOrderRun
     std::uint32_t wayCredits{0};        // WQ20: credits before it, within the allowance on the way
     std::uint16_t handIns{0};           // WQ19b: quests handed in on the order
     std::uint16_t takes{0};             // WQ31: quests taken on the order
-    std::uint16_t refused{0};           // WQ25: candidates left by the judgement of a target
+    std::uint16_t refused{0};           // QS16a: judgements that left a candidate (TargetJudgement::Left)
+    std::uint32_t lastLeft{0};          // and the last one's time: one since the quiet began makes the end danger
     std::uint32_t lastLook{0};          // WQ22: the far look's last time and counts
     std::uint16_t lookAlive{0};
     std::uint16_t lookTapped{0};
@@ -175,7 +239,18 @@ struct QuestOrderRun
     // WQ18b: the bot's failure record as the order last read it, with the record's version then (QuestFail::Reread):
     // read again only after a write, so the executor's tick copies no rows and takes no lock
     std::shared_ptr<QuestLog::Record const> fails;
+    // Questing-2 QS7a: the quiet wait sat out (QuestFieldExec::SitsDown): seated by the wait, since when, the quiet it
+    // sat down in (QuietSince) and the last stand by something else
+    bool sitting{false};
+    std::uint32_t satAt{0};
+    std::uint32_t satQuiet{0};
+    std::uint32_t stoodAt{0};
     std::uint64_t failsVersion{0};
+    // Questing-2 QS25a: the current aim's arrival distance (QuestFieldExec::ArriveYards; 0: at the aim) and whether
+    // it is an NPC (both set by AimOrder), and when the bot first stood at a node's point (QuestFieldExec::PointNow)
+    float arriveYards{0.0f};
+    bool aimNpc{false};
+    std::uint32_t pointAt{0};
 };
 }  // namespace Planner
 

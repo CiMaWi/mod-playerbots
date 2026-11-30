@@ -7,10 +7,12 @@
 #ifndef PLAYERBOTS_NEWRPGBASEACTION_H
 #define PLAYERBOTS_NEWRPGBASEACTION_H
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "GoToRules.h"
 #include "LastMovementValue.h"
@@ -93,8 +95,10 @@ protected:
     // row). endsStatus: a Failed also ends the status with the word's outcome (the object is the status's goal); else
     // the caller skips the object. quiet: a Failed writes no Stuck row and refuses no place (GoTo::MarksFailure; an
     // errand's sight step, whose failure its caller passes over)
+    // avoid (questing-2 QS29): points the stand pick treats as occupied (where the object's use was refused for
+    // sight); a list of another length than the last pick's picks the stand point again
     ::GoTo::Answer Approach(ObjectGuid guid, float distance = INTERACTION_DISTANCE, bool endsStatus = false,
-                            bool quiet = false);
+                            bool quiet = false, std::vector<std::array<float, 3>> const& avoid = {});
     // The roams (WT64g, site 15): up to ROAM_SAMPLES points drawn, each judged (GoTo::RoamCarried); one the mesh does
     // not carry, in water or behind a wall is dropped and the next drawn. Counted as kind other: a roam adds no miss
     bool MoveRandomNear(float moveStep = 50.0f, MovementPriority priority = MovementPriority::MOVEMENT_NORMAL,
@@ -136,6 +140,10 @@ protected:
     // the row's ref (a fallback's note, Planner::IdleStep)
     bool RandomChangeStatus(std::vector<NewRpgStatus> candidateStatus, char const* reason = "weights", uint32 ref = 0);
     bool CheckRpgStatusAvailable(NewRpgStatus status);
+    // What wander npc may walk to now, asked by its start and by the pick's test (QS31): of the quest giver found and
+    // of the NPCs in view, those still in the world that the record of failed attempts offers
+    GuidVector OfferedNpcGiver();
+    GuidVector OfferedNpcTargets();
 
     /* FLIGHTS (the random flight status and RPG_TRAVEL's flight legs) */
     enum class TaxiStart : uint8
@@ -183,6 +191,7 @@ private:
         float reach{0.0f};       // the reach the stand point was asked for (GoTo::RepickStand)
         float standReach{0.0f};  // the stand rule's reach, centre to centre, which the walk's judge reads (PA47)
         bool atPoint{false};     // the bot's floor leads to the point: the approach arrives at it (PA47, G350)
+        std::size_t avoided{0};  // the avoid list's length at the pick (QS29)
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

@@ -29,6 +29,11 @@ class PlayerbotAI;
 class Transport;
 struct Position;
 
+namespace Planner::QuestFields
+{
+struct Need;  // QuestFields.h
+}
+
 // The RPG action layer's shared helpers: each is defined in one file of the layer and called from another (design
 // rpg-action-layer §5.2). Private to src/Ai/World/Rpg/: a file that calls one has `using namespace NewRpgInternal;`
 namespace NewRpgInternal
@@ -104,12 +109,13 @@ bool HasStopRecords(Transport const& transport);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
-// The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at x, y of the bot's map for
-// `minutes`, expecting every open need of the log with a field-map row there; false while the indexes build
-bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float minutes);
-// The executor on a way (questing WQ20, `route way`): DoQuest in order mode to x, y of the bot's map, ended by the
+// The executor on a field order (questing WQ19a, `route field`): DoQuest in order mode at the node nearest x, y of the
+// bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there; false while
+// the indexes build
+bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes);
+// The executor on a way (questing WQ20, `route way`): DoQuest in order mode to x, y, z of the bot's map, ended by the
 // arrival, taking what the log needs within `allowance` yards of the way (QuestFieldExec::OnOrder)
-bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float allowance);
+bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance);
 // The quest route's orders (questing WQ18b, PlannerService's StartRoute). OrderNeedOpen: the test of whether a need
 // an order expects is open for the bot now (GoalApply::AdvanceRoute's `open`), over one count of the bot's log.
 // StartRouteOrder: DoQuest in order mode on the route's order, its Status row's word `word`; false while the quest
@@ -126,6 +132,9 @@ std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder
 bool EndQuestAtStart(PlayerbotAI* botAI, Player* bot);
 // The quests the bot has given up (QuestLog::Record::givenUp, a failed hand-in too): the picker and planner skip them
 std::vector<uint32> GivenUpQuests(Player* bot);
+// Questing-2 QS25b (QS.25): the bot's kill values (PlayerbotAI::planner.killValues) built anew from its open needs
+// (LogNeeds' needs, the wide ones included); the order's count calls it at the start and at every recount; bot's thread
+void KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::QuestFields::Need> const& needs);
 
 // The route follower, called by the transport legs (a trip's onward waypoints)
 TravelRoute::Point GraphNodeAt(std::uint32_t index);

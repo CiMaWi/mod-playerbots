@@ -523,7 +523,7 @@ struct Situation
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
     RoutePlan const* route{nullptr};         // PlanGoals builds it (its build function); a harness hands one in
-    std::vector<std::uint64_t> closedCells;  // FieldMap.h's keys of the cells closed to the bot (a dry order)
+    std::vector<std::uint64_t> closedCells;  // FieldCellKeyAt's keys of the squares closed to the bot (a dry order)
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests
@@ -672,21 +672,30 @@ struct RiskInput
     float enemyShare{0.0f};
 };
 
-// The quest route beside the circuit (questing WQ18a): QuestRoute.h's plan as a plan of goals carries it, plain data
-// (QuestRoute.h includes this header, so GoalRoute.h makes the one from the other). Its orders in walk order; none:
-// no route, and the circuit plans as before
+// The quest route beside the circuit (questing WQ18a): NodeRoute.h's plan as a plan of goals carries it, plain data
+// (GoalRoute.h makes the one from the other). Its orders in walk order; none: no route, and the circuit plans as before
 struct RoutePlan
 {
     std::vector<QuestOrder> orders;
-    float worth{0.0f};           // the stops' worth, in the circuit's value units
-    float minutes{0.0f};         // the walks and the stays
-    RiskInput risk;              // of the first stop's field
-    std::uint32_t walkCalls{0};  // the route searches it asked
-    std::uint32_t gaps{0};       // far fields the search found no way to
-    std::uint32_t capped{0};     // needs whose far fields the job's searches left unpriced
+    float worth{0.0f};              // the stops' worth, in the circuit's value units
+    float minutes{0.0f};            // the walks and the stays
+    std::uint32_t walkCalls{0};     // the route searches it asked (one per step)
+    std::uint32_t deadlyFields{0};  // QS16b: nodes priced with a needed row on deadly ground
+    // Questing-2 QS24c: the route's gap (NodeRoute::Plan): the open needs that are not wide and that no node holds,
+    // each quest and objective once, with its count left
+    std::vector<QuestOrderNeed> unreached;
+    bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route
+    bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
 };
 
-// What builds the route for PlanGoals: GoalRoute.h's over the job's field map
+// QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
+// the first that holds
+inline char const* RouteWord(RoutePlan const& route)
+{
+    return route.noWay ? "no_way" : route.cutShort ? "cut_short" : route.unreached.empty() ? "ok" : "unreached";
+}
+
+// What builds the route for PlanGoals: GoalRoute.h's over the job's node targets (questing-2 QS24c)
 using RouteBuild = std::function<RoutePlan(Snapshot const&, CircuitContext const&, Model const&, Situation const&)>;
 
 inline bool Finite(RiskInput const& in)
@@ -1146,10 +1155,10 @@ private:
         }
     }
 
-    // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth, its minutes and the risk of its
-    // first stop; no crowd factor until batch F3. Kept, it owns the bot's map: the circuit's option and the
-    // deliveries on that map are not offered beside it (AddCircuit, AddDeliveries). Dropped, without an order or
-    // for a bot held on the circuit, they are offered as before
+    // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own
+    // and no crowd factor until batch F3. Kept, it owns the bot's map: the circuit's option and the deliveries on
+    // that map are not offered beside it (AddCircuit, AddDeliveries). Dropped, without an order or for a bot held
+    // on the circuit, they are offered as before
     void AddRoute()
     {
         RoutePlan const* route = _situation.onCircuit ? nullptr : _situation.route;
@@ -1159,12 +1168,13 @@ private:
         Option option;
         option.kind = GoalKind::Quest;
         option.targetType = TargetType::Route;
-        option.place = {first.mapId, first.x, first.y, _bot.position.z};
+        // An order on a node has its point's height (questing-2 QS24c); one without a node has none: the bot's
+        option.place = {first.mapId, first.x, first.y, first.node ? first.z : _bot.position.z};
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
         std::size_t const before = _options.size();
-        Add(std::move(option), route->risk);
+        Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
     }
 
@@ -1318,13 +1328,13 @@ private:
         bool const repair = known(repairer) && repairer.repairs && repairWanted &&
                             repairer.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES;
         // The craft queue counts only when the errand rules would take its station stop: its worth in copper above the
-        // detour of a trip of its own (WorldTravel::CollectOffers' test; WR14b run 2: a chosen craft errand whose stop
-        // the errand plan then refused as detour_not_worth)
+        // round trip of a trip of its own (WorldTravel::RoundTripCost, the most PlanTrip prices it by; WR14b run 2: a
+        // chosen craft errand whose stop the errand plan then refused as detour_not_worth)
         WorldTravel::SlotRates const rates = Rates();
         CraftQueue const& queue = _situation.craft;
         bool const craft = queue.worth > 0.0f && queue.walkMinutes >= 0.0f &&
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
-                           queue.worth / _model.need.exchange > WorldTravel::DetourCost(rates, queue.walkMinutes) &&
+                           queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
         std::uint32_t const usedPercent = _bot.bagSlots ? (_bot.bagSlots - std::min(_bot.bagFree, _bot.bagSlots)) *
                                                               WorldTravel::PERCENT / _bot.bagSlots
@@ -1548,7 +1558,7 @@ private:
         if (route && !route->orders.empty())
         {
             QuestOrder const& first = route->orders.front();
-            return Place{first.mapId, first.x, first.y, 0.0f};
+            return Place{first.mapId, first.x, first.y, first.node ? first.z : 0.0f};
         }
         if (!_situation.circuit)
             return std::nullopt;
@@ -1690,7 +1700,8 @@ inline bool DeliverableNow(Snapshot const& bot, QuestRecord const& record)
 }
 
 // The carried quests' turn-ins that are due now (DeliverableNow): the nearest ender by the route's seconds, an ender
-// without a route left out (counted in gaps); without a travel cost straight yards on the bot's map, none on another
+// without a route left out (counted in gaps); without a travel cost straight yards on the bot's map, none on another.
+// None for a bot alone whose quest ends inside a dungeon (questing-2 QS30)
 inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext const& context, CircuitPlan const& plan,
                                         float runSpeed, RouteGaps* gaps = nullptr)
 {
@@ -1701,7 +1712,7 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
     for (std::uint32_t const id : plan.carried)
     {
         QuestRecord const* record = quests.Find(id);
-        if (!record || !DeliverableNow(bot, *record))
+        if (!record || !DeliverableNow(bot, *record) || Take::EndsInDungeonAlone(*record, bot.groupSize))
             continue;
         std::optional<Delivery> best;
         for (std::uint32_t const ender : record->enders)
@@ -1732,8 +1743,12 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
         }
         if (!best)
             continue;
-        best->xp = static_cast<float>(record->xpBase);
-        best->copper = static_cast<float>(std::max(record->copperReward, 0));
+        // as the plan counts them (Take::RewardShare, questing-2 QS.6); a red quest's turn-in waits for levels
+        if (Take::IsRed(*record, bot.level))
+            continue;
+        float const reward = Take::RewardShare(*record, bot.level);
+        best->xp = static_cast<float>(record->xpBase) * reward;
+        best->copper = static_cast<float>(std::max(record->copperReward, 0)) * reward;
         deliveries.push_back(*best);
     }
     return deliveries;
@@ -1793,8 +1808,9 @@ inline void FillFromIndexes(Snapshot const& bot, CircuitContext const& context, 
 
     QuestIndex const& quests = *context.quests;
     Place const& at = bot.position;
-    std::vector<std::uint32_t> zones;  // offered
-    std::vector<std::uint32_t> tried;  // a zone once per hub of it asked without a route
+    std::vector<std::uint32_t> zones;   // offered
+    std::vector<std::uint32_t> tried;   // a zone once per hub of it asked without a route
+    std::vector<std::uint32_t> deadly;  // hubs left for their deadly ground (questing-2 QS16b), each counted once
     std::size_t asks = 0;
     std::size_t ownMap = 0;
     std::size_t otherMap = 0;
@@ -1818,6 +1834,15 @@ inline void FillFromIndexes(Snapshot const& bot, CircuitContext const& context, 
         option.hub = hub->index;
         option.zone = camp.zoneId;
         option.place = {record.mapId, record.x, record.y, record.z};
+        // A hub whose own ground awareness calls deadly for the bot is not offered (DP.23); the zone's next hub may be
+        if (std::find(deadly.begin(), deadly.end(), hub->index) != deadly.end())
+            return true;
+        if (Deadly(&context.deadly, option.place, bot.level, bot.team))
+        {
+            deadly.push_back(hub->index);
+            situation.routeGaps.NoteDeadly();
+            return true;
+        }
         if (context.travel)
         {
             if (asks >= NEXT_ZONE_ASKS)
@@ -1871,6 +1896,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, CircuitContext co
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::No;
+    float const reward = Take::RewardShare(*record, bot.level);  // as the plan counts them (questing-2 QS.6)
     bool unknown = false;
     for (std::uint32_t const index : record->givers)
     {
@@ -1903,8 +1929,8 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, CircuitContext co
                              giver.camp,
                              place,
                              minutes,
-                             static_cast<float>(record->xpBase),
-                             static_cast<float>(std::max(record->copperReward, 0)),
+                             static_cast<float>(record->xpBase) * reward,
+                             static_cast<float>(std::max(record->copperReward, 0)) * reward,
                              0.0f};
     }
     if (best)

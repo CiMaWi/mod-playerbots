@@ -7,10 +7,12 @@
 #ifndef _PLAYERBOT_ERRANDHARNESS_H
 #define _PLAYERBOT_ERRANDHARNESS_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2086,6 +2088,164 @@ inline void VendorPassedWords(std::vector<Check>& checks)
         std::string(missing ? missing : "-") + " / " + (gone ? gone : "-"));
 }
 
+// Questing-2's round 3 (QS5): a level 3 rogue in Northshire Valley with training due, 2 sellable and 11 free slots,
+// food below its target and mail waiting (worth 107). The valley has its class trainer and vendors, Goldshire's inn
+// a vendor with the class trainer beside it, the First Aid trainer and a mailbox. Places are the world's spawns
+constexpr uint32_t VALLEY_TRAINER = 915;
+constexpr uint32_t VALLEY_VENDOR = 152;
+constexpr uint32_t GOLDSHIRE_INN = 295;
+constexpr uint32_t GOLDSHIRE_TRAINER = 917;
+constexpr uint32_t FIRST_AID_TRAINER = 2329;
+constexpr uint32_t GOLDSHIRE_MAILBOX = 142075;
+constexpr uint32_t ROGUE_SPELL = 1784;
+constexpr uint32_t FIRST_AID_SPELL = 3273;
+constexpr float ROUND_THREE_MAIL = 107.0f;
+
+inline ErrandPlace RoundThreeStart() { return At(-8949.1f, -132.2f); }
+inline ErrandPlace RoundThreeWork() { return At(-9044.6f, -46.0f); }  // the route's next stop at 04:42:47
+inline ErrandPlace ValleyWork() { return At(-8950.0f, -150.0f); }     // reading 1's first route stop (QS5)
+
+inline ErrandSnapshot RoundThreeBot(bool profession)
+{
+    ErrandSnapshot bot = Bot(11, 2);
+    bot.Level = 3;
+    bot.Rates = CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[LevelBand(bot.Level)]);
+    bot.BagHorizonHours = DEFAULT_SLOT_BANDS[LevelBand(bot.Level)].BagHorizonHours;
+    bot.Training = {1, 1, true, ROGUE_SPELL};
+    if (profession)
+        bot.Profession = {FIRST_AID_SPELL, true};
+    bot.Governed = true;
+    bot.MailWaiting = 10;
+    Planner::StockMask const food = Planner::StockBit(Planner::UpkeepStock::Food);
+    bot.OtherStock = food;
+    uint32_t const sells = SERVICE_VENDOR | StockServices(food);
+    bot.Stops = {{VALLEY_VENDOR, At(-8901.6f, -112.7f), sells},
+                 {78, At(-8909.5f, -104.2f), SERVICE_VENDOR | SERVICE_REPAIR},
+                 {VALLEY_TRAINER, At(-8863.5f, -210.9f), SERVICE_TRAINER},
+                 {GOLDSHIRE_INN, At(-9462.7f, 16.2f), sells | SERVICE_INNKEEPER | SERVICE_TRAINER, GOLDSHIRE_TRAINER},
+                 {151, At(-9465.3f, 9.6f), sells},
+                 {GOLDSHIRE_TRAINER, At(-9465.8f, 12.6f), SERVICE_TRAINER},
+                 {FIRST_AID_TRAINER, At(-9456.8f, 29.4f), SERVICE_PROFESSION_TRAINER},
+                 {2046, At(-9462.3f, 87.8f), SERVICE_VENDOR | SERVICE_REPAIR}};
+    // As the live start adds it (AddBankMail): the mailbox's service joins the stops beside it
+    MergeServiceStops(bot.Stops, {{0, At(-9456.0f, 45.8f), SERVICE_MAILBOX}});
+    return bot;
+}
+
+// work: the bot's route stop the trip goes back to; none prices one-way (the price before QS5)
+inline TripPlan RoundThreePlan(bool mail, bool profession, std::optional<ErrandPlace> work = RoundThreeWork())
+{
+    ErrandSnapshot const bot = RoundThreeBot(profession);
+    TripRequest request = Request(bot);
+    request.Start = RoundThreeStart();
+    if (work)
+    {
+        request.HasWork = true;
+        request.Work = *work;
+    }
+    std::vector<ErrandOffer> offers = CollectOffers(bot, TripProviders());
+    for (auto offer = offers.begin(); offer != offers.end();)
+    {
+        if (offer->Kind != ErrandKind::Mail)
+        {
+            ++offer;
+            continue;
+        }
+        if (!mail)
+        {
+            offer = offers.erase(offer);
+            continue;
+        }
+        offer->WorthCopper = ROUND_THREE_MAIL;
+        ++offer;
+    }
+    return PlanTrip(request, bot.Stops, offers);
+}
+
+inline bool OnlyStopAt(TripPlan const& plan, uint32_t id)
+{
+    return plan.Stops.size() == 1 && plan.Stops[0].Id == id && HasErrand(plan.Stops[0], ErrandKind::Train);
+}
+
+inline bool HasStopAt(TripPlan const& plan, uint32_t id)
+{
+    return std::any_of(plan.Stops.begin(), plan.Stops.end(), [id](TripStop const& stop) { return stop.Id == id; });
+}
+
+// QS5: round 3's errand trip. Reading 2 (one-way price): the sale and food joining Goldshire inn's vendor stop pull
+// the training there by about 5 c, the mail tips nothing. Priced there and back to the route's next stop, the 0.9 min
+// more walk to the inn costs its way back too, and the valley's trainer wins (by about 10 c at 30 c a minute); a due
+// First Aid is a need of its own and still opens Goldshire's First Aid stop, the training goes along to the inn
+inline void RoundThree(std::vector<Check>& checks)
+{
+    TripPlan const oneWay = RoundThreePlan(true, false, std::nullopt);
+    Add(checks, "round 3 priced one-way (before QS5): the inn's vendor stop takes the training",
+        HasStopAt(oneWay, GOLDSHIRE_INN) && !HasStopAt(oneWay, VALLEY_TRAINER), Describe(oneWay));
+
+    TripPlan const plan = RoundThreePlan(true, false);
+    Add(checks, "round 3: training due and mail in Goldshire: the bot trains at the valley's trainer",
+        OnlyStopAt(plan, VALLEY_TRAINER), Describe(plan));
+    TripPlan const valley = RoundThreePlan(true, false, ValleyWork());
+    Add(checks, "round 3 with the work at the valley's quest stop: the bot trains at the valley's trainer",
+        OnlyStopAt(valley, VALLEY_TRAINER), Describe(valley));
+    TripPlan const noMail = RoundThreePlan(false, false);
+    Add(checks, "round 3 without the mail: the bot trains at the valley's trainer", OnlyStopAt(noMail, VALLEY_TRAINER),
+        Describe(noMail));
+
+    TripPlan const firstAid = RoundThreePlan(true, true);
+    bool const aidTrip = HasStopAt(firstAid, FIRST_AID_TRAINER) &&
+                         std::any_of(firstAid.Stops.begin(), firstAid.Stops.end(),
+                                     [](TripStop const& stop) { return HasErrand(stop, ErrandKind::Profession); });
+    Add(checks, "round 3 with First Aid due: the due need opens Goldshire's First Aid stop", aidTrip,
+        Describe(firstAid));
+}
+
+// QS5: the price of a detour there and back to the bot's work (CostMinutes). A stop on the way costs about no walk,
+// one behind the start up to twice its walk; between stops, without work and with work on another map the walk counts
+// once. The walk limit keeps the walk there
+inline void RoundTripPrice(std::vector<Check>& checks)
+{
+    ErrandSnapshot const bot = Bot(10, 0);
+    TripRequest request = Request(bot);
+    float const yards = 600.0f;
+    float const walk = WalkMinutes(yards, request.YardsPerSecond);
+    ErrandPlace const stop = At(yards, 0.0f);
+    float const none = CostMinutes(request, {}, stop, 0, walk);
+    request.HasWork = true;
+    request.Work = At(2.0f * yards, 0.0f);
+    float const onTheWay = CostMinutes(request, {}, stop, 0, walk);
+    request.Work = At(-yards, 0.0f);
+    float const behind = CostMinutes(request, {}, stop, 0, walk);
+    TripStop later;
+    later.Place = At(0.0f, 2.0f * yards);
+    float const between = CostMinutes(request, {later}, stop, 0, walk);
+    request.Work.MapId = MAP + 1;
+    float const otherMap = CostMinutes(request, {}, stop, 0, walk);
+    bool const priced = std::fabs(none - walk) < 0.01f && onTheWay < 0.01f && std::fabs(behind - 2.0f * walk) < 0.01f &&
+                        std::fabs(between - walk) < 0.01f && std::fabs(otherMap - walk) < 0.01f;
+    Add(checks,
+        "round trip: a stop on the way to the work costs no walk, one behind the start twice its walk; between stops, "
+        "without work or with work on another map its walk",
+        priced,
+        "walk " + std::to_string(walk) + ": none " + std::to_string(none) + ", on the way " + std::to_string(onTheWay) +
+            ", behind " + std::to_string(behind) + ", between " + std::to_string(between) + ", other map " +
+            std::to_string(otherMap));
+
+    // A due need is worth a trip of its own still: a trainer at 9.5 min with the work as far behind the start
+    ErrandSnapshot due = Bot(10, 0);
+    due.Training = {1, 1, true, CLASS_SPELL};
+    float const far = 9.5f * SECONDS_PER_MINUTE * RUN_YARDS_PER_SECOND;
+    due.Stops = {{TRAINER, At(far, 0.0f), SERVICE_TRAINER}};
+    TripRequest away = Request(due);
+    away.HasWork = true;
+    away.Work = At(-far, 0.0f);
+    TripPlan const trip = Plan(due, away);
+    bool const opens =
+        trip.Stops.size() == 1 && trip.Stops[0].Id == TRAINER && HasErrand(trip.Stops[0], ErrandKind::Train);
+    Add(checks, "round trip: a due trainer at 9.5 min with the work behind the start still opens a trip", opens,
+        Describe(trip) + ", cost minutes " + std::to_string(trip.Stops.empty() ? 0.0f : trip.Stops[0].CostMinutes));
+}
+
 constexpr uint64_t DEFAULT_SEED = 20261113;
 constexpr uint32_t SEARCH_ITERATIONS = 20000;
 
@@ -2131,6 +2291,8 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TameOrder(checks);
     RecordRefusedStops(checks);
     VendorPassedWords(checks);
+    RoundThree(checks);
+    RoundTripPrice(checks);
     return checks;
 }
 }  // namespace ErrandHarness

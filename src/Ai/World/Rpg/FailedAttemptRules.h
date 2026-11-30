@@ -472,6 +472,27 @@ void KeepOffered(Record const& record, std::vector<T>& candidates, SightPoint co
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), refused), candidates.end());
 }
 
+// A pick among objects the bot saw (QS31): one gone since its list was taken is no candidate, the rest as
+// KeepOffered. placeOf gives std::nullopt for a gone one
+template <typename R = Rules, typename T, typename PlaceOf>
+void KeepPresentOffered(Record const& record, std::vector<T>& candidates, SightPoint const& here, std::uint32_t nowMs,
+                        PlaceOf const& placeOf)
+{
+    auto const gone = [&](T const& candidate) { return !placeOf(candidate); };
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(), gone), candidates.end());
+    KeepOffered<R>(record, candidates, here, nowMs, placeOf);
+}
+
+constexpr std::size_t NPC_WALK_SEEN = 3;  // with fewer NPCs in view there is no walk to one
+
+// Wander npc's pick (QS31): enough NPCs in view, and something its start walks to. targets and giver give the start's
+// own candidates (KeepPresentOffered); the giver search is asked only when no NPC in view is left
+template <typename Targets, typename Giver>
+bool NpcWalkCanStart(std::size_t seen, Targets const& targets, Giver const& giver)
+{
+    return seen >= NPC_WALK_SEEN && (!targets().empty() || !giver().empty());
+}
+
 // The plain copy a worker thread reads (the route request, the planner's snapshot)
 template <typename R = Rules>
 std::vector<Entry> LiveEntries(Record const& record, std::uint32_t nowMs)

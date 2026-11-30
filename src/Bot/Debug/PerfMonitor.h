@@ -128,6 +128,8 @@ public:
     PerfMonitorOperation* start(PerformanceMetric metric, std::string_view name, PerformanceStack* stack = nullptr);
     PerformanceData* acquire(PerformanceMetric metric, std::string_view name);
     static void CountBlock(PerformanceData* data);
+    // One call with no time of its own: raises `count` as a timed row does (the scheduler's rows, QS33)
+    static void CountCall(PerformanceData* data);
     void PrintStats(bool perTick = false, bool fullStack = false);
     void DumpJson(bool perTick = false);
     void Reset();

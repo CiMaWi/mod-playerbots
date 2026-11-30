@@ -12,14 +12,23 @@
 // Thunder Bluff's foot and near a road node, and a source check that the planner holds no slope or climb rule; and
 // w) a crossing through wait points on a hand-made graph; x) the two ends of every ride on one map (WT70g); y) no walk
 // leg holds a wait point's link and no transport leg is without a ride (WT70g-d and its review); z) an end at a node
-// joins the graph there alone at no cost (NodeEnds, with a mutant per rule).
-// Usage: route-rules-selftest [module root] [dbc dir] [graph dir] (defaults: the current directory,
-// C:/Games/AzerothCore/Server/data/dbc, the shipped graph)
+// joins the graph there alone at no cost (NodeEnds, with a mutant per rule); q) the search without a goal
+// (TravelRoute::CostsFrom, questing QS20) held against the trip's search node by node, on hand-made graphs and on the
+// shipped graph from the starts of a logged seed.
+// Usage: route-rules-selftest [module root] [dbc dir] [graph dir] [full] (defaults: the current directory,
+// C:/Games/AzerothCore/Server/data/dbc, the shipped graph; full: q) holds every node of every start, minutes)
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <random>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "RouteRules.h"
@@ -1887,6 +1896,785 @@ std::uint32_t PortalGateSelftest(std::vector<std::string>& failures)
     check(!route(0, 80, 1, 80), "a raid or keyed portal (no side) is given to a bot");
     return checks;
 }
+
+// q) The search without a goal (TravelRoute::CostsFrom, questing QS20) held against the trip's search, node by node,
+//    on hand-made graphs and on the shipped graph from COSTS_STARTS starts of a logged seed:
+//    q1) a bot that does not fly: every node it prices that is no wait stop and lies beyond DIRECT_YARDS of the start
+//        and of the bind point has Search's seconds to that node's point (heuristic off); from a start the retry
+//        served Search is never above and may be below; the bounded search is the whole one cut at the bound; the
+//        nodes it does not price are counted by cause. Of two nodes at one point a trip ends at the first: Search
+//        is held to that node's seconds, and the line prints how far the other's own lie from them
+//    q2) a bot that may fly (no flight maps, a purse no fare exhausts) from starts on Outland and Northrend: never
+//        below Search from a start the retry did not serve; the two prices' ratio is a reading
+//    q3) the time of one CostsFrom beside COSTS_TIMED_TRIPS Search calls, a reading
+//    On the shipped graph 30 min price most of the world's nodes: every node of every start is 1.9 million searches,
+//    eight minutes on four threads. The argument `full` holds them all; without it a start holds every
+//    COSTS_EVERY-th node, each start other ones. The hand-made graphs are always held whole
+constexpr float COSTS_BOUND_SECONDS = 1800.0f;  // the quest route's horizon, 30 min
+constexpr std::uint32_t COSTS_SEED = 20261129u;
+constexpr std::uint32_t COSTS_STARTS = 100;
+constexpr std::uint32_t COSTS_THREADS = 4;
+constexpr std::uint32_t COSTS_EVERY = 16;
+constexpr std::uint32_t COSTS_TIMED_TRIPS = 24;
+
+struct CostsTally
+{
+    std::uint64_t compared{0};    // priced nodes held against Search
+    std::uint64_t waitStops{0};   // left out: no trip ends at a stop with a wait point
+    std::uint64_t near{0};        // left out: within DIRECT_YARDS of the start or the bind point
+    std::uint64_t twins{0};       // compared by the node a trip to their point ends at: another one at that point
+    std::uint64_t twinsApart{0};  // of them: priced apart from that node, so not at Search's seconds
+    std::string firstApart;
+    // Every priced node of a start at another node's point, compared or not: its price less that node's
+    std::uint64_t twinNodes{0};
+    std::uint64_t twinsOverSecond{0};  // more than a second apart
+    std::uint64_t twinsAlone{0};       // priced where the node a trip ends at has no price
+    float twinAbove{0.0f};             // the largest gap above the trip's node
+    float twinBelow{0.0f};             // and below it
+    std::string largestApart;
+    std::uint64_t beyond{0};         // not priced: beyond the bound
+    std::uint64_t noRoute{0};        // not priced: Search has no route either
+    std::uint64_t retryAlone{0};     // not priced: Search's retry at the goal's side reaches the point
+    std::uint32_t retriedStarts{0};  // starts CostsFrom's own retry served
+    std::uint64_t searchBelow{0};    // from those: nodes Search reaches cheaper
+    std::uint64_t searchAbove{0};    // q2, from those: nodes a flyer's Search reaches dearer
+    std::string firstAbove;
+    std::uint64_t onlySearch{0};   // q2: nodes of the start's map only Search reaches within the bound
+    std::vector<float> ratios;     // q2: CostsFrom / Search
+    std::vector<float> ownRatios;  // q2: those of the start's map
+    // A broken rule: its nodes and the first of them
+    std::map<std::string, std::pair<std::uint64_t, std::string>> broken;
+
+    void Break(std::string const& rule, std::string const& what)
+    {
+        std::pair<std::uint64_t, std::string>& entry = broken[rule];
+        if (!entry.first)
+            entry.second = what;
+        ++entry.first;
+    }
+
+    std::uint64_t Broken(std::string const& rule) const
+    {
+        auto const found = broken.find(rule);
+        return found == broken.end() ? 0 : found->second.first;
+    }
+
+    void Twin(float own, float trips, std::string const& what)
+    {
+        ++twinNodes;
+        if (trips == TravelRoute::UNREACHED)
+        {
+            ++twinsAlone;
+            return;
+        }
+        float const gap = own - trips;
+        twinsOverSecond += std::fabs(gap) > 1.0f ? 1 : 0;
+        if (std::fabs(gap) > std::max(twinAbove, twinBelow))
+            largestApart = what;
+        twinAbove = std::max(twinAbove, gap);
+        twinBelow = std::max(twinBelow, -gap);
+    }
+
+    void Add(CostsTally const& other)
+    {
+        compared += other.compared;
+        waitStops += other.waitStops;
+        near += other.near;
+        twins += other.twins;
+        if (!twinsApart)
+            firstApart = other.firstApart;
+        twinsApart += other.twinsApart;
+        twinNodes += other.twinNodes;
+        twinsOverSecond += other.twinsOverSecond;
+        twinsAlone += other.twinsAlone;
+        if (std::max(other.twinAbove, other.twinBelow) > std::max(twinAbove, twinBelow))
+            largestApart = other.largestApart;
+        twinAbove = std::max(twinAbove, other.twinAbove);
+        twinBelow = std::max(twinBelow, other.twinBelow);
+        beyond += other.beyond;
+        noRoute += other.noRoute;
+        retryAlone += other.retryAlone;
+        retriedStarts += other.retriedStarts;
+        searchBelow += other.searchBelow;
+        if (!searchAbove)
+            firstAbove = other.firstAbove;
+        searchAbove += other.searchAbove;
+        onlySearch += other.onlySearch;
+        ratios.insert(ratios.end(), other.ratios.begin(), other.ratios.end());
+        ownRatios.insert(ownRatios.end(), other.ownRatios.begin(), other.ownRatios.end());
+        for (auto const& [rule, entry] : other.broken)
+        {
+            std::pair<std::uint64_t, std::string>& mine = broken[rule];
+            if (!mine.first)
+                mine.second = entry.second;
+            mine.first += entry.first;
+        }
+    }
+};
+
+// The node a trip to a node's own point ends at (GraphSearch's goal join with no walk or place refused): the nearest
+// that is no wait stop, another node than the asked one where two stand at one point
+std::uint32_t TripNodeAt(TravelGraph const& graph, TravelRoute::Point const& point)
+{
+    for (std::uint32_t const node : graph.NearestNodes(point.mapId, point.x, point.y, point.z, TravelRoute::JOIN_SCAN))
+        if (!graph.GetNode(node).waitStop)
+            return node;
+    return TravelGraph::NO_NODE;
+}
+
+std::string CostsLine(std::string const& label, TravelGraphNode const& node, float costs, float search)
+{
+    return label + ", node " + std::to_string(node.id) + ": CostsFrom " + std::to_string(costs) + " s, Search " +
+           std::to_string(search) + " s";
+}
+
+// q1) for one start: of its nodes every one, or one of `every` from `phase` on. The request refuses links only
+// (TripNodeAt)
+void HoldWalker(TravelGraph const& graph, TravelRoute::Request const& request, std::string const& label,
+                CostsTally& tally, std::uint32_t every = 1, std::uint32_t phase = 0)
+{
+    TravelRoute::Params dijkstra;
+    dijkstra.heuristic = false;
+    TravelRoute::Snapshot const& bot = request.snapshot;
+    TravelRoute::NodeCosts const costs =
+        TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, dijkstra, COSTS_BOUND_SECONDS);
+    TravelRoute::NodeCosts const whole =
+        TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, dijkstra, TravelRoute::UNREACHED);
+    std::uint32_t const nodeCount = static_cast<std::uint32_t>(graph.NodeCount());
+    if (costs.seconds.size() != nodeCount || whole.seconds.size() != nodeCount || costs.retried != whole.retried)
+    {
+        tally.Break("cut", label + ": the bounded search and the whole one differ in their nodes or their retry");
+        return;
+    }
+    tally.retriedStarts += costs.retried ? 1 : 0;
+    auto const near = [](TravelRoute::Point const& a, TravelRoute::Point const& b)
+    { return a.mapId == b.mapId && TravelRoute::Distance(a, b) <= TravelRoute::DIRECT_YARDS; };
+    for (std::uint32_t node = 0; node < nodeCount; ++node)
+    {
+        TravelGraphNode const& at = graph.GetNode(node);
+        TravelRoute::Point const point{at.mapId, at.x, at.y, at.z};
+        float const priced = costs.seconds[node];
+        float const unbound = whole.seconds[node];
+        if (priced != (unbound <= COSTS_BOUND_SECONDS ? unbound : TravelRoute::UNREACHED))
+            tally.Break("cut", label + ", node " + std::to_string(at.id) + ": " + std::to_string(priced) +
+                                   " s within the bound, " + std::to_string(unbound) + " s without one");
+        std::uint32_t const joined = at.waitStop ? node : TripNodeAt(graph, point);
+        if (joined != node && priced != TravelRoute::UNREACHED && !costs.retried)
+            tally.Twin(priced, whole.seconds[joined],
+                       label + ", node " + std::to_string(at.id) + " at " + std::to_string(priced) + " s, node " +
+                           std::to_string(graph.GetNode(joined).id) + " at " + std::to_string(whole.seconds[joined]) +
+                           " s");
+        if ((node + phase) % every)
+            continue;
+        if (at.waitStop)
+        {
+            ++tally.waitStops;
+            continue;
+        }
+        if (near(point, bot.position) || (bot.hasHearthstone && near(point, bot.hearth)))
+        {
+            ++tally.near;
+            continue;
+        }
+        if (priced == TravelRoute::UNREACHED && unbound != TravelRoute::UNREACHED)
+        {
+            ++tally.beyond;
+            continue;
+        }
+        TravelRoute::Request trip = request;
+        trip.goal = point;
+        TravelRoute::Result const route = TravelRoute::Search(graph, trip, TravelRoute::StuckEdges{}, dijkstra);
+        if (priced == TravelRoute::UNREACHED)
+        {
+            ++(route.ok ? tally.retryAlone : tally.noRoute);
+            continue;
+        }
+        ++tally.compared;
+        float const search = route.ok ? route.totalSeconds : TravelRoute::UNREACHED;
+        if (costs.retried)
+        {
+            if (search > priced)
+                tally.Break("above", CostsLine(label, at, priced, search));
+            else if (search < priced)
+                ++tally.searchBelow;
+            continue;
+        }
+        tally.twins += joined != node ? 1 : 0;
+        if (priced != whole.seconds[joined] && !tally.twinsApart++)
+            tally.firstApart = label + ", node " + std::to_string(at.id) + " at " + std::to_string(priced) +
+                               " s stands at node " + std::to_string(graph.GetNode(joined).id) +
+                               "'s point, where a trip ends at " + std::to_string(whole.seconds[joined]) + " s";
+        if (search != whole.seconds[joined])
+            tally.Break("differs", CostsLine(label, at, whole.seconds[joined], search));
+    }
+}
+
+// q2) for one start; the float slack is selftest f)'s between A* and Dijkstra
+void HoldFlyer(TravelGraph const& graph, TravelRoute::Request const& request, std::string const& label,
+               CostsTally& tally, std::uint32_t every = 1, std::uint32_t phase = 0)
+{
+    TravelRoute::Params const production;
+    TravelRoute::NodeCosts const costs =
+        TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, production, COSTS_BOUND_SECONDS);
+    std::uint32_t const nodeCount = static_cast<std::uint32_t>(graph.NodeCount());
+    if (costs.seconds.size() != nodeCount)
+    {
+        tally.Break("below", label + ": no seconds per node");
+        return;
+    }
+    tally.retriedStarts += costs.retried ? 1 : 0;
+    for (std::uint32_t node = 0; node < nodeCount; ++node)
+    {
+        TravelGraphNode const& at = graph.GetNode(node);
+        if ((node + phase) % every)
+            continue;
+        if (at.waitStop)
+        {
+            ++tally.waitStops;
+            continue;
+        }
+        TravelRoute::Point const point{at.mapId, at.x, at.y, at.z};
+        std::uint32_t const joined = TripNodeAt(graph, point);
+        float const priced = costs.seconds[joined];
+        if (priced == TravelRoute::UNREACHED && at.mapId != request.snapshot.position.mapId)
+            continue;
+        TravelRoute::Request trip = request;
+        trip.goal = point;
+        TravelRoute::Result const route = TravelRoute::Search(graph, trip, TravelRoute::StuckEdges{}, production);
+        float const search = route.ok ? route.totalSeconds : TravelRoute::UNREACHED;
+        if (priced == TravelRoute::UNREACHED)
+        {
+            tally.onlySearch += search <= COSTS_BOUND_SECONDS ? 1 : 0;
+            continue;
+        }
+        ++tally.compared;
+        tally.twins += joined != node ? 1 : 0;
+        if (priced + 0.001f * priced + 0.05f < search)
+        {
+            if (!costs.retried)
+                tally.Break("below", CostsLine(label, at, priced, search));
+            else if (!tally.searchAbove++)
+                tally.firstAbove = CostsLine(label, at, priced, search);
+            continue;
+        }
+        if (search >= 1.0f)
+        {
+            tally.ratios.push_back(priced / search);
+            if (at.mapId == request.snapshot.position.mapId)
+                tally.ownRatios.push_back(priced / search);
+        }
+    }
+}
+
+template <class Task>
+void InCostsThreads(std::uint32_t count, Task const& task)
+{
+    std::atomic<std::uint32_t> next{0};
+    std::vector<std::thread> threads;
+    for (std::uint32_t thread = 0; thread < COSTS_THREADS; ++thread)
+        threads.emplace_back(
+            [&next, &task, count]
+            {
+                for (std::uint32_t i = next.fetch_add(1); i < count; i = next.fetch_add(1))
+                    task(i);
+            });
+    for (std::thread& thread : threads)
+        thread.join();
+}
+
+// w)'s crossing with both wait points: A - W1 = S1 ~ ship ~ S2 = W2 - B, and W3 a second wait point at S1
+enum : std::uint32_t
+{
+    CW_A,
+    CW_W1,
+    CW_S1,
+    CW_S2,
+    CW_W2,
+    CW_B,
+    CW_W3
+};
+
+std::string BuildCostsWaits(TravelGraph& graph)
+{
+    constexpr std::uint32_t SHIP = 20808;
+    TravelGraphBuilder builder;
+    builder.AddNode(CW_A, "A", 0, 0.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_W1, "W1dock", 0, 60.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_S1, "S1", 0, 80.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_S2, "S2", 1, 0.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_W2, "W2dock", 1, 20.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_B, "B", 1, 80.0f, 0.0f, 0.0f);
+    builder.AddNode(CW_W3, "W3dock", 0, 90.0f, 0.0f, 200.0f);
+    for (std::uint32_t stop = 0; stop < 2; ++stop)
+        for (std::uint32_t direction = 0; direction < 2; ++direction)
+        {
+            TravelGraphBuilder::CrossingRow row;
+            row.entry = SHIP;
+            row.stop = stop;
+            row.mapId = stop;
+            row.x = stop ? 0.0f : 80.0f;
+            row.direction = direction;
+            builder.AddCrossing(row);
+        }
+    auto const link =
+        [&builder](std::uint32_t from, std::uint32_t to, std::uint32_t type, std::uint32_t object, float distance)
+    {
+        for (auto const& [a, b] : {std::pair{from, to}, std::pair{to, from}})
+        {
+            TravelGraphBuilder::LinkRow row;
+            row.fromId = a;
+            row.toId = b;
+            row.type = type;
+            row.object = object;
+            row.distance = distance;
+            row.extraCost = type == 3 && object ? 0.0033f : 0.0f;
+            row.periodMs = type == 3 && object ? 240000 : 0;
+            row.rideSeconds = type == 3 && object ? 90.0f : 0.0f;
+            builder.AddLink(row);
+        }
+    };
+    link(CW_A, CW_W1, 1, 0, 60.0f);
+    link(CW_W2, CW_B, 1, 0, 60.0f);
+    link(CW_S1, CW_S2, 3, SHIP, 0.1f);
+    link(CW_W1, CW_S1, 3, 0, 20.0f);
+    link(CW_S1, CW_W3, 3, 0, 30.0f);
+    link(CW_S2, CW_W2, 3, 0, 20.0f);
+    std::string error;
+    builder.EndLinks(error);
+    builder.AddPoint(CW_A, CW_W1, 0, 0, 0.0f, 0.0f, 0.0f);
+    builder.Finish(graph, error);
+    graph.Publish(0, 0);
+    return error;
+}
+
+// x)'s coast and island on Northrend, joined by an air link and a long walk, and z)'s dead node far off them: T that
+// no link leaves, N beside it with a link to Z
+enum : std::uint32_t
+{
+    CA_A = 0,
+    CA_B = 4,
+    CA_I = 5,
+    CA_J = 9,
+    CA_T,
+    CA_N,
+    CA_Z
+};
+
+std::string BuildCostsAir(TravelGraph& graph)
+{
+    constexpr std::uint32_t MAP = TravelRoute::FLY_MAP_NORTHREND;
+    std::vector<TravelRoute::Point> at;
+    for (std::uint32_t node = 0; node <= CA_B; ++node)
+        at.push_back({MAP, 100.0f * static_cast<float>(node), 0.0f, 100.0f});
+    for (std::uint32_t node = 0; node <= CA_B; ++node)
+        at.push_back({MAP, 400.0f + 60.0f * static_cast<float>(node), 700.0f, 300.0f});
+    at.push_back({MAP, 3000.0f, 0.0f, 100.0f});
+    at.push_back({MAP, 3000.0f, 15.0f, 100.0f});
+    at.push_back({MAP, 3500.0f, 0.0f, 100.0f});
+    TravelGraphBuilder builder;
+    for (std::uint32_t node = CA_A; node <= CA_Z; ++node)
+        builder.AddNode(node, "n" + std::to_string(node), MAP, at[node].x, at[node].y, at[node].z);
+    auto const link =
+        [&builder, &at](std::uint32_t from, std::uint32_t to, std::uint32_t type, float distance, bool back = true)
+    {
+        for (auto const& [a, b] : {std::pair{from, to}, std::pair{to, from}})
+        {
+            if (a == to && !back)
+                continue;
+            TravelGraphBuilder::LinkRow row;
+            row.fromId = a;
+            row.toId = b;
+            row.type = type;
+            row.distance = distance > 0.0f ? distance : TravelRoute::Distance(at[a], at[b]);
+            builder.AddLink(row);
+        }
+    };
+    for (std::uint32_t node = 0; node < CA_B; ++node)
+    {
+        link(CA_A + node, CA_A + node + 1, 1, 0.0f);
+        link(CA_I + node, CA_I + node + 1, 1, 0.0f);
+    }
+    link(CA_B, CA_I, 7, 0.0f);
+    link(CA_A, CA_J, 1, 6000.0f);
+    link(CA_N, CA_T, 1, 15.0f, false);
+    link(CA_N, CA_Z, 1, 400.0f);
+    std::string error;
+    builder.EndLinks(error);
+    builder.AddPoint(CA_A, CA_A + 1, 0, MAP, 0.0f, 0.0f, 100.0f);
+    builder.Finish(graph, error);
+    graph.Publish(0, 0);
+    return error;
+}
+
+std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vector<std::string>& failures,
+                            std::vector<std::string>& notes)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, std::string const& what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back("q) " + what);
+        return ok;
+    };
+    // One check per rule, its line the rule's first broken node
+    auto const kept = [&check](CostsTally const& tally, std::string const& name, std::vector<std::string> const& rules)
+    {
+        for (std::string const& rule : rules)
+        {
+            auto const found = tally.broken.find(rule);
+            check(found == tally.broken.end(),
+                  name + " " + rule + ": " +
+                      (found == tally.broken.end()
+                           ? std::string()
+                           : std::to_string(found->second.first) + " nodes, first " + found->second.second));
+        }
+    };
+    std::vector<std::string> const walkerRules{"cut", "differs", "above"};
+    auto const costsOf = [](TravelGraph const& on, TravelRoute::Request const& request, float bound)
+    { return TravelRoute::CostsFrom(on, request, TravelRoute::StuckEdges{}, {}, bound); };
+    auto const price = [&costsOf](TravelGraph const& on, TravelRoute::Request const& request, std::uint32_t id)
+    { return costsOf(on, request, COSTS_BOUND_SECONDS).seconds[on.IndexOfId(id)]; };
+    auto const from = [](std::uint32_t mapId, float x, float y, float z)
+    {
+        TravelRoute::Request request;
+        request.snapshot.position = {mapId, x, y, z};
+        request.snapshot.level = 10;
+        return request;
+    };
+
+    TravelGraph ends;
+    TravelGraph joins;
+    TravelGraph waits;
+    TravelGraph air;
+    std::string const error =
+        BuildNodeEnds(ends) + BuildJoinedEnds(joins) + BuildCostsWaits(waits) + BuildCostsAir(air);
+    if (!check(error.empty(), "the hand-made graphs: " + error))
+        return checks;
+
+    // The hand-made graphs, q1: starts at a node and off the graph
+    CostsTally made;
+    TravelRoute::Request const atS = from(0, 0.0f, 0.0f, 0.0f);
+    HoldWalker(ends, atS, "z's S", made);
+    HoldWalker(ends, from(0, 250.0f, 30.0f, 0.0f), "z's graph, off it", made);
+    for (std::uint32_t mapId = 0; mapId < 3; ++mapId)
+        HoldWalker(joins, from(mapId, 0.0f, 0.0f, 0.0f), "j's map " + std::to_string(mapId), made);
+    HoldWalker(air, from(TravelRoute::FLY_MAP_NORTHREND, 2.0f, 0.0f, 100.0f), "x's coast on foot", made);
+    check(made.compared > 20 && made.retriedStarts == 0 && made.noRoute > 0,
+          "the hand-made graphs compare " + std::to_string(made.compared) + " nodes, " +
+              std::to_string(made.retriedStarts) + " starts retried");
+
+    // The dead start T: the retry serves it, whatever the bound, and Search is below where its goal joins a node
+    // beside the goal's (V by X)
+    TravelRoute::Request const atT = from(0, 3000.0f, 3.0f, 0.0f);
+    CostsTally dead;
+    HoldWalker(ends, atT, "z's T", dead);
+    check(dead.retriedStarts == 1 && dead.compared > 0 && dead.searchBelow > 0,
+          "the dead start T: " + std::to_string(dead.retriedStarts) + " retried, " + std::to_string(dead.compared) +
+              " nodes compared, Search below at " + std::to_string(dead.searchBelow));
+    TravelRoute::NodeCosts const shortT = costsOf(ends, atT, 30.0f);
+    check(shortT.retried && shortT.seconds[ends.IndexOfId(END_N)] < 30.0f &&
+              shortT.seconds[ends.IndexOfId(END_Z)] == TravelRoute::UNREACHED &&
+              std::fabs(price(ends, atT, END_Z) - 412.0f / 7.0f) < 0.01f,
+          "from T: N within 30 s, Z beyond them and 412 yd off by N: " + std::to_string(price(ends, atT, END_Z)));
+    made.Add(dead);
+    // A hearthstone bound at S leads off T: no retry, also where the bound ends the search before the bind point
+    TravelRoute::Request homeS = atT;
+    homeS.snapshot.hasHearthstone = true;
+    homeS.snapshot.hearth = {0, 0.0f, 0.0f, 0.0f};
+    HoldWalker(ends, homeS, "z's T with a hearthstone", made);
+    TravelRoute::NodeCosts const stone = costsOf(ends, homeS, COSTS_BOUND_SECONDS);
+    TravelRoute::NodeCosts const shortStone = costsOf(ends, homeS, 100.0f);
+    float const hearthSeconds = TravelRoute::HEARTH_CAST_SECONDS + TravelRoute::HEARTH_WORTH_SECONDS;
+    check(!stone.retried && !shortStone.retried &&
+              std::fabs(stone.seconds[ends.IndexOfId(END_G)] - (hearthSeconds + 420.0f / 7.0f)) < 0.01f &&
+              shortStone.seconds[ends.IndexOfId(END_N)] == TravelRoute::UNREACHED,
+          "the hearthstone off T: G at " + std::to_string(stone.seconds[ends.IndexOfId(END_G)]) + " s, retried " +
+              std::to_string(stone.retried) + "/" + std::to_string(shortStone.retried));
+
+    // A refused link
+    TravelRoute::Request refusing = atS;
+    TravelRoute::RefuseLink(refusing, ends.IndexOfId(END_F), ends.IndexOfId(END_G));
+    HoldWalker(ends, refusing, "z's S, F-G refused", made);
+    check(price(ends, refusing, END_F) > price(ends, atS, END_F), "the refused link F-G changes no price");
+
+    // The danger term's two cases (awareness, DangerRules::TermOf): a deadly link S-G and a passable one S-H
+    DangerRules::Known danger;
+    danger.graphLinks = ends.LinkCount();
+    danger.links.assign(danger.graphLinks * DangerRules::SIDE_COUNT, DangerRules::LinkDanger{});
+    auto const plant = [&](std::uint32_t a, std::uint32_t b, DangerRules::LinkDanger const& value)
+    {
+        for (auto const& [one, other] : {std::pair{a, b}, std::pair{b, a}})
+            for (TravelGraphLink const& link : ends.LinksOf(ends.IndexOfId(one)))
+                if (link.to == ends.IndexOfId(other))
+                    danger.links[ends.IndexOfLink(link) * DangerRules::SIDE_COUNT + atS.snapshot.team] = value;
+    };
+    plant(END_S, END_G, {60, 60, 0, 1000});
+    plant(END_S, END_H, {0, 60, 3, 2000});
+    float const safeG = price(ends, atS, END_G);
+    float const safeH = price(ends, atS, END_H);
+    DangerRules::Known const* const published = DangerRules::Published();
+    DangerRules::Store::published.store(&danger, std::memory_order_release);
+    HoldWalker(ends, atS, "z's S with danger", made);
+    float const dangerG = price(ends, atS, END_G);
+    float const dangerH = price(ends, atS, END_H);
+    DangerRules::Store::published.store(published, std::memory_order_release);
+    check(std::fabs(dangerH - (2000.0f / 7.0f + 3.0f * DangerRules::FIGHT_SECONDS)) < 0.01f && dangerH > safeH &&
+              std::fabs(dangerG - (dangerH + 700.0f / 7.0f)) < 0.01f && dangerG > safeG,
+          "danger: H " + std::to_string(safeH) + " -> " + std::to_string(dangerH) + " s (three fights), G " +
+              std::to_string(safeG) + " -> " + std::to_string(dangerG) + " s (around the deadly link)");
+
+    // A crossing: the stops are priced and left out, the far shore is priced with transports alone
+    TravelRoute::Request const ashore = from(0, 1.0f, 0.0f, 0.0f);
+    TravelRoute::Request sailor = ashore;
+    sailor.snapshot.allowTransport = true;
+    CostsTally crossing;
+    HoldWalker(waits, sailor, "w's A", crossing);
+    HoldWalker(waits, ashore, "w's A without transports", made);
+    check(crossing.waitStops == 2 && price(waits, sailor, CW_B) < COSTS_BOUND_SECONDS &&
+              price(waits, sailor, CW_S2) < price(waits, sailor, CW_B) &&
+              price(waits, ashore, CW_B) == TravelRoute::UNREACHED,
+          "the crossing: B at " + std::to_string(price(waits, sailor, CW_B)) + " s, " +
+              std::to_string(crossing.waitStops) + " wait stops");
+    made.Add(crossing);
+    kept(made, "q1) hand-made graphs:", walkerRules);
+
+    // q2 on x's graph: the flyer flies where CostsFrom walks and takes the air link
+    TravelRoute::Request flyer = from(TravelRoute::FLY_MAP_NORTHREND, 2.0f, 0.0f, 100.0f);
+    flyer.snapshot.level = 80;
+    flyer.snapshot.flyNorthrend = true;
+    flyer.snapshot.flySpeed = 7.0f * 3.8f;
+    CostsTally madeFlown;
+    HoldFlyer(air, flyer, "x's coast", madeFlown);
+    check(madeFlown.compared > 5 && !madeFlown.ratios.empty() &&
+              *std::max_element(madeFlown.ratios.begin(), madeFlown.ratios.end()) > 1.0f && madeFlown.onlySearch == 3,
+          "x's coast flown: " + std::to_string(madeFlown.compared) + " nodes compared, only Search reaches " +
+              std::to_string(madeFlown.onlySearch));
+    // The exception to "never below": from the dead start T a mounted bot with a slow flyer. Its trip to Z flies off T
+    // on the first try (500 yd at 17.5 yd/s and the overhead) and is kept; the retry's walk by N takes 415 yd at 14
+    TravelRoute::Request pocket = flyer;
+    pocket.snapshot.position = {TravelRoute::FLY_MAP_NORTHREND, 3000.0f, 0.0f, 100.0f};
+    HoldFlyer(air, pocket, "x's T", madeFlown);
+    pocket.snapshot.runSpeed = 14.0f;
+    pocket.snapshot.flySpeed = 7.0f * 2.5f;
+    CostsTally slow;
+    HoldFlyer(air, pocket, "x's T, a slow flyer", slow);
+    check(slow.retriedStarts == 1 && slow.searchAbove == 1 && slow.broken.empty(),
+          "a slow flyer at the dead start T: " + std::to_string(slow.retriedStarts) + " retried, Search above at " +
+              std::to_string(slow.searchAbove) + " (" + slow.firstAbove + ")");
+    kept(madeFlown, "q2) hand-made graph:", {"below"});
+
+    // The shipped graph: the starts of the seed. Half stand off their node; every fourth has a tight purse where only
+    // the purse decides (thrift 0), every fifth refuses its node's first link, every third has a hearthstone
+    std::vector<TravelRoute::Request> starts;
+    std::vector<std::string> labels;
+    std::vector<TravelRoute::Request> flyers;
+    std::vector<std::string> flyerLabels;
+    std::mt19937 random(COSTS_SEED);
+    std::uint32_t const nodeCount = static_cast<std::uint32_t>(graph.NodeCount());
+    std::uniform_int_distribution<std::uint32_t> anyNode(0, nodeCount - 1);
+    for (std::uint32_t i = 0; i < COSTS_STARTS; ++i)
+    {
+        std::uint32_t const node = anyNode(random);
+        TravelGraphNode const& a = graph.GetNode(node);
+        TravelGraphNode const& home = graph.GetNode(anyNode(random));
+        TravelRoute::Request request;
+        TravelRoute::Snapshot& bot = request.snapshot;
+        bool const off = i % 2 != 0;
+        bot.position = {a.mapId, a.x + (off ? 25.0f : 0.0f), a.y + (off ? 15.0f : 0.0f), a.z};
+        bot.team = static_cast<std::uint8_t>((i / 2) % 2);
+        bot.level = static_cast<std::uint8_t>(10 + (i * 7) % 71);
+        bot.knownTaxi.fill(0xFFFFFFFFu);
+        bot.allowTransport = true;
+        bot.money = 1000000;
+        if (i % 4 == 3)
+        {
+            bot.money = std::array<std::uint32_t, 3>{300, 1000, 3000}[(i / 4) % 3];
+            bot.thrift = 0;
+        }
+        if (i % 3 == 0)
+        {
+            bot.hasHearthstone = true;
+            bot.hearth = {home.mapId, home.x, home.y, home.z};
+            bot.hearthCooldownMs = i % 2 ? 2 * 60 * 1000 : 0;
+        }
+        if (i % 5 == 4 && !graph.LinksOf(node).empty())
+            TravelRoute::RefuseLink(request, graph.LinksOf(node).front().from, graph.LinksOf(node).front().to);
+        starts.push_back(request);
+        labels.push_back("seed " + std::to_string(COSTS_SEED) + " start " + std::to_string(i) + " (node " +
+                         std::to_string(a.id) + (off ? ", off it" : "") + ")");
+    }
+    // q2's starts: the seed's next nodes on Outland and Northrend, in turn
+    std::array<std::vector<std::uint32_t>, 2> flyNodes;
+    for (std::uint32_t node = 0; node < nodeCount; ++node)
+        if (graph.GetNode(node).mapId == TravelRoute::FLY_MAP_OUTLAND)
+            flyNodes[0].push_back(node);
+        else if (graph.GetNode(node).mapId == TravelRoute::FLY_MAP_NORTHREND)
+            flyNodes[1].push_back(node);
+    // What the exception to "never below" needs: a start at a node no link leaves
+    std::size_t deadFlyNodes = 0;
+    for (std::vector<std::uint32_t> const& onMap : flyNodes)
+        for (std::uint32_t const node : onMap)
+            deadFlyNodes += graph.LinksOf(node).empty() ? 1 : 0;
+    if (!check(!flyNodes[0].empty() && !flyNodes[1].empty(), "the graph has no nodes on Outland or Northrend"))
+        return checks;
+    for (std::uint32_t i = 0; i < COSTS_STARTS; ++i)
+    {
+        std::vector<std::uint32_t> const& onMap = flyNodes[i % 2];
+        TravelGraphNode const& a = graph.GetNode(onMap[anyNode(random) % onMap.size()]);
+        TravelRoute::Request request;
+        TravelRoute::Snapshot& bot = request.snapshot;
+        bool const off = (i / 2) % 2 != 0;
+        bot.position = {a.mapId, a.x + (off ? 25.0f : 0.0f), a.y + (off ? 15.0f : 0.0f), a.z};
+        bot.team = static_cast<std::uint8_t>((i / 4) % 2);
+        bot.level = static_cast<std::uint8_t>(70 + i % 11);
+        bot.knownTaxi.fill(0xFFFFFFFFu);
+        bot.allowTransport = true;
+        bot.money = 100000000;
+        bot.runSpeed = i % 3 ? 14.0f : 7.0f;
+        bot.flyOutland = true;
+        bot.flyNorthrend = true;
+        bot.flySpeed = 7.0f * (i % 4 < 2 ? 3.8f : 2.5f);
+        flyers.push_back(request);
+        flyerLabels.push_back("seed " + std::to_string(COSTS_SEED) + " flyer " + std::to_string(i) + " (node " +
+                              std::to_string(a.id) + (off ? ", off it" : "") + ")");
+    }
+
+    // q3, before the threads start: one CostsFrom beside the trips to COSTS_TIMED_TRIPS of the nodes it priced, as
+    // the planner searches (A*)
+    using Clock = std::chrono::steady_clock;
+    auto const micros = [](Clock::time_point since)
+    { return std::chrono::duration<double, std::micro>(Clock::now() - since).count(); };
+    TravelRoute::Params const production;
+    double costsMicros = 0.0;
+    double tripsMicros = 0.0;
+    std::uint64_t pricedNodes = 0;
+    std::uint64_t expanded = 0;
+    std::uint32_t tripsRouted = 0;
+    std::uint32_t tripsAsked = 0;
+    for (TravelRoute::Request const& request : starts)
+    {
+        Clock::time_point const started = Clock::now();
+        TravelRoute::NodeCosts const costs =
+            TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, production, COSTS_BOUND_SECONDS);
+        costsMicros += micros(started);
+        expanded += costs.expandedNodes;
+        std::vector<std::uint32_t> priced;
+        for (std::uint32_t node = 0; node < nodeCount; ++node)
+            if (costs.seconds[node] != TravelRoute::UNREACHED)
+                priced.push_back(node);
+        pricedNodes += priced.size();
+        if (priced.empty())
+            continue;
+        std::vector<TravelRoute::Request> trips(COSTS_TIMED_TRIPS, request);
+        for (TravelRoute::Request& trip : trips)
+        {
+            TravelGraphNode const& to = graph.GetNode(priced[random() % priced.size()]);
+            trip.goal = {to.mapId, to.x, to.y, to.z};
+        }
+        Clock::time_point const asked = Clock::now();
+        for (TravelRoute::Request const& trip : trips)
+            tripsRouted += TravelRoute::Search(graph, trip, TravelRoute::StuckEdges{}, production).ok ? 1 : 0;
+        tripsMicros += micros(asked);
+        tripsAsked += COSTS_TIMED_TRIPS;
+    }
+    auto const mean = [](double sum) { return std::to_string(std::llround(sum / COSTS_STARTS)); };
+    notes.push_back("q3) per start (mean of " + std::to_string(COSTS_STARTS) + "): one CostsFrom at 30 min " +
+                    mean(costsMicros) + " us (" + mean(static_cast<double>(pricedNodes)) + " nodes priced, " +
+                    mean(static_cast<double>(expanded)) + " expanded), " + std::to_string(COSTS_TIMED_TRIPS) +
+                    " Search calls " + mean(tripsMicros) + " us (A*, goals drawn by the seed from the priced nodes; " +
+                    std::to_string(tripsRouted) + " of " + std::to_string(tripsAsked) + " routed)");
+
+    // q1 and q2 on the shipped graph. A tight purse must shape prices, or the fare case shows nothing
+    std::vector<CostsTally> walked(COSTS_STARTS);
+    std::vector<CostsTally> flown(COSTS_STARTS);
+    std::vector<std::uint32_t> fareShaped(COSTS_STARTS, 0);
+    std::uint32_t const every = everyNode ? 1 : COSTS_EVERY;
+    std::string const share =
+        everyNode ? "every node of a start" : "every " + std::to_string(COSTS_EVERY) + "th node of a start";
+    Clock::time_point const held = Clock::now();
+    InCostsThreads(
+        2 * COSTS_STARTS,
+        [&](std::uint32_t task)
+        {
+            std::uint32_t const i = task / 2;
+            if (task % 2)
+            {
+                HoldFlyer(graph, flyers[i], flyerLabels[i], flown[i], every, i);
+                return;
+            }
+            HoldWalker(graph, starts[i], labels[i], walked[i], every, i);
+            if (starts[i].snapshot.thrift)
+                return;
+            TravelRoute::Request rich = starts[i];
+            rich.snapshot.money = 1000000;
+            std::vector<float> const tight = TravelRoute::CostsFrom(graph, starts[i], TravelRoute::StuckEdges{},
+                                                                    TravelRoute::Params{}, COSTS_BOUND_SECONDS)
+                                                 .seconds;
+            std::vector<float> const full = TravelRoute::CostsFrom(graph, rich, TravelRoute::StuckEdges{},
+                                                                   TravelRoute::Params{}, COSTS_BOUND_SECONDS)
+                                                .seconds;
+            for (std::size_t node = 0; node < tight.size(); ++node)
+                fareShaped[i] += full[node] < tight[node] ? 1 : 0;
+        });
+    double const heldSeconds = micros(held) / 1000000.0;
+    CostsTally walkers;
+    CostsTally fliers;
+    std::uint64_t shaped = 0;
+    for (std::uint32_t i = 0; i < COSTS_STARTS; ++i)
+    {
+        walkers.Add(walked[i]);
+        fliers.Add(flown[i]);
+        shaped += fareShaped[i];
+    }
+    kept(walkers, "q1) shipped graph:", walkerRules);
+    kept(fliers, "q2) shipped graph:", {"below"});
+    check(walkers.compared > 1000 && shaped > 0, "q1) shipped graph: " + std::to_string(walkers.compared) +
+                                                     " nodes compared, a tight purse shaped " + std::to_string(shaped) +
+                                                     " prices");
+    check(fliers.compared > 1000 && !fliers.ratios.empty(),
+          "q2) shipped graph: " + std::to_string(fliers.compared) + " nodes compared");
+    notes.push_back(
+        "q1) seed " + std::to_string(COSTS_SEED) + ", " + std::to_string(COSTS_STARTS) + " starts, bound 30 min, " +
+        share + ": " + std::to_string(walkers.compared) + " priced nodes held against Search (heuristic off), " +
+        std::to_string(walkers.Broken("differs")) + " differ; " + std::to_string(walkers.retriedStarts) +
+        " starts served by the retry (Search below at " + std::to_string(walkers.searchBelow) + " nodes, above at " +
+        std::to_string(walkers.Broken("above")) + "); left out " + std::to_string(walkers.waitStops) +
+        " wait stops and " + std::to_string(walkers.near) +
+        " within 100 yd of the start or the bind point; not priced: " + std::to_string(walkers.beyond) +
+        " beyond the bound, " + std::to_string(walkers.noRoute) + " no route, " + std::to_string(walkers.retryAlone) +
+        " by Search's retry alone; " + std::to_string(walkers.twins) + " compared by a node at the same point (" +
+        std::to_string(walkers.twinsApart) + " of them priced apart from it" +
+        (walkers.twinsApart ? ", first " + walkers.firstApart : std::string()) + "); of every node of a start " +
+        std::to_string(walkers.twinNodes) + " priced ones stand at another node's point: at most " +
+        std::to_string(walkers.twinAbove) + " s above and " + std::to_string(walkers.twinBelow) +
+        " s below the node a trip ends at, " + std::to_string(walkers.twinsOverSecond) + " over a second apart, " +
+        std::to_string(walkers.twinsAlone) + " where that node has no price" +
+        (walkers.largestApart.empty() ? std::string() : " (largest: " + walkers.largestApart + ")") +
+        "; tight purses shaped " + std::to_string(shaped) + " prices");
+    auto const ratios = [](std::vector<float>& of)
+    {
+        std::sort(of.begin(), of.end());
+        std::ostringstream text;
+        text.precision(2);
+        text << std::fixed << "median " << (of.empty() ? 0.0f : of[of.size() / 2]) << ", largest "
+             << (of.empty() ? 0.0f : of.back());
+        return text.str();
+    };
+    notes.push_back(
+        "q2) seed " + std::to_string(COSTS_SEED) + ", " + std::to_string(COSTS_STARTS) +
+        " flyers on maps 530 and 571, no flight maps, bound 30 min, " + share + ": " + std::to_string(fliers.compared) +
+        " priced nodes held against Search (A*), CostsFrom below at " + std::to_string(fliers.Broken("below")) +
+        "; CostsFrom / Search " + ratios(fliers.ratios) + ", on the start's map " + ratios(fliers.ownRatios) + "; " +
+        std::to_string(fliers.onlySearch) + " nodes of the start's map only Search reaches within the bound; " +
+        std::to_string(fliers.retriedStarts) + " starts served by the retry (Search above at " +
+        std::to_string(fliers.searchAbove) + " nodes" +
+        (fliers.searchAbove ? ", first " + fliers.firstAbove : std::string()) + "); " + std::to_string(deadFlyNodes) +
+        " of the two maps' " + std::to_string(flyNodes[0].size() + flyNodes[1].size()) + " nodes have no link out");
+    notes.push_back("q) the shipped graph's comparisons took " + std::to_string(std::llround(heldSeconds)) + " s on " +
+                    std::to_string(COSTS_THREADS) + " threads");
+    return checks;
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1894,6 +2682,7 @@ int main(int argc, char** argv)
     std::filesystem::path const root = argc > 1 ? argv[1] : ".";
     std::filesystem::path const dbcDir = argc > 2 ? argv[2] : "C:/Games/AzerothCore/Server/data/dbc";
     std::filesystem::path const graphDir = argc > 3 ? argv[3] : "";
+    bool const everyNode = argc > 4 && std::string(argv[4]) == "full";
 
     TravelGraph graph;
     TravelGraphSql::LoadInfo info;
@@ -1917,7 +2706,7 @@ int main(int argc, char** argv)
         NoWalkReplanSelftest(graph, root, failures, notes) + WaitPointSelftest(failures) + AirSelftest(failures) +
         FreeRideSelftest(failures) + RideEndsSelftest(graph, failures, notes) + WaitLinkWalkSelftest(graph, failures) +
         NodeEndSelftest(failures) + JoinedEndSelftest(failures) + NoneCountSelftest(failures) +
-        PortalGateSelftest(failures);
+        PortalGateSelftest(failures) + CostsSelftest(graph, everyNode, failures, notes);
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     for (std::string const& note : notes)

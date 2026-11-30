@@ -53,6 +53,9 @@ constexpr float TRAINING_SPAN_LEVELS = 2.0f;      // training gets its own trip 
 constexpr float TRAINING_SPAN_THOROUGH = 1.0f;    // ... for a thorough bot (thoroughness +1)
 constexpr float TRAINING_SPAN_CARELESS = 4.0f;    // ... for a careless one (-1); linear in between
 constexpr std::uint32_t RIDING_REACH_LEVELS = 2;  // a riding rank joins the reserve this many levels before its level
+// No profession below this level (the user, 2026-11-30, QS32): no learn, rank, recipe or tool need, so no trainer
+// errand and no learn in passing; the bot quests first
+constexpr std::uint32_t PROFESSION_MIN_LEVEL = 6;
 constexpr float DEFAULT_WALK_MINUTES_PER_HOUR = 30.0f;  // the walk share until WU14 measures it
 constexpr float MAX_LEVEL_HORIZON_HOURS = 100.0f;       // a rank pays off over this many hours at the level cap
 // Play hours per level by level band (WorldTravel::LevelBand): a riding rank is never replaced (later ranks build on
@@ -950,12 +953,12 @@ inline Planner::Skill const* HeldSkill(Snapshot const& snapshot, std::uint16_t s
 // `may` is the lock seam (WR.11): every spell chosen passes it. The bot buys at the lowest tradeskill trainer that
 // teaches the rung. The person's slots are what it learns: the path's second choice (WR11) holds a craft in the
 // unlearned second slot back while no stretch of it is worth it and paid for, and stores a second gatherer in its place
-// for a bot short of gold when that brings more
+// for a bot short of gold when that brings more. None of it below PROFESSION_MIN_LEVEL
 template <class May>
 void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates,
                     May const& may)
 {
-    if (!snapshot.person)
+    if (!snapshot.person || snapshot.level < PROFESSION_MIN_LEVEL)
         return;
     ProfessionRules::BotProfessions const& person = *snapshot.person;
     auto const push = [&list](Need& need)

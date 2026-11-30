@@ -146,6 +146,31 @@ private:
     std::vector<Asked> _answers;  // a few dozen at most: a scan beats a hash
 };
 
+// Questing-2 QS24c: the node route's search (NodeRoute::Search, NodeOffers.h) for a planner job: from a place, the
+// bot's seconds to every node within a bound (TravelRoute::CostsFrom) over its route snapshot, the stuck edges and the
+// tuning taken when the job was made, the place as the snapshot's position as RouteCost asks a way; the request's goal
+// is not read. Outside ROUTE_SEARCHES_PER_JOB: the route bounds its own searches, one per step. The walks are priced at
+// the snapshot's run speed, at least 1 yd/s as GraphSearch takes it (NodeSearchSpeed). Empty while the graph is not
+// ready; the graph outlives the search (the published one, as RouteCost's)
+using NodeCostSearch = std::function<TravelRoute::NodeCosts(Place const& from, float boundSeconds)>;
+
+inline float NodeSearchSpeed(TravelRoute::Snapshot const& bot) { return std::max(bot.runSpeed, 1.0f); }
+
+inline NodeCostSearch NodeSearch(TravelGraph const& graph, TravelRoute::Snapshot const& bot, RouteCostInputs inputs)
+{
+    if (!graph.IsReady())
+        return {};
+    std::shared_ptr<TravelRoute::StuckEdges const> stuck =
+        inputs.stuck ? std::move(inputs.stuck) : std::make_shared<TravelRoute::StuckEdges const>();
+    return [&graph, bot, stuck = std::move(stuck), params = std::move(inputs.params)](Place const& from,
+                                                                                      float boundSeconds)
+    {
+        TravelRoute::Request request(bot, RoutePoint(from));
+        request.snapshot.position = RoutePoint(from);
+        return TravelRoute::CostsFrom(graph, request, *stuck, params, boundSeconds);
+    };
+}
+
 // The server's totals over every job (`playerbots planner status`); any thread adds
 struct RouteCostTotals
 {

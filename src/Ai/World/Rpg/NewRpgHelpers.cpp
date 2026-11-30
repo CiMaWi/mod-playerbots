@@ -25,11 +25,14 @@
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "QuestFailRecord.h"
+#include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
 #include "TestConstraints.h"
 #include "World.h"
+#include "WorldLog.h"
+#include "WorldLogFormat.h"
 
 namespace NewRpgHelpers
 {
@@ -39,6 +42,28 @@ bool OnOrder(PlayerbotAI* botAI)
         return false;
     auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     return doing && doing->order;
+}
+
+bool SitsInOrderWait(PlayerbotAI* botAI)
+{
+    if (!botAI)
+        return false;
+    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    Player* const bot = botAI->GetBot();
+    return doing && doing->order && doing->order->sitting && bot && !bot->IsInCombat();
+}
+
+void StandFromOrderWait(PlayerbotAI* botAI, char const* why)
+{
+    auto* const doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
+    if (!doing || !doing->order || !doing->order->sitting)
+        return;
+    Player* const bot = botAI->GetBot();
+    uint32 const sat = Planner::QuestFieldExec::StoodUp(*doing->order, getMSTime(), false);
+    if (!bot->IsStandState())
+        bot->SetStandState(UNIT_STAND_STATE_STAND);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "stand_up", why, sat / 1000.0f, {},
+                       doing->questId);
 }
 
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(Player* bot, Planner::QuestOrderRun& run)

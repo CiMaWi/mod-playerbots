@@ -672,7 +672,8 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
@@ -681,18 +682,32 @@
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
             "success": "seed=\\d+ orders=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
-            "file": "quest-route-selftest.cpp",
+            "file": "quest-route-bench-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
                 "src/Bot",
-                "src/Mgr/Travel"
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
             ],
-            "success": "seed=\\d+ logs=\\d+[\\s\\S]*\\d+ passed, 0 failed"
+            "flags": [
+                "/O2"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}",
+                "{graph}"
+            ],
+            "needs": [
+                "{dbc}",
+                "{graph}"
+            ],
+            "success": "bench: fixture=[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
             "file": "quest-take-selftest.cpp",
@@ -762,11 +777,21 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
-            "file": "field-map-selftest.cpp",
+            "file": "node-targets-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "node-route-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "seed=\\d+ worlds=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
             "file": "quest-sources-selftest.cpp",
@@ -893,6 +918,9 @@
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
+            ],
+            "flags": [
+                "/O2"
             ],
             "args": [
                 "{repo}",

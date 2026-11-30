@@ -56,6 +56,11 @@
 //   the bot's air speed plus FLY_OVERHEAD_SECONDS; never from a spot that takes off no fly edge
 // The fly legs the search chose are then flown (Search, one FlightRules::Search each); a failed flight closes its air
 // link or its fly edge's ends and the search runs again, at most FLY_TRIES times, then once with flying closed
+//
+// Without a goal (CostsFrom; questing QS20, QS.17) the same search gives the bot's seconds to every graph node within
+// a bound: the start's join with its retry, the hearthstone, the links, the fare budget and the refusals as a trip
+// has them. What a goal brings is not in it: the fly edges, the direct walk, the estimate and the goal's side of the
+// retry. A bot that may fly is priced over the ground and the graph's air links
 
 #include <algorithm>
 #include <array>
@@ -360,6 +365,19 @@ struct Result
     float flightMicros{0.0f};
 };
 
+// The search without a goal (CostsFrom): its bound and what it found
+struct NodeCosts
+{
+    float boundSeconds{UNREACHED};   // in: the search ends there, no node beyond it is priced
+    Failure failure{Failure::None};  // GraphNotReady or NoStartNode, else None
+    // By node index: the bot's seconds to the node as the search counts them (a test's free rides at no time);
+    // UNREACHED without a way and beyond the bound
+    std::vector<float> seconds;
+    SearchCounts counts;
+    std::uint32_t expandedNodes{0};
+    bool retried{false};  // the start's node led to no other: priced once more from the END_NODES nearest
+};
+
 // Copper the route's flights cost together: the search keeps it within the snapshot's money
 inline std::uint32_t RouteFare(Result const& route)
 {
@@ -582,9 +600,11 @@ struct NodeEnds
 // of a route draws on the same purse. The returned route's RouteFare is within the money; with one label per vertex a
 // way that is slower but cheaper in copper can be missed when the purse is tight (then the route walks more).
 // A bot that may fly has fly edges on the goal's map (the header's costs); their legs are not flown here (Search)
+// With costs (CostsFrom) the search has no goal: request.goal is not read, there is no goal end, no fly edge and no
+// estimate; it ends at the bound and fills the seconds per node instead of a route
 template <class Ends = NodeEnds>
 Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges const& stuck, Params const& params,
-                   FlyClosures const& closed, bool nodeEnds = true)
+                   FlyClosures const& closed, bool nodeEnds = true, NodeCosts* costs = nullptr)
 {
     Result result;
     if (!graph.IsReady())
@@ -618,7 +638,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         return Ends::Pick(scan, refused);
     };
     std::vector<std::uint32_t> startNodes = endNodes(start, true);
-    std::vector<std::uint32_t> goalNodes = endNodes(goal, false);
+    std::vector<std::uint32_t> goalNodes = costs ? std::vector<std::uint32_t>{} : endNodes(goal, false);
     // An end at its nearest node left, with the walk between them not refused, joins the graph there alone. The goal's
     // slack: how far the goal lies off its node, which the heuristic takes off so that it stays a lower bound
     float goalSlack = 0.0f;
@@ -637,17 +657,17 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     };
     bool const startAtNode = atNode(startNodes, start, true);
     bool const goalAtNode = atNode(goalNodes, goal, false);
-    bool const direct = !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
+    bool const direct = !costs && !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
                         Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal);
-    result.counts =
-        CountsOf(refusals, startNodes.size(), goalNodes.size(),
-                 !refusals.flying && bot.MayFlyOn(goal.mapId) && (!bot.takeoffHere || refusals.NoTakeoffAt(start)));
+    result.counts = CountsOf(
+        refusals, startNodes.size(), goalNodes.size(),
+        !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!bot.takeoffHere || refusals.NoTakeoffAt(start)));
     if (startNodes.empty() && !direct)
     {
         result.failure = Failure::NoStartNode;
         return result;
     }
-    if (goalNodes.empty() && !direct)
+    if (!costs && goalNodes.empty() && !direct)
     {
         result.failure = Failure::NoGoalNode;
         return result;
@@ -658,7 +678,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         bindNodes = graph.NearestNodes(bot.hearth.mapId, bot.hearth.x, bot.hearth.y, bot.hearth.z, END_NODES);
     std::erase_if(bindNodes, [&graph](std::uint32_t node) { return graph.GetNode(node).waitStop; });
     bool const hearth = !refusals.hearth && bot.hasHearthstone && bot.hearthCooldownMs <= HEARTH_WAIT_CAP_MS &&
-                        (!bindNodes.empty() || bot.hearth.mapId == goal.mapId);
+                        (!bindNodes.empty() || (!costs && bot.hearth.mapId == goal.mapId));
 
     float const runSpeed = std::max(bot.runSpeed, 1.0f);
     float const swimSpeed = std::max(bot.swimSpeed, 1.0f);
@@ -666,10 +686,10 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     bool const mayFly = !refusals.flying && (bot.flyOutland || bot.flyNorthrend);
     float const fastest = std::max({runSpeed, swimSpeed, params.flightSpeed, mayFly ? bot.flySpeed : 0.0f});
     // Fly edges on the goal's map; without flight maps every point may take off and land (the offline harnesses and
-    // the map threads' checks: priced, never flown)
+    // the map threads' checks: priced, never flown). Without a goal no fly edges, and indoors reads the start's map's
     FlightRules::FlightMapSet const* maps = params.flightMaps.get();
-    FlightRules::HeightMap const* flyMap = maps ? maps->Find(goal.mapId) : nullptr;
-    bool const flying = !refusals.flying && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
+    FlightRules::HeightMap const* flyMap = maps ? maps->Find(costs ? start.mapId : goal.mapId) : nullptr;
+    bool const flying = !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!maps || flyMap);
     FlightRules::FlightParams const hop = maps ? maps->params : FlightRules::FlightParams{};
     // No takeoff at the point: the bot's own spot when it may not take off there, or a spot refused for a takeoff
     auto const noTakeoffAt = [&](Point const& point)
@@ -697,7 +717,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     // The cheapest arrival by a jump onto the goal's map, a lower bound for any vertex off that map (the graph keeps
     // one arrival per node, so this reads a few dozen entries, not every link)
     float jump = UNREACHED;
-    if (params.heuristic)
+    if (params.heuristic && !costs)
     {
         for (TravelGraphArrival const& arrival : graph.ArrivalsOnto(goal.mapId))
         {
@@ -710,6 +730,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     }
     auto const estimate = [&](std::uint32_t vertex) -> float
     {
+        if (costs)  // no goal to estimate to
+            return 0.0f;
         if (!params.heuristic || request.freeRides)  // a free ride may cross a map at no time: no lower bound but 0
             return 0.0f;
         Point const at = pointOf(vertex);
@@ -856,6 +878,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         open.pop();
         if (top.g > best[top.vertex])
             continue;  // a stale entry: the vertex was reached cheaper since
+        if (costs && top.g > costs->boundSeconds)
+            break;  // without a goal the end: the cheapest open vertex lies beyond the bound
         ++result.expandedNodes;
         std::uint32_t const vertex = top.vertex;
         if (vertex == target)
@@ -865,8 +889,9 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         {
             for (std::uint32_t const node : vertex == source ? startNodes : bindNodes)
                 walkTo(vertex, node, vertex == source && startAtNode);
-            if (vertex == source ? direct
-                                 : bot.hearth.mapId == goal.mapId && Distance(bot.hearth, goal) <= DIRECT_YARDS)
+            if (!costs &&
+                (vertex == source ? direct
+                                  : bot.hearth.mapId == goal.mapId && Distance(bot.hearth, goal) <= DIRECT_YARDS))
                 walkTo(vertex, target, false);
             if (vertex == source && hearth)
                 relax(source, bind,
@@ -918,6 +943,34 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             flyFrom(vertex);
     }
 
+    if (costs)
+    {
+        // The start's side of the retry: the start's node led to no other node, by its links or by the hearthstone.
+        // Read from the labels and the bind point's walks, not from what the bound let the search open: a trip from
+        // there fails its first try too, whatever its goal beyond the direct walks, and joins its start this way
+        if (Ends::Retries() && startAtNode)
+        {
+            std::uint32_t const own = startNodes.front();
+            bool led =
+                hearth && std::any_of(bindNodes.begin(), bindNodes.end(), [&](std::uint32_t node)
+                                      { return node != own && !refusals.AvoidsWalk(bot.hearth, pointOf(node)); });
+            for (std::uint32_t node = 0; node < nodeCount && !led; ++node)
+                led = node != own && best[node] != UNREACHED;
+            if (!led)
+            {
+                Result retried = GraphSearch<Ends>(graph, request, stuck, params, closed, false, costs);
+                retried.expandedNodes += result.expandedNodes;
+                costs->retried = true;
+                return retried;
+            }
+        }
+        // A label beyond the bound is no price: the search ended before it was final
+        costs->seconds.assign(nodeCount, UNREACHED);
+        for (std::uint32_t node = 0; node < nodeCount; ++node)
+            if (best[node] <= costs->boundSeconds)
+                costs->seconds[node] = best[node];
+        return result;
+    }
     if (best[target] == UNREACHED)
     {
         if (Ends::Retries() && (startAtNode || goalAtNode))
@@ -1172,6 +1225,32 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
         }
     }
     return spent;  // not reached: the last search flies no edge
+}
+
+// The search without a goal (questing QS20, QS.17): GraphSearch from the bot's position, the seconds to every graph
+// node it reaches within boundSeconds. For a bot that does not fly a node's seconds are Search's to that node's point
+// (Params::heuristic off), with these differences, which route-rules selftest q) counts:
+// - a stop with a wait point and a node at a refused place are priced through their links, as a trip passes them;
+//   no trip ends at one (its goal joins the nodes beside it)
+// - a goal within DIRECT_YARDS of the bot or of its bind point may be walked straight by a trip, cheaper than here
+// - of two nodes at one point each has its own seconds; a trip to that point ends at the first of them (NearestNodes'
+//   order) and has that node's seconds, which the way between the two sets apart (q1 prints the largest gap)
+// - from a start the retry served (NodeCosts::retried), a trip's goal joins its END_NODES nearest too: Search may be
+//   below, never above. A node this search does not reach may still be a trip's goal by that retry
+// A bot that may fly is priced over the ground and the graph's air links, the fly edges left out: never below its
+// trip, but from a start the retry served, where the trip's first try flies off the start's node and is kept though
+// the walk to a node beside it would be cheaper. Pure, as Search is
+inline NodeCosts CostsFrom(TravelGraph const& graph, Request const& request, StuckEdges const& stuck,
+                           Params const& params, float boundSeconds)
+{
+    NodeCosts costs;
+    costs.boundSeconds = boundSeconds;
+    Result const run = GraphSearch(graph, request, stuck, params, FlyClosures{}, true, &costs);
+    costs.failure = run.failure;
+    costs.counts = run.counts;
+    costs.expandedNodes = run.expandedNodes;
+    costs.seconds.resize(graph.IsReady() ? graph.NodeCount() : 0, UNREACHED);  // a failure prices no node
+    return costs;
 }
 
 // The walk link a Stuck event was on: a link into the node at the given-up destination (within NODE_REACH_YARDS)

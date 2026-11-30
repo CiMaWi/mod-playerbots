@@ -68,10 +68,11 @@ enum class DecisionKind : uint8_t
                       // skip: a vendor upgrade bought or refused by its worth (BuyAction.cpp, WG5)
     Way,              // awareness (AW37b): a trip's route judged by the known danger (refused, least_deadly)
     Leave,            // awareness (AW38b): a risen bot gives up its goal and leaves (leave; its ways and its end)
-    Population        // global progression (GP13): the level-1 stream's creations (create) and its waits
+    Population,       // global progression (GP13): the level-1 stream's creations (create) and its waits
+    QuestField        // questing-2: quest places a plan left out for deadly ground (QS16b); the route on nodes (QS24c)
 };
 
-constexpr size_t DECISION_KIND_COUNT = 37;
+constexpr size_t DECISION_KIND_COUNT = 38;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -81,9 +82,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_reject",   "combat_known",    "combat_table",    "combat_rows",     "combat_sample",
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
-    "leave",           "population"};
+    "leave",           "population",      "quest_field"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Population) + 1 == DECISION_KIND_COUNT,
+static_assert(static_cast<size_t>(DecisionKind::QuestField) + 1 == DECISION_KIND_COUNT,
               "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;

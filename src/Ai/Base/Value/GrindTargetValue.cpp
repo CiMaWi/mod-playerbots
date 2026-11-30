@@ -6,16 +6,28 @@
 
 #include "GrindTargetValue.h"
 
+#include <memory>
+
 #include "Awareness.h"
+#include "KillValues.h"
 #include "NewRpgInfo.h"
+#include "NewRpgHelpers.h"
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "Timer.h"
 #include "WorldLog.h"
+
+namespace
+{
+// How often grind asks whether the bot's log changed since its kill values were built (questing-2 QS25b)
+constexpr uint32 VALUES_CHECK_MS = 5000;
+}  // namespace
 
 Unit* GrindTargetValue::Calculate()
 {
+    KeepValues();
     uint32 memberCount = 1;
     Group* group = bot->GetGroup();
     if (group)
@@ -54,9 +66,10 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
     if (targets.empty())
         return nullptr;
 
-    float distance = 0;
+    std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
+    float distance = 0.0f;
+    bool valued = false;
     Unit* result = nullptr;
-    std::unordered_map<uint32, bool> needForQuestMap;
     NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
     bool const onOrder = quest && quest->order;
     bool const judged = !bot->InBattleground();
@@ -110,20 +123,16 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         if (unit->ToCreature())
             aggroRange = std::min(30.0f, unit->ToCreature()->GetAggroRange(bot) + 10.0f);
         bool outOfAggro = unit->ToCreature() && bot->GetDistance(unit) > aggroRange;
-        if (inactiveGrindStatus && outOfAggro)
-        {
-            // questing WQ20: a bot on an order takes a quest target beyond aggro reach only by its executor's rule
-            // (the order's place, the way's allowance); what comes at it is fought as before
-            if (onOrder)
-                continue;
-            if (needForQuestMap.find(unit->GetEntry()) == needForQuestMap.end())
-                needForQuestMap[unit->GetEntry()] = needForQuest(unit);
+        bool const hasValue = values && unit->ToCreature() &&
+                              values->Of(Planner::FieldKind::Creature, unit->GetEntry()) > 0.0f;
+        // questing WQ20: a bot on an order takes a quest target beyond aggro reach only by its executor's rule (the
+        // order's place, the way's allowance); what comes at it is fought as before. Questing-2 QS25b: off an order,
+        // beyond aggro reach only a kind worth something to the bot's quests
+        if (inactiveGrindStatus && outOfAggro && (onOrder || !hasValue))
+            continue;
 
-            if (!needForQuestMap[unit->GetEntry()])
-                continue;
-        }
-
-        // The nearest wins: to the bot, or in a group to the nearest living member
+        // Grind's order (QS.25): a kind with a value first, then the nearest, to the bot or in a group to the nearest
+        // living member
         float newDistance = 0.0f;
         bool measured = false;
         if (group)
@@ -149,7 +158,7 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
             measured = true;
         }
 
-        if (!measured || (result && newDistance >= distance))
+        if (!measured || (result && !Planner::QuestFields::GrindBefore(hasValue, newDistance, valued, distance)))
             continue;
 
         // AW14: only a candidate that would win is judged; a fight the bot's side cannot take is left (outside a
@@ -158,10 +167,22 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
             continue;
 
         distance = newDistance;
+        valued = hasValue;
         result = unit;
     }
 
     return result;
+}
+
+// Questing-2 QS25b: the kill values kept fresh off an order too (on one, the order's count also builds them), the log
+// read at most every VALUES_CHECK_MS and the values built anew only when it changed
+void GrindTargetValue::KeepValues()
+{
+    uint32 const now = getMSTime();
+    if (_valuesCheckMs && getMSTimeDiff(_valuesCheckMs, now) < VALUES_CHECK_MS)
+        return;
+    _valuesCheckMs = now;
+    NewRpgHelpers::KeepLogKillValues(botAI, bot, _valuesLog);
 }
 
 // Awareness::JudgeTarget's answer (INTERFACE.md §3.8): take, or leave with its reason. A candidate the picture does
@@ -186,58 +207,6 @@ bool GrindTargetValue::Takes(Unit* unit)
     _leftRows[guid] = now;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
                        static_cast<float>(answer.weight) / 1000.0f);
-    return false;
-}
-
-bool GrindTargetValue::needForQuest(Unit* target)
-{
-    QuestStatusMap& questMap = bot->getQuestStatusMap();
-    for (auto& quest : questMap)
-    {
-        Quest const* questTemplate = sObjectMgr->GetQuestTemplate(quest.first);
-        if (!questTemplate)
-            continue;
-
-        uint32 questId = questTemplate->GetQuestId();
-        if (!questId)
-            continue;
-
-        QuestStatus status = bot->GetQuestStatus(questId);
-
-        if (status == QUEST_STATUS_INCOMPLETE)
-        {
-            QuestStatusData const* questStatus = &bot->getQuestStatusMap()[questId];
-
-            if (questTemplate->GetQuestLevel() > bot->GetLevel() + 5)
-                continue;
-
-            for (int j = 0; j < QUEST_OBJECTIVES_COUNT; j++)
-            {
-                int32 entry = questTemplate->RequiredNpcOrGo[j];
-
-                if (entry && entry > 0)
-                {
-                    int required = questTemplate->RequiredNpcOrGoCount[j];
-                    int available = questStatus->CreatureOrGOCount[j];
-
-                    if (required && available < required && target->GetEntry() == uint32(entry))
-                        return true;
-                }
-            }
-        }
-    }
-
-    if (CreatureTemplate const* data = sObjectMgr->GetCreatureTemplate(target->GetEntry()))
-    {
-        if (uint32 lootId = data->lootid)
-        {
-            if (LootTemplates_Creature.HaveQuestLootForPlayer(lootId, bot))
-            {
-                return true;
-            }
-        }
-    }
-
     return false;
 }
 

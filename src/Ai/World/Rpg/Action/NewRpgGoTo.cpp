@@ -179,7 +179,8 @@ GoTo::Answer NewRpgBaseAction::GoTo(WorldPosition const& place, float reach)
     return JudgedWalk(*goTo, place, place, reach, true, true);
 }
 
-GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet)
+GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool endsStatus, bool quiet,
+                                        std::vector<std::array<float, 3>> const& avoid)
 {
     if (!approachWalk)
         approachWalk = std::make_unique<GoToWalk>();
@@ -197,17 +198,21 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // flood: NavMeshSnap::ReachedFrom) or the flood reached no joined point (the row's `unreached`, G353), the
     // approach arrives within the band's reach of the target as before (StandRules::ArrivesOnPoint). Either way it
     // answers There only where the core's own check passes from the bot, on its point's floor (StandRules::Arrive,
-    // PA96): off its point the bot walks on to it, on it the approach ends no_path (row `stand none short`)
-    if (::GoTo::RepickStand(walk.object == guid, walk.reach, distance, object->GetExactDist(walk.anchor)))
+    // PA96): off its point the bot walks on to it, on it the approach ends no_path (row `stand none short`). The
+    // caller's avoided points count as occupants (QS29: a quest use refused there for sight)
+    if (::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(), walk.reach, distance,
+                            object->GetExactDist(walk.anchor)))
     {
         StandRules::Target const target = StandTargetOf(bot, object, distance);
         uint32 const now = getMSTime();
         std::array<float, 3> const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         bool const carried =
             bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
-        NavMeshSnap::Stand const stand = NavMeshSnap::StandPoint(
-            object->GetMap(), target, object->GetPhaseMask(), NewRpgInternal::StandOccupants(bot, target, now),
-            bot->GetGUID().GetRawValue(), carried ? nullptr : &from);
+        std::vector<std::array<float, 3>> occupants = NewRpgInternal::StandOccupants(bot, target, now);
+        occupants.insert(occupants.end(), avoid.begin(), avoid.end());
+        NavMeshSnap::Stand const stand =
+            NavMeshSnap::StandPoint(object->GetMap(), target, object->GetPhaseMask(), occupants,
+                                    bot->GetGUID().GetRawValue(), carried ? nullptr : &from);
         bool const found = stand.result == NavMeshSnap::Result::Found;
         WorldLog::Decision(
             bot, WorldLogFormat::DecisionKind::Stand, StandRules::RowChoice(stand.answer),
@@ -231,6 +236,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.reach = distance;
         walk.standReach = StandRules::CentreReach(target);
         walk.atPoint = StandRules::ArrivesOnPoint(stand.answer, stand.reachKnown);
+        walk.avoided = avoid.size();
     }
     WorldPosition const anchor = walk.anchor;
     WorldPosition const point = walk.point;

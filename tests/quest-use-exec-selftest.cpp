@@ -17,6 +17,7 @@
 // (WQL2b note 2). Mutants that break each rule must fail. Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4
 // /WX /I src/Ai/World/Rpg /I src/Bot /I src/Ai/Item tests/quest-use-exec-selftest.cpp
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -204,6 +205,9 @@ using ChainFn = std::function<bool(QuestObjective const&)>;
 using EntriesFn = std::function<std::vector<std::uint32_t>(QuestObjective const&)>;
 using StallFn = std::function<bool(QuestRecord const&, std::vector<PlaceKey> const&, PlaceKey)>;
 using AwaitFn = std::function<bool(QuestObjective const&, std::uint32_t)>;
+using SightFn = std::function<Refusal(ItemUse::Cause, std::uint8_t, bool, std::uint8_t)>;
+using LeftSet = std::array<std::uint64_t, LEFT_TARGETS>;
+using LeaveFn = std::function<void(LeftSet&, std::uint8_t&, std::uint64_t)>;
 
 struct Impl
 {
@@ -218,6 +222,8 @@ struct Impl
     EntriesFn entries;
     ChainFn talks;
     AwaitFn awaits;
+    SightFn sight;
+    LeaveFn leave;
 };
 
 bool RealStall(QuestRecord const& quest, std::vector<PlaceKey> const& tried, PlaceKey key)
@@ -235,7 +241,9 @@ Impl const REAL{[](QuestObjective const& objective) { return WorkOf(objective); 
                 KillsAfterUse,
                 KillEntries,
                 TalksAfterUse,
-                AwaitsBroughtForth};
+                AwaitsBroughtForth,
+                AfterUseRefusal,
+                [](LeftSet& left, std::uint8_t& next, std::uint64_t id) { Leave(left, next, id); }};
 
 QuestObjective WithUse(ObjectiveKind kind, UseHow how, UseKind useKind)
 {
@@ -611,6 +619,85 @@ void Picks()
     Check(!noSpell.rule && std::string(noSpell.word) == NO_SPELL, "an unknown class spell: no_spell");
 }
 
+// (QS29) a sight refusal at an object: one request per stand point, at most SIGHT_POINTS points, then the object is
+// left and not held again in the status, past the passed ring (the 25 spawns of object 181148, every use refused); a
+// unit's sight refusal and every other cause at an object as before
+void Sights(Impl const& impl)
+{
+    constexpr std::uint64_t SPAWNS = 25;
+    std::array<std::uint64_t, PASSED_TARGETS> ring{};
+    std::uint8_t ringNext = 0;
+    LeftSet left{};
+    std::uint8_t leftNext = 0;
+    std::vector<int> holds(SPAWNS + 1, 0);
+    int perPoint = 0;
+    int points = 0;
+    std::uint64_t requests = 0;
+    for (int seek = 0; seek < 200; ++seek)
+    {
+        // the seek: the nearest (lowest id) object the verdict does not skip, as SeekUse with SeeObject
+        std::uint64_t held = 0;
+        for (std::uint64_t id = 1; id <= SPAWNS && !held; ++id)
+        {
+            UseSeen seen;
+            seen.present = true;
+            seen.inReach = true;
+            seen.passed = Remembered(ring, id) || Remembered(left, id);
+            if (UseVerdict(seen) != UseAct::Skip)
+                held = id;
+        }
+        if (!held)
+            break;
+        ++holds[held];
+        std::uint8_t tries = 0;
+        std::uint8_t at = 0;
+        int asked = 0;
+        for (int ask = 0; ask < 50; ++ask)
+        {
+            ++requests;
+            perPoint = std::max(perPoint, ++asked);
+            Refusal const next = impl.sight(ItemUse::Cause::Sight, tries, true, at);
+            if (next == Refusal::Repoint)
+            {
+                ++at;
+                asked = 0;
+                continue;
+            }
+            if (next == Refusal::Retry)
+            {
+                ++tries;
+                continue;
+            }
+            points = std::max(points, at + 1);
+            if (next == Refusal::PassOver)
+            {
+                Remember(ring, ringNext, held);
+                impl.leave(left, leftNext, held);
+            }
+            break;
+        }
+    }
+    Check(perPoint == 1, "a sight-refused object use is asked once per stand point");
+    Check(points == SIGHT_POINTS, "an object gets " + std::to_string(SIGHT_POINTS) + " stand points, then it is left");
+    Check(std::all_of(holds.begin() + 1, holds.end(), [](int count) { return count == 1; }),
+          "a left object is not held again in the status (25 objects past the passed ring of 4)");
+    Check(requests == SPAWNS * SIGHT_POINTS, "the sight refusals at a place are bounded: points times objects");
+    bool same = true;
+    for (std::size_t i = 0; i < ItemUse::CAUSE_COUNT; ++i)
+        for (std::uint8_t tries = 0; tries < USE_RETRIES; ++tries)
+        {
+            ItemUse::Cause const cause = static_cast<ItemUse::Cause>(i);
+            same = same && impl.sight(cause, tries, false, 0) == AfterRefusal(cause, tries) &&
+                   (cause == ItemUse::Cause::Sight || impl.sight(cause, tries, true, 1) == AfterRefusal(cause, tries));
+        }
+    Check(same, "a unit's sight refusal and the other causes at an object follow the cause table");
+    LeftSet once{};
+    std::uint8_t onceNext = 0;
+    for (std::uint64_t const id : {7u, 7u, 0u, 9u})
+        impl.leave(once, onceNext, id);
+    Check(once[0] == 7 && once[1] == 9 && onceNext == 2, "an object is left once; no empty id is kept");
+}
+
 void RealRules()
 {
     WorkRows(REAL);
@@ -623,6 +710,7 @@ void RealRules()
     Stalls(REAL);
     Chains(REAL);
     Credits(REAL);
+    Sights(REAL);
     Picks();
 }
 
@@ -684,6 +772,14 @@ void Mutants()
     Impl waitsOn = REAL;
     waitsOn.awaits = [](QuestObjective const& objective, std::uint32_t)
     { return KillsAfterUse(objective) || TalksAfterUse(objective); };
+    Impl sameSpot = REAL;
+    sameSpot.sight = [](ItemUse::Cause cause, std::uint8_t tries, bool, std::uint8_t)
+    { return AfterRefusal(cause, tries); };
+    Impl noLeft = REAL;
+    noLeft.leave = [](LeftSet&, std::uint8_t&, std::uint64_t) {};
+    Impl unitMoves = REAL;
+    unitMoves.sight = [](ItemUse::Cause cause, std::uint8_t tries, bool, std::uint8_t points)
+    { return AfterUseRefusal(cause, tries, true, points); };
     Impl stallTries = REAL;
     stallTries.stall = [](QuestRecord const&, std::vector<PlaceKey> const&, PlaceKey) { return true; };
     std::vector<Mutant> const mutants = {
@@ -702,6 +798,9 @@ void Mutants()
         {"no kill after the event's use", noChain, [](Impl const& i) { Credits(i); }},
         {"a chain's spent item ends at once", endsAtOnce, [](Impl const& i) { Credits(i); }},
         {"a chain's spent item waits without end", waitsOn, [](Impl const& i) { Credits(i); }},
+        {"a sight refusal asked again at the same spot", sameSpot, [](Impl const& i) { Sights(i); }},
+        {"a left object held again (no left set)", noLeft, [](Impl const& i) { Sights(i); }},
+        {"a unit's sight refusal moves the bot", unitMoves, [](Impl const& i) { Sights(i); }},
     };
     for (Mutant const& mutant : mutants)
     {
