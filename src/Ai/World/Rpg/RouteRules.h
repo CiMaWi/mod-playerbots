@@ -1328,6 +1328,10 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
 //   order) and has that node's seconds, which the way between the two sets apart (q1 prints the largest gap)
 // - from a start the retry served (NodeCosts::retried), a trip's goal joins its END_NODES nearest too: Search may be
 //   below, never above. A node this search does not reach may still be a trip's goal by that retry
+// - the start's nodes are the request's start choice where it holds one (Request::startEnd), else the straight scan
+//   (NodeEnds::Pick). The planner's search (PlannerRouteCost.h, NodeSearch) asks without one, while the bot's trip
+//   picks its start nodes by walked yards (NewRpgRoute.cpp, EndsByWalk): there a node's seconds may lie above or below
+//   the trip's (pathing register G507)
 // A bot that may fly is priced over the ground and the graph's air links, the fly edges left out: never below its
 // trip, but from a start the retry served, where the trip's first try flies off the start's node and is kept though
 // the walk to a node beside it would be cheaper. Pure, as Search is

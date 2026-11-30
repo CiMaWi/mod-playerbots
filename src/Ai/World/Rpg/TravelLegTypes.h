@@ -317,7 +317,7 @@ struct Trip
     Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
     bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt
     Point endRefusedAt;
-    // PA117c (TravelLegs::LeaveAsk, JoinAsk): the waypoint (index in waypoints; 0: none) the leave and the join were
+    // PA117c (TravelLegs::AskLeave, AskJoin): the waypoint (index in waypoints; 0: none) the leave and the join were
     // last asked at on the leg in hand; the change taken on it, at waypoint shortcutAt, with the last graph node a
     // leave did not walk onto or the node a join reached, and the graph nodes it skipped (StartLeg resets these);
     // whether a leave's or a join's walk failed on this trip (ShortcutFailed: then none is taken again, the replan's
