@@ -803,8 +803,12 @@ private:
             placement.tasks.push_back({quest.id, static_cast<std::uint8_t>(i), best->x, best->y, best->z});
         }
         placement.enderYards = std::numeric_limits<float>::infinity();
+        // questing-2 QS30: a bot alone has no ender for a quest that ends inside a dungeon, so no turn-in here
+        bool const noEnder = Take::EndsInDungeonAlone(quest, _bot.groupSize);
         for (std::uint32_t const place : quest.enders)
         {
+            if (noEnder)
+                break;
             QuestPlace const& ender = _quests.places[place];
             float const yards = Yards(origin, PointOf(ender));
             if (ender.mapId == from.map && yards < placement.enderYards)
@@ -889,7 +893,7 @@ private:
         Reason("carry " + std::to_string(quest) + ": " + why);
     }
 
-    // Elite, group and instance quests wait for a group
+    // Elite, group and instance quests wait for a group, and so does one that ends inside a dungeon
     bool NeedsGroup(QuestRecord const& quest) const
     {
         return (quest.flags & (GROUP_FLAGS | INSTANCE_FLAGS)) && _bot.groupSize <= 1;
@@ -1129,7 +1133,8 @@ private:
 
     // Log quests join the circuit when what is left of them lies in reach and the bot can do it now. A quest with
     // nothing left to do whose ender is at another hub is carried there, never walked to from here. A given-up quest
-    // never joins (WQ34: it waits in the log until it is grey); a listed or group quest joins only to be handed in
+    // never joins (WQ34: it waits in the log until it is grey); a listed or group quest joins only to be handed in, and
+    // a bot alone only carries one that ends inside a dungeon (questing-2 QS30)
     void AddLogMembers()
     {
         for (LogQuest const& quest : _log)
@@ -1655,7 +1660,8 @@ private:
                     for (std::uint32_t const giver : record->givers)
                         consider(*record, giver, MoveReason::Chain);
         for (std::uint32_t const id : _plan.carried)
-            if (QuestRecord const* record = _quests.Find(id))
+            if (QuestRecord const* record = _quests.Find(id);
+                record && !Take::EndsInDungeonAlone(*record, _bot.groupSize))
                 for (std::uint32_t const ender : record->enders)
                     consider(*record, ender, MoveReason::Delivery);
         if (best.reason == MoveReason::None)

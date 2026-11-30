@@ -1334,6 +1334,18 @@ void ListedAndAlone()
           "given up: a given-up quest gives no need");
     Check(quests(Needs(index, ready, 0, Pricing{}, ALONE, givenUp)) == std::vector<std::uint32_t>{41, 43},
           "given up: a given-up quest gives no hand-in");
+    // questing-2 QS30: a quest every ender of which is inside a dungeon gives a lone bot neither
+    QuestRecord inside = MakeQuest(45, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
+    inside.flags = QuestFlag::DUNGEON_ENDER;
+    QuestIndex const inner = FixedIndex({inside}, SourceGather{});
+    std::vector<QuestSlot> const unfinished = {{45, 0, {}}};
+    std::vector<QuestSlot> const finished = {{45, Circuit::SLOT_COMPLETE, {}}};
+    Check(Needs(inner, unfinished, 0, Pricing{}, ALONE).empty() && Needs(inner, finished, 0, Pricing{}, ALONE).empty(),
+          "dungeon ender: a lone bot has no objective need and no hand-in");
+    std::vector<Need> const grouped = Needs(inner, finished, 0, Pricing{}, 2);
+    Check(quests(Needs(inner, unfinished, 0, Pricing{}, 2)) == std::vector<std::uint32_t>{45} && grouped.size() == 1 &&
+              grouped[0].kind == NeedKind::HandIn,
+          "dungeon ender: a grouped bot works it and hands it in");
 }
 
 void GeneratedSteps(std::uint32_t seed)

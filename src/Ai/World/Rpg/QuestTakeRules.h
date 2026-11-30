@@ -30,7 +30,8 @@ namespace Planner
 namespace Take
 {
 constexpr std::uint16_t INSTANCE_FLAGS = QuestFlag::DUNGEON | QuestFlag::RAID | QuestFlag::PVP;
-constexpr std::uint16_t GROUP_FLAGS = QuestFlag::ELITE | QuestFlag::GROUP;
+// A group's quests: elite, more than one suggested player, or ended only inside a dungeon (questing-2 QS30)
+constexpr std::uint16_t GROUP_FLAGS = QuestFlag::ELITE | QuestFlag::GROUP | QuestFlag::DUNGEON_ENDER;
 constexpr std::uint16_t REPEAT_FLAGS =
     QuestFlag::DAILY | QuestFlag::WEEKLY | QuestFlag::REPEATABLE | QuestFlag::SEASONAL;
 
@@ -201,6 +202,13 @@ inline QuestRecord const* FollowUpOf(QuestIndex const& index, QuestRecord const&
     std::uint32_t const id = quest.nextInChain ? quest.nextInChain : quest.next;
     QuestRecord const* next = id && id != quest.id ? index.Find(id) : nullptr;
     return next;
+}
+
+// questing-2 QS30: a bot alone neither delivers nor hands in a quest whose every ender is inside a dungeon. Another
+// group quest it holds complete it does hand in: only the objectives needed the group
+inline bool EndsInDungeonAlone(QuestRecord const& quest, std::uint32_t groupSize)
+{
+    return (quest.flags & QuestFlag::DUNGEON_ENDER) && groupSize <= 1;
 }
 
 // Whether a follow-up can add to its opener's worth for a bot of this race and class (0: not asked): the template's

@@ -1704,7 +1704,8 @@ inline bool DeliverableNow(Snapshot const& bot, QuestRecord const& record)
 }
 
 // The carried quests' turn-ins that are due now (DeliverableNow): the nearest ender by the route's seconds, an ender
-// without a route left out (counted in gaps); without a travel cost straight yards on the bot's map, none on another
+// without a route left out (counted in gaps); without a travel cost straight yards on the bot's map, none on another.
+// None for a bot alone whose quest ends inside a dungeon (questing-2 QS30)
 inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext const& context, CircuitPlan const& plan,
                                         float runSpeed, RouteGaps* gaps = nullptr)
 {
@@ -1715,7 +1716,7 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
     for (std::uint32_t const id : plan.carried)
     {
         QuestRecord const* record = quests.Find(id);
-        if (!record || !DeliverableNow(bot, *record))
+        if (!record || !DeliverableNow(bot, *record) || Take::EndsInDungeonAlone(*record, bot.groupSize))
             continue;
         std::optional<Delivery> best;
         for (std::uint32_t const ender : record->enders)

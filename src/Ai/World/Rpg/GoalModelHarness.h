@@ -60,6 +60,11 @@ constexpr std::uint32_t OPEN_CARRIED = 611;  // in the log with its objective le
 constexpr std::uint32_t BARE_TAKE = 612;     // a take with no objective but the turn-in
 constexpr std::uint32_t OPEN_TAKE = 613;     // a take with an objective, carried for later
 constexpr std::uint32_t CARRIED_ENDER = 90002;
+constexpr std::uint32_t INSIDE_QUEST = 620;   // every ender inside a dungeon
+constexpr std::uint32_t ELITE_CARRIED = 621;  // elite, its ender on an open map
+constexpr std::uint32_t MIXED_QUEST = 622;    // an ender inside and one outside
+constexpr std::uint32_t INSIDE_ENDER = 90003;
+constexpr std::uint32_t DUNGEON_MAP = 36;
 constexpr std::uint32_t OUTSIDE_TARGET = 700;
 constexpr std::uint32_t KALIMDOR = 1;
 constexpr std::uint32_t WETLANDS = 11;
@@ -1843,6 +1848,69 @@ inline void DryMovesAndDeliveries(std::vector<Check>& checks)
         "due " + dueText + "| " + Summary(offered));
 }
 
+// questing-2 QS30: a quest every ender of which is inside a dungeon is no delivery and no move of a bot alone
+inline void DungeonEnders(std::vector<Check>& checks)
+{
+    QuestGather gather;
+    gather.places.push_back({EASTERN, -9000.0f, 300.0f, 0.0f, CARRIED_ENDER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
+    gather.places.push_back({DUNGEON_MAP, -100.0f, -400.0f, 0.0f, INSIDE_ENDER, false, 0, 0, NO_CAMP});
+    for (std::uint32_t const id : {INSIDE_QUEST, ELITE_CARRIED, MIXED_QUEST})
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = 10;
+        quest.minLevel = 7;
+        quest.xpBase = 500;
+        if (id == ELITE_CARRIED)
+            quest.flags = QuestFlag::ELITE;
+        if (id != ELITE_CARRIED)
+            gather.relations.push_back({id, INSIDE_ENDER, false, true});
+        if (id != INSIDE_QUEST)
+            gather.relations.push_back({id, CARRIED_ENDER, false, true});
+        gather.quests.push_back(std::move(quest));
+    }
+    MarkDungeonEnders(gather, [](std::uint32_t map) { return map == DUNGEON_MAP; });
+    QuestIndex const index = QuestIndex::Build(std::move(gather));
+    auto const marked = [&index](std::uint32_t id)
+    {
+        QuestRecord const* record = index.Find(id);
+        return record && record->Has(QuestFlag::DUNGEON_ENDER);
+    };
+    Add(checks, "dungeon ender: a quest is marked only when every ender is inside",
+        marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
+
+    CircuitContext context;
+    context.quests = &index;
+    context.travel = [](auto const&, auto const&) { return 300.0f; };
+    for (std::uint8_t const groupSize : {std::uint8_t{1}, std::uint8_t{5}})
+    {
+        bool const alone = groupSize <= 1;
+        std::string const who = alone ? "alone" : "in a group";
+        Snapshot bot = Bot(10, FLUSH);
+        bot.groupSize = groupSize;
+        bot.quests = {{INSIDE_QUEST, Circuit::SLOT_COMPLETE, {}}};
+        CircuitPlan const dry = PlanCircuit(bot, context);
+        bool const moves = dry.moveOn.reason == MoveReason::Delivery && dry.moveOn.quest == INSIDE_QUEST &&
+                           dry.moveOn.place.map == DUNGEON_MAP;
+        Add(checks, "dungeon ender: the dry move to its camp, " + who,
+            dry.ok && (alone ? dry.moveOn.reason != MoveReason::Delivery : moves),
+            "move " + std::to_string(static_cast<int>(dry.moveOn.reason)));
+
+        bot.quests.push_back({ELITE_CARRIED, Circuit::SLOT_COMPLETE, {}});
+        CircuitPlan held = PlanCircuit(bot, context);
+        held.carried = {INSIDE_QUEST, ELITE_CARRIED};
+        Situation carrying = Base();
+        carrying.circuit = &held;
+        carrying.deliveries = Deliveries(bot, context, held, bot.runSpeed);
+        Ranked const offered = Rank(bot, carrying);
+        bool const inside = Find(offered, GoalKind::Quest, INSIDE_QUEST) != nullptr;
+        Add(checks, "dungeon ender: its delivery beside an elite quest's with an open ender, " + who,
+            carrying.deliveries.size() == (alone ? 1u : 2u) && inside != alone &&
+                Find(offered, GoalKind::Quest, ELITE_CARRIED),
+            Summary(offered));
+    }
+}
+
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
 // stop worth more breaks in
 inline void OutsideGoal(std::vector<Check>& checks)
@@ -3069,6 +3137,7 @@ inline std::vector<Check> SyntheticChecks()
     Robust(checks);
     LogRows(checks);
     DryMovesAndDeliveries(checks);
+    DungeonEnders(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
     TargetsAndRepairs(checks);

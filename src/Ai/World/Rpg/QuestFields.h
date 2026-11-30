@@ -379,7 +379,8 @@ inline bool UsesPlaces(FieldMap const& map, Need const& need)
 // What a held quest is worth (WQ34, decision WQ.46; the log keeps it until it is grey): every open objective of the log
 // as a need, and a ready quest as its hand-in. A given-up quest (givenUp, sorted: QuestLog::Record::givenUp, a failed
 // hand-in too) gives none, its hand-in neither. A ready quest gives its hand-in, whatever its kind: a lone bot can hand
-// in what it holds complete. Of an open quest none: one the capability table refuses for the bot's side, a listed one
+// in what it holds complete, unless every ender is inside a dungeon (questing-2 QS30). Of an open quest none: one the
+// capability table refuses for the bot's side, a listed one
 // (WQ38) and an elite, group or instance quest for a bot alone (groupSize 1 or less). A slot of a quest the index
 // lacks is passed over. The more quest items the bot carries, the more a hand-in and a quest's only open objective
 // are worth (QUEST_ITEM_PULL, questing WQ44). A quest that is red for the bot (Take::ColourOf, pricing.level) gives
@@ -398,6 +399,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
         QuestShares const shares = SharesOf(*quest, pricing, index);
         if (slot.state & Circuit::SLOT_COMPLETE)
         {
+            if (Take::EndsInDungeonAlone(*quest, groupSize))
+                continue;
             Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, Circuit::TURNIN_SECONDS, {}};
             for (std::uint32_t const at : quest->enders)
                 if (at < index.places.size())

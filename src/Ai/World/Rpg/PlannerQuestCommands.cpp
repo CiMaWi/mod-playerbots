@@ -114,15 +114,17 @@ std::string TargetName(QuestObjective const& objective)
 
 std::string FlagText(QuestRecord const& quest)
 {
-    static constexpr std::array<std::pair<uint16, char const*>, 9> NAMES = {{{QuestFlag::ELITE, "elite"},
-                                                                             {QuestFlag::GROUP, "group"},
-                                                                             {QuestFlag::DUNGEON, "dungeon"},
-                                                                             {QuestFlag::RAID, "raid"},
-                                                                             {QuestFlag::PVP, "pvp"},
-                                                                             {QuestFlag::DAILY, "daily"},
-                                                                             {QuestFlag::WEEKLY, "weekly"},
-                                                                             {QuestFlag::REPEATABLE, "repeatable"},
-                                                                             {QuestFlag::SEASONAL, "seasonal"}}};
+    static constexpr std::array<std::pair<uint16, char const*>, 10> NAMES = {
+        {{QuestFlag::ELITE, "elite"},
+         {QuestFlag::GROUP, "group"},
+         {QuestFlag::DUNGEON, "dungeon"},
+         {QuestFlag::RAID, "raid"},
+         {QuestFlag::PVP, "pvp"},
+         {QuestFlag::DAILY, "daily"},
+         {QuestFlag::WEEKLY, "weekly"},
+         {QuestFlag::REPEATABLE, "repeatable"},
+         {QuestFlag::SEASONAL, "seasonal"},
+         {QuestFlag::DUNGEON_ENDER, "dungeon_ender"}}};
     std::string text;
     for (auto const& [flag, name] : NAMES)
         if (quest.Has(flag))

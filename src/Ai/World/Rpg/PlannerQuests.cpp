@@ -810,6 +810,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
         float const radius = at->radius > 0.0f ? at->radius : 0.5f * std::hypot(at->length, at->width);
         input.triggers.push_back({questId, trigger, at->map, at->x, at->y, at->z, radius});
     }
+    MarkDungeonEnders(input,
+                      [](uint32 mapId)
+                      {
+                          MapEntry const* map = sMapStore.LookupEntry(mapId);
+                          return map && map->IsDungeon();
+                      });
     return input;
 }
 

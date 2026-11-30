@@ -57,6 +57,7 @@ constexpr std::uint16_t DAILY = 0x0020;
 constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
+constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
@@ -516,6 +517,32 @@ inline std::vector<Nearby> NearestFirst(std::vector<Nearby> found, std::size_t k
     return found;
 }
 }  // namespace Detail
+
+// questing-2 QS30: marks the quests whose every ender spawn lies on a dungeon's map (QuestFlag::DUNGEON_ENDER), from
+// the gather's ender relations and places. A quest without an ender spawn stays unmarked
+template <typename IsDungeonMap>
+void MarkDungeonEnders(QuestGather& gather, IsDungeonMap const& isDungeonMap)
+{
+    std::unordered_map<std::uint64_t, bool> entries;  // EntryKey: all its spawns are on dungeon maps
+    for (QuestPlace const& place : gather.places)
+    {
+        bool& inside = entries.try_emplace(Detail::EntryKey(place.entry, place.isObject), true).first->second;
+        inside = inside && isDungeonMap(place.mapId);
+    }
+    std::unordered_map<std::uint32_t, bool> quests;  // quest: all its enders' spawns are
+    for (QuestRelation const& relation : gather.relations)
+    {
+        auto const entry =
+            relation.ender ? entries.find(Detail::EntryKey(relation.entry, relation.isObject)) : entries.end();
+        if (entry == entries.end())
+            continue;
+        bool& inside = quests.try_emplace(relation.questId, true).first->second;
+        inside = inside && entry->second;
+    }
+    for (QuestRecord& quest : gather.quests)
+        if (auto const it = quests.find(quest.id); it != quests.end() && it->second)
+            quest.flags |= QuestFlag::DUNGEON_ENDER;
+}
 
 // Immutable once built. Readers on any thread hold a shared_ptr to it
 class QuestIndex

@@ -176,6 +176,14 @@ void Table()
     add("group refused", "elite_group", [](QuestRecord& q) { q.flags = QuestFlag::GROUP; });
     add("elite allowed", "yes", [](QuestRecord& q) { q.flags = QuestFlag::ELITE; }, {}, true);
     add("raid while elite allowed", "kind", [](QuestRecord& q) { q.flags = QuestFlag::RAID; }, {}, true);
+    // questing-2 QS30: a quest every ender of which is inside a dungeon is a group's quest
+    add("ends inside a dungeon", "elite_group", [](QuestRecord& q) { q.flags = QuestFlag::DUNGEON_ENDER; });
+    add(
+        "ends inside a dungeon, in a group", "yes", [](QuestRecord& q) { q.flags = QuestFlag::DUNGEON_ENDER; }, {},
+        true);
+    add(
+        "dungeon quest that ends inside, in a group", "kind",
+        [](QuestRecord& q) { q.flags = QuestFlag::DUNGEON | QuestFlag::DUNGEON_ENDER; }, {}, true);
     // WQ41: the game decides; the plan keeps no copy of its rule
     add("not in the game's answer", "game", same, Answered({TARGET}));
     add("an empty answer", "game", same, Answered({}));
@@ -301,9 +309,9 @@ QuestRecord Generated(std::mt19937& rng, std::uint32_t id)
     quest.maxLevel = roll(5) ? pick(5, 30) : 0;
     quest.raceMask = roll(10) ? (1u << pick(0, 10)) | (1u << pick(0, 10)) : 0;
     quest.classMask = roll(10) ? (1u << pick(0, 10)) : 0;
-    std::array<std::uint16_t, 9> const flags = {QuestFlag::DAILY,    QuestFlag::WEEKLY,  QuestFlag::REPEATABLE,
-                                                QuestFlag::SEASONAL, QuestFlag::DUNGEON, QuestFlag::RAID,
-                                                QuestFlag::PVP,      QuestFlag::ELITE,   QuestFlag::GROUP};
+    std::array<std::uint16_t, 10> const flags = {
+        QuestFlag::DAILY, QuestFlag::WEEKLY, QuestFlag::REPEATABLE, QuestFlag::SEASONAL, QuestFlag::DUNGEON,
+        QuestFlag::RAID,  QuestFlag::PVP,    QuestFlag::ELITE,      QuestFlag::GROUP,    QuestFlag::DUNGEON_ENDER};
     for (std::uint16_t const flag : flags)
         if (roll(4))
             quest.flags |= flag;
@@ -341,7 +349,7 @@ bool OwnRuleLeaves(QuestRecord const& quest, Take::Facts const& bot, Lists const
            (side < SIDES && quest.refused[side]) || level >= static_cast<std::int32_t>(bot.level) + 5 ||
            (quest.level > 0 && quest.level <= GameGrey(bot.level)) ||
            (quest.flags & (QuestFlag::DUNGEON | QuestFlag::RAID | QuestFlag::PVP)) ||
-           ((quest.flags & (QuestFlag::ELITE | QuestFlag::GROUP)) && !bot.eliteGroup);
+           ((quest.flags & (QuestFlag::ELITE | QuestFlag::GROUP | QuestFlag::DUNGEON_ENDER)) && !bot.eliteGroup);
 }
 
 // Generated bots and game answers against every generated quest. The answers are drawn apart from the quests' limits,
