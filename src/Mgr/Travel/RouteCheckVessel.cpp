@@ -47,14 +47,14 @@ static_assert(Rules::GROUND == NAV_GROUND && Rules::MAGMA == NAV_MAGMA && Rules:
 constexpr float SURFACE_RADIUS = 1000.0f;   // the deck-place radius that reaches a whole surface
 constexpr float ON_MESH_HORIZONTAL = 0.1f;  // yd: a path point is on the mesh when a polygon lies this near
 constexpr float ON_MESH_VERTICAL = 0.5f;    // yd: ... horizontally, and its surface this near vertically
-constexpr float SEGMENT_MISS = 0.1f;        // yd: a segment leaves the mesh when its ray stops this short
+constexpr float SEGMENT_MISS = 0.1f;        // yd: a segment leaves the mesh when the deck ends this short of it
 constexpr float ON_DECK_YARDS = 7.0f;       // the vessel search's "near" (PathGenerator::BuildVesselPath)
 constexpr float BESIDE_YARDS = 5.0f;        // off-deck point beyond the tile's bounds (the search's box: 3 yd)
 constexpr float UNDER_YARDS = 10.0f;        // off-deck point under the tile's lowest point (over the 7 yd)
 constexpr float NEAR_EXTENTS[3] = {3.0f, 5.0f, 3.0f};  // the search's two boxes (GetPolyByLocation)
 constexpr float FAR_EXTENTS[3] = {3.0f, 50.0f, 3.0f};
 constexpr int RAY_POLYS = 256;
-constexpr float RAY_NUDGE = 0.05f;  // yd along a segment to the polygon its ray starts from
+constexpr float RAY_NUDGE = 0.05f;  // yd along a segment to the polygon its ray starts from, or goes on from
 
 // The probe's generator, seeded per vessel so a vessel's run is the same alone and in `all`. The probe runs on the
 // world thread only.
@@ -124,7 +124,7 @@ struct PathResult
     std::size_t points = 0;
     std::uint32_t pointsOff = 0;
     std::uint32_t segmentsOff = 0;
-    float maxMiss = 0.0f;  // yd: the most a segment's ray stops short of the next point
+    float maxMiss = 0.0f;  // yd: the most the deck ends short of a segment's next point
     double micros = 0.0;
 };
 
@@ -308,8 +308,12 @@ PathResult RunPath(Vessel const& vessel, dtQueryFilterExt const& filter, G3D::Ve
         result.length += (points[i + 1] - points[i]).length();
         if (!ref)
             continue;
-        // The segment to the next point, cast along the mesh: one that stops short leaves the walkable deck. A point
-        // on a polygon's edge belongs to both sides: the ray starts from the polygon a step along the segment.
+        // The segment to the next point, cast along the mesh. A point on a polygon's edge belongs to both sides: the
+        // ray starts from the polygon a step along the segment. Detour's ray also stops where it runs into a vertex
+        // or along an edge, and the search's way does both, since its turns are the mesh's corners (51 of 5,399
+        // paths stopped so, each at a vertex with the deck under the whole segment; pathing PA115d2). So a ray that
+        // stops goes on from the polygon a step further along the segment, at the deck's height where it stopped.
+        // The segment leaves the walkable deck where no polygon is there.
         float from[3];
         float to[3];
         ToDetour(points[i], from);
@@ -323,13 +327,43 @@ PathResult RunPath(Vessel const& vessel, dtQueryFilterExt const& filter, G3D::Ve
             if (nudgedRef)
                 ref = nudgedRef;
         }
-        float hit = 0.0f;
-        float normal[3] = {0.0f, 0.0f, 0.0f};
-        dtPolyRef rayPolys[RAY_POLYS];
-        int rayCount = 0;
-        if (dtStatusFailed(vessel.query->raycast(ref, from, to, &filter, &hit, normal, rayPolys, &rayCount, RAY_POLYS)))
-            continue;
-        float const miss = hit != FLT_MAX ? (1.0f - hit) * flat : 0.0f;
+        float miss = 0.0f;
+        float done = 0.0f;
+        while (done < flat)
+        {
+            float at[3];
+            dtVlerp(at, from, to, done / flat);
+            float hit = 0.0f;
+            float normal[3] = {0.0f, 0.0f, 0.0f};
+            dtPolyRef rayPolys[RAY_POLYS];
+            int rayCount = 0;
+            if (dtStatusFailed(
+                    vessel.query->raycast(ref, at, to, &filter, &hit, normal, rayPolys, &rayCount, RAY_POLYS)) ||
+                hit == FLT_MAX)
+                break;
+            float const stop = done + hit * (flat - done);
+            float const next = stop + RAY_NUDGE;
+            if (next >= flat)
+                break;
+            float stopPoint[3];
+            float nextPoint[3];
+            float onPoly[3];
+            dtVlerp(stopPoint, from, to, stop / flat);
+            dtVlerp(nextPoint, from, to, next / flat);
+            nextPoint[1] = stopPoint[1];
+            if (rayCount > 0 &&
+                dtStatusSucceed(vessel.query->closestPointOnPoly(rayPolys[rayCount - 1], stopPoint, onPoly, nullptr)))
+                nextPoint[1] = onPoly[1];
+            bool nextOnMesh = false;
+            dtPolyRef const nextRef = PointPoly(vessel, filter, FromDetour(nextPoint), nextOnMesh);
+            if (!nextRef || !nextOnMesh)
+            {
+                miss = flat - stop;
+                break;
+            }
+            ref = nextRef;
+            done = next;
+        }
         if (miss > SEGMENT_MISS)
             ++result.segmentsOff;
         result.maxMiss = std::max(result.maxMiss, miss);
@@ -474,6 +508,7 @@ bool ProbeRandomPairs(std::uint32_t displayId, Request const& request, dtQueryFi
     Counts same;
     Counts cross;
     Counts off;
+    std::uint32_t noStartPoint = 0;
     std::uint32_t noRandomPoint = 0;
     G3D::Vector3 anchor;
     bool haveAnchor = false;
@@ -483,8 +518,16 @@ bool ProbeRandomPairs(std::uint32_t displayId, Request const& request, dtQueryFi
         dtPolyRef refA = 0;
         float pointA[3];
         G3D::Vector3 b;
-        if (dtStatusFailed(vessel.query->findRandomPoint(&filter, ProbeRandom, &refA, pointA)) || !refA ||
-            !PathGenerator::FindVesselRandomPoint(vessel.query.get(), filter, FromDetour(pointA), SURFACE_RADIUS, b,
+        // The pair's start is Detour's own draw over the whole deck. Detour refuses a point it drew on a polygon's
+        // border (its height lookup finds no triangle under it: 1 of 5,400 draws). That draw is the probe's and says
+        // nothing of the deck: it is counted and fails no vessel. The pair's end is the core's deck place around the
+        // start: a start without one fails the vessel.
+        if (dtStatusFailed(vessel.query->findRandomPoint(&filter, ProbeRandom, &refA, pointA)) || !refA)
+        {
+            ++noStartPoint;
+            continue;
+        }
+        if (!PathGenerator::FindVesselRandomPoint(vessel.query.get(), filter, FromDetour(pointA), SURFACE_RADIUS, b,
                                                   ProbeRandom))
         {
             ++noRandomPoint;
@@ -543,9 +586,11 @@ bool ProbeRandomPairs(std::uint32_t displayId, Request const& request, dtQueryFi
     bool const pass = haveAnchor && !same.badPairs && off.noPath == off.pairs && !noRandomPoint;
     lines.push_back(Acore::StringFormat(
         "{}{:05}: {} surfaces, {} polygons; same surface {} | across surfaces {} | "
-        "off the deck: {}{} | {}",
+        "off the deck: {}{}{} | {}",
         PREFIX, displayId, vessel.surfaces.size(), vessel.tile->header->polyCount, CountsText(same), CountsText(cross),
         offText, noRandomPoint ? Acore::StringFormat(" | {} draws without a point", noRandomPoint) : std::string(),
+        noStartPoint ? Acore::StringFormat(" | {} pairs without a start (Detour's draw, not judged)", noStartPoint)
+                     : std::string(),
         pass ? "PASS" : "FAIL"));
     for (std::size_t i = 0; i < vessel.surfaces.size(); ++i)
     {
