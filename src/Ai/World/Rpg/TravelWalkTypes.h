@@ -66,7 +66,7 @@ enum class Probe : std::uint8_t
     Walk,      // a real path to the walk's end: the bot walks its points
     PathType,  // refused: the search's answer the judge does not carry (GoTo::ProbeCarried; WT64i), or a way that
                // ends farther than arriveYards (the waypoint's reach) from the walk's end (pathing PA115b)
-    Fragment   // refused: an end lies on a navmesh fragment, which no path leaves (WT64i: no path call)
+    Fragment   // refused: no floor the goal walk arrives on within the goal's reach (the stand rule; no path call)
 };
 
 // Why a refused probe's search fell short of the walk's end (pathing PA4; TravelWalk::SearchWhy); None where the

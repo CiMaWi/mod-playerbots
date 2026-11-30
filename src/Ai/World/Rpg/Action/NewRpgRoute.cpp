@@ -189,8 +189,8 @@ bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
 // is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: one
 // search, the order's own call to the walk's end, judged as the order; pathing PA115b). A walk to a point
 // on an unloaded tile, or on a map without a navmesh, is not probed (the follower's judged order to the waypoint
-// itself); one with an end on a navmesh fragment (NavMeshSnap::IsFragment), which no path leaves, is refused (WT64i,
-// WT.59).
+// itself); the trip's goal walk is refused as fragment when the stand rule finds no floor the walk arrives on within
+// the goal's reach (WT64i, PA.16 item 2), and any other end is the search's to judge (pathing PA115b).
 // Walked: target becomes the probed point to order next. False: the navmesh refused it. tripId: the trip's id
 bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelRoute::Point const& at,
                      TravelRoute::Point& target)
@@ -208,8 +208,8 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
     if (!piece.For(trip.legIdx, trip.next))
     {
         // The trip's goal walk ends at the stand point around the goal (pathing PA47, PA.16): the rule, asked with
-        // the goal's reach, gives a point on joined floor and the walk is probed to it; a goal on a closed piece
-        // refuses the walk only when the rule found no joined floor there (TravelWalk::LastWalkEnd)
+        // the goal's reach, gives a point on the floor the walk arrives on (its start's piece) and the walk is probed
+        // to it; with no such floor in the goal's reach the walk is refused as fragment (TravelWalk::LastWalkEnd)
         bool const goal = trip.legIdx + 1 == trip.legs.size() && trip.next + 1 == trip.waypoints.size();
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
@@ -218,7 +218,7 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         if (goal && endLoaded)
         {
             // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place), and a point
-            // the piece's start leads to (G350; none reached: a joined point, the rule's mark, G353)
+            // on the piece the walk's start stands on (PA.16 item 2)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
             std::array<float, 3> const start{at.x, at.y, at.z};
             stand = NavMeshSnap::StandPoint(bot->GetMap(), place, bot->GetPhaseMask(),
@@ -230,14 +230,11 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
             NewRpgInternal::ClaimStand(bot, stand.x, stand.y, stand.z, now);
         TravelWalk::GoalEnd const end = TravelWalk::LastWalkEnd(
             goal, standFound,
-            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment,
-            !(goal && standFound) && endLoaded && NavMeshSnap::IsFragment(bot->GetMap(), to.at.x, to.at.y, to.at.z));
+            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment);
         TravelRoute::Point const aim = end.atStand ? TravelRoute::Point{to.at.mapId, stand.x, stand.y, stand.z} : to.at;
-        bool const fragment =
-            (NavTileLoaded(bot, at) && NavMeshSnap::IsFragment(bot->GetMap(), at.x, at.y, at.z)) || end.fragment;
         float const reach =
             end.atStand ? std::max(TravelWalk::REACH_YARDS, goalReach - TravelRoute::Distance(aim, to.at)) : goalReach;
-        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, fragment, NavTileLoaded(bot, at) && endLoaded);
+        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, end.fragment, NavTileLoaded(bot, at) && endLoaded);
         piece.standEnd = end.atStand;
         piece.end = {aim.x, aim.y, aim.z};
         // Not probed: a trip row says why (WT70g, the night checks count such walks and how their trips end); no

@@ -21,8 +21,8 @@
 // end (pathing PA115b, PA.23: for a bot the corner search, a way of any length or no way and why), judged as the
 // follower's order there (GoTo::ProbeCarried, one reader of the engine's answer) and done where the follower stops
 // ordering (the waypoint's reach); the bot walks the points probed (PieceTarget), and a refused walk fails its leg at
-// once (TravelLegs::FailReason::NoWalk), so that the replan leaves it out. A walk with an end on a navmesh fragment is
-// refused without a call (StartPiece).
+// once (TravelLegs::FailReason::NoWalk), so that the replan leaves it out. A goal walk with no floor the walk arrives
+// on within the goal's reach (the stand rule's fragment) is refused without a call (StartPiece).
 
 #include <cmath>
 #include <cstddef>
@@ -355,8 +355,8 @@ PieceWalk ProbePiece(From const& from, To const& to, float arriveYards, Step con
     return piece;
 }
 
-// A walk off the graph as the bot starts it (WT64i, WT.59): an end on a navmesh fragment (a connected piece of a few
-// polygons, which no path leaves) is refused at once, without a path call (Fragment: not walked another way); an end
+// A walk off the graph as the bot starts it (WT64i, WT.59): a goal with no floor the walk arrives on within its reach
+// (the stand rule's fragment, LastWalkEnd) is refused at once, without a path call (Fragment); an end
 // on an unloaded tile or a map without a navmesh is not probed (None: the follower orders the waypoint itself, judged
 // by its order); else the probe, done within arriveYards of `to`
 template <class From, class To, class Step, class Accepts>
@@ -373,22 +373,20 @@ PieceWalk StartPiece(bool fragment, bool tilesLoaded, From const& from, To const
 }
 
 // Where a trip's last walk ends (pathing PA47, PA.16): at the stand point the rule found around the trip's goal, which
-// lies on joined floor; the goal's own spot on a closed piece refuses the walk (StartPiece's fragment) only when the
-// rule found no joined floor within the goal's reach. Any other walk, or a goal the rule found nothing for (no polygon,
-// no tile), keeps its end and its end's own test
+// lies on the floor the walk arrives on; the walk is refused (StartPiece's fragment) when the rule found no such floor
+// within the goal's reach. Any other walk, or a goal the rule found nothing for (no polygon, no tile), keeps its end,
+// and the search judges it (no end is refused by its piece's size: PA.16 item 2, PA115b)
 struct GoalEnd
 {
     bool atStand{false};
     bool fragment{false};
 };
 
-inline GoalEnd LastWalkEnd(bool isGoal, bool standFound, bool standFragment, bool endOnFragment)
+inline GoalEnd LastWalkEnd(bool isGoal, bool standFound, bool standFragment)
 {
     if (isGoal && standFound)
         return {true, false};
-    if (isGoal && standFragment)
-        return {false, true};
-    return {false, endOnFragment};
+    return {false, isGoal && standFragment};
 }
 
 // The order on a probed walk: the furthest probed point within LOOKAHEAD_YARDS of the bot past the one it reached (as

@@ -12,7 +12,8 @@
 //   through to the report).
 // - Writes <LogsDir>/route-check-targets-<time>.tsv, one row per usable input row in input order (columns and result
 //   words: RouteCheckTargetsRules.h; the stand point is NavMeshSnap::StandPoint under the bots' filter, the fragment
-//   column NavMeshSnap::IsFragment), a summary line and `# complete`.
+//   column the rule's word, asked without a walk: offline every floor point counts as joined, PA115b), a summary
+//   line and `# complete`.
 // Read only (SEC_GAMEMASTER); runs on the world thread in slices (it creates the grids it asks, as `route check
 // outdoor` does), so use it on a lab without bots. From a session the start is queued to the world thread.
 

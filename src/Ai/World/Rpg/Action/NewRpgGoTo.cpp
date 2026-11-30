@@ -190,12 +190,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         return ::GoTo::Answer::Failed;
     FreshWalk(walk);
     // The stand point (pathing PA.16, PA47), asked once per object and reach (GoTo::RepickStand): the rule's point
-    // between the least and the greatest distance, on joined floor, in sight and in front first, spread by bot, apart
-    // from the bots standing or headed there, and reached from the bot's floor (G350). No point: the approach ends with
-    // no_path, its row names the rule's word. A point the bot's floor is known to lead to is walked to and arrived at
-    // (StandRules::PointYards within ARRIVE_YARDS); where the mesh cannot tell (a taxi or a vessel carries the bot, no
-    // flood: NavMeshSnap::ReachedFrom) or the flood reached no joined point (the row's `unreached`, G353), the
-    // approach arrives within the band's reach of the target as before (StandRules::ArrivesOnPoint). Either way it
+    // between the least and the greatest distance, on joined floor (the piece the bot's walk arrives on, at any size:
+    // PA.16 item 2), in sight and in front first, spread by bot, apart from the bots standing or headed there. No
+    // point: the approach ends with no_path, its row names the rule's word. A point on the bot's floor is walked to
+    // and arrived at (StandRules::PointYards within ARRIVE_YARDS); where the mesh cannot tell (a taxi or a vessel
+    // carries the bot, no polygon under it: NavMeshSnap::WalkFloor), the approach arrives within the band's reach of
+    // the target. Either way it
     // answers There only where the core's own check passes from the bot, on its point's floor (StandRules::Arrive,
     // PA96): off its point the bot walks on to it, on it the approach ends no_path (row `stand none short`)
     if (::GoTo::RepickStand(walk.object == guid, walk.reach, distance, object->GetExactDist(walk.anchor)))
@@ -230,7 +230,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.point = WorldPosition(object->GetMapId(), stand.x, stand.y, stand.z);
         walk.reach = distance;
         walk.standReach = StandRules::CentreReach(target);
-        walk.atPoint = StandRules::ArrivesOnPoint(stand.answer, stand.reachKnown);
+        walk.atPoint = stand.floorKnown;
     }
     WorldPosition const anchor = walk.anchor;
     WorldPosition const point = walk.point;
