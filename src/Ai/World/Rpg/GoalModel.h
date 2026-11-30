@@ -334,12 +334,14 @@ struct Model
     float runSpeed{Circuit::DEFAULT_RUN_SPEED};
 };
 
-// The circuit's weights from the traits and the need factor; set them on the CircuitContext before PlanCircuit
+// The circuit's and the route's weights from the traits; set them on the CircuitContext before PlanCircuit. A copper
+// counts at the band's fixed exchange, never the need factor: a quest's worth does not depend on what the bot owns
+// (questing-3 QT.9); being short of money acts through the goal model's options about money
 inline CircuitWeights CircuitWeightsFor(Model const& model)
 {
     CircuitWeights weights;
     weights.xp = 1.0f;
-    weights.copper = model.need.factor;
+    weights.copper = model.need.exchange;
     weights.thoroughness = Factor(model.weights.thoroughness, THOROUGH_CIRCUIT_SPAN);
     weights.caution = model.cautionWeight;
     return weights;

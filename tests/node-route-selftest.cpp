@@ -2002,6 +2002,7 @@ void ListedChoices()
         quests.push_back(quest);
         log.push_back({quest.id, 0, {}});
     }
+    quests[1].xpBase = 1000;  // QT26: its money counts at most a quarter of its XP, so it stays among the five
     quests[1].copperReward = 2000;
     quests[2].nextInChain = 180;
     quests[2].xpBase = 1200;

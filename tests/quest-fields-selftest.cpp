@@ -617,8 +617,8 @@ void ChainWorth()
 }
 
 // QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
-// may lift an orange quest above an equal green one; it adds at most 1 - the side colour share of the quest's own worth
-// as a yellow quest, so no gain lifts an orange quest above an equal yellow one
+// may lift an orange quest above an equal green one. Questing-3 QT.13: it adds at most the quest's own base by its
+// colour, so an upgrade at most doubles a quest and an orange quest with one reaches 0.6 of an equal yellow one
 void UpgradeWorth()
 {
     QuestIndex index;
@@ -631,35 +631,40 @@ void UpgradeWorth()
     // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
     index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
     constexpr std::uint32_t COPPER = 3000;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}, {88, COPPER}};
+    constexpr std::uint32_t SMALL = 300;  // below every cap here
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const smallUpgrades = {{87, SMALL}, {88, SMALL}};
     Pricing plain;
     plain.level = 10;
     Pricing pricing = plain;
     pricing.upgrades = upgrades;
-    float const item = static_cast<float>(COPPER) * pricing.weights.copper;
-    auto const atLeast = [](float a, float b) { return a >= b - 1e-4f * std::max(1.0f, std::fabs(b)); };
+    Pricing small = plain;
+    small.upgrades = smallUpgrades;
+    float const item = static_cast<float>(SMALL) * pricing.weights.copper;
     auto const worth = [&index](std::uint32_t id, Pricing const& with)
     { return QuestWorth(*index.Find(id), with, index); };
-    float const cap = 1.0f - Take::SIDE_COLOUR_SHARE;
     Check(Near(worth(86, pricing), worth(86, plain)) &&
-              Near(worth(87, pricing) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
-              Near(worth(88, pricing) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
-          "QS5: an upgrade adds its copper at the copper weight, by the quest's colour, the same for orange quests of "
-          "two levels (no level factor); a quest without one is unchanged");
-    Check(item > cap * worth(85, plain) && Near(worth(85, pricing), (1.0f + cap) * worth(85, plain)),
-          "QS5: a yellow quest's upgrade adds at most 1 - the side colour share of its own worth");
-    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, pricing),
+              Near(worth(87, small) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, small) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
+          "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
+          "orange quests of two levels (no level factor); a quest without one is unchanged");
+    Check(static_cast<float>(COPPER) * pricing.weights.copper > worth(85, plain) &&
+              Near(worth(85, pricing), 2.0f * worth(85, plain)),
+          "QT26: a yellow quest's upgrade adds at most its own worth again (twice the plain worth)");
+    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, plain),
           "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
-    // A very large gain: the orange quest rises to its own size as a yellow quest and no further, so it stays below
-    // (88: two levels above, a smaller size) or at (86 as orange's size) an equal yellow quest
+    // A very large gain: the orange quest rises to twice its own worth, 0.6 of a yellow quest of its size, and stays
+    // below an equal yellow quest (86, 85 without its upgrade)
     Pricing huge = plain;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
     huge.upgrades = hugeUpgrades;
     float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
-    Check(Near(worth(87, huge), orangeSize) && atLeast(worth(85, plain), worth(87, huge)) &&
-              atLeast(worth(86, plain), worth(88, huge)),
-          "QS5: an orange quest's upgrade, however large, lifts it to a yellow quest of its size and not above an "
-          "equal yellow quest");
+    Check(Near(worth(87, huge), 2.0f * worth(87, plain)) &&
+              Near(worth(87, huge), 2.0f * Take::SIDE_COLOUR_SHARE * orangeSize) &&
+              Near(worth(88, huge), 2.0f * worth(88, plain)) && worth(87, huge) < worth(85, plain) &&
+              worth(88, huge) < worth(86, plain),
+          "QT26: an orange quest's upgrade, however large, lifts it to twice its own worth (0.6 of a yellow quest of "
+          "its size) and below an equal yellow quest");
 }
 
 // The log's needs by kind: a refused quest gives no need; a ready quest is a hand-in at its ender

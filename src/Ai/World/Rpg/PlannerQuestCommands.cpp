@@ -1761,10 +1761,10 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         handler->PSendSysMessage("GOALS {} left out: {}", player->GetName(), leftOut.empty() ? "none" : leftOut);
     }
     // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
-    // copper weight the need factor gives; without the class bonus)
+    // copper weight of the band's exchange, as CircuitWeightsFor gives it; without the class bonus)
     CircuitWeights weights;
     weights.xp = 1.0f;
-    weights.copper = plan.ranked.need.factor;
+    weights.copper = plan.ranked.need.exchange;
     QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
     with.upgrades = snapshot.upgrades;
