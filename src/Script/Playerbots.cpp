@@ -55,6 +55,8 @@
 #include "NaturalCast.h"
 #include "NaturalTrace.h"
 #include "PathGenerator.h"
+#include "CornerSearchTally.h"
+#include "TestOrders.h"
 #include "PerfMonitor.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
@@ -101,6 +103,42 @@ void RecordCalculatePath(uint32 microseconds)
 
     if (data)
         data->Record(microseconds);
+}
+
+// PathGenerator::CornerSearchHook: every corner search (pathing PA115a), on the caller's thread. The thread's tally
+// and a test's corner walk count it always; while the monitor is on it is two rows: "CornerPath::FindPath" (samples =
+// searches, their time) and "CornerPath::FindPath nodes" (the same samples; the nodes made stand where a row has its
+// microseconds).
+void RecordCornerSearch(PathGenerator::CornerSearch const& search)
+{
+    CornerSearchTally::Tally& tally = CornerSearchTally::OfThread();
+    ++tally.searches;
+    tally.nodes += search.nodes;
+    tally.lastStatus = search.status;
+    tally.lastMicroseconds = search.microseconds;
+    if (search.source)
+        TravelOrders::CountCornerSearch(search.source->GetGUID().GetRawValue(), search.status, search.nodes,
+                                        search.microseconds, search.mapYards);
+
+    if (!PerfMonitor::IsEnabled())
+        return;
+
+    static std::atomic<PerformanceData*> timeRow{nullptr};
+    static std::atomic<PerformanceData*> nodeRow{nullptr};
+    auto const row = [](std::atomic<PerformanceData*>& kept, char const* name)
+    {
+        PerformanceData* data = kept.load(std::memory_order_acquire);
+        if (!data)
+        {
+            data = PerfMonitor::instance().acquire(PERF_MON_TOTAL, name);
+            kept.store(data, std::memory_order_release);
+        }
+        return data;
+    };
+    if (PerformanceData* data = row(timeRow, "CornerPath::FindPath"))
+        data->Record(search.microseconds);
+    if (PerformanceData* data = row(nodeRow, "CornerPath::FindPath nodes"))
+        data->Record(search.nodes);
 }
 }  // namespace
 
@@ -705,6 +743,7 @@ public:
 
         sPlayerbotAIConfig.Initialize();
         PathGenerator::CalculatePathTimeHook = &RecordCalculatePath;
+        PathGenerator::CornerSearchHook = &RecordCornerSearch;
         RegisterBotLinkCensus();
         // The stores' forgets of a deleted bot (BotStores::Delete), in order; the roster's comes last (OnStartup)
         BotStores::RegisterForget("random bots", [](uint32 guid) { sRandomPlayerbotMgr.ForgetBot(guid); });

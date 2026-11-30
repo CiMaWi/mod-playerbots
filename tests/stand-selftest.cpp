@@ -243,40 +243,30 @@ void SideOrder(Rule const& rule, Counts& counts)
     counts.Check(SideOf(faceless, -3.0f, 0.0f) == Side::Front, "g: a target with no facing has no back");
 }
 
-// j) G350, Stormwind's bank: joined floor 1.8-2.0 yd in front of the banker that the bot's floor does not lead to (the
-// counter's own piece, its path ends 3.1 yd out), the hall floor 3.2-3.8 yd out that it does: every bot takes the hall
-// floor; nothing reached is `unreached`, whatever is joined
+// j) G350, Stormwind's bank: the floor 1.8-2.0 yd in front of the banker is the counter's own piece, not the one the
+// bot's walk arrives on (PA.16 item 2, PA115b: the engine's pieces), the hall floor 3.2-3.8 yd out is: every bot takes
+// the hall floor, whatever the counter piece's size
 void Unreachable(Rule const& rule, Counts& counts)
 {
     Target const target = Creature(rule, 1.5f);
     std::vector<Candidate> candidates;
     for (int i = 0; i < 9; ++i)
-    {
         candidates.push_back(
-            Polar(-40.0f + 10.0f * static_cast<float>(i), 1.8f + 0.025f * static_cast<float>(i), 0.0f));
-        candidates.back().reachable = false;
-    }
+            Polar(-40.0f + 10.0f * static_cast<float>(i), 1.8f + 0.025f * static_cast<float>(i), 0.0f, false));
     for (int i = 0; i < 5; ++i)
         candidates.push_back(Polar(-20.0f + 10.0f * static_cast<float>(i), 3.2f + 0.15f * static_cast<float>(i), 0.0f));
     bool hall = true;
     for (std::uint64_t key = 0; key < KEYS; ++key)
     {
         Answer const answer = rule.pick(target, candidates, key);
-        hall = hall && answer.why == Why::Found && candidates[answer.index].reachable && answer.yards >= 3.2f;
+        hall = hall && answer.why == Why::Found && candidates[answer.index].joined && answer.yards >= 3.2f;
     }
-    counts.Check(hall, "j: a joined point the bot's floor does not lead to is no stand point, for every bot");
-    std::vector<Candidate> none = candidates;
-    for (Candidate& c : none)
-        c.reachable = false;
-    Answer const unreached = rule.pick(target, none, 0);
-    counts.Check(unreached.why == Why::Found && !unreached.reached && std::string(RowReason(unreached)) == "unreached",
-                 "j: joined points none reached: a joined point, marked unreached");
+    counts.Check(hall, "j: a point on another piece than the bot's walk arrives on is no stand point, for every bot");
 }
 
-// k) G353, Ironforge's bank (banker 5099, the bot 19.5 yd off in front): the joined floor's only way to the band is
-// 130-150 yd long and runs 35-40 yd from the flood circle's centre (radius 27.8), so the flood reaches none of the
-// band's joined points; the closed piece behind the counter is not joined. Every bot still takes a joined front
-// point, marked unreached, and arrives within the band's reach (no bot left where it cannot act, PA.12)
+// k) G353, Ironforge's bank (banker 5099, the bot 19.5 yd off in front): the bot's floor reaches the band only by a
+// way 130-150 yd long, which the old flood's circle cut; the pieces table has no bound, so the band's front floor is
+// joined and the closed piece behind the counter is not. Every bot takes a joined front point, its row `ok`
 void WindingWay(Rule const& rule, Counts& counts)
 {
     Target const target = Creature(rule, 1.5f);
@@ -285,25 +275,15 @@ void WindingWay(Rule const& rule, Counts& counts)
         candidates.push_back(Polar(-30.0f + 20.0f * static_cast<float>(i), 1.6f, 0.9f, false));
     for (int ring = 0; ring < 5; ++ring)
         for (int i = 0; i < 5; ++i)
-        {
             candidates.push_back(Polar(-40.0f + 20.0f * static_cast<float>(i), 3.5f + static_cast<float>(ring), 0.1f));
-            candidates.back().reachable = false;
-        }
     bool served = true;
     for (std::uint64_t key = 0; key < KEYS; ++key)
     {
         Answer const answer = rule.pick(target, candidates, key);
         served = served && answer.why == Why::Found && candidates[answer.index].joined && answer.side == Side::Front &&
-                 !answer.reached && std::string(RowReason(answer)) == "unreached" && !ArrivesOnPoint(answer, true);
+                 std::string(RowReason(answer)) == "ok";
     }
-    counts.Check(served, "k: a winding way the flood cut: a joined front point, marked, arrived at within the band");
-    std::vector<Candidate> one = candidates;
-    std::size_t const straight = 4 + 2;  // 3.5 yd straight in front
-    one[straight].reachable = true;
-    Answer const answer = rule.pick(target, one, 0);
-    counts.Check(answer.why == Why::Found && answer.index == straight && answer.reached &&
-                     ArrivesOnPoint(answer, true) && !ArrivesOnPoint(answer, false),
-                 "k: one point reached: it is taken and arrived on; an unread flood arrives within the band");
+    counts.Check(served, "k: a winding way to the band: a joined front point, its row ok, for every bot");
 }
 
 // h) A mailbox is served from up to 10 yd (less the margin)
@@ -463,30 +443,6 @@ Answer LosesSightFlag(Target const& target, std::vector<Candidate> const& candid
     return answer;
 }
 
-Answer IgnoresReached(Target const& target, std::vector<Candidate> const& candidates, std::uint64_t key)
-{
-    std::vector<Candidate> all = candidates;
-    for (Candidate& c : all)
-        c.reachable = true;
-    return Pick(target, all, key);
-}
-
-// PA47e's rule: no point when the flood reached none (G353's loss)
-Answer ReachedOrNothing(Target const& target, std::vector<Candidate> const& candidates, std::uint64_t key)
-{
-    Answer answer = Pick(target, candidates, key);
-    if (!answer.reached)
-        answer.why = Why::NoPoly;
-    return answer;
-}
-
-Answer ForgetsMark(Target const& target, std::vector<Candidate> const& candidates, std::uint64_t key)
-{
-    Answer answer = Pick(target, candidates, key);
-    answer.reached = true;
-    return answer;
-}
-
 float FixedReach(float, float) { return INTERACTION_YARDS; }
 
 float FixedObjectReach(std::uint32_t) { return INTERACTION_YARDS; }
@@ -550,14 +506,11 @@ void CoreArrival(Counts& counts)
     Target const banker = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
     counts.Check(std::fabs(banker.maxYards - 8.0f) < 0.001f && std::fabs(ReachYards(banker) - 8.5f) < 0.001f,
                  "core: the banker's band reaches 8.0, the core 8.5");
-    // The band: the upper floor around him (joined, the flood from below reaches none), the floor below reached and
-    // out of sight
+    // The band: the upper floor around him and the floor below, one piece by its stairs, both out of sight
     std::vector<Candidate> floors;
     for (int i = 0; i < 7; ++i)
-    {
-        floors.push_back(Polar(-30.0f + 10.0f * static_cast<float>(i), 3.0f + 0.3f * static_cast<float>(i), 0.1f));
-        floors.back().reachable = false;
-    }
+        floors.push_back(
+            Polar(-30.0f + 10.0f * static_cast<float>(i), 3.0f + 0.3f * static_cast<float>(i), 0.1f, true, false));
     for (int i = 0; i < 6; ++i)
         floors.push_back(Polar(60.0f * static_cast<float>(i), 1.0f + 0.2f * static_cast<float>(i), -7.6f, true, false));
     bool upper = Floored(banker, floors);
@@ -565,12 +518,12 @@ void CoreArrival(Counts& counts)
     for (std::uint64_t key = 0; key < KEYS; ++key)
     {
         Answer const answer = Pick(banker, floors, key);
-        upper = upper && answer.why == Why::Found && floors[answer.index].z > -1.0f && !answer.reached;
+        upper = upper && answer.why == Why::Found && floors[answer.index].z > -1.0f && !answer.inSight;
         Answer const old = PickOn(banker, floors, key, false);
         lower = lower || (old.why == Why::Found && floors[old.index].z < -7.0f);
     }
-    counts.Check(upper, "band: the floor below the banker is no stand point, for every bot (his own floor, unreached)");
-    counts.Check(lower, "mutant killed: the band in 3D only (a reached point on the floor below)");
+    counts.Check(upper, "band: the floor below the banker is no stand point, for every bot (his own floor)");
+    counts.Check(lower, "mutant killed: the band in 3D only (a point on the floor below)");
     std::vector<Candidate> ground;
     for (int i = 0; i < 8; ++i)
         ground.push_back(Polar(45.0f * static_cast<float>(i), 2.0f + 0.3f * static_cast<float>(i), 0.0f));
@@ -710,12 +663,6 @@ int main()
         {"mutant killed: out of sight not marked", {LosesSightFlag, RealCreatureReach, ObjectReach}},
         {"mutant killed: beside and behind ranked alike", {BesideLikeBehind, RealCreatureReach, ObjectReach}},
         {"mutant killed: the mailbox's reach at 5.5", {Pick, RealCreatureReach, FixedObjectReach}},
-        {"mutant killed: a point the bot's floor does not lead to taken (reachable ignored)",
-         {IgnoresReached, RealCreatureReach, ObjectReach}},
-        {"mutant killed: no point when the flood reached none (PA47e, G353)",
-         {ReachedOrNothing, RealCreatureReach, ObjectReach}},
-        {"mutant killed: a point the flood did not reach unmarked (arrived on, its row ok)",
-         {ForgetsMark, RealCreatureReach, ObjectReach}},
     };
     for (Mutant const& mutant : mutants)
     {

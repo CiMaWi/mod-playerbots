@@ -7,6 +7,7 @@
 #include "RouteCheckTargets.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -198,7 +199,24 @@ void CheckTarget(std::size_t index)
     {
         float const outer = StandRules::OuterYards(stand);
         EnsureGrids(map, target.x - outer, target.x + outer, target.y - outer, target.y + outer);
-        NavMeshSnap::Stand const found = NavMeshSnap::StandPoint(map, stand, phaseMask, {}, 0);
+        // The walk arrives from the graph (PA.16 item 2; pathing PA115b): the floor is joined that lies on the piece
+        // of the mesh the target's nearest graph node stands on. Without a graph, or with no polygon under that node
+        // (a deck's stop), every floor counts as before and the fragment column says 0
+        std::array<float, 3> from{};
+        bool arrives = false;
+        if (TravelGraph::Instance().IsReady())
+        {
+            std::vector<std::uint32_t> const nearest =
+                TravelGraph::Instance().NearestNodes(target.mapId, target.x, target.y, target.z, 1);
+            if (!nearest.empty())
+            {
+                TravelGraphNode const& at = TravelGraph::Instance().GetNode(nearest.front());
+                from = {at.x, at.y, at.z};
+                arrives = true;
+            }
+        }
+        NavMeshSnap::Stand const found =
+            NavMeshSnap::StandPoint(map, stand, phaseMask, {}, 0, arrives ? &from : nullptr);
         facts.tileKnown = found.result != NavMeshSnap::Result::Unknown;
         facts.stand = found.answer.why == StandRules::Why::Found || found.answer.why == StandRules::Why::Fragment;
         if (facts.tileKnown && facts.stand)
@@ -253,7 +271,8 @@ void Finish()
         out << "# route check targets (pathing plan PA8), " << stamp << ", targets from " << job.source
             << "; what a bot's typed approach finds at each target (map x y z reach), filter bots (ground or water, no "
                "magma, slime or steep ground): result stand (the stand rule's point, StandRules.h: sx sy sz, stand_yd "
-               "3D, side; fragment 1: no joined floor in the band, the closed piece's nearest point), steep_only (only "
+               "3D, side; fragment 1: no floor in the band on the piece of the mesh the nearest graph node stands "
+               "on, the band's nearest point), steep_only (only "
                "steep ground within max_yd), other_floor (a polygon within max_yd horizontally on another level), "
                "no_poly, no_tile (no answer: no navmesh, tile not loaded, instance map); node, node_yd: the nearest "
                "graph node from the stand point (the target when none), nodes5: the five nearest id:yd; max_yd: the "

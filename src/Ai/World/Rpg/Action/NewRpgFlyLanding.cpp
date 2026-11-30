@@ -119,7 +119,7 @@ TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint3
     {
         ++probes;
         TravelWalk::ProbePoint const from{point.x, point.y, point.z};
-        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, end, false, true);
+        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, end);
         TravelWalk::ProbePoint const last = answer.points.empty() ? from : answer.points.back();
         return answer.type == TravelWalk::PATH_NORMAL && TravelWalk::Distance(last, end) <= TravelLegs::WAYPOINT_YARDS;
     };

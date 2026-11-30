@@ -338,7 +338,7 @@ void CheckProbedLimit()
 
     // Only a Walk probe for the waypoint in hand widens the limit
     Trip other = probed(TravelWalk::Probe::Walk, 2);
-    Trip refused = probed(TravelWalk::Probe::Stall, 1);
+    Trip refused = probed(TravelWalk::Probe::PathType, 1);
     Trip none = probed(TravelWalk::Probe::None, 1);
     bool const notWidened = Step(other, At(from, 103000)).reason == FailReason::NoWalk &&
                             Step(refused, At(from, 103000)).reason == FailReason::NoWalk &&
@@ -419,7 +419,7 @@ void CheckRefusedEnd()
     using TravelWalk::ProbeWhy;
 
     FailedAttempts::Record record;
-    Trip trip = lastPiece(1, Probe::Steps, ProbeWhy::None);
+    Trip trip = lastPiece(1, Probe::PathType, ProbeWhy::None);
     Point const firstNode = trip.waypoints[trip.next - 1].at;
     Check(trip.waypoints.back().at.x == end.x && trip.waypoints[trip.next].node == TravelLegs::NO_NODE,
           "refused end: the route's last waypoint is the goal, off the graph");
@@ -427,7 +427,7 @@ void CheckRefusedEnd()
               Refused(record).AvoidsWalk(firstNode, end),
           "refused end: the first refusal replans; the record refuses that walk to the goal");
     // The replan's route ends at another last node, whose walk to the same goal is refused too
-    Trip replanned = lastPiece(2, Probe::Steps, ProbeWhy::None);
+    Trip replanned = lastPiece(2, Probe::PathType, ProbeWhy::None);
     trip.legs = replanned.legs;
     TravelLegs::StartLeg(trip, 0, 5000, NodeAt);
     trip.next = static_cast<std::uint32_t>(trip.waypoints.size() - 1);
@@ -442,8 +442,7 @@ void CheckRefusedEnd()
     // fragment ends (no probe line, 13-90 yd)
     bool atOnce = true;
     for (auto const& [probe, why] :
-         {std::pair{Probe::Fragment, ProbeWhy::None}, std::pair{Probe::PathType, ProbeWhy::NoEnd},
-          std::pair{Probe::Steps, ProbeWhy::NoEnd}})
+         {std::pair{Probe::Fragment, ProbeWhy::None}, std::pair{Probe::PathType, ProbeWhy::NoEnd}})
     {
         Trip hopeless = lastPiece(1, probe, why);
         atOnce = atOnce && TravelLegs::AfterFailure(hopeless, FailReason::NoWalk) == Recovery::Abort;
@@ -471,7 +470,7 @@ void CheckRefusedEnd()
           "refused end: the same end refused no_join again ends the trip");
 
     // A refused walk that is not to the trip's end replans each time: the start walk, a walk leg before another leg
-    Trip start = lastPiece(1, Probe::Steps, ProbeWhy::NoJoin);
+    Trip start = lastPiece(1, Probe::PathType, ProbeWhy::NoJoin);
     start.next = 1;
     start.piece.next = 1;
     bool const startReplans = TravelLegs::AfterFailure(start, FailReason::NoWalk) == Recovery::Replan &&
@@ -483,7 +482,7 @@ void CheckRefusedEnd()
                                 TravelLegs::AfterFailure(notLast, FailReason::NoWalk) == Recovery::Replan;
     Check(startReplans && notLastReplans, "refused end: a refused walk not to the trip's end replans as before");
     // Another failure at the end (a timeout of the last link, stuck) is no refusal of it
-    Trip timedOut = lastPiece(1, Probe::Steps, ProbeWhy::NoJoin);
+    Trip timedOut = lastPiece(1, Probe::PathType, ProbeWhy::NoJoin);
     Check(TravelLegs::AfterFailure(timedOut, FailReason::Timeout) == Recovery::Replan &&
               TravelLegs::AfterFailure(timedOut, FailReason::Timeout) == Recovery::Replan,
           "refused end: a timeout at the end replans as before");

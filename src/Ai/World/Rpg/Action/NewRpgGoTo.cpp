@@ -191,12 +191,12 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         return ::GoTo::Answer::Failed;
     FreshWalk(walk);
     // The stand point (pathing PA.16, PA47), asked once per object and reach (GoTo::RepickStand): the rule's point
-    // between the least and the greatest distance, on joined floor, in sight and in front first, spread by bot, apart
-    // from the bots standing or headed there, and reached from the bot's floor (G350). No point: the approach ends with
-    // no_path, its row names the rule's word. A point the bot's floor is known to lead to is walked to and arrived at
-    // (StandRules::PointYards within ARRIVE_YARDS); where the mesh cannot tell (a taxi or a vessel carries the bot, no
-    // flood: NavMeshSnap::ReachedFrom) or the flood reached no joined point (the row's `unreached`, G353), the
-    // approach arrives within the band's reach of the target as before (StandRules::ArrivesOnPoint). Either way it
+    // between the least and the greatest distance, on joined floor (the piece the bot's walk arrives on, at any size:
+    // PA.16 item 2), in sight and in front first, spread by bot, apart from the bots standing or headed there. No
+    // point: the approach ends with no_path, its row names the rule's word. A point on the bot's floor is walked to
+    // and arrived at (StandRules::PointYards within ARRIVE_YARDS); where the mesh cannot tell (a taxi or a vessel
+    // carries the bot, no polygon under it: NavMeshSnap::WalkFloor), the approach arrives within the band's reach of
+    // the target. Either way it
     // answers There only where the core's own check passes from the bot, on its point's floor (StandRules::Arrive,
     // PA96): off its point the bot walks on to it, on it the approach ends no_path (row `stand none short`). The
     // caller's avoided points count as occupants (QS29: a quest use refused there for sight)
@@ -235,7 +235,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.point = WorldPosition(object->GetMapId(), stand.x, stand.y, stand.z);
         walk.reach = distance;
         walk.standReach = StandRules::CentreReach(target);
-        walk.atPoint = StandRules::ArrivesOnPoint(stand.answer, stand.reachKnown);
+        walk.atPoint = stand.floorKnown;
         walk.avoided = avoid.size();
     }
     WorldPosition const anchor = walk.anchor;
@@ -366,10 +366,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     }
     facts.moveStamp = walk.moveSeq;
 
-    // The judge: one path query, asked by step 4 alone and only for a new place or a changed move. An approach asks
-    // the walk probe's wide search (pathing PA5: one of 1,024 nodes ran out on last yards the mesh joins) and orders
-    // the furthest point of that path within the follower's lookahead (TravelWalk::OrderPoint), judged once more as the
-    // point move's own path of 1,024 nodes (GoTo::OrderCarried); a local piece asks and orders as before
+    // The judge: one path query, asked by step 4 alone and only for a new place or a changed move: one search (pathing
+    // PA5, PA115b). An approach orders the furthest point of that path within the follower's lookahead
+    // (TravelWalk::OrderPoint); a local piece asks and orders as before
     struct
     {
         float x, y, z;
@@ -378,13 +377,12 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     } order{};
     auto const judge = [&]
     {
-        bool const wide = TravelWalk::ApproachAsksWide(trips, bot->GetMap()->Instanceable());
         TravelWalk::ProbePoint const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         TravelWalk::ProbePoint const to{target.GetPositionX(), target.GetPositionY(), target.GetPositionZ()};
-        // Count and time of the wide judges (pathing PA5), as Travel::WalkProbe's
-        PerfMonitorScope scope(
-            wide && PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::ApproachJudge") : nullptr);
-        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, to, false, wide);
+        // Count and time of the judges, one search each (pathing PA5, PA115b; until PA115b the wide ones only)
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::ApproachJudge")
+                                                        : nullptr);
+        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, to);
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);
@@ -400,23 +398,17 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             order.y = cut.y;
             order.z = cut.z;
         }
-        // The point move's own path (wide only: a local piece's move asks the judged call again)
-        char const* refusedBy = "judged path";
-        bool byMove = false;
-        if (carried && wide && answer.points.size() >= 2)
+        // An approach orders the furthest point of the judged way within the follower's lookahead
+        // (TravelWalk::OrderPoint). The judged call is the point move's own (one search, pathing PA115b; until then a
+        // second judge asked the point move's path of 1,024 nodes)
+        char const* const refusedBy = "judged path";
+        if (carried && !trips && answer.points.size() >= 2)
         {
-            std::uint32_t const index = TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS);
-            TravelWalk::ProbePoint const point = answer.points[index];
-            bool const toEnd = index + 1 == answer.points.size();
-            PathGenerator move(bot);
-            move.CalculatePath(point.x, point.y, point.z);
-            G3D::Vector3 const& moved = move.GetActualEndPosition();
-            order = {point.x, point.y, point.z, static_cast<uint32>(move.GetPathType()),
-                     MeshMove::LastStep(move.GetPath())};
-            carried = ::GoTo::OrderCarried(order.type, order.lastStep, toEnd, TravelWalk::Distance(moved, point),
-                                           yardsTo(moved.x, moved.y, moved.z), reach);
-            refusedBy = "point move's path";
-            byMove = true;
+            TravelWalk::ProbePoint const point =
+                answer.points[TravelWalk::OrderPoint(answer.points, TravelWalk::LOOKAHEAD_YARDS)];
+            order.x = point.x;
+            order.y = point.y;
+            order.z = point.z;
         }
         // The judge's refusal with its inputs (debug level), as the follower's "refused by the navmesh" line: the
         // place is near and a trip is asked instead, or the approach ends; then the search's reason word (PA4's) and
@@ -427,18 +419,17 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip,
                                TravelWalk::RefusalChoice(trips ? TravelWalk::RefusalCaller::LocalPiece
                                                                : TravelWalk::RefusalCaller::Approach),
-                               byMove ? TravelWalk::MovePathRefusalReason()
-                                      : TravelWalk::RefusalReason(TravelWalk::Probe::PathType, answer.why),
+                               TravelWalk::RefusalReason(TravelWalk::Probe::PathType, answer.why),
                                TravelWalk::Distance(from, to), {{"to_x", to.x}, {"to_y", to.y}, {"steps", 0.0f}}, 0);
             LOG_DEBUG("playerbots",
                       "[Route] {} {} to ({:.1f}, {:.1f}, {:.1f}) {:.0f} yd, reach {:.1f}: type 0x{:x}, last step "
-                      "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from the place: not carried; {} search {}, {} "
+                      "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from the place: not carried; search {}, {} "
                       "points; refused by the {} (type 0x{:x}, last step {:.1f} yd); asked from ({:.1f}, {:.1f}, "
                       "{:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
                       bot->GetName(), trips ? "local piece" : "approach", place.GetPositionX(), place.GetPositionY(),
                       place.GetPositionZ(), facts.yards, reach, answer.type, lastStep, end.x, end.y, end.z, endYards,
-                      wide ? "wide" : "plain", TravelWalk::WhyWord(answer.why), answer.points.size(), refusedBy,
-                      order.type, order.lastStep, from.x, from.y, from.z, to.x, to.y, to.z);
+                      TravelWalk::WhyWord(answer.why), answer.points.size(), refusedBy, order.type, order.lastStep,
+                      from.x, from.y, from.z, to.x, to.y, to.z);
         }
         return carried;
     };

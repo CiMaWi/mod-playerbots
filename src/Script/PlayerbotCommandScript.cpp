@@ -264,6 +264,7 @@ public:
             {"status", TravelGraph::HandleStatusCommand, SEC_GAMEMASTER, Console::Yes},
             {"selftest", TravelGraph::HandleSelftestCommand, SEC_GAMEMASTER, Console::Yes},
             {"go", HandleRouteGoCommand, SEC_GAMEMASTER, Console::Yes},
+            {"corner", HandleRouteCornerCommand, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleRouteStopCommand, SEC_GAMEMASTER, Console::Yes},
             {"transport", HandleRouteTransportCommand, SEC_GAMEMASTER, Console::Yes},
             {"hold", HandleRouteHoldCommand, SEC_GAMEMASTER, Console::Yes},
@@ -585,6 +586,26 @@ public:
                                  target.GetName(), order.place, dest->mapId, dest->x, dest->y, dest->z,
                                  target.GetName(), order.place);
         TravelOrders::Post(botAI, std::move(order));
+        return true;
+    }
+
+    // `playerbots route corner <bot> <x,y,z,map>` (tests, pathing PA115a): one engine point move with a path from
+    // where the bot stands; its outcome is the bot's Travel rows corner:order|noway|arrived|stopped (TestOrders.h)
+    static bool HandleRouteCornerCommand(ChatHandler* handler, PlayerIdentifier target, Tail place)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        std::optional<TravelRoute::Point> const dest = TravelPlaces::Resolve(std::string(place));
+        if (!dest || dest->mapId != botAI->GetBot()->GetMapId())
+        {
+            handler->SendErrorMessage("Usage: .playerbots route corner <bot> <x,y,z,map>, a point on the bot's map");
+            return false;
+        }
+
+        handler->PSendSysMessage("ROUTE corner: {} -> ({:.1f}, {:.1f}, {:.1f}) ordered; see [Route] {} corner",
+                                 target.GetName(), dest->x, dest->y, dest->z, target.GetName());
+        TravelOrders::PostCornerWalk(botAI, dest->x, dest->y, dest->z);
         return true;
     }
 

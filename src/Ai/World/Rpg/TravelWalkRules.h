@@ -17,18 +17,17 @@
 // NewRpgTravelAction feeds it on the bot's map thread (the route in NewRpgRoute.cpp, the judged order of
 // MoveFarToImpl in NewRpgTravelWalk.cpp); tests/travel-walk-selftest.cpp drives it with made-up links and answers.
 // The walks off the graph (WT56: the bot's start to its first node, the last node to the goal, a direct walk) are
-// probed on the navmesh once, when the bot starts them (ProbePiece): a chain of path calls, each from the last one's
-// end, each the follower's own call (OrderStep: the smooth path its order asks) judged as the follower's order to the
-// point the step asks (its aim: a corner on the way, or the walk's end; WT64i, WT.59: GoTo::ProbeCarried, one reader
-// of the engine's answer) and done where the follower stops ordering (the waypoint's reach); the bot walks the points
-// probed (PieceTarget), and a refused walk fails its leg at once (TravelLegs::FailReason::NoWalk), so that the replan
-// leaves it out. A walk with an end on a navmesh fragment is refused without a call (StartPiece).
+// probed on the navmesh once, when the bot starts them (ProbePiece): one search, the follower's own call to the walk's
+// end (pathing PA115b, PA.23: for a bot the corner search, a way of any length or no way and why), judged as the
+// follower's order there (GoTo::ProbeCarried, one reader of the engine's answer) and done where the follower stops
+// ordering (the waypoint's reach); the bot walks the points probed (PieceTarget), and a refused walk fails its leg at
+// once (TravelLegs::FailReason::NoWalk), so that the replan leaves it out. A goal walk with no floor the walk arrives
+// on within the goal's reach (the stand rule's fragment) is refused without a call (StartPiece).
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,10 +54,6 @@ constexpr float REACH_YARDS = 10.0f;  // a stored point counts as reached this c
 constexpr float HOP_STEP_YARDS = 5.0f;  // a path's last step longer than this is the engine's hop (smooth steps: 4 yd)
 constexpr float PROGRESS_YARDS = 2.0f;  // an order whose path end gains less on its point makes no progress
 constexpr std::uint8_t NO_PROGRESS_STRIKES = 3;  // orders without progress (or repeated) on one point: fallback
-constexpr std::uint8_t PROBE_STEPS = 10;         // steps a walk off the graph's probe makes at most (#2747)
-// The probed points the bot orders at most; then the walk's end. The smooth path's points lie 4 yd apart, so the
-// orders lie about SPACING_YARDS apart: 128 cover PROBE_STEPS steps aimed some 300 yd each (OrderStep)
-constexpr std::size_t PROBE_ORDERS = 128;
 
 enum class Verdict : std::uint8_t
 {
@@ -196,7 +191,9 @@ std::uint32_t Target(LinkWalk& walk, Points const& points, Bot const& bot, Far c
 // partial polygon path only (the core's PathGenerator::BuildPointPath); a NORMAL path's last step over the limit is a
 // smooth 4 yd step measured on steep or rough ground (WT64g-2: 23 refused orders with last steps of 5.0 to 6.0 yd and
 // none longer, against a median of 78 yd for the INCOMPLETE hops). Any other PathType bit (no path, a line, a
-// shortcut, an end far from a polygon) is a class of its own that outranks the hop
+// shortcut, an end far from a polygon) is a class of its own that outranks the hop. A bot's world path is the corner
+// search's (pathing PA115a), which is never INCOMPLETE and so has no hop; the test holds for Detour's answers (a
+// vessel's deck) until PA115d
 inline bool IsHop(std::uint32_t type, float lastStep)
 {
     return (type & PATH_INCOMPLETE) && !(type & ~(PATH_NORMAL | PATH_INCOMPLETE)) && lastStep > HOP_STEP_YARDS;
@@ -286,106 +283,23 @@ struct ProbeAnswer
     bool result{false};
     std::uint32_t type{0};
     std::vector<ProbePoint> points;
-    std::optional<ProbePoint> aim;  // the point the call asked (OrderStep); without one, the walk's end
 };
 
-// The probe of a walk from `from` to `to`: step(start, to) -> ProbeAnswer calls the engine; a chain of such calls, each
-// from the last one's end, as #2747's WorldPosition::getPathFromPath (a fresh path per step). accepts(answer, start,
-// aim) is the judge: each step as the follower's order from the step's start to the point the step asked, its aim
-// (GoTo::ProbeCarried, WT64i: GoTo::LegCarried, its class and its end; until WT64i the type flags of #2747, which let
-// an end far from a polygon, a shortcut and the engine's one-line partial answer through). A step aimed at a corner
-// on the way is judged, and its progress measured, against that corner (WT64i round 5: judged against the walk's end,
-// a winding walk whose first corners lead away from the end was refused, though the follower, ordering the probed
-// points within LOOKAHEAD_YARDS, walks it). Walk once a path ends within arriveYards of `to`, the waypoint's reach,
-// where the follower stops ordering it (WT64i round 4: the probe stopped within REACH_YARDS, and the follower ordered
-// the end again from a spot up to 10 yd short, where the engine answered its one line); refused at the first answer
-// the judge does not carry, gains under PROGRESS_YARDS on its aim or is the PROBE_STEPS-th short of the end. Refused
-// too (PathType) at a step that asked the walk's end itself and whose search fell short of it (no_join, nodes) and of
-// arriveYards: the next step would ask the same end from the point that search found nearest, and gain nothing (pathing
-// PA4c: with the wide pool each such step is a flood of up to 65,535 nodes; offline, on 2,449 pairs, the rule refuses
-// no walk; a step aimed at a corner on the way goes on, since a later step from there can reach the end). The
-// orders: the paths' points at least SPACING_YARDS apart, none within SPACING_YARDS / 2 of `to` (the follower orders
-// the walk's end itself), at most PROBE_ORDERS
-template <class From, class To, class Step, class Accepts>
-PieceWalk ProbePiece(From const& from, To const& to, float arriveYards, Step const& step, Accepts const& accepts)
-{
-    PieceWalk piece;
-    ProbePoint const end{to.x, to.y, to.z};
-    ProbePoint at{from.x, from.y, from.z};
-    ProbePoint kept = at;
-    // A refusal names the reason of its last step (AnswerWhy: a StepAnswer's why, none for a plain answer; pathing PA4)
-    ProbeWhy why = ProbeWhy::None;
-    while (piece.probe == Probe::None)
-    {
-        auto const answer = step(at, end);
-        ++piece.steps;
-        why = AnswerWhy(answer);  // found at the call by its argument (defined below, with StepAnswer)
-        ProbePoint const aim = answer.aim.value_or(end);
-        if (!accepts(answer, at, aim))
-        {
-            piece.probe = Probe::PathType;
-            break;
-        }
-        for (ProbePoint const& point : answer.points)
-        {
-            if (piece.orders.size() < PROBE_ORDERS && Distance(point, kept) >= SPACING_YARDS &&
-                Distance(point, end) >= SPACING_YARDS / 2.0f)
-            {
-                piece.orders.push_back(point);
-                kept = point;
-            }
-        }
-        ProbePoint const reached = answer.points.back();
-        bool const askedEnd = Distance(aim, end) < 0.1f;  // StepAim's aim is the end itself, or a corner on the way
-        if (Distance(reached, end) <= arriveYards)
-            piece.probe = Probe::Walk;
-        else if (askedEnd && (why == ProbeWhy::NoJoin || why == ProbeWhy::Nodes))
-            piece.probe = Probe::PathType;
-        else if (Distance(at, aim) - Distance(reached, aim) < PROGRESS_YARDS)
-            piece.probe = Probe::Stall;
-        else if (piece.steps >= PROBE_STEPS)
-            piece.probe = Probe::Steps;
-        at = reached;
-    }
-    if (piece.Refused())
-    {
-        piece.orders.clear();
-        piece.why = why;
-    }
-    return piece;
-}
+// Why a search fell short (pathing PA4): Detour's status details (DetourStatus.h), which the corner search sets too
+// (PathGenerator::CornerSearch); NewRpgTravelWalk.cpp checks them against the engine's
+constexpr std::uint32_t SEARCH_OUT_OF_NODES = 1u << 5;  // DT_OUT_OF_NODES: the search reached its node limit
+constexpr std::uint32_t SEARCH_PARTIAL = 1u << 6;       // DT_PARTIAL_RESULT: no way joins the start and the end
 
-// Where a probe step asks the smooth path: the walk's end, or, where the straight path's corners run longer than
-// aimYards, the last corner within that length (the first corner where already that one lies beyond)
-inline ProbePoint StepAim(ProbeAnswer const& corners, ProbePoint const& end, float aimYards)
+// One engine call's reason for falling short of its end, from its PathType and its search's status
+// (PathGenerator::GetSearchStatus): no floor polygon within 7 yd of an end, or no tile there, is a FARFROMPOLY bit (for
+// a bot, pathing PA115b; a map without a mesh answers the engine's straight line, PATH_NOT_USING_PATH: NoEnd); a
+// search at its node limit is Nodes, one that found no way joins the two NoJoin. None: the search found its way, or
+// none ran
+inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
 {
-    float along = 0.0f;
-    for (std::size_t i = 1; i < corners.points.size(); ++i)
-    {
-        along += Distance(corners.points[i - 1], corners.points[i]);
-        if (along > aimYards)
-            return corners.points[i > 1 ? i - 1 : i];
-    }
-    return end;
-}
-
-// Why a search fell short (pathing PA4): Detour's status details (DetourStatus.h); NewRpgTravelWalk.cpp checks them
-// against the engine's
-constexpr std::uint32_t SEARCH_OUT_OF_NODES = 1u << 5;  // DT_OUT_OF_NODES: the search used its whole node pool
-constexpr std::uint32_t SEARCH_PARTIAL = 1u << 6;       // DT_PARTIAL_RESULT: it ended short of the end's polygon
-
-// One engine call's reason for falling short of its end, from its PathType and its search's Detour status
-// (PathGenerator::GetSearchStatus): an end without a polygon in the engine's boxes gets the straight line
-// (PATH_NOT_USING_PATH; startPoly says which end lacks it), one over 7 yd from its polygon a FARFROMPOLY bit; a search
-// out of nodes is Nodes, one short of the end with nodes to spare spent the bot's piece of mesh (NoJoin). None: the
-// search reached the end's polygon, or none ran
-inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status, bool startPoly)
-{
-    if (type & PATH_NOT_USING_PATH)
-        return startPoly ? ProbeWhy::NoEnd : ProbeWhy::NoStart;
     if (type & PATH_FARFROMPOLY_START)
         return ProbeWhy::NoStart;
-    if (type & PATH_FARFROMPOLY_END)
+    if (type & (PATH_FARFROMPOLY_END | PATH_NOT_USING_PATH))
         return ProbeWhy::NoEnd;
     if (status & SEARCH_OUT_OF_NODES)
         return ProbeWhy::Nodes;
@@ -394,7 +308,7 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status, bool startPo
     return ProbeWhy::None;
 }
 
-// A probe step's answer with its reason (SearchWhy), as the engine's walk probe asks it; an answer without one
+// A probe's answer with its reason (SearchWhy), as the engine's walk probe asks it; an answer without one
 // (ProbeAnswer) names none
 struct StepAnswer : ProbeAnswer
 {
@@ -404,29 +318,45 @@ struct StepAnswer : ProbeAnswer
 inline ProbeWhy AnswerWhy(ProbeAnswer const&) { return ProbeWhy::None; }
 inline ProbeWhy AnswerWhy(StepAnswer const& answer) { return answer.why; }
 
-// A probe step asks the follower's own call (WT64i fix round, WT.59): order(at, aim) -> the smooth path, as the order
-// (GoTo::LegCarried's answer) asks it, so the probe and the order read one answer. Until then the probe asked the
-// straight path, whose corners carried where the order's smooth path got the engine's one line (a 2-point shortcut),
-// and the bot was refused on the piece it was sent along. shape(at, end) -> the straight path only aims the call: a
-// smooth path holds a bounded count of 4 yd points (a longer one fails as that same one line), so a walk whose corners
-// run longer than aimYards is asked to a corner within it (StepAim), and the chain goes on from the answer's end. The
-// answer carries the point asked, which the probe judges it against (ProbePiece), and the reason of the shape's call
-// to the walk's end, else of the order's (AnswerWhy; pathing PA4)
-template <class Shape, class Order>
-StepAnswer OrderStep(ProbePoint const& at, ProbePoint const& end, Shape const& shape, Order const& order,
-                     float aimYards)
+// The probe of a walk from `from` to `to` (pathing PA115b, PA.23): one search. step(start, to) -> the engine's answer
+// to the follower's own call (forceDest off; for a bot the corner search: a way of any length, or no way and why);
+// accepts(answer, start, to) is the judge (GoTo::ProbeCarried: the follower's order from the start to the walk's end).
+// Walk when the judge carries the answer and its way ends within arriveYards of `to`, the waypoint's reach, where the
+// follower stops ordering it (WT64i round 4); else refused (PathType) with the search's reason (AnswerWhy: no_start,
+// no_end, no_join, nodes; none for a way that ends short). The orders: the way's points at least SPACING_YARDS apart,
+// none within SPACING_YARDS / 2 of `to` (the follower orders the walk's end itself). Until PA115b: a chain of up to 10
+// calls, each from the last one's end and aimed within the engine's point limit (#2747's getPathFromPath), refused at
+// a stall or at the step limit, with at most 128 orders
+template <class From, class To, class Step, class Accepts>
+PieceWalk ProbePiece(From const& from, To const& to, float arriveYards, Step const& step, Accepts const& accepts)
 {
-    auto const corners = shape(at, end);
-    ProbePoint const aim = StepAim(corners, end, aimYards);
-    StepAnswer answer{order(at, aim)};
-    answer.aim = aim;
-    if (ProbeWhy const toEnd = AnswerWhy(corners); toEnd != ProbeWhy::None)
-        answer.why = toEnd;
-    return answer;
+    PieceWalk piece;
+    ProbePoint const start{from.x, from.y, from.z};
+    ProbePoint const end{to.x, to.y, to.z};
+    auto const answer = step(start, end);
+    piece.steps = 1;
+    // accepts reads only an answer with points (ProbeCarried), so the way's end is read after it
+    if (!accepts(answer, start, end) || Distance(answer.points.back(), end) > arriveYards)
+    {
+        piece.probe = Probe::PathType;
+        piece.why = AnswerWhy(answer);
+        return piece;
+    }
+    piece.probe = Probe::Walk;
+    ProbePoint kept = start;
+    for (ProbePoint const& point : answer.points)
+    {
+        if (Distance(point, kept) >= SPACING_YARDS && Distance(point, end) >= SPACING_YARDS / 2.0f)
+        {
+            piece.orders.push_back(point);
+            kept = point;
+        }
+    }
+    return piece;
 }
 
-// A walk off the graph as the bot starts it (WT64i, WT.59): an end on a navmesh fragment (a connected piece of a few
-// polygons, which no path leaves) is refused at once, without a path call (Fragment: not walked another way); an end
+// A walk off the graph as the bot starts it (WT64i, WT.59): a goal with no floor the walk arrives on within its reach
+// (the stand rule's fragment, LastWalkEnd) is refused at once, without a path call (Fragment); an end
 // on an unloaded tile or a map without a navmesh is not probed (None: the follower orders the waypoint itself, judged
 // by its order); else the probe, done within arriveYards of `to`
 template <class From, class To, class Step, class Accepts>
@@ -443,22 +373,20 @@ PieceWalk StartPiece(bool fragment, bool tilesLoaded, From const& from, To const
 }
 
 // Where a trip's last walk ends (pathing PA47, PA.16): at the stand point the rule found around the trip's goal, which
-// lies on joined floor; the goal's own spot on a closed piece refuses the walk (StartPiece's fragment) only when the
-// rule found no joined floor within the goal's reach. Any other walk, or a goal the rule found nothing for (no polygon,
-// no tile), keeps its end and its end's own test
+// lies on the floor the walk arrives on; the walk is refused (StartPiece's fragment) when the rule found no such floor
+// within the goal's reach. Any other walk, or a goal the rule found nothing for (no polygon, no tile), keeps its end,
+// and the search judges it (no end is refused by its piece's size: PA.16 item 2, PA115b)
 struct GoalEnd
 {
     bool atStand{false};
     bool fragment{false};
 };
 
-inline GoalEnd LastWalkEnd(bool isGoal, bool standFound, bool standFragment, bool endOnFragment)
+inline GoalEnd LastWalkEnd(bool isGoal, bool standFound, bool standFragment)
 {
     if (isGoal && standFound)
         return {true, false};
-    if (isGoal && standFragment)
-        return {false, true};
-    return {false, endOnFragment};
+    return {false, isGoal && standFragment};
 }
 
 // The order on a probed walk: the furthest probed point within LOOKAHEAD_YARDS of the bot past the one it reached (as
@@ -480,20 +408,6 @@ std::uint32_t PieceTarget(PieceWalk& piece, Bot const& bot, End const& end)
     return piece.index < count ? piece.index : NO_POINT;
 }
 
-// An approach's judge asks the walk probe's wide search (pathing PA5): an approach (no trip), not a GoTo local piece,
-// whose failure asks a trip, and never on an instance or a battleground, so that no such map makes its own wide query
-inline bool ApproachAsksWide(bool trips, bool instanceable) { return !trips && !instanceable; }
-
-// The follower's order on a trip's walk asks the wide search (pathing PA54; PA.5, PA.18 item 4): a walk off the graph
-// always (the query its probe searched with, PA4); a graph link's order when it lies within LOOKAHEAD_YARDS (its stored
-// points, the far node near), never on an instance or a battleground. A longer far-node order keeps the engine's 1,024
-// nodes: a wide path longer than the engine's point limit (about 592 yd) comes back its shortcut (0x22), which the
-// follower refuses, where the 1,024 search's partial paths chain (PA53 offline: G306, G308, G310, G314)
-inline bool OrderAsksWide(bool linkWalk, float orderYards, bool instanceable)
-{
-    return !linkWalk || (!instanceable && orderYards <= LOOKAHEAD_YARDS);
-}
-
 // Why a link walk fell back from its stored points (Judge's Verdict::Fallback; the trace's word, pathing PA54): the
 // strikes of orders without progress, else the answer off the mesh
 inline char const* FallbackWhy(LinkWalk const& walk)
@@ -502,8 +416,8 @@ inline char const* FallbackWhy(LinkWalk const& walk)
 }
 
 // The order on an approach's judged path (pathing PA5, the follower's way): the furthest point whose length along the
-// path lies within lookahead yards, so that the engine's point move, which searches its own path of 1,024 nodes, is
-// asked a piece the wide search found walkable within that length; past a point within REACH_YARDS of the path's start
+// path lies within lookahead yards, so that the engine's point move is asked a piece of the judged way within that
+// length; past a point within REACH_YARDS of the path's start
 // (a path that doubles back by the bot), the end at last. NO_POINT for fewer than two points
 template <class Points>
 std::uint32_t OrderPoint(Points const& points, float lookahead)
@@ -579,10 +493,6 @@ inline char const* ProbeWord(Probe probe)
             return "walk";
         case Probe::PathType:
             return "path_type";
-        case Probe::Stall:
-            return "stall";
-        case Probe::Steps:
-            return "steps";
         case Probe::Fragment:
             return "fragment";
     }
@@ -636,9 +546,6 @@ inline std::string RefusalReason(Probe probe, ProbeWhy why)
 {
     return std::string(ProbeWord(probe)) + ":" + WhyWord(why);
 }
-
-// An approach refused by the point move's own path (the second judge): its reason is not read
-inline std::string MovePathRefusalReason() { return "move_path:none"; }
 }  // namespace TravelWalk
 
 #endif

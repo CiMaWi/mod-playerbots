@@ -2087,8 +2087,15 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
             NavMeshSnap::Result const snap = NavMeshSnap::Nearest(map, x, y, z, 3.0f, 50.0f);
             if (snap == NavMeshSnap::Result::None)
                 continue;
+            // The snap is the on-mesh test and gives x, y; the height is the floor's there, read down from above the
+            // mesh's, which lies up to its height tolerance off the floor (pathing G498)
             if (snap == NavMeshSnap::Result::Found)
-                z += 0.05f;
+            {
+                constexpr float SNAP_FLOOR_LIFT = 2.0f;  // yd over the mesh's height the floor is read from
+                float const floorZ =
+                    map->GetHeight(bot->GetPhaseMask(), x, y, z + SNAP_FLOOR_LIFT, true, 2.0f * SNAP_FLOOR_LIFT);
+                z = 0.05f + (floorZ > INVALID_HEIGHT ? floorZ : z);
+            }
         }
 
         if (!botAI->StarterLevelDistanceCheck(bot, loc, true))

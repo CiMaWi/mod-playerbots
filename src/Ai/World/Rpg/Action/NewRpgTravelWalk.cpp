@@ -5,13 +5,11 @@
  */
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <limits>
 #include <string>
 
 #include "BotTravel.h"
-#include "DetourCommon.h"
 #include "DetourNavMeshQuery.h"
 #include "GoToRules.h"
 #include "HeldTrip.h"
@@ -67,68 +65,6 @@ TravelWalk::EngineAnswer ReadWalkAnswer(Player* bot, PathGenerator const& path, 
     return answer;
 }
 
-// MeshJoinWord's filter: ground and water, steep ground excluded or included
-dtQueryFilter MeshJoinFilter(bool steep)
-{
-    dtQueryFilter filter;
-    filter.setIncludeFlags(NAV_GROUND | NAV_WATER | (steep ? NAV_GROUND_STEEP : 0));
-    filter.setExcludeFlags(NAV_MAGMA | NAV_SLIME | (steep ? 0 : NAV_GROUND_STEEP));
-    return filter;
-}
-
-// The polygon at a Detour point (y, z, x) in the engine's two search boxes (PathGenerator::GetPolyByLocation), 0 for
-// none
-dtPolyRef PolyAt(dtNavMeshQuery const* query, dtQueryFilter const& filter, float const* point)
-{
-    dtPolyRef ref = 0;
-    float nearest[3] = {0.0f, 0.0f, 0.0f};
-    for (float const up : {5.0f, 50.0f})
-    {
-        float const extents[3] = {3.0f, up, 3.0f};
-        if (dtStatusSucceed(query->findNearestPoly(point, extents, &filter, &ref, nearest)) && ref)
-            break;
-    }
-    return ref;
-}
-
-// A refused order's verdict aid (WT64g-2, WT.56; debug log only, on the bot's map thread): does the navmesh join the
-// bot's polygon and the place's at all? One search of its own with Detour's largest node pool, under the bots' filter
-// (ground and water, no steep ground: PathGenerator::CreateFilter) and, where that finds no way, with steep ground.
-// "joins" means the mesh has the walk and the engine's answer fell short of it (its own search limit, a smooth path
-// that stopped); "does not join" means the mesh lacks it (data); "joins over steep ground" names the bots' filter.
-// The search is the map's wide query (pathing PA4: one per map, made once), no query of its own
-std::string MeshJoinWord(Player* bot, WorldPosition const& dest)
-{
-    dtNavMeshQuery const* const query = bot->GetMap()->GetMapCollisionData().GetMMapData().GetWideNavMeshQuery();
-    if (!query)
-        return "no mesh";
-    float const from[3] = {bot->GetPositionY(), bot->GetPositionZ(), bot->GetPositionX()};
-    float const to[3] = {dest.GetPositionY(), dest.GetPositionZ(), dest.GetPositionX()};
-    std::string word;
-    for (bool const steep : {false, true})
-    {
-        dtQueryFilter const filter = MeshJoinFilter(steep);
-        dtPolyRef const start = PolyAt(query, filter, from);
-        dtPolyRef const end = PolyAt(query, filter, to);
-        if (!start || !end)
-        {
-            word = !start ? "has no polygon at the bot" : "has no polygon at the place";
-            continue;
-        }
-        std::array<dtPolyRef, 2048> polys;
-        int count = 0;
-        dtStatus const status =
-            query->findPath(start, end, from, to, &filter, polys.data(), &count, static_cast<int>(polys.size()));
-        if (dtStatusSucceed(status) && !dtStatusDetail(status, DT_PARTIAL_RESULT))
-        {
-            word = steep ? "joins them over steep ground only" : "joins them";
-            break;
-        }
-        word = dtStatusDetail(status, DT_OUT_OF_NODES) ? "search ran out of nodes" : "does not join them";
-    }
-    return word;
-}
-
 // The piece a refused order was on (WT64i trace, debug log only): on a probed walk off the graph, the probed point it
 // ordered (PieceTarget's index, from 1) or the walk's end, so that the probe's step ends can be held against it
 std::string OrderWord(TravelLegs::Trip const& trip)
@@ -157,94 +93,43 @@ float SplineYardsLeft(Unit const& unit)
 }
 }  // namespace
 
-// A refused walk off the graph's trace words (pathing PA55, G185; info log only, on the bot's map thread):
-// MeshJoinWord's answer and how far the bot's spot lies from its nearest polygon under the bots' filter in the engine's
-// two boxes (3 yd across, 5 then 50 yd up and down), so a start with no polygon reads apart from one on an island
-std::string NewRpgInternal::RefusedWalkMeshWords(Player* bot, TravelRoute::Point const& to)
-{
-    std::string const join = MeshJoinWord(bot, WorldPosition(to.mapId, to.x, to.y, to.z));
-    dtNavMeshQuery const* const query = bot->GetMap()->GetMapCollisionData().GetMMapData().GetWideNavMeshQuery();
-    if (!query)
-        return join;
-    dtQueryFilter const filter = MeshJoinFilter(false);
-    float const at[3] = {bot->GetPositionY(), bot->GetPositionZ(), bot->GetPositionX()};
-    for (float const up : {5.0f, 50.0f})
-    {
-        float const extents[3] = {3.0f, up, 3.0f};
-        dtPolyRef ref = 0;
-        float nearest[3] = {0.0f, 0.0f, 0.0f};
-        if (dtStatusSucceed(query->findNearestPoly(at, extents, &filter, &ref, nearest)) && ref)
-            return Acore::StringFormat("the mesh {}; the spot's polygon {:.1f} yd off (3 by {:.0f} yd box)", join,
-                                       std::sqrt(dtVdistSqr(at, nearest)), up);
-    }
-    return Acore::StringFormat("the mesh {}; no polygon at the spot within 3 yd across and 50 yd up or down", join);
-}
-
-// One path call as a probe step reads it: the call's result, the path's type and its points (forceDest off, as the
-// follower's order asks it), searched with the map's wide query, whose node pool spans a walk off the graph (pathing
-// PA4: a search of 1,024 nodes ran out on long walks the mesh joins), and why it fell short (SearchWhy; which end
-// lacks a polygon is asked only when the engine answered its straight line for one). An approach's judge asks the same
-// call (pathing PA5), wide where TravelWalk::ApproachAsksWide says so
+// One path call as the probe and an approach's judge read it (pathing PA4, PA5, PA115b): the call's result, the path's
+// type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
+// map with mesh tables it is the corner search: one search, a way of any length or no way and why
 TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
-                                                     TravelWalk::ProbePoint const& end, bool straight, bool wide)
+                                                     TravelWalk::ProbePoint const& end)
 {
     PathGenerator path(bot);
-    path.SetUseStraightPath(straight);
-    if (wide)
-        path.SetWideSearch(true);
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
     for (G3D::Vector3 const& point : path.GetPath())
         answer.points.push_back({point.x, point.y, point.z});
-    bool startPoly = true;
-    if (answer.type & TravelWalk::PATH_NOT_USING_PATH)
-    {
-        dtNavMeshQuery const* const query = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMeshQuery();
-        float const point[3] = {start.y, start.z, start.x};
-        startPoly = !query || PolyAt(query, MeshJoinFilter(false), point);
-    }
-    answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus(), startPoly);
+    answer.why = TravelWalk::SearchWhy(answer.type, path.GetSearchStatus());
     return answer;
 }
 
-// The probe's steps ask the order's own call (TravelWalk::OrderStep, WT64i fix round): the smooth path MoveFarToImpl's
-// CalculatePath asks, aimed by a straight path's corners within half the smooth path's point limit (its points lie
-// SMOOTH_PATH_STEP_SIZE apart; a longer path fails as the one line). Each step's judged answer goes to the debug log
-// (WT64i trace): its end, the judge's verdict on it as the order to the point asked, and that corner when it is not
-// the walk's end
+// The probe's one search (TravelWalk::ProbePiece, pathing PA115b): the order's own call to the walk's end, judged as
+// the follower's order there. Its answer goes to the debug log (WT64i trace): its end, the judge's verdict and the
+// search's reason
 TravelWalk::PieceWalk NewRpgInternal::ProbeWalkPiece(Player* bot, TravelRoute::Point const& from,
                                                      TravelRoute::Point const& to, float arriveYards, bool fragment,
                                                      bool tilesLoaded)
 {
-    uint32 calls = 0;
-    auto const straight = [bot](TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end)
-    { return NewRpgInternal::AskTravelPath(bot, start, end, true, true); };
-    auto const smooth = [bot](TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& aim)
-    { return NewRpgInternal::AskTravelPath(bot, start, aim, false, true); };
-    float const aimYards = MAX_POINT_PATH_LENGTH * SMOOTH_PATH_STEP_SIZE / 2.0f;
-    auto const step = [&](TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end)
+    auto const step = [bot](TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end)
     {
-        // A StepAnswer, so that ProbePiece reads the step's reason (a ProbeAnswer would drop it: every refusal "none")
-        TravelWalk::StepAnswer const answer = TravelWalk::OrderStep(start, end, straight, smooth, aimYards);
-        ++calls;
+        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, start, end);
         TravelWalk::ProbePoint const last = answer.points.empty() ? start : answer.points.back();
-        TravelWalk::ProbePoint const aimed = answer.aim.value_or(end);
-        std::string const aim =
-            TravelWalk::Distance(aimed, end) > 0.1f
-                ? Acore::StringFormat(", aimed at the corner ({:.1f}, {:.1f}, {:.1f})", aimed.x, aimed.y, aimed.z)
-                : std::string();
         LOG_DEBUG("playerbots",
-                  "[Route] {} probe step {} from ({:.1f}, {:.1f}, {:.1f}): type 0x{:x}, {} points, last step {:.1f} "
-                  "yd, {}; end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from the walk's end ({:.1f}, {:.1f}, {:.1f}){}",
-                  bot->GetName(), calls, start.x, start.y, start.z, answer.type, answer.points.size(),
-                  MeshMove::LastStep(answer.points),
-                  ::GoTo::ProbeCarried(answer, start, aimed) ? "carried" : "not carried", last.x, last.y, last.z,
-                  TravelWalk::Distance(last, end), end.x, end.y, end.z, aim);
+                  "[Route] {} probe from ({:.1f}, {:.1f}, {:.1f}): type 0x{:x}, {} points, {}, search {}; end ({:.1f}, "
+                  "{:.1f}, {:.1f}) {:.1f} yd from the walk's end ({:.1f}, {:.1f}, {:.1f})",
+                  bot->GetName(), start.x, start.y, start.z, answer.type, answer.points.size(),
+                  ::GoTo::ProbeCarried(answer, start, end) ? "carried" : "not carried", TravelWalk::WhyWord(answer.why),
+                  last.x, last.y, last.z, TravelWalk::Distance(last, end), end.x, end.y, end.z);
         return answer;
     };
-    // The walk probe as it is (PA3): count and time of the probes actually run (a fragment end or an unloaded tile
-    // calls no path), so a change to the probe's pool is one row in two starts.
+    // The walk probe's count and time (PA3): the probes actually run (a fragment end or an unloaded tile calls no
+    // path), one search each
     PerfMonitorScope scope(!fragment && tilesLoaded && PerfMonitor::IsEnabled()
                                ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::WalkProbe")
                                : nullptr);
@@ -260,10 +145,10 @@ TravelWalk::PieceWalk NewRpgInternal::ProbeWalkPiece(Player* bot, TravelRoute::P
         if (piece.Refused() || micros >= SLOW_PROBE_MICROSECONDS)
             LOG_DEBUG(
                 "playerbots",
-                "[Route] {} walk probe on map {} from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f}): {} {} "
-                "after {} steps, {} us",
+                "[Route] {} walk probe on map {} from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f}): {} {}, "
+                "{} us",
                 bot->GetName(), bot->GetMapId(), from.x, from.y, from.z, to.x, to.y, to.z,
-                TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why), piece.steps, micros);
+                TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why), micros);
     }
     return piece;
 }
@@ -363,19 +248,13 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
     // local range a carried end that gains on it), counted as kind travel_walk. A refused order, or an accepted one
     // that moved nothing (TravelWalk::StillOrder), is the leg's typed end (MoveFarTo); no other move is tried
     TravelWalk::LinkWalk* const walk = travel.trip.walk.Active() ? &travel.trip.walk : nullptr;
+    // Every order is one search (pathing PA115b; for a bot the corner search, any length)
     PathGenerator path(bot);
-    // A walk off the graph (a probed or a direct walk) is ordered with the wide query its probe searched with (pathing
-    // PA4); a graph link's order within the lookahead too (PA54), a longer one keeps the engine's 1,024 nodes
-    bool const wide = TravelWalk::OrderAsksWide(walk != nullptr, yards, bot->GetMap()->Instanceable());
-    path.SetWideSearch(wide);
     bool result = false;
     {
-        // A link walk's order, its cost by search (PA54, G201): the 1,024 orders and the wide ones are two rows of
-        // one start, the before and the after of the rule
+        // A link walk's order, its cost (PA54, G201)
         PerfMonitorScope scope(
-            walk && PerfMonitor::IsEnabled()
-                ? sPerfMonitor.acquire(PERF_MON_TOTAL, wide ? "Travel::LinkOrderWide" : "Travel::LinkOrder")
-                : nullptr);
+            walk && PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::LinkOrder") : nullptr);
         result = path.CalculatePath(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ());
     }
     bool hopTaken = false;
@@ -425,11 +304,12 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
         LOG_DEBUG("playerbots",
                   "[Route] {} walk order to ({:.1f}, {:.1f}, {:.1f}) {:.0f} yd refused, {}: type 0x{:x}, last step "
                   "{:.1f} yd, end ({:.1f}, {:.1f}, {:.1f}) {:.1f} yd from it, {}; from ({:.1f}, {:.1f}, {:.1f}), {} "
-                  "path points, the mesh {}",
+                  "path points, search {}",
                   bot->GetName(), dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ(), yards,
                   OrderWord(travel.trip), type, lastStep, end.x, end.y, end.z, endYards,
                   carried ? "it moved nothing" : "not carried", bot->GetPositionX(), bot->GetPositionY(),
-                  bot->GetPositionZ(), path.GetPath().size(), MeshJoinWord(bot, dest));
+                  bot->GetPositionZ(), path.GetPath().size(),
+                  TravelWalk::WhyWord(TravelWalk::SearchWhy(type, path.GetSearchStatus())));
         if (walk)
             walk->mode = TravelWalk::Mode::Refused;
         travel.walkRefused = walk ? TravelLegs::FailReason::NoPath : TravelLegs::FailReason::NoWalk;

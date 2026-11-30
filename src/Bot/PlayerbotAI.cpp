@@ -39,6 +39,7 @@
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
+#include "CornerSearchTally.h"
 #include "CreatureData.h"
 #include "DBCStores.h"
 #include "EmoteAction.h"
@@ -143,13 +144,16 @@ std::string PointText(float x, float y, float z)
 
 // PA17d: one path from the bot to (x, y, z) as the walkstate query prints it: `<name> 0x<type> pts <n> end_yd <the
 // end's yards from the asked point> start_yd <the first point's yards from the bot, -1 none> first_yd <the first
-// step> len <the length>`. wide false is the core's own search, the one MovePoint runs from the bot (G202's H1)
-void AppendPathText(std::ostringstream& out, char const* name, Player* bot, float x, float y, float z, bool wide)
+// step> len <the length> corner <found|no_way|limit|bad_input|none> searches <n> nodes <n> us <n>`: the corner
+// searches this path ran (pathing PA115a; CornerSearchTally, none for a path Detour answered): the core's own search,
+// the one MovePoint runs from the bot (G202's H1)
+void AppendPathText(std::ostringstream& out, char const* name, Player* bot, float x, float y, float z)
 {
     PathGenerator path(bot);
-    if (wide)
-        path.SetWideSearch(true);
+    CornerSearchTally::Tally const before = CornerSearchTally::OfThread();
     path.CalculatePath(x, y, z);
+    CornerSearchTally::Tally const after = CornerSearchTally::OfThread();
+    uint64 const searches = after.searches - before.searches;
     Movement::PointsArray const& points = path.GetPath();
     float length = 0.0f;
     for (size_t i = 1; i < points.size(); ++i)
@@ -159,7 +163,8 @@ void AppendPathText(std::ostringstream& out, char const* name, Player* bot, floa
     float const endYards = (path.GetActualEndPosition() - G3D::Vector3(x, y, z)).length();
     out << " " << name << " 0x" << std::hex << static_cast<uint32>(path.GetPathType()) << std::dec << " pts "
         << points.size() << " end_yd " << endYards << " start_yd " << start << " first_yd " << first << " len "
-        << length;
+        << length << " corner " << CornerSearchTally::StatusWord(searches ? after.lastStatus : 0) << " searches "
+        << searches << " nodes " << (after.nodes - before.nodes) << " us " << (searches ? after.lastMicroseconds : 0);
 }
 
 // PA17d: the walkstate query (`playerbots inspect <bot> walkstate [x,y,z[,map]]`; test reads on the world thread,
@@ -170,7 +175,8 @@ void AppendPathText(std::ostringstream& out, char const* name, Player* bot, floa
 // the engine's ground, 999 none), poly_dz (the nearest walkable polygon within 8 yd across and 60 up or down minus z:
 // 999 none, -999 tile not loaded); last (the last movement's point), last_age_ms, last_delay_ms; natural <path>/<walk>
 // (the config's switches); trip <world log id, 0 none> leg <index>/<count> walk_mode (TravelWalk::Mode) walk_to,
-// order_at, moved_yd (from order_at, -1 no order), still, wr (the walk's refusal reason); the plain and the wide path
+// order_at, moved_yd (from order_at, -1 no order), still, wr (the walk's refusal reason); the plain path (pathing
+// PA115b: the wide one went with the pools)
 // to x,y,z (else to walk_to, on the bot's map only); action (the engine's last action, may hold spaces)
 std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement const& last, std::string const& action,
                           std::string const& args)
@@ -277,8 +283,7 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
     if (target)
     {
         out << " to " << PointText(tx, ty, tz);
-        AppendPathText(out, "plain", bot, tx, ty, tz, false);
-        AppendPathText(out, "wide", bot, tx, ty, tz, true);
+        AppendPathText(out, "plain", bot, tx, ty, tz);
     }
     out << " action " << action;
     return out.str();
@@ -560,6 +565,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // be a minute apart for an idle bot, time enough for a new pet to start a fight
         if (GetWork() & BotWork::Constraints)
             TravelOrders::KeepConstraints(bot, testConstraints);
+
+        // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
+        // engine's one point move is all the bot does until it ends
+        if (TravelOrders::CornerWalking(this))
+            return;
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs

@@ -44,6 +44,7 @@
 #include "ItemWorthRules.h"
 #include "MailVisit.h"
 #include "Map.h"
+#include "MapMgr.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
 #include "MountRules.h"
@@ -63,6 +64,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -186,11 +188,11 @@ bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
 }
 
 // WT56: a walk leg's walk off the graph (the bot's start to its first node, the last node to the goal, a direct walk)
-// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: the
-// chain of mod-playerbots PR #2747, each step the order's own smooth path, judged as the order). A walk to a point
+// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: one
+// search, the order's own call to the walk's end, judged as the order; pathing PA115b). A walk to a point
 // on an unloaded tile, or on a map without a navmesh, is not probed (the follower's judged order to the waypoint
-// itself); one with an end on a navmesh fragment (NavMeshSnap::IsFragment), which no path leaves, is refused (WT64i,
-// WT.59).
+// itself); the trip's goal walk is refused as fragment when the stand rule finds no floor the walk arrives on within
+// the goal's reach (WT64i, PA.16 item 2), and any other end is the search's to judge (pathing PA115b).
 // Walked: target becomes the probed point to order next. False: the navmesh refused it. tripId: the trip's id
 bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelRoute::Point const& at,
                      TravelRoute::Point& target)
@@ -208,8 +210,8 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
     if (!piece.For(trip.legIdx, trip.next))
     {
         // The trip's goal walk ends at the stand point around the goal (pathing PA47, PA.16): the rule, asked with
-        // the goal's reach, gives a point on joined floor and the walk is probed to it; a goal on a closed piece
-        // refuses the walk only when the rule found no joined floor there (TravelWalk::LastWalkEnd)
+        // the goal's reach, gives a point on the floor the walk arrives on (its start's piece) and the walk is probed
+        // to it; with no such floor in the goal's reach the walk is refused as fragment (TravelWalk::LastWalkEnd)
         bool const goal = trip.legIdx + 1 == trip.legs.size() && trip.next + 1 == trip.waypoints.size();
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
@@ -218,7 +220,7 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         if (goal && endLoaded)
         {
             // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place), and a point
-            // the piece's start leads to (G350; none reached: a joined point, the rule's mark, G353)
+            // on the piece the walk's start stands on (PA.16 item 2)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
             std::array<float, 3> const start{at.x, at.y, at.z};
             stand = NavMeshSnap::StandPoint(bot->GetMap(), place, bot->GetPhaseMask(),
@@ -230,14 +232,11 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
             NewRpgInternal::ClaimStand(bot, stand.x, stand.y, stand.z, now);
         TravelWalk::GoalEnd const end = TravelWalk::LastWalkEnd(
             goal, standFound,
-            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment,
-            !(goal && standFound) && endLoaded && NavMeshSnap::IsFragment(bot->GetMap(), to.at.x, to.at.y, to.at.z));
+            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment);
         TravelRoute::Point const aim = end.atStand ? TravelRoute::Point{to.at.mapId, stand.x, stand.y, stand.z} : to.at;
-        bool const fragment =
-            (NavTileLoaded(bot, at) && NavMeshSnap::IsFragment(bot->GetMap(), at.x, at.y, at.z)) || end.fragment;
         float const reach =
             end.atStand ? std::max(TravelWalk::REACH_YARDS, goalReach - TravelRoute::Distance(aim, to.at)) : goalReach;
-        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, fragment, NavTileLoaded(bot, at) && endLoaded);
+        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, end.fragment, NavTileLoaded(bot, at) && endLoaded);
         piece.standEnd = end.atStand;
         piece.end = {aim.x, aim.y, aim.z};
         // Not probed: a trip row says why (WT70g, the night checks count such walks and how their trips end); no
@@ -259,9 +258,9 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         if (piece.Refused())
             LOG_INFO("playerbots",
                      "[Route] {} walk leg {}/{} off the graph from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, "
-                     "{:.1f}) refused by the navmesh: {} after {} probe steps; {}",
+                     "{:.1f}) refused by the navmesh: {} {}",
                      bot->GetName(), trip.legIdx + 1, trip.legs.size(), at.x, at.y, at.z, to.at.x, to.at.y, to.at.z,
-                     TravelWalk::ProbeWord(piece.probe), piece.steps, RefusedWalkMeshWords(bot, aim));
+                     TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why));
     }
     if (piece.Refused())
         return false;
@@ -951,6 +950,66 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     return false;
 }
 
+// A route's end nodes by walked yards (pathing PA115b; PA.23 item 4): of each end's scanned nodes (TravelRoute::
+// EndCandidates) those one corner search, run outward from the end over the bots' floor, reaches first
+// (PathGenerator::NearestByWalk: at most END_NODES within END_REACH_YARDS of walk, or the nearest alone). So a
+// node a floor away is not taken and a node's walk is priced as walked. Asked here, on the bot's map thread, of the
+// bot's map or of the goal's continent (a continent's mesh never changes and the call takes no query of that map); the
+// route worker reads the answer from the request. An end the mesh says nothing of (no mesh tables, a place off the
+// floor as on a deck or in deep water, an instance that is not the bot's) keeps the straight scan (NodeEnds::Pick).
+// The goal's search leaves the goal, against its walk's direction: it reads a one-way link the wrong way round, and
+// the follower's probe judges the walk itself
+static void EndsByWalk(Player* bot, TravelRoute::Request& request)
+{
+    TravelGraph const& graph = TravelGraph::Instance();
+    if (!graph.IsReady())
+        return;
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::EndNodes")
+                                                    : nullptr);
+    for (bool const isStart : {true, false})
+    {
+        TravelRoute::Point const& end = isStart ? request.snapshot.position : request.goal;
+        Map const* map = nullptr;
+        if (end.mapId == bot->GetMapId())
+            map = isStart && bot->GetTransport() ? nullptr : bot->GetMap();
+        else if (Map const* other = sMapMgr->FindBaseMap(end.mapId); other && !other->Instanceable())
+            map = other;
+        if (!map)
+            continue;
+        std::vector<std::uint32_t> const nodes = TravelRoute::EndCandidates(graph, request, isStart);
+        if (nodes.empty())
+            continue;
+        std::vector<G3D::Vector3> points;
+        points.reserve(nodes.size());
+        for (std::uint32_t const node : nodes)
+        {
+            TravelGraphNode const& at = graph.GetNode(node);
+            points.emplace_back(at.x, at.y, at.z);
+        }
+        PathGenerator::WalkEnds const walked =
+            PathGenerator::NearestByWalk(map, G3D::Vector3(end.x, end.y, end.z), points, TravelRoute::END_NODES,
+                                         TravelRoute::END_REACH_YARDS, isStart);
+        if (!walked.known)
+            continue;
+        TravelRoute::EndChoice& choice = isStart ? request.startEnd : request.goalEnd;
+        choice.known = true;
+        std::string told;
+        for (PathGenerator::WalkEnd const& reached : walked.ends)
+        {
+            choice.nodes.push_back({nodes[reached.index], reached.mapYards});
+            told += " " + std::to_string(graph.GetNode(nodes[reached.index]).id) + ":" +
+                    std::to_string(static_cast<int>(reached.mapYards));
+        }
+        TravelGraphNode const& nearest = graph.GetNode(nodes.front());
+        LOG_DEBUG("playerbots",
+                  "[Route] {} {} nodes by walk (id:yd):{}; {} asked, the nearest straight {} at {:.0f} yd, {} search "
+                  "nodes",
+                  bot->GetName(), isStart ? "start" : "goal", told.empty() ? " none" : told, nodes.size(), nearest.id,
+                  TravelRoute::Distance(end, TravelRoute::Point{nearest.mapId, nearest.x, nearest.y, nearest.z}),
+                  walked.nodes);
+    }
+}
+
 bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 {
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
@@ -969,6 +1028,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
+    EndsByWalk(bot, request);
     TravelLegs::RouteWait const waiting{snapshot.requestId, snapshot.position.mapId, snapshot.takenMs, true,
                                         snapshot.position};
     auto const submit = [&]

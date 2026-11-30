@@ -15,8 +15,11 @@
 // Costs (seconds):
 // - the ends: an end within NODE_REACH_YARDS of its nearest node that it may use joins the graph through that node
 //   alone, at 0 s (a target's node, the node the bot stands at); any other end walks to its END_NODES nearest nodes
-//   the mesh joins it to: of its JOIN_SCAN nearest, those whose walk the bot's record has not refused (NodeEnds::Pick;
-//   the follower's probe is the mesh's word, pathing PA55), the END_NODES nearest only when every one is refused.
+//   the mesh joins it to. Which those are is the mesh's word where the request holds it (EndChoice, pathing PA115b:
+//   one search run outward from the end on the bot's map thread, so nearest means walked yards, a node a floor away
+//   is not taken, and the walk is priced as walked). Else, of its JOIN_SCAN nearest by straight distance, those whose
+//   walk the bot's record has not refused (NodeEnds::Pick; the follower's probe is the mesh's word, pathing PA55),
+//   the END_NODES nearest only when every one is refused.
 //   When an end's node leads nowhere (no route: a one-way or cut-off node), the search runs once more with every end
 //   at its END_NODES nearest
 //   Start and goal within DIRECT_YARDS on one map may also be walked directly, unless both ends are at a node
@@ -110,6 +113,8 @@ constexpr float FLY_OVERHEAD_SECONDS = 10.0f;  // a fly leg's mount cast, steep 
 constexpr std::size_t FLY_EDGES_PER_NODE = END_NODES + 1;  // a vertex's fly edges: to the goal and its landing nodes
 constexpr std::size_t FLY_LANDING_SCAN = 4 * END_NODES;    // nodes nearest the goal looked at for landing nodes
 constexpr std::size_t JOIN_SCAN = 4 * END_NODES;           // nodes nearest an end looked at for those it is joined to
+// An end's nodes by walked yards (EndChoice) lie within this walk of it; with none so near, its nearest alone
+constexpr float END_REACH_YARDS = 100.0f;
 constexpr std::uint32_t FLY_TRIES = 3;  // searches per route that may fly while flights fail (Search); then one walks
 constexpr float FLY_OWN_SPOT_YARDS = 10.0f;  // route points this close to the bot are its own spot (a walk ends
                                              // within 5 yd of its node)
@@ -179,6 +184,24 @@ struct Snapshot
     }
 };
 
+// An end's nodes as the mesh tells them (pathing PA115b; PA.23 item 4: a route's end node is picked by walked
+// distance): of the end's scanned nodes (EndCandidates) those one corner search, run outward from the end over the
+// bots' floor, reaches first, the nearest first, each with the yards walked on the map. Filled on the bot's map thread
+// before the request is submitted (NewRpgRoute.cpp, EndsByWalk); plain data, read by the search on any thread. Not
+// known: the mesh said nothing of this end (no mesh tables, an end off the floor, another map's instance) and the
+// search scans by straight distance (NodeEnds::Pick). Known and empty: no scanned node can be walked to
+struct EndNode
+{
+    std::uint32_t node{0};  // the graph's index
+    float yards{0.0f};
+};
+
+struct EndChoice
+{
+    bool known{false};
+    std::vector<EndNode> nodes;
+};
+
 struct Request
 {
     Request() = default;
@@ -186,6 +209,8 @@ struct Request
 
     Snapshot snapshot;
     Point goal;
+    EndChoice startEnd;  // the bot's nodes by walked yards
+    EndChoice goalEnd;   // the goal's
     // What the route does not use: the live entries of the bot's record of failed attempts (FailedAttempts::
     // LiveEntries, a plain copy taken on the map thread: CONTRACT C3; TravelLegs::NextRequest) and the search's own
     // closures (RefuseLink, RefuseFlying). The search reads them once (Refusals)
@@ -563,10 +588,58 @@ struct FlyClosures
     std::vector<Point> landings;
 };
 
+// A stop with a wait point is no end node: the bot walks to its wait point; nor is a node at a refused place
+inline bool AvoidedEnd(TravelGraph const& graph, Refusals const& refusals, std::uint32_t node)
+{
+    TravelGraphNode const& at = graph.GetNode(node);
+    return at.waitStop || refusals.NearPlace({at.mapId, at.x, at.y, at.z});
+}
+
+// An end's scanned nodes: its JOIN_SCAN nearest by straight distance left (AvoidedEnd), nearest first, and for each
+// whether the bot's record refuses the walk between it and the end
+inline std::vector<std::uint32_t> ScannedEnds(TravelGraph const& graph, Refusals const& refusals, Point const& end,
+                                              bool isStart, std::vector<bool>& refused)
+{
+    std::vector<std::uint32_t> scan = graph.NearestNodes(end.mapId, end.x, end.y, end.z, JOIN_SCAN);
+    std::erase_if(scan, [&](std::uint32_t node) { return AvoidedEnd(graph, refusals, node); });
+    refused.assign(scan.size(), false);
+    for (std::size_t i = 0; i < scan.size(); ++i)
+    {
+        TravelGraphNode const& at = graph.GetNode(scan[i]);
+        Point const node{at.mapId, at.x, at.y, at.z};
+        refused[i] = refusals.AvoidsWalk(isStart ? end : node, isStart ? node : end);
+    }
+    return scan;
+}
+
+// The nodes the search run outward from an end is asked for (EndChoice): its scanned nodes whose walk the bot's record
+// does not refuse, nearest first by straight distance. Empty: nothing to ask, the search offers the nearest as before
+inline std::vector<std::uint32_t> EndCandidates(TravelGraph const& graph, Request const& request, bool isStart)
+{
+    Refusals const refusals = RefusalsOf(request);
+    std::vector<bool> refused;
+    std::vector<std::uint32_t> const scan =
+        ScannedEnds(graph, refusals, isStart ? request.snapshot.position : request.goal, isStart, refused);
+    std::vector<std::uint32_t> left;
+    for (std::size_t i = 0; i < scan.size(); ++i)
+        if (!refused[i])
+            left.push_back(scan[i]);
+    return left;
+}
+
 // How an end joins the graph: at its node alone at no cost, else by priced walks (route-rules selftest z's mutants each
 // break one of these)
 struct NodeEnds
 {
+    // Where the request holds the mesh's word of an end's nodes (EndChoice) they are the end's nodes (route-rules
+    // selftest j's mutants break these three)
+    static bool TakesChoice() { return true; }
+    // A walk between an end and its node is priced by the yards the mesh told, never below the straight distance (the
+    // search's estimate rests on it; walked yards are measured on the map, the straight distance in 3D)
+    static float WalkYards(float straightYards, float walkedYards) { return std::max(straightYards, walkedYards); }
+    // An end is at its node only when the walk between them is within the reach too: a node 5 yd under the end's
+    // floor is no node the end stands at
+    static bool WalkWithinReach(float walkedYards) { return walkedYards <= NODE_REACH_YARDS; }
     static bool AtNode(Point const& end, Point const& node, bool /*start*/)
     {
         return Distance(end, node) <= NODE_REACH_YARDS;
@@ -618,31 +691,38 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     Point const& goal = request.goal;
     Refusals const refusals = RefusalsOf(request);
     // A stop with a wait point is no end node: the bot walks to its wait point; nor is a node at a refused place
-    auto const avoided = [&](std::uint32_t node)
+    auto const avoided = [&](std::uint32_t node) { return AvoidedEnd(graph, refusals, node); };
+    // An end's nodes: the mesh's word where the request holds it (EndChoice: nearest first by walked yards, and those
+    // yards beside them); else its JOIN_SCAN nearest left, picked by the walks the bot's record refused
+    // (NodeEnds::Pick)
+    auto const endNodes = [&](Point const& end, bool isStart, std::vector<float>& yards)
     {
-        TravelGraphNode const& at = graph.GetNode(node);
-        return at.waitStop || refusals.NearPlace({at.mapId, at.x, at.y, at.z});
-    };
-    // An end's nodes: its JOIN_SCAN nearest left, picked by the walks the bot's record refused (NodeEnds::Pick)
-    auto const endNodes = [&](Point const& end, bool isStart)
-    {
-        std::vector<std::uint32_t> scan = graph.NearestNodes(end.mapId, end.x, end.y, end.z, JOIN_SCAN);
-        std::erase_if(scan, avoided);
-        std::vector<bool> refused(scan.size(), false);
-        for (std::size_t i = 0; i < scan.size(); ++i)
+        EndChoice const& choice = isStart ? request.startEnd : request.goalEnd;
+        std::vector<std::uint32_t> nodes;
+        if (Ends::TakesChoice() && choice.known)
         {
-            TravelGraphNode const& at = graph.GetNode(scan[i]);
-            Point const node{at.mapId, at.x, at.y, at.z};
-            refused[i] = refusals.AvoidsWalk(isStart ? end : node, isStart ? node : end);
+            for (EndNode const& at : choice.nodes)
+                if (at.node < graph.NodeCount())
+                {
+                    nodes.push_back(at.node);
+                    yards.push_back(at.yards);
+                }
+            return nodes;
         }
-        return Ends::Pick(scan, refused);
+        std::vector<bool> refused;
+        std::vector<std::uint32_t> const scan = ScannedEnds(graph, refusals, end, isStart, refused);
+        nodes = Ends::Pick(scan, refused);
+        return nodes;
     };
-    std::vector<std::uint32_t> startNodes = endNodes(start, true);
-    std::vector<std::uint32_t> goalNodes = costs ? std::vector<std::uint32_t>{} : endNodes(goal, false);
+    std::vector<float> startYards;  // beside startNodes where the mesh told them, else empty
+    std::vector<float> goalYards;
+    std::vector<std::uint32_t> startNodes = endNodes(start, true, startYards);
+    std::vector<std::uint32_t> goalNodes = costs ? std::vector<std::uint32_t>{} : endNodes(goal, false, goalYards);
     // An end at its nearest node left, with the walk between them not refused, joins the graph there alone. The goal's
     // slack: how far the goal lies off its node, which the heuristic takes off so that it stays a lower bound
     float goalSlack = 0.0f;
-    auto const atNode = [&](std::vector<std::uint32_t>& nodes, Point const& end, bool isStart)
+    auto const atNode =
+        [&](std::vector<std::uint32_t>& nodes, std::vector<float>& yards, Point const& end, bool isStart)
     {
         if (!nodeEnds || nodes.empty())
             return false;
@@ -650,13 +730,16 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         Point const node{nearest.mapId, nearest.x, nearest.y, nearest.z};
         if (!Ends::AtNode(end, node, isStart) || refusals.AvoidsWalk(isStart ? end : node, isStart ? node : end))
             return false;
+        if (!yards.empty() && !Ends::WalkWithinReach(yards.front()))
+            return false;
         nodes.resize(1);
+        yards.clear();  // at no cost
         if (!isStart)
             goalSlack = Distance(end, node);
         return true;
     };
-    bool const startAtNode = atNode(startNodes, start, true);
-    bool const goalAtNode = atNode(goalNodes, goal, false);
+    bool const startAtNode = atNode(startNodes, startYards, start, true);
+    bool const goalAtNode = atNode(goalNodes, goalYards, goal, false);
     bool const direct = !costs && !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
                         Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal);
     result.counts = CountsOf(
@@ -784,12 +867,15 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
         open.push({next + rest, next, to});
     };
     // An end at its node: the walk between them costs nothing (a short walk leg remains where no walk link follows)
-    auto const walkTo = [&](std::uint32_t from, std::uint32_t to, bool endAtNode)
+    // Where the mesh told the walk's yards (EndChoice) they price it (NodeEnds::WalkYards)
+    auto const walkTo = [&](std::uint32_t from, std::uint32_t to, bool endAtNode, float walkedYards = 0.0f)
     {
         Point const a = pointOf(from);
         Point const b = pointOf(to);
-        if (!refusals.AvoidsWalk(a, b))
-            relax(from, to, Ends::Seconds(endAtNode, WalkSeconds(a, b, runSpeed)), NO_LINK, Step::Walk, 0);
+        if (refusals.AvoidsWalk(a, b))
+            return;
+        float const yards = Ends::WalkYards(Distance(a, b), walkedYards);
+        relax(from, to, Ends::Seconds(endAtNode, yards / runSpeed), NO_LINK, Step::Walk, 0);
     };
 
     // A fly edge's end at a vertex: where the bot takes off or lands (the vertex's point, or a platform's takeoff spot)
@@ -887,8 +973,10 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
 
         if (vertex == source || vertex == bind)
         {
-            for (std::uint32_t const node : vertex == source ? startNodes : bindNodes)
-                walkTo(vertex, node, vertex == source && startAtNode);
+            std::vector<std::uint32_t> const& ends = vertex == source ? startNodes : bindNodes;
+            for (std::size_t i = 0; i < ends.size(); ++i)
+                walkTo(vertex, ends[i], vertex == source && startAtNode,
+                       vertex == source && i < startYards.size() ? startYards[i] : 0.0f);
             if (!costs &&
                 (vertex == source ? direct
                                   : bot.hearth.mapId == goal.mapId && Distance(bot.hearth, goal) <= DIRECT_YARDS))
@@ -937,8 +1025,11 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
             }
             relax(vertex, link.to, seconds, graph.IndexOfLink(link), Step::Link, fare);
         }
-        if (std::find(goalNodes.begin(), goalNodes.end(), vertex) != goalNodes.end())
-            walkTo(vertex, target, goalAtNode);
+        if (auto const node = std::find(goalNodes.begin(), goalNodes.end(), vertex); node != goalNodes.end())
+        {
+            std::size_t const i = static_cast<std::size_t>(node - goalNodes.begin());
+            walkTo(vertex, target, goalAtNode, i < goalYards.size() ? goalYards[i] : 0.0f);
+        }
         if (!waitEntered)
             flyFrom(vertex);
     }

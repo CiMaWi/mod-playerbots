@@ -69,7 +69,6 @@ dtQueryFilterExt DeckFilter(bool bots)
     dtQueryFilterExt filter;
     filter.setIncludeFlags(flags.include);
     filter.setExcludeFlags(flags.exclude);
-    filter.setAreaCost(NAV_WATER, flags.waterCost);
     return filter;
 }
 

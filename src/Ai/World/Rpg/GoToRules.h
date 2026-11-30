@@ -111,11 +111,10 @@ inline bool LegCarried(std::uint32_t pathType, float lastStep, bool hopTaken, fl
     return yards <= LOCAL_RANGE_YARDS ? endToPlaceYards <= reach : endToPlaceYards + LEG_GAIN_YARDS < yards;
 }
 
-// A walk off the graph's probe step (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
-// follower's order from the step's start to the point the step asked, its aim (a corner on the way or the walk's end;
-// LegCarried without a counted hop, TravelWalk::REACH_YARDS as the follower's), on an answer with points. The probe
-// asks the order's own smooth path (TravelWalk::OrderStep), so the engine's one line refuses the piece before the bot
-// sets out, and so does an end the follower's order from there would refuse (WT64i round 4: a partial path that stops
+// A walk off the graph's probe (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
+// follower's order from the walk's start to its end, aim (LegCarried without a counted hop, TravelWalk::REACH_YARDS as
+// the follower's), on an answer with points. The probe asks the order's own call (one search since pathing PA115b), so
+// an end the follower's order would refuse refuses the piece before the bot sets out (WT64i round 4: a way that stops
 // more than REACH_YARDS short within the local range)
 inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::ProbePoint const& start,
                          TravelWalk::ProbePoint const& aim)
@@ -388,20 +387,6 @@ inline Decision AfterBegin(Decision decision, State& state, bool begun)
     decision.word = BEGIN_REFUSED;
     decision.askTrip = false;
     return decision;
-}
-
-// An approach's order on its wide path (pathing PA5) is moved by the engine's point move, which searches its own path
-// of 1,024 nodes: the order is carried only when that path is. To the wide path's end it is carried as the judge's
-// own path (Carried, within the reach of the place); to a point on the way it is a NORMAL path ending within
-// TravelWalk::REACH_YARDS of the point: a partial one that ends short can bring the bot to a spot whose own order falls
-// short back to the first (offline, pathing PA5: one place, a ping-pong between two floors)
-inline bool OrderCarried(std::uint32_t pathType, float lastStep, bool toEnd, float endToPointYards,
-                         float endToPlaceYards, float reach)
-{
-    if (toEnd)
-        return Carried(pathType, lastStep, endToPlaceYards, reach);
-    return (pathType & TravelWalk::PATH_NORMAL) &&
-           Carried(pathType, lastStep, endToPointYards, TravelWalk::REACH_YARDS);
 }
 }  // namespace GoTo
 
