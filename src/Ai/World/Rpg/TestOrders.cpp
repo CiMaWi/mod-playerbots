@@ -6,6 +6,8 @@
 
 #include "TestOrders.h"
 
+#include <atomic>
+#include <cmath>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -14,10 +16,12 @@
 #include <variant>
 
 #include "BotTravel.h"
+#include "CornerSearchTally.h"
 #include "EventLog.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
+#include "MotionMaster.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
@@ -131,7 +135,166 @@ bool TakeOrder(PlayerbotAI* botAI, ObjectGuid bot, bool inCombat, TravelOrder& o
     botAI->SetWork(BotWork::Order, waiting);
     return taken;
 }
+
+// A corner walk (TestOrders.h, `route corner`). An entry is written by the bot's map thread, by the world thread that
+// posts it and by the search hook on the bot's thread during the order; no call is made while the lock is held
+struct CornerWalk
+{
+    float x = 0.0f, y = 0.0f, z = 0.0f;              // the ordered point
+    bool ordered = false;                            // MovePoint was called
+    float lastX = 0.0f, lastY = 0.0f, lastZ = 0.0f;  // the bot's place at its last update
+    float mapYards = 0.0f, yards = 0.0f;             // walked since the order: on the map, and with heights
+    float searchMapYards = 0.0f;                     // the last search's way on the map
+    uint32 searches = 0, status = 0, microseconds = 0, orderedMs = 0;
+    uint64 nodes = 0;
+};
+constexpr float CORNER_ARRIVED_YARDS = 1.5f;
+constexpr uint32 CORNER_WALK_TTL_MS = 20 * MINUTE * IN_MILLISECONDS;
+constexpr uint32 CORNER_FOUND = 1;  // Acore::CornerPath::Status::FOUND
+std::mutex cornerWalksLock;
+std::unordered_map<ObjectGuid, CornerWalk> cornerWalks;  // guarded by cornerWalksLock
+std::atomic<uint32> cornerWalkCount{0};                  // cornerWalks' size
+
+bool ReadCornerWalk(ObjectGuid bot, CornerWalk& walk)
+{
+    std::lock_guard<std::mutex> guard(cornerWalksLock);
+    auto const found = cornerWalks.find(bot);
+    if (found == cornerWalks.end())
+        return false;
+    walk = found->second;
+    return true;
+}
+
+void EndCornerWalk(Player* bot, CornerWalk const& walk, char const* source, char const* word)
+{
+    {
+        std::lock_guard<std::mutex> guard(cornerWalksLock);
+        cornerWalks.erase(bot->GetGUID());
+        cornerWalkCount.store(static_cast<uint32>(cornerWalks.size()), std::memory_order_relaxed);
+    }
+    LOG_INFO(
+        "playerbots",
+        "[Route] {} corner {}: walked_map {:.1f} walked {:.1f} search_map {:.1f} searches {} nodes {} search_us {} "
+        "seconds {:.1f} end_yd {:.1f}",
+        bot->GetName(), word, walk.mapYards, walk.yards, walk.searchMapYards, walk.searches, walk.nodes,
+        walk.microseconds, GetMSTimeDiffToNow(walk.orderedMs) / 1000.0f, bot->GetExactDist2d(walk.x, walk.y));
+    EventLog::Emit(bot, EventLog::EventType::Travel, source, walk.searches,
+                   static_cast<int64_t>(std::lround(walk.mapYards * 10.0f)));
+}
+
+// On the bot's map thread, at every AI update of a bot with a corner walk: the order, then the walk followed to its
+// end. True while the walk goes on
+bool UpdateCornerWalk(Player* bot)
+{
+    ObjectGuid const guid = bot->GetGUID();
+    CornerWalk walk;
+    if (!ReadCornerWalk(guid, walk))
+        return false;
+
+    if (!walk.ordered)
+    {
+        // The engine's own order: one search inside MovePoint, counted to the entry by the hook
+        bot->GetMotionMaster()->MovePoint(0, walk.x, walk.y, walk.z, FORCED_MOVEMENT_NONE, 0.0f, 0.0f, true, false);
+        {
+            std::lock_guard<std::mutex> guard(cornerWalksLock);
+            CornerWalk& kept = cornerWalks[guid];
+            kept.ordered = true;
+            kept.lastX = bot->GetPositionX();
+            kept.lastY = bot->GetPositionY();
+            kept.lastZ = bot->GetPositionZ();
+            kept.orderedMs = getMSTime();
+            walk = kept;
+        }
+        if (walk.status != CORNER_FOUND)
+        {
+            {
+                std::lock_guard<std::mutex> guard(cornerWalksLock);
+                cornerWalks.erase(guid);
+                cornerWalkCount.store(static_cast<uint32>(cornerWalks.size()), std::memory_order_relaxed);
+            }
+            LOG_INFO("playerbots",
+                     "[Route] {} corner noway: status {} searches {} nodes {} search_us {} to ({:.1f}, "
+                     "{:.1f}, {:.1f})",
+                     bot->GetName(), CornerSearchTally::StatusWord(walk.status), walk.searches, walk.nodes,
+                     walk.microseconds, walk.x, walk.y, walk.z);
+            EventLog::Emit(bot, EventLog::EventType::Travel, "corner:noway", walk.searches, walk.status);
+            return false;
+        }
+        LOG_INFO("playerbots",
+                 "[Route] {} corner order: status found searches {} nodes {} search_us {} search_map "
+                 "{:.1f} from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
+                 bot->GetName(), walk.searches, walk.nodes, walk.microseconds, walk.searchMapYards, walk.lastX,
+                 walk.lastY, walk.lastZ, walk.x, walk.y, walk.z);
+        EventLog::Emit(bot, EventLog::EventType::Travel, "corner:order", walk.searches,
+                       static_cast<int64_t>(std::lround(walk.searchMapYards * 10.0f)));
+        return true;
+    }
+
+    float const dx = bot->GetPositionX() - walk.lastX;
+    float const dy = bot->GetPositionY() - walk.lastY;
+    float const dz = bot->GetPositionZ() - walk.lastZ;
+    {
+        std::lock_guard<std::mutex> guard(cornerWalksLock);
+        CornerWalk& kept = cornerWalks[guid];
+        kept.mapYards += std::sqrt(dx * dx + dy * dy);
+        kept.yards += std::sqrt(dx * dx + dy * dy + dz * dz);
+        kept.lastX = bot->GetPositionX();
+        kept.lastY = bot->GetPositionY();
+        kept.lastZ = bot->GetPositionZ();
+        walk = kept;
+    }
+    if (bot->GetExactDist2d(walk.x, walk.y) <= CORNER_ARRIVED_YARDS)
+    {
+        EndCornerWalk(bot, walk, "corner:arrived", "arrived");
+        return false;
+    }
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE ||
+        GetMSTimeDiffToNow(walk.orderedMs) > CORNER_WALK_TTL_MS)
+    {
+        EndCornerWalk(bot, walk, "corner:stopped", "stopped");
+        return false;
+    }
+    return true;
+}
 }  // namespace
+
+void TravelOrders::PostCornerWalk(PlayerbotAI* botAI, float x, float y, float z)
+{
+    {
+        std::lock_guard<std::mutex> guard(cornerWalksLock);
+        CornerWalk walk;
+        walk.x = x;
+        walk.y = y;
+        walk.z = z;
+        cornerWalks[botAI->GetBot()->GetGUID()] = walk;
+        cornerWalkCount.store(static_cast<uint32>(cornerWalks.size()), std::memory_order_relaxed);
+    }
+    botAI->AddWork(BotWork::Order);
+}
+
+bool TravelOrders::CornerWalking(PlayerbotAI* botAI)
+{
+    if (!(botAI->GetWork() & BotWork::Order) || !cornerWalkCount.load(std::memory_order_relaxed))
+        return false;
+    std::lock_guard<std::mutex> guard(cornerWalksLock);
+    return cornerWalks.count(botAI->GetBot()->GetGUID()) != 0;
+}
+
+void TravelOrders::CountCornerSearch(uint64 guid, uint32 status, uint64 nodes, uint32 microseconds, float mapYards)
+{
+    if (!cornerWalkCount.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> guard(cornerWalksLock);
+    auto const found = cornerWalks.find(ObjectGuid(guid));
+    if (found == cornerWalks.end())
+        return;
+    CornerWalk& walk = found->second;
+    ++walk.searches;
+    walk.status = status;
+    walk.nodes += nodes;
+    walk.microseconds += microseconds;
+    walk.searchMapYards = mapYards;
+}
 
 void TravelOrders::Post(PlayerbotAI* botAI, TravelOrder order)
 {
@@ -147,8 +310,11 @@ bool TravelOrders::TakeAndApply(PlayerbotAI* botAI, Player* bot)
 {
     if (!(botAI->GetWork() & BotWork::Order))
         return false;
+    // A corner walk is ordered and followed here; it keeps the work bit, which TakeOrder clears when no order waits
+    bool const walking = cornerWalkCount.load(std::memory_order_relaxed) && UpdateCornerWalk(bot);
     TravelOrder order;
-    if (!TakeOrder(botAI, bot->GetGUID(), bot->IsInCombat(), order))
-        return false;
-    return ApplyTravelOrder(botAI, bot, order);
+    bool const taken = TakeOrder(botAI, bot->GetGUID(), bot->IsInCombat(), order);
+    if (walking)
+        botAI->AddWork(BotWork::Order);
+    return taken && ApplyTravelOrder(botAI, bot, order);
 }

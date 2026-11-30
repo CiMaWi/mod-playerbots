@@ -45,6 +45,22 @@ namespace TravelOrders
 {
 void Post(PlayerbotAI* botAI, TravelOrder order);
 bool TakeAndApply(PlayerbotAI* botAI, Player* bot);  // on the bot's map thread: the order taken and applied
+
+// `playerbots route corner <bot> <x,y,z,map>` (tests, pathing PA115a): one engine point move with a path
+// (MovePoint) from where the bot stands, ordered on the bot's map thread at its next AI update and followed at every
+// update until it ends; meanwhile the bot's AI does nothing else (CornerWalking). The rows, type Travel:
+// - corner:order: id = the corner searches the order ran (one), amount = the searched way's map yards x 10;
+// - corner:noway: the search found no way (id as above, amount = its status number) and nothing was ordered;
+// - corner:arrived: within 1.5 yd of the point on the map; id = the bot's corner searches from the order to here,
+//   amount = the map yards it walked x 10;
+// - corner:stopped: the move ended elsewhere, or 20 minutes passed (id and amount as arrived).
+// Each row has a "[Route] <bot> corner ..." line with the numbers (Playerbots.log).
+void PostCornerWalk(PlayerbotAI* botAI, float x, float y, float z);
+// Whether the bot is on a corner walk; one bit test for a bot without an order
+bool CornerWalking(PlayerbotAI* botAI);
+// From PathGenerator::CornerSearchHook, on the searching thread: a search of a bot on a corner walk is counted to it.
+// One atomic load while no walk exists
+void CountCornerSearch(uint64 guid, uint32 status, uint64 nodes, uint32 microseconds, float mapYards);
 }  // namespace TravelOrders
 
 #endif
