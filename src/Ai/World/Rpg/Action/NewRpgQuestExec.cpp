@@ -552,7 +552,8 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
         std::list<GameObject*> objects;
         bot->GetGameObjectListWithEntryInGrid(objects, objectEntries, range);
         for (GameObject* go : objects)
-            if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()))
+            if (go->isSpawned() && !Planner::QuestExec::Remembered(data.passed, go->GetGUID()) &&
+                !Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID()))
                 add(go->GetEntry(), true, 0, go->GetSpawnId(), go->GetPositionX(), go->GetPositionY());
     }
     Planner::QuestFieldExec::PickAsk const ask = OrderAsk(bot, data);
@@ -811,8 +812,9 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     if (toTarget)
     {
         // The held target's approach: a stand point the mesh does not carry (or the target gone) passes the target
-        // over, as a stalled walk does; no other move is tried
-        if (Approach(data.targetGuid, reach) == ::GoTo::Answer::Failed)
+        // over, as a stalled walk does; no other move is tried. A use refused for sight keeps away from its refused
+        // points (QS29)
+        if (Approach(data.targetGuid, reach, false, false, data.SightAvoid()) == ::GoTo::Answer::Failed)
         {
             if (!(data.traced & TRACED_WALK))
             {
@@ -872,6 +874,8 @@ void NewRpgDoQuestAction::ClearTarget(NewRpgInfo::DoQuest& data)
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.sightPoints = 0;  // QS29: per hold; the left set stays for the status
+    data.repointAt = 0;
     ResetWalk(data);
 }
 

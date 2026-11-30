@@ -141,7 +141,7 @@ UseSeen See(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule 
 }
 
 // An object of an object or focus rule: spawned; never dead. Reach by distance only (the small reach of an object rule;
-// an object's own model may stand between the bot and its centre)
+// an object's own model may stand between the bot and its centre). One left for sight (QS29) counts as passed over
 UseSeen SeeObject(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUseRule const& rule, GameObject* go)
 {
     UseSeen seen;
@@ -149,7 +149,8 @@ UseSeen SeeObject(Player* bot, NewRpgInfo::DoQuest const& data, Planner::QuestUs
     if (!go || !go->IsInWorld() || !go->isSpawned())
         return seen;
     seen.present = true;
-    seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID());
+    seen.passed = Planner::QuestExec::Remembered(data.passed, go->GetGUID()) ||
+                  Planner::QuestExec::Remembered(data.sightLeft, go->GetGUID());
     seen.inReach = bot->GetDistance(go) <= Planner::QuestExec::UseReach(rule.rangeYards);
     return seen;
 }
@@ -193,6 +194,12 @@ std::string LastUseResult(PlayerbotAI* botAI)
         return {};
     ItemUse::BotItems const& items = *botAI->botItems;
     return items.lastUses[(items.lastHead + ItemUse::LAST_USES - 1) % ItemUse::LAST_USES].result;
+}
+
+// Questing-2 QS29: the held object goes into the status's left set (its pass-over follows)
+void LeaveObject(NewRpgInfo::DoQuest& data)
+{
+    Planner::QuestExec::Leave(data.sightLeft, data.sightLeftNext, data.targetGuid);
 }
 }  // namespace
 
@@ -265,6 +272,8 @@ bool NewRpgDoQuestAction::SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uin
     data.useTries = 0;
     data.useAskedAt = 0;
     data.usePending = false;
+    data.sightPoints = 0;
+    data.repointAt = 0;
     Trace(bot, "hold", "use", nearestYards, data.questId,
           {{"entry", static_cast<float>(nearest->GetEntry())}, {"candidates", static_cast<float>(candidates)}});
     return true;
@@ -353,7 +362,30 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         PassOver(data, "clock");
         return true;
     }
-    if (act == UseAct::Walk)
+    // Questing-2 QS29: after a sight refusal at the object the use waits until the bot stands on another point of it
+    // (the refused ones avoided), and is asked from there; no free point (quiet: no Stuck row, no place refused), or
+    // the walk over its bound, leaves the object
+    bool repointed = false;
+    if (data.repointAt)
+    {
+        bool const late = GetMSTimeDiffToNow(data.repointAt) > Planner::QuestExec::REPOINT_MS;
+        ::GoTo::Answer const answer = late ? ::GoTo::Answer::Failed
+                                           : Approach(data.targetGuid, Planner::QuestExec::UseReach(rule->rangeYards),
+                                                      false, true, data.SightAvoid());
+        if (answer == ::GoTo::Answer::Failed)
+        {
+            Trace(bot, "repoint", late ? "time" : "no_point", static_cast<float>(data.sightPoints), data.questId,
+                  {{"entry", static_cast<float>(entry)}});
+            LeaveObject(data);
+            PassOver(data, Planner::QuestExec::GiveUpWord(ItemUse::Cause::Sight));
+            return true;
+        }
+        if (answer != ::GoTo::Answer::There)
+            return true;
+        data.repointAt = 0;
+        repointed = true;
+    }
+    if (act == UseAct::Walk && !repointed)
     {
         data.targetPos =
             WorldPosition(bot->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
@@ -414,14 +446,25 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         default:
             break;
     }
-    switch (Planner::QuestExec::AfterRefusal(result.cause, data.useTries))
+    switch (Planner::QuestExec::AfterUseRefusal(result.cause, data.useTries, go != nullptr, data.sightPoints))
     {
         case Planner::QuestExec::Refusal::GiveUp:
             RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
                            {.word = Planner::QuestExec::GiveUpWord(result.cause)});
             return true;
         case Planner::QuestExec::Refusal::PassOver:
+            if (go && result.cause == ItemUse::Cause::Sight)
+                LeaveObject(data);  // its last stand point refused too
             PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
+            return true;
+        case Planner::QuestExec::Refusal::Repoint:
+            // QS29: the point it stands on is avoided by the next pick; value the points refused at the object
+            if (data.sightPoints < data.sightRefused.size())
+                data.sightRefused[data.sightPoints] = {bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+            ++data.sightPoints;
+            data.repointAt = getMSTime();
+            Trace(bot, "repoint", Planner::QuestExec::GiveUpWord(result.cause), static_cast<float>(data.sightPoints),
+                  data.questId, {{"entry", static_cast<float>(entry)}, {"yards", yards}});
             return true;
         default:
             ++data.useTries;
