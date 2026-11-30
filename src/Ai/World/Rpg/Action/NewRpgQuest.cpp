@@ -24,6 +24,7 @@
 #include "Formulas.h"
 #include "G3D/Vector2.h"
 #include "GameObject.h"
+#include "GoalInterface.h"
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
@@ -138,18 +139,30 @@ char const* TickPursuit(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& da
 // questing WQ19a: the open needs of the bot's log (QuestFields::Needs over its slots, at neutral prices; the slots
 // carry the items held, so an item need counts what is left). WQ38: as the bot's group sees them (a lone bot works no
 // elite, group or instance quest). WQ34: a given-up quest gives none
-std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
+std::vector<Planner::QuestFields::Need> SlotNeeds(Player* bot, Planner::QuestIndex const& index,
+                                                  std::vector<Planner::QuestSlot> const& slots,
+                                                  std::vector<uint32> const& givenUp)
+{
+    Planner::QuestFields::Pricing pricing{};
+    pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
+    Group const* group = bot->GetGroup();
+    return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
+                                       group ? group->GetMembersCount() : 1, givenUp);
+}
+
+std::vector<Planner::QuestSlot> LogSlots(Player* bot)
 {
     std::vector<Planner::QuestSlot> slots;
     slots.reserve(bot->GetQuestLogSize());
     Planner::FillSlots(bot, slots);
-    Planner::QuestFields::Pricing pricing{};
-    pricing.level = bot->GetLevel();  // a quest that is red for the bot gives no need (questing-2 QS.6)
-    Group const* group = bot->GetGroup();
+    return slots;
+}
+
+std::vector<Planner::QuestFields::Need> LogNeeds(Player* bot, Planner::QuestIndex const& index)
+{
     std::shared_ptr<Planner::QuestLog::Record const> const record =
         NewRpgHelpers::OrderRecord(GET_PLAYERBOT_AI(bot), bot);
-    return Planner::QuestFields::Needs(index, slots, static_cast<uint8>(bot->GetTeamId()), pricing,
-                                       group ? group->GetMembersCount() : 1, record->givenUp);
+    return SlotNeeds(bot, index, LogSlots(bot), record->givenUp);
 }
 
 // Whether the bot can still take a quest an order expects it to take (questing WQ18b): not in its log, not handed
@@ -359,6 +372,30 @@ void TickStall(PlayerbotAI* botAI, Player* bot, Planner::QuestOrderRun const& ru
     }
 }
 }  // namespace
+
+void NewRpgHelpers::KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!botAI || !bot || !index)
+        return;
+    std::vector<Planner::QuestSlot> const slots = LogSlots(bot);
+    std::vector<uint16> items;
+    items.reserve(slots.size() * Planner::QUEST_ITEMS);
+    for (Planner::QuestSlot const& slot : slots)
+        items.insert(items.end(), slot.items.begin(), slot.items.end());
+    std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(botAI, bot);
+    Group const* group = bot->GetGroup();
+    // LogNeeds also reads the group's size and the given-up quests
+    constexpr std::uint64_t MIX_PRIME = 1099511628211ULL;  // FNV-1a's, as LogSignature's
+    std::uint64_t now = Planner::GoalApply::LogSignature(slots, bot->GetLevel(), items);
+    now = (now ^ (group ? group->GetMembersCount() : 1)) * MIX_PRIME;
+    for (uint32 const quest : record->givenUp)
+        now = (now ^ quest) * MIX_PRIME;
+    if (now == log && botAI->planner.killValues)
+        return;
+    log = now;
+    NewRpgInternal::KeepKillValues(botAI, SlotNeeds(bot, *index, slots, record->givenUp));
+}
 
 void QuestGiveUp::Noted(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data, char const* cause)
 {

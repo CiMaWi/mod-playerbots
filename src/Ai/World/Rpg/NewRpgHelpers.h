@@ -65,6 +65,10 @@ Planner::QuestLog::Held LogHeld(Player* bot, Quest const* quest);
 // Map thread
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(Player* bot, Planner::QuestOrderRun& run);
 std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI, Player* bot);
+// Questing-2 QS25b (QS.25), off an order too (grind's pick): the bot's kill values (NewRpgInternal::KeepKillValues)
+// built anew from its log's needs when the log, the level, the group's size or the given-up quests changed since
+// `log` (their signature, kept by the caller); nothing while the quest index builds. Bot's thread, no database
+void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41) and its holiday. The facts (the grey level, the failure record) are read

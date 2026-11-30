@@ -45,6 +45,13 @@ inline bool KilledOrUsed(NeedKind kind)
     }
 }
 
+// Grind's order (QS.25, PLAN 3.2 *Which target*): a target with a value goes before one with none, the nearer within
+// each; whether one with `hasValue` at `distance` goes before the best so far. The value's size is not compared
+inline bool GrindBefore(bool hasValue, float distance, bool bestHasValue, float bestDistance)
+{
+    return hasValue != bestHasValue ? hasValue : distance < bestDistance;
+}
+
 // The values of the needs' kinds, immutable once built; a wide need's kinds are in it (QS.24)
 class KillValues
 {

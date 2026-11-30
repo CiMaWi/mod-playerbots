@@ -1630,6 +1630,86 @@ void WideNeeds()
               values.Of(FieldKind::Creature, FIRST_NARROW + KINDS) == 0.0f,
           "wide needs: a wide need's kinds have a value, spawned or not; a kind under the floor has none");
 }
+
+// QS25b (QS.25): grind's order of two kinds. Invariant: of the targets grind may take, it picks the nearest one whose
+// kind has a value when there is one, else the nearest; the value's size does not count. Generated lists, then by hand
+struct GrindTarget
+{
+    std::uint32_t entry;
+    float distance;
+};
+
+// Grind's loop (GrindTargetValue::FindTargetForGrinding) over the candidates: the index of the pick, -1 for none
+int GrindPick(KillValues const& values, std::vector<GrindTarget> const& targets)
+{
+    int best = -1;
+    bool bestValued = false;
+    for (std::size_t i = 0; i < targets.size(); ++i)
+    {
+        bool const valued = values.Of(FieldKind::Creature, targets[i].entry) > 0.0f;
+        if (best >= 0 && !GrindBefore(valued, targets[i].distance, bestValued, targets[best].distance))
+            continue;
+        best = static_cast<int>(i);
+        bestValued = valued;
+    }
+    return best;
+}
+
+Need GrindNeed(std::uint32_t entry, float chance, float worth)
+{
+    Need need;
+    need.quest = 80;
+    need.objective = 0;
+    need.kind = NeedKind::Loot;
+    need.left = 1;
+    need.sources = {{FieldKind::Creature, entry, chance}};
+    need.worthPerCredit = worth;
+    return need;
+}
+
+void GrindOrder(std::uint32_t seed)
+{
+    constexpr std::uint32_t FIRST = 3000;
+    constexpr std::uint32_t KINDS = 6;
+    constexpr int LISTS = 2000;
+    Gen gen{std::mt19937(seed + 2)};
+    int wrong = 0;
+    for (int list = 0; list < LISTS; ++list)
+    {
+        std::vector<Need> needs;
+        for (std::uint32_t kind = 0; kind < KINDS; ++kind)
+            if (gen.Chance(0.3f))
+                needs.push_back(GrindNeed(FIRST + kind, gen.Real(0.01f, 1.0f), gen.Real(1.0f, 50.0f)));
+        KillValues const values(needs);
+        std::vector<GrindTarget> targets(static_cast<std::size_t>(gen.Int(0, 8)));
+        for (GrindTarget& target : targets)
+            target = {gen.Pick(FIRST, KINDS), gen.Real(0.0f, 100.0f)};
+        int expected = -1;
+        for (int valuedPass = 1; valuedPass >= 0 && expected < 0; --valuedPass)
+            for (std::size_t i = 0; i < targets.size(); ++i)
+                if ((values.Of(FieldKind::Creature, targets[i].entry) > 0.0f || !valuedPass) &&
+                    (expected < 0 || targets[i].distance < targets[expected].distance))
+                    expected = static_cast<int>(i);
+        if (GrindPick(values, targets) != expected)
+            ++wrong;
+    }
+    Check(!wrong, "grind order: generated lists pick the nearest kind with a value, else the nearest (" +
+                      std::to_string(wrong) + " of " + std::to_string(LISTS) + " wrong)");
+
+    constexpr std::uint32_t BOAR = 3101;    // drops the quest's item, at 5 %
+    constexpr std::uint32_t BEAR = 3102;    // at 60 %
+    constexpr std::uint32_t WOLF = 3103;    // worth nothing to the quests
+    constexpr std::uint32_t SPIDER = 3104;  // worth nothing either
+    KillValues const values(std::vector<Need>{GrindNeed(BOAR, 0.05f, 10.0f), GrindNeed(BEAR, 0.6f, 10.0f)});
+    std::vector<GrindTarget> const twoKinds = {{WOLF, 8.0f}, {BOAR, 35.0f}};
+    Check(GrindPick(values, twoKinds) == 1, "grind order: a kind with a value goes before a nearer one with none");
+    std::vector<GrindTarget> const valuedTwice = {{WOLF, 5.0f}, {BEAR, 40.0f}, {BOAR, 20.0f}};
+    Check(GrindPick(values, valuedTwice) == 2,
+          "grind order: of two kinds with a value the nearer, though the farther is worth more");
+    std::vector<GrindTarget> const plain = {{WOLF, 30.0f}, {SPIDER, 12.0f}};
+    Check(GrindPick(values, plain) == 1 && GrindPick(KillValues(), twoKinds) == 0,
+          "grind order: with no kind worth anything, or no values, the nearest");
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -1650,6 +1730,7 @@ int main(int argc, char** argv)
     GeneratedSteps(seed);
     KillWorth();
     WideNeeds();
+    GrindOrder(seed);
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

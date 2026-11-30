@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_GRINDTARGETVALUE_H
 #define PLAYERBOTS_GRINDTARGETVALUE_H
 
+#include <cstdint>
 #include <ctime>
 #include <unordered_map>
 
@@ -25,11 +26,16 @@ public:
 private:
     uint32 GetTargetingPlayerCount(Unit* unit);
     Unit* FindTargetForGrinding(uint32 assistCount);
-    bool needForQuest(Unit* target);
     bool Takes(Unit* unit);
+    void KeepValues();
+    void NotePick(Unit* unit, bool valued);
 
     // AW14: when each left candidate's `target` row was written (raw guid -> time()), pruned when a row is written
     std::unordered_map<uint64, std::time_t> _leftRows;
+    // Questing-2 QS25b: the signature the bot's kill values were last checked against, and when
+    std::uint64_t _valuesLog{0};
+    uint32 _valuesCheckMs{0};
+    uint64 _pickRow{0};  // the raw guid of the target the last `target grind` row named
 };
 
 #endif
