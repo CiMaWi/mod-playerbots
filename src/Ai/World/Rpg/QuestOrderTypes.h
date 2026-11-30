@@ -261,6 +261,8 @@ struct QuestOrderRun
     float arriveYards{0.0f};
     bool aimNpc{false};
     std::uint32_t pointAt{0};
+    // Questing-3 QT29: the last held target off the order's place whose row was written (QuestFieldExec::OffPlace)
+    std::uint64_t offPlace{0};
 };
 }  // namespace Planner
 

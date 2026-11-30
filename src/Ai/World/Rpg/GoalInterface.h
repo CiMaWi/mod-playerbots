@@ -554,7 +554,7 @@ struct RouteGoal
 {
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
-    bool replaced{false};               // the newest route begins with another order: the running one ends as replaced
+    bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
 };
 
 enum class RouteStep : std::uint8_t
@@ -570,7 +570,7 @@ struct RouteNext
 };
 
 // An interlude ended and the route goal it interrupted goes on: its executor did not end the order it ran, so the
-// route gives that order again (unless a newer route replaced it meanwhile)
+// route gives that order again (unless a newer route replaced it meanwhile, or waited behind it: RefreshRoute)
 inline void ResumeRoute(RouteGoal& goal)
 {
     if (goal.running && !goal.replaced && goal.next > 0)
@@ -936,29 +936,41 @@ struct PlanView
     bool paused{false};  // the bridge paused the bot's plan
 };
 
+// What the service knows of the running order when a plan is taken (questing-3 QT29; QT.12, QT.15)
+struct OrderAtPlan
+{
+    bool working{false};     // a field order that holds a target or found one lately (QuestFieldExec::Working)
+    bool readyAsked{false};  // the first plan since a quest of the log turned complete on an order
+};
+
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
 // first order is it (SameOrder: its node, or its cell, and its word), and the walk goes on behind it: a refreshed route
-// never starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
-// replaced (the executor ends it by that word), and the bot's next order is the new route's first
-inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh)
+// never starts the running order again, which would begin its stay anew with every plan. Otherwise the bot's next
+// order is the new route's first, and the running order is replaced (the executor ends it by that word), unless it is
+// a working field order (QT29): that one goes on to its own end, which every order has, and the new route waits behind
+// it. The first plan after a quest turned complete is not kept waiting (QT.15: its hand-in at hand is weighed at
+// once). Each plan taken judges anew
+inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
+    bool const waits = at.working && !at.readyAsked;
     goal.next = same ? 1 : 0;
-    goal.replaced = goal.running.has_value() && !same;
+    goal.replaced = goal.running.has_value() && !same && !waits;
 }
 
 // A checked plan replaces the old one. The current goal's own progress (QuestGoal) stays, and a running circuit goal
 // keeps its own circuit: a plan for another circuit (the bot away on an interlude's trip to a far vendor or bank,
 // 3.19 (6)) does not replace it, a plan for the same circuit refreshes it. Its route replaces the held one
-// (RefreshRoute)
-inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> plan, std::uint32_t planMs)
+// (RefreshRoute; `at`: the running order as the service finds it)
+inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> plan, std::uint32_t planMs,
+                     OrderAtPlan const& at = {})
 {
     goals.lastRejected = false;
     goals.lastFailed = false;
     goals.lastPlanMs = goals.planMs;
     goals.plan = std::move(plan);
-    RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr);
+    RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     bool const ownRun = goals.run.running && goals.circuitPlan && goals.run.key == CircuitKey(*goals.circuitPlan);
     if (!ownRun || (goals.plan && CircuitKey(*goals.plan) == goals.run.key))
         goals.circuitPlan = goals.plan;
@@ -1242,9 +1254,9 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
-// Whether the running order ends as replaced: the newest route begins with another order (RefreshRoute). The service
-// tells the executor at each plan taken (QuestOrderRun::replaced), in both directions: a later plan that begins with
-// the running order again lets it go on
+// Whether the running order ends as replaced: the newest route begins with another order and does not wait behind
+// it (RefreshRoute). The service tells the executor at each plan taken (QuestOrderRun::replaced), in both directions:
+// a later plan that begins with the running order again lets it go on
 inline bool OrderReplaced(BotGoals const& goals) { return goals.route.running && goals.route.replaced; }
 
 // A goal (no interlude) starts: its run and its circuit progress start anew

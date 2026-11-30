@@ -405,6 +405,43 @@ Planner::QuestFieldExec::PickAsk OrderAsk(Player const* bot, NewRpgInfo::DoQuest
     ask.runSpeed = std::max(bot->GetSpeed(MOVE_RUN), 1.0f);
     return ask;
 }
+
+// Questing-2 QS25a: a target as the node targets key it: its kind and its spawn (0: summoned)
+std::pair<Planner::FieldKind, uint32> SpawnOf(WorldObject const* target)
+{
+    if (Creature const* const creature = target->ToCreature())
+        return {Planner::FieldKind::Creature, creature->GetSpawnId()};
+    if (GameObject const* const go = target->ToGameObject())
+        return {Planner::FieldKind::Object, go->GetSpawnId()};
+    return {Planner::FieldKind::Creature, 0};
+}
+
+// Questing-3 QT29: the target a look gave an arrived field order is not of its place (QuestFieldExec::OffPlace): one
+// row per such target, its yards from the order's point
+void LogOffPlace(Player* bot, NewRpgInfo::DoQuest& data)
+{
+    Planner::QuestOrderRun& run = *data.order;
+    if (!WorldLog::Active() || data.targetGuid.IsEmpty() || data.targetGuid.GetRawValue() == run.offPlace)
+        return;
+    WorldObject const* target = ObjectAccessor::GetCreature(*bot, data.targetGuid);
+    if (!target)
+        target = ObjectAccessor::GetGameObject(*bot, data.targetGuid);
+    if (!target)
+        return;
+    auto const [kind, spawn] = SpawnOf(target);
+    std::shared_ptr<Planner::NodeTargets const> const nodes = Planner::Nodes();
+    Planner::QuestOrder const& order = run.order;
+    if (!Planner::QuestFieldExec::OffPlace(order, Planner::QuestFieldExec::ViewOf(nodes.get()), OrderAsk(bot, data),
+                                           kind, spawn, target->GetMapId(), target->GetPositionX(),
+                                           target->GetPositionY()))
+        return;
+    run.offPlace = data.targetGuid.GetRawValue();
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "off_node",
+                       kind == Planner::FieldKind::Object ? "object" : "creature",
+                       std::hypot(target->GetPositionX() - order.x, target->GetPositionY() - order.y),
+                       {{"node", static_cast<float>(order.node)}, {"entry", static_cast<float>(target->GetEntry())}},
+                       data.questId);
+}
 }  // namespace
 
 bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject const* target,
@@ -412,16 +449,7 @@ bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject c
 {
     if (!data.order)
         return true;
-    // Questing-2 QS25a: a target is of the order's node by its spawn (0: summoned)
-    Planner::FieldKind kind = Planner::FieldKind::Creature;
-    uint32 spawn = 0;
-    if (Creature const* const creature = target->ToCreature())
-        spawn = creature->GetSpawnId();
-    else if (GameObject const* const go = target->ToGameObject())
-    {
-        kind = Planner::FieldKind::Object;
-        spawn = go->GetSpawnId();
-    }
+    auto const [kind, spawn] = SpawnOf(target);
     return Planner::QuestFieldExec::OnOrder(data.order->order, Planner::QuestFieldExec::ViewOf(nodes),
                                             OrderAsk(bot, data), kind, spawn, target->GetMapId(),
                                             target->GetPositionX(), target->GetPositionY());
@@ -490,6 +518,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             if (auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data); doing && doing->order)
             {
                 doing->order->lastFound = Planner::QuestFieldExec::Stamp(getMSTime());
+                LogOffPlace(bot, *doing);
                 NewRpgHelpers::StandFromOrderWait(botAI, "target");
             }
             return true;
@@ -615,8 +644,8 @@ bool NewRpgDoQuestAction::ValidTarget(NewRpgInfo::DoQuest const& data, Creature*
          data.work == static_cast<uint8>(Planner::QuestExec::Work::Cast)) &&
         !bot->IsHostileTo(creature))
         return false;
-    // questing WQ20: on an order a creature the order does not take (not of its place and, on the way, beyond the
-    // allowance) is left, though nearer than the one the look picked
+    // questing WQ20: on an order a creature the order does not take (QuestFieldExec::OnOrder: before the arrival not
+    // of its place and beyond the way's allowance) is left, though nearer than the one the look picked
     if (!OnOrder(data, creature, nodes))
         return false;
     // A test's nofight bot is immune to NPCs, so it can attack none: it still holds the objective's creature and its

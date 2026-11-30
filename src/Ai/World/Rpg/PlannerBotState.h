@@ -31,7 +31,7 @@ enum Ask : uint8
 {
     ASK_SITUATION = 1 << 0,   // level, zone, life or group changed, or a place the plan rests on (SituationChanged)
     ASK_STATUS_END = 1 << 1,  // a status ended and left the bot idle
-    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume
+    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume, a quest ready
 };
 
 // A job's class, one a job: the bot's first, else the strongest reason it was asked for, else the regular renewal
@@ -69,6 +69,8 @@ struct BotState
     bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
+    // Questing-3 QT29 (QT.15): a quest turned complete on an order and no plan was taken since (QuestTurnedReady)
+    bool readyAsked{false};
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet

@@ -1007,14 +1007,19 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     }
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
-    GoalApply::TakePlan(goals, answer->plan, result.takenMs);
+    // Questing-3 QT29: the running order as this plan finds it. A plan taken answers the bot's state version, so the
+    // first one after a completion was asked after it (QuestTurnedReady moves the version on)
+    GoalApply::OrderAtPlan at;
+    at.working = goals.route.running && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
+    at.readyAsked = std::exchange(botAI->planner.readyAsked, false);
+    GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
     // A plan with no option starts no goal, so no start writes its row: written here, so every plan taken that ranked
     // nothing shows in the log (none:0)
     if (answer->plan->ranked.options.empty())
         LogGoal(bot, answer->plan->ranked);
-    // A route goal's running order (questing WQ18b): its executor learns whether the new route still begins with it
-    // (RefreshRoute). If not, its next tick ends the order as replaced and the new route's first order follows; the
+    // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
+    // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
     // goal's row is written again for the new route, once (part 3)
     if (goals.route.running)
     {
@@ -2049,6 +2054,14 @@ bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause
 bool Owns(PlayerbotAI* botAI)
 {
     return GoalApply::Owns(botAI->KeepsPossessions(), TestConstraints::GateOf(botAI->testConstraints).planner);
+}
+
+void QuestTurnedReady(PlayerbotAI* botAI)
+{
+    Planner::BotState& state = botAI->planner;
+    ++state.stateVersion;  // a job out from before the completion would answer the log without it
+    state.AskPlan(ASK_OTHER);
+    state.readyAsked = true;
 }
 
 void SituationChanged(PlayerbotAI* botAI)

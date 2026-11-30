@@ -21,6 +21,13 @@
 // Questing-2 QS25a: the member test on nodes (AtPlace): generated worlds plant node targets (members by spawn guid,
 // some beyond the reach, some held out, nodes that overlap; area triggers) and the harness's own rule decides what an
 // order takes and expects; the hand case node-members holds the exit's cases.
+// Questing-3 QT29 (QT.12, QT.15): an arrived field order takes every target on its map, whichever node holds it
+// (OnOrder, OffPlace): the generated orders check it against the harness's rule and that every order still ends; the
+// hand case seen-targets holds the exit's cases, the working order (Working) and the quest named once when it turns
+// ready (TurnedReady). One owner of the next fight (ChoosesFights): the generated orders check it each tick against
+// the harness's rule; the hand case fight-owner ticks grind and the executor by the engine's rank over a dense field
+// (the live case's two faults as its mutants) and shows the order's ends reached with no target, on a wait and on a
+// stay.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
 //       tests/quest-field-exec-selftest.cpp
@@ -55,6 +62,7 @@ constexpr std::uint32_t DEFAULT_SEED = 20261125;
 constexpr std::size_t ORDERS = 600;
 constexpr std::size_t NO_ORDER = static_cast<std::size_t>(-1);
 constexpr std::uint32_t TICK_MS = 2000;  // the executor's scan
+constexpr float NOWHERE_YARDS = 1.0e9f;  // a bot far from its order's aim
 constexpr std::uint32_t MS_PER_MINUTE = 60 * 1000;
 constexpr std::uint32_t MAP_A = 0;
 constexpr std::uint32_t MAP_B = 1;
@@ -246,10 +254,13 @@ double HarnessExtra(QuestOrder const& order, X::PickAsk const& ask, float x, flo
     return Yards(ask.x, ask.y, x, y) + Yards(x, y, order.x, order.y) - Yards(ask.x, ask.y, order.x, order.y);
 }
 
-// Whether the order takes a target: of its place, or before the arrival within the allowance on the way
+// Whether the order takes a target: an arrived field order any on its map (QT29); else one of its place, or before
+// the arrival within the allowance on the way
 bool HarnessOnOrder(QuestOrder const& order, Members const* members, X::PickAsk const& ask, FieldKind kind,
                     std::uint32_t spawn, std::uint32_t mapId, float x, float y)
 {
+    if (order.word == QuestOrderWord::Field && !ask.onWay)
+        return mapId == order.mapId;
     return HarnessAtPlace(order, members, kind, spawn, mapId, x, y) ||
            (ask.onWay && order.allowanceYards > 0.0f && mapId == order.mapId &&
             HarnessExtra(order, ask, x, y) <= order.allowanceYards);
@@ -472,7 +483,7 @@ struct Invariants
     Invariant leftCounted{"each left answer counts once on the order; an unknown one never counts or stamps"};
     Invariant dangerEnd{"a quiet end is danger exactly when a target was left since the quiet began, else dry"};
     Invariant pickField{
-        "a pick after the arrival is of the order's place (a member, or no spawn and within the reach)"};
+        "a pick after the arrival is on a field order's map, whichever node holds it (QT29); a way's is of its place"};
     Invariant pickBest{
         "Pick: a candidate it may take worth most per second (walk at run speed and its seconds), the "
         "nearest among equals; none only when there is none (QS25b)"};
@@ -496,7 +507,10 @@ struct Invariants
     Invariant wayLine{"on the way a candidate on the line to the place is always taken (open, within reach)"};
     Invariant wayBehind{"a candidate behind the bot beyond the allowance, not of the place, is never taken"};
     Invariant wayWider{"a larger allowance never drops a candidate"};
-    Invariant wayAtPlace{"at the place, and with no allowance, the rule is the place's rule"};
+    Invariant wayAtPlace{"a way at the place, and with no allowance, takes by the place's rule"};
+    Invariant seenTaken{"QT29: an arrived field order takes a target exactly when it is on its map"};
+    Invariant fightOwner{
+        "QT29: a field order chooses the next fight at its place (arrived, or at its aim) on its map; a way never"};
     Invariant onOrder{"OnOrder: of the place, or the allowance on the way, as the harness's rule"};
     Invariant memberFar{"QS25a: a member of the order's node beyond the reach is of the place"};
     Invariant otherNear{"QS25a: a spawn the order's node does not hold is not of the place, however near"};
@@ -822,8 +836,9 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
             inv.pickJudged.Note(HarnessTake(picked), at, "guid " + std::to_string(picked.guid));
             if (!ask.onWay)
                 inv.pickField.Note(
-                    HarnessAtPlace(order, members, picked.kind, picked.spawn, picked.mapId, picked.x, picked.y), at,
-                    "not of the place");
+                    isWay ? HarnessAtPlace(order, members, picked.kind, picked.spawn, picked.mapId, picked.x, picked.y)
+                          : picked.mapId == order.mapId,
+                    at, "not of the place");
             inv.pickWay.Note(
                 HarnessOnOrder(order, members, ask, picked.kind, picked.spawn, picked.mapId, picked.x, picked.y), at,
                 "off the way by " + std::to_string(HarnessExtra(order, ask, picked.x, picked.y)));
@@ -869,9 +884,15 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
                 bool const takes = X::Takes(candidate, run.open, order, view, ask);
                 inv.wayWider.Note(!takes || X::Takes(candidate, run.open, wider, view, ask), at,
                                   "tick " + std::to_string(k));
-                inv.wayAtPlace.Note(X::Takes(candidate, run.open, order, view, atPlace) ==
-                                        X::Takes(candidate, run.open, noWay, view, ask),
-                                    at, "tick " + std::to_string(k));
+                if (isWay)
+                    inv.wayAtPlace.Note(X::Takes(candidate, run.open, order, view, atPlace) ==
+                                            X::Takes(candidate, run.open, noWay, view, ask),
+                                        at, "tick " + std::to_string(k));
+                else
+                    inv.seenTaken.Note(
+                        X::OnOrder(order, view, atPlace, candidate.kind, candidate.spawn, candidate.mapId, candidate.x,
+                                   candidate.y) == (candidate.mapId == order.mapId),
+                        at, "tick " + std::to_string(k));
                 inv.onOrder.Note(
                     X::OnOrder(order, view, ask, candidate.kind, candidate.spawn, candidate.mapId, candidate.x,
                                candidate.y) == HarnessOnOrder(order, members, ask, candidate.kind, candidate.spawn,
@@ -964,6 +985,11 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
             inv.dryLive.Note(end.has_value(), at, "tick " + std::to_string(k));
         if (arrived && static_cast<double>(k - arrival) * TICK_MS >= stayMs)
             inv.timeLive.Note(end.has_value(), at, "tick " + std::to_string(k));
+        // far from the aim only the executor's mark counts; at the aim no mark is needed
+        inv.fightOwner.Note(X::ChoosesFights(run, w.mapId, NOWHERE_YARDS) == (!isWay && arrived) &&
+                                X::ChoosesFights(run, w.mapId, 0.0f) == !isWay &&
+                                !X::ChoosesFights(run, w.mapId == MAP_A ? MAP_B : MAP_A, 0.0f),
+                            at, "tick " + std::to_string(k));
     }
     inv.bounded.Note(end.has_value() && static_cast<double>(k - 1) * TICK_MS <= endMs, at,
                      "tick " + std::to_string(k - 1) + " of bound " + std::to_string(endMs) + " ms");
@@ -1061,6 +1087,8 @@ void GeneratedOrders(std::uint32_t seed, std::size_t show)
     Report(inv.wayBehind);
     Report(inv.wayWider);
     Report(inv.wayAtPlace);
+    Report(inv.seenTaken);
+    Report(inv.fightOwner);
     Report(inv.onOrder);
     Report(inv.heldOnOrder);
     Report(inv.wayEnd);
@@ -1107,6 +1135,182 @@ std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
             return {end, s};
     }
     return {std::nullopt, limitSeconds};
+}
+
+// Questing-3 QT29 (QT.12, QT.15): one owner of the bot's next fight. The engine ranks grind's attack above the
+// executor, so a tick is grind's whenever grind picks. OwnerTicks ticks both by that rank from the start of a field
+// order whose bot stands `yards` from its aim, in a dense field: a kind grind fights always stands in its reach
+// (`grind`), its kill a credit of the order's first open need when the kind is that need's (`valued`); `seen` is what
+// the executor's look finds, a kill of its pick a credit unless `credits` is off (a target the bot never gets down).
+// The arrival is the executor's mark, as DoOrder sets it. GrindRule: what grind asks before it picks: nothing (the
+// ranks alone, the first live fault), the executor's mark alone (the second: an order begun among grind's kinds never
+// gets its first tick), or ChoosesFights with the bot's distance
+enum class GrindRule
+{
+    Ranks,
+    Mark,
+    Place
+};
+
+struct OwnerEnd
+{
+    std::optional<QuestOrderEnd> end;
+    std::uint32_t seconds{0};      // the end's second after the start
+    std::uint32_t execTicks{0};    // ticks the executor got
+    std::uint32_t grindFights{0};  // fights grind began while the order ran
+    std::uint32_t left{0};         // credits of the first open need still open
+};
+
+struct OwnerField
+{
+    std::vector<X::Candidate> seen;
+    bool grind{true};
+    bool valued{true};
+    bool credits{true};
+    bool leaves{false};  // awareness leaves each candidate
+};
+
+OwnerEnd OwnerTicks(QuestOrderRun run, X::NodeView const& view, OwnerField const& field, GrindRule rule, float yards,
+                    std::uint32_t limitSeconds)
+{
+    OwnerEnd result;
+    std::uint32_t const base = 5000;
+    run.startedAt = base;
+    run.arrivedAt = 0;
+    run.arriveYards = X::ArriveYards(run.order, view, false);
+    X::PickAsk const ask{run.order.x, run.order.y, false};
+    for (std::uint32_t s = 0; s <= limitSeconds && !result.end; s += TICK_MS / 1000)
+    {
+        std::uint32_t const now = base + s * 1000;
+        result.seconds = s;
+        bool const orders = rule != GrindRule::Ranks &&
+                            X::ChoosesFights(run, run.order.mapId, rule == GrindRule::Place ? yards : NOWHERE_YARDS);
+        if (field.grind && !orders)
+        {
+            ++result.grindFights;  // grind's tick: the executor gets none
+            if (field.valued && !run.open.empty() && run.open[0].left)
+                --run.open[0].left;
+            continue;
+        }
+        ++result.execTicks;
+        if (X::ArrivesNow(run, yards))
+            run.arrivedAt = X::Stamp(now);
+        std::vector<X::Candidate> look = field.seen;
+        std::optional<std::size_t> const pick = X::PickJudged(
+            look, run.open, run.order, view, ask,
+            [&](X::Candidate const&)
+            {
+                TargetJudgement const answer = field.leaves ? TargetJudgement::Left : TargetJudgement::Take;
+                X::NoteJudged(run, answer, now);
+                return answer;
+            });
+        if (pick)
+        {
+            run.lastFound = now;
+            QuestOrderOpen& need = run.open[look[*pick].need];
+            if (field.credits && need.left)
+                --need.left;
+        }
+        result.end = X::End(run, now, pick.has_value());
+    }
+    result.left = run.open.empty() ? 0 : run.open[0].left;
+    return result;
+}
+
+// fight-owner, shaped as the live case field-off-node: quest 15 at 6 of 8 Kobold Workers (257), an order at node A
+// whose own worker is not up, the bot 60 yards from the node's point (inside the arrival, reach plus 50 yards) among a
+// neighbouring node's workers
+void FightOwner()
+{
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 257, MAP_A, 30.0f, 0.0f),    // 1: A's, not up
+                  MakeSpawn(FieldKind::Creature, 257, MAP_A, 0.0f, 60.0f)});  // 2: B's
+    Members members;
+    Hold(members, NODE_A, spawns, {0});
+    Hold(members, NODE_B, spawns, {1});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
+    std::vector<Need> const needs = {MakeNeed(15, 0, NeedKind::Kill, {{FieldKind::Creature, 257, 1.0f}}, 2)};
+    QuestOrderRun run;
+    run.order = X::FieldOrder(view, needs, MAP_A, NODE_A, 0.0f, 0.0f, 0.0f, 5.0f);
+    run.open = X::Open(needs);
+    Check(run.order.expected.size() == 1 && run.open.size() == 1 && run.open[0].left == 2,
+          "fight-owner: the order expects quest 15's kills, two left");
+    X::Candidate const worker{
+        0,   FieldKind::Creature, 2, MAP_A, spawns[1].x, spawns[1].y, TargetJudgement::Unasked, spawns[1].guid, 257,
+        1.0f};
+    std::uint32_t const stay = 5 * 60;
+    std::uint32_t const look = X::LOOK_MS / 1000;
+    std::uint32_t const tick = TICK_MS / 1000;
+    float const arrive = X::ArriveYards(run.order, view, false);
+    float const at = 60.0f;  // the bot's distance to the node's point
+
+    // The rule itself
+    QuestOrderRun started = run;
+    started.startedAt = 1000;
+    started.arriveYards = arrive;
+    QuestOrderRun arrived = started;
+    arrived.arrivedAt = 2000;
+    QuestOrderRun atNpcs = arrived;
+    atNpcs.order.word = QuestOrderWord::HandIn;
+    QuestOrderRun onWay = arrived;
+    onWay.order = X::WayOrder(MAP_A, 0.0f, 0.0f, 0.0f, 30.0f);
+    Check(arrive == X::REACH_YARDS + 50.0f && X::ChoosesFights(arrived, MAP_A, NOWHERE_YARDS) &&
+              X::ChoosesFights(started, MAP_A, arrive) && !X::ChoosesFights(started, MAP_A, arrive + 0.5f) &&
+              !X::ChoosesFights(arrived, MAP_B, 0.0f) && !X::ChoosesFights(started, MAP_B, 0.0f) &&
+              !X::ChoosesFights(atNpcs, MAP_A, 0.0f) && !X::ChoosesFights(onWay, MAP_A, 0.0f),
+          "fight-owner: a field order chooses the next fight at its place, on its map: once arrived wherever the bot "
+          "works, and before the executor's mark within the arrival's yards of its aim; not on the walk to it (a "
+          "new aim forgets the arrival), not on another map, never a way or an order at NPCs (mutant: every running "
+          "order)");
+
+    // The live case: the order takes the neighbour's workers and ends done at the second kill
+    OwnerEnd const done = OwnerTicks(run, view, {{worker}}, GrindRule::Place, at, 900);
+    Check(done.end == QuestOrderEnd::Done && done.seconds <= 2 * tick && done.grindFights == 0 && done.left == 0,
+          "fight-owner: in a dense field the order kills its two workers and ends done, grind begins no fight (" +
+              Name(done.end) + " at " + std::to_string(done.seconds) + " s, " + std::to_string(done.grindFights) +
+              " grind fights)");
+    OwnerEnd const starved = OwnerTicks(run, view, {{worker}}, GrindRule::Ranks, at, 900);
+    Check(!starved.end && starved.execTicks == 0 && starved.left == 0 && starved.grindFights > 0,
+          "fight-owner (mutant, the ranks alone): grind takes every tick, the quest completes by its kills and the "
+          "executor never ticks: no credit noted, no end in 15 minutes (" +
+              Name(starved.end) + ", " + std::to_string(starved.execTicks) + " executor ticks)");
+    OwnerEnd const unmarked = OwnerTicks(run, view, {{worker}}, GrindRule::Mark, at, 900);
+    Check(!unmarked.end && unmarked.execTicks == 0 && unmarked.grindFights > 0,
+          "fight-owner (mutant, the executor's mark alone): an order begun among grind's kinds never gets the tick "
+          "that marks its arrival (" +
+              Name(unmarked.end) + ", " + std::to_string(unmarked.execTicks) + " executor ticks)");
+
+    // No target, a wait, a stay: with grind's kinds all round, the order still reaches its own end, the executor
+    // ticking at every tick, and the bot is without a pick no longer than the look time
+    OwnerEnd const empty = OwnerTicks(run, view, {{}, true, false}, GrindRule::Place, at, 900);
+    OwnerEnd const feared = OwnerTicks(run, view, {{worker}, true, true, true, true}, GrindRule::Place, at, 900);
+    OwnerEnd const busy = OwnerTicks(run, view, {{worker}, true, true, false}, GrindRule::Place, at, 900);
+    Check(empty.end == QuestOrderEnd::Dry && empty.seconds == look && empty.execTicks == look / tick + 1 &&
+              empty.grindFights == 0 && feared.end == QuestOrderEnd::Danger && feared.seconds == look &&
+              feared.grindFights == 0 && busy.end == QuestOrderEnd::Time && busy.seconds == stay &&
+              busy.execTicks == stay / tick + 1 && busy.grindFights == 0,
+          "fight-owner: every end is reached while the order chooses: with no target in sight dry after the look "
+          "time, with each one left by awareness danger, with a target it never gets down time at its stay (" +
+              Name(empty.end) + " at " + std::to_string(empty.seconds) + " s, " + Name(feared.end) + " at " +
+              std::to_string(feared.seconds) + " s, " + Name(busy.end) + " at " + std::to_string(busy.seconds) + " s)");
+    QuestOrderRun replaced = run;
+    replaced.replaced = true;
+    OwnerEnd const taken = OwnerTicks(replaced, view, {{worker}}, GrindRule::Place, at, 900);
+    OwnerEnd const held = OwnerTicks(replaced, view, {{worker}}, GrindRule::Ranks, at, 900);
+    Check(taken.end == QuestOrderEnd::Replaced && taken.seconds == 0 && !held.end,
+          "fight-owner: an order a newer one asks for ends at its next tick (mutant: never, grind holds the bot)");
+
+    // The choice goes back with the order: the next order's run, its aim beyond its arrival's yards, does not hold
+    // it, so grind's own rule holds from the end's tick on; the bot is never left with neither picker
+    QuestOrderRun next;
+    next.order = run.order;
+    next.startedAt = 5000 + (empty.seconds + tick) * 1000;
+    next.arriveYards = arrive;
+    Check(!X::ChoosesFights(next, MAP_A, arrive + 100.0f) && empty.seconds <= stay && feared.seconds <= stay &&
+              busy.seconds <= stay,
+          "fight-owner: the order keeps the choice no longer than its stay after the arrival, and an order that "
+          "follows at another place does not hold it on its walk");
 }
 
 // field-above: a level 7 bot among the gnolls of quest 102 (Riverpaw levels 15 to 20 in the field). QS16a: what the
@@ -1216,7 +1420,8 @@ void FieldAbove()
 // takes by the reach alone; before the arrival the way's allowance takes what lies on the way. Expect reads the node's
 // rows as the route does (NodesOfNeed): a need whose source node A holds, a hand-in whose ender it holds (first), a
 // need at its places when no node holds a source; not one only node B holds, a wide one, one whose source no node
-// holds. The NPC spots and the ender test ask the same rule
+// holds. The NPC spots and the ender test ask the same rule. Questing-3 QT29: the member test takes a field order's
+// targets before its arrival only; SeenTargets holds the rule after it
 void NodeMembers()
 {
     std::vector<FieldSpawn> const spawns =
@@ -1263,18 +1468,18 @@ void NodeMembers()
     X::PickAsk const walking{-300.0f, 0.0f, true};
     X::PickAsk const arrived{0.0f, 0.0f, false};
     Check(X::OnOrder(way, view, walking, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
-              !X::OnOrder(way, view, arrived, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
               !X::OnOrder(order, view, walking, FieldKind::Creature, 2, MAP_A, -150.0f, 5.0f) &&
+              X::OnOrder(order, view, walking, FieldKind::Creature, 1, MAP_A, 120.0f, 0.0f) &&
               X::OnOrder(way, view, arrived, FieldKind::Creature, 1, MAP_A, 120.0f, 0.0f),
-          "node-members: on the way the allowance takes a spawn of another node before the arrival, not after it nor "
-          "without an allowance; a member is taken at the place");
+          "node-members: on the way the allowance takes a spawn of another node, without an allowance the walk takes "
+          "the members only; a member is taken at the place");
     std::vector<QuestOrderOpen> const open = {{50, 0, 3}};
     std::vector<X::Candidate> const candidates = {
         {0, FieldKind::Creature, 0, MAP_A, 0.0f, 40.0f, TargetJudgement::Unasked, spawns[1].guid},
         {0, FieldKind::Creature, 0, MAP_A, 120.0f, 0.0f, TargetJudgement::Unasked, spawns[0].guid}};
-    Check(X::Pick(candidates, open, order, view, arrived) == std::size_t{1} &&
-              !X::Pick(std::span<X::Candidate const>(candidates).first(1), open, order, view, arrived),
-          "node-members: at the place the member 120 yards off is picked, not the nearer spawn of another node");
+    Check(X::Pick(candidates, open, order, view, walking) == std::size_t{1} &&
+              !X::Pick(std::span<X::Candidate const>(candidates).first(1), open, order, view, walking),
+          "node-members: on the walk the member is picked, not the spawn of another node, nearer the point or not");
 
     Need wide = MakeNeed(54, 0, NeedKind::Loot, {{FieldKind::Creature, 40, 0.1f}}, 5);
     wide.wide = true;
@@ -1313,6 +1518,176 @@ void NodeMembers()
               !X::EnderElsewhere(handIn, view, std::span<X::NpcSpot const>(spots).first(1), 53, 0.0f, 0.0f),
           "node-members: the NPC spot is the member 120 yards off, not another node's 40 yards off; the ender stands "
           "elsewhere while the bot is not at the member; with another node's spot alone there is none");
+}
+
+// Questing-3 QT29 (QT.12, QT.15), the exit's cases. Node A's point at (0, 0): its member stands 120 yards off, a spawn
+// only node B holds 40 yards off, one no node holds beside the point. Once arrived the field order takes all three and
+// picks by worth per second with the walk counted: of two of equal worth the nearer, whichever node holds it. Before
+// the arrival, on a way and at NPCs the place's rule stays. The order still ends: the stay's time however many targets
+// it finds, the look time with none in sight. Working is a field order with a target or a find within the look time;
+// a quest that turned ready is named at one tick only
+void SeenTargets()
+{
+    std::vector<FieldSpawn> const spawns =
+        Numbered({MakeSpawn(FieldKind::Creature, 40, MAP_A, 120.0f, 0.0f),   // 1: A's, 120 yards off
+                  MakeSpawn(FieldKind::Creature, 40, MAP_A, 0.0f, 40.0f),    // 2: B's alone, 40 yards off
+                  MakeSpawn(FieldKind::Creature, 40, MAP_A, 10.0f, 0.0f)});  // 3: no node's
+    Members members;
+    Hold(members, NODE_A, spawns, {0});
+    Hold(members, NODE_B, spawns, {1});
+    NodeTargets const targets = Plant(spawns, members);
+    X::NodeView const view = X::ViewOf(&targets);
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.mapId = MAP_A;
+    order.node = NODE_A;
+    order.cell = FieldCellKeyAt(MAP_A, 0.0f, 0.0f);
+    order.minutes = 5.0f;
+    X::PickAsk const arrived{0.0f, 0.0f, false};
+    X::PickAsk const walking{-300.0f, 0.0f, true};
+    auto const of = [&spawns](std::size_t at, float value = 1.0f, std::uint32_t mapId = MAP_A)
+    {
+        return X::Candidate{0,
+                            FieldKind::Creature,
+                            at + 1,
+                            mapId,
+                            spawns[at].x,
+                            spawns[at].y,
+                            TargetJudgement::Unasked,
+                            spawns[at].guid,
+                            40,
+                            value};
+    };
+    auto const pick = [&](std::vector<X::Candidate> const& candidates, std::vector<QuestOrderOpen> const& needs,
+                          X::PickAsk const& ask) { return X::Pick(candidates, needs, order, view, ask); };
+    std::vector<QuestOrderOpen> const open = {{50, 0, 3}};
+    Check(pick({of(1)}, open, arrived) == std::size_t{0} && pick({of(2)}, open, arrived) == std::size_t{0} &&
+              !X::AtPlace(order, view, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f) &&
+              !X::AtPlace(order, view, FieldKind::Creature, spawns[2].guid, MAP_A, 10.0f, 0.0f),
+          "seen-targets: after the arrival a target of an open need that no node holds for the order is taken, another "
+          "node's and no node's (mutant: the member test after the arrival)");
+    Check(!pick({of(1)}, open, walking) && !pick({of(2)}, open, walking) &&
+              pick({of(1), of(0)}, open, walking) == std::size_t{1},
+          "seen-targets: before the arrival the place's rule stays: the member is taken, the others are not");
+    std::vector<QuestOrderOpen> const closed = {{50, 0, 0}};
+    std::vector<QuestOrderOpen> refused = open;
+    refused[0].refusals = X::STAND_REFUSALS;
+    X::Candidate left = of(1);
+    left.judged = TargetJudgement::Left;
+    Check(!pick({of(1, 1.0f, MAP_B)}, open, arrived) && !pick({of(1)}, closed, arrived) &&
+              !pick({of(1)}, refused, arrived) && !pick({left}, open, arrived),
+          "seen-targets: never a target on another map, of a closed need, of a need whose stand points were refused, "
+          "or one awareness leaves");
+    X::PickAsk const byMember{100.0f, 0.0f, false};
+    Check(pick({of(0), of(1)}, open, arrived) == std::size_t{1} &&
+              pick({of(0), of(1)}, open, byMember) == std::size_t{0} &&
+              pick({of(0, 10.0f), of(1)}, open, arrived) == std::size_t{0},
+          "seen-targets: of two targets of equal worth the nearer is picked, whichever node holds it (another node's "
+          "at 40 yards before the member at 120, the member at 20 before the other at 108); one worth ten times as "
+          "much wins over the walk (Pick as QS.25)");
+    QuestOrder const way = X::WayOrder(MAP_A, 0.0f, 0.0f, 0.0f, 30.0f);
+    QuestOrder handIn = order;
+    handIn.word = QuestOrderWord::HandIn;
+    Check(!X::OnOrder(way, view, arrived, FieldKind::Creature, 0, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(handIn, view, arrived, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f) &&
+              X::OnOrder(order, view, arrived, FieldKind::Creature, 0, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(order, view, arrived, FieldKind::Creature, 0, MAP_B, 0.0f, 10.0f),
+          "seen-targets: a way after its arrival and an order at NPCs keep the place's rule where the field order "
+          "takes the target (mutant: every arrived order takes all)");
+    QuestOrder atPoint = order;
+    atPoint.node = 0;
+    Check(X::OffPlace(order, view, arrived, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f) &&
+              X::OffPlace(order, view, arrived, FieldKind::Creature, spawns[2].guid, MAP_A, 10.0f, 0.0f) &&
+              !X::OffPlace(order, view, arrived, FieldKind::Creature, spawns[0].guid, MAP_A, 120.0f, 0.0f) &&
+              !X::OffPlace(order, view, walking, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f) &&
+              !X::OffPlace(order, view, arrived, FieldKind::Creature, spawns[1].guid, MAP_B, 0.0f, 40.0f) &&
+              !X::OffPlace(way, view, arrived, FieldKind::Creature, 0, MAP_A, -150.0f, 5.0f) &&
+              !X::OffPlace(handIn, view, arrived, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f) &&
+              X::OffPlace(atPoint, view, arrived, FieldKind::Creature, spawns[0].guid, MAP_A, 120.0f, 0.0f) &&
+              !X::OffPlace(atPoint, view, arrived, FieldKind::Creature, spawns[1].guid, MAP_A, 0.0f, 40.0f),
+          "off-node row: the targets only an arrived field order takes: another node's and no node's, not a member, "
+          "none before the arrival, on a way or at NPCs; at no node those beyond the reach");
+
+    // Every order ends, whatever it finds off its node
+    auto const stays = [&](std::vector<X::Candidate> const& candidates, bool leaves)
+    {
+        QuestOrderRun run;
+        run.order = order;
+        run.order.expected = {{50, 0, 3}};
+        run.open = open;
+        std::function<TargetJudgement(X::Candidate const&)> judge;
+        if (leaves)
+            judge = [](X::Candidate const&) { return TargetJudgement::Left; };
+        return TickAtPlace(run, candidates, view, arrived, 900, {}, judge);
+    };
+    auto const [busyEnd, busySeconds] = stays({of(1)}, false);
+    auto const [emptyEnd, emptySeconds] = stays({}, false);
+    auto const [fearedEnd, fearedSeconds] = stays({of(1)}, true);
+    Check(busyEnd == QuestOrderEnd::Time && busySeconds == 5 * 60 && emptyEnd == QuestOrderEnd::Dry &&
+              emptySeconds == X::LOOK_MS / 1000 && fearedEnd == QuestOrderEnd::Danger &&
+              fearedSeconds == X::LOOK_MS / 1000,
+          "seen-targets: every order ends: one that finds a target no node holds for it at every look ends time when "
+          "its stay has passed since the arrival (mutant: the stay waits while it finds); with none in sight dry "
+          "after the look time, with each one left by awareness danger (" +
+              Name(busyEnd) + " at " + std::to_string(busySeconds) + " s, " + Name(emptyEnd) + " at " +
+              std::to_string(emptySeconds) + " s, " + Name(fearedEnd) + " at " + std::to_string(fearedSeconds) + " s)");
+
+    // QT.15: the working order
+    QuestOrderRun run;
+    run.order = order;
+    bool const held = !X::Working(run, 1000, false) && X::Working(run, 1000, true);
+    run.lastFound = 5000;
+    bool const found = X::Working(run, 5000 + X::LOOK_MS - 1, false) && !X::Working(run, 5000 + X::LOOK_MS, false) &&
+                       X::Working(run, 5000 + X::LOOK_MS, true);
+    std::uint32_t const late = 0xFFFFFFF0u;  // the find before a wrap of the clock
+    run.lastFound = late;
+    bool const wraps = X::Working(run, 100, false) && !X::Working(run, late + X::LOOK_MS, false);
+    QuestOrderRun atNpcs = run;
+    atNpcs.order.word = QuestOrderWord::HandIn;
+    QuestOrderRun onWay = run;
+    onWay.order = way;
+    bool const fieldOnly = !X::Working(atNpcs, 100, true) && !X::Working(onWay, 100, true);
+    Check(held && found && wraps && fieldOnly,
+          "working: a field order that holds a target, or found one within the look time (across a wrap of the "
+          "clock); with neither it is not, nor is a way or an order at NPCs (mutant: every running order works)");
+
+    // QT.15: a quest that turns complete during an order is named once (its QuestReady row, its plan asked)
+    std::set<std::uint32_t> readyQuests = {17, 18};  // a ready quest held from the start, a take's quest
+    auto const ready = [&readyQuests](std::uint32_t quest) { return readyQuests.count(quest) > 0; };
+    std::vector<Need> needs = {MakeNeed(15, 0, NeedKind::Kill, {{FieldKind::Creature, 40, 1.0f}}, 2),
+                               MakeNeed(15, 1, NeedKind::Kill, {{FieldKind::Creature, 41, 1.0f}}, 1),
+                               MakeNeed(16, 0, NeedKind::Kill, {{FieldKind::Creature, 42, 1.0f}}, 4),
+                               MakeNeed(17, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 43, 1.0f}}, 1)};
+    auto const count = [&needs]()
+    {
+        std::vector<QuestOrderOpen> counted = X::Open(needs);
+        counted.push_back({18, TAKE, 1});
+        return counted;
+    };
+    std::vector<QuestOrderOpen> counted = count();
+    std::vector<std::uint32_t> named;
+    std::size_t asks = 0;
+    std::size_t stale = 0;  // what a tick without the count would name again
+    for (int tick = 0; tick < 6; ++tick)
+    {
+        if (tick == 2)
+            readyQuests.insert(15);  // its last kill
+        std::vector<std::uint32_t> const turned = X::TurnedReady(counted, ready);
+        if (turned.empty())
+            continue;
+        ++asks;
+        named.insert(named.end(), turned.begin(), turned.end());
+        stale += X::TurnedReady(counted, ready).size();
+        // the count that follows (CountOrder): the ready quest's objectives are closed, its hand-in is open
+        needs[0].left = 0;
+        needs[1].left = 0;
+        needs.push_back(MakeNeed(15, HAND_IN, NeedKind::HandIn, {{FieldKind::Creature, 43, 1.0f}}, 1));
+        counted = count();
+    }
+    Check(asks == 1 && named == std::vector<std::uint32_t>{15} && stale == 1,
+          "ready: a quest that turns complete during an order is named once, at the tick of its completion, though "
+          "two of its objectives were open; a ready quest held from the start and a take are never named (mutant: "
+          "named at every tick while it is ready, which the count's order prevents)");
 }
 
 // field-two: quests 18 (bandanas from Defias Thugs) and 3904 (Milly's Harvest buckets) in the Northshire vineyard,
@@ -3006,15 +3381,18 @@ void ArrivalAndAim()
           "walk: a route order keeps its search's minutes at the start (mutant: the straight walk), a test order "
           "without one walks straight; the bound is WALK_SLACK times that walk plus the stay");
 
-    // O5: a way target held at the arrival is the order's no longer unless the place takes it (ValidTarget asks
-    // OnOrder each tick, its way clause before the arrival only)
+    // O5: a way's target held at the arrival is the order's no longer unless the place takes it (ValidTarget asks
+    // OnOrder each tick, its way clause before the arrival only); QT29: a field order keeps it, as any on its map
     QuestOrder wayHeld = order;
     wayHeld.allowanceYards = 30.0f;
     X::PickAsk const before{-160.0f, 0.0f, true};
     X::PickAsk const after{-140.0f, 0.0f, false};
-    Check(X::OnOrder(wayHeld, view, before, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f) &&
-              !X::OnOrder(wayHeld, view, after, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f),
-          "held: a target on the way is taken before the arrival and passed over after it (O5)");
+    Check(X::OnOrder(way, view, before, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f) &&
+              !X::OnOrder(way, view, after, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f) &&
+              X::OnOrder(wayHeld, view, before, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f) &&
+              X::OnOrder(wayHeld, view, after, FieldKind::Creature, 77, MAP_A, -150.0f, 5.0f),
+          "held: a way's target on the way is taken before the arrival and passed over after it (O5); a field order "
+          "keeps the one it took on the way");
 }
 
 void SitOut()
@@ -3126,6 +3504,8 @@ int main(int argc, char** argv)
     std::printf("quest-field-exec selftest (replay: <seed> [order to trace])\n");
     GeneratedOrders(seed, show);
     NodeMembers();
+    SeenTargets();
+    FightOwner();
     FieldAbove();
     FieldTwo();
     FieldDry();

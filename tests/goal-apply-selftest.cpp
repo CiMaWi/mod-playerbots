@@ -896,6 +896,117 @@ void RouteSwitch()
               "and follows with its second");
     }
     {
+        // Questing-3 QT29 (QT.12, QT.15): a working field order outlasts a route planned for another reason, which
+        // takes over at the order's own end; the first plan after a quest turned complete meets the ordinary rule
+        QuestOrder const d = OrderAt(3, 7, Word::Field, {{5, 0, 2}});
+        OrderAtPlan const working{true, false};
+        OrderAtPlan const completion{true, true};
+        BotGoals goals = running({a, b});
+        TakePlan(goals, RouteOf({c, b}), 2000, working);
+        bool const kept = !OrderReplaced(goals) && IsRouteOrder(goals, a);
+        bool const noMemory = !EndRouteOrder(goals, a, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        bool const takesOver = sameAs(NextOrder(goals, anyOpen, none), c) && !OrderReplaced(goals);
+        EndRouteOrder(goals, c, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const walksOn = sameAs(NextOrder(goals, anyOpen, none), b);
+        Check(kept && noMemory && takesOver && walksOn,
+              "kept: a route planned for another reason, with another first stop, leaves a working field order "
+              "running; at the order's own end the new route's first order follows, then its second (mutant: every "
+              "newer route ends the running order)");
+
+        BotGoals ready = running({a, b});
+        TakePlan(ready, RouteOf({c, b}), 2000, completion);
+        bool const marked = OrderReplaced(ready);
+        EndRouteOrder(ready, a, QuestOrderEnd::Replaced, LOG0, 3000, BLOCK_MS);
+        bool const atOnce = sameAs(NextOrder(ready, anyOpen, none), c);
+        BotGoals readySame = running({a, b});
+        TakePlan(readySame, RouteOf({a, c}), 2000, completion);
+        BotGoals readyIdle = running({a, b});
+        TakePlan(readyIdle, RouteOf({c, b}), 2000, OrderAtPlan{false, true});
+        Check(marked && atOnce && !OrderReplaced(readySame) && OrderReplaced(readyIdle),
+              "kept: the plan asked because a quest turned complete takes over a working order at once when it begins "
+              "with another order, and lets it go on when it begins with it (mutant: the completion's plan waits "
+              "too)");
+
+        BotGoals later = running({a, b});
+        TakePlan(later, RouteOf({c, b}), 2000, working);
+        TakePlan(later, RouteOf({c, b}), 3000);  // the order found nothing more by the next plan
+        bool const replacedLater = OrderReplaced(later);
+        BotGoals again = running({a, b});
+        TakePlan(again, RouteOf({c, b}), 2000, working);
+        TakePlan(again, RouteOf({a, d}), 3000, working);
+        EndRouteOrder(again, a, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const second = sameAs(NextOrder(again, anyOpen, none), d);
+        BotGoals back = running({a, b});
+        TakePlan(back, RouteOf({c, b}), 2000);
+        bool const wasMarked = OrderReplaced(back);
+        TakePlan(back, RouteOf({c, b}), 3000, working);  // marked, not yet ended, and working at the next plan
+        Check(replacedLater && second && wasMarked && !OrderReplaced(back),
+              "kept: each plan taken judges anew: an order no longer working is replaced by the next plan, a later "
+              "route that begins with the kept order follows with its second, and an order marked replaced that "
+              "works at the next plan goes on");
+
+        BotGoals taken = running({a, b});  // an interlude takes the bot from the kept order
+        TakePlan(taken, RouteOf({c, b}), 2000, working);
+        bool const notResumed = sameAs(NextOrder(taken, anyOpen, none), c);
+        BotGoals emptied = running({a, b});
+        TakePlan(emptied, RouteOf({}), 2000, working);
+        bool const emptyKept = !OrderReplaced(emptied) && IsRouteOrder(emptied, a);
+        EndRouteOrder(emptied, a, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
+        bool const ends = NextOrder(emptied, anyOpen, none).step == RouteStep::Done && emptied.planUsed;
+        BotGoals dry = running({a, b});
+        TakePlan(dry, RouteOf({c, a}), 2000, working);
+        bool const remembered = EndRouteOrder(dry, a, QuestOrderEnd::Dry, LOG0, 3000, BLOCK_MS);
+        bool const first = sameAs(NextOrder(dry, anyOpen, RememberedNodes(dry, LOG0, 3000, BLOCK_MS)), c);
+        EndRouteOrder(dry, c, QuestOrderEnd::Done, LOG0, 4000, BLOCK_MS);
+        bool const passedOver =
+            NextOrder(dry, anyOpen, RememberedNodes(dry, LOG0, 4000, BLOCK_MS)).step == RouteStep::Done;
+        BotGoals idle;
+        TakePlan(idle, RouteOf({a, b}), 1000, working);
+        Check(notResumed && emptyKept && ends && remembered && first && passedOver && !OrderReplaced(idle) &&
+                  sameAs(NextOrder(idle, anyOpen, none), a),
+              "kept: a kept order an interlude took the bot from is not given again (the new route's first order "
+              "is); a route with no order waits too and the goal ends at the order's end; a kept order's dry end "
+              "remembers its node as any does; no order running, nothing waits");
+
+        // Every pair of a held and a refreshed route over three field orders, in each state of the running order
+        std::vector<QuestOrder> const all = {a, c, d};
+        std::size_t pairs = 0;
+        std::size_t wrong = 0;
+        for (std::uint32_t held = 1; held < 27; ++held)
+            for (std::uint32_t fresh = 0; fresh < 27; ++fresh)
+                for (std::uint32_t state = 0; state < 4; ++state)
+                {
+                    auto const routeFrom = [&all](std::uint32_t code)
+                    {
+                        std::vector<QuestOrder> orders;
+                        for (; code; code /= 3)
+                            if (std::none_of(orders.begin(), orders.end(),
+                                             [&](QuestOrder const& order) { return SameOrder(order, all[code % 3]); }))
+                                orders.push_back(all[code % 3]);
+                        return orders;
+                    };
+                    std::vector<QuestOrder> const before = routeFrom(held);
+                    std::vector<QuestOrder> const after = routeFrom(fresh);
+                    OrderAtPlan const at{(state & 1) != 0, (state & 2) != 0};
+                    BotGoals pair = running(before);
+                    TakePlan(pair, RouteOf(after), 2000, at);
+                    bool const same = !after.empty() && SameOrder(after.front(), before.front());
+                    bool const replaced = !same && !(at.working && !at.readyAsked);
+                    ++pairs;
+                    wrong += OrderReplaced(pair) != replaced;
+                    // the order's end, its own or as replaced, gives the new route's order behind it, or its first
+                    EndRouteOrder(pair, before.front(), replaced ? QuestOrderEnd::Replaced : QuestOrderEnd::Done, LOG0,
+                                  3000, BLOCK_MS);
+                    RouteNext const next = NextOrder(pair, anyOpen, none);
+                    std::size_t const want = same ? 1 : 0;
+                    wrong += want < after.size() ? !sameAs(next, after[want]) : next.step != RouteStep::Done;
+                }
+        Check(pairs > 2500 && wrong == 0,
+              "kept: over every pair of a held and a refreshed route and every state of the running order, it is "
+              "replaced exactly when the new route begins with another order and the order is not working or the "
+              "plan answers a completion; its end always gives the new route's next order");
+    }
+    {
         // WQ18b part 3 (fault F3): the place could not be reached. `time` before the arrival and a failed walk
         // remember the node whole (unreached; a walk given up for danger: danger); the order is over, and every later
         // plan that still names it passes it over
