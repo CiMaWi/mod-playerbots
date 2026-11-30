@@ -487,21 +487,6 @@ inline bool FlightWorthIt(float walkSeconds, float flightSeconds, std::uint32_t 
     return weight >= 0.0f && walkSeconds - flightSeconds > weight;
 }
 
-// The legacy annoyance (TravelNodePath::getCost): maxCreature = {hostile mobs, Alliance-only friendly, Horde-only
-// friendly}; the other faction's creatures annoy three times as much
-inline float WalkModifier(TravelGraphLink const& link, Snapshot const& bot)
-{
-    int const level = bot.level;
-    int const mobs = static_cast<int>(link.maxCreature[0]) - level - 10;
-    int const enemies = static_cast<int>(link.maxCreature[bot.team == 0 ? 2 : 1]) - level - 10;
-    float modifier = 1.0f;
-    if (mobs > 0)
-        modifier += 0.1f * static_cast<float>(mobs);
-    if (enemies > 0)
-        modifier += 0.3f * static_cast<float>(enemies);
-    return modifier;
-}
-
 // The seconds a walk link's yards take, its swum yards at the swim speed
 inline float WalkSeconds(TravelGraphLink const& link, float runSpeed, float swimSpeed)
 {

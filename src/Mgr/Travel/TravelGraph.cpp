@@ -392,8 +392,8 @@ void TravelGraph::Load()
     }
 
     if (QueryResult result = PlayerbotsDatabase.Query(
-            "SELECT node_id, to_node_id, type, object, distance, swim_distance, extra_cost, max_creature_0, "
-            "max_creature_1, max_creature_2 FROM playerbots_travelnode_link"))
+            "SELECT node_id, to_node_id, type, object, distance, swim_distance, extra_cost FROM "
+            "playerbots_travelnode_link"))
     {
         do
         {
@@ -406,13 +406,12 @@ void TravelGraph::Load()
             row.distance = fields[4].Get<float>();
             row.swim = fields[5].Get<float>();
             row.extraCost = fields[6].Get<float>();
-            for (uint32 i = 0; i < 3; ++i)
-                row.maxCreature[i] = fields[7 + i].Get<uint8>();
             ++rows[1];
             if (row.type == static_cast<uint8>(TravelLinkType::Transport) && row.object &&
                 !IsTransportObject(row.object))
             {
                 ++notTransports;
+                builder.LeaveOut(row.fromId, row.toId);
                 continue;
             }
             // A ship or zeppelin (stored cost no seconds) takes its period and ride from the core; one the core
@@ -425,6 +424,7 @@ void TravelGraph::Load()
                     !ReadVessel(row.object, from->second, to->second, row.periodMs, row.rideSeconds))
                 {
                     ++noVessel;
+                    builder.LeaveOut(row.fromId, row.toId);
                     continue;
                 }
                 if (row.rideSeconds > 0.0f)
@@ -446,6 +446,7 @@ void TravelGraph::Load()
                         ++portalsLeftOut;
                         LOG_INFO("playerbots", "[Route] portal link left out: trigger {} nodes {} -> {} ({})",
                                  row.object, row.fromId, row.toId, PortalUseWords(gate.use));
+                        builder.LeaveOut(row.fromId, row.toId);
                         continue;
                     }
                     row.useTeams = gate.teams;

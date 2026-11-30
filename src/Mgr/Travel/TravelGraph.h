@@ -195,8 +195,6 @@ struct TravelGraphLink
     std::uint32_t from{0};  // node indices
     std::uint32_t to{0};
     TravelLinkType type{TravelLinkType::Walk};
-    // max_creature_0..2 as stored: creature levels near the path (the legacy annoyance data)
-    std::uint8_t maxCreature[3]{};
     // A portal link's gate (PortalGate, filled when the graph loads): the sides and the lowest level the core lets
     // use it; the route search refuses it to other bots (LinkSeconds). Both sides and 0 for every other link
     std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};
@@ -737,7 +735,6 @@ public:
         float extraCost{0.0f};
         std::uint32_t periodMs{0};  // a vessel's period and ride (TravelGraphLink)
         float rideSeconds{0.0f};
-        std::uint32_t maxCreature[3]{};
         std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};  // a portal link's gate (TravelGraphLink)
         std::uint8_t useLevel{0};
     };
@@ -757,6 +754,10 @@ public:
     void SetRound(std::string round) { _round = std::move(round); }
 
     void AddLink(LinkRow const& row) { _linkRows.push_back(row); }
+
+    // A link row the loader leaves out before the build (a portal the core carries no player over, a transport whose
+    // object is no transport or moves on no path): its points go with it, as a closed link's do
+    void LeaveOut(std::uint32_t fromId, std::uint32_t toId) { _leftOutLinks.push_back(LinkKey(fromId, toId)); }
 
     // The tier's closed places (ContentLocks.h, GP8). EndLinks leaves out every link with an end in a closed place and
     // every ride or portal over a closed vessel or trigger, so no route leads into, out of or inside a closed place;
@@ -866,7 +867,7 @@ public:
             }
             if (!closed.empty() && (closed[from] || closed[to] || !LinkObjectOpen(row)))
             {
-                _lockedLinks.push_back(LinkKey(row.fromId, row.toId));
+                _leftOutLinks.push_back(LinkKey(row.fromId, row.toId));
                 ++_stats.lockedLinks;
                 continue;
             }
@@ -875,8 +876,6 @@ public:
             link.from = from;
             link.to = to;
             link.type = static_cast<TravelLinkType>(row.type);
-            for (std::size_t i = 0; i < 3; ++i)
-                link.maxCreature[i] = static_cast<std::uint8_t>(std::min<std::uint32_t>(row.maxCreature[i], 255));
             link.useTeams = row.useTeams;
             link.useLevel = row.useLevel;
             link.object = row.object;
@@ -906,7 +905,7 @@ public:
         }
         _linkRows.clear();
         _linkRows.shrink_to_fit();
-        std::sort(_lockedLinks.begin(), _lockedLinks.end());
+        std::sort(_leftOutLinks.begin(), _leftOutLinks.end());
         if (_links.empty())
         {
             error = "no travel node links";
@@ -983,11 +982,11 @@ public:
             // A link's points come as one group: a link that already has points is out of order
             if (_current != NO_LINK && _links[_current].pathCount)
                 _current = DISORDERED;
-            // The points of a ride left out for having no crossing, or of a link the tier closed, go with it: no
-            // orphans
+            // The points of a ride left out for having no crossing, of a link the tier closed or of a link the loader
+            // left out go with it: no orphans
             if (_current == NO_LINK &&
                 (IsLeftOut(fromId, toId) ||
-                 std::binary_search(_lockedLinks.begin(), _lockedLinks.end(), LinkKey(fromId, toId))))
+                 std::binary_search(_leftOutLinks.begin(), _leftOutLinks.end(), LinkKey(fromId, toId))))
                 _current = LEFT_OUT;
         }
 
@@ -1265,7 +1264,8 @@ private:
     std::vector<TravelRideLeftOut> _ridesLeftOut;
     ContentLocks::LockSet _locks;
     ZoneOf _zoneOf;
-    std::vector<std::uint64_t> _lockedLinks;  // LinkKey of each link the tier closed, sorted: their points go too
+    // LinkKey of each link the tier closed or the loader left out (LeaveOut), sorted: their points go too
+    std::vector<std::uint64_t> _leftOutLinks;
     std::vector<TravelGraphLink> _links;
     std::vector<TravelGraphPoint> _points;
     std::vector<std::uint32_t> _indexOfId;

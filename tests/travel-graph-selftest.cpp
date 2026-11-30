@@ -74,12 +74,15 @@ std::uint32_t BuilderChecks(std::vector<std::string>& failures)
     builder.AddLink(Walk(10, 99));     // unknown node
     builder.AddLink(Walk(15, 10, 8));  // unknown type
     builder.AddLink(Walk(15, 10, 5));  // unknown type
+    builder.LeaveOut(20, 10);          // a row the loader left out
     check(builder.EndLinks(error), "a small graph ends its links");
     builder.AddPoint(10, 15, 0, 0, 0.0f, 0.0f, 0.0f);
-    builder.AddPoint(10, 15, 1, 0, 3.0f, 4.0f, 0.0f);   // 5 yd
-    builder.AddPoint(10, 15, 2, 1, 50.0f, 0.0f, 0.0f);  // another map: no length
-    builder.AddPoint(10, 15, 3, 1, 50.0f, 0.0f, 2.0f);  // 2 yd
-    builder.AddPoint(30, 40, 0, 0, 0.0f, 0.0f, 0.0f);   // no such link
+    builder.AddPoint(10, 15, 1, 0, 3.0f, 4.0f, 0.0f);    // 5 yd
+    builder.AddPoint(10, 15, 2, 1, 50.0f, 0.0f, 0.0f);   // another map: no length
+    builder.AddPoint(10, 15, 3, 1, 50.0f, 0.0f, 2.0f);   // 2 yd
+    builder.AddPoint(20, 10, 0, 0, 140.0f, 0.0f, 0.0f);  // the left-out row's points go with it
+    builder.AddPoint(20, 10, 1, 0, 0.0f, 0.0f, 0.0f);
+    builder.AddPoint(30, 40, 0, 0, 0.0f, 0.0f, 0.0f);  // no such link
     TravelGraph graph;
     check(builder.Finish(graph, error), "a small graph finishes");
     graph.Publish(0, 0);
@@ -782,9 +785,8 @@ std::uint32_t KindChecks(std::vector<std::string>& failures)
     std::string const links =
         "DELETE FROM `playerbots_travelnode_link`;\n"
         "INSERT INTO `playerbots_travelnode_link` (`node_id`, `to_node_id`, `type`, `object`, "
-        "`distance`, `swim_distance`, `extra_cost`, `calculated`, `max_creature_0`, "
-        "`max_creature_1`, `max_creature_2`) VALUES\n"
-        "(1,2,1,0,70,0,0,1,0,0,0),\n(2,1,1,0,70,0,0,1,0,0,0);\n";
+        "`distance`, `swim_distance`, `extra_cost`, `calculated`) VALUES\n"
+        "(1,2,1,0,70,0,0,1),\n(2,1,1,0,70,0,0,1);\n";
     std::string const points =
         "DELETE FROM `playerbots_travelnode_path`;\n"
         "INSERT INTO `playerbots_travelnode_path` (`node_id`, `to_node_id`, `nr`, `map_id`, "

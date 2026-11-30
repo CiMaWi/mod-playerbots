@@ -17,8 +17,7 @@
 #include <unordered_set>
 
 // TravelNodePath(float distance = 0.1f, float extraCost = 0, TravelNodePathType pathType = TravelNodePathType::walk,
-// uint32 pathObject = 0, bool calculated = false, std::vector<uint8> maxLevelCreature = { 0,0,0 }, float swimDistance =
-// 0)
+// uint32 pathObject = 0, bool calculated = false, float swimDistance = 0)
 std::string const TravelNodePath::print()
 {
     std::ostringstream out;
@@ -28,8 +27,6 @@ std::string const TravelNodePath::print()
     out << std::to_string(uint8(pathType)) << ",";
     out << pathObject << ",";
     out << (calculated ? "true" : "false") << ",";
-    out << std::to_string(maxLevelCreature[0]) << "," << std::to_string(maxLevelCreature[1]) << ","
-        << std::to_string(maxLevelCreature[2]) << ",";
     out << swimDistance << "f";
 
     return out.str().c_str();
@@ -38,51 +35,15 @@ std::string const TravelNodePath::print()
 // Gets the extra information needed to properly calculate the cost.
 void TravelNodePath::calculateCost(bool distanceOnly)
 {
-    std::unordered_map<FactionTemplateEntry const*, bool> aReact, hReact;
-
-    bool aFriend, hFriend;
-
     if (calculated)
         return;
 
     distance = 0.1f;
-    maxLevelCreature = {0, 0, 0};
     swimDistance = 0;
 
     WorldPosition lastPoint = WorldPosition();
     for (auto& point : path)
     {
-        if (!distanceOnly)
-        {
-            for (CreatureData const* cData : point.getCreaturesNear(50))  // Agro radius + 5
-            {
-                CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(cData->id);
-                if (cInfo)
-                {
-                    FactionTemplateEntry const* factionEntry = sFactionTemplateStore.LookupEntry(cInfo->faction);
-
-                    if (aReact.find(factionEntry) == aReact.end())
-                        aReact.insert(std::make_pair(
-                            factionEntry, Unit::GetFactionReactionTo(
-                                              factionEntry, sFactionTemplateStore.LookupEntry(1)) > REP_NEUTRAL));
-                    aFriend = aReact.find(factionEntry)->second;
-
-                    if (hReact.find(factionEntry) == hReact.end())
-                        hReact.insert(std::make_pair(
-                            factionEntry, Unit::GetFactionReactionTo(
-                                              factionEntry, sFactionTemplateStore.LookupEntry(2)) > REP_NEUTRAL));
-                    hFriend = hReact.find(factionEntry)->second;
-
-                    if (maxLevelCreature[0] < cInfo->maxlevel && !aFriend && !hFriend)
-                        maxLevelCreature[0] = cInfo->maxlevel;
-                    if (maxLevelCreature[1] < cInfo->maxlevel && aFriend && !hFriend)
-                        maxLevelCreature[1] = cInfo->maxlevel;
-                    if (maxLevelCreature[2] < cInfo->maxlevel && !aFriend && hFriend)
-                        maxLevelCreature[2] = cInfo->maxlevel;
-                }
-            }
-        }
-
         if (lastPoint && point.GetMapId() == lastPoint.GetMapId())
         {
             if (!distanceOnly && (point.isInWater() || lastPoint.isInWater()))
@@ -138,26 +99,6 @@ float TravelNodePath::getCost(Player* bot, uint32 cGold)
 
         if (bot->HasSpell(1066))
             swimSpeed *= 1.5;
-
-        uint32 level = bot->GetLevel();
-        bool isAlliance = Unit::GetFactionReactionTo(bot->GetFactionTemplateEntry(),
-                                                     sFactionTemplateStore.LookupEntry(1)) > REP_NEUTRAL;
-
-        int factionAnnoyance = 0;
-        if (maxLevelCreature.size() > 0)
-        {
-            int mobAnnoyance = (maxLevelCreature[0] - level) - 10;  // Mobs 10 levels below do not bother us.
-
-            if (isAlliance)
-                factionAnnoyance = (maxLevelCreature[2] - level) - 10;  // Opposite faction below 30 do not bother us.
-            else if (!isAlliance)
-                factionAnnoyance = (maxLevelCreature[1] - level) - 10;
-
-            if (mobAnnoyance > 0)
-                modifier += 0.1 * mobAnnoyance;  // For each level the whole path takes 10% longer.
-            if (factionAnnoyance > 0)
-                modifier += 0.3 * factionAnnoyance;  // For each level the whole path takes 10% longer.
-        }
     }
     else if (getPathType() == TravelNodePathType::flightPath)
         return -1;
@@ -662,10 +603,7 @@ void TravelNode::print([[maybe_unused]] bool printFailed)
             out << path->getPathObject() << ",";
             out << path->getDistance() << ",";
             out << path->getCost() << ",";
-            out << (path->getComplete() ? 0 : 1) << ",";
-            out << std::to_string(path->getMaxLevelCreature()[0]) << ",";
-            out << std::to_string(path->getMaxLevelCreature()[1]) << ",";
-            out << std::to_string(path->getMaxLevelCreature()[2]);
+            out << (path->getComplete() ? 0 : 1);
 
             sPlayerbotAIConfig.Log("travelPaths.csv", out.str().c_str());
         }
@@ -1772,9 +1710,6 @@ void TravelNodeMap::saveNodeStore()
                 stmt->SetData(5, path->getSwimDistance());
                 stmt->SetData(6, path->getExtraCost());
                 stmt->SetData(7, path->getCalculated());
-                stmt->SetData(8, path->getMaxLevelCreature()[0]);
-                stmt->SetData(9, path->getMaxLevelCreature()[1]);
-                stmt->SetData(10, path->getMaxLevelCreature()[2]);
                 trans->Append(stmt);
 
                 paths++;
@@ -1860,9 +1795,7 @@ void TravelNodeMap::loadNodeStore()
                 startNode->setPathTo(
                     endNode,
                     TravelNodePath(fields[4].Get<float>(), fields[6].Get<float>(), fields[2].Get<uint8>(),
-                                   fields[3].Get<uint64>(), fields[7].Get<bool>(),
-                                   {fields[8].Get<uint8>(), fields[9].Get<uint8>(), fields[10].Get<uint8>()},
-                                   fields[5].Get<float>()),
+                                   fields[3].Get<uint64>(), fields[7].Get<bool>(), fields[5].Get<float>()),
                     true);
 
                 if (!fields[7].Get<bool>())

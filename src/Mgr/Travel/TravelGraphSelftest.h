@@ -195,9 +195,9 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
     check(gridMisses == 0,
           "nearest nodes differ from the scan in " + std::to_string(gridMisses) + " of " + std::to_string(gridQueries));
 
-    // 4. Three routes over the route search (TravelRoute::Search, the bot's own costs: a level 80 bot with every flight
-    // path known and a full purse, the vessels' periods the graph read). Places by name, nearest to a known position
-    // (names are not unique)
+    // 4. Three routes over the route search (TravelRoute::Search, the bot's own costs: a level 80 bot with a full
+    // purse, every flight path known where the case allows flights, the vessels' periods the graph read). Places by
+    // name, nearest to a known position (names are not unique)
     struct Place
     {
         char const* name;
@@ -215,7 +215,11 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
         float minSeconds;
         float maxSeconds;
         std::uint8_t team;  // 0 Alliance, 1 Horde
+        bool knowsFlights;  // every flight path known, or none
     };
+    // A case that proves a ride knows no flight path: on merged-qs22 a bot that knows them all flies from Stormwind to
+    // Ironforge (371 s) and takes the Blasted Lands portal, the Dark Portal, the flight to Shattrath and its portal to
+    // Undercity (424 s), both cheaper than the ride. The offline twin (no TaxiPath facts) rides either way
     // Ranges (run 7 yd/s, fly 32 yd/s, a vessel half its period plus its ride, portal 3 s):
     // - Goldshire -> Ironforge: about 1200 yd of running to Stormwind's flight master (170 s) and the 6500 yd flight
     //   (200 s; about 3.5 min in the game); on foot through the Deeprun Tram the walk alone takes more than 5 min
@@ -240,7 +244,8 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
          176085u,
          250.0f,
          600.0f,
-         0},
+         0,
+         false},
         {"Orgrimmar -> Undercity",
          {"Orgrimmar innkeeper", 1, 1633.9f, -4439.4f},
          {"Undercity innkeeper", 0, 1637.0f, 220.0f},
@@ -248,7 +253,8 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
          164871u,
          300.0f,
          1000.0f,
-         1},
+         1,
+         false},
         {"Darnassus -> Stormwind",
          {"Darnassus", 1, 9947.0f, 2482.0f},
          {"Stormwind City innkeeper", 0, -8867.8f, 673.7f},
@@ -256,7 +262,8 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
          0,
          staticPortals ? 120.0f : 600.0f,
          1800.0f,
-         0},
+         0,
+         true},
     };
 
     for (RouteCase const& route : cases)
@@ -273,7 +280,7 @@ inline std::uint32_t TravelGraph::Selftest(std::vector<std::string>& failures, s
         request.snapshot.money = 2000000000u;
         request.snapshot.thrift = 0;
         request.snapshot.allowTransport = true;
-        request.snapshot.knownTaxi.fill(0xFFFFFFFFu);
+        request.snapshot.knownTaxi.fill(route.knowsFlights ? 0xFFFFFFFFu : 0u);
         request.goal = {_nodes[to].mapId, _nodes[to].x, _nodes[to].y, _nodes[to].z};
         TravelRoute::Result const found = TravelRoute::Search(*this, request, TravelRoute::StuckEdges{}, {});
         if (!check(found.ok, std::string(route.label) + ": no route"))

@@ -268,9 +268,6 @@ inline bool Load(std::filesystem::path const& root, std::filesystem::path const&
                                      // No core to read a vessel's period from: a fixed test period
                                      if (row.type == 3 && row.object && row.extraCost < 1.0f)
                                          row.periodMs = TEST_VESSEL_PERIOD_MS;
-                                     row.maxCreature[0] = U(v[8]);
-                                     row.maxCreature[1] = U(v[9]);
-                                     row.maxCreature[2] = U(v[10]);
                                      builder.AddLink(row);
                                  });
 
