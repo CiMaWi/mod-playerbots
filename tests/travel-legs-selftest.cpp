@@ -535,6 +535,18 @@ void CheckStuckAvoid()
         StartedTrip({MakeLeg(LegType::Hearth, START, NODES[3], {}, 10.0f + TravelRoute::HEARTH_WORTH_SECONDS)});
     Check(!TravelLegs::StuckAgain(hearth) && !hearth.stuckSeen, "a hearth leg keeps no stuck waypoint");
 
+    // PA117g: a failed class teleport leg walks nowhere either; its failure refuses the class teleports (not the
+    // hearthstone) to the next route, which is asked
+    Leg port = MakeLeg(LegType::Teleport, START, NODES[3], {}, 10.0f);
+    port.object = 18960;
+    FailedAttempts::Record teleportRecord;
+    Trip teleport = StartedTrip({port, MakeLeg(LegType::Walk, NODES[3], GOAL, {}, 50.0f)});
+    Check(!TravelLegs::StuckAgain(teleport) && !teleport.stuckSeen, "a teleport leg keeps no stuck waypoint");
+    Check(Failed(teleportRecord, teleport, FailReason::Teleport) == Recovery::Replan &&
+              Refused(teleportRecord).teleport && !Refused(teleportRecord).hearth &&
+              Refused(teleportRecord).links.empty(),
+          "teleport: a refused cast refuses the class teleports to the next route");
+
     // WT58: a walk link refused for no path: the record refuses the link (either way), no walk; a new leg walks no
     // link yet
     FailedAttempts::Record refusedRecord;
@@ -750,6 +762,44 @@ void CheckPredicates()
     Check(Go(hearthThenWalk, At(bind, 12000), NodeAt).act == Act::Walk && hearthThenWalk.legIdx == 1,
           "hearth: the walk after it starts on the bind's map");
 
+    // PA117g: the class teleport leg: cast it where the bot stands, done within 40 yd of its landing, the cast and a
+    // cooldown left inside the timeout (the leg's seconds plus 30 s); past it the teleport did not carry the bot and
+    // the leg fails as a refused cast does
+    Point const landing{1, 1300.0f, 1300.0f, 0.0f};
+    Leg port = MakeLeg(LegType::Teleport, NODES[0], landing, {}, 10.0f);
+    port.object = 18960;
+    Trip teleport = StartedTrip({port});
+    Check(Step(teleport, At(NODES[0], 2000)).act == Act::CastTeleport &&
+              std::string(TravelLegs::ActWord(Act::CastTeleport)) == "teleport",
+          "teleport: casts at the start");
+    Check(Step(teleport, At({1, 1330.0f, 1300.0f, 0.0f}, 12000)).act == Act::Done,
+          "teleport: done within 40 yd of its landing");
+    Check(Step(teleport, At(NODES[0], 1000 + 40000)).act == Act::CastTeleport, "teleport: 40 s are allowed");
+    Decision const lateTeleport = Step(teleport, At(NODES[0], 1000 + 40001));
+    Check(lateTeleport.act == Act::Fail && lateTeleport.reason == FailReason::Teleport,
+          "teleport: past 40 s the leg fails as a refused cast");
+    Leg cooled = port;
+    cooled.seconds = 70.0f;
+    Trip coolingTeleport = StartedTrip({cooled});
+    Check(Step(coolingTeleport, At(NODES[0], 1000 + 100000)).act == Act::CastTeleport &&
+              Step(coolingTeleport, At(NODES[0], 1000 + 100001)).reason == FailReason::Teleport,
+          "teleport: a cooldown left in the leg's seconds is inside the timeout");
+    Trip teleportThenWalk = StartedTrip({port, MakeLeg(LegType::Walk, landing, GOAL, {}, 50.0f)});
+    Check(Go(teleportThenWalk, At(landing, 12000), NodeAt).act == Act::Walk && teleportThenWalk.legIdx == 1,
+          "teleport: the walk after it starts at its landing");
+
+    // The refusal word: the first unmet need names it; all met, the core's check refused
+    TravelLegs::TeleportState need;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "cast_failed",
+          "teleport: all met is the core's refusal");
+    need.mana = false;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mana", "teleport: too little mana is a refusal");
+    need.mounted = true;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "mounted", "teleport: a mount left is named first");
+    need.inCombat = true;
+    need.known = false;
+    Check(std::string(TravelLegs::TeleportRefusalWord(need)) == "unknown", "teleport: an unknown spell before combat");
+
     // A route of no-op walks only has arrived
     Trip none = StartedTrip({MakeLeg(LegType::Walk, GOAL, GOAL, {}, 0.0f)});
     Check(Go(none, At(GOAL, 2000), NodeAt).act == Act::Arrived, "a route of no-ops has arrived");
@@ -906,7 +956,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::CrossingFailed); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::Teleport); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -938,8 +988,9 @@ void CheckEventSources()
         {FailReason::NoWalk, Outcome::Abandoned},
         {FailReason::NoCrossing, Outcome::Abandoned},
         {FailReason::CrossingFailed, Outcome::Abandoned},
+        {FailReason::Teleport, Outcome::Abandoned},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::CrossingFailed) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::Teleport) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +

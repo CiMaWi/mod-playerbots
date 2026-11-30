@@ -85,7 +85,8 @@ enum class Leg : std::uint8_t
     Portal,
     Taxi,
     Fly,
-    Hearth
+    Hearth,
+    Teleport  // a class teleport leg
 };
 
 struct Failure
@@ -149,6 +150,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"landing", Target::Leg, false},
     {"takeoff", Target::Takeoff, false},
     {"hearth", Target::Leg, false},
+    {"teleport", Target::Leg, false},  // a class teleport leg: every class teleport (Way::ClassTeleport)
     {"not_bound", Target::Goal, false},
     {"trip_deaths", Target::Goal, false},  // the trip's third death (its leg's own death row is separate)
     {"inn_failed", Target::Goal, false},   // the inn trip's event word for not_bound
@@ -329,6 +331,10 @@ struct Rules
             case Leg::Hearth:
                 key.kind = Kind::Way;
                 key.way = Way::Hearthstone;
+                return key;
+            case Leg::Teleport:
+                key.kind = Kind::Way;
+                key.way = Way::ClassTeleport;
                 return key;
             default:
                 return std::nullopt;

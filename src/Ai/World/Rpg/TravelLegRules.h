@@ -50,13 +50,15 @@ constexpr std::uint32_t TRIP_SLACK_MS = 10 * 60 * 1000;  // the current route's 
 constexpr std::uint8_t MAX_REPLANS = 3;       // new routes per trip after failed legs; then the trip is given up
 constexpr std::uint8_t MAX_SPOT_FAILS = 4;    // takeoffs refused where the bot stands that replan outside MAX_REPLANS
 constexpr float HEARTH_ARRIVE_YARDS = 40.0f;  // a hearth leg is done within this of the bind point
-constexpr std::uint32_t HEARTH_SLACK_MS = 30 * 1000;  // a hearth leg's time beyond its cooldown wait and cast
-constexpr std::uint32_t REPLAN_DELAY_MS = 2000;       // the failed leg's stuck report reaches the published book first
-constexpr std::uint32_t LEGS_PER_TICK = 4;            // finished legs passed in one tick at most
-constexpr std::uint32_t WAYPOINTS_PER_TICK = 4;       // reached waypoints passed in one tick at most
-constexpr std::uint8_t MAX_RESUBMITS = 3;             // route requests asked again per trip after a late or lost answer
-constexpr std::uint8_t LEG_DEATHS = 2;                // deaths on one leg fail it (FailReason::Death)
-constexpr std::uint8_t TRIP_DEATHS = 3;               // deaths on one trip end it
+constexpr std::uint32_t HEARTH_SLACK_MS = 30 * 1000;    // a hearth leg's time beyond its cooldown wait and cast
+constexpr float TELEPORT_ARRIVE_YARDS = 40.0f;          // a class teleport leg is done within this of its landing
+constexpr std::uint32_t TELEPORT_SLACK_MS = 30 * 1000;  // a class teleport leg's time beyond its cooldown and cast
+constexpr std::uint32_t REPLAN_DELAY_MS = 2000;  // the failed leg's stuck report reaches the published book first
+constexpr std::uint32_t LEGS_PER_TICK = 4;       // finished legs passed in one tick at most
+constexpr std::uint32_t WAYPOINTS_PER_TICK = 4;  // reached waypoints passed in one tick at most
+constexpr std::uint8_t MAX_RESUBMITS = 3;        // route requests asked again per trip after a late or lost answer
+constexpr std::uint8_t LEG_DEATHS = 2;           // deaths on one leg fail it (FailReason::Death)
+constexpr std::uint8_t TRIP_DEATHS = 3;          // deaths on one trip end it
 // Fly legs (own flying mount, WU10)
 constexpr float FLY_WAYPOINT_YARDS = 25.0f;    // a flight waypoint is reached this close (3D)
 constexpr float FLY_CLIMB_YARDS = 30.0f;       // the climb after the takeoff and the descent before the landing
@@ -168,6 +170,41 @@ constexpr TravelLifecycle::Contact DeckContact(TravelLifecycle::Contact ray, flo
                : ray;
 }
 
+// What the bot looked like when its class teleport's cast was refused (the reason word of the teleport_refused
+// decision row). The follower dismounts a bot on the ground and leaves its form before the cast, so these name what is
+// left. Every unmet need is a refusal that fails the leg (FailReason::Teleport) and the record refuses the class
+// teleports for a while, as a refused hearthstone does. Only a cast under way, the cooldown the route priced and the
+// global cooldown are waited for
+struct TeleportState
+{
+    bool alive = true;
+    bool known = true;  // the bot has the spell
+    bool inCombat = false;
+    bool flying = false;  // in the air (or in a flight): no dismount and no cast there
+    bool mounted = false;
+    bool form = false;  // a shapeshift form is still on
+    bool mana = true;   // the power the spell costs (SpellInfo) is there
+};
+
+constexpr char const* TeleportRefusalWord(TeleportState const& state)
+{
+    if (!state.alive)
+        return "dead";
+    if (!state.known)
+        return "unknown";
+    if (state.inCombat)
+        return "combat";
+    if (state.flying)
+        return "flying";
+    if (state.mounted)
+        return "mounted";
+    if (state.form)
+        return "form";
+    if (!state.mana)
+        return "mana";
+    return "cast_failed";  // the core's cast check refused (the row's value is its SpellCastResult)
+}
+
 // The follower's act for the logs (the case's hold line, the selftest's traces)
 inline char const* ActWord(Act act)
 {
@@ -183,6 +220,8 @@ inline char const* ActWord(Act act)
             return "talk";
         case Act::UseHearth:
             return "hearth";
+        case Act::CastTeleport:
+            return "teleport";
         case Act::Ride:
             return "ride";
         case Act::Mount:
@@ -259,6 +298,8 @@ inline char const* FailWord(FailReason reason)
             return "no_crossing";
         case FailReason::CrossingFailed:
             return "crossing_failed";
+        case FailReason::Teleport:
+            return "teleport";
     }
     return "?";
 }
@@ -337,6 +378,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:no_crossing";
         case FailReason::CrossingFailed:
             return "leg_failed:crossing_failed";
+        case FailReason::Teleport:
+            return "leg_failed:teleport";
     }
     return "leg_failed:?";
 }
@@ -387,6 +430,8 @@ inline char const* AbortSource(FailReason reason)
             return "abort:no_crossing";
         case FailReason::CrossingFailed:
             return "abort:crossing_failed";
+        case FailReason::Teleport:
+            return "abort:teleport";
     }
     return "abort:?";
 }
@@ -608,6 +653,9 @@ inline std::uint32_t LegTimeoutMs(Leg const& leg)
             return static_cast<std::uint32_t>(std::max(0.0f, leg.seconds - TravelRoute::HEARTH_WORTH_SECONDS) *
                                               1000.0f) +
                    HEARTH_SLACK_MS;
+        case LegType::Teleport:
+            // The route's seconds hold the cast and the cooldown left when it was asked
+            return static_cast<std::uint32_t>(std::max(0.0f, leg.seconds) * 1000.0f) + TELEPORT_SLACK_MS;
         default:  // a transport leg runs on its vessel's bounds (NextDeadlineMs)
             return LEG_SLACK_MS;
     }
@@ -2413,6 +2461,19 @@ inline Decision StepLeg(Trip& trip, Observation const& seen)
                 return fail(FailReason::WrongMap);
             return {Act::UseHearth, leg.to, FailReason::None};
         }
+        case LegType::Teleport:
+        {
+            // The spell's own teleport carries the bot (a far teleport across maps; the trip survives it): done near
+            // its landing. Past the timeout where it began the teleport did not carry it: the leg fails as a refused
+            // cast does, so the record refuses the class teleport and the replan takes another way
+            if (within(leg.to, TELEPORT_ARRIVE_YARDS))
+                return {Act::Done, leg.to, FailReason::None};
+            if (overdue())
+                return fail(FailReason::Teleport);
+            if (seen.bot.mapId != leg.from.mapId)
+                return fail(FailReason::WrongMap);
+            return {Act::CastTeleport, leg.to, FailReason::None};
+        }
         case LegType::Transport:
             return StepTransport(trip, seen);
         default:
@@ -2689,13 +2750,13 @@ enum class Recovery : std::uint8_t
 
 // A stuck walk at the waypoint of the trip's last one: the second ends the trip (AfterFailure). What the walk failed
 // at is the record's (FailureOf, BotTravel::NoteFailure). A walk heads for its next waypoint, a portal or flight leg
-// for its start; a hearth or fly leg walks nowhere. Each call keeps the waypoint for the next
+// for its start; a hearth, class teleport or fly leg walks nowhere. Each call keeps the waypoint for the next
 inline bool StuckAgain(Trip& trip)
 {
     if (trip.legIdx >= trip.legs.size() || trip.waypoints.empty())
         return false;
     LegType const type = trip.legs[trip.legIdx].type;
-    if (type == LegType::Hearth || type == LegType::Fly)
+    if (type == LegType::Hearth || type == LegType::Fly || type == LegType::Teleport)
         return false;  // no walk
     std::uint32_t const last = static_cast<std::uint32_t>(trip.waypoints.size() - 1);
     std::uint32_t const index = type == LegType::Walk ? std::min(trip.next, last) : 0;
@@ -3103,6 +3164,9 @@ inline FailedAttempts::Failure FailureOf(Trip const& trip, Point const& goal, Po
             break;
         case LegType::Hearth:
             failure.leg = FailedAttempts::Leg::Hearth;
+            break;
+        case LegType::Teleport:
+            failure.leg = FailedAttempts::Leg::Teleport;
             break;
         default:
             break;

@@ -35,6 +35,7 @@ enum class Act : std::uint8_t
     UseObject,         // use the static portal leg's object at its node, as a player clicks it
     TalkFlightMaster,  // at the flight master of the leg's start: learn the node, pay, take off
     UseHearth,         // the hearthstone leg: cast it (wait for the cooldown and the cast)
+    CastTeleport,      // the class teleport leg: cast its spell (wait for the cooldown and the cast)
     Ride,              // in flight (a cross-map flight continues)
     Mount,             // a fly leg: mount a mount that flies here, where the bot stands
     Fly,               // a fly leg: MoveTo(target) with its z on the flying mount (no path generation in the air)
@@ -73,7 +74,8 @@ enum class FailReason : std::uint8_t
     NoWalk,   // a walk off the graph: the navmesh probe found no real path when the bot started it (WT56): refused
     // WT70c (WT.53): the stop has no stored crossing row, or the vessel seen has no mesh: no ride (before any walk)
     NoCrossing,
-    CrossingFailed  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    Teleport         // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the

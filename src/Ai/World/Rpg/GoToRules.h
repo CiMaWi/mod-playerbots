@@ -185,6 +185,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"fare", StatusEnd::Outcome::Abandoned},
     {"landing", StatusEnd::Outcome::Abandoned},
     {"hearth", StatusEnd::Outcome::Abandoned},
+    {"teleport", StatusEnd::Outcome::Abandoned},  // a class teleport leg (PA117g)
     {"takeoff", StatusEnd::Outcome::Abandoned},
     {"transport_lost", StatusEnd::Outcome::Abandoned},
     {"no_exit", StatusEnd::Outcome::Abandoned},

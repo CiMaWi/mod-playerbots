@@ -1035,6 +1035,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             return TalkFlightMaster(*data);
         case TravelLegs::Act::UseHearth:
             return UseHearth(*data);
+        case TravelLegs::Act::CastTeleport:
+            return CastTeleport(*data);
         case TravelLegs::Act::Mount:
             return MountToFly(bot, botAI, data->trip, seen.nowMs);
         case TravelLegs::Act::Fly:
@@ -1354,6 +1356,60 @@ bool NewRpgTravelAction::UseHearth(HeldTrip& data)
         return LegFailed(data, TravelLegs::FailReason::Hearth);
     }
     return true;
+}
+
+bool NewRpgTravelAction::CastTeleport(HeldTrip& data)
+{
+    // The class teleport leg (PA117g): the leg's object is the spell. Its cast and a cooldown left are in the route's
+    // seconds (the leg's timeout bounds them); the spell's own teleport carries the bot: no bot teleport, no sight
+    // check
+    uint32 const spell = data.trip.legs[data.trip.legIdx].object;
+    SpellInfo const* info = sSpellMgr->GetSpellInfo(spell);
+    // A cast under way, the spell's cooldown (the route priced it) and the global cooldown of a cast just before are
+    // waited for
+    if (bot->IsNonMeleeSpellCast(false) || bot->HasSpellCooldown(spell) ||
+        (info && bot->GetGlobalCooldownMgr().HasGlobalCooldown(info)))
+        return true;
+    // On the ground and out of combat, as a player's client does before a cast: off the mount, out of any form
+    // (bear, cat, travel, flight), standing still (a cast on the move is the core's refusal, cast_failed). In the air
+    // nothing is left: a dismount there would be a fall
+    bool const flying = bot->IsFlying() || bot->IsInFlight();
+    if (!flying && !bot->IsInCombat() && bot->IsAlive())
+    {
+        if (bot->IsMounted())
+            CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
+        if (bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+        if (bot->isMoving())
+            bot->StopMoving();
+    }
+    TravelLegs::TeleportState state;
+    state.alive = bot->IsAlive();
+    state.known = info && bot->HasSpell(spell);
+    state.inCombat = bot->IsInCombat();
+    state.flying = flying;
+    state.mounted = bot->IsMounted();
+    state.form = bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT);
+    if (info && info->PowerType < MAX_POWERS)
+        state.mana = bot->GetPower(Powers(info->PowerType)) >=
+                     static_cast<uint32>(std::max(0, info->CalcPowerCost(bot, info->GetSchoolMask())));
+    char const* refusal = TravelLegs::TeleportRefusalWord(state);
+    if (std::string_view(refusal) == "cast_failed" && botAI->CastSpell(spell, bot))
+        return true;
+    // Only for a refusal nothing above explains: the core's own check names it (as CastHearth asks it)
+    float castResult = 0.0f;
+    if (std::string_view(refusal) == "cast_failed" && info)
+    {
+        Spell* check = new Spell(bot, info, TRIGGERED_NONE);
+        check->m_targets.SetUnitTarget(bot);
+        castResult = static_cast<float>(check->CheckCast(true));
+        delete check;
+    }
+    LOG_DEBUG("playerbots", "[Route] {} teleport {} refused: {} (cast result {:.0f})", bot->GetName(), spell, refusal,
+              castResult);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "teleport_refused", refusal, castResult, {},
+                       data.tripId);
+    return LegFailed(data, TravelLegs::FailReason::Teleport);
 }
 
 bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause)
