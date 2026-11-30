@@ -1896,6 +1896,12 @@ inline void DungeonEnders(std::vector<Check>& checks)
             dry.ok && (alone ? dry.moveOn.reason != MoveReason::Delivery : moves),
             "move " + std::to_string(static_cast<int>(dry.moveOn.reason)));
 
+        Snapshot within = bot;  // inside the dungeon, beside the ender
+        within.position = {DUNGEON_MAP, -100.0f, -390.0f, 0.0f};
+        CircuitPlan const there = PlanCircuit(within, context);
+        Add(checks, "dungeon ender: the circuit's turn-in beside it, " + who,
+            there.ok && there.turnIns.size() == (alone ? 0u : 1u), "turn-ins " + std::to_string(there.turnIns.size()));
+
         bot.quests.push_back({ELITE_CARRIED, Circuit::SLOT_COMPLETE, {}});
         CircuitPlan held = PlanCircuit(bot, context);
         held.carried = {INSIDE_QUEST, ELITE_CARRIED};
