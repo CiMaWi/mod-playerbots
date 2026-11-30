@@ -104,26 +104,52 @@ void RecordCalculatePath(uint32 microseconds)
         data->Record(microseconds);
 }
 
-// PathGenerator::CornerSearchHook: every corner search (pathing PA115a), on the caller's thread. The thread's tally
-// and a test's corner walk count it always; while the monitor is on it is two rows: "CornerPath::FindPath" (samples =
-// searches, their time) and "CornerPath::FindPath nodes" (the same samples; the nodes made stand where a row has its
-// microseconds).
+// PathGenerator::CornerSearchHook: every corner search (pathing PA115a; every unit's since PA115d1), on the caller's
+// thread. The thread's tally and a test's corner walk count the bots' searches always. While the monitor is on, each
+// search is two rows of its kind of unit (bot; player: a real one; pet: a creature that is a pet or that a player
+// controls; creature): "CornerPath::FindPath <kind>" (samples = searches, their time) and "CornerPath::FindPath nodes
+// <kind>" (the same samples; the nodes made stand where a row has its microseconds).
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
-    CornerSearchTally::Tally& tally = CornerSearchTally::OfThread();
-    ++tally.searches;
-    tally.nodes += search.nodes;
-    tally.lastStatus = search.status;
-    tally.lastMicroseconds = search.microseconds;
-    if (search.source)
-        TravelOrders::CountCornerSearch(search.source->GetGUID().GetRawValue(), search.status, search.nodes,
-                                        search.microseconds, search.mapYards);
+    if (search.bot)
+    {
+        CornerSearchTally::Tally& tally = CornerSearchTally::OfThread();
+        ++tally.searches;
+        tally.nodes += search.nodes;
+        tally.lastStatus = search.status;
+        tally.lastMicroseconds = search.microseconds;
+        if (search.source)
+            TravelOrders::CountCornerSearch(search.source->GetGUID().GetRawValue(), search.status, search.nodes,
+                                            search.microseconds, search.mapYards);
+    }
 
     if (!PerfMonitor::IsEnabled())
         return;
 
-    static std::atomic<PerformanceData*> timeRow{nullptr};
-    static std::atomic<PerformanceData*> nodeRow{nullptr};
+    enum Kind : uint8
+    {
+        BOT,
+        PLAYER,
+        PET,
+        CREATURE,
+        KINDS
+    };
+    static constexpr char const* TIME_ROWS[KINDS] = {"CornerPath::FindPath bot", "CornerPath::FindPath player",
+                                                     "CornerPath::FindPath pet", "CornerPath::FindPath creature"};
+    static constexpr char const* NODE_ROWS[KINDS] = {
+        "CornerPath::FindPath nodes bot", "CornerPath::FindPath nodes player", "CornerPath::FindPath nodes pet",
+        "CornerPath::FindPath nodes creature"};
+    static std::atomic<PerformanceData*> timeRows[KINDS]{};
+    static std::atomic<PerformanceData*> nodeRows[KINDS]{};
+    Kind kind = CREATURE;
+    if (search.bot)
+        kind = BOT;
+    else if (search.source && search.source->IsPlayer())
+        kind = PLAYER;
+    else if (Creature const* creature = search.source ? search.source->ToCreature() : nullptr;
+             creature && (creature->IsPet() || creature->IsControlledByPlayer()))
+        kind = PET;
+
     auto const row = [](std::atomic<PerformanceData*>& kept, char const* name)
     {
         PerformanceData* data = kept.load(std::memory_order_acquire);
@@ -134,9 +160,9 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
         }
         return data;
     };
-    if (PerformanceData* data = row(timeRow, "CornerPath::FindPath"))
+    if (PerformanceData* data = row(timeRows[kind], TIME_ROWS[kind]))
         data->Record(search.microseconds);
-    if (PerformanceData* data = row(nodeRow, "CornerPath::FindPath nodes"))
+    if (PerformanceData* data = row(nodeRows[kind], NODE_ROWS[kind]))
         data->Record(search.nodes);
 }
 }  // namespace
