@@ -683,6 +683,11 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
     std::map<std::uint32_t, std::uint32_t> progress;  // per quest
     std::map<std::uint32_t, std::uint32_t> gained;
     int lastFound = NEVER;
+    // QT10: the tick a field order at a node first stands at its point (some never do), from its own stream so the
+    // rest of the run stays as it was
+    bool const hasPoint = !isWay && order.node;
+    Gen point{std::mt19937(static_cast<std::uint32_t>(at) ^ 0x51ED270Bu)};
+    int const pointTick = arrival == NEVER || point.Chance(0.1f) ? NEVER : arrival + point.Int(0, 400);
     int lastLeft = NEVER;  // QS16a: the last tick a look left a target
     int freeAt = NEVER;    // WQ20b: the first tick at or after the arrival with no work found
     if (show)
@@ -699,6 +704,8 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
         bool const arrived = arrival != NEVER && k >= arrival;
         if (arrived && !run.arrivedAt)
             run.arrivedAt = X::Stamp(now);
+        if (hasPoint && k == pointTick)
+            run.pointAt = X::Stamp(now);
         bool handedNow = false;
         for (auto const& [quest, tick] : handAt)
             if (tick != NEVER && tick == k)
@@ -969,19 +976,25 @@ void RunOrder(Gen& gen, Gen& way, Gen& worth, World const& w, Invariants& inv, s
             inv.neverDry.Note(!nearest, at, "tick " + std::to_string(k));
         if (order.end == QuestOrderEnd::Done && !order.expected.empty() && !expectedOpen && !run.replaced)
             inv.doneLive.Note(end == QuestOrderEnd::Done, at, "tick " + std::to_string(k) + ": " + Name(end));
-        int const quietFrom = std::max(arrival, lastFound);
+        // NEVER: a node order short of its point with no find since the arrival has no quiet yet
+        int const found = lastFound >= arrival ? lastFound : NEVER;
+        int const reachedAt = pointTick != NEVER && k >= pointTick ? pointTick : NEVER;
+        int const quietFrom = hasPoint ? std::max(reachedAt, found) : std::max(arrival, lastFound);
+        bool const quietRuns = quietFrom != NEVER;
         if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger)
-            inv.dangerEnd.Note((end == QuestOrderEnd::Danger) == (lastLeft != NEVER && lastLeft >= quietFrom), at,
-                               "tick " + std::to_string(k) + ": " + Name(end));
+            inv.dangerEnd.Note((end == QuestOrderEnd::Danger) ==
+                                   (lastLeft != NEVER && (quietRuns ? lastLeft >= quietFrom : lastLeft == k)),
+                               at, "tick " + std::to_string(k) + ": " + Name(end));
         if (end == QuestOrderEnd::Dry || end == QuestOrderEnd::NoEnder || end == QuestOrderEnd::Danger)
         {
             inv.quietEnd.Note((end == QuestOrderEnd::NoEnder) == HarnessHandInOpen(order, handedIn), at,
                               "tick " + std::to_string(k) + ": " + Name(end));
-            inv.quietLate.Note(
-                arrived && !finding && (k - quietFrom) * static_cast<int>(TICK_MS) >= static_cast<int>(X::LOOK_MS), at,
-                "tick " + std::to_string(k) + ": " + Name(end));
+            inv.quietLate.Note(arrived && !finding && quietRuns &&
+                                   (k - quietFrom) * static_cast<int>(TICK_MS) >= static_cast<int>(X::LOOK_MS),
+                               at, "tick " + std::to_string(k) + ": " + Name(end));
         }
-        if (arrived && !nearest && (k - quietFrom) * static_cast<int>(TICK_MS) >= static_cast<int>(X::LOOK_MS))
+        if (arrived && !nearest && quietRuns &&
+            (k - quietFrom) * static_cast<int>(TICK_MS) >= static_cast<int>(X::LOOK_MS))
             inv.dryLive.Note(end.has_value(), at, "tick " + std::to_string(k));
         if (arrived && static_cast<double>(k - arrival) * TICK_MS >= stayMs)
             inv.timeLive.Note(end.has_value(), at, "tick " + std::to_string(k));
@@ -1111,6 +1124,7 @@ std::pair<std::optional<QuestOrderEnd>, std::uint32_t> TickAtPlace(
     std::uint32_t const base = 5000;
     run.startedAt = base;
     run.arrivedAt = base;
+    run.pointAt = base;  // at the place's point (a node order's quiet counts from it)
     for (std::uint32_t s = 0; s <= limitSeconds; s += TICK_MS / 1000)
     {
         std::uint32_t const now = base + s * 1000;
@@ -1194,7 +1208,7 @@ OwnerEnd OwnerTicks(QuestOrderRun run, X::NodeView const& view, OwnerField const
         }
         ++result.execTicks;
         if (X::ArrivesNow(run, yards))
-            run.arrivedAt = X::Stamp(now);
+            run.arrivedAt = run.pointAt = X::Stamp(now);  // the walk on to the point is not modelled
         std::vector<X::Candidate> look = field.seen;
         std::optional<std::size_t> const pick = X::PickJudged(
             look, run.open, run.order, view, ask,
@@ -2336,11 +2350,12 @@ AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, X::No
         if (!next)
             return;
         atNpc = next->npc;
+        run.aimNpc = next->npc;
         if (Yards(next->x, next->y, toX, toY) <= 1.0)
             return;
         toX = next->x;
         toY = next->y;
-        run.arrivedAt = 0;
+        X::NewAim(run);
         run.order.walkMinutes = walkMinutes();
     };
     run.order.walkMinutes = walkMinutes();
@@ -2381,6 +2396,8 @@ AimWalk WalkAims(QuestOrderRun& run, std::vector<X::NpcSpot> const& spots, X::No
         }
         if (!run.arrivedAt && Yards(x, y, toX, toY) <= WALK_ARRIVE)
             run.arrivedAt = now;
+        if (X::PointNow(run, static_cast<float>(Yards(x, y, toX, toY))))
+            run.pointAt = now;
         if (std::optional<QuestOrderEnd> const found = X::End(run, now, finding))
         {
             walk.end = X::NameEnd(
@@ -3310,11 +3327,35 @@ void ArrivalAndAim()
     run.arrivedAt = X::Stamp(arrived);
     QuestOrderRun working = run;
     working.lastFound = arrived + X::MinutesMs(order.minutes) - 1000;
-    Check(!X::End(run, arrived + X::LOOK_MS - 1, false).has_value() &&
-              X::End(run, arrived + X::LOOK_MS, false) == QuestOrderEnd::Dry &&
-              !X::End(working, arrived + X::MinutesMs(order.minutes) - 1, false).has_value() &&
-              X::End(working, arrived + X::MinutesMs(order.minutes), false) == QuestOrderEnd::Time,
-          "arrive: the dry clock and the stay run from the arrival at 150 yards");
+    std::uint32_t const stayEnd = arrived + X::MinutesMs(order.minutes);
+    Check(!X::End(run, arrived + X::LOOK_MS, false).has_value() && !X::End(run, stayEnd - 1, false).has_value() &&
+              X::End(run, stayEnd, false) == QuestOrderEnd::Time && !X::End(working, stayEnd - 1, false).has_value() &&
+              X::End(working, stayEnd, false) == QuestOrderEnd::Time,
+          "arrive: the stay runs from the arrival at 150 yards; no dry end before the point or a find, and a point "
+          "never reached ends at the stay (mutant: the dry clock from the arrival)");
+    // QT10: the point reached 200 s after the arrival, longer than the dry time
+    QuestOrderRun reached = run;
+    std::uint32_t const atPoint = arrived + 200000;
+    bool const walkingOn = !X::End(reached, atPoint, false).has_value();
+    reached.pointAt = X::Stamp(atPoint);
+    // a find since the arrival starts the clock short of the point; one from the way before it does not
+    QuestOrderRun seen = run;
+    seen.lastFound = arrived + 5000;
+    QuestOrderRun stale = run;
+    stale.lastFound = arrived - 5000;
+    Check(walkingOn && !X::End(reached, atPoint + X::LOOK_MS - 1, false).has_value() &&
+              X::End(reached, atPoint + X::LOOK_MS, false) == QuestOrderEnd::Dry &&
+              !X::End(seen, arrived + 5000 + X::LOOK_MS - 1, false).has_value() &&
+              X::End(seen, arrived + 5000 + X::LOOK_MS, false) == QuestOrderEnd::Dry &&
+              !X::End(stale, arrived + 2 * X::LOOK_MS, false).has_value(),
+          "dry clock: a walk to the point longer than the dry time does not end the order; with no target there it "
+          "ends dry the dry time after the point, or after a target seen since the arrival");
+    // a detour to an NPC and back: the point of the earlier visit does not start the clock of the new walk
+    QuestOrderRun again = reached;
+    X::NewAim(again);
+    again.arrivedAt = atPoint + 2 * X::LOOK_MS;
+    Check(!X::End(again, again.arrivedAt + X::LOOK_MS, false).has_value() && X::PointNow(again, 2.0f),
+          "dry clock: a new aim forgets the point");
 
     Check(X::StepOf(true, 140.0f) == OrderStep::Target && X::StepOf(true, 5.0f) == OrderStep::Target &&
               X::StepOf(false, 140.0f) == OrderStep::ToAim && X::StepOf(false, 10.5f) == OrderStep::ToAim &&
@@ -3362,8 +3403,9 @@ void ArrivalAndAim()
             satYards = yards;
         }
     }
-    Check(end == QuestOrderEnd::Dry && yards <= X::POINT_YARDS && now == trip.arrivedAt + X::LOOK_MS,
-          "trip: the dry end comes at the point, 60 s after the arrival 150 yards off");
+    Check(end == QuestOrderEnd::Dry && yards <= X::POINT_YARDS && now == trip.pointAt + X::LOOK_MS &&
+              trip.pointAt > trip.arrivedAt,
+          "trip: the dry end comes at the point, 60 s after the bot got there from 150 yards off");
     Check(trip.pointAt && satAt && satYards <= X::POINT_YARDS && satAt - trip.pointAt >= X::SIT_AFTER_MS &&
               satAt - trip.pointAt < X::SIT_AFTER_MS + TICK_MS,
           "trip: the bot sits only at the point, SIT_AFTER_MS after it got there (mutant: the quiet from the arrival)");
@@ -3613,10 +3655,11 @@ void SeenEmpty(std::uint32_t seed)
             EmptyScript script;
             script.yards = [](std::uint32_t s) { return s < 10 ? 120.0f : 0.0f; };
             EmptyRun const ran = EmptyTicks(run, script, 600, base);
-            Check(ran.reports == Reports{10} && ran.end == QuestOrderEnd::Dry && ran.seconds == LOOK_S && ran.sound,
-                  "empty: the first empty look at the node's point reports, once; no plan taken: dry at the look "
-                  "time (" +
-                      told(ran) + ")" + clock);
+            Check(
+                ran.reports == Reports{10} && ran.end == QuestOrderEnd::Dry && ran.seconds == 10 + LOOK_S && ran.sound,
+                "empty: the first empty look at the node's point reports, once; no plan taken: dry the look time "
+                "after the point (" +
+                    told(ran) + ")" + clock);
         }
         {
             // a target found at 20 s ends the emptiness: the next empty look reports again
@@ -3644,15 +3687,20 @@ void SeenEmpty(std::uint32_t seed)
             QuestOrderRun far = EmptyOrder(10.0f);
             EmptyScript farScript;
             farScript.yards = [](std::uint32_t) { return 40.0f; };
-            std::array<EmptyRun, 4> const never = {EmptyTicks(explore, {}, 600, base),
-                                                   EmptyTicks(nowhere, {}, 600, base), EmptyTicks(npc, {}, 600, base),
-                                                   EmptyTicks(far, farScript, 600, base)};
-            bool const none = std::all_of(
-                never.begin(), never.end(), [](EmptyRun const& ran)
-                { return ran.reports.empty() && ran.end == QuestOrderEnd::Dry && ran.seconds == LOOK_S && ran.sound; });
+            std::array<EmptyRun, 3> const never = {EmptyTicks(explore, {}, 600, base),
+                                                   EmptyTicks(nowhere, {}, 600, base), EmptyTicks(npc, {}, 600, base)};
+            EmptyRun const farRan = EmptyTicks(far, farScript, 600, base);
+            bool const none = std::all_of(never.begin(), never.end(),
+                                          [](EmptyRun const& ran)
+                                          {
+                                              return ran.reports.empty() && ran.end == QuestOrderEnd::Dry &&
+                                                     ran.seconds == LOOK_S && ran.sound;
+                                          }) &&
+                              farRan.reports.empty() && farRan.end == QuestOrderEnd::Time && farRan.seconds == 600;
             Check(busyRan.reports == Reports{30} && busyRan.sound && none,
                   "empty: no report while the bot fights or loots, nor from an order that seeks nothing, is at no "
-                  "node, aims at an NPC or never stood at the point: the look time bounds those (busy: " +
+                  "node or aims at an NPC (the look time bounds those) or never stood at the point (the stay does) "
+                  "(busy: " +
                       told(busyRan) + ")" + clock);
             QuestOrderRun danger = EmptyOrder(10.0f);
             EmptyScript dangerScript;
@@ -3697,9 +3745,9 @@ void SeenEmpty(std::uint32_t seed)
             fullScript.kept = keptAt(4, 2.0f);
             EmptyRun const fullRan = EmptyTicks(full, fullScript, 600, base);
             Check(unpricedRan.waits.empty() && unpricedRan.seconds == LOOK_S && fullRan.waits.empty() &&
-                      fullRan.end == QuestOrderEnd::Dry && fullRan.seconds == LOOK_S,
-                  "paid wait: none for an unpriced stay or an order that reported nothing: the look time bounds "
-                  "them (" +
+                      fullRan.end == QuestOrderEnd::Time && fullRan.seconds == 600,
+                  "paid wait: none for an unpriced stay (the look time bounds it) or an order that reported nothing, "
+                  "its point never reached (the stay does) (" +
                       told(unpricedRan) + "; " + told(fullRan) + ")" + clock);
         }
         {

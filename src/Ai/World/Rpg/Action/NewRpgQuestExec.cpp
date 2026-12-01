@@ -490,7 +490,8 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         run.lastFound = Planner::QuestFieldExec::Stamp(now);
     float const yards = bot->GetDistance(data.pos);
     // Questing-2 QS25a (QS.23): a field order at a node arrives within the node's reach plus 50 yd of its point, every
-    // other aim at the aim (QuestFieldExec::ArrivesNow); the stay and the dry clock count from there
+    // other aim at the aim (QuestFieldExec::ArrivesNow); the stay counts from there, a node order's dry clock from its
+    // point or a find (QuietMs)
     if (Planner::QuestFieldExec::ArrivesNow(run, yards))
     {
         if (yards <= Planner::QuestFieldExec::POINT_YARDS)

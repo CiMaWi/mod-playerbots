@@ -43,7 +43,7 @@ namespace Planner
 {
 namespace QuestFieldExec
 {
-// At the place this long with no candidate and no credit: dry. Since questing-3 QT30 it is the bound, not the rule: a
+// Quiet (QuietMs: no candidate and no credit) this long: dry. Since questing-3 QT30 it is the bound, not the rule: a
 // node seen empty asks the planner at once (SeesEmpty)
 constexpr std::uint32_t LOOK_MS = 60 * 1000;
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
@@ -115,7 +115,8 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
 }
 
 // Questing-2 QS25a (QS.23): a field order at a node counts as arrived within the node's reach plus this of its point,
-// so the stay and the dry clock start there; every other aim (an NPC, a way's end, an order at no node) at the aim
+// so the stay starts there (the dry clock: QuietMs); every other aim (an NPC, a way's end, an order at no node) at the
+// aim
 constexpr float ARRIVE_BEYOND_REACH_YARDS = 50.0f;
 constexpr float POINT_YARDS = 10.0f;  // at the aim itself: the bot walks to it and waits there
 
@@ -126,17 +127,31 @@ inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aim
     return POINT_YARDS;
 }
 
+// Whether the order's aim is a node's point, which the bot walks on to after its arrival (PointNow, pointAt)
+inline bool HasPoint(QuestOrderRun const& run)
+{
+    return run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc;
+}
+
 // Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
 inline bool ArrivesNow(QuestOrderRun const& run, float yards)
 {
     return !run.arrivedAt && yards <= std::max(run.arriveYards, POINT_YARDS);
 }
 
-// Whether this tick first finds the bot at its node's point (the trace point_reached), once per order
+// A new aim is a new walk: its arrival, its distances and its point are taken anew
+inline void NewAim(QuestOrderRun& run)
+{
+    run.arrivedAt = 0;
+    run.pointAt = 0;
+    run.closerAt = 0;
+    run.bestYards = 0.0f;
+}
+
+// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim
 inline bool PointNow(QuestOrderRun const& run, float yards)
 {
-    return run.arrivedAt && !run.pointAt && run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc &&
-           yards <= POINT_YARDS;
+    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= POINT_YARDS;
 }
 
 // QS25a (QS.23): one rule for the aim, arrived or not: a target the order takes in sight first; none, to the aim (a
@@ -464,9 +479,18 @@ inline bool HandInOpen(QuestOrder const& order, std::span<QuestOrderOpen const> 
 // ends the order by a word that bounds its return (a failure row: the quest's second give-up ends its need)
 inline std::uint32_t NpcSlackMs(QuestOrder const& order) { return order.word == QuestOrderWord::HandIn ? LOOK_MS : 0; }
 
-// The quiet at the place: since the arrival or the last find, the later of them
+// The quiet of an arrived order: since the arrival or the last find, the later of them. Questing-3 QT10: an order at a
+// node's point counts from the point or a find since the arrival instead, the later of them, and has no quiet before
+// either: a long way from the arrival to the point (a cave, a keep) is no empty place. A point never reached ends at
+// the stay (End)
 inline std::uint32_t QuietMs(QuestOrderRun const& run, std::uint32_t now)
 {
+    if (HasPoint(run))
+    {
+        bool const found = run.lastFound && Later(run.lastFound, run.arrivedAt) == run.lastFound;
+        std::uint32_t const since = Later(run.pointAt, found ? run.lastFound : 0);
+        return since ? now - since : 0;
+    }
     std::uint32_t const atPlace = now - run.arrivedAt;
     return run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
 }

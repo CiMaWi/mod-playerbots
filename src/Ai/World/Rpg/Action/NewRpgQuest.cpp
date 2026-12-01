@@ -260,9 +260,7 @@ void AimOrder(Player* bot, NewRpgInfo::DoQuest& data)
     if (data.pos.GetMapId() == bot->GetMapId() && data.pos.GetExactDist2d(aim->x, aim->y) <= SAME_SPOT_YARDS)
         return;
     data.pos = aim->npc ? WorldPosition(bot->GetMapId(), aim->x, aim->y, aim->z) : OrderPlace(bot, run.order);
-    run.arrivedAt = 0;
-    run.closerAt = 0;  // the new aim's distances start anew (QuestFieldExec::NoteCloser)
-    run.bestYards = 0.0f;
+    Planner::QuestFieldExec::NewAim(run);
     run.order.walkMinutes = bot->GetExactDist2d(aim->x, aim->y) / std::max(bot->GetSpeed(MOVE_RUN), 1.0f) / 60.0f;
 }
 
@@ -1234,6 +1232,17 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
     };
 }
 
+namespace
+{
+// Questing-2 QS24c: a field order's node (0: none), the plan's walk to it, its search's minutes (StartOrder sets the
+// executor's own straight walk; a test order has none), and its stay
+void NoteFieldNode(Player* bot, Planner::QuestOrder const& order)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node", Planner::QuestOrderWordName(order.word),
+                       static_cast<float>(order.node), {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
+}
+}  // namespace
+
 bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
@@ -1257,6 +1266,9 @@ bool NewRpgInternal::StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, f
            : Planner::QuestFieldExec::FieldOrder(view, needs, bot->GetMapId(), 0, x, y, z, minutes);
     LOG_INFO("playerbots", "[Route] {} field order for the point {:.0f} {:.0f}: node {} at {:.1f} {:.1f} {:.1f}",
              bot->GetName(), x, y, order.node, order.x, order.y, order.z);
+    // a test order without a node writes no row: a 0 is a route's fault (quest_field_orders_without_node)
+    if (order.node)
+        NoteFieldNode(bot, order);
     return StartOrder(botAI, bot, std::move(order), needs, "field");
 }
 
@@ -1293,12 +1305,8 @@ bool NewRpgInternal::StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::Q
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
     if (!index || order.mapId != bot->GetMapId())
         return false;
-    // Questing-2 QS24c: a field order's node (0: none) and the plan's walk to it, its search's minutes (StartOrder
-    // sets the executor's own straight walk), and its stay
     if (order.word == Planner::QuestOrderWord::Field)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node",
-                           Planner::QuestOrderWordName(order.word), static_cast<float>(order.node),
-                           {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
+        NoteFieldNode(bot, order);
     // The planner's start: the Status row's word is its own (a switch, a resume), a running status ends as interrupted
     return StartOrder(botAI, bot, order, LogNeeds(bot, *index), Planner::QuestOrderWordName(order.word),
                       {word, StatusEnd::Outcome::Interrupted, false});
