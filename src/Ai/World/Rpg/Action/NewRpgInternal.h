@@ -123,12 +123,16 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // ends as replaced at its next tick (true) or goes on (false). OrderWorking (questing-3 QT29): whether the executor
 // runs this order as a working field order (QuestFieldExec::Working). MarkOrderWaits (QT30): the newest route begins
 // with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
-// empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row
+// empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
+// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as a
+// working field order its first stop waits behind; when the executor runs it, one `kept_first` or `kept_working`
+// decision row per order and way, and the way goes into the order's QuestOrder row (ORDER_KEPT_*)
 std::function<bool(Planner::QuestOrderNeed const&)> OrderNeedOpen(PlayerbotAI* botAI, Player* bot);
 bool StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder const& order, char const* word);
 void MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced);
 bool OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order);
 void MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes);
+void MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool working);
 // questing WQ18b part 4: whether a ready quest's ender stands elsewhere in the order's field than where the bot stands
 // (QuestFieldExec::EnderElsewhere over the quest index's enders): the test a no_ender end is named by
 std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder const& order);

@@ -1077,6 +1077,55 @@ void RouteSwitch()
               "is); a route with no order waits too and the goal ends at the order's end; a kept order's dry end "
               "remembers its node as any does; no order running, nothing waits");
 
+        // Questing-3 QT13: one plan taken writes at most one goal row, and it names the slot's goal. The route's row
+        // for a replaced order is due only where the plan's switch left the route goal in the slot; a kept order
+        // writes no goal row and says how it was kept
+        Active const routeGoal = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, Goals::ROUTE_REASON, 0);
+        // The route goal in the slot and its first order running; a plan that begins elsewhere replaces the order
+        auto const replacedBy = [&](OrderAtPlan const& at)
+        {
+            BotGoals goals = running({a, b});
+            goals.slot.Set(routeGoal);
+            bool const was = OrderReplaced(goals);
+            TakePlan(goals, RouteOf({c, b}), 2000, at);
+            return std::make_pair(std::move(goals), was);
+        };
+        auto [toRest, wasRest] = replacedBy({});
+        std::uint32_t changes = toRest.slot.Changes();
+        toRest.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));  // the switch starts an interlude
+        bool const restOverrules = !RouteRowDue(OrderReplaced(toRest), wasRest, changes, toRest.slot);
+        auto [toGather, wasGather] = replacedBy({});
+        changes = toGather.slot.Changes();
+        toGather.slot.Set(GoalOf(Goals::GoalKind::Gather, 7, Source::Planner));  // the switch starts a goal
+        bool const gatherOverrules = !RouteRowDue(OrderReplaced(toGather), wasGather, changes, toGather.slot);
+        auto [refused, wasRefused] = replacedBy({});  // the switch's start was refused: the slot is as it was
+        bool const routeRow = RouteRowDue(OrderReplaced(refused), wasRefused, refused.slot.Changes(), refused.slot);
+        bool const once = !RouteRowDue(true, true, refused.slot.Changes(), refused.slot);
+        BotGoals resting = running({a, b});  // an interlude holds the slot while the plan replaces the order
+        resting.slot.Set(routeGoal);
+        resting.slot.Set(GoalOf(Goals::GoalKind::Rest, 0, Source::Planner));
+        TakePlan(resting, RouteOf({c, b}), 2000);
+        bool const restHolds =
+            OrderReplaced(resting) && !RouteRowDue(true, false, resting.slot.Changes(), resting.slot);
+        Check(restOverrules && gatherOverrules && routeRow && once && restHolds,
+              "one goal row: a plan that replaces the running order writes the route's row again only when its switch "
+              "started nothing (an interlude or a goal writes its own) and the slot runs the route goal, not an "
+              "interlude in front of it; once per replacement (mutant: the row by the replacement alone, the rule "
+              "before QT13)");
+
+        BotGoals keptSame = running({a, b});
+        TakePlan(keptSame, RouteOf({a, c}), 2000);
+        auto [keptWorking, wasWorking] = replacedBy(working);
+        BotGoals replacedNow = replacedBy({}).first;
+        BotGoals noOrder;
+        TakePlan(noOrder, RouteOf({a, b}), 1000);
+        Check(KeptBy(keptSame) == OrderKept::First && KeptBy(keptWorking) == OrderKept::Working && !wasWorking &&
+                  KeptBy(replacedNow) == OrderKept::None && KeptBy(noOrder) == OrderKept::None &&
+                  !RouteRowDue(OrderReplaced(keptSame), false, keptSame.slot.Changes(), keptSame.slot),
+              "kept: a plan that begins with the running order keeps it as the first stop, a working order outlasting "
+              "another first stop is kept working, a replaced or absent order is not kept; a kept order writes no "
+              "goal row (mutant: KeptBy by the replaced flag alone, every kept order First)");
+
         // Every pair of a held and a refreshed route over three field orders, in each state of the running order
         std::vector<QuestOrder> const all = {a, c, d};
         std::size_t pairs = 0;

@@ -233,6 +233,14 @@ constexpr std::size_t ORDER_CREDIT_STAMPS = 16;  // WQ23: the last credits' time
 // the game's millisecond stamps (getMSTime: they wrap, compared as differences), 0 = not yet. The fields of batches F2
 // and F3 are all here, so that NewRpgInfo.h is not touched again; a field a later step fills names it and stays zero
 // until then
+// Questing-3 QT13: what plans did with an order, bits of its QuestOrder row (QuestFieldExec::RowAmount): a plan kept
+// it as its route's first stop; a plan kept it as a working field order while another first stop waited (QT29); its
+// end `replaced` came from a newer route, at the executor's own end or a switch before it (without it, another status
+// took the bot from an order no plan had replaced)
+constexpr std::uint8_t ORDER_KEPT_FIRST = 1;
+constexpr std::uint8_t ORDER_KEPT_WORKING = 2;
+constexpr std::uint8_t ORDER_ROUTE_REPLACED = 4;
+
 struct QuestOrderRun
 {
     QuestOrder order;
@@ -243,6 +251,7 @@ struct QuestOrderRun
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
     float bestYards{0.0f};              // and that distance (QuestFieldExec::NoteCloser); a new aim forgets both
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
+    std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
     std::vector<QuestOrderSeek> seeks;  // what the looks seek, for those needs
     std::vector<QuestOrderMark> marks;  // per quest of the log: the credits are the rises of its progress

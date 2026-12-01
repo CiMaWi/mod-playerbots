@@ -1348,6 +1348,21 @@ void NewRpgInternal::MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder cons
                        doing->questId);
 }
 
+void NewRpgInternal::MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool working)
+{
+    auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!doing || !doing->order || !Planner::SameOrder(doing->order->order, order))
+        return;
+    Planner::QuestOrderRun& run = *doing->order;
+    std::uint8_t const way = working ? Planner::ORDER_KEPT_WORKING : Planner::ORDER_KEPT_FIRST;
+    if (run.plans & way)
+        return;
+    run.plans |= way;
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::QuestField,
+                       working ? "kept_working" : "kept_first", Planner::QuestOrderWordName(run.order.word),
+                       static_cast<float>(run.order.node), {}, doing->questId);
+}
+
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)
 {
     auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
@@ -1401,8 +1416,15 @@ std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI
     uint32 const wayCredits = run.wayCredits + (run.arrivedAt ? 0 : rise);
     uint32 const minutes = run.startedAt ? getMSTimeDiff(run.startedAt, getMSTime()) / (MINUTE * IN_MILLISECONDS) : 0;
     uint32 const quests = Planner::QuestFieldExec::QuestsCredited(marks);
+    // Questing-3 QT13: how plans kept the order, and whether a newer route replaced it or another status took the bot.
+    // A newer route is the run's replaced flag: the executor's own end, or a switch of the same plan that took the bot
+    // before that end (its interlude resumes the new route's first order, ResumeRoute)
+    bool const byRoute = end == Planner::QuestOrderEnd::Replaced && run.replaced;
+    std::uint8_t const plans = static_cast<std::uint8_t>(run.plans | (byRoute ? Planner::ORDER_ROUTE_REPLACED : 0));
+    std::int64_t const amount =
+        Planner::QuestFieldExec::RowAmount(placeCredits, wayCredits, minutes, run.order.cell, plans);
     EventLog::Emit(bot, EventLog::EventType::QuestOrder, Planner::QuestFieldExec::RowSource(run.order.word, end),
-                   quests, Planner::QuestFieldExec::RowAmount(placeCredits, wayCredits, minutes, run.order.cell));
+                   quests, amount);
     // The QuestOrder row holds every field of this line, so it is a debug line (WQ18b part 3: 2.6 % of a lab's log)
     LOG_DEBUG("playerbots",
               "[Quest] {} order {} ended {}: {} credits at the place, {} on the way, {} quests, {} min, {} left by "

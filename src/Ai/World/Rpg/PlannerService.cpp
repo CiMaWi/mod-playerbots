@@ -755,9 +755,10 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked)
     }
 }
 
-// The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3): written where
-// the plan replaces the running order (TakeGoals), so the log shows which goal the bot follows after a pickup's plan.
-// A plan that keeps the running order writes none: the goal's last row still names what the bot does
+// The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3), so the log shows
+// which goal the bot follows after a pickup's plan: written once the plan's switch is done, only where the route goal
+// still holds the slot (questing-3 QT13, GoalApply::RouteRowDue). A plan that keeps the running order writes no goal
+// row (its `quest_field kept_*` row says so, MarkOrderKept): the goal's last row still names what the bot does
 void LogRouteGoal(Player* bot, Goals::Ranked const& ranked)
 {
     for (std::size_t index = 0; index < ranked.options.size(); ++index)
@@ -1026,13 +1027,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         LogGoal(bot, answer->plan->ranked);
     // A route goal's running order (questing WQ18b): its executor learns whether the new route replaces it
     // (RefreshRoute). If so, its next tick ends the order as replaced and the new route's first order follows; the
-    // goal's row is written again for the new route, once (part 3)
+    // goal's row is written again for the new route, once, after the switch (part 3; questing-3 QT13)
+    bool const replaced = GoalApply::OrderReplaced(goals);
+    std::uint32_t const changesAtPlan = goals.slot.Changes();
     if (goals.route.running)
     {
-        bool const replaced = GoalApply::OrderReplaced(goals);
         NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced);
-        if (replaced && !wasReplaced)
-            LogRouteGoal(bot, answer->plan->ranked);
+        // Questing-3 QT13: a plan that keeps it says how, once per order and way
+        if (GoalApply::OrderKept const kept = GoalApply::KeptBy(goals); kept != GoalApply::OrderKept::None)
+            NewRpgInternal::MarkOrderKept(botAI, *goals.route.running, kept == GoalApply::OrderKept::Working);
         // Questing-3 QT30: a route that begins with the running order keeps it; where that order had reported its
         // node as seen empty, it waits there for the time this plan prices the stay at
         if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals))
@@ -1092,6 +1095,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
             break;
     }
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable));
+    if (GoalApply::RouteRowDue(replaced, wasReplaced, changesAtPlan, goals.slot))
+        LogRouteGoal(bot, answer->plan->ranked);
     Publish(bot, goals);
 }
 

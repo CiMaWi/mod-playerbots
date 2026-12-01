@@ -1106,15 +1106,18 @@ inline std::uint32_t QuestsCredited(std::span<QuestOrderMark const> marks)
 }
 
 // The QuestOrder row's amount: place credits, way credits and minutes (12 bits each, capped) and the place's cell
-// (10 bits a coordinate, two's complement); never negative
+// (10 bits a coordinate, two's complement), then (questing-3 QT13) the plans' bits (ORDER_KEPT_FIRST,
+// ORDER_KEPT_WORKING, ORDER_ROUTE_REPLACED) at bit 56; never negative
 inline std::int64_t RowAmount(std::uint32_t placeCredits, std::uint32_t wayCredits, std::uint32_t minutes,
-                              std::uint64_t cell)
+                              std::uint64_t cell, std::uint8_t plans = 0)
 {
     auto const count = [](std::uint32_t n) { return static_cast<std::uint64_t>(std::min(n, ROW_COUNT_MAX)); };
     auto const coordinate = [](std::int32_t c)
     { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(c)) & ROW_CELL_MASK; };
+    constexpr std::uint64_t PLAN_BITS = ORDER_KEPT_FIRST | ORDER_KEPT_WORKING | ORDER_ROUTE_REPLACED;
     return static_cast<std::int64_t>(count(placeCredits) | count(wayCredits) << 12 | count(minutes) << 24 |
-                                     coordinate(FieldCellXOf(cell)) << 36 | coordinate(FieldCellYOf(cell)) << 46);
+                                     coordinate(FieldCellXOf(cell)) << 36 | coordinate(FieldCellYOf(cell)) << 46 |
+                                     (plans & PLAN_BITS) << 56);
 }
 
 // WQ38: the QuestStall row's amount: the stall sum's whole minutes (12 bits, capped) and the order's cell (10 bits a

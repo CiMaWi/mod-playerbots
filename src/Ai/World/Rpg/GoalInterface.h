@@ -1305,6 +1305,33 @@ inline std::optional<float> KeptMinutes(BotGoals const& goals)
     return SameOrder(first, *goals.route.running) ? std::optional<float>(first.pricedMinutes) : std::nullopt;
 }
 
+// Questing-3 QT13: how the newest plan keeps the running order (RefreshRoute): First, its route begins with it;
+// Working, a working field order goes on and the route's first stop waits behind it (QT29). None: no running order,
+// or the plan replaced it
+enum class OrderKept : std::uint8_t
+{
+    None,
+    First,
+    Working
+};
+
+inline OrderKept KeptBy(BotGoals const& goals)
+{
+    if (!goals.route.running || goals.route.replaced)
+        return OrderKept::None;
+    return KeptMinutes(goals) ? OrderKept::First : OrderKept::Working;
+}
+
+// Questing-3 QT13: whether a plan taken writes the route goal's row again (TakeGoals, after the plan's switch), for
+// the route that replaced the running order (WQ18b part 3): the plan replaced it and the one before had not, the slot
+// did not change since the plan was taken (a started option wrote its own row, StartOption) and the slot runs the
+// route goal (an interlude there is what the bot does). So one plan taken writes at most one goal row, and it names
+// the goal the slot holds
+inline bool RouteRowDue(bool replaced, bool wasReplaced, std::uint32_t changesAtPlan, Slot const& slot)
+{
+    return replaced && !wasReplaced && slot.Changes() == changesAtPlan && RunsRoute(slot.Query());
+}
+
 // A goal (no interlude) starts: its run and its circuit progress start anew
 inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint64_t xp = 0, bool xpCounts = false)
 {

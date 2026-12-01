@@ -2116,6 +2116,14 @@ void Bounds()
     Check(u.placeCredits == X::ROW_COUNT_MAX && u.wayCredits == 3 && u.minutes == 12 && u.cellX == -112 && u.cellY == 8,
           "row: credits capped, a negative cell kept");
     Check(X::RowAmount(4095, 4095, 4095, FieldCellKey(MAP_A, -512, -512)) > 0, "row: the amount is never negative");
+    // Questing-3 QT13: the plans' bits above the cell leave every field below as it was
+    std::int64_t const plain = X::RowAmount(5000, 3, 12, FieldCellKey(MAP_A, -112, 8));
+    std::int64_t const kept =
+        X::RowAmount(5000, 3, 12, FieldCellKey(MAP_A, -112, 8), ORDER_KEPT_WORKING | ORDER_ROUTE_REPLACED);
+    std::int64_t const all = X::RowAmount(4095, 4095, 4095, FieldCellKey(MAP_A, -512, -512), 0xFF);
+    Check((kept >> 56) == 6 && (kept & ((std::int64_t{1} << 56) - 1)) == plain && (all >> 56) == 7 && all > 0,
+          "row: the plans' bits at 56 (kept first 1, kept working 2, replaced by the route 4), the fields below "
+          "unchanged, never negative (mutant: the bits over the cell)");
 }
 }  // namespace
 
