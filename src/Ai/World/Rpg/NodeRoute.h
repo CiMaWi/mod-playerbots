@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <span>
 #include <utility>
 #include <vector>
@@ -24,16 +25,17 @@
 #include "RouteRules.h"
 #include "TravelGraph.h"
 
-// The quest route on travel graph nodes (questing-2 QS24b; decisions QS.17, QS.20, QS.23, QS.24, QS.25): from the
-// log's needs and the takes, a short list of orders for the bot's next half hour. Each step runs one search from where
-// the bot then is (the bot first, then the node of the stop before, at its point and height) and takes the node with
-// the most worth per minute of walk and stay, its walk the search's seconds; the offers are those of NodeOffers.h,
+// The quest route on travel graph nodes (questing-2 QS24b; decisions QS.17, QS.20, QS.23, QS.24, QS.25; questing-3
+// QT28, decisions QT.17, QT.19): from the log's needs and the takes, a short list of orders for the bot's next half
+// hour. Each step runs one search from where the bot then is (the bot first, then the node of the stop before, at its
+// point and height) and takes the node with the most worth per minute of walk and priced stay, its walk the search's
+// seconds; the first stop is that of the best whole route (Build). The offers are those of NodeOffers.h,
 // listed need-first once for the route and computed again only for the nodes of the needs a stop served. A node with
 // no seconds within the bound is no candidate: there is no radius and no walk budget. A stop's expected credits come
 // off the needs (Route::Advance), so a target two nodes hold is taken once; no node is a stop twice; no stop lies in a
 // closed square or beside one. The first stop hands in a ready quest when its ender is at place from the bot (150 yd
 // at run speed), however little it is worth. The route's rules otherwise are Route's (QuestRoute.h): the horizon, the
-// stop limit, the stay, the worth per minute that ends a route. Pure rules for a planner worker: no game header, no
+// stop limit, the stay, the first stops. Pure rules for a planner worker: no game header, no
 // config, no state (the search is injected). tests/node-route-selftest.cpp proves them on planted graphs
 namespace Planner
 {
@@ -61,9 +63,13 @@ struct Ask
     std::size_t maxStops{Route::MAX_STOPS};
     float allowanceYards{Route::ALLOWANCE_YARDS};
     std::span<std::uint32_t const> dryNodes;  // sorted: nodes whose field work the bot's memory leaves out (NodeMemory)
-    std::span<std::uint32_t const> shutNodes;  // sorted: nodes the bot's memory leaves out whole
+    std::span<std::uint32_t const> shutNodes;   // sorted: nodes the bot's memory leaves out whole
+    std::span<EmptiedNode const> emptiedNodes;  // sorted by node: nodes the bot saw empty, with the seconds since
     QuestFields::Pricing pricing{};
-    Route::StopRule stopRule{Route::StopRule::RateHolds};
+    // Test inputs, not tuning values: the first stops a whole route is built from, and whether the build reads a
+    // search it has made again
+    std::size_t firstStops{Route::FIRST_STOPS};
+    bool rememberSearches{true};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -71,16 +77,17 @@ struct Plan
 {
     std::vector<Route::Stop> stops;
     float worth{0.0f};    // the sum of the stops' worth
-    float minutes{0.0f};  // the sum of the walks and the stays
+    float minutes{0.0f};  // the sum of the walks and the priced stays
     // The gap `unreached`: the bot's open needs that are not wide and that no node holds, each quest and objective
     // once, with its count left
     std::vector<QuestOrderNeed> unreached;
-    std::uint32_t searches{0};  // one per step
+    std::uint32_t searches{0};    // asked of the search: one per step of every route built, less those read again
+    std::uint32_t remembered{0};  // steps that read a search of the same build again
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
 };
 
-// A candidate as the next stop: its worth per minute of the search's walk and its stay
+// A candidate as the next stop: its worth per minute of the search's walk and its priced stay
 struct Choice
 {
     Candidate candidate;
@@ -116,7 +123,7 @@ struct ListedChoice
     ChoiceKind kind{ChoiceKind::Field};
     float worth{0.0f};
     float walkMinutes{0.0f};
-    float stayMinutes{0.0f};
+    float stayMinutes{0.0f};        // the priced stay
     float value{0.0f};              // Route::StopValue of the worth, the walk and the stay
     bool taken{false};              // the route's first stop
     std::vector<QuestPart> quests;  // in the order of their first need
@@ -129,7 +136,7 @@ inline void Price(Plan& plan)
     for (Route::Stop const& stop : plan.stops)
     {
         plan.worth += stop.worth;
-        plan.minutes += stop.order.walkMinutes + stop.order.minutes;
+        plan.minutes += stop.order.walkMinutes + stop.order.pricedMinutes;
     }
 }
 
@@ -156,6 +163,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.deadly = ask.deadly;
     offers.stayMinutes = ask.stayMinutes;
     offers.dryNodes = ask.dryNodes;
+    offers.emptiedNodes = ask.emptiedNodes;
     offers.meter = ask.meter;
     return offers;
 }
@@ -167,9 +175,9 @@ inline bool HandsIn(Offer const& offer, std::span<Need const> needs)
 }
 }  // namespace Detail
 
-// The choices for the next stop from one search's candidates: best worth per minute of walk and stay first, ties by
-// node id. None beyond the ask's bound, none the route used, none the bot's memory shuts (a dry node's field work is
-// left out by its offer: Offers::List)
+// The choices for the next stop from one search's candidates: best worth per minute of walk and priced stay first,
+// ties by node id. None beyond the ask's bound, none the route used, none the bot's memory shuts (a dry node's field
+// work is left out by its offer: Offers::List)
 inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask const& ask,
                                    std::span<std::uint32_t const> used = {})
 {
@@ -182,7 +190,7 @@ inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask co
             continue;
         Offer const& offer = *candidate.offer;
         float const value =
-            Route::StopValue(offer.worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE, offer.minutes);
+            Route::StopValue(offer.worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE, offer.pricedMinutes);
         if (value > 0.0f)
             choices.push_back({candidate, value});
     }
@@ -216,7 +224,7 @@ inline ListedChoice ListedOf(Choice const& choice, std::span<Need const> needs, 
                                                   : ChoiceKind::Take;
     listed.worth = offer.worth;
     listed.walkMinutes = choice.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
-    listed.stayMinutes = offer.minutes;
+    listed.stayMinutes = offer.pricedMinutes;
     listed.value = choice.value;
     listed.taken = taken;
     for (NeedCredits const& one : offer.needs)
@@ -258,9 +266,9 @@ inline std::vector<ListedChoice> ListChoices(std::span<Choice const> choices, Ch
     return listed;
 }
 
-// A choice as an order, without leaveBelow (the stop after it sets it): the node and its point with its height, the
-// point's square as `cell`, the offer's credits rounded as Route takes them, hand-ins first. A stop of hand-ins and
-// takes alone lasts their seconds
+// A choice as an order: the node and its point with its height, the point's square as `cell`, the offer's credits
+// rounded as Route takes them, hand-ins first. The offer's stay bounds the order (a stop of hand-ins and takes alone
+// lasts their seconds); its priced time is what the plan expects, and the worth per minute is of that
 inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask const& ask)
 {
     Candidate const& candidate = choice.candidate;
@@ -283,96 +291,286 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
     order.allowanceYards = ask.allowanceYards;
     order.walkMinutes = candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
     order.minutes = offer.minutes;
-    order.worthPerMinute = Route::StopValue(offer.worth, 0.0f, order.minutes);
+    order.pricedMinutes = offer.pricedMinutes;
+    order.worthPerMinute = Route::StopValue(offer.worth, 0.0f, order.pricedMinutes);
     order.node = candidate.node;
     order.z = candidate.z;
     return order;
 }
 
-// The route. Each step: one search from where the bot then is, the listed offers it prices, the choices. The first
-// stop is the best choice, or the one that hands in at place (AtHand). A further stop is added while the route before
-// it is shorter than the horizon, the stops are fewer than the limit and the stop's worth per minute is not below the
-// route's (StopRule::HorizonOnly drops this test). Each stop's order ends when its expected needs are done or its stay
-// has passed, and leaving it pays below the next stop's worth per minute (0 at the last). After a stop the log is
-// advanced as the plan expects it; the offers of the needs it changed are computed anew and the needs it opened are
-// listed. A failed search at the first step gives an empty plan; at a later one the route ends with the stops found,
-// whose walks their own searches priced (QS24c), and names the failure. No search function gives an empty plan
+// What a route has earned after the minutes: a walk earns nothing, a stay evenly over its priced time
+inline float WorthAt(Plan const& plan, float minutes)
+{
+    float worth = 0.0f;
+    float at = 0.0f;
+    for (Route::Stop const& stop : plan.stops)
+    {
+        at += stop.order.walkMinutes;
+        if (!(at < minutes))
+            break;
+        float const stay = stop.order.pricedMinutes;
+        if (stay > 0.0f && at + stay > minutes)
+        {
+            worth += stop.worth * (minutes - at) / stay;
+            break;
+        }
+        worth += stop.worth;
+        at += stay;
+    }
+    return worth;
+}
+
+// Questing-3 QT28: a route compared for the first stop (Meter::compared), by its first stop and its worth at the
+// common time, beside its own worth and minutes
+struct ComparedRoute
+{
+    std::uint32_t node{0};
+    QuestOrderWord word{QuestOrderWord::Field};
+    float worthAtCommon{0.0f};
+    float worth{0.0f};
+    float minutes{0.0f};
+    std::size_t stops{0};
+    bool taken{false};
+};
+
+struct ComparedRoutes
+{
+    float commonMinutes{0.0f};  // the shortest route's minutes
+    bool atHand{false};         // a hand-in at place was the first stop: one route, no comparison
+    std::vector<ComparedRoute> routes;
+};
+
+inline ComparedRoute ComparedOf(Plan const& plan, float commonMinutes, bool taken)
+{
+    ComparedRoute route;
+    if (!plan.stops.empty())
+    {
+        route.node = plan.stops.front().order.node;
+        route.word = plan.stops.front().order.word;
+    }
+    route.worthAtCommon = WorthAt(plan, commonMinutes);
+    route.worth = plan.worth;
+    route.minutes = plan.minutes;
+    route.stops = plan.stops.size();
+    route.taken = taken;
+    return route;
+}
+
+namespace Detail
+{
+// A route being built: its stops, the log as they leave it, that log's offers, the nodes used, where the bot then is
+struct Walk
+{
+    Plan plan;
+    Route::Log log;
+    Offers offers;
+    std::vector<std::uint32_t> used;
+    Place from;
+};
+
+// One build's searches. Its routes pass the same places (the bot's, a node two of them stop at) with the same bot and
+// bound, so a place asked before is read again. An answer is good until the next From
+class Searches
+{
+public:
+    Searches(Search const& search, Ask const& ask)
+        : _search(search),
+          _bound(ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE),
+          _remember(ask.rememberSearches),
+          _meter(ask.meter)
+    {
+    }
+
+    TravelRoute::NodeCosts const& From(Place const& from, Plan& plan)
+    {
+        TravelRoute::NodeCosts const* costs = nullptr;
+        if (_remember)
+            for (auto const& [place, known] : _seen)
+                if (place.map == from.map && place.x == from.x && place.y == from.y && place.z == from.z)
+                    costs = &known;
+        bool const read = costs != nullptr;
+        if (!read)
+        {
+            if (!_remember)
+                _seen.clear();
+            costs = &_seen.emplace_back(from, _search(from, _bound)).second;
+        }
+        ++(read ? plan.remembered : plan.searches);
+        if (_meter)
+        {
+            ++(read ? _meter->remembered : _meter->searches);
+            _meter->Lap(Meter::SEARCH);
+        }
+        return *costs;
+    }
+
+private:
+    Search const& _search;
+    float _bound;
+    bool _remember;
+    Meter* _meter;
+    std::deque<std::pair<Place, TravelRoute::NodeCosts>> _seen;
+};
+
+// One step's look from where the route stands: its search, the offers it prices as the bot will find them, the choices
+inline std::vector<Choice> Look(Walk& walk, Searches& searches, Ask const& ask, TravelRoute::Failure& failure)
+{
+    TravelRoute::NodeCosts const& costs = searches.From(walk.from, walk.plan);
+    failure = costs.failure;
+    if (failure != TravelRoute::Failure::None)
+        return {};
+    std::vector<Candidate> const candidates =
+        walk.offers.Priced(walk.log.needs, costs, walk.plan.minutes * QuestFields::SECONDS_PER_MINUTE);
+    return Choices(candidates, ask, walk.used);
+}
+
+// The choice becomes the route's next stop: the log is advanced as the plan expects it, the offers of the needs it
+// changed are computed anew and the needs it opened are listed
+inline void Take(Walk& walk, Choice const& choice, QuestIndex const& index, Route::Ask const& advance, Ask const& ask)
+{
+    Route::Stop stop{OrderOf(choice, walk.log.needs, ask), choice.candidate.offer->worth};
+    std::vector<std::uint32_t> left;
+    left.reserve(walk.log.needs.size());
+    for (Need const& need : walk.log.needs)
+        left.push_back(need.left);
+    Route::Advance(index, advance, walk.log, stop.order);
+    for (std::uint32_t i = 0; i < left.size(); ++i)
+        if (walk.log.needs[i].left != left[i])
+            walk.offers.Changed(i);
+    if (ask.meter)
+        ask.meter->Lap(Meter::CHOOSE);
+    walk.offers.List(walk.log.needs);
+    walk.used.push_back(stop.order.node);
+    walk.from = {ask.mapId, stop.order.x, stop.order.y, stop.order.z};
+    walk.plan.stops.push_back(std::move(stop));
+    Price(walk.plan);
+}
+
+// The stops after the first, each the best choice of its own step, to the horizon or the stop limit. A failed search
+// ends the route with the stops found and is named
+inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Route::Ask const& advance, Ask const& ask)
+{
+    while (walk.plan.stops.size() < ask.maxStops && walk.plan.minutes < ask.horizonMinutes)
+    {
+        TravelRoute::Failure failure = TravelRoute::Failure::None;
+        std::vector<Choice> const choices = Look(walk, searches, ask, failure);
+        if (failure != TravelRoute::Failure::None)
+        {
+            walk.plan.failure = failure;
+            break;
+        }
+        if (choices.empty())
+            break;
+        Take(walk, choices.front(), index, advance, ask);
+    }
+}
+}  // namespace Detail
+
+// The route. Each step: one search from where the bot then is, the listed offers it prices, the choices by worth per
+// minute of walk and priced stay. The first stop is the choice that hands in at place (AtHand); else a whole route is
+// built from each of the best first stops (Route::FIRST_STOPS), and the first stop of the route that has earned the
+// most when the shortest of them ends is taken (WorthAt), a tie going to the better first stop. A further stop is its
+// step's best choice, added while the route before it is shorter than the horizon and its stops are fewer than the
+// limit: nothing else ends a route. Each stop's order ends when its expected needs are done or its stay has passed.
+// The routes of one build read a search again for a place asked before (Detail::Searches). A failed search at the
+// first step gives an empty plan; at a later one its route ends with the stops found, whose walks their own searches
+// priced (QS24c), and the route taken names its own failure. No search function gives an empty plan. A print's meter
+// keeps the routes compared (Meter::compared)
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestIndex const& index,
                   std::span<Need const> needs, Ask const& ask, Search const& search)
 {
-    Plan plan;
     if (!search)
-        return plan;
+        return {};
     if (ask.meter)
         ask.meter->Start();
-    Route::Log log{std::vector<Need>(needs.begin(), needs.end())};
+    Detail::Searches searches(search, ask);
     Route::Ask const advance = Detail::RouteAskOf(ask);
-    Offers offers(targets, graph, Detail::OfferAskOf(ask));
-    offers.List(log.needs);
-    std::vector<std::uint32_t> used;
-    std::vector<std::uint32_t> left;
-    Place from{ask.mapId, ask.x, ask.y, ask.z};
-    float const bound = ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
-    while (plan.stops.size() < ask.maxStops && plan.minutes < ask.horizonMinutes)
+    Detail::Walk base{{},
+                      Route::Log{std::vector<Need>(needs.begin(), needs.end())},
+                      Offers(targets, graph, Detail::OfferAskOf(ask)),
+                      {},
+                      Place{ask.mapId, ask.x, ask.y, ask.z}};
+    base.offers.List(base.log.needs);
+    std::vector<Detail::Walk> walks;
+    Detail::Walk* taken = &base;
+    if (ask.maxStops > 0 && ask.horizonMinutes > 0.0f)
     {
-        TravelRoute::NodeCosts const costs = search(from, bound);
-        ++plan.searches;
-        if (ask.meter)
+        TravelRoute::Failure failure = TravelRoute::Failure::None;
+        // The first step's choices point into the base's offers, which no route begun from a copy changes
+        std::vector<Choice> const choices = Detail::Look(base, searches, ask, failure);
+        if (failure != TravelRoute::Failure::None)
         {
-            ++ask.meter->searches;
-            ask.meter->Lap(Meter::SEARCH);
-        }
-        if (costs.failure != TravelRoute::Failure::None)
-        {
-            if (!plan.stops.empty())
-            {
-                plan.failure = costs.failure;
-                break;
-            }
             Plan failed;
-            failed.searches = plan.searches;
-            failed.failure = costs.failure;
+            failed.searches = base.plan.searches;
+            failed.failure = failure;
             return failed;
         }
-        std::vector<Candidate> const candidates = offers.Priced(log.needs, costs);
-        std::vector<Choice> const choices = Choices(candidates, ask, used);
-        if (choices.empty())
-            break;
-        Choice const* next = plan.stops.empty() ? AtHand(choices, log.needs, ask) : nullptr;
-        if (!next)
-            next = &choices.front();
-        if (plan.stops.empty() && ask.meter && ask.meter->choices)
-            *ask.meter->choices = ListChoices(choices, *next, log.needs, index, ask);
-        if (!plan.stops.empty())
+        if (!choices.empty())
         {
-            if (ask.stopRule == Route::StopRule::RateHolds && next->value < WorthPerMinute(plan))
-                break;
-            plan.stops.back().order.leaveBelow = next->value;
+            Choice const* const atHand = AtHand(choices, base.log.needs, ask);
+            std::size_t const firsts = atHand ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
+            Choice const* first = atHand ? atHand : &choices.front();
+            if (firsts > 1)
+            {
+                walks.reserve(firsts);
+                std::uint32_t searched = base.plan.searches;
+                std::uint32_t remembered = base.plan.remembered;
+                float common = 0.0f;
+                for (std::size_t i = 0; i < firsts; ++i)
+                {
+                    Detail::Walk& walk = walks.emplace_back(base);
+                    walk.plan.searches = 0;
+                    walk.plan.remembered = 0;
+                    Detail::Take(walk, choices[i], index, advance, ask);
+                    Detail::Extend(walk, searches, index, advance, ask);
+                    searched += walk.plan.searches;
+                    remembered += walk.plan.remembered;
+                    common = i ? std::min(common, walk.plan.minutes) : walk.plan.minutes;
+                }
+                float best = 0.0f;
+                for (std::size_t i = 0; i < firsts; ++i)
+                {
+                    float const earned = WorthAt(walks[i].plan, common);
+                    if (i && !(earned > best))
+                        continue;
+                    taken = &walks[i];
+                    first = &choices[i];
+                    best = earned;
+                }
+                taken->plan.searches = searched;
+                taken->plan.remembered = remembered;
+                if (ask.meter && ask.meter->compared)
+                {
+                    ComparedRoutes compared;
+                    compared.commonMinutes = common;
+                    for (Detail::Walk const& walk : walks)
+                        compared.routes.push_back(ComparedOf(walk.plan, common, &walk == taken));
+                    *ask.meter->compared = std::move(compared);
+                }
+            }
+            if (ask.meter && ask.meter->choices)
+                *ask.meter->choices = ListChoices(choices, *first, base.log.needs, index, ask);
+            if (firsts == 1)
+            {
+                Detail::Take(base, *first, index, advance, ask);
+                Detail::Extend(base, searches, index, advance, ask);
+                if (ask.meter && ask.meter->compared)
+                {
+                    ComparedRoutes compared;
+                    compared.commonMinutes = base.plan.minutes;
+                    compared.atHand = atHand != nullptr;
+                    compared.routes.push_back(ComparedOf(base.plan, base.plan.minutes, true));
+                    *ask.meter->compared = std::move(compared);
+                }
+            }
         }
-        Route::Stop stop{OrderOf(*next, log.needs, ask), next->candidate.offer->worth};
-        if (ask.meter && !next->candidate.offer->visitOnly)
-        {
-            ++ask.meter->fieldStops;
-            if (next->candidate.offer->seconds < stop.order.minutes * QuestFields::SECONDS_PER_MINUTE)
-                ++ask.meter->shortStays;
-        }
-        left.clear();
-        for (Need const& need : log.needs)
-            left.push_back(need.left);
-        Route::Advance(index, advance, log, stop.order);
-        for (std::uint32_t i = 0; i < left.size(); ++i)
-            if (log.needs[i].left != left[i])
-                offers.Changed(i);
-        if (ask.meter)
-            ask.meter->Lap(Meter::CHOOSE);
-        offers.List(log.needs);
-        used.push_back(stop.order.node);
-        from = {ask.mapId, stop.order.x, stop.order.y, stop.order.z};
-        plan.stops.push_back(std::move(stop));
-        Price(plan);
     }
-    for (std::uint32_t const at : offers.Unreached(std::span<Need const>(log.needs.data(), needs.size())))
-        plan.unreached.push_back({log.needs[at].quest, log.needs[at].objective, needs[at].left});
+    Plan plan = std::move(taken->plan);
+    if (ask.meter)
+        for (Route::Stop const& stop : plan.stops)
+            ask.meter->fieldStops += stop.order.word == QuestOrderWord::Field ? 1 : 0;
+    for (std::uint32_t const at : taken->offers.Unreached(std::span<Need const>(taken->log.needs.data(), needs.size())))
+        plan.unreached.push_back({taken->log.needs[at].quest, taken->log.needs[at].objective, needs[at].left});
     if (ask.meter)
         ask.meter->Lap(Meter::CHOOSE);
     return plan;

@@ -31,19 +31,12 @@ namespace Route
 static_assert(ORDER_HAND_IN == QuestFields::HAND_IN && ORDER_TAKE == QuestFields::TAKE);
 
 // Tuning values
-constexpr float HORIZON_MINUTES = 30.0f;         // a stop is added while the route before it is shorter
-constexpr std::size_t MAX_STOPS = 5;             // a handful
-constexpr float ALLOWANCE_YARDS = 184.0f;        // the median of the user's detours (WQ.37's research)
-constexpr float STAY_MINUTES = 5.0f;             // a stop's planned stay (PLAN 3.10 part 1)
-constexpr float NPC_STAY_FLOOR_MINUTES = 0.25f;  // the shortest stay at hand-ins and takes
-
-// What ends a route besides the horizon and the stop limit: a stop worth less per minute than the route (WQ17c), or
-// nothing (StopRule::HorizonOnly, the replay's alternative of WQ17d)
-enum class StopRule : std::uint8_t
-{
-    RateHolds,
-    HorizonOnly
-};
+constexpr float HORIZON_MINUTES = 30.0f;     // a stop is added while the route before it is shorter
+constexpr std::size_t MAX_STOPS = 5;         // a handful
+constexpr float ALLOWANCE_YARDS = 184.0f;    // the median of the user's detours (WQ.37's research)
+constexpr float STAY_MINUTES = 5.0f;         // the slice a stop is offered for, and its order's bound
+constexpr float STAY_FLOOR_MINUTES = 0.25f;  // no stop is priced below it
+constexpr std::size_t FIRST_STOPS = 3;       // a route is built from each of the best so many first stops (QT.17)
 
 // What the log's advance reads of the bot (Advance)
 struct Ask

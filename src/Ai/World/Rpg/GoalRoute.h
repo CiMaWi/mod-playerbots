@@ -56,13 +56,14 @@ constexpr char const* PART_SEARCH = "planner route search";  // of the stops: th
 // (QuestIndex::GiversNear keeps to the map's giver bounds): the search's bound decides which of them are reached
 constexpr float WHOLE_MAP_YARDS = 40000.0f;
 
-// Questing-2 QS24d: the route's depth, today's constants unless the cost bench asks another to print what depth buys
-// (decision QS.17); the planner job hands in none
+// Questing-2 QS24d: the route's depth, today's constants unless a test asks another (decision QS.17); the planner job
+// hands in none
 struct Depth
 {
     std::size_t maxStops{Route::MAX_STOPS};
     float horizonMinutes{Route::HORIZON_MINUTES};  // a stop is added while the route before it is shorter
     float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
+    std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
@@ -74,7 +75,7 @@ struct Depth
 // its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
 // the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
 // of a caller's meter). A failed first search or no search gives no route, a later failed search one cut short. The
-// depth is the stops, horizon and bound
+// depth is the stops, horizon, bound and first stops
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
@@ -126,6 +127,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
+    ask.firstStops = depth.firstStops;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,

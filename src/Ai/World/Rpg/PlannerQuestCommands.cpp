@@ -1644,6 +1644,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     NodeRoute::Meter meter;
     std::vector<NodeRoute::ListedChoice> choices;
     meter.choices = &choices;
+    NodeRoute::ComparedRoutes compared;
+    meter.compared = &compared;
     std::shared_ptr<Goals::GoalPlan const> planned;
     if (ai)
     {
@@ -1692,6 +1694,19 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         route.deadlyFields);
     if (!data.nodes)
         handler->PSendSysMessage("  {} no node targets: no route (see `playerbots fields status`)", player->GetName());
+    // QT28: the whole routes begun at the best first stops, each weighed by its worth when the shortest of them ends
+    if (!compared.routes.empty())
+        handler->PSendSysMessage("GOALS {} routes compared: {} at {:.2f} min{}", player->GetName(),
+                                 compared.routes.size(), compared.commonMinutes,
+                                 compared.atHand ? " (a hand-in at hand is the first stop)" : "");
+    for (std::size_t i = 0; i < compared.routes.size(); ++i)
+    {
+        NodeRoute::ComparedRoute const& one = compared.routes[i];
+        handler->PSendSysMessage(
+            "  {} route {}: first stop {} node {}, worth {:.1f} at {:.2f} min, {:.1f} over {:.2f} min, {} stops{}",
+            player->GetName(), i + 1, QuestOrderWordName(one.word), one.node, one.worthAtCommon, compared.commonMinutes,
+            one.worth, one.minutes, one.stops, one.taken ? " (taken)" : "");
+    }
     // QT24: the first step's best choices in value order, and the first stop when it ranks below them; a quest's share
     // of a choice's worth by its terms: XP (with the class bonus) and money at the colour's share, the item, the
     // follow-up
@@ -1737,10 +1752,10 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
                 quests += " of " + std::to_string(open->left) + " left";
         }
         handler->PSendSysMessage(
-            "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min, "
-            "{:.2f}/min, leave below {:.2f}: {}",
+            "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min "
+            "(at most {:.2f}), {:.2f}/min: {}",
             player->GetName(), i, QuestOrderWordName(order.word), order.node, order.cell, order.mapId, order.x, order.y,
-            order.z, order.walkMinutes, order.minutes, order.worthPerMinute, order.leaveBelow, quests);
+            order.z, order.walkMinutes, order.pricedMinutes, order.minutes, order.worthPerMinute, quests);
     }
     std::string unreached;
     for (QuestOrderNeed const& need : route.unreached)

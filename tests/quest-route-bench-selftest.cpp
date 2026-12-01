@@ -6,21 +6,18 @@
 
 // The planner's cost bench (questing-2 QS21, QS24d; decision QS.17): the node route's GoalRoute::Build over bot
 // states, timed part by part (NodeRoute::Meter and the needs' timer) with the loop counts that explain the time,
-// printed per log size (about 10, 40 and 100 held quests), and what the route's depth buys: per state the route of
-// 1, 2, 3 and 5 stops at a bound and horizon of 10, 20 and 30 minutes against 5 stops and 30 minutes, how often the
-// first stop differs and the worth per minute between them, then the bound and the horizon each cut alone (the bound
-// decides a search's cost, the horizon a route's end). The quest index and the node targets are built from a
+// printed per log size (about 10, 40 and 100 held quests). The quest index and the node targets are built from a
 // fixture as the workers build them (QuestIndex::Build, QuestExec::MarkRefusals, ClassQuests::JoinInto;
 // NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
-//                              [--per-state <file>] [--proto <file>]
+//                              [--per-state <file>]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
 // timer gets each part once per build; the leaf parts (needs, search, list, offers, choose) sum to the route's time
-// (this bench's own clock around the call) within a tenth; neither the stop count nor the horizon changes the first
-// stop. --fixture is
+// (this bench's own clock around the call) within a tenth; on round 4's states (states-round4.tsv) the plan finishes
+// quest 15 and hands it in first, and no level 4 state goes to Goldshire first. --fixture is
 // `playerbots planner benchfixture`'s file; --states a TSV:
 //   bot level race class map x y z quests rewarded [money [upgrades]]
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
@@ -28,9 +25,7 @@
 // skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:copper joined by ','
 // (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. --per-state writes one
 // TSV line per state: its route at the default depth (stops, worth, minutes, the orders) and its build time (mean and
-// worst of the repeats). questing-3 QT27b: --proto runs the candidate rules of the route's price
-// (quest-route-proto.h, reached by no bot) over every state and writes one TSV line per state and rule; without it
-// the bench still checks that the prototype with every rule off gives today's plan
+// worst of the repeats)
 
 #include <algorithm>
 #include <array>
@@ -59,7 +54,6 @@
 #include "QuestTakeFixture.h"
 #include "RouteRules.h"
 #include "TravelGraphSql.h"
-#include "quest-route-proto.h"
 
 using namespace Planner;
 using Meter = NodeRoute::Meter;
@@ -91,21 +85,10 @@ constexpr std::uint32_t QUEST_STATUS_COMPLETE = 1;
 constexpr std::uint32_t QUEST_STATUS_FAILED = 5;
 constexpr std::uint32_t SLOT_FAIL = 0x02;             // QUEST_STATE_FAIL in the log slot's state
 constexpr std::size_t PART_COUNT = 1 + Meter::PARTS;  // the needs, then the meter's search, list, offers and choose
-// The depth's table: one value for the bound and the horizon (the bound is the route's horizon) times the stops, each
-// against the last of both
-constexpr float DEPTH_MINUTES[] = {10.0f, 20.0f, 30.0f};
-constexpr std::size_t DEPTH_STOPS[] = {1, 2, 3, 5};
-constexpr std::size_t DEPTH_MINUTE_COUNT = std::size(DEPTH_MINUTES);
-constexpr std::size_t DEPTH_STOP_COUNT = std::size(DEPTH_STOPS);
-constexpr std::size_t DEPTH_CELLS = DEPTH_MINUTE_COUNT * DEPTH_STOP_COUNT;
-// The bound and the horizon apart, at the table's most stops: per smaller value of the table the bound cut to it with
-// the horizon at the last, then the horizon cut with the bound at the last
-constexpr std::size_t DEPTH_APART = 2 * (DEPTH_MINUTE_COUNT - 1);
-constexpr std::size_t STOP_COUNTS = 6;         // routes of 0 to 5 stops, the last also more
-constexpr float NODE_REACH_YARDS = 100.0f;     // the generated node rows: every node this near holds a target
-constexpr float NODE_FALLBACK_YARDS = 200.0f;  // else the nearest this near
-// questing-3 QT27b: the rule the round 4 checks are made on, and round 4's states (states-round4.tsv)
-constexpr char const* PROTO_PROPOSED = "workH3";
+constexpr std::size_t STOP_COUNTS = 6;                // routes of 0 to 5 stops, the last also more
+constexpr float NODE_REACH_YARDS = 100.0f;            // the generated node rows: every node this near holds a target
+constexpr float NODE_FALLBACK_YARDS = 200.0f;         // else the nearest this near
+// Round 4's states (states-round4.tsv), which the plan is checked on (questing-3 QT27b, QT28)
 constexpr std::uint64_t ROUND4_FIRST = 9900001;
 constexpr std::uint64_t ROUND4_KOBOLDS_LAST = 9900006;  // quest 15 at 6 of 8
 constexpr std::uint64_t ROUND4_LEVEL4_LAST = 9900007;
@@ -638,8 +621,8 @@ std::string Canon(Goals::RoutePlan const& plan)
     {
         out << static_cast<int>(order.word) << ' ' << static_cast<int>(order.end) << ' ' << order.mapId << ' '
             << order.node << ' ' << order.x << ' ' << order.y << ' ' << order.z << ' ' << order.cell << ' '
-            << order.allowanceYards << ' ' << order.walkMinutes << ' ' << order.minutes << ' ' << order.worthPerMinute
-            << ' ' << order.leaveBelow;
+            << order.allowanceYards << ' ' << order.walkMinutes << ' ' << order.minutes << ' ' << order.pricedMinutes
+            << ' ' << order.worthPerMinute;
         for (QuestOrderNeed const& need : order.expected)
             out << " (" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
         out << '\n';
@@ -664,7 +647,7 @@ float FirstRate(Goals::RoutePlan const& plan)
 }
 
 // questing-3 QT27a: a state's route as a --per-state line's columns after the state's own: stops, worth, minutes,
-// route and first stop worth per minute, the first stop's node, then each order as word:node:walk:minutes:per-minute
+// route and first stop worth per minute, the first stop's node, then each order as word:node:walk:priced:per-minute
 // and its needs (quest/objective/credits, h a hand-in, t a take) joined by '+', orders joined by ';'
 std::string PlanColumns(Goals::RoutePlan const& plan)
 {
@@ -680,7 +663,7 @@ std::string PlanColumns(Goals::RoutePlan const& plan)
     {
         QuestOrder const& order = plan.orders[i];
         std::snprintf(number, sizeof(number), "%s%s:%u:%.2f:%.2f:%.2f:", i ? ";" : "", QuestOrderWordName(order.word),
-                      order.node, order.walkMinutes, order.minutes, order.worthPerMinute);
+                      order.node, order.walkMinutes, order.pricedMinutes, order.worthPerMinute);
         out += number;
         for (std::size_t n = 0; n < order.expected.size(); ++n)
             out += (n ? "+" : "") + std::to_string(order.expected[n].quest) + "/" +
@@ -688,15 +671,6 @@ std::string PlanColumns(Goals::RoutePlan const& plan)
     }
     return plan.orders.empty() ? out + "-" : out;
 }
-
-// One depth over the states: against the last minutes and stops of the table, per state
-struct DepthCell
-{
-    std::size_t states{0};
-    std::size_t firstDiffers{0};
-    double firstRate{0.0}, firstRateReference{0.0}, routeRate{0.0}, routeRateReference{0.0};
-    double nanos{0.0}, searches{0.0}, stops{0.0};
-};
 
 struct Totals
 {
@@ -707,11 +681,9 @@ struct Totals
     std::vector<double> routeMicros;  // one per build
     std::array<double, PART_COUNT> partNanos{};
     double outerNanos{0.0};
-    double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, stops{0},
-        fieldStops{0}, shortStays{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
+    double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, remembered{0},
+        stops{0}, fieldStops{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
     std::array<std::size_t, STOP_COUNTS> stopCounts{};
-    std::array<DepthCell, DEPTH_CELLS> depth{};
-    std::array<DepthCell, DEPTH_APART> apart{};
 };
 
 struct Timed
@@ -720,146 +692,6 @@ struct Timed
     double outerNanos{0.0};
     std::uint32_t asks{0};
 };
-
-// One build of a depth into its cell, against the reference build of the same state
-void AddDepth(DepthCell& cell, Timed const& run, std::uint32_t searches, Goals::RoutePlan const& reference)
-{
-    ++cell.states;
-    cell.firstDiffers += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
-    cell.firstRate += FirstRate(run.plan);
-    cell.firstRateReference += FirstRate(reference);
-    cell.routeRate += RouteRate(run.plan);
-    cell.routeRateReference += RouteRate(reference);
-    cell.nanos += run.outerNanos;
-    cell.searches += searches;
-    cell.stops += static_cast<double>(run.plan.orders.size());
-}
-
-void PrintCell(char const* depth, DepthCell const& c)
-{
-    if (!c.states)
-        return;
-    double const states = static_cast<double>(c.states);
-    std::printf(
-        "    %s: first stop differs in %zu of %zu (%.1f %%); first stop %.2f/min (%+.2f), route %.2f/min "
-        "(%+.2f); %.1f us per route, searches %.2f, stops %.2f\n",
-        depth, c.firstDiffers, c.states, 100.0 * c.firstDiffers / states, c.firstRate / states,
-        (c.firstRate - c.firstRateReference) / states, c.routeRate / states,
-        (c.routeRate - c.routeRateReference) / states, c.nanos / 1000.0 / states, c.searches / states,
-        c.stops / states);
-}
-
-void PrintDepth(std::array<DepthCell, DEPTH_CELLS> const& cells, std::array<DepthCell, DEPTH_APART> const& apart)
-{
-    std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
-    float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
-    char depth[64];
-    std::printf("  depth against %zu stops at %.0f min (bound and horizon), per state:\n", most, last);
-    for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
-        for (std::size_t n = 0; n < DEPTH_STOP_COUNT; ++n)
-        {
-            std::snprintf(depth, sizeof(depth), "%zu stops, %2.0f min", DEPTH_STOPS[n], DEPTH_MINUTES[m]);
-            PrintCell(depth, cells[m * DEPTH_STOP_COUNT + n]);
-        }
-    std::printf("  the bound and the horizon apart, %zu stops, against the same:\n", most);
-    for (std::size_t m = 0; m + 1 < DEPTH_MINUTE_COUNT; ++m)
-    {
-        std::snprintf(depth, sizeof(depth), "bound %2.0f min, horizon %.0f", DEPTH_MINUTES[m], last);
-        PrintCell(depth, apart[2 * m]);
-        std::snprintf(depth, sizeof(depth), "horizon %2.0f min, bound %.0f", DEPTH_MINUTES[m], last);
-        PrintCell(depth, apart[2 * m + 1]);
-    }
-}
-
-// --- questing-3 QT27b: the candidate rules of the route's price, each over every state
-
-struct ProtoRule
-{
-    char const* name;
-    RouteProto::Rules rules;
-    bool emptied;  // tried again with its first field stop's node seen empty
-};
-
-RouteProto::Rules ProtoRules(std::size_t firstStops, bool common, bool workTime, bool walkTwice = false)
-{
-    RouteProto::Rules rules;
-    rules.firstStops = firstStops;
-    rules.common = common;
-    rules.workTime = workTime;
-    rules.walkTwice = walkTwice;
-    return rules;
-}
-
-RouteProto::Rules Shared(RouteProto::Rules rules, float take, float credits, float handIn)
-{
-    rules.takeScale = take / QuestFields::TAKE_SHARE;
-    rules.creditsScale = credits / QuestFields::CREDITS_SHARE;
-    rules.handInScale = handIn / QuestFields::HAND_IN_SHARE;
-    return rules;
-}
-
-RouteProto::Rules Memo(RouteProto::Rules rules)
-{
-    rules.memo = true;
-    return rules;
-}
-
-RouteProto::Rules Stops(RouteProto::Rules rules, std::size_t stops)
-{
-    rules.maxStops = stops;
-    return rules;
-}
-
-// R: whole routes that end as today, the best worth per minute wins; H: whole routes to the horizon, compared at a
-// common time; work: a field stop's time is its work's; twice: the walk charged twice; flat and credits: other shares;
-// m: the build remembers its own searches
-std::vector<ProtoRule> ProtoRuleList()
-{
-    constexpr float THIRD = 1.0f / 3.0f;
-    RouteProto::Rules const today = ProtoRules(1, false, false);
-    RouteProto::Rules const work = ProtoRules(1, false, true);
-    RouteProto::Rules const whole = ProtoRules(3, true, true);
-    return {{"today", today, false},
-            {"twice", ProtoRules(1, false, false, true), false},
-            {"R2", ProtoRules(2, false, false), false},
-            {"R3", ProtoRules(3, false, false), false},
-            {"R5", ProtoRules(5, false, false), false},
-            {"H2", ProtoRules(2, true, false), false},
-            {"H3", ProtoRules(3, true, false), false},
-            {"H5", ProtoRules(5, true, false), false},
-            {"work", work, true},
-            {"work+twice", ProtoRules(1, false, true, true), false},
-            {"workR2", ProtoRules(2, false, true), false},
-            {"workR3", ProtoRules(3, false, true), false},
-            {"workR5", ProtoRules(5, false, true), false},
-            {"workH2", ProtoRules(2, true, true), false},
-            {"workH3", whole, true},
-            {"workH5", ProtoRules(5, true, true), false},
-            {"workH3x10", Stops(whole, 10), false},
-            {"workR3m", Memo(ProtoRules(3, false, true)), false},
-            {"workH2m", Memo(ProtoRules(2, true, true)), false},
-            {"workH3m", Memo(whole), false},
-            {"workH5m", Memo(ProtoRules(5, true, true)), false},
-            {"today/flat", Shared(today, THIRD, THIRD, THIRD), false},
-            {"today/credits", Shared(today, 0.1f, 0.6f, 0.3f), false},
-            {"work/flat", Shared(work, THIRD, THIRD, THIRD), false},
-            {"work/credits", Shared(work, 0.1f, 0.6f, 0.3f), false},
-            {"workH3/flat", Shared(whole, THIRD, THIRD, THIRD), false},
-            {"workH3/credits", Shared(whole, 0.1f, 0.6f, 0.3f), false}};
-}
-
-char const* FirstKind(Goals::RoutePlan const& plan)
-{
-    if (plan.orders.empty())
-        return "none";
-    QuestOrder const& order = plan.orders.front();
-    if (order.word == QuestOrderWord::Field)
-        return "field";
-    return std::any_of(order.expected.begin(), order.expected.end(),
-                       [](QuestOrderNeed const& need) { return need.objective == ORDER_HAND_IN; })
-               ? "hand_in"
-               : "take";
-}
 
 // The first stop works the quest's credits and its hand-in follows before any other field stop
 bool FinishesFirst(Goals::RoutePlan const& plan, std::uint32_t quest)
@@ -885,45 +717,19 @@ bool FinishesFirst(Goals::RoutePlan const& plan, std::uint32_t quest)
     return false;
 }
 
-struct ProtoRow
-{
-    std::string name;
-    std::size_t states{0};
-    std::size_t differsToday{0};
-    double micros{0.0};
-    double worst{0.0};
-    double searches{0.0};
-    double yard{0.0};
-    std::size_t yards{0};
-};
-
-struct ProtoTimed
-{
-    RouteProto::Routed routed;
-    double nanos{0.0};
-};
-
 struct Bench
 {
     TravelGraph const& graph;
     World const& world;
     int repeats{1};
     std::array<Totals, SIZE_COUNT> totals{};
-    std::array<DepthCell, DEPTH_CELLS> allDepth{};
-    std::array<DepthCell, DEPTH_APART> allApart{};
     std::size_t plansChecked{0};
     std::size_t plansDiffer{0};
     std::size_t timersChecked{0};
     std::size_t timersWrong{0};
     std::size_t routesWithStops{0};
     std::size_t routesWithFieldStops{0};
-    std::size_t depthChecked{0};
-    std::size_t depthBroken{0};
-    std::vector<std::string> perState{};    // questing-3 QT27a: the --per-state lines
-    std::vector<std::string> protoLines{};  // questing-3 QT27b: the --proto lines
-    std::vector<ProtoRow> protoRows{};
-    std::size_t protoChecked{0};
-    std::size_t protoDiffer{0};
+    std::vector<std::string> perState{};  // questing-3 QT27a: the --per-state lines
     std::size_t round4Level4{0};
     std::size_t round4Goldshire{0};
     std::size_t round4Kobolds{0};
@@ -931,8 +737,7 @@ struct Bench
 
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
-    Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
-              GoalRoute::Depth const& depth = {}) const
+    Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter) const
     {
         NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
         Goals::Situation situation;
@@ -949,100 +754,12 @@ struct Bench
         };
         Timed timed;
         auto const started = std::chrono::steady_clock::now();
-        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter, depth);
+        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter);
         auto const ended = std::chrono::steady_clock::now();
         timed.outerNanos =
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
         timed.asks = awarenessAsks;
         return timed;
-    }
-
-    // The depth's table for one state, then the bound and the horizon each cut alone; by construction only the bound
-    // can change the first stop (NodeRoute::Build takes the first search's best), which is checked
-    void Depth(Snapshot const& bot, Totals& t)
-    {
-        std::vector<Timed> runs;
-        std::vector<std::uint32_t> searches;
-        for (float const minutes : DEPTH_MINUTES)
-            for (std::size_t const stops : DEPTH_STOPS)
-            {
-                Meter meter;
-                runs.push_back(Run(bot, {}, &meter, GoalRoute::Depth{stops, minutes, minutes}));
-                searches.push_back(meter.searches);
-            }
-        Goals::RoutePlan const& reference = runs.back().plan;
-        for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
-            for (std::size_t n = 0; n + 1 < DEPTH_STOP_COUNT; ++n)
-            {
-                ++depthChecked;
-                depthBroken += FirstOf(runs[m * DEPTH_STOP_COUNT + n].plan) ==
-                                       FirstOf(runs[m * DEPTH_STOP_COUNT + DEPTH_STOP_COUNT - 1].plan)
-                                   ? 0
-                                   : 1;
-            }
-        for (std::size_t c = 0; c < DEPTH_CELLS; ++c)
-            for (DepthCell* cell : {&t.depth[c], &allDepth[c]})
-                AddDepth(*cell, runs[c], searches[c], reference);
-        std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
-        float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
-        for (std::size_t a = 0; a < DEPTH_APART; ++a)
-        {
-            float const minutes = DEPTH_MINUTES[a / 2];
-            bool const boundCut = a % 2 == 0;
-            Meter meter;
-            Timed const run =
-                Run(bot, {}, &meter, GoalRoute::Depth{most, boundCut ? last : minutes, boundCut ? minutes : last});
-            if (!boundCut)
-            {
-                ++depthChecked;
-                depthBroken += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
-            }
-            for (DepthCell* cell : {&t.apart[a], &allApart[a]})
-                AddDepth(*cell, run, meter.searches, reference);
-        }
-    }
-
-    // A build by the prototype, as Run's
-    ProtoTimed ProtoRun(Snapshot const& bot, RouteProto::Rules const& rules, std::uint32_t dry = 0) const
-    {
-        NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
-        Goals::Situation situation;
-        situation.onCircuit = false;
-        if (dry)
-            situation.remembered.dry.push_back(dry);
-        Goals::Model const model = Goals::Prepare(bot, situation);
-        CircuitContext context;
-        context.quests = &world.index;
-        context.weights = Goals::CircuitWeightsFor(model);
-        context.deadly = [](Place const&, std::uint8_t, std::uint8_t) { return false; };
-        ProtoTimed timed;
-        auto const started = std::chrono::steady_clock::now();
-        timed.routed = RouteProto::RouteOf(graph, world.nodes, search, bot, context, situation, rules);
-        auto const ended = std::chrono::steady_clock::now();
-        timed.nanos =
-            static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
-        return timed;
-    }
-
-    // The yardstick every rule's first stop is read by: the worth per minute of the whole route begun there (to the
-    // horizon, a stop's time its work's) at the common time of the whole routes of the five best first stops
-    // (`reference`); `emptied`: a node seen empty. -1: the node is no first stop
-    float Yard(Snapshot const& bot, RouteProto::Built const& reference, std::uint32_t first,
-               std::uint32_t emptied) const
-    {
-        float const common = reference.commonMinutes;
-        if (!first || !(common > 0.0f))
-            return -1.0f;
-        for (NodeRoute::Plan const& route : reference.routes)
-            if (!route.stops.empty() && route.stops.front().order.node == first)
-                return RouteProto::WorthAt(route, common) / common;
-        RouteProto::Rules forced = ProtoRules(1, true, true);
-        forced.forceFirst = first;
-        forced.emptied = emptied;
-        NodeRoute::Plan const route = ProtoRun(bot, forced).routed.built.plan;
-        if (route.stops.empty() || route.stops.front().order.node != first)
-            return -1.0f;
-        return RouteProto::WorthAt(route, common) / common;
     }
 
     void Round4(Snapshot const& bot, Goals::RoutePlan const& plan)
@@ -1062,104 +779,13 @@ struct Bench
         round4Finished += FinishesFirst(plan, ROUND4_QUEST) ? 1 : 0;
     }
 
-    // Every rule over one state: its route, its build time and its first stop by the yardstick; then the rules marked
-    // so with their first field stop's node seen empty: not known (unseen), left out as today's memory does (dry),
-    // priced by its respawns (respawn)
-    void Proto(State const& state, std::vector<ProtoRule> const& rules)
+    void PrintRound4() const
     {
-        Snapshot bot = state.bot;
-        TakeFixture::Answer(bot, world.index);
-        Goals::RoutePlan const today = Run(bot, {}, nullptr).plan;
-        RouteProto::Rules const reference = ProtoRules(5, true, true);
-        RouteProto::Built const full = ProtoRun(bot, reference).routed.built;
-        auto const one = [&](std::string const& name, RouteProto::Rules const& tried, std::uint32_t dry,
-                             RouteProto::Built const& yardOf, std::uint32_t emptied)
-        {
-            Goals::RoutePlan plan;
-            std::uint32_t memoHits = 0;
-            double sum = 0.0;
-            double worst = 0.0;
-            for (int r = 0; r < repeats; ++r)
-            {
-                ProtoTimed timed = ProtoRun(bot, tried, dry);
-                sum += timed.nanos / 1000.0;
-                worst = std::max(worst, timed.nanos / 1000.0);
-                if (r)
-                    continue;
-                memoHits = timed.routed.built.memoHits;
-                plan = std::move(timed.routed.plan);
-            }
-            float const yard = Yard(bot, yardOf, FirstOf(plan).second, emptied);
-            auto row = std::find_if(protoRows.begin(), protoRows.end(),
-                                    [&name](ProtoRow const& known) { return known.name == name; });
-            if (row == protoRows.end())
-                row = protoRows.insert(protoRows.end(), ProtoRow{name});
-            ++row->states;
-            row->differsToday += FirstOf(plan) == FirstOf(today) ? 0 : 1;
-            row->micros += sum / repeats;
-            row->worst = std::max(row->worst, worst);
-            row->searches += plan.walkCalls;
-            if (yard >= 0.0f)
-            {
-                row->yard += yard;
-                ++row->yards;
-            }
-            if (name == PROTO_PROPOSED)
-                Round4(bot, plan);
-            char head[240];
-            std::snprintf(head, sizeof(head), "%llu\t%u\t%zu\t%s\t%.1f\t%.1f\t%u\t%.3f\t%.2f\t%s\t%.1f\t%.1f\t",
-                          static_cast<unsigned long long>(bot.bot), static_cast<unsigned>(bot.level), bot.quests.size(),
-                          name.c_str(), sum / repeats, worst, plan.walkCalls, static_cast<double>(yard),
-                          static_cast<double>(yardOf.commonMinutes), FirstKind(plan),
-                          static_cast<double>(plan.orders.empty() ? 0.0f : plan.orders.front().x),
-                          static_cast<double>(plan.orders.empty() ? 0.0f : plan.orders.front().y));
-            protoLines.push_back(head + PlanColumns(plan) + "\t" + std::to_string(memoHits));
-            return plan;
-        };
-        for (ProtoRule const& rule : rules)
-        {
-            Goals::RoutePlan const plan = one(rule.name, rule.rules, 0, full, 0);
-            if (std::strcmp(rule.name, "today") == 0)
-            {
-                ++protoChecked;
-                protoDiffer += Canon(plan) == Canon(today) ? 0 : 1;
-            }
-            if (!rule.emptied || plan.orders.empty() || plan.orders.front().word != QuestOrderWord::Field)
-                continue;
-            std::uint32_t const node = plan.orders.front().node;
-            RouteProto::Rules seen = reference;
-            seen.emptied = node;
-            RouteProto::Built const empty = ProtoRun(bot, seen).routed.built;
-            RouteProto::Rules priced = rule.rules;
-            priced.emptied = node;
-            std::string const base = rule.name;
-            one(base + "/unseen", rule.rules, 0, empty, node);
-            one(base + "/dry", rule.rules, node, empty, node);
-            one(base + "/respawn", priced, 0, empty, node);
-        }
-    }
-
-    void PrintProto() const
-    {
-        std::printf(
-            "proto rules (questing-3 QT27b): states, first stop other than today's, us per route (mean of "
-            "the states' means, worst build), searches per route, yardstick (worth a minute of the whole "
-            "route begun at the first stop, at the common time of the five best first stops' routes)\n");
-        for (ProtoRow const& row : protoRows)
-        {
-            double const states = static_cast<double>(row.states);
-            std::printf(
-                "  %-16s states %3zu, differs %3zu (%5.1f %%), %8.1f us, worst %8.1f, searches %5.2f, "
-                "yardstick %8.2f/min over %zu\n",
-                row.name.c_str(), row.states, row.differsToday, 100.0 * static_cast<double>(row.differsToday) / states,
-                row.micros / states, row.worst, row.searches / states,
-                row.yards ? row.yard / static_cast<double>(row.yards) : 0.0, row.yards);
-        }
         if (round4Level4)
             std::printf(
-                "  round 4, %s: Goldshire first in %zu of %zu level 4 states; quest %u at 6 of 8 finished and "
-                "handed in first in %zu of %zu\n",
-                PROTO_PROPOSED, round4Goldshire, round4Level4, ROUND4_QUEST, round4Finished, round4Kobolds);
+                "round 4: Goldshire first in %zu of %zu level 4 states; quest %u at 6 of 8 finished and handed in "
+                "first in %zu of %zu\n",
+                round4Goldshire, round4Level4, ROUND4_QUEST, round4Finished, round4Kobolds);
     }
 
     void Measure(State const& state)
@@ -1175,8 +801,6 @@ struct Bench
         // The warm-up, without a meter: the plan every metered build must equal
         Goals::RoutePlan const plainPlan = Run(bot, {}, nullptr).plan;
         std::string const plain = Canon(plainPlan);
-        ++protoChecked;
-        protoDiffer += Canon(ProtoRun(bot, RouteProto::Rules{}).routed.plan) == plain ? 0 : 1;
         double stateMicros = 0.0;
         double stateWorst = 0.0;
         std::vector<std::string> names;
@@ -1217,9 +841,9 @@ struct Bench
             t.offers += meter.offers;
             t.candidates += meter.candidates;
             t.searches += meter.searches;
+            t.remembered += meter.remembered;
             t.stops += static_cast<double>(plan.orders.size());
             t.fieldStops += meter.fieldStops;
-            t.shortStays += meter.shortStays;
             t.deadlyAsks += meter.deadlyAsks;
             t.deadlyNodes += meter.deadlyNodes;
             t.awareness += timed.asks;
@@ -1234,7 +858,7 @@ struct Bench
                       static_cast<unsigned>(bot.level), bot.quests.size(), SIZES[state.size], stateMicros / repeats,
                       stateWorst);
         perState.push_back(head + PlanColumns(plainPlan));
-        Depth(bot, t);
+        Round4(bot, plainPlan);
     }
 
     void Print() const
@@ -1264,23 +888,20 @@ struct Bench
             std::printf("  parts' sum / route time: %.3f\n", partSum / t.outerNanos);
             std::printf(
                 "  per route: log %.1f, needs %.1f, takes asked %.1f, listed %.1f, priced %.1f, offers %.1f, "
-                "candidates %.1f, searches %.2f (%.1f us a search), stops %.2f\n",
+                "candidates %.1f, searches %.2f (%.1f us a search) and %.2f steps that read one again, stops %.2f\n",
                 t.logSlots / builds, t.needs / builds, t.takes / builds, t.listed / builds, t.priced / builds,
                 t.offers / builds, t.candidates / builds, t.searches / builds,
-                t.searches ? t.partNanos[1] / 1000.0 / t.searches : 0.0, t.stops / builds);
+                t.searches ? t.partNanos[1] / 1000.0 / t.searches : 0.0, t.remembered / builds, t.stops / builds);
             std::printf(
                 "  per route: deadly asks %.1f, deadly nodes %.2f, awareness asks %.1f, unreached %.2f, no way %.2f; "
-                "field stops %.2f, of them ending before the stay %.1f %%\n",
+                "field stops %.2f\n",
                 t.deadlyAsks / builds, t.deadlyNodes / builds, t.awareness / builds, t.unreached / builds,
-                t.noWay / builds, t.fieldStops / builds, t.fieldStops ? 100.0 * t.shortStays / t.fieldStops : 0.0);
+                t.noWay / builds, t.fieldStops / builds);
             std::printf("  routes by stops:");
             for (std::size_t n = 0; n < STOP_COUNTS; ++n)
                 std::printf(" %zu%s %zu", n, n + 1 == STOP_COUNTS ? "+:" : ":", t.stopCounts[n]);
             std::printf("\n");
-            PrintDepth(t.depth, t.apart);
         }
-        std::printf("all sizes:\n");
-        PrintDepth(allDepth, allApart);
     }
 
     void Checks() const
@@ -1305,15 +926,9 @@ struct Bench
         }
         Check(routesWithStops > 0, "some route has a stop");
         Check(routesWithFieldStops > 0, "some route has a field stop");
-        Check(depthChecked > 0 && depthBroken == 0,
-              "at each bound neither the stop count nor the horizon changes today's first stop (one first stop): " +
-                  std::to_string(depthBroken) + " of " + std::to_string(depthChecked) + " differ");
-        Check(protoChecked > 0 && protoDiffer == 0,
-              "the prototype with one first stop and no other rule gives today's plan: " + std::to_string(protoDiffer) +
-                  " of " + std::to_string(protoChecked) + " differ");
         if (round4Level4)
         {
-            std::string const rule = std::string("round 4, ") + PROTO_PROPOSED + ": ";
+            std::string const rule = "round 4: ";
             Check(round4Goldshire == 0, rule + "no level 4 state goes to Goldshire first (" +
                                             std::to_string(round4Goldshire) + " of " + std::to_string(round4Level4) +
                                             " do)");
@@ -1340,7 +955,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--proto <file>]\n");
+            "[--repeats N] [--seed S] [--per-state <file>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1349,7 +964,6 @@ int main(int argc, char** argv)
     std::filesystem::path fixturePath;
     std::filesystem::path statesPath;
     std::filesystem::path perStatePath;
-    std::filesystem::path protoPath;
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
     for (int i = 4; i + 1 < argc; i += 2)
@@ -1365,8 +979,6 @@ int main(int argc, char** argv)
             seed = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
         else if (option == "--per-state")
             perStatePath = argv[i + 1];
-        else if (option == "--proto")
-            protoPath = argv[i + 1];
     }
     if (fixturePath.empty() != statesPath.empty())
     {
@@ -1463,25 +1075,13 @@ int main(int argc, char** argv)
         "node, no hearthstone, unmounted at 7 yd/s, no flying, transports allowed; the graph as its files hold it "
         "(the server leaves out the portal links the core cannot carry a bot over); each step's search a NodeSearch "
         "(TravelRoute::CostsFrom) as the planner job's; the parts are laps of one clock and the needs' timer, the "
-        "route time this bench's clock around GoalRoute::Build; the depth's builds run once per state\n");
+        "route time this bench's clock around GoalRoute::Build\n");
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     for (State const& state : states)
         bench.Measure(state);
     bench.Print();
-    if (!protoPath.empty())
-    {
-        std::vector<ProtoRule> const rules = ProtoRuleList();
-        for (State const& state : states)
-            bench.Proto(state, rules);
-        bench.PrintProto();
-        std::ofstream out(protoPath, std::ios::binary);
-        out << "bot\tlevel\theld\trule\tus_mean\tus_worst\tsearches\tyard\tcommon_min\tfirst_kind\tfirst_x\tfirst_y\t"
-               "stops\tworth\tminutes\troute_per_min\tfirst_per_min\tfirst_node\torders\tmemo_hits\n";
-        for (std::string const& line : bench.protoLines)
-            out << line << '\n';
-        Check(static_cast<bool>(out), "the proto lines are written to " + protoPath.string());
-    }
+    bench.PrintRound4();
     bench.Checks();
     if (!perStatePath.empty())
     {
