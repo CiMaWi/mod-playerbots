@@ -494,7 +494,8 @@ void Causes(Impl const& impl)
         ItemUse::Cause const cause = static_cast<ItemUse::Cause>(i);
         Refusal const refusal = RefusalOf(cause);
         std::string const word(ItemUse::CAUSE_WORDS[i]);
-        Check(refusal == Refusal::Retry || refusal == Refusal::PassOver || refusal == Refusal::GiveUp,
+        Check(refusal == Refusal::Retry || refusal == Refusal::PassOver || refusal == Refusal::GiveUp ||
+                  refusal == Refusal::Wait,
               "cause " + word + " is classified");
         std::string const end = GiveUpWord(cause);
         Check(cause == ItemUse::Cause::NoItem ? end == NO_ITEM : end == "refused:" + word,
@@ -511,6 +512,14 @@ void Causes(Impl const& impl)
     Check(RefusalOf(ItemUse::Cause::Level) == Refusal::GiveUp, "level ends the order");
     Check(RefusalOf(ItemUse::Cause::BadTarget) == Refusal::PassOver, "a refused target is passed over");
     Check(RefusalOf(ItemUse::Cause::Busy) == Refusal::Retry, "busy is waited for");
+    // QT9: a cooldown is waited out at any try count and passes no target over
+    bool cooldownWaits = true;
+    for (int tries = 0; tries <= 255; ++tries)
+    {
+        Refusal const waited = impl.after(ItemUse::Cause::NotReady, static_cast<std::uint8_t>(tries));
+        cooldownWaits = cooldownWaits && waited == Refusal::Wait;
+    }
+    Check(cooldownWaits, "a cooldown is waited out, never passed over");
     Check(RefusalOf(ItemUse::Cause::Flight) == Refusal::Retry, "a taxi flight is waited out");
     Check(RefusalOf(ItemUse::Cause::InFight) == Refusal::Retry, "a fight is waited out: the rows follow the causes");
     Check(RefusalOf(static_cast<ItemUse::Cause>(200)) == Refusal::GiveUp, "an unknown cause ends the order");
@@ -753,6 +762,9 @@ void Mutants()
     };
     Impl unbounded = REAL;
     unbounded.after = [](ItemUse::Cause cause, std::uint8_t) { return RefusalOf(cause); };
+    Impl cooldownTries = REAL;
+    cooldownTries.after = [](ItemUse::Cause cause, std::uint8_t tries)
+    { return AfterRefusal(cause == ItemUse::Cause::NotReady ? ItemUse::Cause::Busy : cause, tries); };
     Impl rowAtEnd = REAL;
     rowAtEnd.row = [](ItemUse::Outcome outcome, ItemUse::Cause cause)
     { return outcome == ItemUse::Outcome::Pending ? std::string() : UseRowWord(outcome, cause); };
@@ -788,6 +800,7 @@ void Mutants()
         {"no pending wait", noWait, [](Impl const& i) { Verdicts(i); }},
         {"another player's target used", shared, [](Impl const& i) { Verdicts(i); }},
         {"unbounded retries", unbounded, [](Impl const& i) { Causes(i); }},
+        {"a cooldown counted as a try", cooldownTries, [](Impl const& i) { Causes(i); }},
         {"a timed use's row at its end", rowAtEnd, [](Impl const& i) { Rows(i); }},
         {"a quest channel left to the fight AI", fightsOn, [](Impl const& i) { Holds(i); }},
         {"a stall tries the only place", stallTries, [](Impl const& i) { Stalls(i); }},
