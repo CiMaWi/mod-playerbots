@@ -371,6 +371,70 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
     return true;
 }
 
+// Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
+// executor lists the needs whose quest has not explored yet (the log slot does not carry the flag)
+struct TriggerSpot
+{
+    std::uint32_t need{0};  // into QuestOrderRun::open
+    std::uint32_t trigger{0};
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+};
+
+// Whether a field order works the explore need at this trigger: on the order's map within the reach of its point (as
+// a summoned target is the order's, AtPlace), the need open and not closed
+inline bool WorksTrigger(TriggerSpot const& spot, std::span<QuestOrderOpen const> open, QuestOrder const& order,
+                         float reachYards)
+{
+    if (order.word != QuestOrderWord::Field || spot.need >= open.size() || !open[spot.need].left ||
+        StandClosed(open[spot.need].refusals) || spot.mapId != order.mapId)
+        return false;
+    float const dx = spot.x - order.x;
+    float const dy = spot.y - order.y;
+    return dx * dx + dy * dy <= reachYards * reachYards;
+}
+
+// The explore need an arrived field order walks into, when its look found nothing to take (DoOrder: after the look,
+// before the empty report): the one it works (worked: its index into open, or open.size()), else the nearest to the
+// bot. An explore need has no source, so no look finds it (the order seeks none for it): before QT32 an order never
+// entered a trigger, and an order of explore needs alone waited at its point and ended dry
+inline std::optional<std::size_t> PickTrigger(std::span<TriggerSpot const> spots, QuestOrderRun const& run,
+                                              float reachYards, std::size_t worked, float botX, float botY)
+{
+    if (!run.arrivedAt)
+        return std::nullopt;
+    std::optional<std::size_t> best;
+    float bestSq = 0.0f;
+    for (std::size_t at = 0; at < spots.size(); ++at)
+    {
+        TriggerSpot const& spot = spots[at];
+        if (!WorksTrigger(spot, run.open, run.order, reachYards))
+            continue;
+        if (spot.need == worked)
+            return at;
+        float const dx = spot.x - botX;
+        float const dy = spot.y - botY;
+        float const sq = dx * dx + dy * dy;
+        if (!best || sq < bestSq)
+        {
+            best = at;
+            bestSq = sq;
+        }
+    }
+    return best;
+}
+
+// A trigger entered and sent whose quest stayed unexplored (QuestExec::ExploreAct::Tried) closes its need for the
+// order, which goes on with its other needs; no quest is given up for it (the one-quest executor tries its next
+// place). The walk's stalls count as a target's do (StandRefused). A closed need is worked no more, so the walk's
+// finds stop and every order still ends (End)
+inline void CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
+{
+    if (need < open.size())
+        open[need].refusals = STAND_REFUSALS;
+}
+
 // Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of
 // the place or on the way (OnOrder)
 inline bool Takes(Candidate const& candidate, std::span<QuestOrderOpen const> open, QuestOrder const& order,

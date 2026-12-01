@@ -3873,6 +3873,106 @@ void SeenEmpty(std::uint32_t seed)
               std::to_string(waited) + " waited; ends" + endText + ")");
 }
 
+// Questing-3 QT32 (QT.20): an arrived field order with an open explore need whose trigger lies within its point's
+// reach enters that trigger, and every order still ends. The broken link: an explore need has no source, so the order
+// seeks nothing for it (CountOrder) and no look finds it; the order sat at its point and ended dry, its need unworked
+struct TriggerRun
+{
+    std::optional<QuestOrderEnd> end;
+    std::uint32_t seconds{0};
+    std::uint32_t worked{0};  // ticks on the trigger's walk
+};
+
+// The executor's order of a tick (DoOrder): the end first, then the trigger when nothing else is found. The trigger
+// credits at creditAt, or (NEVER) gives nothing: its message's hold ends at closeAt (ExploreAct::Tried, CloseNeed)
+TriggerRun TriggerTicks(QuestOrderRun& run, std::span<X::TriggerSpot const> spots, int creditAt, int closeAt)
+{
+    constexpr std::uint32_t BASE = 5000;
+    constexpr std::uint32_t LIMIT_S = 1200;
+    TriggerRun out;
+    run.startedAt = X::Stamp(BASE);
+    run.arrivedAt = X::Stamp(BASE);
+    std::size_t worked = run.open.size();
+    for (std::uint32_t s = 0; s <= LIMIT_S; s += TICK_MS / 1000)
+    {
+        std::uint32_t const now = BASE + s * 1000;
+        if (X::PointNow(run, 0.0f))
+            run.pointAt = X::Stamp(now);
+        if (creditAt != NEVER && s == static_cast<std::uint32_t>(creditAt) && worked < run.open.size())
+        {
+            run.open[worked].left = 0;  // the recount after the credit (CountOrder)
+            run.lastFound = X::Stamp(now);
+        }
+        if (closeAt != NEVER && s == static_cast<std::uint32_t>(closeAt) && worked < run.open.size())
+            X::CloseNeed(run.open, worked);
+        if (std::optional<QuestOrderEnd> const end = X::End(run, now, false))
+        {
+            out.end = end;
+            out.seconds = s;
+            return out;
+        }
+        std::optional<std::size_t> const at = X::PickTrigger(spots, run, REACH, worked, 0.0f, 0.0f);
+        worked = at ? spots[*at].need : run.open.size();
+        if (at)
+        {
+            run.lastFound = X::Stamp(now);
+            ++out.worked;
+        }
+    }
+    out.seconds = LIMIT_S;
+    return out;
+}
+
+void ExploreTriggers()
+{
+    QuestOrderRun base;
+    base.order.word = QuestOrderWord::Field;
+    base.order.end = QuestOrderEnd::Done;
+    base.order.mapId = MAP_A;
+    base.order.node = NODE_A;
+    base.order.minutes = 10.0f;
+    base.order.expected = {{60, 0, 1}};
+    base.open = {{60, 0, 1}, {61, 0, 1}, {62, 0, 1}, {63, 0, 4}};
+    // 60 beside the point, 61 nearer the bot (40 yd west), 62 past the reach, 63 a kill (no trigger); one on map B
+    std::vector<X::TriggerSpot> const spots = {{0, FIRST_TRIGGER, MAP_A, 9.8f, 0.0f},
+                                               {1, FIRST_TRIGGER + 1, MAP_A, -30.0f, 0.0f},
+                                               {2, FIRST_TRIGGER + 2, MAP_A, REACH + 5.0f, 0.0f},
+                                               {3, FIRST_TRIGGER + 3, MAP_B, 0.0f, 0.0f}};
+    std::size_t const none = base.open.size();
+    QuestOrderRun run = base;
+    Check(base.seeks.empty() && !X::PickTrigger(spots, run, REACH, none, -40.0f, 0.0f),
+          "explore: the order seeks nothing for its explore needs, and walks into no trigger before its arrival");
+    run.arrivedAt = X::Stamp(5000);
+    Check(X::PickTrigger(spots, run, REACH, none, -40.0f, 0.0f) == std::size_t{1} &&
+              X::PickTrigger(spots, run, REACH, 0, -40.0f, 0.0f) == std::size_t{0},
+          "explore: arrived, the order walks into the trigger of an open explore need within its point's reach, the "
+          "nearest to the bot; the one it works stays picked");
+    QuestOrderRun closed = run;
+    X::CloseNeed(closed.open, 1);
+    closed.open[0].left = 0;
+    Check(!X::PickTrigger(spots, closed, REACH, none, -40.0f, 0.0f) && X::StandClosed(closed.open[1].refusals),
+          "explore: a closed need and a credited one are walked into no more; a trigger past the reach or on another "
+          "map is none");
+    QuestOrderRun way = run;
+    way.order.word = QuestOrderWord::Way;
+    Check(!X::PickTrigger(spots, way, REACH, none, 0.0f, 0.0f), "explore: a way walks into no trigger");
+
+    std::vector<X::TriggerSpot> const one = {spots[0]};
+    QuestOrderRun lone = base;
+    lone.open = {{60, 0, 1}};
+    QuestOrderRun credited = lone;
+    TriggerRun const done = TriggerTicks(credited, one, 20, NEVER);
+    QuestOrderRun broken = lone;
+    TriggerRun const tried = TriggerTicks(broken, one, NEVER, 30);
+    Check(done.end == QuestOrderEnd::Done && done.seconds == 20 && done.worked == 10,
+          "explore: the order works the trigger until the credit and ends done (" + std::to_string(done.worked) +
+              " ticks, " + Name(done.end) + " at " + std::to_string(done.seconds) + " s)");
+    Check(tried.end == QuestOrderEnd::Dry && tried.seconds == 28 + X::LOOK_MS / 1000,
+          "explore: a trigger that gives nothing closes its need, and the order ends dry the look time after its last "
+          "walk (" +
+              Name(tried.end) + " at " + std::to_string(tried.seconds) + " s)");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -3906,6 +4006,7 @@ int main(int argc, char** argv)
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);
+    ExploreTriggers();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

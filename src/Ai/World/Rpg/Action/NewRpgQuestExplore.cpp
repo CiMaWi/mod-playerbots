@@ -44,7 +44,7 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
 }
 }  // namespace
 
-bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data)
+bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre)
 {
     using Planner::QuestExec::ExploreAct;
     // A fight first; the combat actions fight
@@ -56,7 +56,7 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data)
     uint32 const triggerId = record && objective < record->objectives.size() ? record->objectives[objective].target : 0;
     AreaTrigger const* trigger = triggerId ? sObjectMgr->GetAreaTrigger(triggerId) : nullptr;
 
-    float const yards = bot->GetDistance(data.pos);
+    float const yards = bot->GetDistance(centre);
     ExploreAct const act = trigger ? Planner::QuestExec::ExploreVerdict(
                                          bot->IsInAreaTriggerRadius(trigger), data.actedAt != 0,
                                          data.actedAt && GetMSTimeDiffToNow(data.actedAt) >= QUEST_TRIGGER_HOLD_MS)
@@ -71,25 +71,25 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data)
             // tile loaded or no polygon near: the centre itself, as before
             float const size =
                 Planner::QuestExec::TriggerSize(trigger->radius, trigger->length, trigger->width, trigger->height);
-            WorldPosition aim = data.pos;
+            WorldPosition aim = centre;
             float gap = 0.0f;
-            if (bot->GetMapId() == data.pos.GetMapId())
+            if (bot->GetMapId() == centre.GetMapId())
             {
-                float x = data.pos.GetPositionX();
-                float y = data.pos.GetPositionY();
-                float z = data.pos.GetPositionZ();
+                float x = centre.GetPositionX();
+                float y = centre.GetPositionY();
+                float z = centre.GetPositionZ();
                 if (NavMeshSnap::Nearest(bot->GetMap(), x, y, z, size, 2.0f * size) == NavMeshSnap::Result::Found)
                 {
-                    aim = WorldPosition(data.pos.GetMapId(), x, y, z);
-                    gap = data.pos.GetExactDist(x, y, z);
+                    aim = WorldPosition(centre.GetMapId(), x, y, z);
+                    gap = centre.GetExactDist(x, y, z);
                 }
             }
             float const reach = Planner::QuestExec::TriggerReach(size, gap);
             if (gap > 0.0f && bot->isSwimming() &&
                 bot->GetExactDist2d(aim.GetPositionX(), aim.GetPositionY()) <= QUEST_TRIGGER_DIVE_YARDS)
             {
-                MoveTo(data.pos.GetMapId(), data.pos.GetPositionX(), data.pos.GetPositionY(), data.pos.GetPositionZ(),
-                       false, false, false, true);
+                MoveTo(centre.GetMapId(), centre.GetPositionX(), centre.GetPositionY(), centre.GetPositionZ(), false,
+                       false, false, true);
                 return true;
             }
             if (aim != data.walkDest)
@@ -106,6 +106,12 @@ bool NewRpgDoQuestAction::EngageTrigger(NewRpgInfo::DoQuest& data)
             // Inside and sent, the flag still unset: a script took the message, or the trigger was out of reach
             Trace(bot, "place_tried", "trigger", yards, data.questId,
                   {{"place", static_cast<float>(data.place)}, {"trigger", static_cast<float>(triggerId)}});
+            // On an order its need closes and the order goes on, its aim kept (questing-3 QT32)
+            if (data.order)
+            {
+                CloseTrigger(data);
+                return true;
+            }
             data.tried.push_back(data.place);
             LeavePlace(data);
             return true;

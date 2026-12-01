@@ -179,6 +179,19 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
 {
     std::vector<Planner::QuestOrderOpen> const before = std::move(run.open);
     run.open = Planner::QuestFieldExec::Open(needs);
+    // Questing-3 QT32: an explore need counts its credit as wanted (QuestFields::LeftOf: the log slot does not carry
+    // the flag), so one whose quest has explored, its other objectives still open, has none left
+    std::size_t opened = 0;
+    for (Planner::QuestFields::Need const& need : needs)
+    {
+        if (!need.left)
+            continue;
+        if (need.kind == Planner::QuestFields::NeedKind::Explore)
+            if (auto const it = bot->getQuestStatusMap().find(need.quest);
+                it != bot->getQuestStatusMap().end() && it->second.Explored)
+                run.open[opened].left = 0;
+        ++opened;
+    }
     // The takes the order expects (questing WQ18b), after the log's needs: the seeks index those
     std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
     Planner::QuestFieldExec::OpenTakes(run.open, run.order,
