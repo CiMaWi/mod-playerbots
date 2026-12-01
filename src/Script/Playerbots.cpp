@@ -612,6 +612,12 @@ public:
         if (packet.GetOpcode() == MSG_RAID_READY_CHECK_CONFIRM)
             TestPlayerMgr::Instance().OnPacketSent(player->GetGUID(), packet);
 
+        // The quest progress notices a real player gets, counted for the test seam (the watch's check)
+        uint16 const opcode = packet.GetOpcode();
+        if (!botAI && (opcode == SMSG_QUESTUPDATE_ADD_KILL || opcode == SMSG_QUESTUPDATE_ADD_ITEM ||
+                       opcode == SMSG_QUESTUPDATE_COMPLETE))
+            TestPlayerMgr::Instance().CountQuestPacket(opcode);
+
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
             playerbotMgr->HandleMasterOutgoingPacket(packet);
     }
