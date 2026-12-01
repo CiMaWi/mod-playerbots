@@ -81,7 +81,7 @@ struct RpgStatusCore
         else if (std::holds_alternative<NewRpgInfo::Idle>(info.data))
         {
             botAI->rpgMemos.questGiver.Clear();
-            botAI->rpgMemos.ignoredQuestGivers.clear();
+            botAI->rpgMemos.skippedQuestGivers.clear();
         }
     }
 };

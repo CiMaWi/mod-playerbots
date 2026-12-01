@@ -12,7 +12,8 @@
 // generated quests and logs: at every point of a run (progress, an empty place, an interruption) a fresh start over the
 // same log and the same tried places returns the step the run itself takes next; the end at the order's start (an
 // escort refused before any work, no place, no target); the pursuit and walk clocks (a fight or a gap holds them, never
-// restarts them, and they still run out; a walk gives up before travel's 90 s) and the set of targets passed over.
+// restarts them, and they still run out; a walk gives up before travel's 90 s) and the set of targets passed over; a
+// skipped quest giver coming back after its time and the nearest offering giver of both lists (questing-3 QT11).
 // Mutants that break each rule must fail. Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I
 // src/Ai/World/Rpg /I src/Bot
 //   tests/quest-exec-selftest.cpp
@@ -22,8 +23,11 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "GoToRules.h"
@@ -1097,10 +1101,45 @@ void UseChains()
     Check(REAL()(nowhere).act == Act::NoPlace, "a summon without an anchor's place: no_place");
 }
 
+// Questing-3 QT11: a skipped giver comes back after its time; the nearest giver that offers, over both lists
+void Givers()
+{
+    std::unordered_map<int, std::uint32_t> skips{{7, 1000}, {8, 0xFFFFFF00u}};
+    Check(GiverSkipped(skips, 7, 1000 + GIVER_SKIP_MS - 1) && skips.count(7), "a skipped giver stays skipped");
+    Check(!GiverSkipped(skips, 7, 1000 + GIVER_SKIP_MS) && !skips.count(7),
+          "its time over: offered again, the entry dropped");
+    Check(GiverSkipped(skips, 8, 500), "the skip holds across the clock's wrap");
+    Check(!GiverSkipped(skips, 9, 500), "a giver never skipped");
+
+    std::unordered_map<int, float> const places{{1, 30.0f}, {2, 10.0f}, {3, 5.0f}, {4, 20.0f}, {5, 40.0f}};
+    std::vector<int> asked;
+    auto yardsTo = [&](int giver) -> std::optional<float>
+    {
+        auto const found = places.find(giver);
+        return found == places.end() ? std::nullopt : std::optional<float>(found->second);
+    };
+    auto offers = [&](int giver)
+    {
+        asked.push_back(giver);
+        return giver != 3;  // the nearest of all offers nothing
+    };
+    std::optional<std::pair<int, float>> best;
+    TakeNearer<int>(std::vector<int>{1, 6, 2, 5}, best, yardsTo, offers);
+    Check(best && best->first == 2, "the nearest of a list, not its first");
+    TakeNearer<int>(std::vector<int>{3, 4}, best, yardsTo, offers);
+    Check(best && best->first == 2, "the second list does not beat a nearer giver of the first");
+    Check(asked == std::vector<int>{1, 2, 3}, "only a giver nearer than the best so far is asked for its offer");
+    std::optional<std::pair<int, float>> second;
+    TakeNearer<int>(std::vector<int>{5}, second, yardsTo, offers);
+    TakeNearer<int>(std::vector<int>{4}, second, yardsTo, offers);
+    Check(second && second->first == 4, "a nearer giver of the second list wins");
+}
+
 int main()
 {
     UseChains();
     Rewards();
+    Givers();
     Capabilities(Marked);
     CapabilityMutant("marks the Alliance's refusal for both sides",
                      [](QuestRecord const& quest, std::uint8_t) { return Marked(quest, ALLIANCE); });

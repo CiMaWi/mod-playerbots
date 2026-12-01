@@ -1378,6 +1378,10 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
             EndTrip(data, end.outcome, why, end.avoid ? "abort:not_bound" : "abort:stuck");
             return true;
         }
+        // The planner hears the new bind now, not at the inn trigger's next look (questing-3 QT11)
+        bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
+        float const homeYards = bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ);
+        Planner::NoteBindFar(botAI, WorldTravel::BindIsFar(sameMap, homeYards));
     }
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)
     RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);

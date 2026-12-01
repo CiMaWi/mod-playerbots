@@ -1049,7 +1049,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
         if (TestProbe::On(botAI->testConstraints))
             LOG_INFO("playerbots", "[Probe] {} giver {} given up: interacts {} at {:.1f} yd", bot->GetName(),
                      object->GetEntry(), bot->CanInteractWithQuestGiver(object), bot->GetDistance(object));
-        memo.ignoredQuestGivers.insert(npcOrGo);
+        memo.skippedQuestGivers[npcOrGo] = getMSTime();
         memo.questGiver.Clear();
         return false;
     }
@@ -1075,7 +1075,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
     if (approach != ::GoTo::Answer::Failed)
         return true;
     // Its stand point is not carried (the approach's Stuck row): skipped as a giver given up on
-    memo.ignoredQuestGivers.insert(npcOrGo);
+    memo.skippedQuestGivers[npcOrGo] = getMSTime();
     memo.questGiver.Clear();
     return false;
 }

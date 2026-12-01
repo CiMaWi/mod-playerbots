@@ -186,7 +186,8 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     WorldTravel::MergeServiceStops(snapshot.Stops, extras);
 }
 
-// The bot's completed quests with the nearest ender on its map (the planner's quest index; none before it is built)
+// The bot's completed quests with the nearest ender on its map that it can use (EnderUsable; the planner's quest
+// index, none before it is built)
 void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& completed)
 {
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
@@ -194,6 +195,7 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
         return;
 
     uint32 const mapId = bot->GetMapId();
+    uint8 const team = static_cast<uint8>(bot->GetTeamId());
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(slot);
@@ -208,7 +210,8 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
         float enderYards = std::numeric_limits<float>::max();
         for (uint32 const placeIdx : record->enders)
         {
-            if (placeIdx >= index->places.size() || index->places[placeIdx].mapId != mapId)
+            if (placeIdx >= index->places.size() || index->places[placeIdx].mapId != mapId ||
+                !Planner::EnderUsable(index->places[placeIdx], team))
                 continue;
 
             Planner::QuestPlace const& place = index->places[placeIdx];

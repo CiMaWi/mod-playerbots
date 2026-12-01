@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "QuestIndex.h"
@@ -25,6 +27,36 @@ namespace Planner
 {
 namespace QuestExec
 {
+// A quest giver the bot skipped (given up on, stand point not carried) is offered again after this (questing-3 QT11)
+constexpr std::uint32_t GIVER_SKIP_MS = 5 * 60 * 1000;
+
+// Whether the giver is still skipped (skips: giver -> when it was skipped); an entry whose time ran out is dropped
+template <class Skips, class Id>
+bool GiverSkipped(Skips& skips, Id const& giver, std::uint32_t nowMs)
+{
+    auto const entry = skips.find(giver);
+    if (entry == skips.end())
+        return false;
+    if (nowMs - entry->second < GIVER_SKIP_MS)
+        return true;
+    skips.erase(entry);
+    return false;
+}
+
+// Takes into best (giver, yards) the nearest of the list's givers that offers something, over what best already holds
+// (questing-3 QT11). yardsTo answers none for a giver out of the question; offers, the dear check, is asked right after
+// it and only for a giver nearer than the best so far
+template <class Id, class Givers, class YardsTo, class Offers>
+void TakeNearer(Givers const& givers, std::optional<std::pair<Id, float>>& best, YardsTo yardsTo, Offers offers)
+{
+    for (Id const& giver : givers)
+    {
+        std::optional<float> const yards = yardsTo(giver);
+        if (yards && (!best || *yards < best->second) && offers(giver))
+            best.emplace(giver, *yards);
+    }
+}
+
 // The work an objective asks for, as the capability table names it
 enum class Work : std::uint8_t
 {
