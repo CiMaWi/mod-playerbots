@@ -336,10 +336,17 @@ World Generate(Gen& gen)
 // The needs a quest's slot must give, worked out again from the step's text
 // WQ34: a ready quest gives its hand-in, whatever its kind; an open one that is refused or listed (WQ38) gives nothing,
 // an open elite, group or instance quest nothing to a lone bot
-std::size_t ExpectedNeeds(QuestRecord const& quest, QuestSlot const& slot, std::uint8_t team, std::uint32_t groupSize)
+bool AnyEnder(QuestIndex const& index, QuestRecord const& quest, std::uint8_t team)
+{
+    return std::any_of(quest.enders.begin(), quest.enders.end(), [&](std::uint32_t at)
+                       { return !index.places[at].otherPhase && !(index.places[at].hostileTo & (1u << team)); });
+}
+
+std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, QuestSlot const& slot, std::uint8_t team,
+                          std::uint32_t groupSize)
 {
     if (slot.state & Circuit::SLOT_COMPLETE)
-        return 1;
+        return AnyEnder(index, quest, team) ? 1 : 0;
     if (quest.refused[team] || !quest.impossible.empty())
         return 0;
     bool const waits =
@@ -397,7 +404,8 @@ void GeneratedLogs(std::uint32_t seed)
     Gen gen{std::mt19937(seed)};
     Pricing const pricing{};
     Invariant emptyLog{"the needs of an empty log are empty"};
-    Invariant perQuest{"a ready quest gives one hand-in, a refused open one none, an open one a need per objective"};
+    Invariant perQuest{
+        "a ready quest gives one hand-in at a usable ender, a refused open one none, else one per objective"};
     Invariant needShape{"every need has a count left, a finite worth per credit, its seconds, chances in (0, 1]"};
     Invariant same{"the same input gives the same needs"};
     std::size_t needCount = 0;
@@ -421,9 +429,9 @@ void GeneratedLogs(std::uint32_t seed)
                     ++mine;
                     handIns += need.kind == NeedKind::HandIn ? 1 : 0;
                 }
-            std::size_t const expected = quest ? ExpectedNeeds(*quest, slot, w.team, w.groupSize) : 0;
+            std::size_t const expected = quest ? ExpectedNeeds(w.index, *quest, slot, w.team, w.groupSize) : 0;
             bool const ready = quest && (slot.state & Circuit::SLOT_COMPLETE);
-            perQuest.Note(mine == expected && handIns == (ready ? 1u : 0u), logIndex,
+            perQuest.Note(mine == expected && handIns == (ready ? expected : 0u), logIndex,
                           "quest " + std::to_string(slot.quest) + ": " + std::to_string(mine) + " needs, expected " +
                               std::to_string(expected));
         }
@@ -678,24 +686,38 @@ void Kinds()
     QuestRecord refused = MakeQuest(72, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
     refused.refused[0] = static_cast<std::uint8_t>(QuestExec::Work::Escort) + 1;
     QuestRecord ready = MakeQuest(73, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
-    ready.enders = {0};
-    QuestIndex index = FixedIndex(
-        {MakeQuest(70, 300, {MakeObjective(ObjectiveKind::Explore, 4001, 0, POI_NONE), talk}), refused, ready},
-        SourceGather{});
+    ready.enders = {0, 1, 2};
+    // questing-3 QT7: every ender of this one is hostile to the bot's side
+    QuestRecord unwelcome = MakeQuest(74, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
+    unwelcome.enders = {1};
+    QuestIndex index = FixedIndex({MakeQuest(70, 300, {MakeObjective(ObjectiveKind::Explore, 4001, 0, POI_NONE), talk}),
+                                   refused, ready, unwelcome},
+                                  SourceGather{});
     QuestPlace place;
     place.mapId = MAP_A;
     place.x = Mid(1);
     place.y = Mid(1);
     place.entry = ENDER;
     index.places.push_back(place);
-    std::vector<QuestSlot> const log = {{70, 0, {}}, {72, 0, {}}, {73, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}}};
+    place.entry = ENDER + 1;
+    place.hostileTo = 1u << 0;
+    index.places.push_back(place);
+    place.entry = ENDER + 2;
+    place.hostileTo = 0;
+    place.otherPhase = true;
+    index.places.push_back(place);
+    std::vector<QuestSlot> const log = {{70, 0, {}},
+                                        {72, 0, {}},
+                                        {73, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}},
+                                        {74, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
     Check(needs.size() == 3 && needs[0].kind == NeedKind::Explore && needs[1].kind == NeedKind::Talk &&
               needs[1].sources.size() == 1 && needs[1].sources[0].entry == TALKER &&
               needs[2].kind == NeedKind::HandIn && needs[2].objective == HAND_IN && needs[2].sources.size() == 1 &&
               needs[2].sources[0].entry == ENDER && needs[2].seconds == Circuit::TURNIN_SECONDS &&
               Near(needs[2].worthPerCredit, 300.0 * 0.5),
-          "explore and talk listed, the refused quest left out, the ready one a hand-in at its ender");
+          "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
+          "where every ender is hostile");
 }
 
 // WQ17b: a quest's worth by step: the take 10 %, the credits 40 % spread over them, the hand-in 50 %; a quest without
@@ -707,8 +729,10 @@ void Steps()
         90, 1000,
         {MakeObjective(ObjectiveKind::Kill, WOLF, 4, 0), MakeObjective(ObjectiveKind::Explore, 4002, 0, POI_NONE)});
     worked.givers = {0};
+    worked.enders = {0};
     QuestRecord bare = MakeQuest(91, 1000, {});
     bare.givers = {0};
+    bare.enders = {0};
     QuestIndex index = FixedIndex({worked, bare}, SourceGather{});
     QuestPlace giver;
     giver.mapId = MAP_A;
@@ -823,7 +847,10 @@ void ListedAndAlone()
     QuestRecord dungeon = MakeQuest(43, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
     dungeon.flags = QuestFlag::DUNGEON;
     QuestRecord plain = MakeQuest(44, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
-    QuestIndex const index = FixedIndex({listed, elite, group, dungeon, plain}, SourceGather{});
+    for (QuestRecord* quest : {&listed, &elite, &group, &dungeon, &plain})
+        quest->enders = {0};
+    QuestIndex index = FixedIndex({listed, elite, group, dungeon, plain}, SourceGather{});
+    index.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const open = {{40, 0, {}}, {41, 0, {}}, {42, 0, {}}, {43, 0, {}}, {44, 0, {}}};
     std::vector<QuestSlot> const ready = {{40, Circuit::SLOT_COMPLETE, {}},
                                           {41, Circuit::SLOT_COMPLETE, {}},
@@ -854,7 +881,9 @@ void ListedAndAlone()
     // questing-2 QS30: a quest every ender of which is inside a dungeon gives a lone bot neither
     QuestRecord inside = MakeQuest(45, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
     inside.flags = QuestFlag::DUNGEON_ENDER;
-    QuestIndex const inner = FixedIndex({inside}, SourceGather{});
+    inside.enders = {0};
+    QuestIndex inner = FixedIndex({inside}, SourceGather{});
+    inner.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const unfinished = {{45, 0, {}}};
     std::vector<QuestSlot> const finished = {{45, Circuit::SLOT_COMPLETE, {}}};
     Check(Needs(inner, unfinished, 0, Pricing{}, ALONE).empty() && Needs(inner, finished, 0, Pricing{}, ALONE).empty(),
@@ -985,8 +1014,9 @@ void GeneratedSteps(std::uint32_t seed)
                 sum += static_cast<double>(need.left) * need.worthPerCredit;
                 most = std::max(most, need.worthPerCredit);
             }
-            sum += handIns.size() == 1 ? handIns[0].worthPerCredit : 0.0f;
-            sums.Note(handIns.size() == 1 &&
+            bool const ender = AnyEnder(w.index, quest, w.team);
+            sum += handIns.size() == 1 ? handIns[0].worthPerCredit : shares.handIn;
+            sums.Note(handIns.size() == (ender ? 1u : 0u) &&
                           std::fabs(sum - worth) <= 1e-3 * std::max(1.0, std::fabs(static_cast<double>(worth))),
                       logIndex, "quest " + std::to_string(quest.id));
             if (worth > 0.0f && !credits.empty() && handIns.size() == 1)

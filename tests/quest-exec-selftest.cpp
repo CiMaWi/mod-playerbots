@@ -933,6 +933,17 @@ Work Marked(QuestRecord const& quest, std::uint8_t team)
     return RefusedWork(one[0], team);
 }
 
+// Questing-3 QT7: the best reward also when none scores above 0, then the higher price
+void Rewards()
+{
+    Check(PickReward({{0, 0.0f, 10}, {1, -1.0f, 900}, {2, 0.0f, 50}}) == 2,
+          "scores 0, -1, 0: the dearer of the two best");
+    Check(PickReward({{1, -3.0f, 90}, {2, -1.0f, 5}}) == 2, "all below 0: the highest score among the admitted");
+    Check(PickReward({{1, 4.0f, 1}, {2, 3.0f, 900}}) == 1, "a higher score beats a higher price");
+    Check(PickReward({{1, 0.0f, 7}, {3, 0.0f, 7}}) == 1, "a full tie: the first");
+    Check(PickReward({}) == 0, "none admitted: the first reward");
+}
+
 void Capabilities(Marker const& marked)
 {
     auto const objective = [](ObjectiveKind kind) { return Objective(kind, 0, 4, {Area(MAP_A, 30, 0)}); };
@@ -1089,6 +1100,7 @@ void UseChains()
 int main()
 {
     UseChains();
+    Rewards();
     Capabilities(Marked);
     CapabilityMutant("marks the Alliance's refusal for both sides",
                      [](QuestRecord const& quest, std::uint8_t) { return Marked(quest, ALLIANCE); });

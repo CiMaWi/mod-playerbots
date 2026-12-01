@@ -365,10 +365,11 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 continue;
             Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, Circuit::TURNIN_SECONDS, {}};
             for (std::uint32_t const at : quest->enders)
-                if (at < index.places.size())
+                if (at < index.places.size() && EnderUsable(index.places[at], team))
                     Detail::AddSource(need.sources, index.places[at].isObject ? FieldKind::Object : FieldKind::Creature,
                                       index.places[at].entry, 1.0f);
-            needs.push_back(std::move(need));
+            if (!need.sources.empty())
+                needs.push_back(std::move(need));
             continue;
         }
         if (RefusedFor(*quest, team) || Listed(*quest) ||
@@ -407,7 +408,7 @@ inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& 
         if (at >= index.places.size())
             continue;
         QuestPlace const& place = index.places[at];
-        if ((mapId && place.mapId != *mapId) || place.otherPhase || (team < SIDES && (place.hostileTo & (1u << team))))
+        if ((mapId && place.mapId != *mapId) || !EnderUsable(place, team))
             continue;
         Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry, 1.0f);
     }

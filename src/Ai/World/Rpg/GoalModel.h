@@ -1720,7 +1720,7 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
         std::optional<Delivery> best;
         for (std::uint32_t const ender : record->enders)
         {
-            if (ender >= quests.places.size())
+            if (ender >= quests.places.size() || !EnderUsable(quests.places[ender], bot.team))
                 continue;
             QuestPlace const& at = quests.places[ender];
             Delivery delivery;

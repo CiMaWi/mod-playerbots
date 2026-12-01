@@ -580,6 +580,23 @@ inline bool WalkStalled(float& nearest, std::uint32_t& stalledMs, bool first, st
     return stalledMs >= WALK_STALL_MS;
 }
 
+// A quest's choice reward the item usage admits: its index among the choices, its score for the bot (which can be 0
+// or less) and what a vendor pays for it
+struct RewardChoice
+{
+    std::uint32_t index{0};
+    float score{0.0f};
+    std::uint32_t price{0};
+};
+
+// The reward to take: the highest score, among equal ones the highest price, then the first; 0 with none admitted
+inline std::uint32_t PickReward(std::vector<RewardChoice> const& choices)
+{
+    auto const best = std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
+                                       { return a.score != b.score ? a.score < b.score : a.price < b.price; });
+    return best == choices.end() ? 0 : best->index;
+}
+
 // The targets passed over last, a ring of PASSED_TARGETS (an empty id is none)
 template <typename Id, std::size_t N>
 void Remember(std::array<Id, N>& passed, std::uint8_t& next, Id const& id)

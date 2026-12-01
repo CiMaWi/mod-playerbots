@@ -201,12 +201,12 @@ void CountOrder(Player* bot, Planner::QuestOrderRun& run, std::vector<Planner::Q
 }
 
 // questing WQ18b part 3: the spots of an order's expected hand-ins and takes on the bot's map: the enders and givers
-// the quest index has for them, none hostile to the bot's side or outside the default phase
+// the quest index has for them that the bot can use (EnderUsable)
 std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::QuestOrder const& order,
                                                          Planner::QuestIndex const& index)
 {
     std::vector<Planner::QuestFieldExec::NpcSpot> spots;
-    uint32 const side = 1u << static_cast<uint8>(bot->GetTeamId());
+    uint8 const team = static_cast<uint8>(bot->GetTeamId());
     for (Planner::QuestOrderNeed const& need : order.expected)
     {
         bool const handIn = need.objective == Planner::QuestFields::HAND_IN;
@@ -218,7 +218,7 @@ std::vector<Planner::QuestFieldExec::NpcSpot> OrderSpots(Player* bot, Planner::Q
             if (at >= index.places.size())
                 continue;
             Planner::QuestPlace const& place = index.places[at];
-            if (place.mapId == bot->GetMapId() && !place.otherPhase && !(place.hostileTo & side))
+            if (place.mapId == bot->GetMapId() && Planner::EnderUsable(place, team))
                 spots.push_back({need.quest, need.objective, place.x, place.y, place.z, place.spawn, place.isObject});
         }
     }
@@ -891,8 +891,7 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
                 bestUsage = usage;
         }
         StatsWeightCalculator calc(bot);
-        uint32 best = 0;
-        float bestScore = 0;
+        std::vector<Planner::QuestExec::RewardChoice> choices;
         for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
         {
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
@@ -903,15 +902,11 @@ uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
                 uint8 rewardSlot = NULL_SLOT;
                 if (rewardProto)
                     rewardSlot = botAI->FindEquipSlot(rewardProto, NULL_SLOT, true);
-                float score = calc.CalculateItem(itemId, 0, rewardSlot);
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    best = i;
-                }
+                choices.push_back(
+                    {i, calc.CalculateItem(itemId, 0, rewardSlot), rewardProto ? rewardProto->SellPrice : 0});
             }
         }
-        return best;
+        return Planner::QuestExec::PickReward(choices);
     }
 }
 
