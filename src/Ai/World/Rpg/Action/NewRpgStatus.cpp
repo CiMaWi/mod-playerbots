@@ -118,8 +118,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
     // start and the travel orders keep it resting. A goal that started after the last rise goes on (NR3: once recover
-    // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand or its bind walk,
-    // WorldTravel::SickGoalRuns); one from before the death ends
+    // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand, its bind walk or a
+    // route of safe hand-ins and takes, WorldTravel::SickGoalRuns); one from before the death ends
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     Awareness::Store const* aware = botAI->awareness.get();
     bool const goalSinceRise = sick && WorldTravel::SickGoalRuns(botAI) && aware && aware->rose &&

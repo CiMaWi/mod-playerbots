@@ -95,10 +95,8 @@ bool WorldTravel::SickErrandOpen(PlayerbotAI* botAI)
 bool WorldTravel::SickGoalRuns(PlayerbotAI* botAI)
 {
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
-    if (status == RPG_ERRANDS)
-        return true;
     auto const* trip = status == RPG_TRAVEL ? botAI->GetTravel().Trip() : nullptr;
-    return trip && trip->bindInn;
+    return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI));
 }
 
 bool WorldTravel::RepairErrandWanted(Player* bot)

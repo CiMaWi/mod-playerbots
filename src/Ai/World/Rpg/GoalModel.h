@@ -561,6 +561,10 @@ struct Situation
     // one
     bool sickSafeHere{false};
     bool sickHearthSafe{false};
+    // Questing-3 QT8 (NR.4), a sick bot's only: whether its walk to a quest's giver or ender (map, x, y, zone, area)
+    // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
+    // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
+    std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
     float healthPercent{100.0f};
     float manaPercent{-1.0f};        // < 0: no mana
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
@@ -689,6 +693,9 @@ struct RoutePlan
     std::vector<QuestOrderNeed> unreached;
     bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route
     bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
+    // Questing-3 QT8: built for a sick bot (Situation::sickSafePlace): its orders are only hand-ins and takes at givers
+    // and enders in the bot's safe area, so the route starts no fight and keeps to that area (the sick gate's facts)
+    bool safeVisits{false};
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
@@ -1176,6 +1183,10 @@ private:
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
+        // Questing-3 QT8: a sick bot's route of safe hand-ins and takes passes the sick gate (NR.4: no fight, the
+        // safe area); any other route of a sick bot is dropped there
+        option.peaceful = route->safeVisits;
+        option.safeStops = route->safeVisits;
         std::size_t const before = _options.size();
         Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;

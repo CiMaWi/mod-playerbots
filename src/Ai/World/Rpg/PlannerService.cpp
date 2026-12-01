@@ -94,6 +94,7 @@ constexpr uint32 SELFTEST_FAILURES_SHOWN = 5;
 constexpr uint32 STATE_ZONE_SHIFT = 8;
 constexpr uint32 STATE_ALIVE_BIT = 1u << 24;
 constexpr uint32 STATE_GROUP_BIT = 1u << 25;
+constexpr uint32 STATE_SICK_BIT = 1u << 26;
 constexpr uint32 STATE_SCOPE_BIT = 1u << 31;  // in Planner::BotState::stateKey: the bot keeps its possessions
 constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(SNAPSHOT_SKILLS ==
@@ -140,7 +141,9 @@ void RecordPerf(std::uint64_t computeUs, std::uint64_t waitUs)
         row->Record(computeUs);
 }
 
-// Level, zone, life and group: cached fields, no scan. A change bumps the bot's state version
+// Level, zone, life, group and resurrection sickness: cached fields and one aura lookup, no scan. A change bumps the
+// bot's state version. The sickness's end asks a plan at once (questing-3 QT8): a sick bot's plan holds only safe
+// visits (Goals::RoutePlan::safeVisits) and rest
 uint32 StateKey(Player* bot)
 {
     uint32 key = bot->GetLevel() | (bot->GetZoneId() << STATE_ZONE_SHIFT);
@@ -148,6 +151,8 @@ uint32 StateKey(Player* bot)
         key |= STATE_ALIVE_BIT;
     if (bot->GetGroup())
         key |= STATE_GROUP_BIT;
+    if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
+        key |= STATE_SICK_BIT;
     return key;
 }
 
@@ -1123,6 +1128,45 @@ bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
     return Upkeep::HubSafe(otherSide, flightOrInn, hostile);
 }
 
+bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
+{
+    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+}
+
+// The bot's facts a point's safe areas read besides the point (NR3): its side and its grey level. Plain values, so the
+// planner job judges a point among known hubs without the Player (questing-3 QT8)
+struct SafeFacts
+{
+    bool alliance{false};
+    uint32 greyLevel{0};
+};
+
+SafeFacts SafeFactsOf(Player* bot)
+{
+    return {bot->GetTeamId() == TEAM_ALLIANCE, static_cast<uint32>(Acore::XP::GetGrayLevel(bot->GetLevel()))};
+}
+
+// The city and the low zone a point lies in, and with `among` the hubs of that list whose circle holds it. Any thread:
+// the area store and the indexes are read only
+Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& indexes, uint32 mapId, float x, float y,
+                                 uint32 zoneId, uint32 areaId, std::vector<uint32_t> const* among)
+{
+    Upkeep::SafeAreas areas;
+    AreaTableEntry const* zone = zoneId ? sAreaTableStore.LookupEntry(zoneId) : nullptr;
+    AreaTableEntry const* area = areaId ? sAreaTableStore.LookupEntry(areaId) : nullptr;
+    areas.city = Upkeep::SafeCity(zoneId, areaId, PlayerbotBridge::Knowledge::IsOwnCapital(zoneId, facts.alliance),
+                                  zone && zone->IsSanctuary(), area && area->IsSanctuary());
+    if (ZoneRecord const* record = indexes.FindZone(zoneId))
+        if (Upkeep::LowZoneSafe(record->high, record->side == (facts.alliance ? ZoneSide::Alliance : ZoneSide::Horde),
+                                facts.greyLevel))
+            areas.lowZone = zoneId;
+    if (among)
+        for (uint32_t const hub : *among)
+            if (HubHolds(indexes.hubs[hub], mapId, x, y))
+                areas.hubs.push_back(hub);
+    return areas;
+}
+
 // NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city and the low zone from the
 // point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot (not the
 // other side's, a flight master or an innkeeper, no creature member hostile to the bot by its reputation), or with
@@ -1131,40 +1175,31 @@ bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
 Upkeep::SafeAreas SafeAreasAt(Player* bot, PlannerIndexes const& indexes, uint32 mapId, float x, float y, uint32 zoneId,
                               uint32 areaId, std::vector<uint32_t> const* among)
 {
-    Upkeep::SafeAreas areas;
-    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
-    AreaTableEntry const* zone = zoneId ? sAreaTableStore.LookupEntry(zoneId) : nullptr;
-    AreaTableEntry const* area = areaId ? sAreaTableStore.LookupEntry(areaId) : nullptr;
-    areas.city = Upkeep::SafeCity(zoneId, areaId, PlayerbotBridge::Knowledge::IsOwnCapital(zoneId, alliance),
-                                  zone && zone->IsSanctuary(), area && area->IsSanctuary());
-    if (ZoneRecord const* record = indexes.FindZone(zoneId))
-        if (Upkeep::LowZoneSafe(record->high, record->side == (alliance ? ZoneSide::Alliance : ZoneSide::Horde),
-                                Acore::XP::GetGrayLevel(bot->GetLevel())))
-            areas.lowZone = zoneId;
-    auto const holds = [mapId, x, y](Hub const& hub)
-    { return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius; };
+    Upkeep::SafeAreas areas = SafeAreasAmong(SafeFactsOf(bot), indexes, mapId, x, y, zoneId, areaId, among);
     if (among)
-    {
-        for (uint32_t const hub : *among)
-            if (holds(indexes.hubs[hub]))
-                areas.hubs.push_back(hub);
         return areas;
-    }
     for (std::size_t i = 0; i < indexes.hubs.size(); ++i)
-        if (holds(indexes.hubs[i]) && HubSafeFor(bot, indexes, indexes.hubs[i]))
+        if (HubHolds(indexes.hubs[i], mapId, x, y) && HubSafeFor(bot, indexes, indexes.hubs[i]))
             areas.hubs.push_back(static_cast<uint32_t>(i));
     return areas;
 }
 
 // NR3: the walk from a sick bot (its safe areas `here`) to a point stays in one safe area (Upkeep::SafeLeg on foot);
-// the point is judged against the bot's hubs and the hubs its roads reach (awareness AW38c)
-bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, uint32 mapId, float x, float y,
-              uint32 zoneId, uint32 areaId)
+// the point is judged against the bot's hubs and the hubs its roads reach (awareness AW38c). Any thread
+// (SafeAreasAmong)
+bool SafeWalk(SafeFacts const& facts, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, uint32 mapId,
+              float x, float y, uint32 zoneId, uint32 areaId)
 {
     std::vector<uint32_t> among = here.hubs;
     among.insert(among.end(), here.roads.begin(), here.roads.end());
     return Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, here,
-                           SafeAreasAt(bot, indexes, mapId, x, y, zoneId, areaId, &among));
+                           SafeAreasAmong(facts, indexes, mapId, x, y, zoneId, areaId, &among));
+}
+
+bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, uint32 mapId, float x, float y,
+              uint32 zoneId, uint32 areaId)
+{
+    return SafeWalk(SafeFactsOf(bot), indexes, here, mapId, x, y, zoneId, areaId);
 }
 
 bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas const& here, Service const& stop)
@@ -1420,6 +1455,10 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
         {
             sick = SafeAreasHere(bot, *indexes);
             situation.sickSafeHere = Upkeep::IsSafe(*sick);
+            // Questing-3 QT8: the route's test of a giver or ender, on the job with the facts copied (SafeWalk's)
+            situation.sickSafePlace = [indexes, here = *sick, facts = SafeFactsOf(bot)](
+                                          uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
+            { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
             AreaTableEntry const* bindArea = sAreaTableStore.LookupEntry(bot->m_homebindAreaId);
             uint32 const bindZone = bindArea ? (bindArea->zone ? bindArea->zone : bindArea->ID) : 0;
             situation.sickHearthSafe =
@@ -2168,6 +2207,12 @@ void NoteSickOpen(PlayerbotAI* botAI, bool open)
         return;
     SituationChanged(botAI);
     WriteSickArea(botAI);
+}
+
+bool SafeRouteRuns(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
+    return goals && goals->plan && goals->plan->route.safeVisits && GoalApply::RunsRoute(goals->slot.Query());
 }
 
 QuestFailRows::Sums& QuestStallsOf(PlayerbotAI* botAI, Player* bot) { return GoalsOf(botAI, bot).questStalls; }

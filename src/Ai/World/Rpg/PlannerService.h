@@ -141,6 +141,9 @@ void NoteBindFar(PlayerbotAI* botAI, bool bindFar);
 // (GoalApply::SickOpenChanged) is a changed situation, the plan that rested until then goes; its upkeep row sick_area
 // names the safe area the bot stands in (Upkeep::SafeAreaWord). O(1) but at the edge
 void NoteSickOpen(PlayerbotAI* botAI, bool open);
+// Questing-3 QT8: the bot's goal is the quest route and its newest plan built that route for a sick bot, of hand-ins
+// and takes in its safe area only (Goals::RoutePlan::safeVisits): a DO_QUEST then runs one of those orders. O(1)
+bool SafeRouteRuns(PlayerbotAI* botAI);
 // NR3 (NR.4), map thread: the safe areas a sick bot stands in, and whether its walk to a place stays in one of them
 // (Upkeep::SafeLeg on foot; the place's zone and area from the map). For a sick bot's trip, a few stops per start.
 // The bot's own areas carry its roads (awareness AW38c): at most Upkeep::SICK_ROAD_HUBS route searches a call

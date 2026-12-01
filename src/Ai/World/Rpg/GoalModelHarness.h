@@ -2472,6 +2472,30 @@ inline void Routes(std::vector<Check>& checks)
             option->expected == route.worth && option->minutes == route.minutes && option->crowd == 1.0f &&
             option->risk == 1.0f && option->place.x == route.orders.front().x,
         Summary(routed));
+    {
+        // Questing-3 QT8 (NR.4): a sick bot recover handed over takes a route built of safe hand-ins and takes
+        // (safeVisits) past the sick gate; a route with field work is dropped there (sick) and the bot rests
+        Snapshot sick = bot;
+        sick.sickMs = 60000;
+        sick.sickErrandOpen = true;
+        RoutePlan safe = route;
+        safe.safeVisits = true;
+        Situation sickSafe = questing;
+        sickSafe.sickSafeHere = true;
+        sickSafe.route = &safe;
+        Ranked const visits = Goals::Rank(sick, sickSafe);
+        Option const* visit = routeOf(visits);
+        Add(checks, "route: a sick bot's route of safe visits passes the sick gate, peaceful and in the safe area",
+            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::Rest), Summary(visits));
+        sickSafe.route = &route;
+        Ranked const field = Goals::Rank(sick, sickSafe);
+        bool const dropped = std::any_of(field.dropped.begin(), field.dropped.end(), [](Dropped const& one)
+                                         { return one.kind == GoalKind::Quest && one.reason == SICK_REASON; });
+        Add(checks,
+            "route: a sick bot's route built without the safe test is dropped (sick): it rests (mutant: "
+            "AddRoute marks every route)",
+            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::Rest, Summary(field));
+    }
     Add(checks,
         "route: with an order neither the circuit's option nor a delivery on the bot's map is offered (mutant: "
         "AddCircuit or AddDeliveries without the test)",

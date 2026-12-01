@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -453,6 +454,45 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
             needs.push_back(std::move(*need));
     }
     return needs;
+}
+
+// Questing-3 QT8: a place's test as the caller judges it (map, x, y, zone, area): a sick bot's safe walk
+using PlaceTest = std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)>;
+
+// Questing-3 QT8 (NR.4, the first plan's WQ52 c): what a sick bot does on its route: hand-ins and takes, each at the
+// enders or givers `safe` passes; every other need goes. A source (an ender's or giver's template) stays when each
+// usable place of it the quest names passes, so any node the route picks for it holds a safe spawn; a need with no
+// source left goes
+inline std::vector<Need> SafeVisits(QuestIndex const& index, std::vector<Need> needs, std::uint8_t team,
+                                    PlaceTest const& safe)
+{
+    std::vector<Need> kept;
+    for (Need& need : needs)
+    {
+        QuestRecord const* quest =
+            need.kind == NeedKind::HandIn || need.kind == NeedKind::Take ? index.Find(need.quest) : nullptr;
+        if (!quest)
+            continue;
+        std::vector<std::uint32_t> const& places = need.kind == NeedKind::HandIn ? quest->enders : quest->givers;
+        auto const unsafe = [&](NeedSource const& source)
+        {
+            return std::any_of(places.begin(), places.end(),
+                               [&](std::uint32_t at)
+                               {
+                                   if (at >= index.places.size())
+                                       return false;
+                                   QuestPlace const& place = index.places[at];
+                                   FieldKind const kind = place.isObject ? FieldKind::Object : FieldKind::Creature;
+                                   return kind == source.kind && place.entry == source.entry &&
+                                          EnderUsable(place, team) &&
+                                          !safe(place.mapId, place.x, place.y, place.zoneId, place.areaId);
+                               });
+        };
+        need.sources.erase(std::remove_if(need.sources.begin(), need.sources.end(), unsafe), need.sources.end());
+        if (!need.sources.empty())
+            kept.push_back(std::move(need));
+    }
+    return kept;
 }
 
 }  // namespace QuestFields

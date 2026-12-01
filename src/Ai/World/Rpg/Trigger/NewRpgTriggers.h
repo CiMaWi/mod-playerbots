@@ -49,8 +49,9 @@ bool ErrandMayStart(PlayerbotAI* botAI);
 // Map thread, NR3: sick, awareness's recovery over (restored, or its bound passed, AW41) and on a clear point
 // (Upkeep::SickErrandOpen). The bot's point is judged only for a sick bot whose recovery is over
 bool SickErrandOpen(PlayerbotAI* botAI);
-// NR3 (NR.4): the status of a goal recover hands a sick bot over to runs: its errand, or its walk to the inn it binds
-// at (StartBind's trip). The status update keeps it (Upkeep::SickEndsStatus), recover moves the bot no more
+// NR3 (NR.4): the status of a goal recover hands a sick bot over to runs: its errand, its walk to the inn it binds
+// at (StartBind's trip) or an order of a route of safe hand-ins and takes (questing-3 QT8, Upkeep::SickGoal). The
+// status update keeps it (Upkeep::SickEndsStatus), recover moves the bot no more
 bool SickGoalRuns(PlayerbotAI* botAI);
 // Map thread: the repair need makes an errand worth a trip of its own (UpkeepNeedRules.h RepairErrandDue)
 bool RepairErrandWanted(Player* bot);

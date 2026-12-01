@@ -3508,6 +3508,71 @@ void GoalNoWay()
           "goals: a search failing at the second step keeps the first order, the route cut short");
 }
 
+// Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and
+// enders the test passes, and says so (safeVisits). Quest 90 is ready, its ender east (node 2); quest 91 is given west
+// (node 3), where boars stand for quest 92 in the log. Healthy the bot is routed to the boars too
+void GoalSickVisits()
+{
+    Fixed f;
+    f.p.Spawns(3, BOAR, 6);
+    HandInOrTake(f);
+    QuestGather gather;
+    gather.quests = {MakeQuest(90, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)}),
+                     MakeQuest(91, 800, {MakeObjective(ObjectiveKind::Kill, BOAR, 6, 0)}),
+                     MakeQuest(92, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)})};
+    gather.places = {PlaceAt(ENDER, MAP_A, Mid(3), Mid(0)), PlaceAt(CLERK, MAP_A, Mid(-3), Mid(0))};
+    gather.relations = {{90, ENDER, false, true}, {91, CLERK, false, false}, {92, CLERK, false, true}};
+    f.index = QuestIndex::Build(gather);
+    CircuitContext context;
+    context.quests = &f.index;
+    NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
+    Snapshot const bot = TakeFixture::Answered(
+        GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}}), context);
+    auto const build = [&](Goals::Situation const& situation)
+    {
+        return GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                                situation);
+    };
+    auto const fields = [](Goals::RoutePlan const& route)
+    {
+        return std::count_if(route.orders.begin(), route.orders.end(),
+                             [](QuestOrder const& order) { return order.word == QuestOrderWord::Field; });
+    };
+    auto const has = [](Goals::RoutePlan const& route, std::uint32_t quest, std::uint32_t objective)
+    {
+        return std::any_of(route.orders.begin(), route.orders.end(),
+                           [&](QuestOrder const& order) { return Expects(order, quest, objective); });
+    };
+    Goals::Situation healthy;
+    healthy.onCircuit = false;
+    Goals::RoutePlan const free = build(healthy);
+    Check(fields(free) > 0 && has(free, 90, HAND_IN) && !free.safeVisits,
+          "sick visits: a healthy bot's route works the boars and hands in: " + GoalText(free, {}));
+    std::uint32_t asked = 0;
+    auto const sickWith = [&](std::function<bool(float)> safeX)
+    {
+        Goals::Situation sick = healthy;
+        sick.sickSafePlace = [safeX, &asked](std::uint32_t, float x, float, std::uint32_t, std::uint32_t)
+        {
+            ++asked;
+            return safeX(x);
+        };
+        return build(sick);
+    };
+    Goals::RoutePlan const everywhere = sickWith([](float) { return true; });
+    Check(has(everywhere, 90, HAND_IN) && has(everywhere, 91, TAKE) && fields(everywhere) == 0 &&
+              everywhere.safeVisits && asked > 0,
+          "sick visits: the ender and the giver in the safe area: the hand-in and the take, no field order (mutant: "
+          "the needs not filtered): " +
+              GoalText(everywhere, {}));
+    Goals::RoutePlan const westOnly = sickWith([](float x) { return x < Mid(0); });
+    Check(!has(westOnly, 90, HAND_IN) && has(westOnly, 91, TAKE) && fields(westOnly) == 0 && westOnly.safeVisits,
+          "sick visits: the ender outside the safe area: no hand-in, the safe take stays: " + GoalText(westOnly, {}));
+    Goals::RoutePlan const nowhere = sickWith([](float) { return false; });
+    Check(nowhere.orders.empty() && nowhere.safeVisits,
+          "sick visits: nothing in the safe area: no order, so no route option (field work never stands in)");
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
@@ -3711,6 +3776,7 @@ int main(int argc, char** argv)
     GoalRouteTakes();
     GoalItems();
     GoalNoWay();
+    GoalSickVisits();
     AtHandMounted();
     GoalRoutes(seed);
     std::printf("%d passed, %d failed\n", passed, failed);

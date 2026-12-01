@@ -75,7 +75,7 @@ struct Depth
 // its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
 // the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
 // of a caller's meter). A failed first search or no search gives no route, a later failed search one cut short. The
-// depth is the stops, horizon, bound and first stops
+// depth is the stops, horizon, bound and first stops. A sick bot's needs are its safe visits (QuestFields::SafeVisits)
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
@@ -144,6 +144,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, ask.mapId, candidates, pricing))
         needs.push_back(std::move(take));
     meter->takes += static_cast<std::uint32_t>(candidates.size());
+    // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
+    // takes at givers and enders its walk reaches inside it (the situation's test); nothing left: no route
+    if (situation.sickSafePlace)
+    {
+        needs = QuestFields::SafeVisits(index, std::move(needs), bot.team, situation.sickSafePlace);
+        result.safeVisits = true;
+    }
     std::uint64_t needsMicros = 0;
     if (begun)
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
