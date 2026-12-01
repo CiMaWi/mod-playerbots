@@ -3493,6 +3493,338 @@ void PickByWorth()
           "pick-seek: without a pick the list is searched");
 }
 
+// Questing-3 QT30 (QT.12, QT.19): a field order at its node whose look finds no target. EmptyTicks ticks it as DoOrder
+// does (the first stand at the point, the end, the look every TICK_MS, the report) and then takes the plan of that
+// second as the service does. Per second after the arrival: the bot's yards to the node's point, whether the look
+// finds a target, whether awareness leaves the one it sees, whether the bot fights or loots, and the plan taken: none,
+// one that begins with this order at so many priced minutes (kept), one that begins elsewhere (replaced)
+struct EmptyScript
+{
+    std::function<float(std::uint32_t)> yards = [](std::uint32_t) { return 0.0f; };
+    std::function<bool(std::uint32_t)> seen = [](std::uint32_t) { return false; };
+    std::function<bool(std::uint32_t)> left = [](std::uint32_t) { return false; };
+    std::function<bool(std::uint32_t)> busy = [](std::uint32_t) { return false; };
+    std::function<std::optional<float>(std::uint32_t)> kept = [](std::uint32_t) { return std::optional<float>(); };
+    std::function<bool(std::uint32_t)> replaced = [](std::uint32_t) { return false; };
+};
+
+// What the ticks did. sound, the step's invariant: a node is reported empty only by a look taken at its point that
+// found nothing, the bot neither fighting nor looting and no candidate left by awareness in that quiet, and after the
+// first report only once a target was found since; a dry end comes only at its bound (the wait's priced time, or the
+// look time for a quiet no wait was paid for)
+struct EmptyRun
+{
+    std::optional<QuestOrderEnd> end;
+    std::uint32_t seconds{0};
+    std::vector<std::uint32_t> reports;  // the seconds of the reports
+    std::vector<std::uint32_t> waits;    // the seconds the paid waits began at
+    bool sound{true};
+};
+
+QuestOrderRun EmptyOrder(float minutes)
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.end = QuestOrderEnd::Done;
+    run.order.mapId = MAP_A;
+    run.order.node = NODE_A;
+    run.order.cell = FieldCellKeyAt(MAP_A, 0.0f, 0.0f);
+    run.order.minutes = minutes;
+    run.order.expected = {{102, 0, 8}};
+    run.open = {{102, 0, 8}};
+    run.seeks = {{98, 0, false}};
+    return run;
+}
+
+EmptyRun EmptyTicks(QuestOrderRun& run, EmptyScript const& script, std::uint32_t limitSeconds, std::uint32_t base)
+{
+    EmptyRun out;
+    run.startedAt = X::Stamp(base);
+    run.arrivedAt = X::Stamp(base);
+    bool foundSince = true;  // a find since the report before; the first report needs none
+    for (std::uint32_t s = 0; s <= limitSeconds; s += TICK_MS / 1000)
+    {
+        std::uint32_t const now = base + s * 1000;
+        float const yards = script.yards(s);
+        if (X::PointNow(run, yards))
+            run.pointAt = X::Stamp(now);
+        if (std::optional<QuestOrderEnd> const end = X::End(run, now, false))
+        {
+            if (*end == QuestOrderEnd::Dry)
+                out.sound = out.sound && (X::PaidWait(run) ? now - run.paidSince >= run.paidMs ||
+                                                                 now - run.arrivedAt >= X::MinutesMs(run.order.minutes)
+                                                           : X::QuietMs(run, now) >= X::LOOK_MS);
+            out.end = end;
+            out.seconds = s;
+            return out;
+        }
+        bool const left = script.left(s);
+        if (left)
+            X::NoteJudged(run, TargetJudgement::Left, now);
+        if (script.seen(s))
+        {
+            run.lastFound = X::Stamp(now);
+            foundSince = true;
+        }
+        else if (X::SeesEmpty(run, yards, now, script.busy(s)))
+        {
+            out.sound = out.sound && foundSince && !left && !script.busy(s) && yards <= X::POINT_YARDS;
+            foundSince = false;
+            X::ReportEmpty(run, now);
+            out.reports.push_back(s);
+        }
+        if (script.replaced(s))
+            run.replaced = true;
+        else if (std::optional<float> const minutes = script.kept(s); minutes && X::BeginPaidWait(run, now, *minutes))
+            out.waits.push_back(s);
+    }
+    out.seconds = limitSeconds;
+    return out;
+}
+
+std::string Seconds(std::vector<std::uint32_t> const& seconds)
+{
+    std::string text;
+    for (std::uint32_t const s : seconds)
+        text += (text.empty() ? "" : ",") + std::to_string(s);
+    return "[" + text + "]";
+}
+
+void SeenEmpty(std::uint32_t seed)
+{
+    using Reports = std::vector<std::uint32_t>;
+    constexpr std::uint32_t LOOK_S = X::LOOK_MS / 1000;
+    auto const at = [](std::uint32_t second) { return [second](std::uint32_t s) { return s == second; }; };
+    auto const keptAt = [](std::uint32_t second, float minutes)
+    { return [=](std::uint32_t s) { return s == second ? std::optional<float>(minutes) : std::nullopt; }; };
+    auto const told = [](EmptyRun const& ran)
+    {
+        return Name(ran.end) + " at " + std::to_string(ran.seconds) + " s, reports " + Seconds(ran.reports) +
+               ", waits " + Seconds(ran.waits) + (ran.sound ? "" : ", UNSOUND");
+    };
+    // the clock early, past half its range (a stamp of 0 is "not yet", not "long ago") and across its wrap
+    for (std::uint32_t const base : {5000u, 0x90000000u, 0xFFFFFFFFu - 30000u})
+    {
+        std::string const clock = " [clock " + std::to_string(base) + "]";
+        {
+            // arrived 150 yd out, at the point 10 s later: the first look there reports, once, and with no plan taken
+            // the look time bounds the order as before
+            QuestOrderRun run = EmptyOrder(10.0f);
+            EmptyScript script;
+            script.yards = [](std::uint32_t s) { return s < 10 ? 120.0f : 0.0f; };
+            EmptyRun const ran = EmptyTicks(run, script, 600, base);
+            Check(ran.reports == Reports{10} && ran.end == QuestOrderEnd::Dry && ran.seconds == LOOK_S && ran.sound,
+                  "empty: the first empty look at the node's point reports, once; no plan taken: dry at the look "
+                  "time (" +
+                      told(ran) + ")" + clock);
+        }
+        {
+            // a target found at 20 s ends the emptiness: the next empty look reports again
+            QuestOrderRun run = EmptyOrder(10.0f);
+            EmptyScript script;
+            script.seen = at(20);
+            EmptyRun const ran = EmptyTicks(run, script, 600, base);
+            Check(ran.reports == Reports{0, 22} && ran.end == QuestOrderEnd::Dry && ran.seconds == 20 + LOOK_S &&
+                      ran.sound,
+                  "empty: once per emptiness, again only after a target was found (" + told(ran) + ")" + clock);
+        }
+        {
+            // not empty for another reason: fighting or looting; an order that seeks nothing, at no node, aimed at an
+            // NPC; a point never reached; a candidate awareness leaves
+            QuestOrderRun busy = EmptyOrder(10.0f);
+            EmptyScript busyScript;
+            busyScript.busy = [](std::uint32_t s) { return s < 30; };
+            EmptyRun const busyRan = EmptyTicks(busy, busyScript, 600, base);
+            QuestOrderRun explore = EmptyOrder(10.0f);
+            explore.seeks.clear();
+            QuestOrderRun nowhere = EmptyOrder(10.0f);
+            nowhere.order.node = 0;
+            QuestOrderRun npc = EmptyOrder(10.0f);
+            npc.aimNpc = true;
+            QuestOrderRun far = EmptyOrder(10.0f);
+            EmptyScript farScript;
+            farScript.yards = [](std::uint32_t) { return 40.0f; };
+            std::array<EmptyRun, 4> const never = {EmptyTicks(explore, {}, 600, base),
+                                                   EmptyTicks(nowhere, {}, 600, base), EmptyTicks(npc, {}, 600, base),
+                                                   EmptyTicks(far, farScript, 600, base)};
+            bool const none = std::all_of(
+                never.begin(), never.end(), [](EmptyRun const& ran)
+                { return ran.reports.empty() && ran.end == QuestOrderEnd::Dry && ran.seconds == LOOK_S && ran.sound; });
+            Check(busyRan.reports == Reports{30} && busyRan.sound && none,
+                  "empty: no report while the bot fights or loots, nor from an order that seeks nothing, is at no "
+                  "node, aims at an NPC or never stood at the point: the look time bounds those (busy: " +
+                      told(busyRan) + ")" + clock);
+            QuestOrderRun danger = EmptyOrder(10.0f);
+            EmptyScript dangerScript;
+            dangerScript.left = [](std::uint32_t) { return true; };
+            EmptyRun const dangerRan = EmptyTicks(danger, dangerScript, 600, base);
+            QuestOrderRun leftOnce = EmptyOrder(10.0f);
+            EmptyScript onceScript;
+            onceScript.left = at(0);
+            onceScript.seen = at(10);
+            EmptyRun const onceRan = EmptyTicks(leftOnce, onceScript, 600, base);
+            Check(dangerRan.reports.empty() && dangerRan.end == QuestOrderEnd::Danger && dangerRan.seconds == LOOK_S &&
+                      onceRan.reports == Reports{12} && onceRan.sound,
+                  "empty: a place whose candidates awareness leaves is not empty and ends danger as before; one left "
+                  "before a find does not count in the quiet after it (" +
+                      told(dangerRan) + "; " + told(onceRan) + ")" + clock);
+        }
+        {
+            // the plan taken after the report keeps the order: a paid wait of its priced time, longer or shorter than
+            // the look time, which ends dry; a later plan with the same first stop does not start it anew
+            QuestOrderRun longer = EmptyOrder(10.0f);
+            EmptyScript longScript;
+            longScript.kept = [](std::uint32_t s)
+            { return s == 4 || s == 30 ? std::optional<float>(s == 4 ? 2.0f : 3.0f) : std::nullopt; };
+            EmptyRun const longRan = EmptyTicks(longer, longScript, 600, base);
+            QuestOrderRun shorter = EmptyOrder(10.0f);
+            EmptyScript shortScript;
+            shortScript.kept = keptAt(4, 0.25f);
+            EmptyRun const shortRan = EmptyTicks(shorter, shortScript, 600, base);
+            Check(longRan.waits == Reports{4} && longRan.end == QuestOrderEnd::Dry && longRan.seconds == 4 + 120 &&
+                      longRan.reports == Reports{0} && longRan.sound && shortRan.waits == Reports{4} &&
+                      shortRan.end == QuestOrderEnd::Dry && shortRan.seconds == 20 && shortRan.sound,
+                  "paid wait: the order kept by the report's plan ends dry when its priced time passed, 2 min or 15 "
+                  "s, not at the look time, and a later plan does not restart it (" +
+                      told(longRan) + "; " + told(shortRan) + ")" + clock);
+            QuestOrderRun unpriced = EmptyOrder(10.0f);
+            EmptyScript unpricedScript;
+            unpricedScript.kept = keptAt(4, 0.0f);
+            EmptyRun const unpricedRan = EmptyTicks(unpriced, unpricedScript, 600, base);
+            QuestOrderRun full = EmptyOrder(10.0f);  // a plan that keeps an order which reported nothing
+            EmptyScript fullScript;
+            fullScript.yards = [](std::uint32_t) { return 40.0f; };
+            fullScript.kept = keptAt(4, 2.0f);
+            EmptyRun const fullRan = EmptyTicks(full, fullScript, 600, base);
+            Check(unpricedRan.waits.empty() && unpricedRan.seconds == LOOK_S && fullRan.waits.empty() &&
+                      fullRan.end == QuestOrderEnd::Dry && fullRan.seconds == LOOK_S,
+                  "paid wait: none for an unpriced stay or an order that reported nothing: the look time bounds "
+                  "them (" +
+                      told(unpricedRan) + "; " + told(fullRan) + ")" + clock);
+        }
+        {
+            // a target appearing ends the wait: the order works on by the ordinary rule; the next emptiness is
+            // reported and may be paid for again
+            QuestOrderRun run = EmptyOrder(10.0f);
+            EmptyScript script;
+            script.kept = keptAt(4, 2.0f);
+            script.seen = at(30);
+            EmptyRun const ran = EmptyTicks(run, script, 600, base);
+            QuestOrderRun twice = EmptyOrder(10.0f);
+            EmptyScript twiceScript = script;
+            twiceScript.kept = [](std::uint32_t s)
+            { return s == 4 || s == 34 ? std::optional<float>(s == 4 ? 2.0f : 1.0f) : std::nullopt; };
+            EmptyRun const twiceRan = EmptyTicks(twice, twiceScript, 600, base);
+            Check(ran.reports == Reports{0, 32} && ran.waits == Reports{4} && ran.end == QuestOrderEnd::Dry &&
+                      ran.seconds == 30 + LOOK_S && ran.sound && twiceRan.waits == Reports{4, 34} &&
+                      twiceRan.end == QuestOrderEnd::Dry && twiceRan.seconds == 34 + 60 && twiceRan.sound,
+                  "paid wait: a target appearing ends it, and the next emptiness is reported and paid for anew (" +
+                      told(ran) + "; " + told(twiceRan) + ")" + clock);
+        }
+        {
+            // the report's plan begins elsewhere: replaced at the next tick; the stay's end ends a wait that holds as
+            // its priced time would (dry), also one priced at the whole stay (live: 300 s, the plan 5 s after the
+            // arrival), and a stay that ends after a find ends `time`; a candidate left during the wait names its end
+            // danger
+            QuestOrderRun other = EmptyOrder(10.0f);
+            EmptyScript otherScript;
+            otherScript.replaced = at(4);
+            EmptyRun const otherRan = EmptyTicks(other, otherScript, 600, base);
+            QuestOrderRun late = EmptyOrder(1.5f);
+            EmptyScript lateScript;
+            lateScript.kept = keptAt(4, 2.0f);
+            EmptyRun const lateRan = EmptyTicks(late, lateScript, 600, base);
+            QuestOrderRun whole = EmptyOrder(5.0f);
+            EmptyScript wholeScript;
+            wholeScript.kept = keptAt(4, 5.0f);
+            EmptyRun const wholeRan = EmptyTicks(whole, wholeScript, 600, base);
+            QuestOrderRun found = EmptyOrder(1.5f);
+            EmptyScript foundScript;
+            foundScript.kept = keptAt(4, 2.0f);
+            foundScript.seen = at(40);
+            EmptyRun const foundRan = EmptyTicks(found, foundScript, 600, base);
+            QuestOrderRun risky = EmptyOrder(10.0f);
+            EmptyScript riskyScript;
+            riskyScript.kept = keptAt(4, 2.0f);
+            riskyScript.left = at(50);
+            EmptyRun const riskyRan = EmptyTicks(risky, riskyScript, 600, base);
+            Check(otherRan.end == QuestOrderEnd::Replaced && otherRan.seconds == 6 &&
+                      lateRan.end == QuestOrderEnd::Dry && lateRan.seconds == 90 && lateRan.sound &&
+                      wholeRan.waits == Reports{4} && wholeRan.end == QuestOrderEnd::Dry && wholeRan.seconds == 300 &&
+                      wholeRan.sound && foundRan.end == QuestOrderEnd::Time && foundRan.seconds == 90 &&
+                      riskyRan.end == QuestOrderEnd::Danger && riskyRan.seconds == 4 + 120,
+                  "paid wait: a plan that begins elsewhere ends the order replaced, the stay's time ends a wait paid "
+                  "for late or for the whole stay dry and one that found a target `time`, a candidate awareness left "
+                  "names the wait's end danger (" +
+                      told(otherRan) + "; " + told(lateRan) + "; " + told(wholeRan) + "; " + told(foundRan) + "; " +
+                      told(riskyRan) + ")" + clock);
+        }
+    }
+
+    // Generated: any mix of walks to the point, finds, fights, left candidates and plans. Every order ends within its
+    // stay, every report is sound, and a point never reached reports nothing
+    std::mt19937 rng(seed ^ 0x7F4A7C15u);
+    constexpr int ORDERS = 500;
+    int unsound = 0;
+    int unended = 0;
+    int strayReports = 0;
+    int reported = 0;
+    int waited = 0;
+    std::map<std::string, int> ends;
+    for (int i = 0; i < ORDERS; ++i)
+    {
+        auto const chance = [&rng](std::uint32_t percent) { return rng() % 100 < percent; };
+        constexpr std::uint32_t NEVER = 0xFFFFFFFFu;
+        float const minutes = 1.0f + static_cast<float>(rng() % 11) * 0.5f;
+        std::uint32_t const limit = static_cast<std::uint32_t>(minutes * 60.0f);
+        std::uint32_t const pointAt = chance(10) ? NEVER : rng() % 40;
+        std::uint32_t const seenPercent = std::array<std::uint32_t, 4>{0, 0, 3, 15}[rng() % 4];
+        std::uint32_t const busyPercent = chance(30) ? 20 : 0;
+        std::uint32_t const leftPercent = chance(15) ? 10 : 0;
+        std::uint32_t const planPercent = std::array<std::uint32_t, 3>{0, 5, 30}[rng() % 3];
+        std::vector<std::uint8_t> seen, busy, left, replaced;
+        std::vector<std::optional<float>> kept;
+        for (std::uint32_t s = 0; s <= limit + 10; ++s)
+        {
+            seen.push_back(chance(seenPercent));
+            busy.push_back(chance(busyPercent));
+            left.push_back(chance(leftPercent));
+            bool const plan = chance(planPercent);
+            bool const elsewhere = plan && chance(25);
+            replaced.push_back(elsewhere);
+            kept.push_back(plan && !elsewhere ? std::optional<float>(static_cast<float>(rng() % 13) * 0.5f)
+                                              : std::nullopt);
+        }
+        EmptyScript script;
+        script.yards = [pointAt](std::uint32_t s) { return pointAt == NEVER || s < pointAt ? 60.0f : 0.0f; };
+        script.seen = [&seen](std::uint32_t s) { return seen[s] != 0; };
+        script.busy = [&busy](std::uint32_t s) { return busy[s] != 0; };
+        script.left = [&left](std::uint32_t s) { return left[s] != 0; };
+        script.replaced = [&replaced](std::uint32_t s) { return replaced[s] != 0; };
+        script.kept = [&kept](std::uint32_t s) { return kept[s]; };
+        std::uint32_t const base = std::array<std::uint32_t, 3>{5000u, 0x90000000u, 0xFFFFFFFFu - 30000u}[rng() % 3];
+        QuestOrderRun run = EmptyOrder(minutes);
+        EmptyRun const ran = EmptyTicks(run, script, limit + 10, base);
+        unsound += ran.sound ? 0 : 1;
+        unended += ran.end && ran.seconds <= limit + TICK_MS / 1000 ? 0 : 1;
+        strayReports += pointAt == NEVER && !ran.reports.empty() ? 1 : 0;
+        reported += ran.reports.empty() ? 0 : 1;
+        waited += ran.waits.empty() ? 0 : 1;
+        ++ends[Name(ran.end)];
+    }
+    std::string endText;
+    for (auto const& [name, count] : ends)
+        endText += " " + name + ":" + std::to_string(count);
+    Check(unsound == 0 && unended == 0 && strayReports == 0 && reported > ORDERS / 4 && waited > ORDERS / 20 &&
+              ends["dry"] > 0 && ends["time"] > 0 && ends["replaced"] > 0,
+          "empty, " + std::to_string(ORDERS) +
+              " generated orders: every report is by a look at the point that found "
+              "nothing for no other reason, every wait ends (" +
+              std::to_string(unsound) + " unsound, " + std::to_string(unended) + " unended, " +
+              std::to_string(strayReports) + " reports off the point; " + std::to_string(reported) + " reported, " +
+              std::to_string(waited) + " waited; ends" + endText + ")");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -3525,6 +3857,7 @@ int main(int argc, char** argv)
     SitOut();
     ArrivalAndAim();
     PickByWorth();
+    SeenEmpty(seed);
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

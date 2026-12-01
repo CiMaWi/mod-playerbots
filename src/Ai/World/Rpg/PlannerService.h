@@ -113,6 +113,12 @@ void SituationChanged(PlayerbotAI* botAI);
 // due, so a hand-in at hand is weighed at once, and a job out from before the completion is not used. The first plan
 // taken after it meets a working field order by the ordinary rule (GoalApply::RefreshRoute). O(1)
 void QuestTurnedReady(PlayerbotAI* botAI);
+// Questing-3 QT30 (QT.12, QT.19): the executor's look saw the node of its field order empty
+// (QuestFieldExec::SeesEmpty). The bot's node memory keeps the time (GoalApply::NoteEmpty), a snapshot is due as
+// after a completion, and the first plan taken after it decides at once (GoalApply::RefreshRoute): one that begins
+// with this order keeps it as a wait paid for (GoalApply::KeptMinutes), any other ends it replaced. Only for the
+// route's running order: false for any other (a test's order), which the look time bounds as before. O(1)
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order);
 // Questing WQ31 (WQ.40): a bot on an order accepted a quest at a giver (accepted) or searched the givers in reach
 // (giverStillOffers: one still offers something). Once its round of pickups is due (QuestLog::PlanDue: no giver offers
 // more, or 30 s after the round's first accept) the situation changed. Nothing for a bot the planner does not own. O(1)
@@ -179,8 +185,9 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
 // failed order's, with the cause `dry`, `danger` or `unreached`, as that order's own end would (GoalApply::FailOfEnd,
-// RememberOrder: the same GoalStalled row), and a plan out from before it is not used. The bot's map thread, after a
-// release in the same order (a release forgets every memory: GoalApply::Release). False: no such cause, or node 0
+// RememberOrder: the same GoalStalled row), or as seen empty now (`empty`, QT30: GoalApply::NoteEmpty, no row), and a
+// plan out from before it is not used. The bot's map thread, after a release in the same order (a release forgets
+// every memory: GoalApply::Release). False: no such cause, or node 0
 bool IsRememberCause(std::string_view cause);
 bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause);
 

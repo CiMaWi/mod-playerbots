@@ -1242,9 +1242,11 @@ public:
         return true;
     }
 
-    // `playerbots route remember <bot> <node> dry|danger|unreached` (tests, questing-3 QT25b): the bot's planner
+    // `playerbots route remember <bot> <node> dry|danger|unreached|empty` (tests, questing-3 QT25b): the bot's planner
     // remembers that travel-graph node as a failed route order's, with that cause, for `Planner.BlockMinutes` or until
-    // its quest log changes, and writes the GoalStalled row that order's own end writes (Planner::RememberNode). A
+    // its quest log changes, and writes the GoalStalled row that order's own end writes (Planner::RememberNode).
+    // `empty` (QT30): as seen empty now, which keeps the bot from nothing and writes no row: its route prices the node
+    // by what has respawned since. A
     // release forgets every memory: post it after `route release` (posted before the bot's update, both are one order
     // and the memory is applied after the release). The log line is [Route] <bot> remember node <node> <cause>: applied
     static bool HandleRouteRememberCommand(ChatHandler* handler, PlayerIdentifier target, uint32 node,
@@ -1255,7 +1257,7 @@ public:
             return false;
         if (!node || !Planner::IsRememberCause(cause))
         {
-            handler->SendErrorMessage("Usage: .playerbots route remember <bot> <node > 0> dry|danger|unreached");
+            handler->SendErrorMessage("Usage: .playerbots route remember <bot> <node > 0> dry|danger|unreached|empty");
             return false;
         }
         TravelOrder order;

@@ -26,6 +26,7 @@
 #include "NodeTargets.h"
 #include "QuestCircuit.h"
 #include "QuestFields.h"
+#include "QuestOrderTypes.h"
 #include "QuestRoute.h"
 #include "RouteRules.h"
 #include "TravelGraph.h"
@@ -108,13 +109,6 @@ struct Meter
     }
 
     std::uint64_t Micros(Part part) const { return nanos[part] / 1000; }
-};
-
-// A node the bot saw empty (questing-3 QT28, QT.12): none of its spawns stood, so many seconds before the route begins
-struct EmptiedNode
-{
-    std::uint32_t node{0};
-    float seconds{0.0f};
 };
 
 // What the offers are asked for: the route's map, the bot for awareness's ground, and the stay

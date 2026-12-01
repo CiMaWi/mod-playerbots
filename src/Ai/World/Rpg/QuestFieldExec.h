@@ -43,7 +43,9 @@ namespace Planner
 {
 namespace QuestFieldExec
 {
-constexpr std::uint32_t LOOK_MS = 60 * 1000;  // at the place this long with no candidate and no credit: dry
+// At the place this long with no candidate and no credit: dry. Since questing-3 QT30 it is the bound, not the rule: a
+// node seen empty asks the planner at once (SeesEmpty)
+constexpr std::uint32_t LOOK_MS = 60 * 1000;
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
                                               // stay: the order ends `time` (every order ends)
 constexpr float MAX_MINUTES = 24.0f * 60.0f;  // a stay or walk longer than this counts as this long
@@ -462,14 +464,89 @@ inline bool HandInOpen(QuestOrder const& order, std::span<QuestOrderOpen const> 
 // ends the order by a word that bounds its return (a failure row: the quest's second give-up ends its need)
 inline std::uint32_t NpcSlackMs(QuestOrder const& order) { return order.word == QuestOrderWord::HandIn ? LOOK_MS : 0; }
 
+// The quiet at the place: since the arrival or the last find, the later of them
+inline std::uint32_t QuietMs(QuestOrderRun const& run, std::uint32_t now)
+{
+    std::uint32_t const atPlace = now - run.arrivedAt;
+    return run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
+}
+
+// Questing-2 QS16a: awareness left a candidate since the quiet began, so the place is not empty: it holds targets
+// the bot does not take
+inline bool LeftInQuiet(QuestOrderRun const& run, std::uint32_t now)
+{
+    return run.lastLeft && now - run.lastLeft <= QuietMs(run, now);
+}
+
+// Questing-3 QT30 (QT.12, QT.19): an arrived field order whose look found no target of an open need reports its
+// node as seen empty, and the planner is asked at once (Planner::NodeSeenEmpty) instead of after the look time.
+// EmptyHolds: the node was reported and nothing was found since (a candidate taken, a credit, a take, a hand-in:
+// lastFound), so it is not reported again; one report per emptiness
+inline bool EmptyHolds(QuestOrderRun const& run)
+{
+    return run.emptyAt && Later(run.lastFound, run.emptyAt) == run.emptyAt;
+}
+
+// Whether a look that found nothing saw the node empty (yards: the bot's distance to its aim; busy: it fights or has
+// loot to take). Only a look that covers the node says so: the bot stands at the node's point, where it sees the
+// node's reach (the arrival is 50 yd beyond the reach, farther than a look sees). And only when nothing else explains
+// the look: an order that seeks nothing (explore needs), one aimed at an NPC, one at no node and a way are never
+// empty, a candidate awareness left since the quiet began is a target (the look time's end names it danger), and a
+// bot that fights or loots has not looked around yet
+inline bool SeesEmpty(QuestOrderRun const& run, float yards, std::uint32_t now, bool busy)
+{
+    QuestOrder const& order = run.order;
+    if (order.word != QuestOrderWord::Field || !order.node || run.aimNpc || run.seeks.empty())
+        return false;
+    if (!run.pointAt || yards > POINT_YARDS || busy || EmptyHolds(run))
+        return false;
+    return !LeftInQuiet(run, now);
+}
+
+// The report: a new emptiness, which no wait is paid for yet
+inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
+{
+    run.emptyAt = Stamp(now);
+    run.paidSince = 0;
+    run.paidMs = 0;
+}
+
+// QT30: the plan taken after the report begins with this very order (GoalApply::KeptMinutes), so the planner chose
+// the wait for its respawns over every other stop, for the time it priced the stay at. The wait begins once per
+// emptiness: a later plan with the same first stop does not start it anew, and a find ended the emptiness and with it
+// the wait. An unpriced stay (0 minutes) begins none: the look time bounds it. True: the wait began now
+inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMinutes)
+{
+    if (!EmptyHolds(run) || run.paidSince || !(pricedMinutes > 0.0f))
+        return false;
+    run.paidSince = Stamp(now);
+    run.paidMs = MinutesMs(pricedMinutes);
+    return true;
+}
+
+inline bool PaidWait(QuestOrderRun const& run) { return run.paidSince && EmptyHolds(run); }
+
+// The end of a quiet that lasted its bound: no_ender while an expected hand-in is open (WQ19b), else danger when a
+// candidate was left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it
+// leaves; one taken is a find and starts the quiet again), else dry
+inline QuestOrderEnd QuietEnd(QuestOrderRun const& run, std::uint32_t now)
+{
+    if (HandInOpen(run.order, run.open))
+        return QuestOrderEnd::NoEnder;
+    return LeftInQuiet(run, now) ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
+}
+
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its
 // place once it holds no target, WQ20b); then the stay (from the arrival; without one, twice the planned walk plus the
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
 // that earns on the way or still closes on its aim is working, not stuck; the counts are finite and each new best is
-// CLOSER_YARDS nearer, so every order ends, one bound after it last counted or came nearer); then the look time
-// without a find at the place: no_ender while an expected hand-in is open (WQ19b), else danger when a candidate was
-// left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it leaves; one
-// taken is a find and starts the quiet again), else dry
+// CLOSER_YARDS nearer, so every order ends, one bound after it last counted or came nearer); then the quiet at the
+// place (QuietEnd). A wait the planner paid for (questing-3 QT30, BeginPaidWait) is quiet for its priced time, which
+// may be longer or shorter than the look time, and ends dry then: the one wait whose dry end says the place does not
+// give what the plan priced. Every other quiet ends after the look time, the bound for an order no plan answered. The
+// stay stands before both, and ends a wait that still holds as the wait's own end does (QuietEnd), not `time`: a price
+// may reach the whole stay and the wait begins after the arrival, and only that end writes the dry memory that keeps
+// the price from sending the bot back for ever (QT30 review). A stay that ends with a target or after a find is `time`
 inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t now, bool finding)
 {
     if (run.replaced)
@@ -498,15 +575,12 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     bool const atNpc = order.word == QuestOrderWord::HandIn;
     std::uint32_t const stayed = atNpc && run.lastCount ? std::min(atPlace, now - run.lastCount) : atPlace;
     if (stayed >= MinutesMs(order.minutes) + NpcSlackMs(order))
-        return QuestOrderEnd::Time;
-    std::uint32_t const quiet = run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
-    if (!finding && quiet >= LOOK_MS)
-    {
-        if (HandInOpen(order, run.open))
-            return QuestOrderEnd::NoEnder;
-        return run.lastLeft && now - run.lastLeft <= quiet ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
-    }
-    return std::nullopt;
+        return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
+    if (finding)
+        return std::nullopt;
+    if (PaidWait(run))
+        return now - run.paidSince >= run.paidMs ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
+    return QuietMs(run, now) >= LOOK_MS ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
 }
 
 // Questing-3 QT29 (QT.15): whether a field order is working, asked each time a plan is taken: it holds a target, or

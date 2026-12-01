@@ -774,6 +774,115 @@ void RouteRules()
     }
 }
 
+// Questing-3 QT30 (QT.12, QT.19): the node memory's "seen empty", which only ages and keeps the bot from nothing, and
+// the plan that answers the report: kept as a wait at the new plan's price, or replaced
+void SeenEmpty()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint64_t LOG1 = 12;
+    using Word = QuestOrderWord;
+    using Emptied = std::vector<EmptiedNode>;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    auto const sameAs = [](RouteNext const& next, QuestOrder const& order)
+    { return next.step == RouteStep::Order && next.order && SameOrder(*next.order, order); };
+    QuestOrder a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    a.pricedMinutes = 1.0f;
+    QuestOrder const b = OrderAt(5, 0, Word::HandIn, {{2, ORDER_HAND_IN, 1}});
+    QuestOrder const c = OrderAt(9, 9, Word::Field, {{4, 0, 5}});
+    auto const running = [&](std::vector<QuestOrder> orders)
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf(std::move(orders)), 1000);
+        NextOrder(goals, anyOpen, {});
+        return goals;
+    };
+
+    // the clock early, past half its range and across its wrap
+    for (std::uint32_t const start : {1000000u, 0x90000000u, 0xFFFFFFFFu - 1000u})
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({a, b}), 1000);
+        NoteEmpty(goals, a.node, start);
+        NoteEmpty(goals, 0, start);  // no node: nothing
+        NodeMemory const fresh = RememberedNodes(goals, LOG0, start, BLOCK_MS);
+        NodeMemory const aged = RememberedNodes(goals, LOG0, start + 90 * 1000, BLOCK_MS);
+        NodeMemory const old = RememberedNodes(goals, LOG1, start + 10 * BLOCK_MS, BLOCK_MS);
+        Check(fresh.emptied == Emptied{{a.node, 0.0f}} && aged.emptied == Emptied{{a.node, 90.0f}} &&
+                  old.emptied == Emptied{{a.node, 6000.0f}},
+              "empty: a node seen empty is remembered with the seconds since, which only grow: past the block time "
+              "and at another log too, across the clock's wrap (mutant: the memory is a block)");
+        bool const noBlock = fresh.dry.empty() && fresh.shut.empty() && !goals.stalled && !goals.stallRow &&
+                             !Remembered(fresh, a) && MayStart(goals, OrderBlockKey(a), LOG0, start, BLOCK_MS);
+        bool const given = sameAs(NextOrder(goals, anyOpen, fresh), a);
+        Check(noBlock && given,
+              "empty: it blocks nothing and writes no row: the node's field order is still given (mutant: a node "
+              "seen empty is passed over)");
+        // a dry end at the node: the dry memory closes its field work for the block time, the emptiness stays beside
+        bool const dryNew = EndRouteOrder(goals, a, QuestOrderEnd::Dry, LOG0, start + 1000, BLOCK_MS);
+        NodeMemory const both = RememberedNodes(goals, LOG0, start + 2000, BLOCK_MS);
+        LiftStalls(goals, LOG1);
+        NodeMemory const lifted = RememberedNodes(goals, LOG1, start + 2000, BLOCK_MS);
+        NoteEmpty(goals, a.node, start + 5000);
+        NodeMemory const again = RememberedNodes(goals, LOG1, start + 6000, BLOCK_MS);
+        Check(dryNew && both.dry == std::vector<std::uint32_t>{a.node} && both.emptied == Emptied{{a.node, 2.0f}} &&
+                  Remembered(both, a) && lifted.dry.empty() && lifted.emptied == Emptied{{a.node, 2.0f}} &&
+                  again.emptied == Emptied{{a.node, 1.0f}},
+              "empty: a dry end at the node closes its field work beside it, a changed log lifts the dry memory and "
+              "not the emptiness, and a node seen empty again counts from the newer look");
+        for (std::uint32_t i = 0; i < MAX_EMPTIED + 2; ++i)
+            NoteEmpty(goals, 100 - i, start + 10000 + i);
+        NodeMemory const many = RememberedNodes(goals, LOG0, start + 20000, BLOCK_MS);
+        bool const sorted = std::is_sorted(many.emptied.begin(), many.emptied.end(),
+                                           [](EmptiedNode const& x, EmptiedNode const& y) { return x.node < y.node; });
+        bool const newest = many.emptied.size() == MAX_EMPTIED &&
+                            many.emptied.front().node == 100 - (MAX_EMPTIED + 1) && many.emptied.back().node == 100 - 2;
+        Release(goals);
+        Check(sorted && newest && RememberedNodes(goals, LOG0, start + 20000, BLOCK_MS) == NodeMemory{},
+              "empty: at most MAX_EMPTIED nodes, the newest, listed by node; a test's release forgets them");
+    }
+
+    {
+        // the report's plan (the order found a target lately, then saw its node empty)
+        OrderAtPlan const report{true, true};
+        QuestOrder priced = a;
+        priced.pricedMinutes = 2.5f;
+        BotGoals wait = running({a, b});
+        NoteEmpty(wait, a.node, 1500);
+        TakePlan(wait, RouteOf({priced, c}), 2000, report);
+        bool const kept = !OrderReplaced(wait) && IsRouteOrder(wait, a) && KeptMinutes(wait) == 2.5f;
+        BotGoals leave = running({a, b});
+        TakePlan(leave, RouteOf({c, b}), 2000, report);
+        bool const left = OrderReplaced(leave) && !KeptMinutes(leave);
+        QuestOrder handIn = priced;
+        handIn.word = Word::HandIn;
+        BotGoals other = running({a, b});
+        TakePlan(other, RouteOf({handIn, c}), 2000, report);
+        bool const otherWord = OrderReplaced(other) && !KeptMinutes(other);
+        BotGoals idle;
+        TakePlan(idle, RouteOf({priced, c}), 1000, report);
+        BotGoals none = running({a, b});
+        TakePlan(none, RouteOf({}), 2000, report);
+        Check(kept && left && otherWord && !KeptMinutes(idle) && !KeptMinutes(none),
+              "empty: the plan taken after the report keeps the order when it begins with it, at the new plan's "
+              "priced stay, and replaces it when it begins elsewhere, a working order too (mutant: the report's plan "
+              "waits behind a working order, or the wait takes the old price)");
+        // the wait's ends: dry writes the dry memory and the route goes on; the stay's time writes none
+        bool const dryNew = EndRouteOrder(wait, a, QuestOrderEnd::Dry, LOG0, 152000, BLOCK_MS);
+        NodeMemory const after = RememberedNodes(wait, LOG0, 152000, BLOCK_MS);
+        bool const goesOn = sameAs(NextOrder(wait, anyOpen, after), c);
+        BotGoals timed = running({a, b});
+        NoteEmpty(timed, a.node, 1500);
+        TakePlan(timed, RouteOf({priced, c}), 2000, report);
+        bool const timeNew = EndRouteOrder(timed, a, QuestOrderEnd::Time, LOG0, 302000, BLOCK_MS);
+        NodeMemory const afterTime = RememberedNodes(timed, LOG0, 302000, BLOCK_MS);
+        Check(dryNew && after.dry == std::vector<std::uint32_t>{a.node} && after.emptied.size() == 1 && goesOn &&
+                  !timeNew && afterTime.dry.empty() && afterTime.emptied.size() == 1,
+              "empty: a paid wait that ends dry remembers its node as dry and the route's next order follows; one "
+              "the stay's time ends remembers nothing new");
+    }
+}
+
 // Questing WQ18b: the rules the service walks a bot through its route with: the order at each start of the route's
 // executor (NextOrder), the executor's own end of an order (EndRouteOrder), the remembered node's row
 void RouteSwitch()
@@ -1343,6 +1452,7 @@ int main()
     SquareKeys();
     RouteRules();
     RouteSwitch();
+    SeenEmpty();
     RouteInPlace();
     GrindRules();
     // The pinned table of who the planner leads (questing WQ6e, WQ.39): every bot that keeps its possessions and

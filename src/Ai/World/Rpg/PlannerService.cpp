@@ -1008,7 +1008,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     // Questing-3 QT29: the running order as this plan finds it. A plan taken answers the bot's state version, so the
-    // first one after a completion was asked after it (QuestTurnedReady moves the version on)
+    // first one after a completion or a node seen empty was asked after it (QuestTurnedReady and NodeSeenEmpty move
+    // the version on)
     GoalApply::OrderAtPlan at;
     at.working = goals.route.running && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
     at.readyAsked = std::exchange(botAI->planner.readyAsked, false);
@@ -1027,6 +1028,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         NewRpgInternal::MarkOrderReplaced(botAI, *goals.route.running, replaced);
         if (replaced && !wasReplaced)
             LogRouteGoal(bot, answer->plan->ranked);
+        // Questing-3 QT30: a route that begins with the running order keeps it; where that order had reported its
+        // node as seen empty, it waits there for the time this plan prices the stay at
+        if (std::optional<float> const minutes = GoalApply::KeptMinutes(goals))
+            NewRpgInternal::MarkOrderWaits(botAI, *goals.route.running, *minutes);
     }
     // A wanted material only creatures too far above the bot give (professions WR20c): one skip row per change
     Goals::GoalPlan const& taken = *answer->plan;
@@ -2023,6 +2028,8 @@ constexpr std::array<RememberEnd, 3> REMEMBER_ENDS{{{"dry", QuestOrderEnd::Dry, 
                                                     {"danger", QuestOrderEnd::Danger, true},
                                                     {"unreached", QuestOrderEnd::Time, false}}};
 
+constexpr std::string_view REMEMBER_EMPTY = "empty";  // questing-3 QT30: seen empty now, which no order's end says
+
 RememberEnd const* RememberEndOf(std::string_view cause)
 {
     auto const found = std::find_if(REMEMBER_ENDS.begin(), REMEMBER_ENDS.end(),
@@ -2031,20 +2038,22 @@ RememberEnd const* RememberEndOf(std::string_view cause)
 }
 }  // namespace
 
-bool IsRememberCause(std::string_view cause) { return RememberEndOf(cause) != nullptr; }
+bool IsRememberCause(std::string_view cause) { return cause == REMEMBER_EMPTY || RememberEndOf(cause) != nullptr; }
 
 bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause)
 {
     RememberEnd const* const row = RememberEndOf(cause);
     Player* const bot = botAI->GetBot();
-    if (!row || !node || !bot)
+    if (!IsRememberCause(cause) || !node || !bot)
         return false;
     GoalApply::BotGoals& goals = GoalsOf(botAI, bot);
     QuestOrder order;
     order.node = node;
-    if (GoalApply::RememberOrder(goals, order, GoalApply::FailOfEnd(row->end, row->reached),
-                                 StatusEnd::Outcome::TimedOut, QuestOrderEndName(row->end), LogNow(bot), getMSTime(),
-                                 BlockMs()))
+    if (!row)
+        GoalApply::NoteEmpty(goals, node, getMSTime());
+    else if (GoalApply::RememberOrder(goals, order, GoalApply::FailOfEnd(row->end, row->reached),
+                                      StatusEnd::Outcome::TimedOut, QuestOrderEndName(row->end), LogNow(bot),
+                                      getMSTime(), BlockMs()))
         NoteStalled(bot, goals);
     ++botAI->planner.stateVersion;
     botAI->planner.AskPlan(ASK_OTHER);
@@ -2062,6 +2071,18 @@ void QuestTurnedReady(PlayerbotAI* botAI)
     ++state.stateVersion;  // a job out from before the completion would answer the log without it
     state.AskPlan(ASK_OTHER);
     state.readyAsked = true;
+}
+
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
+{
+    Planner::BotState& state = botAI->planner;
+    if (!state.goals || !GoalApply::IsRouteOrder(*state.goals, order))
+        return false;
+    GoalApply::NoteEmpty(*state.goals, order.node, getMSTime());
+    ++state.stateVersion;  // a job out from before the look would price the node as full
+    state.AskPlan(ASK_OTHER);
+    state.readyAsked = true;
+    return true;
 }
 
 void SituationChanged(PlayerbotAI* botAI)

@@ -108,6 +108,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     NodeMemory remembered = situation.remembered;
     std::sort(remembered.dry.begin(), remembered.dry.end());
     std::sort(remembered.shut.begin(), remembered.shut.end());
+    std::sort(remembered.emptied.begin(), remembered.emptied.end(),
+              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
 
     NodeRoute::Ask ask;
     ask.mapId = bot.position.map;
@@ -122,6 +124,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.givenUp = situation.givenUpQuests;
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
+    ask.emptiedNodes = remembered.emptied;
     ask.pricing = pricing;
     ask.meter = meter;
     ask.maxStops = depth.maxStops;

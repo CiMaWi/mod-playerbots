@@ -69,7 +69,8 @@ struct BotState
     bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
-    // Questing-3 QT29 (QT.15): a quest turned complete on an order and no plan was taken since (QuestTurnedReady)
+    // Questing-3 QT29 (QT.15): a quest turned complete on an order (QuestTurnedReady), or the order reported its
+    // node as seen empty (QT30, NodeSeenEmpty), and no plan was taken since
     bool readyAsked{false};
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread

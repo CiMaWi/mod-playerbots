@@ -178,13 +178,24 @@ inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
     return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
 }
 
+// A node the bot saw empty (questing-3 QT28, QT.12): none of its spawns stood, so many seconds before the route begins
+struct EmptiedNode
+{
+    std::uint32_t node{0};
+    float seconds{0.0f};
+
+    bool operator==(EmptiedNode const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
-// No node beside them is touched
+// No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
+// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes)
 struct NodeMemory
 {
     std::vector<std::uint32_t> dry;
     std::vector<std::uint32_t> shut;
+    std::vector<EmptiedNode> emptied;
 
     bool operator==(NodeMemory const& other) const = default;
 };
@@ -265,6 +276,12 @@ struct QuestOrderRun
     std::uint32_t pointAt{0};
     // Questing-3 QT29: the last held target off the order's place whose row was written (QuestFieldExec::OffPlace)
     std::uint64_t offPlace{0};
+    // Questing-3 QT30 (QT.12): when the order last reported its node as seen empty (QuestFieldExec::ReportEmpty; a
+    // find after it ends that emptiness), and the wait the planner then paid for: its start and its priced length
+    // (BeginPaidWait)
+    std::uint32_t emptyAt{0};
+    std::uint32_t paidSince{0};
+    std::uint32_t paidMs{0};
 };
 }  // namespace Planner
 

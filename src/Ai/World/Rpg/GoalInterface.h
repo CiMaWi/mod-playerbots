@@ -708,6 +708,15 @@ struct Stalled
     std::vector<Block> blocks;  // oldest first
 };
 
+// Questing-3 QT30 (QT.12, QT.19): a node the bot saw empty and when (NoteEmpty). Times as a block's
+struct EmptySeen
+{
+    std::uint32_t node{0};
+    std::uint32_t sinceMs{0};
+};
+
+constexpr std::size_t MAX_EMPTIED = 8;
+
 // A block still holds at nowMs
 inline bool BlockHolds(Block const& block, std::uint32_t nowMs, std::uint32_t blockMs)
 {
@@ -849,6 +858,7 @@ struct BotGoals
     InPlaceEnds inPlace;                                 // route orders ended in place, across goals (EndInPlace)
     Run run;                                             // the current goal's run (the stall rule)
     std::optional<Stalled> stalled;                      // keys blocked: no progress, or a refused start
+    std::vector<EmptySeen> emptied;                      // nodes seen empty, oldest first (NoteEmpty)
     bool circuitLogged{false};                           // this plan's circuit rows are written
     std::uint32_t dangerLoggedMs{0};                     // the last quest_field danger rows (QS16b, once a minute)
     bool inFallback{false};                              // the status is the idle step's fallback (NoteFallback)
@@ -939,8 +949,10 @@ struct PlanView
 // What the service knows of the running order when a plan is taken (questing-3 QT29; QT.12, QT.15)
 struct OrderAtPlan
 {
-    bool working{false};     // a field order that holds a target or found one lately (QuestFieldExec::Working)
-    bool readyAsked{false};  // the first plan since a quest of the log turned complete on an order
+    bool working{false};  // a field order that holds a target or found one lately (QuestFieldExec::Working)
+    // The first plan since a quest of the log turned complete on an order, or since the order reported its node as
+    // seen empty (questing-3 QT30)
+    bool readyAsked{false};
 };
 
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
@@ -949,7 +961,8 @@ struct OrderAtPlan
 // order is the new route's first, and the running order is replaced (the executor ends it by that word), unless it is
 // a working field order (QT29): that one goes on to its own end, which every order has, and the new route waits behind
 // it. The first plan after a quest turned complete is not kept waiting (QT.15: its hand-in at hand is weighed at
-// once). Each plan taken judges anew
+// once), nor is the first one after the order reported its node as seen empty (QT30, QT.12: that plan decides between
+// waiting there, KeptMinutes, and another stop). Each plan taken judges anew
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const same =
@@ -1040,11 +1053,32 @@ inline bool BlockKey(BotGoals& goals, std::uint64_t key, std::uint64_t log, std:
     return !held;
 }
 
+// Questing-3 QT30 (QT.12, QT.19): the bot saw a node empty at nowMs (the executor's look at the node's point found no
+// target it may take, QuestFieldExec::SeesEmpty). The memory keeps the time and nothing else: it only ages, so the
+// route prices the node by what has respawned since (RememberedNodes), and it keeps the bot from nothing. A node seen
+// empty again counts from the newer look; of more than MAX_EMPTIED nodes the oldest goes. No change of the log lifts
+// it: the place is as empty for any log
+inline void NoteEmpty(BotGoals& goals, std::uint32_t node, std::uint32_t nowMs)
+{
+    if (!node)
+        return;
+    std::erase_if(goals.emptied, [node](EmptySeen const& seen) { return seen.node == node; });
+    if (goals.emptied.size() >= MAX_EMPTIED)
+        goals.emptied.erase(goals.emptied.begin());
+    goals.emptied.push_back({node, nowMs});
+}
+
 // The nodes the bot's failed orders keep it from now (Situation::remembered, AdvanceRoute): those remembered at this
-// log within the block time, by their cause. A changed log frees them, as it lifts every stall
+// log within the block time, by their cause. A changed log frees them, as it lifts every stall. With them the nodes
+// seen empty and the seconds since (QT30), at any log
 inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
 {
+    constexpr float MS_PER_SECOND = 1000.0f;
     NodeMemory memory;
+    for (EmptySeen const& seen : goals.emptied)
+        memory.emptied.push_back({seen.node, static_cast<float>(nowMs - seen.sinceMs) / MS_PER_SECOND});
+    std::sort(memory.emptied.begin(), memory.emptied.end(),
+              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
     if (!goals.stalled || goals.stalled->log != log)
         return memory;
     for (Block const& block : goals.stalled->blocks)
@@ -1258,6 +1292,18 @@ inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 // it (RefreshRoute). The service tells the executor at each plan taken (QuestOrderRun::replaced), in both directions:
 // a later plan that begins with the running order again lets it go on
 inline bool OrderReplaced(BotGoals const& goals) { return goals.route.running && goals.route.replaced; }
+
+// Questing-3 QT30 (QT.12): the stay the newest plan prices its first order at, when that order is the running one
+// (RefreshRoute lets it go on). Where the order had reported its node as seen empty, the planner chose the wait
+// there, and this is the time it pays for (QuestFieldExec::BeginPaidWait): the new plan's price, not the one the
+// order started with. None: no running order, or a plan that begins elsewhere
+inline std::optional<float> KeptMinutes(BotGoals const& goals)
+{
+    if (!goals.route.running || !goals.plan || goals.plan->route.orders.empty())
+        return std::nullopt;
+    QuestOrder const& first = goals.plan->route.orders.front();
+    return SameOrder(first, *goals.route.running) ? std::optional<float>(first.pricedMinutes) : std::nullopt;
+}
 
 // A goal (no interlude) starts: its run and its circuit progress start anew
 inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint64_t xp = 0, bool xpCounts = false)
@@ -1494,11 +1540,13 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
 // released bot away from its fixture). A quest goal under a kept noquest is one such goal; the plans offer it none
 // (Goals::Situation::questsHeld). The bridge's goal stays. The stall list and the count of route orders ended in
 // place (EndInPlace) go too, also when no goal ended: a start
-// refused before the hold (a bot logged in flying) left nothing in the slot but its block. True when a goal ended
+// refused before the hold (a bot logged in flying) left nothing in the slot but its block. The nodes seen empty are
+// forgotten with the stalls. True when a goal ended
 inline bool Release(BotGoals& goals)
 {
     goals.planUsed = true;
     goals.stalled.reset();
+    goals.emptied.clear();
     goals.inPlace = {};
     if (!goals.slot.Cancel(Source::Planner))
         return false;

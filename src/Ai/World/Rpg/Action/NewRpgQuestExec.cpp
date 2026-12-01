@@ -455,6 +455,29 @@ bool NewRpgDoQuestAction::OnOrder(NewRpgInfo::DoQuest const& data, WorldObject c
                                             target->GetPositionX(), target->GetPositionY());
 }
 
+namespace
+{
+// Questing-3 QT30 (QT.12): a look that found no target. Where it saw the order's node empty
+// (QuestFieldExec::SeesEmpty; the loot value is read only for a look that would report), the node is reported once
+// per emptiness: the planner remembers it and is asked at once (Planner::NodeSeenEmpty), with one `seen_empty`
+// decision row
+void NoteEmptyLook(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest& data, float yards)
+{
+    Planner::QuestOrderRun& run = *data.order;
+    uint32 const now = getMSTime();
+    if (!Planner::QuestFieldExec::SeesEmpty(run, yards, now, bot->IsInCombat()) ||
+        botAI->GetAiObjectContext()->GetValue<bool>("has available loot")->Get())
+        return;
+    uint32 const quiet = Planner::QuestFieldExec::QuietMs(run, now);
+    Planner::QuestFieldExec::ReportEmpty(run, now);
+    if (!Planner::NodeSeenEmpty(botAI, run.order))
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "seen_empty",
+                       Planner::QuestOrderWordName(run.order.word), static_cast<float>(run.order.node),
+                       {{"yards", yards}, {"quiet_s", quiet / static_cast<float>(IN_MILLISECONDS)}}, data.questId);
+}
+}  // namespace
+
 bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
@@ -523,9 +546,11 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             }
             return true;
         }
+        NoteEmptyLook(botAI, bot, data, yards);
     }
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
-    // the user, 2026-11-28), and the order's dry end gives the choice back to the planner
+    // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
+    // back to it where no plan answered or the wait it paid for brought nothing
     if (Planner::QuestFieldExec::StepOf(false, yards) == OrderStep::ToAim)
         return WalkOn(data, data.pos, yards, false, 0, Planner::QuestFieldExec::POINT_YARDS);
     if (data.walkDest != WorldPosition())

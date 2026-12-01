@@ -2380,7 +2380,7 @@ void SeenEmpty()
               Near(open.stops[1].order.pricedMinutes, 2.0),
           "seen empty: nothing seen, the far node's four kills are two minutes' work: " + RouteText(open));
 
-    std::vector<NodeRoute::EmptiedNode> const justNow = {{2, 0.0f}};
+    std::vector<EmptiedNode> const justNow = {{2, 0.0f}};
     NodeRoute::Ask seen = f.ask;
     seen.emptiedNodes = justNow;
     NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(seen));
@@ -2397,7 +2397,7 @@ void SeenEmpty()
           "offer is each search's own (mutant: the first search's offer kept as fresh): " +
               RouteText(waited));
 
-    std::vector<NodeRoute::EmptiedNode> const longAgo = {{2, 240.0f}};
+    std::vector<EmptiedNode> const longAgo = {{2, 240.0f}};
     NodeRoute::Ask old = f.ask;
     old.emptiedNodes = longAgo;
     Check(RouteText(RouteOf(f.world, f.index, f.needs, old)) == RouteText(open),

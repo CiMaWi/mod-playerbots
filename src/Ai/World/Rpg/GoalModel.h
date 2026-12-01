@@ -525,7 +525,8 @@ struct Situation
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
-    NodeMemory remembered;            // the nodes the bot's failed orders keep it from (GoalApply::RememberedNodes)
+    // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
+    NodeMemory remembered;
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests

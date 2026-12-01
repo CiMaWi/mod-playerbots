@@ -1316,6 +1316,22 @@ void NewRpgInternal::MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder c
         doing->order->replaced = replaced;
 }
 
+void NewRpgInternal::MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes)
+{
+    auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!doing || !doing->order || !Planner::SameOrder(doing->order->order, order))
+        return;
+    Planner::QuestOrderRun& run = *doing->order;
+    uint32 const now = getMSTime();
+    if (!Planner::QuestFieldExec::BeginPaidWait(run, now, pricedMinutes))
+        return;
+    WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::QuestField, "paid_wait",
+                       Planner::QuestOrderWordName(run.order.word), static_cast<float>(run.order.node),
+                       {{"priced_s", run.paidMs / static_cast<float>(IN_MILLISECONDS)},
+                        {"empty_s", (now - run.emptyAt) / static_cast<float>(IN_MILLISECONDS)}},
+                       doing->questId);
+}
+
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)
 {
     auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
