@@ -1707,10 +1707,13 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
             player->GetName(), i + 1, QuestOrderWordName(one.word), one.node, one.worthAtCommon, compared.commonMinutes,
             one.worth, one.minutes, one.stops, one.taken ? " (taken)" : "");
     }
-    // QT24: the first step's best choices in value order, and the first stop when it ranks below them; a quest's share
-    // of a choice's worth by its terms: XP (with the class bonus) and money at the colour's share, the item, the
-    // follow-up
+    // QT24: the first step's best choices in the order the first stops are taken from (QT34: the tie's within its
+    // margin, then value order), and the first stop when it ranks below them, with what the tie decided of it; a
+    // quest's share of a choice's worth by its terms: XP (with the class bonus) and money at the colour's share, the
+    // item, the follow-up
     static constexpr std::array<char const*, 3> KIND_WORDS{"field", "hand-in", "take"};
+    std::string const firstStop =
+        route.tie ? Acore::StringFormat(" (first stop, tie: {})", NodeRoute::TIE_WORDS[route.tie]) : " (first stop)";
     for (std::size_t i = 0; i < choices.size(); ++i)
     {
         NodeRoute::ListedChoice const& choice = choices[i];
@@ -1724,7 +1727,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
             "  {} choice {}: node {} {}, worth {:.1f}, walk {:.2f} min, stay {:.2f} min, {:.2f}/min{}: {}",
             player->GetName(), i < NodeRoute::LISTED_CHOICES ? std::to_string(i + 1) : std::string("below"),
             choice.node, KIND_WORDS[static_cast<std::size_t>(choice.kind)], choice.worth, choice.walkMinutes,
-            choice.stayMinutes, choice.value, choice.taken ? " (first stop)" : "", quests);
+            choice.stayMinutes, choice.value, choice.taken ? firstStop : std::string(), quests);
     }
     // Per need of an order the credits it plans and the count left in the log (an item's count less what the bot
     // holds, QS24a); a take has no count in the log

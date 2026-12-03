@@ -2071,6 +2071,9 @@ void ListedChoices()
     bool adds = true;
     bool priced = true;
     std::set<std::string> terms;
+    float best = 0.0f;
+    for (NodeRoute::ListedChoice const& one : listed)
+        best = std::max(best, one.value);
     for (std::size_t i = 0; i < listed.size(); ++i)
     {
         NodeRoute::ListedChoice const& one = listed[i];
@@ -2078,7 +2081,8 @@ void ListedChoices()
                     static_cast<double>(one.value), static_cast<double>(one.worth),
                     static_cast<double>(one.walkMinutes), static_cast<double>(one.stayMinutes),
                     one.taken ? " taken" : "");
-        if (i && listed[i - 1].value < one.value)
+        // QT34: the choices within the tie's margin of the best come first, in the tie's order
+        if (i && listed[i - 1].value < one.value && listed[i - 1].value < (1.0f - NodeRoute::TIE_MARGIN) * best)
             ordered = false;
         if (one.taken)
             taken += !plan.stops.empty() && plan.stops.front().order.node == one.node ? 1 : 2;
@@ -2106,7 +2110,8 @@ void ListedChoices()
     std::string named;
     for (std::string const& term : terms)
         named += " " + term;
-    Check(ordered, "route QT24: the listed choices come in value order");
+    Check(ordered,
+          "route QT24: the listed choices come in value order, those within the tie's margin of the best first");
     Check(taken == 1, "route QT24: one listed choice is marked taken, the route's first stop");
     Check(priced, "route QT24: each listed value is the stop's value of its worth, walk and stay; all are fields");
     Check(adds, "route QT24: each listed worth is its quests' shares and the sum of their parts");
@@ -2221,6 +2226,132 @@ void TieByNode()
                   !plan.stops.empty() && plan.stops[0].order.node == 2,
               "route: of two nodes worth the same per minute the lower node id is the stop: " + RouteText(plan));
     }
+}
+
+// --- Questing-3 QT34 (QT.23): the tie at the first stop's choice and the whole routes' comparison
+
+// The first step's value at the node, or 0
+float ValueAt(Fixed const& f, std::uint32_t node)
+{
+    NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+    for (NodeRoute::Choice const& choice : FirstChoices(f, offers))
+        if (choice.candidate.node == node)
+            return choice.value;
+    return 0.0f;
+}
+
+// The bot at node 1; node 2 `near` yd one way, node 3 `far` yd the other. Node 2 holds eight wolves (quest 101) or,
+// with `handIn`, the clerk who ends the ready quest 103; node 3 eight boars (quest 102). Node 3's worth is set so that
+// its value per minute is `ratio` times node 2's. Built from one first stop, unless `whole`
+void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool whole = false)
+{
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, -near2, 0.0f);
+    f.p.Node(3, far3, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    if (handIn)
+        f.p.Spawn(2, FieldKind::Creature, CLERK);
+    else
+        f.p.Spawns(2, WOLF, 8);
+    f.p.Spawns(3, BOAR, 8);
+    PlantFixed(f, "a tie");
+    f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {}), MakeQuest(103, 100, {})});
+    f.needs = {handIn ? VisitNeed(103, NeedKind::HandIn, CLERK, 10.0f) : KillNeed(101, WOLF, 8, 10.0f),
+               KillNeed(102, BOAR, 8, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    if (!whole)
+        f.ask.firstStops = 1;
+    else
+        f.ask.maxStops = 1;  // the routes are their first stops: what each has earned at the common time is plain
+    f.needs[1].worthPerCredit *= ratio * ValueAt(f, 2) / ValueAt(f, 3);
+}
+
+std::string TieText(NodeRoute::Plan const& plan)
+{
+    return "tie " + std::string(NodeRoute::TIE_WORDS[static_cast<std::size_t>(plan.tie)]) + ": " + RouteText(plan);
+}
+
+std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
+                                         NodeRoute::Ask const& ask,
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue = nullptr);
+float Earned(NodeRoute::Plan const& plan, float minutes);
+
+// The tie's keys in their order, each against a richer node within the margin: work at hand (the wolves 100 yd off,
+// the boars 400 yd), the yellow hand-in (the clerk 400 yd off against the boars at 300 yd: before the shorter walk),
+// the shorter walk (the wolves 300 yd off, the boars 400 yd); beyond the margin the larger figure wins, and so it does
+// at margin 0
+void TieKeys()
+{
+    struct Case
+    {
+        char const* what;
+        float near2;
+        float far3;
+        bool handIn;
+        float ratio;
+        float margin;
+        std::uint32_t first;
+        NodeRoute::TieWord word;
+    };
+    float const within = 1.1f;
+    float const beyond = 1.0f / (1.0f - NodeRoute::TIE_MARGIN) + 0.1f;
+    for (Case const& c : {
+             Case{"work at hand", 100.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2, NodeRoute::TieWord::AtHand},
+             Case{"a yellow hand-in", 400.0f, 300.0f, true, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::Yellow},
+             Case{"the shorter walk", 300.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::Walk},
+             Case{"beyond the margin", 100.0f, 400.0f, false, beyond, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None},
+             Case{"margin 0", 100.0f, 400.0f, false, within, 0.0f, 3, NodeRoute::TieWord::None},
+         })
+    {
+        Fixed f;
+        TieWorld(f, c.near2, c.far3, c.handIn, c.ratio);
+        f.ask.tieMargin = c.margin;
+        std::string const what = std::string("route: the tie, ") + c.what + ": ";
+        Check(Near(ValueAt(f, 3), c.ratio * ValueAt(f, 2)),
+              what + "node 3 is worth " + std::to_string(c.ratio) + " x node 2 per minute (" +
+                  std::to_string(ValueAt(f, 3)) + " and " + std::to_string(ValueAt(f, 2)) + ")");
+        NodeRoute::Meter meter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        meter.choices = &listed;
+        f.ask.meter = &meter;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(!plan.stops.empty() && plan.stops.front().order.node == c.first && plan.tie == c.word &&
+                  meter.tied[static_cast<std::size_t>(c.word)] == 1 && !listed.empty() &&
+                  listed.front().node == c.first && listed.front().taken,
+              what + "the first stop is node " + std::to_string(c.first) + ", listed first, " +
+                  NodeRoute::TIE_WORDS[static_cast<std::size_t>(c.word)] + ": " + TieText(plan));
+    }
+
+    // The whole routes: node 3's route has earned more when node 2's ends, within the margin; work at hand takes node
+    // 2's, which the larger figure would not
+    Fixed f;
+    TieWorld(f, 100.0f, 400.0f, false, 1.2f, true);
+    std::vector<NodeRoute::Plan> const routes = WholeRoutes(f.world, f.index, f.needs, f.ask);
+    bool const closeCall =
+        routes.size() == 2 && routes[0].stops.size() == 1 && routes[1].stops.size() == 1 &&
+        routes[0].stops[0].order.node == 2 && routes[0].minutes < routes[1].minutes &&
+        Earned(routes[1], routes[0].minutes) > Earned(routes[0], routes[0].minutes) &&
+        Earned(routes[0], routes[0].minutes) >= (1.0f - NodeRoute::TIE_MARGIN) * Earned(routes[1], routes[0].minutes);
+    Check(closeCall, "route: the tie's whole routes: node 3's has earned more at the common time, within the margin");
+    NodeRoute::Meter meter;
+    NodeRoute::ComparedRoutes compared;
+    meter.compared = &compared;
+    f.ask.meter = &meter;
+    NodeRoute::Plan const plan = RouteOf(f);
+    Check(!plan.stops.empty() && plan.stops.front().order.node == 2 && plan.tie == NodeRoute::TieWord::AtHand &&
+              meter.tied[static_cast<std::size_t>(NodeRoute::TieWord::AtHand)] == 1 && compared.routes.size() == 2 &&
+              compared.routes[0].taken,
+          "route: of the whole routes within the margin work at hand is taken before the one that earned more: " +
+              TieText(plan));
+    f.ask.tieMargin = 0.0f;
+    f.ask.meter = nullptr;
+    NodeRoute::Plan const larger = RouteOf(f);
+    Check(!larger.stops.empty() && larger.stops.front().order.node == 3 && larger.tie == NodeRoute::TieWord::None,
+          "route: at margin 0 the whole route that earned more is taken: " + TieText(larger));
 }
 
 // A failed search gives an empty plan, and so does none
@@ -2452,10 +2583,12 @@ void LastKillsFirst()
           "last kills: when the shorter route ends it has earned its whole worth, more than the other by then");
 }
 
-// The whole routes NodeRoute::Build compares, begun here one by one at the first step's best choices; none when a
-// hand-in at place settles the first stop
+// The whole routes NodeRoute::Build compares, begun here one by one at the first stops in the order Build takes them
+// (the tie's within the ask's margin); none when a hand-in at place settles the first stop. With byValue the first
+// step's choices by value and node, in value order
 std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
-                                         NodeRoute::Ask const& ask)
+                                         NodeRoute::Ask const& ask,
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue)
 {
     Counted counted{&world.graph};
     NodeRoute::Search const search = counted.Search();
@@ -2468,10 +2601,14 @@ std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& i
                                  Place{ask.mapId, ask.x, ask.y, ask.z}};
     base.offers.List(base.log.needs);
     TravelRoute::Failure failure = TravelRoute::Failure::None;
-    std::vector<NodeRoute::Choice> const choices = NodeRoute::Detail::Look(base, searches, ask, failure);
+    std::vector<NodeRoute::Choice> choices = NodeRoute::Detail::Look(base, searches, ask, failure);
+    if (byValue)
+        for (NodeRoute::Choice const& choice : choices)
+            byValue->emplace_back(choice.value, choice.candidate.node);
     std::vector<NodeRoute::Plan> routes;
     if (NodeRoute::AtHand(choices, base.log.needs, ask))
         return routes;
+    NodeRoute::Tie(choices, base.log.needs, index, ask);
     for (std::size_t i = 0; i < choices.size() && i < Route::FIRST_STOPS; ++i)
     {
         NodeRoute::Detail::Walk walk = base;
@@ -2542,11 +2679,14 @@ struct Routed
     NodeRoute::Ask ask;       // without the memory: AskOf adds it
 };
 
+// The generated routes' ask at margin 0, whose choices the invariants state by the larger figure; the tie's invariant
+// (tied) asks the route's margin
 NodeRoute::Ask AskOf(Routed const& r)
 {
     NodeRoute::Ask ask = r.ask;
     ask.dryNodes = r.memory.dry;
     ask.shutNodes = r.memory.shut;
+    ask.tieMargin = 0.0f;
     return ask;
 }
 
@@ -2911,6 +3051,11 @@ void GeneratedRoutes(std::uint32_t seed)
         "route: a print's meter keeps the routes compared, each by its first stop and its worth at the common "
         "time, and the one taken; one route where no comparison was made"};
     Invariant gaps{"route: `unreached` is each open need no node holds, once per quest and objective, never expected"};
+    Invariant tied{
+        "route: at the tie's margin the first stop is one of the best three by value or within the margin of the "
+        "best; the route is one of those begun at the first stops in the tie's order and has earned within the margin "
+        "of the most at the common time; the tie is named where it took another than the most or brought it in"};
+    std::size_t tiedFirst = 0;
     std::size_t routes = 0;
     std::size_t stops = 0;
     std::size_t several = 0;
@@ -3227,6 +3372,49 @@ void GeneratedRoutes(std::uint32_t seed)
                       (printed.routes[0].taken && printed.routes[0].node == plan.stops.front().order.node));
         kept.Note(keptOk, w, text);
 
+        // The tie at the route's margin
+        NodeRoute::Ask tiedAsk = ask;
+        tiedAsk.tieMargin = NodeRoute::TIE_MARGIN;
+        NodeRoute::Plan const withTie = RouteOf(world, r.index, r.needs, tiedAsk);
+        std::vector<std::pair<float, std::uint32_t>> byValue;
+        std::vector<NodeRoute::Plan> const tiedRoutes = WholeRoutes(world, r.index, r.needs, tiedAsk, &byValue);
+        bool tiedOk = true;
+        if (tiedRoutes.empty())
+            tiedOk = RouteText(withTie) == text && withTie.tie == NodeRoute::TieWord::None;
+        else
+        {
+            float common = tiedRoutes.front().minutes;
+            for (NodeRoute::Plan const& route : tiedRoutes)
+                common = std::min(common, route.minutes);
+            std::size_t taken = tiedRoutes.size();
+            std::size_t most = 0;
+            float mostEarned = 0.0f;
+            for (std::size_t i = tiedRoutes.size(); i-- > 0;)
+                taken = SameStops(tiedRoutes[i], withTie) ? i : taken;
+            for (std::size_t i = 0; i < tiedRoutes.size(); ++i)
+            {
+                float const earned = NodeRoute::WorthAt(tiedRoutes[i], common);
+                if (!i || earned > mostEarned)
+                {
+                    most = i;
+                    mostEarned = earned;
+                }
+            }
+            tiedOk =
+                taken < tiedRoutes.size() && AtLeast(Earned(tiedRoutes[taken], common),
+                                                     (1.0f - NodeRoute::TIE_MARGIN) * Earned(tiedRoutes[most], common));
+            std::uint32_t const firstNode = withTie.stops.empty() ? 0 : withTie.stops.front().order.node;
+            std::size_t rank = byValue.size();
+            for (std::size_t i = 0; i < byValue.size(); ++i)
+                rank = byValue[i].second == firstNode ? i : rank;
+            bool const broughtIn = rank >= std::min(byValue.size(), Route::FIRST_STOPS);
+            tiedOk = tiedOk && rank < byValue.size() &&
+                     (!broughtIn || AtLeast(byValue[rank].first, (1.0f - NodeRoute::TIE_MARGIN) * byValue[0].first));
+            tiedOk = tiedOk && (withTie.tie != NodeRoute::TieWord::None) == (taken != most || broughtIn);
+        }
+        tied.Note(tiedOk, w, TieText(withTie));
+        tiedFirst += withTie.tie != NodeRoute::TieWord::None ? 1 : 0;
+
         // The gap, from the planting's rows
         std::vector<std::pair<std::uint32_t, std::uint32_t>> expectedGaps;
         for (Need const& need : r.needs)
@@ -3248,12 +3436,12 @@ void GeneratedRoutes(std::uint32_t seed)
     std::printf(
         "routes: seed=%u worlds=%zu skipped=%zu routes=%zu stops=%zu (field %zu, hand_in %zu) several=%zu "
         "projected=%zu unreached=%zu hand-ins at place=%zu whole routes compared=%zu, another first stop than the "
-        "best single one=%zu\n",
+        "best single one=%zu, first stops the tie decided=%zu\n",
         seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, gapCount, handsNear,
-        compared, otherFirst);
+        compared, otherFirst, tiedFirst);
     for (Invariant const* inv :
          {&work,     &shut, &same, &reach, &giver, &atHand, &longer, &closing, &nodes, &ends, &bounds,
-          &searches, &best, &sums, &bags,  &none,  &memo,   &single, &whole,   &kept,  &gaps})
+          &searches, &best, &sums, &bags,  &none,  &memo,   &single, &whole,   &kept,  &gaps, &tied})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -3262,9 +3450,10 @@ void GeneratedRoutes(std::uint32_t seed)
         Check(inv->checked > 0 && !inv->broken, what);
     }
     Check(skipped * 10 < ROUTE_WORLDS && several > 0 && projected > 0 && fieldOrders > 0 && handInOrders > 0 &&
-              gapCount > 0 && handsNear > 0 && compared > 0 && otherFirst > 0,
+              gapCount > 0 && handsNear > 0 && compared > 0 && otherFirst > 0 && tiedFirst > 0,
           "route: the generated worlds give routes of several stops, projected needs, both words, gaps, hand-ins "
-          "at place and whole routes whose best begins at another stop than the best single one");
+          "at place, whole routes whose best begins at another stop than the best single one and first stops the "
+          "tie decided");
 }
 
 // --- Part 3: the goals' route on nodes (QS24c), GoalRoute.h's node build as Goals::PlanGoals calls it
@@ -3690,7 +3879,8 @@ void GoalRoutes(std::uint32_t seed)
         JobSearch direct{NodeSearch(world.graph, bot.route, {})};
         NodeRoute::Plan const plan =
             NodeRoute::Build(world.graph, *world.targets, r.index, needs, ask, direct.Search());
-        carried.Note(SameOrders(route, plan), w, text + " / " + RouteText(plan));
+        carried.Note(SameOrders(route, plan) && route.tie == static_cast<std::uint8_t>(plan.tie), w,
+                     text + " / " + RouteText(plan));
         routes += route.orders.empty() ? 0 : 1;
         gapCount += route.unreached.size();
         searches.Note(route.walkCalls == job.calls && job.calls == direct.calls && meter.searches == job.calls &&
@@ -3767,6 +3957,7 @@ int main(int argc, char** argv)
     FarNodeAndUnreached();
     MemberTakenOnce();
     TieByNode();
+    TieKeys();
     FailedSearch();
     PricedByWork();
     SeenEmpty();

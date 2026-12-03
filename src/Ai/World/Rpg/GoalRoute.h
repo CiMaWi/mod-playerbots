@@ -65,8 +65,7 @@ struct Depth
     float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
     QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
-    float tieMargin{0.0f};                         // questing-3 QT33: the bench's tie (NodeRoute::Ask::tieMargin)
-    bool tieLaterSteps{false};
+    float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
@@ -141,7 +140,6 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
     ask.tieMargin = depth.tieMargin;
-    ask.tieLaterSteps = depth.tieLaterSteps;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,
@@ -175,6 +173,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     result.minutes = plan.minutes;
     result.walkCalls = plan.searches;
     result.unreached = std::move(plan.unreached);
+    result.tie = static_cast<std::uint8_t>(plan.tie);
     // A failed first search leaves no stop; a later one keeps the stops found and marks the route cut short
     bool const failed = plan.failure != TravelRoute::Failure::None;
     result.noWay = failed && result.orders.empty();

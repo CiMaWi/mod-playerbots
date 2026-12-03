@@ -11,7 +11,7 @@
 // NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
-//                              [--per-state <file>] [--switch <arm>]... [--tie <margin> | --tie-all <margin>]
+//                              [--per-state <file>] [--switch <arm>]... [--tie <margin>]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
@@ -29,8 +29,9 @@
 // compared, the whole routes compared for the first stop (NodeRoute::ComparedRoutes) as their worth at the common
 // time joined by ',', the taken one marked '*' ('-' for none). --switch varies one rough figure of the route's price
 // over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
-// --tie tries QT.23's tie (open) at the margin, a share of the best (0.1 for 10 %), at the first stop's choice and the
-// whole routes' comparison; --tie-all at every step of a route too (NodeRoute::Ask::tieMargin); it counts as a switch
+// --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
+// any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
+// route's own margin (NodeRoute::TIE_MARGIN, questing-3 QT34) holds
 
 #include <algorithm>
 #include <array>
@@ -689,6 +690,7 @@ struct Totals
     double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, remembered{0},
         stops{0}, fieldStops{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
     std::array<std::size_t, STOP_COUNTS> stopCounts{};
+    std::array<double, static_cast<std::size_t>(NodeRoute::TieWord::COUNT)> tied{};  // Meter::tied
 };
 
 struct Timed
@@ -767,15 +769,14 @@ struct Switches
         return true;
     }
 
-    // QT.23's tie at the margin (a share of the best, above 0 and below 1): --tie the first stop, --tie-all every step
-    bool Tie(std::string const& option, std::string const& value)
+    // The tie at the margin (a share of the best, at least 0 and below 1)
+    bool Tie(std::string const& value)
     {
         float const margin = std::strtof(value.c_str(), nullptr);
-        if (!(margin > 0.0f && margin < 1.0f))
+        if (!(margin >= 0.0f && margin < 1.0f))
             return false;
         depth.tieMargin = margin;
-        depth.tieLaterSteps = option == "--tie-all";
-        names.push_back(option.substr(2) + "-" + value);
+        names.push_back("tie-" + value);
         return true;
     }
 
@@ -956,6 +957,8 @@ struct Bench
             t.remembered += meter.remembered;
             t.stops += static_cast<double>(plan.orders.size());
             t.fieldStops += meter.fieldStops;
+            for (std::size_t k = 0; k < t.tied.size(); ++k)
+                t.tied[k] += meter.tied[k];
             t.deadlyAsks += meter.deadlyAsks;
             t.deadlyNodes += meter.deadlyNodes;
             t.awareness += timed.asks;
@@ -1012,6 +1015,9 @@ struct Bench
             std::printf("  routes by stops:");
             for (std::size_t n = 0; n < STOP_COUNTS; ++n)
                 std::printf(" %zu%s %zu", n, n + 1 == STOP_COUNTS ? "+:" : ":", t.stopCounts[n]);
+            std::printf("\n  routes by what the tie decided of the first stop:");
+            for (std::size_t k = 0; k < t.tied.size(); ++k)
+                std::printf(" %s %.0f", NodeRoute::TIE_WORDS[k], t.tied[k]);
             std::printf("\n");
         }
     }
@@ -1097,9 +1103,9 @@ int main(int argc, char** argv)
             std::printf("quest-route-bench-selftest: no switch %s\n", argv[i + 1]);
             return 2;
         }
-        else if ((option == "--tie" || option == "--tie-all") && !switches.Tie(option, argv[i + 1]))
+        else if (option == "--tie" && !switches.Tie(argv[i + 1]))
         {
-            std::printf("quest-route-bench-selftest: %s wants a margin above 0 and below 1\n", option.c_str());
+            std::printf("quest-route-bench-selftest: --tie wants a margin of at least 0 and below 1\n");
             return 2;
         }
     }

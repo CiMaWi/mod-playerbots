@@ -696,6 +696,9 @@ struct RoutePlan
     // Questing-3 QT8: built for a sick bot (Situation::sickSafePlace): its orders are only hand-ins and takes at givers
     // and enders in the bot's safe area, so the route starts no fight and keeps to that area (the sick gate's facts)
     bool safeVisits{false};
+    // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
+    // hand-ins, 3 the shorter walk), the `route` row's ref
+    std::uint8_t tie{0};
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),

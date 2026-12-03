@@ -67,6 +67,21 @@ using Search = std::function<TravelRoute::NodeCosts(Place const& from, float bou
 struct ListedChoice;    // NodeRoute.h
 struct ComparedRoutes;  // NodeRoute.h
 
+// Questing-3 QT34 (QT.23): the key by which the tie took another first stop than the larger figure would
+// (NodeRoute::Build): the first of the tie's figures in which the first stop taken is before the one it displaced. The
+// world log's `route` row carries it as its ref
+enum class TieWord : std::uint8_t
+{
+    None,    // the larger figure's first stop, or one the tie could not tell from it
+    AtHand,  // work at hand
+    Yellow,  // more yellow hand-ins
+    Walk,    // the shorter walk to the first stop
+    COUNT
+};
+
+constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand", "yellow",
+                                                                                      "walk"};
+
 // The parts' times and the loop counts of one route build
 struct Meter
 {
@@ -93,6 +108,8 @@ struct Meter
     std::uint32_t deadlyNodes{0};  // nodes with an offer refused for their ground, each once
     std::uint32_t takes{0};        // QS24c, GoalRoute: the quests given on the bot's map asked as takes
     std::uint32_t fieldStops{0};   // QS24d, NodeRoute::Build: the route's field stops (not hand-ins and takes alone)
+    // Questing-3 QT34, NodeRoute::Build: the routes with a first stop, by what the tie decided of it (TieWord)
+    std::array<std::uint32_t, static_cast<std::size_t>(TieWord::COUNT)> tied{};
     // Asked by a print (questing-3 QT24): the first step's best choices with their worth's parts; null: none listed
     std::vector<ListedChoice>* choices{nullptr};
     // Asked by a print (questing-3 QT28): the whole routes compared for the first stop; null: none kept

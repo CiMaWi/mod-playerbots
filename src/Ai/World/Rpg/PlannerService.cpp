@@ -794,9 +794,10 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // searched: reason (Goals::RouteWord, the first that holds) `no_way` (the first search failed), `cut_short` (QS24d: a
 // later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
 // gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
-// first order's node and up to two unreached quests. With the node targets final but not published (no dataset,
-// refused, failed; the server log holds the cause) every plan writes reason `no_nodes`: no route is built and no field
-// order given
+// first order's node and up to two unreached quests; ref what the tie decided of the first stop (questing-3 QT34,
+// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk). With the node targets final
+// but not published (no dataset, refused, failed; the server log holds the cause) every plan writes reason `no_nodes`:
+// no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
 void LogRoute(Player* bot, Goals::GoalPlan const& plan)
@@ -817,7 +818,7 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
     for (std::uint32_t const quest : quests)
         alternatives.Add({"quest", static_cast<float>(quest)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "route", Goals::RouteWord(route),
-                       static_cast<float>(route.unreached.size()), alternatives);
+                       static_cast<float>(route.unreached.size()), alternatives, route.tie);
 }
 
 // The published data a goals job needs: the indexes, the quest index and the node targets once they are final
