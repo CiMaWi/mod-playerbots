@@ -108,6 +108,39 @@ struct Need
     bool wide{false};               // QS.24: a loot need with more than WIDE_SOURCES source creatures
 };
 
+// questing-3 QT33: the route price's rough figures as tests/quest-route-bench-selftest.cpp varies them over the error
+// they may have. Test inputs, not tuning values: no bot sets them, and the defaults are the price as built
+struct RoughFigures
+{
+    float killSeconds{1.0f};    // times the seconds of a kill, a use on a creature and a looted item
+    float objectSeconds{1.0f};  // times the seconds of an object's use
+    float takeShare{TAKE_SHARE};
+    float creditsShare{CREDITS_SHARE};
+    float handInShare{HAND_IN_SHARE};
+    float moneyCap{Take::MONEY_CAP_SHARE};
+    float itemCap{Take::ITEM_CAP_SHARE};
+    bool colourAlone{false};  // Take::PartsOf's colourAlone
+};
+
+// The factor RoughFigures puts on a need's seconds per credit: an object's on objects and chests, a kill's on the
+// kinds a kill or a use on a creature gives
+inline float SecondsFactor(RoughFigures const& rough, NeedKind kind)
+{
+    switch (kind)
+    {
+        case NeedKind::Object:
+        case NeedKind::Chest:
+            return rough.objectSeconds;
+        case NeedKind::Kill:
+        case NeedKind::Loot:
+        case NeedKind::Use:
+        case NeedKind::Cast:
+            return rough.killSeconds;
+        default:
+            return 1.0f;
+    }
+}
+
 // A bot's prices: the circuit's weights (CircuitWeights; its defaults are neutral) and the class quests' unlock bonus
 struct Pricing
 {
@@ -119,6 +152,7 @@ struct Pricing
     std::uint8_t cls{0};
     // QS5 (d): (quest, copper) of the quests whose reward item is an upgrade for the bot, sorted (Snapshot::upgrades)
     std::span<std::pair<std::uint32_t, std::uint32_t> const> upgrades{};
+    RoughFigures rough{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -134,9 +168,11 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
 // by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5)
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    return Take::PartsOf(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
-                         pricing.weights.copper, Take::UpgradeOf(pricing.upgrades, quest.id),
-                         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
+    return Take::PartsOf(
+        &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
+        [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
+        pricing.rough.itemCap, pricing.rough.colourAlone);
 }
 
 inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
@@ -328,14 +364,15 @@ inline QuestShares SharesOf(QuestRecord const& quest, Pricing const& pricing, Qu
     float const worth = QuestWorth(quest, pricing, index);
     QuestShares shares;
     shares.credits = Detail::ObjectiveCredits(quest);
-    shares.take = worth * TAKE_SHARE;
+    RoughFigures const& rough = pricing.rough;
+    shares.take = worth * rough.takeShare;
     if (shares.credits)
     {
-        shares.perCredit = worth * CREDITS_SHARE / static_cast<float>(shares.credits);
-        shares.handIn = worth * HAND_IN_SHARE;
+        shares.perCredit = worth * rough.creditsShare / static_cast<float>(shares.credits);
+        shares.handIn = worth * rough.handInShare;
     }
     else
-        shares.handIn = worth * (1.0f - TAKE_SHARE);
+        shares.handIn = worth * (1.0f - rough.takeShare);
     return shares;
 }
 
@@ -389,7 +426,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
             std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);
             bool const wide = kind == NeedKind::Loot && sources.size() > WIDE_SOURCES;
             needs.push_back({quest->id, at, kind, std::move(sources), left, shares.perCredit,
-                             Detail::SecondsOf(objective), Detail::PlacesOf(objective, team), wide});
+                             Detail::SecondsOf(objective) * SecondsFactor(pricing.rough, kind),
+                             Detail::PlacesOf(objective, team), wide});
         }
         if (needs.size() == first + 1)  // one objective from complete
             needs.back().worthPerCredit *= pull;

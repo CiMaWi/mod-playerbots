@@ -64,6 +64,9 @@ struct Depth
     float horizonMinutes{Route::HORIZON_MINUTES};  // a stop is added while the route before it is shorter
     float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
+    QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
+    float tieMargin{0.0f};                         // questing-3 QT33: the bench's tie (NodeRoute::Ask::tieMargin)
+    bool tieLaterSteps{false};
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
@@ -95,8 +98,14 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     QuestIndex const& index = *context.quests;
     float const questItemShare =  // questing WQ44
         bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
-    QuestFields::Pricing const pricing{context.weights, context.unlockBonus, questItemShare, bot.level, bot.race,
-                                       bot.cls,         bot.upgrades};
+    QuestFields::Pricing const pricing{.weights = context.weights,
+                                       .unlockBonus = context.unlockBonus,
+                                       .questItemShare = questItemShare,
+                                       .level = bot.level,
+                                       .race = bot.race,
+                                       .cls = bot.cls,
+                                       .upgrades = bot.upgrades,
+                                       .rough = depth.rough};
     std::vector<QuestFields::Need> needs =
         QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
 
@@ -131,6 +140,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
+    ask.tieMargin = depth.tieMargin;
+    ask.tieLaterSteps = depth.tieLaterSteps;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,

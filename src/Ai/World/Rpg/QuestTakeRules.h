@@ -262,21 +262,29 @@ struct WorthParts
     float Sum() const { return colourShare * (xp + money) + followUp + item; }
 };
 
+// questing-3 QT33: moneyCap, itemCap and colourAlone are the bench's test inputs (QuestFields::RoughFigures); with
+// colourAlone every quest with XP has the base of a standard-size quest at the bot's level (LevelXp), whatever its
+// own XP and level
 template <typename BonusOf>
 WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race,
                    std::uint8_t cls, float xpWeight, float copperWeight, std::uint32_t upgradeCopper,
-                   BonusOf const& bonusOf)
+                   BonusOf const& bonusOf, float moneyCap = MONEY_CAP_SHARE, float itemCap = ITEM_CAP_SHARE,
+                   bool colourAlone = false)
 {
     // its base (the game's XP), class bonus and money at the bot's level, as a yellow quest; ColourShare takes the
     // colour's share. The money is bounded by the quest's own base
     auto const baseOf = [&](QuestRecord const& record)
-    { return static_cast<float>(record.xpBase) * LevelFactor(record, level) * xpWeight; };
+    {
+        if (colourAlone)
+            return record.xpBase ? LevelXp(level) * xpWeight : 0.0f;
+        return static_cast<float>(record.xpBase) * LevelFactor(record, level) * xpWeight;
+    };
     auto const xpOf = [&](QuestRecord const& record) { return baseOf(record) + bonusOf(record.id) * xpWeight; };
     auto const moneyOf = [&](QuestRecord const& record)
     {
         float const money =
             static_cast<float>(std::max(record.copperReward, 0)) * LevelFactor(record, level) * copperWeight;
-        return std::min(money, MONEY_CAP_SHARE * baseOf(record));
+        return std::min(money, moneyCap * baseOf(record));
     };
     WorthParts parts;
     parts.xp = xpOf(quest);
@@ -288,7 +296,7 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
     if (upgradeCopper)
     {
         float const item = static_cast<float>(upgradeCopper) * parts.colourShare * copperWeight;
-        parts.item = std::min(item, ITEM_CAP_SHARE * parts.colourShare * baseOf(quest));
+        parts.item = std::min(item, itemCap * parts.colourShare * baseOf(quest));
     }
     return parts;
 }

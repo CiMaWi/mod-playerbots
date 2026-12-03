@@ -70,6 +70,10 @@ struct Ask
     // search it has made again
     std::size_t firstStops{Route::FIRST_STOPS};
     bool rememberSearches{true};
+    // Test inputs (questing-3 QT33, QT.23 open): choices within this share of the best are equal and the tie decides
+    // among them (Tie); 0: the larger figure wins by any margin. With tieLaterSteps a route's later steps take it too
+    float tieMargin{0.0f};
+    bool tieLaterSteps{false};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -165,6 +169,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.dryNodes = ask.dryNodes;
     offers.emptiedNodes = ask.emptiedNodes;
     offers.meter = ask.meter;
+    offers.rough = ask.pricing.rough;
     return offers;
 }
 
@@ -209,6 +214,85 @@ inline Choice const* AtHand(std::span<Choice const> choices, std::span<Need cons
         if (choice.candidate.seconds <= within && Detail::HandsIn(*choice.candidate.offer, needs))
             return &choice;
     return nullptr;
+}
+
+// Questing-3 QT33 (QT.23 open): the tie's order of equal choices, by figures that count. First work at hand (the stop
+// lies within AT_PLACE_YARDS of where the route stands and goes on with a quest of the log: a credit that is no
+// take), then the yellow quests handed in, then the shorter walk to the stop
+struct TieKey
+{
+    bool atHand{false};
+    std::uint32_t yellowHandIns{0};
+    float walkSeconds{0.0f};
+};
+
+inline bool TieBefore(TieKey const& a, TieKey const& b)
+{
+    if (a.atHand != b.atHand)
+        return a.atHand;
+    if (a.yellowHandIns != b.yellowHandIns)
+        return a.yellowHandIns > b.yellowHandIns;
+    return a.walkSeconds < b.walkSeconds;
+}
+
+inline bool Yellow(std::uint32_t quest, QuestIndex const& index, std::uint8_t level)
+{
+    QuestRecord const* record = index.Find(quest);
+    return record && Take::ColourOf(*record, level) == Take::Colour::Yellow;
+}
+
+inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
+{
+    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
+    bool const inReach = choice.candidate.seconds <= AT_PLACE_YARDS / speed;
+    TieKey key;
+    key.walkSeconds = choice.candidate.seconds;
+    for (NeedCredits const& one : choice.candidate.offer->needs)
+    {
+        Need const& need = needs[one.need];
+        key.atHand = key.atHand || (inReach && need.kind != NeedKind::Take);
+        key.yellowHandIns += need.kind == NeedKind::HandIn && Yellow(need.quest, index, ask.level) ? 1 : 0;
+    }
+    return key;
+}
+
+// The yellow quests a route hands in at the stops it reaches before the minutes (WorthAt's stops)
+inline std::uint32_t YellowHandIns(Plan const& plan, float minutes, QuestIndex const& index, std::uint8_t level)
+{
+    std::uint32_t count = 0;
+    float at = 0.0f;
+    for (Route::Stop const& stop : plan.stops)
+    {
+        at += stop.order.walkMinutes;
+        if (!(at < minutes))
+            break;
+        for (QuestOrderNeed const& need : stop.order.expected)
+            count += need.objective == ORDER_HAND_IN && Yellow(need.quest, index, level) ? 1 : 0;
+        at += stop.order.pricedMinutes;
+    }
+    return count;
+}
+
+// The choices within the ask's tie margin of the best, put in the tie's order (stable: an equal key keeps the value
+// order); the rest stay behind them. Nothing moves without a margin
+inline void Tie(std::vector<Choice>& choices, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
+{
+    if (!(ask.tieMargin > 0.0f) || choices.size() < 2)
+        return;
+    float const floor = choices.front().value * (1.0f - ask.tieMargin);
+    std::size_t equal = 1;
+    while (equal < choices.size() && choices[equal].value >= floor)
+        ++equal;
+    if (equal < 2)
+        return;
+    std::vector<std::pair<TieKey, Choice>> tied;
+    tied.reserve(equal);
+    for (std::size_t i = 0; i < equal; ++i)
+        tied.emplace_back(TieKeyOf(choices[i], needs, index, ask), choices[i]);
+    std::stable_sort(tied.begin(), tied.end(),
+                     [](auto const& a, auto const& b) { return TieBefore(a.first, b.first); });
+    for (std::size_t i = 0; i < equal; ++i)
+        choices[i] = tied[i].second;
 }
 
 // A choice as the print lists it: its values copied (an offer lives only until the next List or Changed), its worth
@@ -453,7 +537,7 @@ inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Rout
     while (walk.plan.stops.size() < ask.maxStops && walk.plan.minutes < ask.horizonMinutes)
     {
         TravelRoute::Failure failure = TravelRoute::Failure::None;
-        std::vector<Choice> const choices = Look(walk, searches, ask, failure);
+        std::vector<Choice> choices = Look(walk, searches, ask, failure);
         if (failure != TravelRoute::Failure::None)
         {
             walk.plan.failure = failure;
@@ -461,6 +545,8 @@ inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Rout
         }
         if (choices.empty())
             break;
+        if (ask.tieLaterSteps)
+            Tie(choices, walk.log.needs, index, ask);
         Take(walk, choices.front(), index, advance, ask);
     }
 }
@@ -497,7 +583,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     {
         TravelRoute::Failure failure = TravelRoute::Failure::None;
         // The first step's choices point into the base's offers, which no route begun from a copy changes
-        std::vector<Choice> const choices = Detail::Look(base, searches, ask, failure);
+        std::vector<Choice> choices = Detail::Look(base, searches, ask, failure);
         if (failure != TravelRoute::Failure::None)
         {
             Plan failed;
@@ -508,6 +594,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
         if (!choices.empty())
         {
             Choice const* const atHand = AtHand(choices, base.log.needs, ask);
+            if (!atHand)
+                Tie(choices, base.log.needs, index, ask);
             std::size_t const firsts = atHand ? 1 : std::min(choices.size(), std::max<std::size_t>(ask.firstStops, 1));
             Choice const* first = atHand ? atHand : &choices.front();
             if (firsts > 1)
@@ -536,6 +624,30 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     taken = &walks[i];
                     first = &choices[i];
                     best = earned;
+                }
+                // QT33's tie: the routes within the margin of the best are equal; the tie's order (the route's own
+                // yellow hand-ins before the common time), then the larger worth decide among them
+                if (ask.tieMargin > 0.0f && best > 0.0f)
+                {
+                    float const floor = best * (1.0f - ask.tieMargin);
+                    TieKey chosen{};
+                    float chosenEarned = 0.0f;
+                    bool any = false;
+                    for (std::size_t i = 0; i < firsts; ++i)
+                    {
+                        float const earned = WorthAt(walks[i].plan, common);
+                        if (earned < floor)
+                            continue;
+                        TieKey key = TieKeyOf(choices[i], base.log.needs, index, ask);
+                        key.yellowHandIns = YellowHandIns(walks[i].plan, common, index, ask.level);
+                        if (any && !TieBefore(key, chosen) && (TieBefore(chosen, key) || !(earned > chosenEarned)))
+                            continue;
+                        taken = &walks[i];
+                        first = &choices[i];
+                        chosen = key;
+                        chosenEarned = earned;
+                        any = true;
+                    }
                 }
                 taken->plan.searches = searched;
                 taken->plan.remembered = remembered;

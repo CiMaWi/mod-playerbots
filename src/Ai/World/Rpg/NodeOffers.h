@@ -122,6 +122,7 @@ struct OfferAsk
     std::span<std::uint32_t const> dryNodes;    // sorted: nodes that list only hand-ins and takes (VisitAlone)
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: each offers what has respawned when the bot arrives
     Meter* meter{nullptr};                      // null: nothing is counted and no clock is read
+    QuestFields::RoughFigures rough{};          // questing-3 QT33: the bench's test inputs (Pricing::rough)
 };
 
 // A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
@@ -289,7 +290,7 @@ inline float StandingShare(NodeSupply const& row, std::optional<float> emptiedFo
 // the first kill's respawn, then one per kill; part standing: the rest come back evenly over the respawn time)
 inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::span<Need const> needs,
                   std::span<Working const> listed, std::span<Hit const> hits, float stayMinutes,
-                  std::optional<float> emptiedFor = std::nullopt)
+                  std::optional<float> emptiedFor = std::nullopt, QuestFields::RoughFigures const& rough = {})
 {
     Offer offer;
     offer.node = node;
@@ -320,7 +321,7 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
                          row.weight * (StandingShare(row, emptiedFor) + respawns),
-                         QuestFields::SecondsPerTarget(row.kind), 0.0f, hits[i].row});
+                         QuestFields::SecondsPerTarget(row.kind, rough), 0.0f, hits[i].row});
         serves.insert(serves.end(), hits.begin() + static_cast<std::ptrdiff_t>(i),
                       hits.begin() + static_cast<std::ptrdiff_t>(j));
         i = j;
@@ -397,7 +398,7 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         float const respawn = static_cast<float>(row.medianRespawn);
         float const more = item.taken - standing;
         work = std::max(work, share < 1.0f ? more * respawn / row.weight
-                                           : respawn + more * QuestFields::SecondsPerTarget(row.kind));
+                                           : respawn + more * QuestFields::SecondsPerTarget(row.kind, rough));
     }
     offer.visitOnly = visitOnly && !offer.needs.empty();
     // A stay shorter than the floor bounds its own price
@@ -582,7 +583,7 @@ public:
                 if (node.seenEmpty)
                     emptiedFor = *node.seenEmpty + elapsedSeconds + costs.seconds[node.index];
                 node.offer = Detail::Stay(node.id, supply, needs, node.needs, Detail::HitsOf(supply, needs, node.needs),
-                                          _ask.stayMinutes, emptiedFor);
+                                          _ask.stayMinutes, emptiedFor, _ask.rough);
                 node.fresh = !node.seenEmpty;
                 if (_ask.meter)
                     ++_ask.meter->offers;
