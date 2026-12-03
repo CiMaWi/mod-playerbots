@@ -5,10 +5,13 @@
  */
 
 #include "PartyMemberToHeal.h"
+#include "BattlegroundEY.h"
 #include "BattlegroundWS.h"
+#include "BotTactics.h"
 #include "DefensiveTacticStrategy.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "TacticIds.h"
 
 class IsTargetOfHealingSpell : public SpellEntryPredicate
 {
@@ -170,6 +173,36 @@ Unit* HealerLowMana::Calculate()
     return (Unit*)calc.param;
 }
 
-// G5d: the old picker (attackers whose victim is a partner within 30 yards, at or below 30 %, a tank at 10 %) was dead
-// code; it lives on in DefensivePartnerToProtect with the skill-lerped line, in PvP only (the Protect tactic, DT.3)
-Unit* PartyMemberToProtect::Calculate() { return DefensivePartnerToProtect(botAI); }
+// In PvP the Protect tactic owns the pick (DefensivePartnerToProtect, G5d, DT.3). Elsewhere upstream's picker
+// answers (#3042): a group member under attack below the health line, never a tank or a flag carrier
+Unit* PartyMemberToProtect::Calculate()
+{
+    if (botAI->GetTactics().TacticActive(TacticId::Protect))
+        return DefensivePartnerToProtect(botAI);
+
+    Group* group = bot->GetGroup();
+    if (!group)
+        return nullptr;
+
+    constexpr float protectHealthPct = 30.0f;
+    MinValueCalculator calc(protectHealthPct);
+
+    for (GroupReference* gref = group->GetFirstMember(); gref; gref = gref->next())
+    {
+        Player* player = gref->GetSource();
+        if (!player || player == bot)
+            continue;
+        if (player->IsGameMaster() || !player->IsAlive())
+            continue;
+        if (player->HasAura(BG_WS_SPELL_WARSONG_FLAG) || player->HasAura(BG_WS_SPELL_SILVERWING_FLAG) ||
+            player->HasAura(BG_EY_NETHERSTORM_FLAG_SPELL))
+            continue;
+
+        float health = player->GetHealthPct();
+        if (health < calc.minValue && player->IsInMap(bot) && !player->getAttackers().empty() &&
+            !PlayerbotAI::IsTank(player) && Check(player))
+            calc.probe(health, player);
+    }
+
+    return static_cast<Unit*>(calc.param);
+}

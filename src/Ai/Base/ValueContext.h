@@ -228,6 +228,9 @@ public:
         creators["attackers"] = &ValueContext::attackers;
         creators["fight enemies"] = &ValueContext::fight_enemies;
         creators["invalid target"] = &ValueContext::invalid_target;
+        // Upstream #3063 removed the "save mana" chat command and this value. The bridge's save_mana act still
+        // sets and reads it (BridgeAbilities.cpp, BridgeBotState.cpp), so the value and SaveManaAction stay until
+        // that act goes
         creators["mana save level"] = &ValueContext::mana_save_level;
         creators["combat"] = &ValueContext::combat;
         creators["lfg proposal"] = &ValueContext::lfg_proposal;
