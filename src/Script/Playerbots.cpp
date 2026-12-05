@@ -111,7 +111,8 @@ void RecordCalculatePath(uint32 microseconds)
 // controls; creature): "CornerPath::FindPath <kind>" (samples = searches, their time) and "CornerPath::FindPath nodes
 // <kind>" (the same samples; the nodes made stand where a row has its microseconds), and for a search that refused
 // its start or its end as no place on the floor "CornerPath::FindPath refused <kind>" (samples = refusals; the core
-// tells only the first 20 in full, pathing G503).
+// tells only the first 20 in full, pathing G503). A region search (PathGenerator::CalculateRegionPath, pathing PA.40)
+// counts in these rows and again in "CornerPath::FindRegion <kind>" and "CornerPath::FindRegion nodes <kind>".
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
     if (search.bot)
@@ -149,6 +150,14 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     static std::atomic<PerformanceData*> timeRows[KINDS]{};
     static std::atomic<PerformanceData*> nodeRows[KINDS]{};
     static std::atomic<PerformanceData*> refusedRows[KINDS]{};
+    static constexpr char const* REGION_TIME_ROWS[KINDS] = {
+        "CornerPath::FindRegion bot", "CornerPath::FindRegion player", "CornerPath::FindRegion pet",
+        "CornerPath::FindRegion creature"};
+    static constexpr char const* REGION_NODE_ROWS[KINDS] = {
+        "CornerPath::FindRegion nodes bot", "CornerPath::FindRegion nodes player", "CornerPath::FindRegion nodes pet",
+        "CornerPath::FindRegion nodes creature"};
+    static std::atomic<PerformanceData*> regionTimeRows[KINDS]{};
+    static std::atomic<PerformanceData*> regionNodeRows[KINDS]{};
     Kind kind = CREATURE;
     if (search.bot)
         kind = BOT;
@@ -175,6 +184,13 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
     if (search.status == CORNER_BAD_INPUT)
         if (PerformanceData* data = row(refusedRows[kind], REFUSED_ROWS[kind]))
             data->Record(search.microseconds);
+    if (search.region)
+    {
+        if (PerformanceData* data = row(regionTimeRows[kind], REGION_TIME_ROWS[kind]))
+            data->Record(search.microseconds);
+        if (PerformanceData* data = row(regionNodeRows[kind], REGION_NODE_ROWS[kind]))
+            data->Record(search.nodes);
+    }
 }
 }  // namespace
 
