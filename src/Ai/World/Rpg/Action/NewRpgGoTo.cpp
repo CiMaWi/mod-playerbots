@@ -48,8 +48,8 @@
 // by the one progress observer's walk rule, anything else is a trip the route follower steps, and a failed end is a
 // typed end: the Stuck row with the cause word, then the status's end with that word's outcome. No refusal is repaired
 // by another move, and nothing here names a status kind or a place: the holder passes its place and its reach.
-// An approach (WT64g) is the same walk to an object's stand point at any distance, with no trip: a stand point the mesh
-// does not carry, or no stand point (pathing PA47: the stand rule's, StandRules.h), ends no_path
+// An approach (WT64g) is the same walk at any distance, with no trip, to the end of a region search round the object
+// (pathing PA.40, StandRules.h): a target not reachable from here, or an end the mesh does not carry, ends no_path
 
 static_assert(::GoTo::ARRIVED_YARDS == TravelLegs::GOAL_YARDS, "an arrival holds within the follower's reach");
 
@@ -148,6 +148,67 @@ void ClaimStand(Player* bot, float x, float y, float z, uint32 now)
     std::lock_guard<std::mutex> lock(standClaimLock);
     standClaims.push_back({bot->GetGUID(), bot->GetMapId(), bot->GetInstanceId(), {x, y, z}, now});
 }
+
+RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
+                    std::vector<std::array<float, 3>> const& occupants, float draw)
+{
+    RegionEnd answer;
+    PathRegion region = NavMeshSnap::RegionOf(target, StandRules::DrawRing(target, draw), occupants);
+    bool onRing = true;
+    auto const search = [&]
+    {
+        answer.ring = {region.least, region.greatest};
+        PathGenerator path(bot);
+        bool const result = path.CalculateRegionPath(from[0], from[1], from[2], region);
+        uint32 const type = path.GetPathType();
+        bool const found =
+            result && (type & PATHFIND_NORMAL) && !(type & PATHFIND_NOT_USING_PATH) && path.GetPath().size() >= 2;
+        answer.shortOf = (type & PATHFIND_SHORT_OF_REGION) != 0;
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        answer.end = {end.x, end.y, end.z};
+        answer.way = TravelWalk::StepAnswer{};
+        answer.way.result = result;
+        answer.way.type = type & ~uint32(PATHFIND_SHORT_OF_REGION);
+        for (G3D::Vector3 const& point : path.GetPath())
+            answer.way.points.push_back({point.x, point.y, point.z});
+        answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
+        // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
+        // mesh's floor the search judged (a surface over it)
+        bool const usable =
+            found && StandRules::OnBand(target, end.z) && StandRules::Reaches(target, answer.end, answer.end);
+        StandRules::RegionStep const step =
+            StandRules::AfterRegion(onRing, found, answer.shortOf, !region.occupants.empty(), usable);
+        // A test probe (pathing PA148): each rung's answer, for bots under a test constraint
+        PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+        if (botAI && botAI->testConstraints)
+            LOG_INFO(
+                "playerbots",
+                "[Probe] {} region rung ring {:.2f}-{:.2f} occupants {} from ({:.1f}, {:.1f}, {:.1f}): type 0x{:x} "
+                "found {} short {} end ({:.2f}, {:.2f}, {:.2f}) {:+.2f} over the centre ({:.1f}, {:.1f}, {:.1f}), "
+                "usable {} -> step {}",
+                bot->GetName(), region.least, region.greatest, region.occupants.size(), from[0], from[1], from[2], type,
+                found ? 1 : 0, answer.shortOf ? 1 : 0, end.x, end.y, end.z, end.z - target.z, target.x, target.y,
+                target.z, usable ? 1 : 0, static_cast<int>(step));
+        return step;
+    };
+    answer.step = search();
+    if (answer.step == StandRules::RegionStep::Widen)
+    {
+        StandRules::Ring const whole = StandRules::WholeRing(target);
+        region.least = whole.least;
+        region.greatest = whole.greatest;
+        onRing = false;
+        answer.wide = true;
+        answer.step = search();
+    }
+    if (answer.step == StandRules::RegionStep::AskAlone)
+    {
+        region.occupants.clear();
+        answer.alone = true;
+        answer.step = search();
+    }
+    return answer;
+}
 }  // namespace NewRpgInternal
 
 GoTo::Answer NewRpgBaseAction::FailGoTo(GoToWalk& walk, bool endsStatus, char const* word, StatusEnd::Outcome fallback)
@@ -190,37 +251,42 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     if (!object || !object->IsInWorld() || object->GetMapId() != bot->GetMapId())
         return ::GoTo::Answer::Failed;
     FreshWalk(walk);
-    // The stand point (pathing PA.16, PA47), asked once per object and reach (GoTo::RepickStand): the rule's point
-    // between the least and the greatest distance, on joined floor (the piece the bot's walk arrives on, at any size:
-    // PA.16 item 2), in sight and in front first, spread by bot, apart from the bots standing or headed there. No
-    // point: the approach ends with no_path, its row names the rule's word. A point on the bot's floor is walked to
-    // and arrived at (StandRules::PointYards within ARRIVE_YARDS); where the mesh cannot tell (a taxi or a vessel
-    // carries the bot, no polygon under it: NavMeshSnap::WalkFloor), the approach arrives within the band's reach of
-    // the target. Either way it
-    // answers There only where the core's own check passes from the bot, on its point's floor (StandRules::Arrive,
-    // PA96): off its point the bot walks on to it, on it the approach ends no_path (row `stand none short`). The
-    // caller's avoided points count as occupants (QS29: a quest use refused there for sight)
+    // The region (pathing PA.40, StandRules.h), searched once per object and reach (GoTo::RepickStand) from where the
+    // bot stands: the walk's own ring between the least and the greatest distance, the target's floor, apart from the
+    // bots standing or headed there, a creature's front first. The search reaches only floor joined to the bot's; its
+    // end is claimed and walked to, and the approach arrives on it (StandRules::PointYards within ARRIVE_YARDS), then
+    // answers There only where the core's own check passes from the bot, on its end's floor (StandRules::Arrive,
+    // PA96): on its end without it the approach ends no_path (row `stand none short`). A target not reachable from
+    // here ends no_path at once. The caller's avoided points count as occupants (QS29: a quest use refused there for
+    // sight)
     if (::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(), walk.reach, distance,
                             object->GetExactDist(walk.anchor)))
     {
+        // A taxi or a vessel carries the bot: no world floor to search from, and the walk waits until it is off
+        if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
+            return ::GoTo::Answer::Going;
         StandRules::Target const target = StandTargetOf(bot, object, distance);
         uint32 const now = getMSTime();
         std::array<float, 3> const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-        bool const carried =
-            bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
         std::vector<std::array<float, 3>> occupants = NewRpgInternal::StandOccupants(bot, target, now);
         occupants.insert(occupants.end(), avoid.begin(), avoid.end());
-        NavMeshSnap::Stand const stand =
-            NavMeshSnap::StandPoint(object->GetMap(), target, object->GetPhaseMask(), occupants,
-                                    bot->GetGUID().GetRawValue(), carried ? nullptr : &from);
-        bool const found = stand.result == NavMeshSnap::Result::Found;
+        NewRpgInternal::RegionEnd region =
+            NewRpgInternal::AskRegion(bot, from, target, occupants, static_cast<float>(rand_norm()));
+        bool const found = region.step == StandRules::RegionStep::Take;
+        // The row: the end's side and how it was found (ok, wide: in the whole region, crowded: asked again without the
+        // occupants, nearest: the region's nearest point), or none unreachable; value the end's yards across from the
+        // target, then the ring and the end's bearing from the target in degrees (the spread is read from the rows)
+        float const dx = region.end[0] - target.x;
+        float const dy = region.end[1] - target.y;
         WorldLog::Decision(
-            bot, WorldLogFormat::DecisionKind::Stand, StandRules::RowChoice(stand.answer),
-            stand.result == NavMeshSnap::Result::Unknown ? "no_tile" : StandRules::RowReason(stand.answer),
-            found ? stand.answer.yards : 0.0f,
-            {{"least", target.minYards},
-             {"reach", StandRules::CentreReach(target)},
-             {"bot_yd", bot->GetExactDist(object)}},
+            bot, WorldLogFormat::DecisionKind::Stand,
+            found ? StandRules::Word(StandRules::SideOf(target, region.end[0], region.end[1])) : "none",
+            !found ? "unreachable"
+                   : (region.shortOf ? "nearest" : (region.alone ? "crowded" : (region.wide ? "wide" : "ok"))),
+            found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
+            {{"least", region.ring.least},
+             {"reach", region.ring.greatest},
+             {"deg", found ? std::atan2(dy, dx) * 180.0f / StandRules::PI : 0.0f}},
             object->GetEntry());
         if (!found)
         {
@@ -229,19 +295,19 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                                static_cast<uint32>(botAI->rpgInfo.GetStatus()));
             return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
         }
-        NewRpgInternal::ClaimStand(bot, stand.x, stand.y, stand.z, now);
+        NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
         walk.object = guid;
         walk.anchor = WorldPosition(object);
-        walk.point = WorldPosition(object->GetMapId(), stand.x, stand.y, stand.z);
+        walk.point = WorldPosition(object->GetMapId(), region.end[0], region.end[1], region.end[2]);
         walk.reach = distance;
-        walk.standReach = StandRules::CentreReach(target);
-        walk.atPoint = stand.floorKnown;
         walk.avoided = avoid.size();
+        walk.searched = std::move(region.way);
+        walk.searchedFrom = from;
     }
     WorldPosition const anchor = walk.anchor;
     WorldPosition const point = walk.point;
-    // The arrival (PA96): the walk's measure, then the core's check and the point's floor from where the bot stands,
-    // with the live object's target, built only when the walk's measure says arrived
+    // The arrival (PA96): on its end, then the core's check and the end's floor from where the bot stands, with the
+    // live object's target, built only when the bot is on its end
     std::array<float, 3> const at{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     std::array<float, 3> const on{point.GetPositionX(), point.GetPositionY(), point.GetPositionZ()};
     StandRules::Target live;
@@ -265,28 +331,20 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
                             {"floor", StandRules::OnFloor(on[0], on[1], on[2], at[0], at[1], at[2]) ? 1.0f : 0.0f}},
                            object->GetEntry());
     };
-    switch (StandRules::Arrive(walk.atPoint, StandRules::PointYards(at[0], at[1], at[2], on[0], on[1], on[2]),
-                               bot->GetExactDist(anchor), walk.standReach, reachesNow))
+    if (StandRules::Arrive(StandRules::PointYards(at[0], at[1], at[2], on[0], on[1], on[2]), reachesNow) ==
+        StandRules::Arrival::Short)
     {
-        case StandRules::Arrival::Short:
-            arrivalRow("short");
-            LOG_DEBUG("playerbots",
-                      "[Route] {} approach to ({:.1f}, {:.1f}, {:.1f}) short on its point: core {:.1f} yd of {:.1f}, "
-                      "{:.1f} yd over the target; asked from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
-                      bot->GetName(), live.x, live.y, live.z, StandRules::CoreYards(live, at[0], at[1], at[2]),
-                      StandRules::ReachYards(live), at[2] - live.z, at[0], at[1], at[2], on[0], on[1], on[2]);
-            if (::GoTo::MarksFailure(quiet))
-                EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path",
-                               static_cast<uint32>(botAI->rpgInfo.GetStatus()));
-            return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
-        case StandRules::Arrival::ToPoint:
-            walk.atPoint = true;
-            break;
-        default:
-            break;
+        arrivalRow("short");
+        LOG_DEBUG("playerbots",
+                  "[Route] {} approach to ({:.1f}, {:.1f}, {:.1f}) short on its point: core {:.1f} yd of {:.1f}, "
+                  "{:.1f} yd over the target; asked from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, {:.1f})",
+                  bot->GetName(), live.x, live.y, live.z, StandRules::CoreYards(live, at[0], at[1], at[2]),
+                  StandRules::ReachYards(live), at[2] - live.z, at[0], at[1], at[2], on[0], on[1], on[2]);
+        if (::GoTo::MarksFailure(quiet))
+            EventLog::Emit(bot, EventLog::EventType::Stuck, "no_path", static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+        return FailGoTo(walk, endsStatus, "no_path", StatusEnd::Outcome::Abandoned);
     }
-    ::GoTo::Answer const answer = JudgedWalk(
-        walk, anchor, point, walk.atPoint ? StandRules::ARRIVE_YARDS : walk.standReach, false, endsStatus, quiet);
+    ::GoTo::Answer const answer = JudgedWalk(walk, anchor, point, StandRules::ARRIVE_YARDS, false, endsStatus, quiet);
     // The guard (check approach_there_out_of_reach): a There the arrival did not grant
     if (answer == ::GoTo::Answer::There && !(asked ? reaches : reachesNow()))
         arrivalRow("there_short");
@@ -319,9 +377,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
     ::GoTo::Facts facts;
     facts.place = at;
     facts.sameMap = place.GetMapId() == bot->GetMapId();
-    // An approach that arrives at its stand point (atPoint, PA47 G350) measures the bot and the path's end to the
-    // point, across the floor (StandRules::PointYards); else to the place, in 3D
-    bool const atPoint = !trips && walk.atPoint;
+    // An approach arrives at its region's end (PA47 G350, PA.40): it measures the bot and the path's end to the end,
+    // across the floor (StandRules::PointYards); a local piece to the place, in 3D
+    bool const atPoint = !trips;
     auto const yardsTo = [&](float x, float y, float z)
     {
         return atPoint ? StandRules::PointYards(x, y, z, target.GetPositionX(), target.GetPositionY(),
@@ -382,7 +440,14 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // Count and time of the judges, one search each (pathing PA5, PA115b; until PA115b the wide ones only)
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::ApproachJudge")
                                                         : nullptr);
-        TravelWalk::StepAnswer const answer = NewRpgInternal::AskTravelPath(bot, from, to);
+        // An approach's first judge where its region search started reads that search's way (PA.40: one search)
+        bool const searched =
+            !trips && walk.searched &&
+            TravelWalk::Distance(from, TravelWalk::ProbePoint{walk.searchedFrom[0], walk.searchedFrom[1],
+                                                              walk.searchedFrom[2]}) <= StandRules::ARRIVE_YARDS;
+        TravelWalk::StepAnswer const answer =
+            searched ? std::move(*walk.searched) : NewRpgInternal::AskTravelPath(bot, from, to);
+        walk.searched.reset();
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);

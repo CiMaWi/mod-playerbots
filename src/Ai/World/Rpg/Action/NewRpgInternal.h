@@ -22,6 +22,7 @@
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
 #include "TravelTransportGeometry.h"
+#include "TravelWalkRules.h"
 
 class Map;
 class Player;
@@ -146,11 +147,30 @@ TravelLegs::LandingCheck CheckLanding(Player* bot, TravelLegs::Trip& trip, uint3
 // reach), on the bot's map thread
 TravelWalk::PieceWalk ProbeWalkPiece(Player* bot, TravelRoute::Point const& from, TravelRoute::Point const& to,
                                      float arriveYards, bool fragment, bool tilesLoaded);
-// The stand points a target's rule must leave free (NewRpgGoTo.cpp; pathing PA47): the other players and the points
-// claimed in the last minute within StandRules::OccupantYards of its place, whatever they were asked for. Every caller
-// of NavMeshSnap::StandPoint for a bot asks these and claims the point it walks to (ClaimStand); bot's map thread
+// The navmesh tile under a point is loaded (NewRpgRoute.cpp): a region search asks only loaded tiles (the trip's goal
+// walk, the visit's walk to its spawn)
+bool NavTileLoaded(Player* bot, TravelRoute::Point const& at);
+// The occupants a target's region must leave free (NewRpgGoTo.cpp; pathing PA47, PA.40): the other players and the
+// ends claimed in the last minute within StandRules::OccupantYards of its place, whatever they were asked for. Every
+// region search for a bot (AskRegion) asks these and claims the end it walks to (ClaimStand); bot's map thread
 std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target const& target, uint32 now);
 void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
+// A walk's region search (NewRpgGoTo.cpp; pathing PA.40): PathGenerator::CalculateRegionPath from `from` to the
+// region round the target (NavMeshSnap::RegionOf, the ring by `draw`), read by StandRules::AfterRegion's ladder: the
+// whole region with the occupants (wide), then without them (alone). way: the search's answer as the walk's judge reads
+// it (its end the last point); end: the way's end on Take; bot's map thread
+struct RegionEnd
+{
+    StandRules::RegionStep step{StandRules::RegionStep::Unreachable};
+    bool shortOf{false};    // the end is the region's nearest reachable point, not one of it
+    bool wide{false};       // asked the whole region
+    bool alone{false};      // asked again without the occupants
+    StandRules::Ring ring;  // the last ring asked
+    std::array<float, 3> end{};
+    TravelWalk::StepAnswer way;
+};
+RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
+                    std::vector<std::array<float, 3>> const& occupants, float draw);
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,

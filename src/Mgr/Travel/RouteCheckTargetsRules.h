@@ -8,16 +8,15 @@
 #define PLAYERBOTS_ROUTECHECKTARGETSRULES_H
 
 // Pure rules of `playerbots route check targets <file>` (pathing plan PA8): no core headers, so the selftest
-// (tests/route-check-targets-selftest.cpp) compiles them alone. The stand point is the bots' own (pathing PA46:
-// NavMeshSnap::StandPoint gathers the mesh's candidates, StandRules::Pick chooses); this file only reads its facts and
-// words the answer.
+// (tests/route-check-targets-selftest.cpp) compiles them alone. The stand point is the bots' own: the end of the
+// region search an approach makes (pathing PA.40, PathGenerator::FindRegionWay, StandRules.h); this file only reads
+// its facts and words the answer.
 //
 // What a row says about a target (map, position, reach; max_yd: the stand rule's greatest distance, the core's own
 // check for the spawn's kind and size less a margin, or the row's reach for a station or a control):
-// - stand: the stand rule's point (sx sy sz, its side, stand_yd); fragment 1: no joined floor in the band, the point is
-//   the nearest of the target's closed piece (the rule's `fragment`); sight 0: no free joined point in the band is in
-//   sight of the target, the point is the best out of sight (sight 1: in sight; - on a fragment, whose sight is not
-//   asked).
+// - stand: the region search's end (sx sy sz, its side, stand_yd); fragment 1: no point of the region is reachable
+//   from the nearest graph node and its nearest reachable point serves not (off the target's floor or out of the
+//   core's reach): the target is not reachable from the graph. Sight is not asked (pathing PA.40).
 // - steep_only: no point in the band, but a polygon within max_yd (3D) is steep ground, which the bots' filter leaves
 //   out.
 // - other_floor: no point, no steep, but a bots' polygon lies within max_yd horizontally on another level (the probe's
@@ -36,7 +35,7 @@ namespace RouteCheckTargetsRules
 constexpr float OTHER_FLOOR_VERTICAL_YARDS = 100.0f;
 // The nearest graph nodes listed per row (PA9 joins a stand point to its five nearest)
 constexpr std::size_t NODES_LISTED = 5;
-constexpr std::size_t COLUMNS = 21;
+constexpr std::size_t COLUMNS = 20;
 
 enum class Result : std::uint8_t
 {
@@ -63,7 +62,7 @@ struct Target
 struct Facts
 {
     bool tileKnown{false};
-    bool stand{false};       // the stand rule's point (or its fragment's)
+    bool stand{false};       // the region search's end (or its nearest point's)
     bool steepNear{false};   // a steep polygon within reach (3D)
     bool otherFloor{false};  // a bots' polygon within reach horizontally, any level of the tall box
 };
@@ -148,7 +147,6 @@ struct Row
     float standYards{0.0f};
     bool fragment{false};
     std::string side{"-"};    // front, beside, behind (StandRules::Word)
-    bool inSight{true};       // the stand point sees the target (StandRules::Answer::inSight)
     float maxYards{0.0f};     // the stand rule's greatest distance
     std::vector<Node> nodes;  // nearest first
 };
@@ -164,7 +162,7 @@ inline std::string ColumnLine()
 {
     return "row\tmap\tx\ty\tz\treach\tkind\tentry\tguid\tresult\tsx\tsy\tsz\tstand_yd\tfragment\tnode\tnode_"
            "yd\tnodes5\tside"
-           "\tmax_yd\tsight";
+           "\tmax_yd";
 }
 
 inline std::string FormatRow(Row const& row)
@@ -187,7 +185,6 @@ inline std::string FormatRow(Row const& row)
             out += (i ? "," : "") + std::to_string(row.nodes[i].id) + ":" + Num(row.nodes[i].yards);
     }
     out += "\t" + (stand ? row.side : std::string("-")) + "\t" + Num(row.maxYards);
-    out += stand && !row.fragment ? (row.inSight ? "\t1" : "\t0") : "\t-";
     return out;
 }
 
@@ -195,8 +192,7 @@ struct Counts
 {
     std::uint32_t rows{0};
     std::uint32_t stand{0};
-    std::uint32_t fragment{0};    // of the stand rows
-    std::uint32_t outOfSight{0};  // of the stand rows: sight 0
+    std::uint32_t fragment{0};  // of the stand rows
     std::uint32_t steepOnly{0};
     std::uint32_t otherFloor{0};
     std::uint32_t noPoly{0};
@@ -212,8 +208,6 @@ inline void Count(Counts& counts, Row const& row)
             ++counts.stand;
             if (row.fragment)
                 ++counts.fragment;
-            else if (!row.inSight)
-                ++counts.outOfSight;
             break;
         case Result::SteepOnly:
             ++counts.steepOnly;
@@ -233,9 +227,9 @@ inline void Count(Counts& counts, Row const& row)
 inline std::string SummaryLine(Counts const& counts)
 {
     return "ROUTE check targets: " + std::to_string(counts.rows) + " rows: stand " + std::to_string(counts.stand) +
-           " (fragment " + std::to_string(counts.fragment) + ", sight 0 " + std::to_string(counts.outOfSight) +
-           "), steep_only " + std::to_string(counts.steepOnly) + ", other_floor " + std::to_string(counts.otherFloor) +
-           ", no_poly " + std::to_string(counts.noPoly) + ", no_tile " + std::to_string(counts.noTile);
+           " (fragment " + std::to_string(counts.fragment) + "), steep_only " + std::to_string(counts.steepOnly) +
+           ", other_floor " + std::to_string(counts.otherFloor) + ", no_poly " + std::to_string(counts.noPoly) +
+           ", no_tile " + std::to_string(counts.noTile);
 }
 }  // namespace RouteCheckTargetsRules
 

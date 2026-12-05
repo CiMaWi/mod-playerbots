@@ -185,13 +185,15 @@ private:
         bool ordered{false};  // a local order is under way
         bool local{false};    // a local piece was ordered and its end is not seen yet (walkflush)
         bool spent{false};    // Away's answer for the last tick
-        ObjectGuid object;    // an approach's object, the place it was picked at and its stand point
+        ObjectGuid object;    // an approach's object, the place its region was searched at and the search's end
         WorldPosition anchor;
         WorldPosition point;
-        float reach{0.0f};       // the reach the stand point was asked for (GoTo::RepickStand)
-        float standReach{0.0f};  // the stand rule's reach, centre to centre, which the walk's judge reads (PA47)
-        bool atPoint{false};     // the bot's floor leads to the point: the approach arrives at it (PA47, G350)
+        float reach{0.0f};       // the reach the region was asked for (GoTo::RepickStand)
         std::size_t avoided{0};  // the avoid list's length at the pick (QS29)
+        // The region search's way (PA.40), the judge's first answer while the bot still stands at its start: one
+        // search, not a second one to its end
+        std::optional<TravelWalk::StepAnswer> searched;
+        std::array<float, 3> searchedFrom{};
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

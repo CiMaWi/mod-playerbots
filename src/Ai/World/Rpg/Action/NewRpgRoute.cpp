@@ -118,6 +118,20 @@ TravelRoute::Point GraphNodeAt(std::uint32_t index)
     TravelGraphNode const& node = TravelGraph::Instance().GetNode(index);
     return {node.mapId, node.x, node.y, node.z};
 }
+
+// The navmesh tile under a point is loaded (PathGenerator::HaveTile): the engine loads a grid's tiles with the grid,
+// and a path call to a point on an unloaded tile answers the straight line whatever the ground
+bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
+{
+    dtNavMesh const* const mesh = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMesh();
+    if (!mesh)
+        return false;
+    int tx = -1;
+    int ty = -1;
+    float const point[3] = {at.y, at.z, at.x};
+    mesh->calcTileLoc(point, &tx, &ty);
+    return tx >= 0 && ty >= 0 && mesh->getTileAt(tx, ty, 0) != nullptr;
+}
 }  // namespace NewRpgInternal
 
 namespace
@@ -173,26 +187,12 @@ static_assert(TravelWalk::PATH_NORMAL == PATHFIND_NORMAL && TravelWalk::PATH_INC
                   TravelWalk::PATH_SHORT == PATHFIND_SHORT,
               "TravelWalk::Accepts reads the engine's PathType bits");
 
-// The navmesh tile under a point is loaded (PathGenerator::HaveTile): the engine loads a grid's tiles with the grid,
-// and a path call to a point on an unloaded tile answers the straight line whatever the ground
-bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
-{
-    dtNavMesh const* const mesh = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMesh();
-    if (!mesh)
-        return false;
-    int tx = -1;
-    int ty = -1;
-    float const point[3] = {at.y, at.z, at.x};
-    mesh->calcTileLoc(point, &tx, &ty);
-    return tx >= 0 && ty >= 0 && mesh->getTileAt(tx, ty, 0) != nullptr;
-}
-
 // WT56: a walk leg's walk off the graph (the bot's start to its first node, the last node to the goal, a direct walk)
 // is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: one
 // search, the order's own call to the walk's end, judged as the order; pathing PA115b). A walk to a point
 // on an unloaded tile, or on a map without a navmesh, is not probed (the follower's judged order to the waypoint
-// itself); the trip's goal walk is refused as fragment when the stand rule finds no floor the walk arrives on within
-// the goal's reach (WT64i, PA.16 item 2), and any other end is the search's to judge (pathing PA115b).
+// itself); the trip's goal walk ends in a region round the goal (pathing PA.40) and is refused as fragment when the
+// goal is not reachable from the walk's start (WT64i), and any other end is the search's to judge (pathing PA115b).
 // Walked: target becomes the probed point to order next. False: the navmesh refused it. tripId: the trip's id
 bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelRoute::Point const& at,
                      TravelRoute::Point& target)
@@ -209,31 +209,33 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
     TravelWalk::PieceWalk& piece = trip.piece;
     if (!piece.For(trip.legIdx, trip.next))
     {
-        // The trip's goal walk ends at the stand point around the goal (pathing PA47, PA.16): the rule, asked with
-        // the goal's reach, gives a point on the floor the walk arrives on (its start's piece) and the walk is probed
-        // to it; with no such floor in the goal's reach the walk is refused as fragment (TravelWalk::LastWalkEnd)
+        // The trip's goal walk ends in a region round the goal (pathing PA47, PA.40): searched with the goal's reach
+        // from the walk's start, its end on the floor the walk arrives on, and the walk is probed to it; a goal not
+        // reachable from there refuses the walk as fragment (TravelWalk::LastWalkEnd)
         bool const goal = trip.legIdx + 1 == trip.legs.size() && trip.next + 1 == trip.waypoints.size();
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
-        NavMeshSnap::Stand stand;
+        NewRpgInternal::RegionEnd region;
+        bool searched = false;
         uint32 const now = getMSTime();
-        if (goal && endLoaded)
+        if (goal && endLoaded && NavTileLoaded(bot, at))
         {
-            // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place), and a point
-            // on the piece the walk's start stands on (PA.16 item 2)
+            // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
-            std::array<float, 3> const start{at.x, at.y, at.z};
-            stand = NavMeshSnap::StandPoint(bot->GetMap(), place, bot->GetPhaseMask(),
-                                            NewRpgInternal::StandOccupants(bot, place, now),
-                                            bot->GetGUID().GetRawValue(), &start);
+            region = NewRpgInternal::AskRegion(bot, {at.x, at.y, at.z}, place,
+                                               NewRpgInternal::StandOccupants(bot, place, now),
+                                               static_cast<float>(rand_norm()));
+            searched = true;
         }
-        bool const standFound = stand.result == NavMeshSnap::Result::Found;
-        if (goal && standFound)
-            NewRpgInternal::ClaimStand(bot, stand.x, stand.y, stand.z, now);
-        TravelWalk::GoalEnd const end = TravelWalk::LastWalkEnd(
-            goal, standFound,
-            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment);
-        TravelRoute::Point const aim = end.atStand ? TravelRoute::Point{to.at.mapId, stand.x, stand.y, stand.z} : to.at;
+        bool const standFound = searched && region.step == StandRules::RegionStep::Take;
+        if (standFound)
+            NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
+        TravelWalk::GoalEnd const end =
+            TravelWalk::LastWalkEnd(goal, standFound,
+                                    searched && region.step == StandRules::RegionStep::Unreachable &&
+                                        region.way.why != TravelWalk::ProbeWhy::NoStart);
+        TravelRoute::Point const aim =
+            end.atStand ? TravelRoute::Point{to.at.mapId, region.end[0], region.end[1], region.end[2]} : to.at;
         float const reach =
             end.atStand ? std::max(TravelWalk::REACH_YARDS, goalReach - TravelRoute::Distance(aim, to.at)) : goalReach;
         piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, end.fragment, NavTileLoaded(bot, at) && endLoaded);

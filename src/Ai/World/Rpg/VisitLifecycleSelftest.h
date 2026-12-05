@@ -800,6 +800,21 @@ inline void CheckWords(Checker& checker)
     checker.Check(ApproachEndsVisit(true, false, false, false) && ApproachEndsVisit(true, false, true, true) &&
                       !ApproachEndsVisit(false, false, false, false) && !ApproachEndsVisit(false, false, true, false),
                   "a failed approach ends the visit, a going one does not");
+    // PA148 (PA.40): the walk to the spawn searches a region; a searched start never walks to the spawn's own place
+    checker.Check(SpotAimOf(true, true, false) == SpotAim::RegionEnd &&
+                      SpotAimOf(true, true, true) == SpotAim::RegionEnd &&
+                      SpotAimOf(true, false, false) == SpotAim::Unreached,
+                  "the spawn's region searched: taken walks to its end, not reachable ends the visit");
+    checker.Check(
+        SpotAimOf(false, false, false) == SpotAim::Spawn && SpotAimOf(false, true, false) == SpotAim::Spawn &&
+            SpotAimOf(true, false, true) == SpotAim::Spawn,
+        "not searched, or no mesh under the bot: the walk to the spawn (its trip's goal searches the region)");
+    bool spotFits = true;
+    for (float const search : {20.0f, 30.0f})
+        for (float d = 0.0f; d <= SpotRegionYards(search) + 1.0f; d += 0.25f)
+            spotFits = spotFits && SpotReach(search, d) + d <= search + 0.001f && SpotReach(search, d) >= 2.0f;
+    checker.Check(spotFits && SpotRegionYards(20.0f) < 20.0f && SpotReach(20.0f, 21.0f) == 0.0f,
+                  "a There within the walk's reach of a region end puts the bot within the search reach, with room");
     checker.Check(endOf({Event::StartBank, Event::LoseSpot, Event::Update}, VisitKind::Bank, VisitEnd::NoSpot),
                   "a spot without its banker: no_banker");
     checker.Check(VisitStartRefusal(VisitKind::Craft, VisitKind::Mail) == std::string("a mailbox visit runs") &&

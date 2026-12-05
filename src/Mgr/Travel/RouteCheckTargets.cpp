@@ -184,6 +184,19 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
     return target;
 }
 
+// Whether the target's tile of the map's mesh is loaded: no answer without it
+bool TileLoaded(Map* map, float x, float y, float z)
+{
+    dtNavMesh const* const mesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
+    if (!mesh)
+        return false;
+    float const point[3] = {y, z, x};
+    int tileX = 0;
+    int tileY = 0;
+    mesh->calcTileLoc(point, &tileX, &tileY);
+    return mesh->getTileAt(tileX, tileY, 0) != nullptr;
+}
+
 void CheckTarget(std::size_t index)
 {
     Target const& target = job.targets[index];
@@ -199,11 +212,10 @@ void CheckTarget(std::size_t index)
     {
         float const outer = StandRules::OuterYards(stand);
         EnsureGrids(map, target.x - outer, target.x + outer, target.y - outer, target.y + outer);
-        // The walk arrives from the graph (PA.16 item 2; pathing PA115b): the floor is joined that lies on the piece
-        // of the mesh the target's nearest graph node stands on. Without a graph, or with no polygon under that node
-        // (a deck's stop), every floor counts as before and the fragment column says 0
-        std::array<float, 3> from{};
-        bool arrives = false;
+        // The walk arrives from the graph (PA.16 item 2; pathing PA115b, PA.40): the region search starts at the
+        // target's nearest graph node, so it reaches only floor joined to that node's; without a graph at the target's
+        // own place
+        std::array<float, 3> from{target.x, target.y, target.z};
         if (TravelGraph::Instance().IsReady())
         {
             std::vector<std::uint32_t> const nearest =
@@ -212,22 +224,24 @@ void CheckTarget(std::size_t index)
             {
                 TravelGraphNode const& at = TravelGraph::Instance().GetNode(nearest.front());
                 from = {at.x, at.y, at.z};
-                arrives = true;
             }
         }
-        NavMeshSnap::Stand const found =
-            NavMeshSnap::StandPoint(map, stand, phaseMask, {}, 0, arrives ? &from : nullptr);
-        facts.tileKnown = found.result != NavMeshSnap::Result::Unknown;
-        facts.stand = found.answer.why == StandRules::Why::Found || found.answer.why == StandRules::Why::Fragment;
+        // The bots' region with no occupants, the whole region (where an approach's ladder ends, PA148)
+        PathGenerator::RegionWay const found =
+            PathGenerator::FindRegionWay(map, G3D::Vector3(from[0], from[1], from[2]),
+                                         NavMeshSnap::RegionOf(stand, StandRules::WholeRing(stand), {}), true);
+        facts.tileKnown = TileLoaded(map, target.x, target.y, target.z);
+        facts.stand = found.known;
         if (facts.tileKnown && facts.stand)
         {
-            row.sx = found.x;
-            row.sy = found.y;
-            row.sz = found.z;
-            row.standYards = found.answer.yards;
-            row.fragment = found.answer.why == StandRules::Why::Fragment;
-            row.side = StandRules::Word(found.answer.side);
-            row.inSight = found.answer.inSight;
+            std::array<float, 3> const end{found.end.x, found.end.y, found.end.z};
+            row.sx = end[0];
+            row.sy = end[1];
+            row.sz = end[2];
+            row.standYards = StandRules::Distance(end[0], end[1], end[2], stand.x, stand.y, stand.z);
+            // every end, found or the nearest, as an approach's AfterRegion reads it
+            row.fragment = !(StandRules::OnBand(stand, end[2]) && StandRules::Reaches(stand, end, end));
+            row.side = StandRules::Word(StandRules::SideOf(stand, end[0], end[1]));
         }
         else if (facts.tileKnown)
         {
@@ -270,15 +284,15 @@ void Finish()
     {
         out << "# route check targets (pathing plan PA8), " << stamp << ", targets from " << job.source
             << "; what a bot's typed approach finds at each target (map x y z reach), filter bots (ground or water, no "
-               "magma, slime or steep ground): result stand (the stand rule's point, StandRules.h: sx sy sz, stand_yd "
-               "3D, side; fragment 1: no floor in the band on the piece of the mesh the nearest graph node stands "
-               "on, the band's nearest point), steep_only (only "
+               "magma, slime or steep ground): result stand (the region search's end from the nearest graph node, "
+               "pathing PA.40, StandRules.h: sx sy sz, stand_yd 3D, side; fragment 1: no point of the region is "
+               "reachable and its nearest reachable point serves not: off the target's floor or out of the core's "
+               "reach), steep_only (only "
                "steep ground within max_yd), other_floor (a polygon within max_yd horizontally on another level), "
                "no_poly, no_tile (no answer: no navmesh, tile not loaded, instance map); node, node_yd: the nearest "
                "graph node from the stand point (the target when none), nodes5: the five nearest id:yd; max_yd: the "
                "rule's greatest distance (the core's check for the spawn less a margin, to the model box for an object "
-               "with one); sight: 1 the stand point sees the target, 0 none of the band's free joined points does (the "
-               "best out of sight), - a fragment or no stand; - none\n";
+               "with one); - none\n";
         out << RouteCheckTargetsRules::ColumnLine() << "\n";
         for (std::string const& row : job.rows)
             out << row << "\n";
