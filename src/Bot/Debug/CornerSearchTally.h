@@ -29,7 +29,8 @@ inline Tally& OfThread()
 }
 
 // The search's answer in a word (Acore::CornerPath::Status): found; no_way, no way joins the two places; limit, the
-// search gave up at its node limit and nothing is known; bad_input; none, no search ran
+// search gave up at its node limit and nothing is known; bad_input; too_long, no way within the caller's length limit
+// (a flee, a charge); none, no search ran
 inline char const* StatusWord(std::uint32_t status)
 {
     switch (status)
@@ -42,6 +43,8 @@ inline char const* StatusWord(std::uint32_t status)
             return "bad_input";
         case 4:
             return "limit";
+        case 5:
+            return "too_long";
         default:
             return "none";
     }

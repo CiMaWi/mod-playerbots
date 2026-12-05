@@ -26,8 +26,6 @@ TravelWalk::StepAnswer AskPath(WorldObject const* owner, RouteCheckProbe::Filter
 {
     PathGenerator path(owner);
     path.SetExcludeFlags(filter.exclude);
-    if (filter.steepCost)
-        path.SetNavTerrainCost(NAV_GROUND_STEEP, *filter.steepCost);
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();

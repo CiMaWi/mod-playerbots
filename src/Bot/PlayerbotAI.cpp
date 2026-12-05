@@ -144,9 +144,9 @@ std::string PointText(float x, float y, float z)
 
 // PA17d: one path from the bot to (x, y, z) as the walkstate query prints it: `<name> 0x<type> pts <n> end_yd <the
 // end's yards from the asked point> start_yd <the first point's yards from the bot, -1 none> first_yd <the first
-// step> len <the length> corner <found|no_way|limit|bad_input|none> searches <n> nodes <n> us <n>`: the corner
-// searches this path ran (pathing PA115a; CornerSearchTally, none for a path Detour answered): the core's own search,
-// the one MovePoint runs from the bot (G202's H1)
+// step> len <the length> corner <found|no_way|limit|bad_input|too_long|none> searches <n> nodes <n> us <n>`: the
+// corner searches this path ran (pathing PA115a; CornerSearchTally, none for a path Detour answered): the core's own
+// search, the one MovePoint runs from the bot (G202's H1)
 void AppendPathText(std::ostringstream& out, char const* name, Player* bot, float x, float y, float z)
 {
     PathGenerator path(bot);
