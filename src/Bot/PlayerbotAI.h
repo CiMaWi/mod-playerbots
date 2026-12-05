@@ -510,6 +510,7 @@ public:
     void Ping(float x, float y);
     Item* FindAmmo() const;
     Item* FindOpenableItem() const;
+    Item* FindOpenJunkItem() const;
     Item* FindLockedItem() const;
     // mod-ale's Lua API binds these (PlayerBotAIMethods.h): a stone or an oil is the buff strategy's coating pick for
     // the weapon's hand, a use goes through the item use path (caller script); item-use WI19
