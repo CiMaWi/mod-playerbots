@@ -157,7 +157,8 @@ std::vector<std::array<float, 3>> StandOccupants(Player* bot, StandRules::Target
 void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
 // A walk's region search (NewRpgGoTo.cpp; pathing PA.40): PathGenerator::CalculateRegionPath from `from` to the
 // region round the target (NavMeshSnap::RegionOf, the ring by `draw`), read by StandRules::AfterRegion's ladder: the
-// whole region with the occupants (wide), then without them (alone). way: the search's answer as the walk's judge reads
+// whole region with the occupants (wide; also for a ring's end off the target's floor, the cheaper end kept), then
+// without them (alone). way: the search's answer as the walk's judge reads
 // it (its end the last point); end: the way's end on Take; bot's map thread
 struct RegionEnd
 {
@@ -165,6 +166,8 @@ struct RegionEnd
     bool shortOf{false};    // the end is the region's nearest reachable point, not one of it
     bool wide{false};       // asked the whole region
     bool alone{false};      // asked again without the occupants
+    bool usable{false};     // the target can be used from the end (StandRules::Usable)
+    float cost{0.0f};       // the search's cost (the way and the end's prices; 0 without a corner search)
     StandRules::Ring ring;  // the last ring asked
     std::array<float, 3> end{};
     TravelWalk::StepAnswer way;

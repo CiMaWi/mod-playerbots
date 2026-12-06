@@ -239,8 +239,9 @@ void CheckTarget(std::size_t index)
             row.sy = end[1];
             row.sz = end[2];
             row.standYards = StandRules::Distance(end[0], end[1], end[2], stand.x, stand.y, stand.z);
-            // every end, found or the nearest, as an approach's AfterRegion reads it
-            row.fragment = !(StandRules::OnBand(stand, end[2]) && StandRules::Reaches(stand, end, end));
+            // every end, found or the nearest, as an approach's AfterRegion reads it: the search's end is on the floor
+            // it chose (no ground lookup offline)
+            row.fragment = !StandRules::Usable(stand, end, end[2]);
             row.side = StandRules::Word(StandRules::SideOf(stand, end[0], end[1]));
         }
         else if (facts.tileKnown)

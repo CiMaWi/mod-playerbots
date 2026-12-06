@@ -19,17 +19,22 @@
 // (pathing PA.40; PathGenerator::CalculateRegionPath, NavMeshSnap::RegionOf builds the region from this file):
 // 1. each walk draws its own ring between the least and the greatest distance (DrawRing: the greatest is what the
 //    core's own check allows, less a margin, measured across the map for an end on the target's floor);
-// 2. the band keeps the target's floor (BAND_BELOW_YARDS, BAND_ABOVE_YARDS): no floor over or under it; the search
-//    reaches only floor joined to the bot's;
+// 2. the band is what the reach allows (BandYards: every floor the core's check reaches the target from), and the
+//    height price picks the floor (HEIGHT_PRICE, pathing PA155): a floor a storey off the target's costs more than any
+//    walk within a building, a target over its only floor keeps its end; the search reaches only floor joined to the
+//    bot's;
 // 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
 //    to the next free point;
 // 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
 //    object has none. Sight is not asked (the core's interaction check asks none);
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
-//    can be used from it (on the band by the height the bot will stand at, within the core's reach); none on the
+//    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
+//    search chose); none on the
 //    drawn ring: the whole region [least, greatest] is asked with the occupants (a counter or a wall leaves floor at
 //    other radii), then without them (the bot goes near and waits its turn), and there the region's nearest point is
-//    taken where the target can be used from it, else the target is not reachable from here.
+//    taken where the target can be used from it, else the target is not reachable from here. The drawn ring's end off
+//    the target's height (OffFloor) where the region holds floor at that height asks the whole region as well, and the
+//    cheaper end of the two is taken (TakesWhole, pathing PA155): a ring must not keep a bot off the target's floor.
 namespace StandRules
 {
 // The core's numbers (ObjectDefines.h INTERACTION_DISTANCE, DEFAULT_COMBAT_REACH; GameObject::GetInteractionDistance)
@@ -57,11 +62,18 @@ constexpr float ARRIVE_HEIGHT_YARDS = 2.0f;
 // One floor (pathing PA96): two places whose heights differ by more than their distance across times this, plus
 // ARRIVE_HEIGHT_YARDS, stand on two floors (one under the other), whatever their 3D distance
 constexpr float FLOOR_SLOPE = 1.0f;
-// The region (pathing PA.40). The band: an end's floor lies at most this far under or over the target's place (a
-// creature's feet, an object's base; a counter or a table under a target is less, the next floor of a house or a
-// city more)
-constexpr float BAND_BELOW_YARDS = 2.5f;
-constexpr float BAND_ABOVE_YARDS = 2.0f;
+// The region (pathing PA.40, PA155). The depth its radius allows for (GreatestAcross): an end's floor this far under or
+// over the target's place (a creature's feet, an object's base) keeps the core's reach at every radius; a counter or
+// a table under a target is less, the next floor of a house or a city more, which the height price keeps off
+constexpr float FLOOR_DEPTH_YARDS = 2.5f;
+// The height price (Acore::CornerPath::Region::heightPrice, pathing PA155): yards of walk an end costs per yard its
+// floor lies under or over the target's place. A storey (2.5 yd and more) then costs 50 yd and more, more than a walk
+// round within a building (Ironforge's vendor 5169: the target's floor a longer walk than the room under it); a target
+// over its only floor (an auctioneer behind a raised counter) pays the same at every end, so its end is unchanged
+constexpr float HEIGHT_PRICE = 20.0f;
+// The drawn ring's end lies off the target's floor (pathing PA155) when its floor is more than this under or over the
+// target's place: past a slope's noise across a ring, less than a step's height
+constexpr float OFF_FLOOR_YARDS = 1.0f;
 // The ring drawn for one walk is this wide: the search ends on its near side, so bots of one target end at their own
 // distances
 constexpr float RING_WIDTH_YARDS = 1.0f;
@@ -120,9 +132,8 @@ struct Target
     bool boxed{false};     // the core measures to the model box: maxYards is the box's margin, not a radius
     Box box;
     float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f};  // the object's world rotation (x, y, z, w), for the box
-    float capYards{0.0f};           // a centre-to-centre bound the caller's own reach check adds (CallerCap); 0: none
-    float below{BAND_BELOW_YARDS};  // the band (OnBand): the target's floor, a spot's height (ForSpot)
-    float above{BAND_ABOVE_YARDS};
+    float capYards{0.0f};            // a centre-to-centre bound the caller's own reach check adds (CallerCap); 0: none
+    float depth{FLOOR_DEPTH_YARDS};  // the depth the radius allows for (GreatestAcross); a spot's more (ForSpot)
 };
 
 // The core's check for a creature: 5.5 plus both objects' sizes, 3D (Player::GetNPCIfCanInteractWith, Object.cpp
@@ -341,15 +352,15 @@ inline Target ForPlace(float x, float y, float z, float reachYards)
 }
 
 // A spot to come near (a visit's walk to its spawn, pathing PA148): a place whose height is a spawn's (a banker on a
-// dais, a station over the bots' floor), not a floor to stand on, so its band is SPOT_BAND_YARDS up and down; the
-// greatest across keeps every end of it within the reach in 3D (GreatestAcross)
-constexpr float SPOT_BAND_YARDS = 6.0f;
+// dais, a station over the bots' floor), not a floor to stand on, so its radius allows for a floor SPOT_DEPTH_YARDS
+// under or over it: every end on such a floor stays within the reach in 3D (GreatestAcross). The band and the height
+// price are every target's (pathing PA155)
+constexpr float SPOT_DEPTH_YARDS = 6.0f;
 
 inline Target ForSpot(float x, float y, float z, float reachYards)
 {
     Target target = ForPlace(x, y, z, reachYards);
-    target.below = SPOT_BAND_YARDS;
-    target.above = SPOT_BAND_YARDS;
+    target.depth = SPOT_DEPTH_YARDS;
     return target;
 }
 
@@ -364,14 +375,14 @@ inline Target ForFocus(float x, float y, float z, float facing, float yards)
 }
 
 // The region's distances across the map (PA.40 item 2). The least is the target's; the greatest keeps the core's check
-// for an end anywhere on the band: for a radius, an end the band's depth under the target; for a model box, the box's
+// for an end on a floor the target's depth under or over it: for a radius, at that depth; for a model box, the box's
 // narrowest half across plus its margin, since an end that far out lies at most the margin outside the box on each
 // axis; within the caller's bound
 inline float LeastAcross(Target const& target) { return target.minYards; }
 
 inline float GreatestAcross(Target const& target)
 {
-    float const depth = target.below > target.above ? target.below : target.above;
+    float const depth = target.depth;
     auto const across = [depth](float yards)
     { return yards > depth ? std::sqrt(yards * yards - depth * depth) : 0.0f; };
     float greatest = across(target.maxYards);
@@ -411,11 +422,16 @@ inline Ring DrawRing(Target const& target, float draw)
 // end the target can be used from
 inline Ring WholeRing(Target const& target) { return {LeastAcross(target), GreatestAcross(target)}; }
 
-// A height on the band: the target's floor (an occupant's feet, a region's end)
-inline bool OnBand(Target const& target, float z)
-{
-    return z >= target.z - target.below && z <= target.z + target.above;
-}
+// The region's band up and down (pathing PA155): every floor the core's check can reach the target from; the height
+// price picks the target's own among them
+inline float BandYards(Target const& target) { return OuterYards(target); }
+
+// A search's end off the target's floor (pathing PA155): the mesh's height at the end (the floor the search chose) more
+// than OFF_FLOOR_YARDS under or over the target's place
+inline bool OffFloor(Target const& target, float floorZ) { return std::fabs(floorZ - target.z) > OFF_FLOOR_YARDS; }
+
+// A height on the target's floor (an occupant's feet): within the depth the radius allows for
+inline bool OnTargetFloor(Target const& target, float z) { return std::fabs(z - target.z) <= target.depth; }
 
 // The core's reach as the region measures it: its greatest distance plus the margin it keeps inside the core's check
 inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_YARDS; }
@@ -431,14 +447,23 @@ inline bool Reaches(Target const& target, std::array<float, 3> const& point, std
            OnFloor(point[0], point[1], point[2], bot[0], bot[1], bot[2]);
 }
 
+// Whether the target can be used from a region's end (pathing PA155): the end where the bot will stand (the way's
+// last point, on the ground) within the core's reach (Reaches) and on the floor the search chose (`floorZ`, the
+// mesh's height at the end; OnFloor): a ground lookup that falls to the floor under the mesh's is no end of it
+inline bool Usable(Target const& target, std::array<float, 3> const& end, float floorZ)
+{
+    return Reaches(target, end, end) && OnFloor(end[0], end[1], floorZ, end[0], end[1], end[2]);
+}
+
 // What a region search's answer leads to (PA.40 item 3, pathing PA148; the core's FOUND and SHORT, PathGenerator's
 // PATHFIND_SHORT_OF_REGION), one ladder: the drawn ring with the occupants, the whole region with them, the whole
 // region alone. Take its end; Widen, ask the whole region with the same occupants; AskAlone, ask it again without
 // them; Unreachable, the target is not reachable from here (the approach's no_path). onRing: the ask was the drawn
 // ring; found: the search answered a way; shortOf: to the region's nearest point; crowded: occupants were given;
-// usable: the target can be used from the end (on the band by the height the bot will stand at, Reaches), for every
-// end: an end off the target's floor is none of the target's. No way at all is not asked again: a wider region does
-// not change the start
+// usable: the target can be used from the end (Usable), for every end: an end off the floor the search chose is none
+// of the target's; offFloor: the drawn ring's usable end lies off the target's floor (OffFloor) and the region holds
+// floor at the target's height, so the whole region is asked too (pathing PA155; TakesWhole picks between the two).
+// No way at all is not asked again: a wider region does not change the start
 enum class RegionStep : std::uint8_t
 {
     Take,
@@ -447,17 +472,25 @@ enum class RegionStep : std::uint8_t
     Unreachable
 };
 
-inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable)
+inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable, bool offFloor = false)
 {
     if (!found)
         return RegionStep::Unreachable;
     if (!shortOf && usable)
-        return RegionStep::Take;
+        return onRing && offFloor ? RegionStep::Widen : RegionStep::Take;
     if (onRing)
         return RegionStep::Widen;
     if (crowded)
         return RegionStep::AskAlone;
     return shortOf && usable ? RegionStep::Take : RegionStep::Unreachable;
+}
+
+// The whole region's answer against the drawn ring's usable end off the target's floor (pathing PA155): the whole
+// region's end is taken where it is one (Take) and costs no more (the search's cost: the way and the end's prices);
+// else the ring's end stands, and the ladder asks nothing more
+inline bool TakesWhole(RegionStep whole, float wholeCost, float ringCost)
+{
+    return whole == RegionStep::Take && wholeCost <= ringCost;
 }
 
 // How far a bot stands from its end as the approach's arrival measures it (pathing PA47, G350): across the

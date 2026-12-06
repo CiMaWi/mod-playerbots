@@ -173,11 +173,18 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
             answer.way.points.push_back({point.x, point.y, point.z});
         answer.way.why = TravelWalk::SearchWhy(answer.way.type, path.GetSearchStatus());
         // the end's height is where the bot will stand (the way's points are put on the ground), which may lie off the
-        // mesh's floor the search judged (a surface over it)
-        bool const usable =
-            found && StandRules::OnBand(target, end.z) && StandRules::Reaches(target, answer.end, answer.end);
+        // mesh's floor the search chose (a surface under it, pathing PA155); a search that did not run keeps the end's
+        float const floorZ = path.GetCornerSearch().status ? path.GetCornerSearch().endFloor : end.z;
+        bool const usable = found && StandRules::Usable(target, answer.end, floorZ);
+        answer.usable = usable;
+        answer.cost = path.GetCornerSearch().cost;
+        // the drawn ring's end off the target's floor (pathing PA155): the whole region is asked as well where it holds
+        // floor at the target's height; a target over its only floor (a raised spawn) asks nothing more
+        bool const offFloor = onRing && usable && !answer.shortOf && StandRules::OffFloor(target, floorZ) &&
+                              NavMeshSnap::HoldsFloor(bot->GetMap(), target.x, target.y, target.z,
+                                                      StandRules::GreatestAcross(target), StandRules::OFF_FLOOR_YARDS);
         StandRules::RegionStep const step =
-            StandRules::AfterRegion(onRing, found, answer.shortOf, !region.occupants.empty(), usable);
+            StandRules::AfterRegion(onRing, found, answer.shortOf, !region.occupants.empty(), usable, offFloor);
         // A test probe (pathing PA148): each rung's answer, for bots under a test constraint
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
         if (botAI && botAI->testConstraints)
@@ -185,21 +192,27 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                 "playerbots",
                 "[Probe] {} region rung ring {:.2f}-{:.2f} occupants {} from ({:.1f}, {:.1f}, {:.1f}): type 0x{:x} "
                 "found {} short {} end ({:.2f}, {:.2f}, {:.2f}) {:+.2f} over the centre ({:.1f}, {:.1f}, {:.1f}), "
-                "usable {} -> step {}",
+                "floor {:+.2f}, nodes {}, cost {:.2f}, usable {} -> step {}",
                 bot->GetName(), region.least, region.greatest, region.occupants.size(), from[0], from[1], from[2], type,
                 found ? 1 : 0, answer.shortOf ? 1 : 0, end.x, end.y, end.z, end.z - target.z, target.x, target.y,
-                target.z, usable ? 1 : 0, static_cast<int>(step));
+                target.z, floorZ - target.z, path.GetCornerSearch().nodes, answer.cost, usable ? 1 : 0,
+                static_cast<int>(step));
         return step;
     };
     answer.step = search();
     if (answer.step == StandRules::RegionStep::Widen)
     {
+        // a usable end on the drawn ring (off the target's floor) stands unless the whole region's is one and cheaper
+        RegionEnd ring = answer;
+        ring.step = StandRules::RegionStep::Take;
         StandRules::Ring const whole = StandRules::WholeRing(target);
         region.least = whole.least;
         region.greatest = whole.greatest;
         onRing = false;
         answer.wide = true;
         answer.step = search();
+        if (ring.usable && !ring.shortOf && !StandRules::TakesWhole(answer.step, answer.cost, ring.cost))
+            return ring;
     }
     if (answer.step == StandRules::RegionStep::AskAlone)
     {
