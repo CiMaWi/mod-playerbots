@@ -70,17 +70,18 @@ void Reach(Counts& counts)
     counts.Check(!Near(forge.maxYards, 29.0f), "mutant killed: a station's whole range taken as its greatest");
     Target const far = ForPlace(0.0f, 0.0f, 0.0f, 30.0f);
     counts.Check(Near(far.maxYards, 29.5f), "reach: a trip's goal is no craft station (no FOCUS_YARDS bound)");
-    // PA148: a visit's spot (a spawn's height, not a floor) has a band of SPOT_BAND_YARDS; every end on it within the
-    // reach in 3D; a place and a stand keep the floor's band
+    // PA148, PA155: a visit's spot (a spawn's height, not a floor) allows for a floor SPOT_DEPTH_YARDS off it, every
+    // end on such a floor within the reach in 3D; a place and a stand allow for the floor's depth
     Target const spot = ForSpot(0.0f, 0.0f, 0.0f, 17.0f);
     float const spotAcross = GreatestAcross(spot);
-    counts.Check(OnBand(spot, -SPOT_BAND_YARDS) && OnBand(spot, SPOT_BAND_YARDS) &&
-                     !OnBand(spot, -SPOT_BAND_YARDS - 0.1f) &&
-                     std::sqrt(spotAcross * spotAcross + SPOT_BAND_YARDS * SPOT_BAND_YARDS) <= spot.maxYards + 0.001f,
-                 "band: a spot's ends lie up to SPOT_BAND_YARDS over or under it, each within its reach in 3D");
-    counts.Check(!OnBand(goal, -BAND_BELOW_YARDS - 0.1f) && !OnBand(goal, BAND_ABOVE_YARDS + 0.1f) &&
-                     OnBand(spot, -BAND_BELOW_YARDS - 0.1f),
-                 "band: a trip's goal keeps the floor's band; mutant killed: the spot's band on every place");
+    counts.Check(OnTargetFloor(spot, -SPOT_DEPTH_YARDS) && OnTargetFloor(spot, SPOT_DEPTH_YARDS) &&
+                     !OnTargetFloor(spot, -SPOT_DEPTH_YARDS - 0.1f) &&
+                     std::sqrt(spotAcross * spotAcross + SPOT_DEPTH_YARDS * SPOT_DEPTH_YARDS) <= spot.maxYards + 0.001f,
+                 "depth: a spot's floor may lie up to SPOT_DEPTH_YARDS off it, each end within its reach in 3D");
+    counts.Check(!OnTargetFloor(goal, -FLOOR_DEPTH_YARDS - 0.1f) && !OnTargetFloor(goal, FLOOR_DEPTH_YARDS + 0.1f) &&
+                     OnTargetFloor(spot, -FLOOR_DEPTH_YARDS - 0.1f) &&
+                     GreatestAcross(goal) > GreatestAcross(ForSpot(0.0f, 0.0f, 0.0f, 10.0f)),
+                 "depth: a trip's goal keeps the floor's depth; mutant killed: the spot's depth on every place");
 }
 
 // PA.40 item 4: a creature has a front, an object or a place none
@@ -112,7 +113,7 @@ void Ring_(Counts& counts)
     Target const banker = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
     float const least = LeastAcross(banker);
     float const greatest = GreatestAcross(banker);
-    float const depth = BAND_BELOW_YARDS > BAND_ABOVE_YARDS ? BAND_BELOW_YARDS : BAND_ABOVE_YARDS;
+    float const depth = FLOOR_DEPTH_YARDS;
     counts.Check(least < greatest && std::sqrt(greatest * greatest + depth * depth) <= banker.maxYards + 0.001f,
                  "ring: an end at the greatest across, the band's depth under the target, keeps the core's reach");
     counts.Check(std::sqrt(banker.maxYards * banker.maxYards + depth * depth) > banker.maxYards,
@@ -143,8 +144,8 @@ void Ring_(Counts& counts)
         float const angle = 2.0f * PI * static_cast<float>(i) / 16.0f;
         float const x = boxGreatest * std::cos(angle);
         float const y = boxGreatest * std::sin(angle);
-        held = held && BoxYards(far, x, y, -BAND_BELOW_YARDS) <= far.maxYards + 0.001f &&
-               BoxYards(far, x, y, BAND_ABOVE_YARDS) <= far.maxYards + 0.001f;
+        held = held && BoxYards(far, x, y, -far.depth) <= far.maxYards + 0.001f &&
+               BoxYards(far, x, y, far.depth) <= far.maxYards + 0.001f;
     }
     counts.Check(held && Near(boxGreatest, far.maxYards + 0.4f),
                  "ring: a boxed object's greatest, its narrowest half plus the margin, holds the core's box check");
@@ -161,15 +162,26 @@ void Ring_(Counts& counts)
         "ring: a reach under the band's depth still gives a ring at the least");
 }
 
-// PA.40 item 2: the band keeps the target's floor (PA96: a banker's floor below him is none of his)
+// PA155: the band is what the reach allows, the height price picks the floor; an end is usable on the floor the
+// search chose and within the reach (PA96: a banker's floor below him is none of his)
 void Band(Counts& counts)
 {
     Target const banker = ForCreature(0.0f, 0.0f, 100.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
-    counts.Check(OnBand(banker, 100.0f) && OnBand(banker, 98.0f) && OnBand(banker, 101.5f),
-                 "band: the target's floor, a step under and over it");
-    counts.Check(!OnBand(banker, 92.4f) && !OnBand(banker, 106.0f),
-                 "band: the floor 7.6 yd below him (the Underbelly's) and the floor over him are not");
-    counts.Check(BAND_BELOW_YARDS < 7.6f && BAND_ABOVE_YARDS < 6.0f, "mutant killed: a band of a whole storey");
+    counts.Check(Near(BandYards(banker), OuterYards(banker)) && BandYards(banker) > FLOOR_DEPTH_YARDS,
+                 "band: the reach up and down, more than the target's floor: the height price picks the floor");
+    counts.Check(OnTargetFloor(banker, 100.0f) && OnTargetFloor(banker, 98.0f) && OnTargetFloor(banker, 101.5f) &&
+                     !OnTargetFloor(banker, 97.0f) && !OnTargetFloor(banker, 103.0f),
+                 "occupants: on the target's floor, a step under and over it; a storey under or over is none");
+    // a storey (2.5 yd) prices more than a walk round within a building (Ironforge vendor 5169's two walks); a
+    // target 2 yd over its only floor pays the same at every end
+    counts.Check(HEIGHT_PRICE * FLOOR_DEPTH_YARDS >= 50.0f, "height price: a storey costs 50 yd of walk or more");
+    float const r = 0.5f * (LeastAcross(banker) + GreatestAcross(banker));
+    counts.Check(Usable(banker, {r, 0.0f, 100.0f}, 100.0f) && Usable(banker, {r, 0.0f, 98.0f}, 99.2f),
+                 "usable: an end on the target's floor, the ground a little under the mesh's");
+    counts.Check(
+        !Usable(banker, {r, 0.0f, 97.0f}, 100.0f),
+        "usable: an end whose ground lookup falls 3 yd under the floor the search chose is none (vendor 5169)");
+    counts.Check(!Usable(banker, {r, 0.0f, 92.4f}, 92.4f), "usable: an end on the floor 7.6 yd below him is none");
 }
 
 // PA.40 item 3, PA148: what a region search's answer leads to, one ladder (ring, whole, alone)
@@ -194,10 +206,27 @@ void After(Counts& counts)
     counts.Check(AfterRegion(true, false, false, true, false) == RegionStep::Unreachable &&
                      AfterRegion(false, false, true, false, true) == RegionStep::Unreachable,
                  "after: no way: not reachable from here, not asked again");
+    // PA155: the drawn ring's usable end off the target's floor asks the whole region; the whole region's answer has no
+    // further rung for it; the cheaper of the two by cost
+    counts.Check(AfterRegion(true, true, false, true, true, true) == RegionStep::Widen &&
+                     AfterRegion(true, true, false, false, true, true) == RegionStep::Widen &&
+                     AfterRegion(false, true, false, true, true, true) == RegionStep::Take &&
+                     AfterRegion(true, true, true, false, true, true) == RegionStep::Widen,
+                 "after: a usable end on the drawn ring off the target's floor asks the whole region as well");
+    counts.Check(TakesWhole(RegionStep::Take, 35.5f, 40.0f) && TakesWhole(RegionStep::Take, 40.0f, 40.0f) &&
+                     !TakesWhole(RegionStep::Take, 41.0f, 40.0f) && !TakesWhole(RegionStep::AskAlone, 10.0f, 40.0f) &&
+                     !TakesWhole(RegionStep::Unreachable, 10.0f, 40.0f),
+                 "after: the whole region's end is taken only where it is one and costs no more than the ring's");
+    // mutant: the whole region asked for every ring's end (the off-floor test inverted)
+    counts.Check(AfterRegion(true, true, false, true, true, false) == RegionStep::Take,
+                 "mutant killed: a ring's end on the target's floor asks the whole region");
     // mutant: a found end taken without the band (PA148: an end over an anvil's floor was walked to)
     counts.Check(AfterRegion(false, true, false, false, false) != RegionStep::Take,
                  "mutant killed: a found end off the band is taken");
     Target const banker = ForCreature(0.0f, 0.0f, 100.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
+    counts.Check(
+        !OffFloor(banker, 100.6f) && !OffFloor(banker, 99.0f) && OffFloor(banker, 101.5f) && OffFloor(banker, 98.0f),
+        "after: an end's floor more than a yard under or over the target's place is off its floor");
     Ring const whole = WholeRing(banker);
     bool covers = true;
     for (int step = 0; step <= 10; ++step)

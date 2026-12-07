@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <ctime>
 #include <limits>
 #include <mutex>
@@ -24,6 +25,7 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundQueue.h"
+#include "BattlegroundRV.h"
 #include "BotProfileMgr.h"
 #include "BotTactics.h"
 #include "CcTacticStrategy.h"
@@ -31,6 +33,7 @@
 #include "Chat.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
+#include "EventLog.h"
 #include "Group.h"
 #include "GroupMgr.h"
 #include "LabCopies.h"
@@ -54,6 +57,7 @@
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "Tactics.h"
+#include "Transport.h"
 #include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -855,6 +859,9 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         SetCounting(true);
     }
 
+    if (status == STATUS_IN_PROGRESS)
+        WatchPillars(arena);
+
     if (status == STATUS_WAIT_LEAVE)
     {
         PvPTeamId const winner = arena->GetWinner();
@@ -899,6 +906,98 @@ void PvpTestArenaJob::UpdateMonitor(bool slowTick)
         CaptureScores(arena);
         EnterStage(Stage::TearDown);
     }
+}
+
+namespace
+{
+constexpr float PILLAR_TOP_Z = 30.5f;    // above it a unit in a pillar's place stands on the raised top
+constexpr float PILLAR_FLOOR_Z = 29.5f;  // below it a unit stands at the arena floor's height (28.3)
+}  // namespace
+
+// The Ring of Valor's pillars, read on the world thread between the map updates (pathing PA157, test rows of the
+// harness's own matches): a Mark row `pillars` to every member when the pairs away change (id = the away mask, 0x20 the
+// gear pair, 0x40 the pulley pair; amount = the pair raised, 1 gear, 2 pulley), and when a member comes into the place
+// of a fully raised pillar a Mark row `pillar:top` (on its top) or `pillar:under` (at floor height under it), id = the
+// pillar's entry, amount = the member's height x 10
+void PvpTestArenaJob::WatchPillars(Battleground* arena)
+{
+    BattlegroundRV* valor = dynamic_cast<BattlegroundRV*>(arena);
+    if (!valor)
+        return;
+
+    uint16 const away = arena->GetMovingFloorsAway();
+    bool const changed = away != _pillarsAway;
+    _pillarsAway = away;
+    if (changed)
+    {
+        Position gearPlace(763.6f, -306.2f, 28.3f);
+        Position pulleyPlace(723.6f, -284.5f, 28.3f);
+        GameObject const* gear = valor->GetPillarAtPosition(&gearPlace);
+        GameObject const* pulley = valor->GetPillarAtPosition(&pulleyPlace);
+        uint32 raised = 0;
+        if (gear && gear->GetGoState() == GO_STATE_ACTIVE)
+            raised = 1;
+        else if (pulley && pulley->GetGoState() == GO_STATE_ACTIVE)
+            raised = 2;
+
+        LOG_INFO("playerbots", "PVPTEST pillars: arena {} away {:#04x} raised {}", _instanceId, away,
+                 raised == 1 ? "gear" : (raised == 2 ? "pulley" : "none"));
+        for (ObjectGuid const& guid : AllMembers())
+            if (Player* bot = ObjectAccessor::FindPlayer(guid); bot && bot->GetBattleground() == arena)
+                EventLog::Emit(bot, EventLog::EventType::Mark, "pillars", away, raised);
+    }
+
+    for (ObjectGuid const& guid : AllMembers())
+    {
+        Player* bot = ObjectAccessor::FindPlayer(guid);
+        if (!bot || bot->GetBattleground() != arena || !bot->IsAlive())
+            continue;
+
+        GameObject* pillar = valor->GetPillarAtPosition(bot);
+        StaticTransport const* moving = pillar ? pillar->ToStaticTransport() : nullptr;
+        bool const raised = moving && pillar->GetGoState() == GO_STATE_ACTIVE &&
+                            moving->GetPathProgress() >= moving->GetPauseTime();
+        float const z = bot->GetPositionZ();
+        uint32 place = 0;
+        if (raised && z > PILLAR_TOP_Z)
+            place = pillar->GetEntry() * 2 + 1;
+        else if (raised && z < PILLAR_FLOOR_Z)
+            place = pillar->GetEntry() * 2;
+
+        uint32& last = _pillarPlaces[guid.GetRawValue()];
+        if (place == last)
+            continue;
+
+        last = place;
+        if (!place)
+            continue;
+
+        char const* word = place % 2 ? "pillar:top" : "pillar:under";
+        LOG_INFO("playerbots", "PVPTEST {}: {} on {} at ({:.1f}, {:.1f}, {:.1f})", word, bot->GetName(),
+                 pillar->GetEntry(), bot->GetPositionX(), bot->GetPositionY(), z);
+        EventLog::Emit(bot, EventLog::EventType::Mark, word, pillar->GetEntry(), std::lround(z * 10.0f));
+    }
+}
+
+bool PvpTestMgr::HandlePillarsCommand(ChatHandler* handler, char const* args)
+{
+    if (!CheckEnabled(handler))
+        return false;
+
+    std::vector<std::string> const tokens = Tokenize(args ? args : "");
+    if (tokens.size() != 2 || (tokens[1] != "a" && tokens[1] != "b"))
+        return CommandFail(handler, "Usage: .playerbots pvptest pillars <bot> a|b (a: the gear pillars, b: the "
+                                    "pulley pillars raised now)");
+
+    Player* bot = ObjectAccessor::FindPlayerByName(tokens[0]);
+    BattlegroundRV* valor = bot ? dynamic_cast<BattlegroundRV*>(bot->GetBattleground()) : nullptr;
+    if (!valor || valor->GetStatus() != STATUS_IN_PROGRESS)
+        return CommandFail(handler, Acore::StringFormat("{} is in no running Ring of Valor match", tokens[0]));
+
+    bool const switched = valor->RaisePillars(tokens[1] == "a");
+    handler->PSendSysMessage("PVPTEST pillars: {} arena {} pair {} raised ({})", bot->GetName(),
+                             valor->GetInstanceID(), tokens[1], switched ? "switched" : "already");
+    return true;
 }
 
 // Bots accept through BGStatusAction when the invite packet reaches them; this sends the same accept for any bot

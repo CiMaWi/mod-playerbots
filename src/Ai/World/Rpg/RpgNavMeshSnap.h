@@ -115,9 +115,31 @@ inline Miss ClassifyMiss(Map* map, float x, float y, float z, float reach, float
     return miss;
 }
 
+// Whether the bots' floor holds a polygon within `across` yd of a point on the map and `vertical` yd of its height
+// (pathing PA155: a region's floor at the target's height). Conservative: Detour's boxes, so a polygon that only passes
+// near counts. Without a mesh true: the caller asks the search, which answers for itself
+inline bool HoldsFloor(Map* map, float x, float y, float z, float across, float vertical)
+{
+    if (!map)
+        return true;
+    MMapData& mmap = map->GetMapCollisionData().GetMMapData();
+    dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+    if (!mmap.GetNavMesh() || !query)
+        return true;
+    float const point[3] = {y, z, x};
+    float const extents[3] = {across, vertical, across};
+    dtQueryFilter filter;
+    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    dtPolyRef poly = 0;
+    int count = 0;
+    query->queryPolygons(point, extents, &filter, &poly, &count, 1);
+    return count > 0;
+}
+
 // The region an approach or a trip's end searches to (pathing PA.40, StandRules.h): a ring (the walk's DrawRing, or
-// the WholeRing), the band round the target's place, the occupants on that floor at APART_YARDS, a creature's front
-// with its prices. PathGenerator::CalculateRegionPath searches it
+// the WholeRing), the band round the target's place (BandYards) with the height price, the occupants on the target's
+// floor at APART_YARDS, a creature's front with its prices. PathGenerator::CalculateRegionPath searches it
 inline PathRegion RegionOf(StandRules::Target const& target, StandRules::Ring const& ring,
                            std::vector<std::array<float, 3>> const& occupants)
 {
@@ -125,10 +147,11 @@ inline PathRegion RegionOf(StandRules::Target const& target, StandRules::Ring co
     region.centre = G3D::Vector3(target.x, target.y, target.z);
     region.least = ring.least;
     region.greatest = ring.greatest;
-    region.below = target.below;
-    region.above = target.above;
+    region.below = StandRules::BandYards(target);
+    region.above = region.below;
+    region.heightPrice = StandRules::HEIGHT_PRICE;
     for (std::array<float, 3> const& occupant : occupants)
-        if (StandRules::OnBand(target, occupant[2]))
+        if (StandRules::OnTargetFloor(target, occupant[2]))
             region.occupants.push_back({G3D::Vector3(occupant[0], occupant[1], occupant[2]), StandRules::APART_YARDS});
     region.front = target.faced;
     region.facing = target.facing;
