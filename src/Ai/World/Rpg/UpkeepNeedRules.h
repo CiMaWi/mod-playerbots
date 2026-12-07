@@ -1568,6 +1568,16 @@ constexpr bool TameTargetSpawns(std::uint32_t spawns) { return spawns >= TAME_MI
 // patrolling beast. The core's MovementGeneratorType WAYPOINT_MOTION_TYPE (PlannerUpkeep.cpp asserts it)
 constexpr std::uint8_t MOVEMENT_WAYPOINT = 2;
 
+// A spawn in a place the server's tier keeps closed is no tame target (GP43), by the one rule of every place a bot may
+// choose (LockSet::PlaceOpen); asked before the spawns are counted, so only open spawns make a target. zoneOf is asked
+// only on a map with a closed zone. The empty set keeps every spawn
+template <class ZoneOf>
+bool TameSpawnOpen(Planner::TameableSpawn const& spawn, ContentLocks::LockSet const& locks, ZoneOf const& zoneOf)
+{
+    std::uint32_t const zone = locks.HasClosedZones(spawn.map) ? zoneOf(spawn) : 0;
+    return locks.PlaceOpen(spawn.map, zone, spawn.x, spawn.y);
+}
+
 constexpr bool TameSpawnStands(std::uint8_t movementType) { return movementType != MOVEMENT_WAYPOINT; }
 
 // The tame's site (WU.23): before the 20 s channel the hunter looks at the creatures that would join its fight. A

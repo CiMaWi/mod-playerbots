@@ -18,7 +18,7 @@
 // The places a server's tier keeps closed (global progression, GP.1, GP.28), free of game types so the offline
 // selftests run the server's own rules. Bots never consider a closed place: the travel graph leaves out every link into
 // one, the planner its services and zones, the quest index its quest places, the gather node, fishing and drop sources
-// their spawns (GP43). Another module (mod-global-progression)
+// and the hunters' tame targets their spawns (GP43). Another module (mod-global-progression)
 // fills the process's set once, on the world thread in its OnBeforeWorldInitialized, before playerbots' own starts the
 // travel graph and the indexes; from their first read on nobody writes it. Without that module the set stays empty and
 // every place is open: the behaviour without tiers. A tier change is a restart, so there is no swap and no rebuild.
@@ -87,7 +87,7 @@ struct LockSet
     }
 
     // The one rule of every place a bot may choose (graph node, service, quest place, gather node, fishing spot, drop
-    // spawn): its map and zone are open and it stands in no closed area
+    // spawn, tame target): its map and zone are open and it stands in no closed area
     bool PlaceOpen(std::uint32_t map, std::uint32_t zone, float x, float y) const
     {
         return Open(map, zone) && !InClosedArea(map, x, y);
