@@ -832,10 +832,10 @@ ObjectGuid AutoBotOf(Player* watcher)
 
 void BotWatch::NoteDecision(WorldLogFormat::DecisionRow const& row)
 {
-    if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, row.bot))
+    if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, static_cast<uint32>(row.bot)))
         return;
 
-    Thought thought{row.bot, row.kind, row.ref,
+    Thought thought{static_cast<uint32>(row.bot), row.kind, row.ref,
                     Acore::StringFormat("> {}: {} ({}) {:.2f}", WorldLogFormat::DecisionKindWord(row.kind), row.choice,
                                         row.reason, row.value)};
     for (size_t i = 0; i < row.alternatives.Count(); ++i)

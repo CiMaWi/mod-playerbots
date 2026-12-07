@@ -32,6 +32,7 @@
 #include "BotProfessionMgr.h"
 #include "BotTraitMgr.h"
 #include "Chat.h"
+#include "ContentLocks.h"
 #include "DBCStores.h"
 #include "GoalInterface.h"
 #include "InventorySlots.h"
@@ -41,6 +42,7 @@
 #include "ItemWorthRules.h"
 #include "LabCopies.h"
 #include "Log.h"
+#include "MapMgr.h"
 #include "MaterialRules.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -329,6 +331,8 @@ UpkeepGather GatherUpkeep()
     static_assert(UpkeepNeeds::MOVEMENT_WAYPOINT == WAYPOINT_MOTION_TYPE, "the core's waypoint movement type");
     std::unordered_map<uint32, bool> tameTargets;   // by entry: a tame target, read once per template
     std::unordered_map<uint32, uint32> tameSpawns;  // by entry: the spawns of a tame target
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    uint32 closedTameSpawns = 0;
     for (auto const& [guid, data] : sObjectMgr->GetAllCreatureData())
     {
         if (!botMaps.count(data.mapid) || creatureEvents.count(guid))
@@ -342,10 +346,22 @@ UpkeepGather GatherUpkeep()
             target->second = !BreaksTameChannel(*beast);
         if (!target->second || !UpkeepNeeds::TameSpawnStands(data.movementType))
             continue;
+        TameableSpawn const spawn{data.mapid,      data.posX,        data.posY,
+                                  data.posZ,       data.id,          static_cast<uint8>(beast->family),
+                                  beast->maxlevel, beast->IsExotic()};
+        if (!UpkeepNeeds::TameSpawnOpen(
+                spawn, locks, [&data](TameableSpawn const&)
+                { return sMapMgr->GetZoneId(PHASEMASK_NORMAL, data.mapid, data.posX, data.posY, data.posZ); }))
+        {
+            ++closedTameSpawns;
+            continue;
+        }
         ++tameSpawns[data.id];
-        input.tameable.push_back({data.mapid, data.posX, data.posY, data.posZ, data.id,
-                                  static_cast<uint8>(beast->family), beast->maxlevel, beast->IsExotic()});
+        input.tameable.push_back(spawn);
     }
+    if (!locks.Empty())
+        LOG_INFO("server.loading", "Upkeep index: tier {}: left out {} tame target spawns in closed places", locks.tier,
+                 closedTameSpawns);
     std::erase_if(input.tameable,
                   [&tameSpawns](auto const& spawn) { return !UpkeepNeeds::TameTargetSpawns(tameSpawns[spawn.entry]); });
     LOG_INFO("playerbots",

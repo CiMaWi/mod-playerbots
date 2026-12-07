@@ -790,7 +790,7 @@ public:
             {
                 TravelGraphNode const& node = _nodes[index];
                 std::uint32_t const zone = _zoneOf && _locks.HasClosedZones(node.mapId) ? _zoneOf(node) : 0;
-                closed[index] = !_locks.Open(node.mapId, zone);
+                closed[index] = !_locks.PlaceOpen(node.mapId, zone, node.x, node.y);
                 _stats.lockedNodes += closed[index] ? 1 : 0;
             }
         }
