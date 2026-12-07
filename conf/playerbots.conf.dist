@@ -2091,11 +2091,12 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: "Hateful/Savage,Deadly,Furious,Relentless,Wrathful"
 
 # The tier every ladder bot starts a season with (and gets at its first login): a tier name or prefix from
-# Playerbots.PvpGear.TierOrder (not used with the steps of mod-global-progression). A slot the tier has no item for (e.g. the Hateful/Savage vendors sell no weapons) takes
-# the lowest tier above that has one. The slot of the PvP trinket (the medallion that breaks crowd control) is always
-# filled when a tier has one, also for races with a racial that does the same. Within a tier a bot gets only items its
-# arena rating allows (e.g. the Furious weapons are all item level 239 at rating 2350); a slot with no such item takes
-# one from the tiers above, then from the tiers below, and only then one that needs a higher rating.
+# Playerbots.PvpGear.TierOrder (not used with the steps of mod-global-progression). A slot the tier has no item for
+# (e.g. the Hateful/Savage vendors sell no weapons) takes the lowest tier above that has one. The slot of the PvP
+# trinket (the medallion that breaks crowd control) is always filled when a tier has one, also for races with a racial
+# that does the same. Within a tier a bot gets only items its arena rating allows (e.g. the Furious weapons are all item
+# level 239 at rating 2350); a slot with no such item takes one from the tiers above, then from the tiers below, and
+# only then one that needs a higher rating.
 # Default: "" (the first tier)
 
 # Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
