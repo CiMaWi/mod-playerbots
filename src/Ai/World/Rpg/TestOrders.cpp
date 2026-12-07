@@ -6,6 +6,7 @@
 
 #include "TestOrders.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -14,7 +15,9 @@
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include "BattlegroundRV.h"
 #include "BotTravel.h"
 #include "CornerSearchTally.h"
 #include "EventLog.h"
@@ -22,6 +25,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "MoveSpline.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
@@ -32,6 +36,7 @@
 #include "TestConstraints.h"
 #include "TestOrderStatus.h"
 #include "Timer.h"
+#include "Transport.h"
 #include "UpkeepRules.h"
 #include "WorldLog.h"
 
@@ -150,6 +155,7 @@ struct CornerWalk
     float searchMapYards = 0.0f;                     // the last search's way on the map
     uint32 searches = 0, status = 0, microseconds = 0, orderedMs = 0;
     uint64 nodes = 0;
+    uint32 checked = 0;  // the searches whose way was read against the Ring of Valor's pillars (CheckPillarWay)
 };
 constexpr float CORNER_ARRIVED_YARDS = 1.5f;
 constexpr uint32 CORNER_WALK_TTL_MS = 20 * MINUTE * IN_MILLISECONDS;
@@ -183,6 +189,48 @@ void EndCornerWalk(Player* bot, CornerWalk const& walk, char const* source, char
         walk.microseconds, GetMSTimeDiffToNow(walk.orderedMs) / 1000.0f, bot->GetExactDist2d(walk.x, walk.y));
     EventLog::Emit(bot, EventLog::EventType::Travel, source, walk.searches,
                    static_cast<int64_t>(std::lround(walk.mapYards * 10.0f)));
+}
+
+// A corner walk in the Ring of Valor (pathing PA157): the way of a new search, from the bot's point on, read against
+// the pillars' places (0.5 yd steps). One Travel row per pillar it passes, id = its entry, amount = the search's
+// number: corner:over while its pair rests (its top is floor), corner:crosses while it is away (rising, raised or
+// lowering)
+void CheckPillarWay(Player* bot, uint32 searches)
+{
+    BattlegroundRV* valor = dynamic_cast<BattlegroundRV*>(bot->GetBattleground());
+    if (!valor || bot->movespline->Finalized())
+        return;
+
+    constexpr float STEP_YARDS = 0.5f;
+    uint16 const away = valor->GetMovingFloorsAway();
+    auto const& path = bot->movespline->_Spline().getPoints();
+    std::vector<uint32> passed;
+    size_t const first = size_t(std::max<int32>(0, bot->movespline->currentPathIdx()));
+    for (size_t i = first; i + 1 < path.size(); ++i)
+    {
+        G3D::Vector3 const from =
+            i == first ? G3D::Vector3(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) : path[i];
+        G3D::Vector3 const leg = path[i + 1] - from;
+        uint32 const steps = std::max<uint32>(1, uint32(leg.length() / STEP_YARDS));
+        for (uint32 step = 0; step <= steps; ++step)
+        {
+            G3D::Vector3 const at = from + leg * (float(step) / float(steps));
+            Position place(at.x, at.y, at.z);
+            GameObject* pillar = valor->GetPillarAtPosition(&place);
+            if (!pillar || std::find(passed.begin(), passed.end(), pillar->GetEntry()) != passed.end())
+                continue;
+
+            passed.push_back(pillar->GetEntry());
+            uint32 const entry = pillar->GetEntry();
+            uint16 const kind = entry == BG_RV_OBJECT_TYPE_PILAR_1 || entry == BG_RV_OBJECT_TYPE_PILAR_3
+                                    ? NAV_MOVING_FLOOR_1
+                                    : NAV_MOVING_FLOOR_2;
+            char const* source = (away & kind) ? "corner:crosses" : "corner:over";
+            LOG_INFO("playerbots", "[Route] {} {}: pillar {} search {} at ({:.1f}, {:.1f}, {:.1f}) away {:#04x}",
+                     bot->GetName(), source, entry, searches, at.x, at.y, at.z, away);
+            EventLog::Emit(bot, EventLog::EventType::Travel, source, entry, searches);
+        }
+    }
 }
 
 // On the bot's map thread, at every AI update of a bot with a corner walk: the order, then the walk followed to its
@@ -233,6 +281,7 @@ bool UpdateCornerWalk(Player* bot)
         {
             std::lock_guard<std::mutex> guard(cornerWalksLock);
             cornerWalks[guid].judged = true;
+            cornerWalks[guid].checked = walk.searches;
         }
         LOG_INFO("playerbots",
                  "[Route] {} corner order: status found searches {} nodes {} search_us {} search_map "
@@ -241,6 +290,7 @@ bool UpdateCornerWalk(Player* bot)
                  walk.lastY, walk.lastZ, walk.x, walk.y, walk.z);
         EventLog::Emit(bot, EventLog::EventType::Travel, "corner:order", walk.searches,
                        static_cast<int64_t>(std::lround(walk.searchMapYards * 10.0f)));
+        CheckPillarWay(bot, walk.searches);
         return true;
     }
 
@@ -256,7 +306,12 @@ bool UpdateCornerWalk(Player* bot)
         kept.lastY = bot->GetPositionY();
         kept.lastZ = bot->GetPositionZ();
         walk = kept;
+        kept.checked = kept.searches;
     }
+    // A search since the last update (a replan: MotionMaster::FloorMoved, a speed change): its way is read too
+    if (walk.judged && walk.searches != walk.checked)
+        CheckPillarWay(bot, walk.searches);
+
     if (bot->GetExactDist2d(walk.x, walk.y) <= CORNER_ARRIVED_YARDS)
     {
         EndCornerWalk(bot, walk, "corner:arrived", "arrived");
