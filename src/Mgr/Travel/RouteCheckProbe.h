@@ -21,6 +21,7 @@
 // search, until PA115d gives every unit that search.
 
 class WorldObject;
+class dtNavMeshQuery;
 
 namespace RouteCheckProbe
 {
@@ -36,9 +37,10 @@ struct Filter
 float ArriveYards(std::string const& label);
 
 // The row value of one pair: `<probe>:<why>:<us>:<type>:<end>` (the probe's word, the refusal's reason word, its
-// microseconds, its search's PathType and how far the way's end lies from `to`; until PA115b `control=... wide=...`)
+// microseconds, its search's PathType and how far the way's end lies from `to`; until PA115b `control=... wide=...`).
+// query: the Detour query the searches use (a threaded check's worker's own), null for the map's own
 std::string PairValue(WorldObject const* owner, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
-                      Filter const& filter, float arriveYards);
+                      Filter const& filter, float arriveYards, dtNavMeshQuery const* query = nullptr);
 }  // namespace RouteCheckProbe
 
 #endif
