@@ -39,8 +39,6 @@
 
 namespace
 {
-// The lowest level AssignBotToArenaTeam gives a team to
-constexpr uint8 MinArenaTeamLevel = 70;
 // One summary line every this many passes
 constexpr uint32 SummaryEveryPasses = 5;
 constexpr uint32 PercentMax = 100;
@@ -522,8 +520,9 @@ void ArenaTeamFormation::TryLeave(ArenaTeam* team, time_t now)
     LOG_INFO("playerbots", "Arena formation: {} left {} ({}v{}, rating {}, loss streak {}, chance {}%)", leaverName,
              team->GetName(), team->GetType(), team->GetType(), team->GetRating(), streak, chance);
 
-    // An online leaver looks for another team at once (or founds one); an offline one at its next login
-    if (leaver)
+    // An online leaver looks for another team at once (or founds one); an offline one at its next login. One below a
+    // raised cap or of a class without a set any more stays without
+    if (leaver && RandomPlayerbotFactory::IsEligibleForBotArenaTeam(leaver))
         RandomPlayerbotFactory::AssignBotToArenaTeamInternal(leaver, teamId);
 }
 
@@ -532,10 +531,8 @@ void ArenaTeamFormation::BuildPool(std::vector<Candidate>& pool) const
     for (auto it = sRandomPlayerbotMgr.GetPlayerBotsBegin(); it != sRandomPlayerbotMgr.GetPlayerBotsEnd(); ++it)
     {
         Player* bot = it->second;
-        if (!bot || !bot->IsInWorld() || bot->GetLevel() < MinArenaTeamLevel)
-            continue;
-
-        if (!RandomPlayerbotFactory::IsEligibleForBotArenaTeam(bot))
+        // The cap and the class rule (GP17) are the eligibility's
+        if (!bot || !bot->IsInWorld() || !RandomPlayerbotFactory::IsEligibleForBotArenaTeam(bot))
             continue;
 
         if (bot->InBattleground() || bot->InBattlegroundQueue() || bot->IsInCombat())
@@ -1022,7 +1019,17 @@ bool ArenaTeamFormation::HandleCompsCommand(ChatHandler* handler, char const* ar
     if (mode == "selftest")
     {
         std::vector<std::string> lines;
-        uint32 const failures = CompLearning::RunSelftest(lines);
+        uint32 failures = CompLearning::RunSelftest(lines);
+        // GP17: the rated queues open in the cap's arena bracket (the arena maps' PvpDifficulty rows)
+        constexpr std::array<std::pair<uint32, int32>, 3> CapBrackets = {{{60, 10}, {70, 12}, {80, 14}}};
+        for (auto const& [cap, want] : CapBrackets)
+        {
+            int32 const bracket = RandomPlayerbotMgr::RatedArenaBracket(cap);
+            lines.push_back(Acore::StringFormat("rated arena bracket at cap {}: {} ({})", cap, bracket,
+                                                bracket == want ? "ok" : "FAIL, want " + std::to_string(want)));
+            failures += bracket != want;
+        }
+
         for (std::string const& line : lines)
             handler->PSendSysMessage("{}", line);
 

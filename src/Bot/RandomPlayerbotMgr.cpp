@@ -1422,7 +1422,7 @@ void RandomPlayerbotMgr::CheckBgQueue()
     // If enabled, wait for all bots to have logged in before queueing for Arena's / BG's
     if (sPlayerbotAIConfig.RandomBotAutoJoinBG && playerBots.size() >= GetMaxAllowedBotCount())
     {
-        uint32 randomBotAutoJoinArenaBracket = sPlayerbotAIConfig.RandomBotAutoJoinArenaBracket;
+        int32 const ratedArenaBracket = RatedArenaBracket(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
         uint32 randomBotAutoJoinBGRatedArena2v2Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena2v2Count;
         uint32 randomBotAutoJoinBGRatedArena3v3Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena3v3Count;
         uint32 randomBotAutoJoinBGRatedArena5v5Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena5v5Count;
@@ -1468,12 +1468,13 @@ void RandomPlayerbotMgr::CheckBgQueue()
         };
 
         // Update rated arena instance counts
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena2v2Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena3v3Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena5v5Count);
+        if (ratedArenaBracket >= 0)
+        {
+            uint32 const bracket = static_cast<uint32>(ratedArenaBracket);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, bracket, randomBotAutoJoinBGRatedArena2v2Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, bracket, randomBotAutoJoinBGRatedArena3v3Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, bracket, randomBotAutoJoinBGRatedArena5v5Count);
+        }
 
         // Update battleground instance counts
         updateBGInstanceCount(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
@@ -4483,6 +4484,14 @@ bool RandomPlayerbotMgr::PlaceArenaOnlyHome(Player* bot)
     bot->TeleportTo(home);
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "mgr_arena_wait", home.GetMapId());
     return true;
+}
+
+int32 RandomPlayerbotMgr::RatedArenaBracket(uint32 cap)
+{
+    // The arena maps share their brackets; Nagrand Arena's stands for all (as in SameArenaBracket)
+    constexpr uint32 NagrandArenaMap = 559;
+    PvPDifficultyEntry const* bracket = GetBattlegroundBracketByLevel(NagrandArenaMap, cap);
+    return bracket ? static_cast<int32>(bracket->GetBracketId()) : -1;
 }
 
 uint32 RandomPlayerbotMgr::RatedArenaQueueOpening(uint32 slots, uint32 count, uint32 running, bool uncapped)

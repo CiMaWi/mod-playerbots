@@ -22,9 +22,36 @@
 // fills the process's set once, on the world thread in its OnBeforeWorldInitialized, before playerbots' own starts the
 // travel graph and the indexes; from their first read on nobody writes it. Without that module the set stays empty and
 // every place is open: the behaviour without tiers. A tier change is a restart, so there is no swap and no rebuild.
-// The set also holds the profession spells the tier locks (GP41): no plan and no bot's creation chooses one.
+// The set also holds the profession spells the tier locks (GP41): no plan and no bot's creation chooses one, and the
+// items of the open PvP gear steps (GP17): a class forms rated arena teams only while one of them is its own set.
 namespace ContentLocks
 {
+// An item of an open PvP gear step: step = the tier that opens its list; classes = the classes that can use it
+// (item_template.AllowableClass, bit class - 1)
+struct PvpStepItem
+{
+    std::uint32_t item = 0;
+    std::uint8_t step = 0;
+    std::uint16_t classes = 0;
+};
+
+constexpr std::uint16_t ClassBit(std::uint8_t cls)
+{
+    return cls >= 1 && cls <= 16 ? static_cast<std::uint16_t>(1u << (cls - 1)) : 0;
+}
+
+// The classes with a set of their own among the items: an item that class alone can use. Items for all classes or for
+// several (weapons, shared pieces) make no set
+inline std::uint16_t PvpSetClasses(std::vector<PvpStepItem> const& items)
+{
+    std::uint16_t classes = 0;
+    for (PvpStepItem const& item : items)
+        if (item.classes && !(item.classes & (item.classes - 1)))
+            classes |= item.classes;
+
+    return classes;
+}
+
 // A closed box of a map, where no zone border runs (the land behind a gate the navmesh does not know): x in
 // [minX, maxX), y in [minY, maxY)
 struct Area
@@ -46,6 +73,8 @@ struct LockSet
     std::unordered_set<std::uint32_t> triggers;    // closed area triggers
     std::vector<Area> areas;                       // closed boxes of open zones
     std::unordered_set<std::uint32_t> spells;      // locked profession ranks, recipes and the spells that teach them
+    std::vector<PvpStepItem> pvpItems;             // the open PvP gear steps' items; empty = no step rule (tier 12)
+    std::uint16_t pvpSetClasses = 0;               // PvpSetClasses(pvpItems), kept by SetPvpItems
 
     static constexpr std::uint64_t ZoneKey(std::uint32_t map, std::uint32_t zone)
     {
@@ -77,6 +106,15 @@ struct LockSet
     bool TriggerOpen(std::uint32_t trigger) const { return !triggers.count(trigger); }
     bool SpellOpen(std::uint32_t spell) const { return !spells.count(spell); }
 
+    void SetPvpItems(std::vector<PvpStepItem> items)
+    {
+        pvpItems = std::move(items);
+        pvpSetClasses = PvpSetClasses(pvpItems);
+    }
+
+    // GP.22: a class plays rated arena only while an open PvP gear step has its set; without a step list every class
+    bool ClassHasPvpSet(std::uint8_t cls) const { return pvpItems.empty() || (pvpSetClasses & ClassBit(cls)); }
+
     bool InClosedArea(std::uint32_t map, float x, float y) const
     {
         for (Area const& area : areas)
@@ -93,6 +131,13 @@ struct LockSet
         return Open(map, zone) && !InClosedArea(map, x, y);
     }
 };
+
+// The one rule of a bot's rated arena team (GP17): the bot stands at the level cap (above it only on a lab whose tier
+// was lowered) and its class has a set in an open PvP gear step
+inline bool ArenaTeamAllowed(LockSet const& locks, std::uint8_t level, std::uint8_t cls, std::uint32_t cap)
+{
+    return level >= cap && locks.ClassHasPvpSet(cls);
+}
 
 template <class Record>
 concept HasPosition = requires(Record const& record) {

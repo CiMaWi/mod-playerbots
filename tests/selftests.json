@@ -1,6 +1,13 @@
 {
     "tests": [
         {
+            "file": "arena-team-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "arena-team-rule: \\d+ passed, 0 failed"
+        },
+        {
             "file": "auction-index-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"

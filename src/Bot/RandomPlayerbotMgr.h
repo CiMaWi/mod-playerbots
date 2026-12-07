@@ -208,6 +208,8 @@ public:
     static uint32 RatedArenaQueueOpening(uint32 slots, uint32 count, uint32 running, bool uncapped);
     static bool RatedArenaCaptainMayQueue(uint32 queuedPlayers, uint32 bracketSize, uint32 opening, uint32 running,
                                           bool uncapped);
+    // The arena bracket the rated queues open in: the level cap's (GP17; 14 at 80), or -1 when the arenas have none
+    static int32 RatedArenaBracket(uint32 cap);
     // .playerbots arenaonly status | selftest
     static bool HandleArenaOnlyStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleArenaOnlySelftestCommand(ChatHandler* handler, char const* args);

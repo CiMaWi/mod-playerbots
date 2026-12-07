@@ -906,13 +906,11 @@ void PlayerbotFactory::Randomize(bool incremental)
     if (pmo)
         pmo->finish();
 
-    if (bot->GetLevel() >= 70)
-    {
-        pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
-        RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
-        if (pmo)
-            pmo->finish();
-    }
+    // The level the arena team asks for is the eligibility's (the cap, GP17)
+    pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
+    RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
+    if (pmo)
+        pmo->finish();
 
     if (!incremental)
     {
