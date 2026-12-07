@@ -1842,6 +1842,11 @@ void Population::LoadConfig(bool reload)
 {
     BotKind::LoadLivingWorld();
 
+    // GP51: the Death Knight switch holds from ".reload config" (the prelude command's), before the stream line below
+    // asks it; every reader asks the value at its decision
+    sPlayerbotAIConfig.DisableDeathKnightLogin =
+        sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", false);
+
     LOG_INFO("playerbots", "[Population] {}living world {}; random bot levels never go down", reload ? "reload: " : "",
              BotKind::LivingWorld() ? "on" : "off");
 
