@@ -11,8 +11,9 @@
 // - The file: one target per line `map x y z reach [kind [entry [guid]]]` (reach in yards; kind, entry, guid pass
 //   through to the report).
 // - Writes <LogsDir>/route-check-targets-<time>.tsv, one row per usable input row in input order (columns and result
-//   words: RouteCheckTargetsRules.h; the stand point is NavMeshSnap::StandPoint under the bots' filter, the fragment
-//   column NavMeshSnap::IsFragment), a summary line and `# complete`.
+//   words: RouteCheckTargetsRules.h; the stand point is the end of the bots' region search (pathing PA.40,
+//   PathGenerator::FindRegionWay) from the target's nearest graph node, without a graph from the target's place),
+//   a summary line and `# complete`.
 // Read only (SEC_GAMEMASTER); runs on the world thread in slices (it creates the grids it asks, as `route check
 // outdoor` does), so use it on a lab without bots. From a session the start is queued to the world thread.
 

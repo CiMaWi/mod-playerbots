@@ -316,16 +316,18 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             return true;
         }
 
-        if (!IsWithinInteractionDist(vendor))
+        // The one rule of a use (pathing PA148, PA.40): the vendor is used once its approach answered There, on the
+        // walk's own end of the region round it, never the tick the walk crosses its reach. A vendor the mesh does
+        // not reach is passed (the approach's Stuck row)
+        ::GoTo::Answer const approach = Approach(data->vendor);
+        if (approach != ::GoTo::Answer::There)
         {
-            // A vendor whose stand point the mesh does not carry is passed (the approach's Stuck row)
-            if (Approach(data->vendor) == ::GoTo::Answer::Failed)
+            if (approach == ::GoTo::Answer::Failed)
                 data->vendorDone = true;
             return true;
         }
 
-        // In reach, the walk up to the stand point ends first (in sight there is the stand rule's, pathing PA47); then
-        // the bot sells as it stands
+        // There, the walk's last move ends first; then the bot sells as it stands
         if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
             return false;
 
@@ -408,10 +410,12 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             continue;
         }
 
-        if (!IsWithinInteractionDist(ender))
+        // The one rule of a use (PA148): the hand-in waits for the approach's There
+        ::GoTo::Answer const approach = Approach(ender->GetGUID());
+        if (approach == ::GoTo::Answer::Going)
+            return true;
+        if (approach == ::GoTo::Answer::Failed)
         {
-            if (Approach(ender->GetGUID()) != ::GoTo::Answer::Failed)
-                return true;
             stop.turnIns.pop_back();
             continue;
         }
@@ -432,18 +436,20 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     {
         uint32 const entry = stop.trainerEntry;
         Creature* trainer = bot->FindNearestCreature(entry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
-        // A walk that is still going on keeps the stop; only a failed approach (its typed end) gives it up
-        if (trainer && !IsWithinInteractionDist(trainer) &&
-            (Approach(trainer->GetGUID()) != ::GoTo::Answer::Failed ||
-             IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL)))
+        // A walk that is still going on keeps the stop; only a failed approach (its typed end) gives it up. The one
+        // rule of a use (PA148): the trainer is used once its approach answered There
+        ::GoTo::Answer const approach = trainer ? Approach(trainer->GetGUID()) : ::GoTo::Answer::Failed;
+        if (trainer && (approach == ::GoTo::Answer::Going || (approach == ::GoTo::Answer::Failed &&
+                                                              IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))))
             return true;
-        if (trainer && IsWithinInteractionDist(trainer) && stop.trainerRiding)
+        bool const there = approach == ::GoTo::Answer::There;
+        if (there && stop.trainerRiding)
             RideAtTrainer(botAI, trainer);
-        else if (trainer && IsWithinInteractionDist(trainer) && stop.trainerWeapon)
+        else if (there && stop.trainerWeapon)
             LearnAtWeaponMaster(botAI, trainer);
-        else if (trainer && IsWithinInteractionDist(trainer) && stop.trainerProfession)
+        else if (there && stop.trainerProfession)
             LearnAtProfessionTrainer(botAI, trainer);
-        else if (trainer && IsWithinInteractionDist(trainer))
+        else if (there)
             TrainAtTrainer(botAI, trainer);
         else
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "no_trainer",
@@ -460,13 +466,14 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     {
         Creature* master =
             bot->FindNearestCreature(stop.stableEntry, WorldTravel::STOP_JOIN_YARDS + VENDOR_SEARCH_YARDS);
-        if (master && !IsWithinInteractionDist(master) &&
-            (Approach(master->GetGUID()) != ::GoTo::Answer::Failed ||
-             IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL)))
+        // The one rule of a use (PA148): the master is used once its approach answered There
+        ::GoTo::Answer const approach = master ? Approach(master->GetGUID()) : ::GoTo::Answer::Failed;
+        if (master && (approach == ::GoTo::Answer::Going ||
+                       (approach == ::GoTo::Answer::Failed && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))))
             return true;
         uint32 stored = 0;
         StableStep step = StableStep::Skipped;
-        if (master && IsWithinInteractionDist(master))
+        if (approach == ::GoTo::Answer::There)
             step = StableAtMaster(botAI, master, stop, stored);
         else
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "stable_master", 0.0f, {},

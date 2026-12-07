@@ -35,6 +35,7 @@ enum class Act : std::uint8_t
     UseObject,         // use the static portal leg's object at its node, as a player clicks it
     TalkFlightMaster,  // at the flight master of the leg's start: learn the node, pay, take off
     UseHearth,         // the hearthstone leg: cast it (wait for the cooldown and the cast)
+    CastTeleport,      // the class teleport leg: cast its spell (wait for the cooldown and the cast)
     Ride,              // in flight (a cross-map flight continues)
     Mount,             // a fly leg: mount a mount that flies here, where the bot stands
     Fly,               // a fly leg: MoveTo(target) with its z on the flying mount (no path generation in the air)
@@ -73,7 +74,9 @@ enum class FailReason : std::uint8_t
     NoWalk,   // a walk off the graph: the navmesh probe found no real path when the bot started it (WT56): refused
     // WT70c (WT.53): the stop has no stored crossing row, or the vessel seen has no mesh: no ride (before any walk)
     NoCrossing,
-    CrossingFailed  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
+    Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
+    Moved  // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the
@@ -121,6 +124,15 @@ struct Waypoint
 {
     Point at;
     std::uint32_t node{NO_NODE};  // the graph node at this point; NO_NODE for the bot's start or the goal
+};
+
+// PA117c: a walk leg's change in hand (TravelLegs::TakeLeave, TakeJoin): its route left for the goal, or joined at a
+// node ahead of its start
+enum class Shortcut : std::uint8_t
+{
+    None,
+    Leave,
+    Join
 };
 
 // A transport leg's transport as the follower's scan saw it (every TRANSPORT_SCAN_MS, on the bot's map only): the one
@@ -308,6 +320,19 @@ struct Trip
     Point stuckAt;           // the waypoint of the trip's last stuck walk (StuckAgain)
     bool endRefused{false};  // a walk to the trip's own end was refused on this trip (EndRefused), at endRefusedAt
     Point endRefusedAt;
+    // PA117c (TravelLegs::AskLeave, AskJoin): the waypoint (index in waypoints; 0: none) the leave and the join were
+    // last asked at on the leg in hand; the change taken on it, at waypoint shortcutAt, with the last graph node a
+    // leave did not walk onto or the node a join reached, and the graph nodes it skipped (StartLeg resets these);
+    // whether a leave's or a join's walk failed on this trip (ShortcutFailed: then none is taken again, the replan's
+    // routes included)
+    std::uint32_t leaveAsked{0};
+    std::uint32_t joinAsked{0};
+    Shortcut shortcut{Shortcut::None};
+    std::uint32_t shortcutAt{0};
+    std::uint32_t shortcutNode{NO_NODE};
+    std::uint32_t shortcutSkipped{0};
+    bool leaveFailed{false};
+    bool joinFailed{false};
     LegRecord record;         // the current leg's (StartLeg starts it anew)
     std::uint8_t deaths{0};   // on the whole trip
     bool goalWritten{false};  // the trip decision with the goal was written (TakeStartRows)

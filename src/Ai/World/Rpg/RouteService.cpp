@@ -15,6 +15,8 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "StringFormat.h"
 #include "Timer.h"
@@ -67,6 +69,12 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
     snapshot.hasHearthstone = bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1);
     snapshot.hearth = {bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     snapshot.hearthCooldownMs = bot->GetSpellCooldownDelay(SPELL_HEARTHSTONE);
+    for (Teleport& teleport : ClassTeleports(bot->getClass()))
+        if (bot->HasSpell(teleport.spell))
+        {
+            teleport.cooldownMs = bot->GetSpellCooldownDelay(teleport.spell);
+            snapshot.teleports.push_back(teleport);
+        }
     snapshot.mounted = bot->IsMounted();
     // The bot's speed as it is (WT.23): a mounted bot's run speed has its mount in it; one on foot is planned on foot,
     // because travel walks are not proven to mount (the trip's walk_leg rows log mounted per leg)
@@ -94,6 +102,33 @@ Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId)
                                         maps ? maps->params : FlightRules::FlightParams{});
     }
     return snapshot;
+}
+
+std::vector<Teleport> ClassTeleports(std::uint8_t classId)
+{
+    std::vector<Teleport> teleports;
+    for (ClassTeleportSpell const& entry : CLASS_TELEPORTS)
+    {
+        if (entry.classId != classId)
+            continue;
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(entry.spell);
+        if (!info)
+            continue;
+        for (uint8 effect = 0; effect < MAX_SPELL_EFFECTS; ++effect)
+        {
+            if (info->Effects[effect].Effect != SPELL_EFFECT_TELEPORT_UNITS)
+                continue;
+            SpellTargetPosition const* at =
+                sSpellMgr->GetSpellTargetPosition(entry.spell, static_cast<SpellEffIndex>(effect));
+            if (at)
+                teleports.push_back({entry.spell,
+                                     {at->target_mapId, at->target_X, at->target_Y, at->target_Z},
+                                     static_cast<float>(info->CalcCastTime()) / 1000.0f,
+                                     0});
+            break;
+        }
+    }
+    return teleports;
 }
 
 Params ConfiguredParams()

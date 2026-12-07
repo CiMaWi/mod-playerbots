@@ -151,14 +151,19 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, Worl
     Creature* flightMaster = bot->FindNearestCreature(masterEntry, searchYards + INTERACTION_DISTANCE);
     if (!flightMaster || !flightMaster->IsAlive())
         return TaxiStart::NoMaster;
-    if (bot->GetDistance(flightMaster) > INTERACTION_DISTANCE)
+    // A trip leg's own walk (the caller's approach) ends in reach; the status's walk is the approach, and the one rule
+    // of a use holds (pathing PA148, PA.40): the master is used once the approach answered There, on the walk's own
+    // end of the region round it, never the tick the walk crosses its reach
+    if (approach && bot->GetDistance(flightMaster) > INTERACTION_DISTANCE)
+        return approach(WorldPosition(flightMaster));
+    if (!approach)
     {
-        if (approach)
-            return approach(WorldPosition(flightMaster));
+        ::GoTo::Answer const answer = Approach(flightMaster->GetGUID(), INTERACTION_DISTANCE, true);
         // A failed approach has ended the status with no_path (its Stuck row); the tick is spent
-        return Approach(flightMaster->GetGUID(), INTERACTION_DISTANCE, true) == ::GoTo::Answer::Failed
-                   ? TaxiStart::Stalled
-                   : TaxiStart::Moving;
+        if (answer == ::GoTo::Answer::Failed)
+            return TaxiStart::Stalled;
+        if (answer == ::GoTo::Answer::Going)
+            return TaxiStart::Moving;
     }
 
     botAI->RemoveShapeshift();

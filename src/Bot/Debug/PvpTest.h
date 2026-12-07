@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Common.h"
@@ -115,6 +116,7 @@ private:
     bool ApplyCopies(std::string& error);
     void RestoreCopies();
     void UpdateMonitor(bool slowTick);
+    void WatchPillars(Battleground* arena);
     void SendAcceptFallback();
     void UpdateTearDown();
     void FinishTearDown(bool timedOut);
@@ -142,6 +144,10 @@ private:
     BattlegroundQueueTypeId _queueTypeId = BATTLEGROUND_QUEUE_NONE;
     PvpTestResult _result;
     PvpTestMatchRecord _record;
+    // The Ring of Valor's pillars (pathing PA157): the pairs away at the last tick (0xFFFF: none seen yet), and per bot
+    // the pillar place it stood in at the last tick (the pillar's entry x 2, + 1 on its raised top; 0 none)
+    uint16 _pillarsAway = 0xFFFF;
+    std::unordered_map<uint64, uint32> _pillarPlaces;
 };
 
 // Where a plan takes its bots from
@@ -228,6 +234,8 @@ public:
     // Forced open-world fights (PvpTestFight.cpp): duel <a> <b> and brawl <a,b,...> vs <c,...>
     static bool HandleDuelCommand(ChatHandler* handler, char const* args);
     static bool HandleBrawlCommand(ChatHandler* handler, char const* args);
+    // `pillars <bot> a|b` (pathing PA157): in the bot's Ring of Valor match pair a (the gear pillars) or b raised now
+    static bool HandlePillarsCommand(ChatHandler* handler, char const* args);
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleStopCommand(ChatHandler* handler, char const* args);
     static bool HandlePlanStartCommand(ChatHandler* handler, char const* args);

@@ -34,6 +34,7 @@
 #include "G3D/Vector2.h"
 #include "GameObjectModel.h"
 #include "GameTime.h"
+#include "GoToRules.h"
 #include "GossipDef.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -44,6 +45,7 @@
 #include "ItemWorthRules.h"
 #include "MailVisit.h"
 #include "Map.h"
+#include "MapMgr.h"
 #include "ModelIgnoreFlags.h"
 #include "MotionMaster.h"
 #include "MountRules.h"
@@ -63,6 +65,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
+#include "PerfMonitor.h"
 #include "Pet.h"
 #include "PlannerIndexes.h"
 #include "PlannerService.h"
@@ -103,11 +106,6 @@
 
 using namespace NewRpgInternal;
 
-namespace
-{
-constexpr uint32 HEARTHSTONE_SPELL = 8690;
-}  // namespace
-
 namespace NewRpgInternal
 {
 // A route exists only once the graph is ready (the route service answers only then), and it never changes after
@@ -115,6 +113,20 @@ TravelRoute::Point GraphNodeAt(std::uint32_t index)
 {
     TravelGraphNode const& node = TravelGraph::Instance().GetNode(index);
     return {node.mapId, node.x, node.y, node.z};
+}
+
+// The navmesh tile under a point is loaded (PathGenerator::HaveTile): the engine loads a grid's tiles with the grid,
+// and a path call to a point on an unloaded tile answers the straight line whatever the ground
+bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
+{
+    dtNavMesh const* const mesh = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMesh();
+    if (!mesh)
+        return false;
+    int tx = -1;
+    int ty = -1;
+    float const point[3] = {at.y, at.z, at.x};
+    mesh->calcTileLoc(point, &tx, &ty);
+    return tx >= 0 && ty >= 0 && mesh->getTileAt(tx, ty, 0) != nullptr;
 }
 }  // namespace NewRpgInternal
 
@@ -171,26 +183,12 @@ static_assert(TravelWalk::PATH_NORMAL == PATHFIND_NORMAL && TravelWalk::PATH_INC
                   TravelWalk::PATH_SHORT == PATHFIND_SHORT,
               "TravelWalk::Accepts reads the engine's PathType bits");
 
-// The navmesh tile under a point is loaded (PathGenerator::HaveTile): the engine loads a grid's tiles with the grid,
-// and a path call to a point on an unloaded tile answers the straight line whatever the ground
-bool NavTileLoaded(Player* bot, TravelRoute::Point const& at)
-{
-    dtNavMesh const* const mesh = bot->GetMap()->GetMapCollisionData().GetMMapData().GetNavMesh();
-    if (!mesh)
-        return false;
-    int tx = -1;
-    int ty = -1;
-    float const point[3] = {at.y, at.z, at.x};
-    mesh->calcTileLoc(point, &tx, &ty);
-    return tx >= 0 && ty >= 0 && mesh->getTileAt(tx, ty, 0) != nullptr;
-}
-
 // WT56: a walk leg's walk off the graph (the bot's start to its first node, the last node to the goal, a direct walk)
-// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: the
-// chain of mod-playerbots PR #2747, each step the order's own smooth path, judged as the order). A walk to a point
+// is probed on the navmesh once, from where the bot stands when it starts it (NewRpgInternal::ProbeWalkPiece: one
+// search, the order's own call to the walk's end, judged as the order; pathing PA115b). A walk to a point
 // on an unloaded tile, or on a map without a navmesh, is not probed (the follower's judged order to the waypoint
-// itself); one with an end on a navmesh fragment (NavMeshSnap::IsFragment), which no path leaves, is refused (WT64i,
-// WT.59).
+// itself); the trip's goal walk ends in a region round the goal (pathing PA.40) and is refused as fragment when the
+// goal is not reachable from the walk's start (WT64i), and any other end is the search's to judge (pathing PA115b).
 // Walked: target becomes the probed point to order next. False: the navmesh refused it. tripId: the trip's id
 bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelRoute::Point const& at,
                      TravelRoute::Point& target)
@@ -207,37 +205,36 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
     TravelWalk::PieceWalk& piece = trip.piece;
     if (!piece.For(trip.legIdx, trip.next))
     {
-        // The trip's goal walk ends at the stand point around the goal (pathing PA47, PA.16): the rule, asked with
-        // the goal's reach, gives a point on joined floor and the walk is probed to it; a goal on a closed piece
-        // refuses the walk only when the rule found no joined floor there (TravelWalk::LastWalkEnd)
-        bool const goal = trip.legIdx + 1 == trip.legs.size() && trip.next + 1 == trip.waypoints.size();
+        // The trip's goal walk ends in a region round the goal (pathing PA47, PA.40): searched with the goal's reach
+        // from the walk's start, its end on the floor the walk arrives on, and the walk is probed to it; a goal not
+        // reachable from there refuses the walk as fragment (TravelWalk::LastWalkEnd)
+        bool const goal = TravelLegs::IsGoalWaypoint(trip, trip.next);
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
-        NavMeshSnap::Stand stand;
+        NewRpgInternal::RegionEnd region;
+        bool searched = false;
         uint32 const now = getMSTime();
-        if (goal && endLoaded)
+        if (goal && endLoaded && NavTileLoaded(bot, at))
         {
-            // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place), and a point
-            // the piece's start leads to (G350; none reached: a joined point, the rule's mark, G353)
+            // The same occupants and claims as an approach's (NewRpgInternal::StandOccupants, by place)
             StandRules::Target const place = StandRules::ForPlace(to.at.x, to.at.y, to.at.z, goalReach);
-            std::array<float, 3> const start{at.x, at.y, at.z};
-            stand = NavMeshSnap::StandPoint(bot->GetMap(), place, bot->GetPhaseMask(),
-                                            NewRpgInternal::StandOccupants(bot, place, now),
-                                            bot->GetGUID().GetRawValue(), &start);
+            region = NewRpgInternal::AskRegion(bot, {at.x, at.y, at.z}, place,
+                                               NewRpgInternal::StandOccupants(bot, place, now),
+                                               static_cast<float>(rand_norm()));
+            searched = true;
         }
-        bool const standFound = stand.result == NavMeshSnap::Result::Found;
-        if (goal && standFound)
-            NewRpgInternal::ClaimStand(bot, stand.x, stand.y, stand.z, now);
-        TravelWalk::GoalEnd const end = TravelWalk::LastWalkEnd(
-            goal, standFound,
-            stand.result == NavMeshSnap::Result::None && stand.answer.why == StandRules::Why::Fragment,
-            !(goal && standFound) && endLoaded && NavMeshSnap::IsFragment(bot->GetMap(), to.at.x, to.at.y, to.at.z));
-        TravelRoute::Point const aim = end.atStand ? TravelRoute::Point{to.at.mapId, stand.x, stand.y, stand.z} : to.at;
-        bool const fragment =
-            (NavTileLoaded(bot, at) && NavMeshSnap::IsFragment(bot->GetMap(), at.x, at.y, at.z)) || end.fragment;
+        bool const standFound = searched && region.step == StandRules::RegionStep::Take;
+        if (standFound)
+            NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
+        TravelWalk::GoalEnd const end =
+            TravelWalk::LastWalkEnd(goal, standFound,
+                                    searched && region.step == StandRules::RegionStep::Unreachable &&
+                                        region.way.why != TravelWalk::ProbeWhy::NoStart);
+        TravelRoute::Point const aim =
+            end.atStand ? TravelRoute::Point{to.at.mapId, region.end[0], region.end[1], region.end[2]} : to.at;
         float const reach =
             end.atStand ? std::max(TravelWalk::REACH_YARDS, goalReach - TravelRoute::Distance(aim, to.at)) : goalReach;
-        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, fragment, NavTileLoaded(bot, at) && endLoaded);
+        piece = NewRpgInternal::ProbeWalkPiece(bot, at, aim, reach, end.fragment, NavTileLoaded(bot, at) && endLoaded);
         piece.standEnd = end.atStand;
         piece.end = {aim.x, aim.y, aim.z};
         // Not probed: a trip row says why (WT70g, the night checks count such walks and how their trips end); no
@@ -259,9 +256,9 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         if (piece.Refused())
             LOG_INFO("playerbots",
                      "[Route] {} walk leg {}/{} off the graph from ({:.1f}, {:.1f}, {:.1f}) to ({:.1f}, {:.1f}, "
-                     "{:.1f}) refused by the navmesh: {} after {} probe steps; {}",
+                     "{:.1f}) refused by the navmesh: {} {}",
                      bot->GetName(), trip.legIdx + 1, trip.legs.size(), at.x, at.y, at.z, to.at.x, to.at.y, to.at.z,
-                     TravelWalk::ProbeWord(piece.probe), piece.steps, RefusedWalkMeshWords(bot, aim));
+                     TravelWalk::ProbeWord(piece.probe), TravelWalk::WhyWord(piece.why));
     }
     if (piece.Refused())
         return false;
@@ -300,32 +297,6 @@ void LogWalkLeg(Player* bot, HeldTrip const& data, uint32 index, TravelLegs::Leg
               bot->GetName(), index + 1, data.trip.legs.size(), how, TravelRoute::Distance(leg.from, leg.to), path,
               seconds, seconds > 0.0f ? path / seconds : 0.0f, leg.seconds, TravelRoute::Distance(at, leg.to),
               TravelLegs::MountWord(record), record.mountedTicks, record.ticks, combat);
-}
-
-// The trace of a walk leg's pieces (WT70g-c, debug log only): at its start, its first and last piece, each off the
-// graph (the bot's start to a node, the last node to the goal, a direct walk) or a graph link, and its end; when it
-// fails, the piece it failed on. A walk leg's leg timeout off the graph fails no_walk (OverdueWalkReason)
-void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when)
-{
-    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != TravelRoute::LegType::Walk ||
-        trip.waypoints.size() < 2 || !sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
-        return;
-    auto const kind = [&trip](size_t index)
-    {
-        return trip.waypoints[index - 1].node == TravelLegs::NO_NODE ||
-                       trip.waypoints[index].node == TravelLegs::NO_NODE
-                   ? "off the graph"
-                   : "a graph link";
-    };
-    size_t const count = trip.waypoints.size() - 1;
-    size_t const piece = std::clamp<size_t>(trip.next, 1, count);
-    TravelRoute::Point const& to = trip.legs[trip.legIdx].to;
-    TravelRoute::Point const& at = trip.waypoints[piece].at;
-    LOG_DEBUG("playerbots",
-              "[Route] {} walk leg {}/{} {}: piece {}/{} {} to ({:.1f}, {:.1f}, {:.1f}); first {}, last {}; leg end "
-              "({:.1f}, {:.1f}, {:.1f})",
-              bot->GetName(), trip.legIdx + 1, trip.legs.size(), when, piece, count, kind(piece), at.x, at.y, at.z,
-              kind(1), kind(count), to.x, to.y, to.z);
 }
 
 // A graph link's walk (WT58): its trip decision row, walk_link once the walk moved on past it or walk_link_failed when
@@ -496,40 +467,6 @@ void LogWalkStart(Player* bot, uint32 tripId)
                        {{"poly_dz", polyDz}, {"login_s", loginSeconds}}, tripId);
 }
 
-// The world log's route decision (only when it is on): the leg chain without no-op walks (an air link's leg is
-// air:<from node id>-<to node id>), why it was searched, its seconds; weighed against a straight walk at run speed
-// (when the chain is not one walk on the same map) and its leg count. The route service returns one route, so no
-// other route is searched for the row.
-void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result const& route)
-{
-    WorldLogFormat::WordChain chain;
-    uint32 legs = 0;
-    bool walksOnly = true;
-    for (TravelRoute::Leg const& leg : route.legs)
-    {
-        if (TravelLegs::IsNoOp(leg))
-            continue;
-        if (leg.air && leg.nodes.size() == 2)
-            chain.Add("air:" + std::to_string(TravelGraph::Instance().GetNode(leg.nodes.front()).id) + "-" +
-                      std::to_string(TravelGraph::Instance().GetNode(leg.nodes.back()).id));
-        else
-            chain.Add(TravelRoute::LegTypeWord(leg.type));
-        ++legs;
-        walksOnly = walksOnly && leg.type == TravelRoute::LegType::Walk;
-    }
-    WorldLogFormat::Alternatives alternatives;
-    if (!(legs == 1 && walksOnly) && bot->GetMapId() == data.dest.GetMapId())
-    {
-        float const yards =
-            bot->GetExactDist(data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ());
-        alternatives.Add({"walk_direct", WorldLogFormat::WalkSeconds(yards, bot->GetSpeed(MOVE_RUN))});
-    }
-    alternatives.Add({"legs", static_cast<float>(legs)});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, legs ? chain.View() : "here",
-                       data.trip.replans || data.trip.spotFails ? "replan" : "search", route.totalSeconds, alternatives,
-                       data.tripId);
-}
-
 TravelRoute::Point BotPoint(Player* bot)
 {
     return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
@@ -566,6 +503,171 @@ void NoteTravelShares(PlayerbotAI* botAI, Player* bot, TravelRoute::LegType type
     WorldTravel::NoteTravelLeg(measure, shares, legMs, nowMs);
 }
 }  // namespace
+
+namespace NewRpgInternal
+{
+// The trace of a walk leg's pieces (WT70g-c, debug log only): at its start, its first and last piece, each off the
+// graph (the bot's start to a node, the last node to the goal, a direct walk) or a graph link, and its end; when it
+// fails, the piece it failed on. A walk leg's leg timeout off the graph fails no_walk (OverdueWalkReason)
+void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when)
+{
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != TravelRoute::LegType::Walk ||
+        trip.waypoints.size() < 2 || !sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+        return;
+    auto const kind = [&trip](size_t index)
+    {
+        return trip.waypoints[index - 1].node == TravelLegs::NO_NODE ||
+                       trip.waypoints[index].node == TravelLegs::NO_NODE
+                   ? "off the graph"
+                   : "a graph link";
+    };
+    size_t const count = trip.waypoints.size() - 1;
+    size_t const piece = std::clamp<size_t>(trip.next, 1, count);
+    TravelRoute::Point const& to = trip.legs[trip.legIdx].to;
+    TravelRoute::Point const& at = trip.waypoints[piece].at;
+    LOG_DEBUG("playerbots",
+              "[Route] {} walk leg {}/{} {}: piece {}/{} {} to ({:.1f}, {:.1f}, {:.1f}); first {}, last {}; leg end "
+              "({:.1f}, {:.1f}, {:.1f})",
+              bot->GetName(), trip.legIdx + 1, trip.legs.size(), when, piece, count, kind(piece), at.x, at.y, at.z,
+              kind(1), kind(count), to.x, to.y, to.z);
+}
+
+// PA117c (pathing PA.26 item 2): on a walk leg the trip leaves its route for the goal near the goal, or joins it at a
+// node ahead near its start (TravelLegs::AskLeave, TakeLeave, AskJoin, TakeJoin: each asked once per waypoint, a
+// leave first; asked by the route's length, never the straight line: PA.26 item 2). The mesh's way is a corner search
+// from the bot bounded at the ask's yards (NewRpgInternal::BoundedWalk; a join's nodes one by one, the farthest first,
+// until one is found); nothing is taken into a walk the record of failed attempts refuses. The new piece is then
+// probed and walked as every walk off the graph (WalkPieceTarget: the goal walk ends at its stand point); a held graph
+// link's walk ends first. Not on a transport, in a taxi or a test's freewalk (its teleport ends the walk leg). Rows:
+// the trip decisions leave and join (the walked yards; the route's rest or the join's bound, the graph node not
+// walked onto or joined, the nodes skipped). Returns whether the leg in hand changed
+bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
+{
+    TravelLegs::Trip& trip = data.trip;
+    if (trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != TravelRoute::LegType::Walk ||
+        trip.next == 0 || trip.next >= trip.waypoints.size() || bot->GetTransport() || bot->IsInFlight() ||
+        TestConstraints::WalksFree(botAI->testConstraints))
+        return false;
+    TravelGraph const& graph = TravelGraph::Instance();
+    TravelRoute::Point const at = BotPoint(bot);
+    TravelRoute::Point const goal = trip.legs.back().to;
+    // A waypoint pair's walked yards: a walk link's stored points; from a node to the goal the goal's nodes by walked
+    // yards (EndsByWalk, HeldTrip::goalWalks); -1 (straight) elsewhere
+    auto const knownYards = [&graph, &data, &goal](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to)
+    {
+        if (from.node == TravelLegs::NO_NODE)
+            return -1.0f;
+        if (to.node == TravelLegs::NO_NODE)
+        {
+            if (TravelRoute::Distance(to.at, goal) > TravelLegs::SAME_POINT_YARDS)
+                return -1.0f;
+            for (auto const& [node, yards] : data.goalWalks)
+                if (node == from.node)
+                    return yards;
+            return -1.0f;
+        }
+        TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
+            [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
+        return rows.link ? rows.link->pathLength : -1.0f;
+    };
+    // The piece in hand's walked yards on a held walk link: its stored points from the bot onward (pathing G509,
+    // TravelLegs::StoredYardsLeft); -1 (straight) off the graph or on a link without points
+    auto const pieceYards =
+        [&graph](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to, TravelRoute::Point const& bot)
+    {
+        if (from.node == TravelLegs::NO_NODE || to.node == TravelLegs::NO_NODE)
+            return -1.0f;
+        TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
+            [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
+        if (!rows.link)
+            return -1.0f;
+        std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
+        return points.empty() ? -1.0f : TravelLegs::StoredYardsLeft(points, rows.reversed, bot, graph.GetNode(to.node));
+    };
+    // The record's refused walks off the graph (TravelRoute::Refusals), read at the first ask that needs them
+    std::optional<TravelRoute::Refusals> refusals;
+    auto const refused = [&](TravelRoute::Point const& from, TravelRoute::Point const& to)
+    {
+        if (!refusals)
+        {
+            TravelRoute::Request request;
+            request.refused = FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime());
+            refusals = TravelRoute::RefusalsOf(request);
+        }
+        return refusals->AvoidsWalk(from, to);
+    };
+    if (std::optional<TravelLegs::ShortcutAsk> const ask =
+            TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards, pieceYards))
+    {
+        float const rest = ask->boundYards;
+        // The goal walk's region search is bounded by GoTo::ApproachBound (pathing PA115e): a leave beyond it would be
+        // refused there (no_walk); the route goes on instead
+        float const bound = std::min(rest, ::GoTo::ApproachBound(TravelRoute::Distance(at, ask->to)));
+        std::optional<float> walked;
+        if (!refused(trip.waypoints[trip.next - 1].at, ask->to))
+        {
+            PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Shortcut")
+                                                            : nullptr);
+            walked = NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {ask->to.x, ask->to.y, ask->to.z}, bound);
+        }
+        TravelWalk::LinkWalk const held = trip.walk;
+        if (TravelLegs::TakeLeave(trip, *ask, walked))
+        {
+            LogWalkLink(bot, data, held, true);
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "leave", "shorter", *walked,
+                               {{"rest", rest},
+                                {"node", static_cast<float>(graph.GetNode(trip.shortcutNode).id)},
+                                {"skipped", static_cast<float>(trip.shortcutSkipped)}},
+                               data.tripId);
+            LogWalkPiece(bot, trip, "leaves its route");
+            return true;
+        }
+        LOG_DEBUG("playerbots",
+                  "[Route] {} stays on its route {:.0f} yd from its goal: the mesh's way {:.0f} yd, the route's rest "
+                  "{:.0f} yd",
+                  bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest);
+    }
+    std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoin(trip, at, knownYards);
+    if (candidates.empty())
+        return false;
+    TravelLegs::BoundGoalJoin(trip, candidates,
+                              ::GoTo::ApproachBound(TravelRoute::Distance(at, trip.waypoints.back().at)));
+    // Farthest first, as TakeJoin takes them: the first way within its bound ends the asks
+    std::vector<std::optional<float>> walked(candidates.size());
+    for (std::size_t index = 0; index < candidates.size(); ++index)
+    {
+        TravelLegs::ShortcutAsk const& join = candidates[index].ask;
+        if (refused(trip.waypoints[0].at, join.to))
+            continue;
+
+        PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Shortcut")
+                                                        : nullptr);
+        walked[index] =
+            NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {join.to.x, join.to.y, join.to.z}, join.boundYards);
+        if (walked[index] && *walked[index] <= join.boundYards)
+            break;
+    }
+    if (!TravelLegs::TakeJoin(trip, candidates, walked))
+    {
+        LOG_DEBUG("playerbots", "[Route] {} keeps its route's start: {} nodes ahead asked, none joined", bot->GetName(),
+                  candidates.size());
+        return false;
+    }
+    for (std::size_t index = 0; index < candidates.size(); ++index)
+    {
+        if (candidates[index].node != trip.shortcutNode || !walked[index])
+            continue;
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "join", "shorter", *walked[index],
+                           {{"bound", candidates[index].ask.boundYards},
+                            {"node", static_cast<float>(graph.GetNode(trip.shortcutNode).id)},
+                            {"skipped", static_cast<float>(trip.shortcutSkipped)}},
+                           data.tripId);
+        break;
+    }
+    LogWalkPiece(bot, trip, "joins its route");
+    return true;
+}
+}  // namespace NewRpgInternal
 
 bool TravelKeepsOnFoot(PlayerbotAI* botAI)
 {
@@ -861,6 +963,10 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     }
     // A transport leg's first tick wakes the bot's followers (their checks at the scan's pace from now on)
     NewRpgInternal::WakeFollowers(bot, data->trip);
+    // PA117c: near its goal a walk leaves its route for the goal, near its start it joins the route at a node ahead
+    // (TakeShortcut); the order goes to the new waypoint in hand
+    if (next.act == TravelLegs::Act::Walk && TakeShortcut(botAI, bot, *data))
+        next.target = trip.waypoints[trip.next].at;
     // For the case's hold line: what the follower did last, and when
     data->trip.lastAct = next.act;
     data->trip.lastTarget = next.target;
@@ -906,6 +1012,8 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             return TalkFlightMaster(*data);
         case TravelLegs::Act::UseHearth:
             return UseHearth(*data);
+        case TravelLegs::Act::CastTeleport:
+            return CastTeleport(*data);
         case TravelLegs::Act::Mount:
             return MountToFly(bot, botAI, data->trip, seen.nowMs);
         case TravelLegs::Act::Fly:
@@ -949,210 +1057,6 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             return true;
     }
     return false;
-}
-
-bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
-{
-    TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
-    // Transports run (WT19; a failed ride's link is the record's, left out through the request). Flights only to
-    // discovered nodes (the snapshot's taxi mask), their fares within the purse (the search's fare budget). The
-    // hearthstone is a leg while its stone is in the bags and it is ready or cooling for at most the wait cap (the
-    // search); not while the record refuses it (a hearth leg failed)
-    snapshot.hasHearthstone = snapshot.hasHearthstone && TestConstraints::HearthAllowed(botAI->testConstraints);
-    snapshot.allowTransport = true;
-    if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
-        snapshot.knownTaxi.fill(0);
-    if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))  // nofly: a taxi is the bot's only flying
-        snapshot.flyOutland = snapshot.flyNorthrend = false;
-    // With the plain copy of what the record of failed attempts refuses now (TravelLegs::NextRequest, CONTRACT C3)
-    TravelRoute::Request request = TravelLegs::NextRequest(
-        snapshot, {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()},
-        FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
-    request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
-    TravelLegs::RouteWait const waiting{snapshot.requestId, snapshot.position.mapId, snapshot.takenMs, true,
-                                        snapshot.position};
-    auto const submit = [&]
-    {
-        return TravelRoute::RouteService::Instance().Submit(bot->GetGUID().GetRawValue(), request,
-                                                            TravelRoute::ConfiguredParams());
-    };
-    if (!TravelProgress::SubmitRoute(data.route, waiting, submit))
-    {
-        // The graph is not loaded yet: never wait
-        EndTrip(data, StatusEnd::Outcome::Abandoned, "no route service", "abort:no_service");
-        return true;
-    }
-    botAI->GetTravel().TraceTravelInteraction("route_request", "issued");
-    return true;
-}
-
-bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
-{
-    uint32 const now = getMSTime();
-    std::optional<TravelRoute::Answer> answer =
-        TravelRoute::RouteService::Instance().TryTake(bot->GetGUID().GetRawValue());
-    TravelRoute::Point const current{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-    // A late or lost answer asks again from here, a few times per trip, before it fails the leg; the failing ask's why
-    // goes into the trip row no_answer beside the leg's leg_failed:no_answer (WT64f)
-    auto const askAgain = [&](std::optional<uint32> answerId)
-    {
-        char const* const why = TravelLegs::AskWhyWord(TravelLegs::WhyAskAgain(data.route, answerId, current, now));
-        uint32 const waitedMs = now - data.route.requestedMs;
-        if (!TravelLegs::Resubmit(data.trip))
-        {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "no_answer", why, waitedMs / 1000.0f,
-                               {{"replans", static_cast<float>(data.trip.replans)}}, data.tripId);
-            return LegFailed(data, TravelLegs::FailReason::NoAnswer);
-        }
-        botAI->GetTravel().TraceTravelInteraction("route_recovery", "resubmit");
-        LOG_DEBUG("playerbots", "[Route] {} asked again: {} ({} ms since the request)", bot->GetName(), why, waitedMs);
-        return RequestRoute(data);
-    };
-    auto const answerLate = [&] { return TravelLegs::NextDeadlineMs(data.trip, now, 0, &data.route) < 0; };
-    if (!answer)
-        return answerLate() ? askAgain(std::nullopt) : true;
-    switch (TravelLegs::Judge(data.route, answer->requestId, current, now))
-    {
-        case TravelLegs::Verdict::Drop:
-            return answerLate() ? askAgain(answer->requestId) : true;
-        case TravelLegs::Verdict::Refresh:
-            return askAgain(answer->requestId);
-        case TravelLegs::Verdict::Apply:
-            break;
-    }
-
-    data.route.waiting = false;
-    TravelRoute::Result& route = answer->result;
-    if (!route.ok)
-    {
-        // Why (PA56): the search's ends and the refusals it read (TravelRoute::SearchCounts)
-        TravelRoute::SearchCounts const& counts = route.counts;
-        LOG_DEBUG("playerbots",
-                  "[Route] {} has no route: {} from ({}, {:.0f}, {:.0f}, {:.0f}) to ({}, {:.0f}, {:.0f}, {:.0f}), "
-                  "replans {}; start nodes {}, goal nodes {}, expanded {}, refused walks {}, places {}, links {}, "
-                  "takeoffs {}, flying {}, hearth {}, no takeoff here {}",
-                  bot->GetName(), TravelRoute::FailureWord(route.failure), bot->GetMapId(), bot->GetPositionX(),
-                  bot->GetPositionY(), bot->GetPositionZ(), data.dest.GetMapId(), data.dest.GetPositionX(),
-                  data.dest.GetPositionY(), data.dest.GetPositionZ(), data.trip.replans, counts.startNodes,
-                  counts.goalNodes, route.expandedNodes, counts.refusedWalks, counts.refusedPlaces, counts.refusedLinks,
-                  counts.refusedTakeoffs, counts.flyingRefused, counts.hearthRefused, counts.noTakeoffHere);
-        // A trip refused at its first ask has its goal too (PA56): its start decision, 0 s and no legs
-        if (TravelLegs::TakeStartRows(data.trip, false).goal)
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start",
-                               RpgStatus::TripGoal(botAI, data.bindInn), 0.0f, {{"legs", 0.0f}}, data.tripId);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Route, "none", TravelRoute::FailureWord(route.failure),
-                           static_cast<float>(route.expandedNodes),
-                           {{"start_nodes", static_cast<float>(counts.startNodes)},
-                            {"goal_nodes", static_cast<float>(counts.goalNodes)},
-                            {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
-                           data.tripId);
-        return LegFailed(data, TravelLegs::FailReason::NoRoute);
-    }
-    // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)
-    TravelLegs::StartRows const startRows = TravelLegs::TakeStartRows(data.trip, true);
-    if (startRows.goal)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "start", RpgStatus::TripGoal(botAI, data.bindInn),
-                           route.totalSeconds, {{"legs", static_cast<float>(route.legs.size())}}, data.tripId);
-    if (startRows.event)
-    {
-        // The trip's clock starts at its start row, so the ends' seconds span the logged trip (the wait for the
-        // first route is not counted; a trip that ends before this row counts from its pick)
-        data.tripStartMs = now;
-        data.estimateSeconds = route.totalSeconds;
-        EventLog::Emit(bot, EventLog::EventType::Travel, "start", data.tripId, static_cast<int64>(route.totalSeconds));
-        if (!data.place.empty())
-            LOG_INFO("playerbots", "[Route] {} travel to {}: {} legs, {:.0f} s", bot->GetName(), data.place,
-                     route.legs.size(), route.totalSeconds);
-    }
-    if (WorldLog::Active())
-        LogRouteDecision(bot, data, route);
-    data.progress.AcceptRoute();
-    data.routeSeconds = route.totalSeconds;
-    LOG_DEBUG("playerbots",
-              "[Route] {} to ({}, {:.0f}, {:.0f}, {:.0f}): {} legs, {:.0f} s; taken {} ms after the request (in combat "
-              "{}, active {})",
-              bot->GetName(), data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(),
-              data.dest.GetPositionZ(), route.legs.size(), route.totalSeconds, now - data.route.requestedMs,
-              bot->IsInCombat(), botAI->AllowActivity());
-    if (route.legs.empty())
-        return Arrive(data);  // already there
-    data.trip.legs = std::move(route.legs);
-    TravelLegs::StartLeg(data.trip, 0, now, GraphNodeAt);
-    LogWalkPiece(bot, data.trip, "starts");
-    return true;
-}
-
-bool NewRpgTravelAction::UsePortal(HeldTrip& data)
-{
-    uint32 const triggerId = data.trip.legs[data.trip.legIdx].object;
-    AreaTrigger const* trigger = sObjectMgr->GetAreaTrigger(triggerId);
-    if (!trigger || !sObjectMgr->GetAreaTriggerTeleport(triggerId) || trigger->map != bot->GetMapId())
-        return LegFailed(data, TravelLegs::FailReason::Portal);
-    if (!bot->IsInAreaTriggerRadius(trigger))
-        return MoveFarTo(WorldPosition(trigger->map, trigger->x, trigger->y, trigger->z));
-
-    // What a player's client sends on entering the trigger: the core's own handler checks it and teleports
-    WorldPacket packet(CMSG_AREATRIGGER);
-    packet << triggerId;
-    packet.rpos(0);
-    bot->GetSession()->HandleAreaTriggerOpcode(packet);
-    data.trip.triggered = true;
-    return true;
-}
-
-// A static portal leg (WT55d): the portal object a player clicks, which stands at the leg's node. Looked up only on
-// the ticks the bot stands there (StepLeg's UseObject, until the use is sent); used as a player's client does, and
-// the core's own handler checks the use and casts the portal's teleport
-bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
-{
-    constexpr float PORTAL_OBJECT_YARDS = 20.0f;  // the object's spawn this far from its node at most
-    uint32 const entry = data.trip.legs[data.trip.legIdx].object;
-    GameObject* portal = bot->FindNearestGameObject(entry, PORTAL_OBJECT_YARDS);
-    if (!portal || !portal->isSpawned())
-    {
-        // Graph data, not leg code (WT.41): the node names an object the world has not spawned there
-        LOG_INFO("playerbots",
-                 "[Route] {} static portal: no object {} within {:.0f} yd at map {} ({:.0f}, {:.0f}, {:.0f})",
-                 bot->GetName(), entry, PORTAL_OBJECT_YARDS, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
-                 bot->GetPositionZ());
-        return LegFailed(data, TravelLegs::FailReason::Portal);
-    }
-    if (!portal->IsWithinDistInMap(bot, portal->GetInteractionDistance()))
-        return MoveFarTo(
-            WorldPosition(portal->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ()));
-
-    if (bot->isMoving())
-        bot->StopMoving();
-    bot->SetFacingToObject(portal);
-    WorldPacket use(CMSG_GAMEOBJ_USE, 8);
-    use << portal->GetGUID();
-    bot->GetSession()->HandleGameObjectUseOpcode(use);
-    data.trip.triggered = true;
-    return true;
-}
-
-bool NewRpgTravelAction::UseHearth(HeldTrip& data)
-{
-    // The cast takes 10 s and a cooling stone is waited for (the route's seconds hold both; the leg's timeout bounds
-    // them). The teleport is the stone's own spell: no bot teleport, no sight check
-    if (bot->IsNonMeleeSpellCast(false) || bot->HasSpellCooldown(HEARTHSTONE_SPELL))
-        return true;
-    // A form (bear, cat, ghost wolf) makes the core answer 68 (not shapeshifted): leave it on the ground, once while
-    // the stone is ready (a cooling stone returned above); a flight form stays for CastHearth's own guard
-    if (!bot->IsFlying() && !bot->IsInFlight() && !bot->IsInCombat() && bot->HasAuraType(SPELL_AURA_MOD_SHAPESHIFT))
-        botAI->RemoveShapeshift();
-    char const* refusal = nullptr;
-    float castResult = 0.0f;
-    if (!CastHearth(refusal, castResult))
-    {
-        // The world log's row names why (WorldTravel::HearthRefusalWord; cast_failed: the value is the core's result)
-        LOG_DEBUG("playerbots", "[Route] {} hearth refused: {} (cast result {:.0f})", bot->GetName(),
-                  refusal ? refusal : "?", castResult);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "hearth_refused", refusal ? refusal : "?",
-                           castResult, {}, data.tripId);
-        return LegFailed(data, TravelLegs::FailReason::Hearth);
-    }
-    return true;
 }
 
 bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause)
@@ -1241,7 +1145,15 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
     // A takeoff refused where the bot stands keeps flying: the record refuses the spot, the replan takes off elsewhere
     bool const spotClosed =
         reason == TravelLegs::FailReason::Takeoff && CheckMountStateAction::NoTakeoffHere(bot) != nullptr;
+    bool const leaveFailedBefore = trip.leaveFailed;
+    bool const joinFailedBefore = trip.joinFailed;
     bool const aborts = TravelLegs::AfterFailure(trip, reason, spotClosed) == TravelLegs::Recovery::Abort;
+    // PA117c: a leave's or a join's walk failed (TravelLegs::ShortcutFailed): its row; no more of its kind on the trip
+    if (trip.leaveFailed != leaveFailedBefore || trip.joinFailed != joinFailedBefore)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip,
+                           trip.leaveFailed != leaveFailedBefore ? "leave_failed" : "join_failed",
+                           TravelLegs::FailWord(reason), static_cast<float>(legSeconds),
+                           {{"leg", static_cast<float>(trip.legIdx + 1)}}, data.tripId);
     // A fly leg failed in the air (no client gravity holds a bot up where it failed, and every walk replan failed at
     // that spot): on its flying mount it flies straight down to the floor, without one it falls; then the replan. An
     // aborting trip comes down too and ends once it is down (FlyDown; WU12b: it hovered where the leg failed)

@@ -8,6 +8,7 @@
 
 #include "Chat.h"
 #include "FlightMap.h"
+#include "RouteService.h"
 #include "TravelGraph.h"
 
 // The search is pure and takes milliseconds; the console runs it on the world thread
@@ -26,6 +27,7 @@ bool RouteQuery::HandleCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage("{}", error);
         return false;
     }
+    query.teleports = TravelRoute::ClassTeleports(query.classId);
     TravelRoute::Params params;
     if (query.fly && Planner::FlightMapsReady())
         params.flightMaps = Planner::FlightMaps();

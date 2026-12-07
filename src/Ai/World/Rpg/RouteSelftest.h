@@ -293,6 +293,57 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(legCount(Search(graph, noStone, StuckEdges{}, aStar), LegType::Hearth) == 0,
           "c) a hearth leg without a hearthstone");
 
+    // c2) A class teleport (PA117g): a level 20 druid at the Auberdine flight master, no flight points, no hearthstone,
+    //     to a goal in Moonglade 28 yd from where the druid's teleport lands (spell 18960; the place as lab8's
+    //     spell_target_position holds it; the server reads it from the core). With the spell the route is the
+    //     teleport, then the walk; without it, refused or cooling past the cap no teleport leg; a goal near the start
+    //     still walks; and the search without a goal prices the landing's nodes from the teleport
+    Snapshot druid;
+    druid.position = {1, 6343.2f, 561.651f, 16.1047f};
+    druid.team = 0;
+    druid.level = 20;
+    druid.money = 10000;
+    Snapshot teleporter = druid;
+    teleporter.teleports.push_back({18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0});
+    Point const moonGoal{1, 8020.0f, -2678.74f, 524.53f};
+    Request moon{teleporter, moonGoal};
+    Result const teleported = Search(graph, moon, StuckEdges{}, aStar);
+    if (sound(teleported, moon, "c2) Auberdine -> Moonglade, the druid's teleport known"))
+    {
+        optimal(teleported, moon, StuckEdges{}, "c2) teleport");
+        check(teleported.legs.size() == 2 && teleported.legs.front().type == LegType::Teleport &&
+                  teleported.legs.front().object == 18960 && teleported.legs.back().type == LegType::Walk,
+              "c2) the route is not the teleport, then a walk");
+        check(std::fabs(teleported.legs.front().seconds - 10.0f) < 0.01f && teleported.totalSeconds < 20.0f,
+              "c2) the teleport leg " + num(teleported.legs.front().seconds) + " s, the route " +
+                  num(teleported.totalSeconds) + " s (the cast, then 28 yd)");
+    }
+    Request unknownSpell{druid, moonGoal};
+    Result const withoutSpell = Search(graph, unknownSpell, StuckEdges{}, aStar);
+    check(legCount(withoutSpell, LegType::Teleport) == 0, "c2) a teleport leg without the spell");
+    notes.push_back(std::string("c2) Auberdine -> Moonglade without the teleport: ") +
+                    (withoutSpell.ok ? describe(withoutSpell) : FailureWord(withoutSpell.failure)));
+    Request refusedSpell = moon;
+    RefuseWay(refusedSpell, FailedAttempts::Way::ClassTeleport);
+    Result const refusedRoute = Search(graph, refusedSpell, StuckEdges{}, aStar);
+    check(legCount(refusedRoute, LegType::Teleport) == 0 && refusedRoute.counts.teleportRefused,
+          "c2) a refused teleport is taken");
+    Request coolingSpell = moon;
+    coolingSpell.snapshot.teleports.front().cooldownMs = HEARTH_WAIT_CAP_MS + 1000;
+    check(legCount(Search(graph, coolingSpell, StuckEdges{}, aStar), LegType::Teleport) == 0,
+          "c2) a teleport cooling past the wait cap is taken");
+    Request nearGoal{teleporter, {1, 6438.62f, 471.896f, 8.12515f}};
+    Result const walkedNear = Search(graph, nearGoal, StuckEdges{}, aStar);
+    if (sound(walkedNear, nearGoal, "c2) Auberdine flight master -> Auberdine, the teleport known"))
+        check(legCount(walkedNear, LegType::Teleport) == 0, "c2) a goal near the start is reached by the teleport");
+    {
+        Request priced{teleporter, {}};
+        NodeCosts const costs = CostsFrom(graph, priced, StuckEdges{}, aStar, 60.0f);
+        std::vector<std::uint32_t> const landing = graph.NearestNodes(1, 7991.88f, -2679.84f, 512.1f, 1);
+        check(!landing.empty() && landing.front() < costs.seconds.size() && costs.seconds[landing.front()] < 60.0f,
+              "c2) the search without a goal does not price the landing's node from the teleport");
+    }
+
     // d) Stuck edges: flag the first graph edge of the walk in a); one flag makes it dearer or avoided, three skip it,
     //    and the book's flags expire after the avoid window
     std::uint32_t flaggedFrom = TravelGraph::NO_NODE;
@@ -1030,11 +1081,11 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
         check(legCount(flownNorth, LegType::Fly) == 1 && flownNorth.totalSeconds < noColdWeather.totalSeconds,
               "k) Northrend with Cold Weather Flying: no quicker fly leg");
 
-    // l) Walks off the graph are proposed by distance alone (WT56): from Thunder Bluff's foot to its mesa (53 yd
-    //    across, 68 yd up) and back, the route is one direct walk priced as a run over its distance. From the
-    //    elevator scenario's start (74 yd across, 66 yd up) both ends are at nodes: the route is graph links. The bot's
-    //    map thread probes it on the navmesh and a refusal replans without it (route-rules-selftest n). Without the
-    //    direct walk the route runs through nodes or there is none; a goal beyond DIRECT_YARDS is no direct walk
+    // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
+    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
+    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
+    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
+    //    goal beyond DIRECT_YARDS is no direct walk
     Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
     Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
     Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
@@ -1072,6 +1123,27 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(!directWalk(Search(graph, Request{climber, {1, bluffFoot.x + 150.0f, bluffFoot.y, bluffFoot.z}}, StuckEdges{},
                              aStar)),
           "l) a goal 150 yd off is one direct walk");
+    // l) With the mesh's word (DirectChoice, PA.26 item 2: a search bounded at GoTo::ApproachBound on the bot's map
+    //    thread) the walk is direct only where that search found the way, priced by its walked yards; without one the
+    //    graph decides
+    climber.position = bluffFoot;
+    Request measured{climber, bluffTop};
+    measured.direct = {true, 90.0f};
+    Result const measuredWalk = Search(graph, measured, StuckEdges{}, aStar);
+    check(directWalk(measuredWalk), "l) a direct walk the mesh measured at 90 yd is not one direct walk");
+    Request dearer{climber, bluffTop};
+    dearer.direct = {true, 300.0f};
+    Result const dear = Search(graph, dearer, StuckEdges{}, aStar);
+    check(dear.ok && (!directWalk(dear) || dear.totalSeconds > measuredWalk.totalSeconds + 20.0f),
+          "l) a direct walk is not priced by the mesh's walked yards");
+    notes.push_back("l) Thunder Bluff foot -> mesa, the direct walk measured 300 yd: " +
+                    (dear.ok ? describe(dear) : std::string(FailureWord(dear.failure))));
+    Request farRound{climber, bluffTop};
+    farRound.direct = {true, std::nullopt};
+    Result const round = Search(graph, farRound, StuckEdges{}, aStar);
+    check(!directWalk(round), "l) a direct walk the mesh found no way for within its bound is still walked directly");
+    notes.push_back("l) Thunder Bluff foot -> mesa, no direct walk within the bound: " +
+                    (round.ok ? describe(round) : std::string(FailureWord(round.failure))));
     return checks;
 }
 }  // namespace TravelRoute

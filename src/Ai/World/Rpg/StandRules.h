@@ -11,22 +11,30 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <initializer_list>
 
 // Where a bot stands to use a creature or an object (a talk, a trade, a turn-in, a loot, a mailbox, a flight master):
-// one rule (pathing PA.16) for the approach, the offline target check and the graph's target nodes. Pure: no core
-// headers, so tests/stand-selftest.cpp compiles it alone. NavMeshSnap::StandPoint (RpgNavMeshSnap.h) gathers the
-// candidate points on the mesh and their facts; this file picks one:
-// 1. between the least and the greatest distance (the greatest: what the core's own check allows, less a margin);
-// 2. on joined floor (not a closed piece of the mesh): `fragment` when no candidate in the band is joined;
-//    and reached from the bot's side (pathing PA47, G350: a joined piece the bot's floor does not lead to, a counter's
-//    top or the floor behind it, is no stand point). When no joined candidate counts as reached (the flood's bound
-//    cut a winding way, G353), the joined ones count as before PA47e and the answer is marked (`reached` false, the
-//    row's `unreached`): the bot is still served, arriving within the band's reach (ArrivesOnPoint);
-// 3. in sight of the target first: when no free joined point is in sight, the best one out of sight, and the answer
-//    says so (`inSight` false, the check's `sight 0`; pathing PA.14 settled it: the core's check asks no sight);
-//    in front of it first, beside it next, behind it last;
-// 4. spread: each bot its own point of the best side (by its key), none another bot stands on.
+// one rule for the approach, the trip's end and the offline target check. Pure: no core headers, so
+// tests/stand-selftest.cpp compiles it alone. The walk ends in a region round the target, found by the search
+// (pathing PA.40; PathGenerator::CalculateRegionPath, NavMeshSnap::RegionOf builds the region from this file):
+// 1. each walk draws its own ring between the least and the greatest distance (DrawRing: the greatest is what the
+//    core's own check allows, less a margin, measured across the map for an end on the target's floor);
+// 2. the band is what the reach allows (BandYards: every floor the core's check reaches the target from), and the
+//    height price picks the floor (HEIGHT_PRICE, pathing PA155): a floor a storey off the target's costs more than any
+//    walk within a building, a target over its only floor keeps its end; the search reaches only floor joined to the
+//    bot's;
+// 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
+//    to the next free point;
+// 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
+//    object has none. Sight is not asked (the core's interaction check asks none);
+// 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
+//    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
+//    search chose); none on the
+//    drawn ring: the whole region [least, greatest] is asked with the occupants (a counter or a wall leaves floor at
+//    other radii), then without them (the bot goes near and waits its turn), and there the region's nearest point is
+//    taken where the target can be used from it, else the target is not reachable from here. The drawn ring's end off
+//    the target's height (OffFloor) where the region holds floor at that height asks the whole region as well, and the
+//    cheaper end of the two is taken (TakesWhole, pathing PA155): a ring must not keep a bot off the target's floor.
 namespace StandRules
 {
 // The core's numbers (ObjectDefines.h INTERACTION_DISTANCE, DEFAULT_COMBAT_REACH; GameObject::GetInteractionDistance)
@@ -37,30 +45,44 @@ constexpr float DOOR_YARDS = 5.0f;
 constexpr float QUESTGIVER_OBJECT_YARDS = 5.5555553f;
 constexpr float BINDER_YARDS = 10.0f;
 constexpr float CHAIR_YARDS = 3.0f;
+// A spell focus's greatest distance (an anvil, a forge; pathing PA148): its range runs to 30 yd (a forge of range 30),
+// but a bot walks up to the station as a player does, within this: a mailbox's reach less a yard
+constexpr float FOCUS_YARDS = 9.0f;
 // Tuning values (read from the nights)
 constexpr float MARGIN_YARDS = 0.5f;  // the greatest distance stays this far inside the core's check
-constexpr float LEAST_YARDS = 1.5f;   // keeps the bot's model off the target's (3D, centre to centre)
+constexpr float LEAST_YARDS = 1.5f;   // keeps the bot's model off the target's (centre to centre)
 constexpr float BODY_YARDS = 1.0f;    // a body's width: two bots nearer than this stand in each other
-// Two stand points keep a player's reach apart (the core's DEFAULT_PLAYER_COMBAT_REACH), more than a body's width, so
-// a walk that ends up to half a yard off its point still leaves the two bodies apart (pathing PA47)
+// Two ends keep a player's reach apart (the core's DEFAULT_PLAYER_COMBAT_REACH), more than a body's width, so a walk
+// that ends up to half a yard off its end still leaves the two bodies apart (pathing PA47)
 constexpr float APART_YARDS = 1.5f;
-// The approach arrives at its stand point within this much across the floor (pathing PA47, G350): the bot lands on
-// its path's end, the point itself; half a yard absorbs the mesh's snapping, and APART_YARDS keeps two bots a body
-// apart with one of them that far off. Heights within ARRIVE_HEIGHT_YARDS count as one floor (the mesh's height under
-// a point is not where the feet stand)
+// The approach arrives at its end within this much across the floor (pathing PA47, G350); heights within
+// ARRIVE_HEIGHT_YARDS count as one floor (the mesh's height under a point is not where the feet stand)
 constexpr float ARRIVE_YARDS = 0.5f;
 constexpr float ARRIVE_HEIGHT_YARDS = 2.0f;
 // One floor (pathing PA96): two places whose heights differ by more than their distance across times this, plus
-// ARRIVE_HEIGHT_YARDS, stand on two floors (one under the other), whatever their 3D distance; a slope of one in one
-// (45 degrees) is steeper than the floor a bot stands on beside a target
+// ARRIVE_HEIGHT_YARDS, stand on two floors (one under the other), whatever their 3D distance
 constexpr float FLOOR_SLOPE = 1.0f;
-constexpr float FRONT_DEGREES = 60.0f;
-constexpr float BEHIND_DEGREES = 120.0f;
-// The mesh half's sampling (NavMeshSnap::StandPoint)
-constexpr float RING_STEP_YARDS = 1.0f;
-constexpr int RING_ANGLES = 24;
-constexpr int MOST_RINGS = 16;  // a large target's band is sampled in at most this many rings
-constexpr float SAME_POINT_YARDS = 0.25f;
+// The region (pathing PA.40, PA155). The depth its radius allows for (GreatestAcross): an end's floor this far under or
+// over the target's place (a creature's feet, an object's base) keeps the core's reach at every radius; a counter or
+// a table under a target is less, the next floor of a house or a city more, which the height price keeps off
+constexpr float FLOOR_DEPTH_YARDS = 2.5f;
+// The height price (Acore::CornerPath::Region::heightPrice, pathing PA155): yards of walk an end costs per yard its
+// floor lies under or over the target's place. A storey (2.5 yd and more) then costs 50 yd and more, more than a walk
+// round within a building (Ironforge's vendor 5169: the target's floor a longer walk than the room under it); a target
+// over its only floor (an auctioneer behind a raised counter) pays the same at every end, so its end is unchanged
+constexpr float HEIGHT_PRICE = 20.0f;
+// The drawn ring's end lies off the target's floor (pathing PA155) when its floor is more than this under or over the
+// target's place: past a slope's noise across a ring, less than a step's height
+constexpr float OFF_FLOOR_YARDS = 1.0f;
+// The ring drawn for one walk is this wide: the search ends on its near side, so bots of one target end at their own
+// distances
+constexpr float RING_WIDTH_YARDS = 1.0f;
+// The front's prices (PA.16 item 3, PA.40 item 4): yards a creature's end beside or behind it adds to the way
+constexpr float BESIDE_PRICE_YARDS = 3.0f;
+constexpr float BEHIND_PRICE_YARDS = 10.0f;
+// The search's sectors (Acore::CornerPath::Region): in front within 45 degrees of the facing, behind beyond 135
+constexpr float FRONT_DEGREES = 45.0f;
+constexpr float BEHIND_DEGREES = 135.0f;
 
 constexpr float PI = 3.14159265358979f;
 
@@ -87,14 +109,6 @@ enum class Side : std::uint8_t
     Behind
 };
 
-enum class Why : std::uint8_t
-{
-    Found,
-    Fragment,  // candidates in the band, none on joined floor
-    NoPoly,    // no candidate in the band
-    Occupied   // every reached candidate has a bot on it
-};
-
 // A game object's model box in its own frame, scaled (GameObjectDisplayInfo min/max times the object's scale)
 struct Box
 {
@@ -112,34 +126,14 @@ struct Target
     float y{0.0f};
     float z{0.0f};
     float facing{0.0f};
-    bool faced{true};      // false: the target has no front (every point counts as in front)
+    bool faced{false};     // a creature: it has a front (PA.40 item 4); an object or a place has none
     float maxYards{0.0f};  // the greatest distance, measured as the core does (MaxYards)
     float minYards{0.0f};  // the least distance, centre to centre (MinYards)
     bool boxed{false};     // the core measures to the model box: maxYards is the box's margin, not a radius
     Box box;
     float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f};  // the object's world rotation (x, y, z, w), for the box
-    float capYards{0.0f};  // a centre-to-centre bound the caller's own reach check adds (CallerCap); 0: none
-};
-
-struct Candidate
-{
-    float x{0.0f};
-    float y{0.0f};
-    float z{0.0f};
-    bool joined{false};    // on joined floor: not a closed piece of the mesh (NavMeshSnap::IsFragment's flood)
-    bool inSight{false};   // the target is in sight from the point
-    bool occupied{false};  // another bot stands or has claimed its point within APART_YARDS of it (Taken)
-    bool reachable{true};  // the bot's floor leads to it (NavMeshSnap::ReachedFrom); true where the mesh cannot tell
-};
-
-struct Answer
-{
-    Why why{Why::NoPoly};
-    std::size_t index{0};  // the candidate; on Fragment the nearest in the band (the closed piece's point)
-    Side side{Side::Front};
-    float yards{0.0f};   // centre to centre, 3D
-    bool inSight{true};  // false: no free joined point in sight, the best one out of sight
-    bool reached{true};  // false: no joined candidate counted as reached, the pick ran over the joined ones (G353)
+    float capYards{0.0f};            // a centre-to-centre bound the caller's own reach check adds (CallerCap); 0: none
+    float depth{FLOOR_DEPTH_YARDS};  // the depth the radius allows for (GreatestAcross); a spot's more (ForSpot)
 };
 
 // The core's check for a creature: 5.5 plus both objects' sizes, 3D (Player::GetNPCIfCanInteractWith, Object.cpp
@@ -228,30 +222,14 @@ inline float CoreYards(Target const& target, float x, float y, float z)
     return target.boxed ? BoxYards(target, x, y, z) : Distance(x, y, z, target.x, target.y, target.z);
 }
 
-inline bool InBand(Target const& target, float x, float y, float z)
-{
-    float const yards = Distance(x, y, z, target.x, target.y, target.z);
-    return yards >= target.minYards && CoreYards(target, x, y, z) <= target.maxYards &&
-           (target.capYards <= 0.0f || yards <= target.capYards);
-}
-
 // Whether two places stand on one floor (FLOOR_SLOPE, PA96)
 inline bool OnFloor(float ax, float ay, float az, float bx, float by, float bz)
 {
     return std::fabs(az - bz) <= Distance(ax, ay, 0.0f, bx, by, 0.0f) * FLOOR_SLOPE + ARRIVE_HEIGHT_YARDS;
 }
 
-// Whether the target stands on a floor the band holds (PA96): a joined point in the band within ARRIVE_HEIGHT_YARDS
-// of its height. A floating target (the floor under it far below) has none, and its band stays 3D
-inline bool Floored(Target const& target, std::vector<Candidate> const& candidates)
-{
-    for (Candidate const& c : candidates)
-        if (c.joined && std::fabs(c.z - target.z) <= ARRIVE_HEIGHT_YARDS && InBand(target, c.x, c.y, c.z))
-            return true;
-    return false;
-}
-
-// Front within FRONT_DEGREES of the target's facing, behind beyond BEHIND_DEGREES, beside between
+// Front within FRONT_DEGREES of the target's facing, behind beyond BEHIND_DEGREES, beside between (the search's
+// sectors); a target without a front is in front everywhere
 inline Side SideOf(Target const& target, float x, float y)
 {
     if (!target.faced)
@@ -271,122 +249,6 @@ inline Side SideOf(Target const& target, float x, float y)
     return degrees > BEHIND_DEGREES ? Side::Behind : Side::Beside;
 }
 
-// A bot's share of a side's points: the same bot repeats its point, two bots mostly differ (the rest: occupied)
-inline std::size_t Spread(std::uint64_t key, std::size_t count)
-{
-    key ^= key >> 33;
-    key *= 0xff51afd7ed558ccdULL;
-    key ^= key >> 33;
-    key *= 0xc4ceb9fe1a85ec53ULL;
-    key ^= key >> 33;
-    return count ? static_cast<std::size_t>(key % count) : 0;
-}
-
-// PA.16's order over the candidates; `key` spreads the bots (the offline check passes 0). `floored` (Floored): the
-// band keeps the target's floor, no point under or over it (PA96: a banker's band reached the floor below him)
-inline Answer PickOn(Target const& target, std::vector<Candidate> const& candidates, std::uint64_t key, bool floored)
-{
-    Answer answer;
-    std::vector<std::size_t> band;
-    for (std::size_t i = 0; i < candidates.size(); ++i)
-    {
-        Candidate const& c = candidates[i];
-        if (InBand(target, c.x, c.y, c.z) && (!floored || OnFloor(c.x, c.y, c.z, target.x, target.y, target.z)))
-            band.push_back(i);
-    }
-    if (band.empty())
-        return answer;
-
-    std::vector<std::size_t> joined;
-    for (std::size_t const i : band)
-        if (candidates[i].joined)
-            joined.push_back(i);
-    if (joined.empty())
-    {
-        answer.why = Why::Fragment;
-        float best = 0.0f;
-        for (std::size_t const i : band)
-        {
-            Candidate const& c = candidates[i];
-            float const yards = Distance(c.x, c.y, c.z, target.x, target.y, target.z);
-            if (i == band.front() || yards < best)
-            {
-                best = yards;
-                answer.index = i;
-            }
-        }
-        answer.yards = best;
-        answer.side = SideOf(target, candidates[answer.index].x, candidates[answer.index].y);
-        return answer;
-    }
-
-    std::vector<std::size_t> reached;
-    for (std::size_t const i : joined)
-        if (candidates[i].reachable)
-            reached.push_back(i);
-    if (reached.empty())
-    {
-        reached = joined;
-        answer.reached = false;
-    }
-
-    std::vector<std::size_t> free;
-    for (std::size_t const i : reached)
-        if (!candidates[i].occupied)
-            free.push_back(i);
-    if (free.empty())
-    {
-        answer.why = Why::Occupied;
-        return answer;
-    }
-
-    std::vector<std::size_t> seen;
-    for (std::size_t const i : free)
-        if (candidates[i].inSight)
-            seen.push_back(i);
-    answer.inSight = !seen.empty();
-    if (answer.inSight)
-        free = seen;
-
-    Side best = Side::Behind;
-    for (std::size_t const i : free)
-    {
-        Side const side = SideOf(target, candidates[i].x, candidates[i].y);
-        if (side < best)
-            best = side;
-    }
-    std::vector<std::size_t> pool;
-    for (std::size_t const i : free)
-        if (SideOf(target, candidates[i].x, candidates[i].y) == best)
-            pool.push_back(i);
-    answer.why = Why::Found;
-    answer.index = pool[Spread(key, pool.size())];
-    answer.side = best;
-    Candidate const& chosen = candidates[answer.index];
-    answer.yards = Distance(chosen.x, chosen.y, chosen.z, target.x, target.y, target.z);
-    return answer;
-}
-
-inline Answer Pick(Target const& target, std::vector<Candidate> const& candidates, std::uint64_t key)
-{
-    return PickOn(target, candidates, key, Floored(target, candidates));
-}
-
-inline char const* Word(Why why)
-{
-    switch (why)
-    {
-        case Why::Found:
-            return "found";
-        case Why::Fragment:
-            return "fragment";
-        case Why::Occupied:
-            return "occupied";
-        default:
-            return "no_poly";
-    }
-}
-
 inline char const* Word(Side side)
 {
     switch (side)
@@ -400,22 +262,7 @@ inline char const* Word(Side side)
     }
 }
 
-// The rings the mesh half samples: horizontal radii from the least distance out to `outer`, at most MOST_RINGS
-inline std::vector<float> Rings(float least, float outer)
-{
-    std::vector<float> rings;
-    if (outer < least)
-        return rings;
-    float step = RING_STEP_YARDS;
-    if ((outer - least) / step > static_cast<float>(MOST_RINGS - 1))
-        step = (outer - least) / static_cast<float>(MOST_RINGS - 1);
-    for (float r = least; r < outer; r += step)
-        rings.push_back(r);
-    rings.push_back(outer);
-    return rings;
-}
-
-// How far out (horizontally) and up and down the band can reach from the target's place
+// How far out (in 3D) the core's check can reach from the target's place
 inline float OuterYards(Target const& target)
 {
     auto const capped = [&target](float outer)
@@ -429,16 +276,6 @@ inline float OuterYards(Target const& target)
     float const hz = std::fabs(target.box.minZ) > std::fabs(target.box.maxZ) ? std::fabs(target.box.minZ)
                                                                              : std::fabs(target.box.maxZ);
     return capped(std::sqrt(hx * hx + hy * hy + hz * hz) + target.maxYards);  // the box may be turned any way
-}
-
-// Taken (pathing PA47): another bot stands, or has claimed its stand point, within apartYards of the point
-inline bool Taken(float x, float y, float z, std::vector<std::array<float, 3>> const& occupants,
-                  float apartYards = APART_YARDS)
-{
-    for (std::array<float, 3> const& occupant : occupants)
-        if (Distance(occupant[0], occupant[1], occupant[2], x, y, z) < apartYards)
-            return true;
-    return false;
 }
 
 // Whose points count for a target (pathing PA47): every bot and claim within the band's reach plus APART_YARDS of the
@@ -474,6 +311,7 @@ inline Target Placed(float x, float y, float z, float facing)
 inline Target ForCreature(float x, float y, float z, float facing, float size, float botSize, float callerYards)
 {
     Target target = Placed(x, y, z, facing);
+    target.faced = true;
     float const kind = MaxYards(CreatureReach(size, botSize));
     float const caller = CallerCap(callerYards, botSize, size);
     target.maxYards = kind < caller ? kind : caller;
@@ -504,55 +342,103 @@ inline Target ForObject(float x, float y, float z, float facing, std::uint32_t t
     return target;
 }
 
-// A spell focus (a craft station) or a place: the caller's reach centre to centre, as the spell's focus check or the
-// trip's goal measures it; a place has no front
+// A place (a trip's goal): the caller's reach less the margin, centre to centre
+inline Target ForPlace(float x, float y, float z, float reachYards)
+{
+    Target target = Placed(x, y, z, 0.0f);
+    target.maxYards = MaxYards(reachYards);
+    target.minYards = MinYards(target.maxYards);
+    return target;
+}
+
+// A spot to come near (a visit's walk to its spawn, pathing PA148): a place whose height is a spawn's (a banker on a
+// dais, a station over the bots' floor), not a floor to stand on, so its radius allows for a floor SPOT_DEPTH_YARDS
+// under or over it: every end on such a floor stays within the reach in 3D (GreatestAcross). The band and the height
+// price are every target's (pathing PA155)
+constexpr float SPOT_DEPTH_YARDS = 6.0f;
+
+inline Target ForSpot(float x, float y, float z, float reachYards)
+{
+    Target target = ForPlace(x, y, z, reachYards);
+    target.depth = SPOT_DEPTH_YARDS;
+    return target;
+}
+
+// A spell focus (a craft station): the caller's reach centre to centre, as the spell's focus check measures it, at
+// most the kind's greatest (FOCUS_YARDS)
 inline Target ForFocus(float x, float y, float z, float facing, float yards)
 {
     Target target = Placed(x, y, z, facing);
-    target.maxYards = yards;
-    target.minYards = MinYards(yards);
+    target.maxYards = yards < FOCUS_YARDS ? yards : FOCUS_YARDS;
+    target.minYards = MinYards(target.maxYards);
     return target;
 }
 
-inline Target ForPlace(float x, float y, float z, float reachYards)
+// The region's distances across the map (PA.40 item 2). The least is the target's; the greatest keeps the core's check
+// for an end on a floor the target's depth under or over it: for a radius, at that depth; for a model box, the box's
+// narrowest half across plus its margin, since an end that far out lies at most the margin outside the box on each
+// axis; within the caller's bound
+inline float LeastAcross(Target const& target) { return target.minYards; }
+
+inline float GreatestAcross(Target const& target)
 {
-    Target target = ForFocus(x, y, z, 0.0f, MaxYards(reachYards));
-    target.faced = false;
-    return target;
+    float const depth = target.depth;
+    auto const across = [depth](float yards)
+    { return yards > depth ? std::sqrt(yards * yards - depth * depth) : 0.0f; };
+    float greatest = across(target.maxYards);
+    if (target.boxed)
+    {
+        float inner = std::fabs(target.box.minX);
+        for (float const half : {target.box.maxX, target.box.minY, target.box.maxY})
+            inner = std::fabs(half) < inner ? std::fabs(half) : inner;
+        greatest = target.maxYards + inner;
+    }
+    if (target.capYards > 0.0f && across(target.capYards) < greatest)
+        greatest = across(target.capYards);
+    return greatest > target.minYards ? greatest : target.minYards;
 }
 
-// The reach the walk's judge reads (GoTo::Decide): the band's outer bound, centre to centre
-inline float CentreReach(Target const& target) { return OuterYards(target); }
-
-// Whether a joined candidate counts as reached (the flood's fact); none does: the pick and the sight test run over
-// the joined ones (Pick's mark, G353)
-inline bool AnyReached(std::vector<Candidate> const& candidates)
+struct Ring
 {
-    for (Candidate const& candidate : candidates)
-        if (candidate.joined && candidate.reachable)
-            return true;
-    return false;
+    float least{0.0f};
+    float greatest{0.0f};
+};
+
+// One walk's ring (PA.40 item 3): `draw` in [0, 1] places it between the least and the greatest, RING_WIDTH_YARDS wide
+// and never beyond either
+inline Ring DrawRing(Target const& target, float draw)
+{
+    float const least = LeastAcross(target);
+    float const greatest = GreatestAcross(target);
+    float const share = draw < 0.0f ? 0.0f : (draw > 1.0f ? 1.0f : draw);
+    float const radius = least + share * (greatest - least);
+    Ring ring;
+    ring.least = radius - RING_WIDTH_YARDS * 0.5f < least ? least : radius - RING_WIDTH_YARDS * 0.5f;
+    ring.greatest = radius + RING_WIDTH_YARDS * 0.5f > greatest ? greatest : radius + RING_WIDTH_YARDS * 0.5f;
+    return ring;
 }
 
-// The approach arrives on its point (within ARRIVE_YARDS, PointYards) only where the flood was read (`reachKnown`)
-// and reached the point; else within the band's reach of the target (CentreReach), as before PA47e (G350, G353)
-inline bool ArrivesOnPoint(Answer const& answer, bool reachKnown) { return reachKnown && answer.reached; }
+// The whole region (pathing PA148): every radius between the least and the greatest, asked when the drawn ring has no
+// end the target can be used from
+inline Ring WholeRing(Target const& target) { return {LeastAcross(target), GreatestAcross(target)}; }
 
-// How far a bot stands from its stand point as the approach's arrival measures it (pathing PA47, G350): across the
-// floor within ARRIVE_HEIGHT_YARDS of height, in 3D beyond (another floor). Arrived: within ARRIVE_YARDS
-inline float PointYards(float bx, float by, float bz, float px, float py, float pz)
-{
-    if (std::fabs(bz - pz) > ARRIVE_HEIGHT_YARDS)
-        return Distance(bx, by, bz, px, py, pz);
-    return Distance(bx, by, 0.0f, px, py, 0.0f);
-}
+// The region's band up and down (pathing PA155): every floor the core's check can reach the target from; the height
+// price picks the target's own among them
+inline float BandYards(Target const& target) { return OuterYards(target); }
 
-// The core's reach as the band measures it: its greatest distance plus the margin it keeps inside the core's check
+// A search's end off the target's floor (pathing PA155): the mesh's height at the end (the floor the search chose) more
+// than OFF_FLOOR_YARDS under or over the target's place
+inline bool OffFloor(Target const& target, float floorZ) { return std::fabs(floorZ - target.z) > OFF_FLOOR_YARDS; }
+
+// A height on the target's floor (an occupant's feet): within the depth the radius allows for
+inline bool OnTargetFloor(Target const& target, float z) { return std::fabs(z - target.z) <= target.depth; }
+
+// The core's reach as the region measures it: its greatest distance plus the margin it keeps inside the core's check
 inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_YARDS; }
 
 // Where an approach may answer There (pathing PA96): the core's own check passes from the bot (to the model box or
-// centre to centre, below the core's reach, and within the caller's bound), and the bot stands on its stand point's
-// floor (OnFloor). The 3D check alone passes a bot on the floor below a target within reach
+// centre to centre, below the core's reach, and within the caller's bound), and the bot stands on its end's floor
+// (OnFloor). The 3D check alone passes a bot on the floor below a target within reach
 inline bool Reaches(Target const& target, std::array<float, 3> const& point, std::array<float, 3> const& bot)
 {
     float const centre = Distance(bot[0], bot[1], bot[2], target.x, target.y, target.z);
@@ -561,37 +447,78 @@ inline bool Reaches(Target const& target, std::array<float, 3> const& point, std
            OnFloor(point[0], point[1], point[2], bot[0], bot[1], bot[2]);
 }
 
-enum class Arrival : std::uint8_t
+// Whether the target can be used from a region's end (pathing PA155): the end where the bot will stand (the way's
+// last point, on the ground) within the core's reach (Reaches) and on the floor the search chose (`floorZ`, the
+// mesh's height at the end; OnFloor): a ground lookup that falls to the floor under the mesh's is no end of it
+inline bool Usable(Target const& target, std::array<float, 3> const& end, float floorZ)
 {
-    Walk,     // the walk's measure says not yet
-    There,    // arrived, and Reaches holds
-    ToPoint,  // within the band's reach off the point, Reaches refuses: the walk goes on to the point
-    Short     // on the point, Reaches refuses: the approach ends (no_path), a walk to where it stands would not end
-};
-
-// An approach's arrival (PA96): the walk's own measure first (on its point: PointYards within ARRIVE_YARDS; else 3D
-// to the target's place within the band's reach, CentreReach), then Reaches, asked only then (reaches() -> bool)
-template <class ReachesFn>
-Arrival Arrive(bool atPoint, float pointYards, float placeYards, float standReach, ReachesFn&& reaches)
-{
-    bool const onPoint = pointYards <= ARRIVE_YARDS;
-    if (!(atPoint ? onPoint : placeYards <= standReach))
-        return Arrival::Walk;
-    if (reaches())
-        return Arrival::There;
-    return onPoint ? Arrival::Short : Arrival::ToPoint;
+    return Reaches(target, end, end) && OnFloor(end[0], end[1], floorZ, end[0], end[1], end[2]);
 }
 
-// The world log's `stand` row (WL.9): the side, or none; ok, no_sight (the best joined point out of sight),
-// unreached (a joined point the flood did not reach: Pick's mark, G353) or the rule's word for no point
-inline char const* RowChoice(Answer const& answer) { return answer.why == Why::Found ? Word(answer.side) : "none"; }
-inline char const* RowReason(Answer const& answer)
+// What a region search's answer leads to (PA.40 item 3, pathing PA148; the core's FOUND and SHORT, PathGenerator's
+// PATHFIND_SHORT_OF_REGION), one ladder: the drawn ring with the occupants, the whole region with them, the whole
+// region alone. Take its end; Widen, ask the whole region with the same occupants; AskAlone, ask it again without
+// them; Unreachable, the target is not reachable from here (the approach's no_path). onRing: the ask was the drawn
+// ring; found: the search answered a way; shortOf: to the region's nearest point; crowded: occupants were given;
+// usable: the target can be used from the end (Usable), for every end: an end off the floor the search chose is none
+// of the target's; offFloor: the drawn ring's usable end lies off the target's floor (OffFloor) and the region holds
+// floor at the target's height, so the whole region is asked too (pathing PA155; TakesWhole picks between the two).
+// No way at all is not asked again: a wider region does not change the start
+enum class RegionStep : std::uint8_t
 {
-    if (answer.why != Why::Found)
-        return Word(answer.why);
-    if (!answer.reached)
-        return "unreached";
-    return answer.inSight ? "ok" : "no_sight";
+    Take,
+    Widen,
+    AskAlone,
+    Unreachable
+};
+
+inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable, bool offFloor = false,
+                              bool tooLong = false)
+{
+    // A drawn ring beyond GoTo::ApproachBound (pathing PA115e) says nothing of the whole region's nearer floor
+    if (!found)
+        return onRing && tooLong ? RegionStep::Widen : RegionStep::Unreachable;
+    if (!shortOf && usable)
+        return onRing && offFloor ? RegionStep::Widen : RegionStep::Take;
+    if (onRing)
+        return RegionStep::Widen;
+    if (crowded)
+        return RegionStep::AskAlone;
+    return shortOf && usable ? RegionStep::Take : RegionStep::Unreachable;
+}
+
+// The whole region's answer against the drawn ring's usable end off the target's floor (pathing PA155): the whole
+// region's end is taken where it is one (Take) and costs no more (the search's cost: the way and the end's prices);
+// else the ring's end stands, and the ladder asks nothing more
+inline bool TakesWhole(RegionStep whole, float wholeCost, float ringCost)
+{
+    return whole == RegionStep::Take && wholeCost <= ringCost;
+}
+
+// How far a bot stands from its end as the approach's arrival measures it (pathing PA47, G350): across the
+// floor within ARRIVE_HEIGHT_YARDS of height, in 3D beyond (another floor). Arrived: within ARRIVE_YARDS
+inline float PointYards(float bx, float by, float bz, float px, float py, float pz)
+{
+    if (std::fabs(bz - pz) > ARRIVE_HEIGHT_YARDS)
+        return Distance(bx, by, bz, px, py, pz);
+    return Distance(bx, by, 0.0f, px, py, 0.0f);
+}
+
+enum class Arrival : std::uint8_t
+{
+    Walk,   // the walk's measure says not yet
+    There,  // on its end, and Reaches holds
+    Short   // on its end, Reaches refuses: the approach ends (no_path), a walk to where it stands would not end
+};
+
+// An approach's arrival (PA96): on its end (PointYards within ARRIVE_YARDS), then Reaches, asked only then
+// (reaches() -> bool)
+template <class ReachesFn>
+Arrival Arrive(float pointYards, ReachesFn&& reaches)
+{
+    if (pointYards > ARRIVE_YARDS)
+        return Arrival::Walk;
+    return reaches() ? Arrival::There : Arrival::Short;
 }
 }  // namespace StandRules
 
