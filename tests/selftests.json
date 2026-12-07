@@ -1,6 +1,13 @@
 {
     "tests": [
         {
+            "file": "arena-team-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "arena-team-rule: \\d+ passed, 0 failed"
+        },
+        {
             "file": "auction-index-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -64,6 +71,13 @@
                 "src/Bot/Engine"
             ],
             "success": "bot-events selftest: (\\d+)/\\1 checks passed"
+        },
+        {
+            "file": "bot-event-cache-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-event-cache selftest: (\\d+)/\\1 checks passed"
         },
         {
             "file": "bot-kind-selftest.cpp",

@@ -16,7 +16,9 @@
 // The rules of a premade talent link (Playerbots.PremadeSpecLink.<class>.<spec>.<level>), over a plain table of
 // the class's talents so a selftest (and a later step on new links) needs no server: it parses, has the points of
 // its level, and its order (ParseTempTalentsOrder's: a tab's talents by row and column, one point at a time) respects
-// the rows' gate (5 points per row spent in the tab first) and every talent's prerequisite.
+// the rows' gate (5 points per row spent in the tab first) and every talent's prerequisite. Like the factory, which
+// learns a prerequisite just before its dependant, a prerequisite the link takes high enough is learned first even
+// when its digit comes later (same row, higher column).
 namespace TalentLinkRules
 {
 struct Talent
@@ -60,6 +62,40 @@ inline std::string Check(Tabs const& tabs, std::string const& link, std::uint32_
         std::string const& digits = parts[tab];
         std::map<std::uint32_t, std::uint32_t> learned;  // talent id -> rank so far
         std::uint32_t spent = 0;
+
+        // Learns the talent at `index` up to `rank`, a prerequisite the link takes high enough before it
+        auto const learn = [&](auto const& self, std::size_t index, std::uint32_t rank) -> std::string
+        {
+            Talent const& talent = talents[index];
+            while (learned[talent.id] < rank)
+            {
+                if (spent < talent.row * 5)
+                    return "row: row " + std::to_string(talent.row) + " col " + std::to_string(talent.col) +
+                           " of tab " + std::to_string(tab) + " with " + std::to_string(spent) + " points spent";
+                std::uint32_t const need = talent.dependsOnRank + 1;
+                if (talent.dependsOn && learned[talent.dependsOn] < need)
+                {
+                    std::size_t dep = 0;
+                    while (dep < talents.size() && talents[dep].id != talent.dependsOn)
+                        ++dep;
+                    std::uint32_t const wanted =
+                        dep < talents.size() && dep < digits.size() && digits[dep] >= '0' && digits[dep] <= '9'
+                            ? static_cast<std::uint32_t>(digits[dep] - '0')
+                            : 0;
+                    if (wanted < need)
+                        return "prereq: row " + std::to_string(talent.row) + " col " + std::to_string(talent.col) +
+                               " of tab " + std::to_string(tab) + " needs talent " + std::to_string(talent.dependsOn) +
+                               " rank " + std::to_string(need);
+                    std::string const fault = self(self, dep, need);
+                    if (!fault.empty())
+                        return fault;
+                }
+                ++spent;
+                ++learned[talent.id];
+            }
+            return {};
+        };
+
         for (std::size_t i = 0; i < digits.size(); ++i)
         {
             if (digits[i] < '0' || digits[i] > '9')
@@ -77,22 +113,9 @@ inline std::string Check(Tabs const& tabs, std::string const& link, std::uint32_
                 return "rank: " + std::to_string(want) + " over max " + std::to_string(talent.maxRank) + " at row " +
                        std::to_string(talent.row) + " col " + std::to_string(talent.col) + " of tab " +
                        std::to_string(tab);
-            for (std::uint32_t rank = 1; rank <= want; ++rank)
-            {
-                if (spent < talent.row * 5)
-                    return "row: row " + std::to_string(talent.row) + " col " + std::to_string(talent.col) +
-                           " of tab " + std::to_string(tab) + " with " + std::to_string(spent) + " points spent";
-                if (talent.dependsOn)
-                {
-                    auto const it = learned.find(talent.dependsOn);
-                    if (it == learned.end() || it->second < talent.dependsOnRank + 1)
-                        return "prereq: row " + std::to_string(talent.row) + " col " + std::to_string(talent.col) +
-                               " of tab " + std::to_string(tab) + " needs talent " + std::to_string(talent.dependsOn) +
-                               " rank " + std::to_string(talent.dependsOnRank + 1);
-                }
-                ++spent;
-                learned[talent.id] = rank;
-            }
+            std::string const fault = learn(learn, i, want);
+            if (!fault.empty())
+                return fault;
         }
         total += spent;
     }
