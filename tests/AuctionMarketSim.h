@@ -138,7 +138,8 @@ struct BotSetup
 
 // A timed change of the market (an input, not a rule). A flood puts lotsPerBot lots of the item into the bags of every
 // plain bot of the band, as lots that come by. A shelf buy has the scripted bot buy out every standing auction of the
-// item that is not its own and list each lot again at relistFactor times the price it paid, never under its floor
+// item that is not its own (at the first round from atHours on with such an auction) and list each lot again at
+// relistFactor times the price it paid, never under its floor
 struct Shock
 {
     enum class Kind : std::uint8_t
@@ -349,6 +350,7 @@ struct HourTally
     std::map<std::uint32_t, LevelKindTally> levelKinds;  // by AuctionIndex::KindKey::code
     std::map<std::uint32_t, PricePoint> prices;          // the market's priced items at the hour's end, by item
     std::map<std::uint32_t, AskSpread> asks;             // by item
+    std::map<std::uint32_t, std::uint64_t> sales;        // by item
 };
 
 // A buyer type's purchases over the run: the sales it won, their units, and the units its lines wanted (held at the
@@ -493,10 +495,10 @@ public:
             Settle(start);
             settled = start;
             Audit(settled);
-            for (; _nextShock < _shocks.size() &&
-                   _shocks[_nextShock].atHours * static_cast<double>(HOUR_SECONDS) <= static_cast<double>(start);
-                 ++_nextShock)
-                Apply(_shocks[_nextShock], start);
+            while (_nextShock < _shocks.size() &&
+                   _shocks[_nextShock].atHours * static_cast<double>(HOUR_SECONDS) <= static_cast<double>(start) &&
+                   Apply(_shocks[_nextShock], start))
+                ++_nextShock;
             std::int64_t const roundEnd = std::min(start + interval, end);
             while (!_events.empty() && _events.top().at < static_cast<double>(roundEnd))
             {
@@ -717,13 +719,11 @@ private:
             Vendor(bot, lot, now);
     }
 
-    void Apply(Shock const& shock, std::int64_t now)
+    // False while a shelf buy finds no shelf: it waits for the next round with one
+    bool Apply(Shock const& shock, std::int64_t now)
     {
         if (shock.kind == Shock::Kind::ShelfBuy)
-        {
-            ShelfBuy(shock, now);
-            return;
-        }
+            return ShelfBuy(shock, now);
         for (Bot& bot : _bots)
         {
             if (bot.band != shock.band || bot.type != BuyerType::Plain)
@@ -734,16 +734,17 @@ private:
                 _result.floodUnits += std::max<std::uint32_t>(shock.units, 1);
             }
         }
+        return true;
     }
 
     // The scripted player at the auctioneer sees the whole house: every standing auction of the item that is not its
     // own, cheapest unit buyout first, bought out through the core's handler on one line whose ceiling is the dearest
     // unit buyout (so the ceiling invariant still holds); each bought lot is then listed again at the shock's multiple
     // of its price, never under the ask's floor, with the rule's duration, deposit and start bid (ListingTerms)
-    void ShelfBuy(Shock const& shock, std::int64_t now)
+    bool ShelfBuy(Shock const& shock, std::int64_t now)
     {
         if (shock.bot >= _bots.size())
-            return;
+            return true;
         Bot& bot = _bots[shock.bot];
         std::vector<std::pair<double, std::uint32_t>> offers;  // unit buyout, auction id
         std::uint32_t units = 0;
@@ -757,6 +758,8 @@ private:
             units += count;
             dearest = std::max<std::uint64_t>(dearest, (auction.facts.buyout + count - 1) / count);
         }
+        if (offers.empty())
+            return false;
         std::sort(offers.begin(), offers.end());
         AuctionRules::BuyLine const line = AuctionRules::LineOf(AuctionRules::LineOwner::Use, shock.item, units,
                                                                 static_cast<double>(dearest), -1.0, 1.0f, 0);
@@ -795,6 +798,7 @@ private:
             List(shock.bot, lot, ask, now);
             ++_result.shelfRelisted;
         }
+        return true;
     }
 
     // A renewing need at a visit: the units each renewal's rate used since the last come out of what the bot bought
@@ -1253,6 +1257,7 @@ private:
         tally.gold += price;
         ++_result.items[auction.facts.item].sales;
         ++_result.items[auction.facts.item].bandSales[buyer.band];
+        ++HourAt(now).sales[auction.facts.item];
         ++LevelTally(now, auction.facts.item).sales;
         tally.cuts += cut;
     }

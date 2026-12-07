@@ -58,6 +58,20 @@ enum class ShockKind : std::uint8_t
     Flood
 };
 
+// The price history the typical price reads (AuctionConfig Market.HistoryDays): a sale leaves it after the window and
+// weighs half after half of it
+inline double const WINDOW_HOURS = AuctionConfig{}.HistoryDays * 24.0;
+
+// [E] At 0.1 visits per bot hour a buyer lacks about one lot at a visit: the material's use (1 unit an hour) over ten
+// hours is its lot of 10, the consumable's (0.5 an hour) its lot of 5; gear is bought one piece at a time. At 1 visit
+// an hour a flush buyer lacking one unit takes a whole lot (the server's own ChooseLine does the same), so every visit
+// overbuys and the market has no settled state (AH21 review).
+constexpr double VISITS_PER_HOUR = 0.1;
+// [E] Three price windows: the late quarter's prices (the last 126 h) read sales from hour 210 on, after the opening
+// (asks at the reference value, an empty history) and after a shock at hour 168 and its lots' listings (first
+// listing and relist, 36 h at the clock rate 0.5) have left the window.
+constexpr double RUN_HOURS = 504.0;
+
 // The assumed buyers, as bits of Params::buyers
 constexpr std::uint32_t BUYER_SPONSOR = 1;
 constexpr std::uint32_t BUYER_PROFESSION = 2;
@@ -71,10 +85,10 @@ struct Params
     Wealth wealth{Wealth::Flush};
     bool fresh{false};  // an empty world: level-band-0 bots with no gold who all gather and buy (DP.16)
     ShockKind shock{ShockKind::None};
-    double clockRate{0.5};      // [E] Rate.Auction.Time: a 24 h listing stands 12 h, so lots end and relist in a run
-    double visitsPerHour{1.0};  // [E] auctioneer visits per bot hour
+    double clockRate{0.5};  // [E] Rate.Auction.Time: a 24 h listing stands 12 h, so lots end and relist in a run
+    double visitsPerHour{VISITS_PER_HOUR};
     std::uint32_t buyers{0};
-    double hours{96.0};  // [E] the first listing, three relists and some hours to spare at the rate 0.5
+    double hours{RUN_HOURS};
 };
 
 // The command line's changes to a preset's parameters
@@ -103,14 +117,14 @@ inline std::array<StatePreset, 10> const STATE_PRESETS = {
      {"glut-poor", "twice the units the lines want come by; poor buyers", {Supply::Glut, Wealth::Poor}},
      {"buyer-types",
       "balanced-flush with every assumed buyer: sponsor, bought profession, resale",
-      {Supply::Balanced, Wealth::Flush, false, ShockKind::None, 0.5, 1.0, ALL_BUYERS}},
+      {Supply::Balanced, Wealth::Flush, false, ShockKind::None, 0.5, VISITS_PER_HOUR, ALL_BUYERS}},
      {"fresh-world",
       "an empty house, no records; level-band-0 bots with no gold who gather and buy",
       {Supply::Balanced, Wealth::Poor, true}},
      {"shock-buyout",
-      "glut-flush (a balanced market's shelf is bought empty by the bots themselves); a scripted player buys the "
-      "material's shelf empty and lists it again",
-      {Supply::Glut, Wealth::Flush, false, ShockKind::ShelfBuy}},
+      "balanced-flush (lots stand on its shelf and no surplus refills it at once, unlike a glut's); a scripted player "
+      "buys the material's shelf empty and lists it again",
+      {Supply::Balanced, Wealth::Flush, false, ShockKind::ShelfBuy}},
      {"shock-flood",
       "balanced-flush; a flood of the material comes to the sellers",
       {Supply::Balanced, Wealth::Flush, false, ShockKind::Flood}}}};
@@ -128,7 +142,7 @@ struct Good
     double worthShare;        // a buyer's worth per unit over the reference value
 };
 inline std::array<Good, 3> const GOODS = {{{{MATERIAL, 7, 1, 100, 400, 0, 10}, 10, 10, 1.0, 1.5},
-                                           {{USE_ITEM, 0, 1, 25, 100, 5, 15}, 5, 5, 0.25, 1.5},
+                                           {{USE_ITEM, 0, 1, 25, 100, 5, 15}, 5, 5, 0.5, 1.5},
                                            {{GEAR_ITEM, 4, 2, 1500, 6000, 10, 15}, 1, 1, 0.02, 1.5}}};
 
 // ---- the bots ([E] all) ----
@@ -152,7 +166,7 @@ constexpr double PATH_PRICE_SHARE = 2.0;  // a bought profession's path counts t
 constexpr double PROFESSION_RATE = 2.0;   // material units per hour a bought profession's path uses
 constexpr double RESALE_RATE = 5.0;       // material units per hour a resale buyer looks for
 constexpr double RESALE_MARGIN = 0.1;     // of the expected price
-constexpr double SHOCK_HOUR = 36.0;       // after the first listings ended once
+constexpr double SHOCK_HOUR = 168.0;      // one price window: the opening has left the history
 constexpr double RELIST_FACTOR = 2.0;     // the scripted player's ask over the price it paid
 constexpr std::uint32_t FLOOD_LOTS = 5;   // per seller
 constexpr std::uint64_t SCRIPTED_MONEY = 100000000;
@@ -367,13 +381,21 @@ constexpr double LATE_SHARE = 0.25;    // [E] the run's last quarter: the price 
 constexpr double BAND_WIDTH = 0.5;     // [E] in a band: the second half's highest typical price at most 1.5 x lowest
 constexpr double SPREAD_SHARE = 0.5;   // [E] lots differ: two prices or more in half the hours with two lots or more
 constexpr double RETURN_WIDTH = 0.25;  // [E] returned: the late price within a quarter of the unshocked run's
-constexpr std::array<std::uint32_t, 3> SEEDS = {1, 2, 3};  // [E] the seeds today's rules are judged over
+// [E] An item decides a price property only where it sold this often in the span judged in each run: a typical price
+// over fewer sales is one of a handful of sale prices, and which one sits in the middle is chance
+constexpr std::uint64_t MIN_SALES = 20;
+constexpr std::array<std::uint32_t, 8> SEEDS = {1, 2, 3, 4, 5, 6, 7, 8};  // [E] the seeds today's rules are judged over
 
 struct Verdict
 {
     bool met{false};
     std::string numbers;
+    double measure{0.0};  // the number that decides it, for its spread over seeds
+    bool decided{true};   // false where a condition of the property did not occur (a shock that moved nothing)
 };
+
+// Two prices within one undercut step are level: an ask moves by that step (AuctionConfig Post.UndercutPercent)
+inline double Resolution() { return AuctionConfig{}.UndercutPercent / 100.0; }
 
 inline std::string Whole(double value) { return std::to_string(std::llround(value)); }
 
@@ -401,22 +423,43 @@ inline std::vector<double> PricesFrom(MarketSim::Result const& result, std::uint
     return prices;
 }
 
+// An item's sales from an hour on
+inline std::uint64_t SalesFrom(MarketSim::Result const& result, std::uint32_t item, std::size_t from)
+{
+    std::uint64_t sales = 0;
+    for (std::size_t hour = from; hour < result.hours.size(); ++hour)
+    {
+        auto const found = result.hours[hour].sales.find(item);
+        sales += found == result.hours[hour].sales.end() ? 0 : found->second;
+    }
+    return sales;
+}
+
+// The first hour of the run's last quarter
+inline std::size_t LateFrom(MarketSim::Result const& result)
+{
+    return result.hours.size() -
+           static_cast<std::size_t>(std::ceil(static_cast<double>(result.hours.size()) * LATE_SHARE));
+}
+
 // An item's mean typical price over the run's last quarter; 0 none
 inline double LatePrice(MarketSim::Result const& result, std::uint32_t item)
 {
-    auto const late = static_cast<std::size_t>(std::ceil(static_cast<double>(result.hours.size()) * LATE_SHARE));
-    std::vector<double> const prices = PricesFrom(result, item, result.hours.size() - late);
+    std::vector<double> const prices = PricesFrom(result, item, LateFrom(result));
     double sum = 0.0;
     for (double const price : prices)
         sum += price;
     return prices.empty() ? 0.0 : sum / static_cast<double>(prices.size());
 }
 
-// Every item priced late in both runs lies above (or below) in the first; at least one item compared
+// The price's direction from the second run to the first: no item that sold at least MIN_SALES times late in both
+// runs lies the other way by more than one undercut step, and one lies the expected way by more. The measure: the
+// deciding items' ratio first over second that lies least the expected way
 inline Verdict Direction(MarketSim::Result const& first, MarketSim::Result const& second, bool above)
 {
     Verdict verdict{true, ""};
-    std::size_t compared = 0;
+    std::size_t moved = 0;
+    std::optional<double> least;
     std::set<std::uint32_t> items = PricedItems(first);
     for (std::uint32_t const item : PricedItems(second))
         items.insert(item);
@@ -424,26 +467,41 @@ inline Verdict Direction(MarketSim::Result const& first, MarketSim::Result const
     {
         double const a = LatePrice(first, item);
         double const b = LatePrice(second, item);
-        verdict.numbers += (verdict.numbers.empty() ? "" : ", ") + std::string("item ") + std::to_string(item) + " " +
-                           Whole(a) + " against " + Whole(b);
+        std::uint64_t const sales =
+            std::min(SalesFrom(first, item, LateFrom(first)), SalesFrom(second, item, LateFrom(second)));
+        std::string word;
         if (!a || !b)
-            continue;
-        ++compared;
-        verdict.met = verdict.met && (above ? a > b : a < b);
+            word = "unpriced";
+        else if (sales < MIN_SALES)
+            word = "thin, " + std::to_string(sales) + " sales";
+        else
+        {
+            double const ratio = a / b;
+            double const towards = above ? ratio - 1.0 : 1.0 - ratio;
+            if (!least || towards < (above ? *least - 1.0 : 1.0 - *least))
+                least = ratio;
+            word = towards > Resolution() ? (above ? "above" : "below")
+                                          : (towards < -Resolution() ? (above ? "below" : "above") : "level");
+            moved += towards > Resolution() ? 1 : 0;
+            verdict.met = verdict.met && towards >= -Resolution();
+        }
+        verdict.numbers += (verdict.numbers.empty() ? "" : ", ") + std::string("item ") + std::to_string(item) + " " +
+                           Whole(a) + " against " + Whole(b) + " (" + word + ")";
     }
-    verdict.met = verdict.met && compared > 0;
-    verdict.numbers = "late typical price per unit: " + (compared ? verdict.numbers : "no item priced in both runs");
+    verdict.met = verdict.met && moved > 0;
+    verdict.measure = least.value_or(0.0);
+    verdict.numbers = "late typical price per unit: " + (items.empty() ? "no item priced" : verdict.numbers);
     return verdict;
 }
 
-// A shortage raises the price: every item priced late in both runs costs more in the scarce run than in the balanced
+// A shortage raises the price: the scarce run's late prices lie above the balanced run's (Direction)
 inline Verdict Shortage(MarketSim::Result const& scarce, MarketSim::Result const& balanced)
 {
     return Direction(scarce, balanced, true);
 }
 
-// A glut lowers it to the floor and the rest goes to a vendor without a second deposit: every item priced late in
-// both runs costs less in the glut, a standing lot sits at its floor in some hour (one undercut step under it falls
+// A glut lowers it to the floor and the rest goes to a vendor without a second deposit: the glut's late prices lie
+// below the balanced run's (Direction), a standing lot sits at its floor in some hour (one undercut step under it falls
 // below the floor, so Ask holds the next lot), units go to a vendor, and no lot a vendor took had been listed twice
 inline Verdict Glut(MarketSim::Result const& glut, MarketSim::Result const& balanced)
 {
@@ -463,7 +521,8 @@ inline Verdict Glut(MarketSim::Result const& glut, MarketSim::Result const& bala
 }
 
 // Constant supply and demand keep the price in a band: over the run's second half every item priced twice or more
-// has its highest typical price within the band over its lowest
+// and sold at least MIN_SALES times has its highest typical price within the band over its lowest. The measure: the
+// widest highest over lowest
 inline Verdict Steady(MarketSim::Result const& result)
 {
     Verdict verdict{true, "second half's typical price per unit, lowest to highest: "};
@@ -471,11 +530,16 @@ inline Verdict Steady(MarketSim::Result const& result)
     for (std::uint32_t const item : PricedItems(result))
     {
         std::vector<double> const prices = PricesFrom(result, item, result.hours.size() / 2);
-        if (prices.size() < 2)
+        std::uint64_t const sales = SalesFrom(result, item, result.hours.size() / 2);
+        if (prices.size() < 2 || sales < MIN_SALES)
+        {
+            verdict.numbers += "item " + std::to_string(item) + " thin, " + std::to_string(sales) + " sales; ";
             continue;
+        }
         ++measured;
         auto const [low, high] = std::minmax_element(prices.begin(), prices.end());
         verdict.met = verdict.met && *high <= (1.0 + BAND_WIDTH) * *low;
+        verdict.measure = std::max(verdict.measure, *high / *low);
         verdict.numbers += "item " + std::to_string(item) + " " + Whole(*low) + " to " + Whole(*high) + " in " +
                            std::to_string(prices.size()) + " hours; ";
     }
@@ -483,10 +547,12 @@ inline Verdict Steady(MarketSim::Result const& result)
     return verdict;
 }
 
-// Every buyer type buys its share: each type whose lines wanted units bought some (units bought over units wanted)
+// Every buyer type buys its share: each type whose lines wanted units bought some (units bought over units wanted).
+// The measure: the lowest units bought over units wanted
 inline Verdict Shares(MarketSim::Result const& result)
 {
     Verdict verdict{true, "units bought of units wanted: "};
+    std::optional<double> lowest;
     std::size_t types = 0;
     for (std::size_t type = 0; type < MarketSim::BUYER_TYPE_COUNT; ++type)
     {
@@ -495,10 +561,13 @@ inline Verdict Shares(MarketSim::Result const& result)
             continue;
         ++types;
         verdict.met = verdict.met && tally.unitsBought > 0;
+        double const share = static_cast<double>(tally.unitsBought) / static_cast<double>(tally.unitsWanted);
+        lowest = std::min(lowest.value_or(share), share);
         verdict.numbers += std::string(MarketSim::BUYER_TYPE_WORDS[type]) + " " + std::to_string(tally.unitsBought) +
                            " of " + std::to_string(tally.unitsWanted) + "; ";
     }
     verdict.met = verdict.met && types > 0;
+    verdict.measure = lowest.value_or(0.0);
     return verdict;
 }
 
@@ -516,8 +585,10 @@ inline Verdict Spread(MarketSim::Result const& result)
                 differing += spread.distinct >= 2 ? 1 : 0;
             }
     bool const met = samples && static_cast<double>(differing) >= SPREAD_SHARE * static_cast<double>(samples);
-    return {met, std::to_string(differing) + " of " + std::to_string(samples) +
-                     " item-hours with two standing lots or more show two prices or more"};
+    return {met,
+            std::to_string(differing) + " of " + std::to_string(samples) +
+                " item-hours with two standing lots or more show two prices or more",
+            samples ? static_cast<double>(differing) / static_cast<double>(samples) : 0.0};
 }
 
 // A listing ends within the run: listings ended, none stands past its end, and none lasts longer than the run
@@ -526,24 +597,49 @@ inline Verdict Ends(MarketSim::Result const& result)
     MarketSim::KindTally const total = result.Total();
     std::uint64_t const run = result.hours.size() * MarketSim::HOUR_SECONDS;
     bool const met = total.sales + total.expiries > 0 && !result.overdueAtEnd && result.longestListing <= run;
-    return {met, std::to_string(total.sales) + " sold (" + std::to_string(total.won) + " won by a bid of " +
-                     std::to_string(total.bids) + " bids), " + std::to_string(total.expiries) + " expired, " +
-                     std::to_string(result.overdueAtEnd) + " past their end, longest listing " +
-                     Whole(static_cast<double>(result.longestListing) / MarketSim::HOUR_SECONDS) + " h of a " +
-                     Whole(static_cast<double>(run) / MarketSim::HOUR_SECONDS) + " h run"};
+    return {met,
+            std::to_string(total.sales) + " sold (" + std::to_string(total.won) + " won by a bid of " +
+                std::to_string(total.bids) + " bids), " + std::to_string(total.expiries) + " expired, " +
+                std::to_string(result.overdueAtEnd) + " past their end, longest listing " +
+                Whole(static_cast<double>(result.longestListing) / MarketSim::HOUR_SECONDS) + " h of a " +
+                Whole(static_cast<double>(run) / MarketSim::HOUR_SECONDS) + " h run",
+            static_cast<double>(result.longestListing) / MarketSim::HOUR_SECONDS};
 }
 
-// After a shock the price returns: the shock happened, and the shocked item's late price lies within the width of
-// the same market's without the shock (the same seed)
-inline Verdict Returns(MarketSim::Result const& shocked, MarketSim::Result const& base, std::uint32_t item)
+// After a shock the price returns: the shock happened and moved the price (within half the price window after it,
+// the shocked item's typical price lay beyond the width from the same market's without the shock on the same seed,
+// the shock's way: below after a flood, above after a shelf buy), and its late price lies within the width of that
+// market's. The measure: the late price over the unshocked one
+inline Verdict Returns(MarketSim::Result const& shocked, MarketSim::Result const& base, std::uint32_t item,
+                       double shockHour)
 {
     double const a = LatePrice(shocked, item);
     double const b = LatePrice(base, item);
     bool const happened = shocked.shelfLots || shocked.floodUnits;
-    bool const met = happened && a && b && std::abs(a / b - 1.0) <= RETURN_WIDTH;
-    return {met, "item " + std::to_string(item) + " late typical price " + Whole(a) + " against " + Whole(b) +
-                     " unshocked; shelf bought " + std::to_string(shocked.shelfLots) + " auctions, flood " +
-                     std::to_string(shocked.floodUnits) + " units"};
+    bool const down = shocked.floodUnits > 0;
+    double gap = 0.0;
+    auto const from = static_cast<std::size_t>(std::max(shockHour, 0.0));
+    std::size_t const to =
+        std::min({shocked.hours.size(), base.hours.size(), static_cast<std::size_t>(shockHour + WINDOW_HOURS / 2.0)});
+    for (std::size_t hour = from; hour < to; ++hour)
+    {
+        auto const s = shocked.hours[hour].prices.find(item);
+        auto const u = base.hours[hour].prices.find(item);
+        if (s == shocked.hours[hour].prices.end() || u == base.hours[hour].prices.end() || !s->second.unitPrice ||
+            !u->second.unitPrice)
+            continue;
+        double const ratio = static_cast<double>(s->second.unitPrice) / static_cast<double>(u->second.unitPrice);
+        gap = std::max(gap, down ? 1.0 - ratio : ratio - 1.0);
+    }
+    bool const moved = gap > RETURN_WIDTH;
+    bool const met = happened && moved && a && b && std::abs(a / b - 1.0) <= RETURN_WIDTH;
+    return {met,
+            "item " + std::to_string(item) + " late typical price " + Whole(a) + " against " + Whole(b) +
+                " unshocked; the shock " + (moved ? "moved" : "did not move") + " it (widest gap " +
+                (down ? "below" : "above") + " the unshocked run within " + Whole(WINDOW_HOURS / 2.0) +
+                " h: " + Whole(gap * 100.0) + " %); shelf bought " + std::to_string(shocked.shelfLots) +
+                " auctions, flood " + std::to_string(shocked.floodUnits) + " units",
+            b ? a / b : 0.0, happened && moved};
 }
 
 // ---- the crafter (PLAN AH21 item 4): profession coverage's sale crafts called from the model ----
