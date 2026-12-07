@@ -79,6 +79,20 @@ constexpr std::uint32_t BUYER_RESALE = 4;
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 3> BUYER_BITS = {
     {{"sponsor", BUYER_SPONSOR}, {"bought-profession", BUYER_PROFESSION}, {"resale", BUYER_RESALE}}};
 
+// The listing rule a market runs under (AH10): today's or the queue rule with its alternatives, set in the market's
+// AuctionConfig fields the simulation alone sets (no server option)
+struct Arm
+{
+    AuctionListingRule rule{AuctionListingRule::Today};
+    AuctionStateBy stateBy{AuctionStateBy::Queue};
+    bool bidByWorth{false};
+    std::uint32_t drawPercent{0};
+    std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
+};
+
+constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
+constexpr Arm PROPOSAL{AuctionListingRule::Queue, AuctionStateBy::Queue, true, PROPOSAL_DRAW, {}};
+
 struct Params
 {
     Supply supply{Supply::Balanced};
@@ -89,6 +103,8 @@ struct Params
     double visitsPerHour{VISITS_PER_HOUR};
     std::uint32_t buyers{0};
     double hours{RUN_HOURS};
+    Arm arm{};
+    std::optional<std::uint32_t> flippers{};  // resale buyers where BUYER_RESALE is set; none: ASSUMED_EACH
 };
 
 // The command line's changes to a preset's parameters
@@ -97,6 +113,17 @@ struct Overrides
     std::optional<double> clockRate;
     std::optional<double> visitsPerHour;
     std::optional<std::uint32_t> buyers;
+    std::optional<AuctionStateBy> stateBy;
+    std::optional<bool> bidByWorth;
+    std::optional<std::uint32_t> drawPercent;
+    std::optional<std::array<std::uint32_t, 3>> runningSeconds;
+    std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
+
+    bool Any() const
+    {
+        return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
+               flippers;
+    }
 };
 
 struct StatePreset
@@ -168,7 +195,15 @@ constexpr double RESALE_RATE = 5.0;       // material units per hour a resale bu
 constexpr double RESALE_MARGIN = 0.1;     // of the expected price
 constexpr double SHOCK_HOUR = 168.0;      // one price window: the opening has left the history
 constexpr double RELIST_FACTOR = 2.0;     // the scripted player's ask over the price it paid
-constexpr std::uint32_t FLOOD_LOTS = 5;   // per seller
+constexpr double LATE_SHARE = 0.25;       // [E] the run's last quarter: the price a market has settled at
+// The shocks' size (AH21c: a flood of 500 units against the ~3400 the buyers use in a price window moved nothing): a
+// flood brings one price window's use of the material, what the typical price's window holds; a shelf buy buys the
+// shelf empty at every round from the shock until the window the late quarter's price reads begins, so its own
+// purchases have left that window
+inline double ShelfBuyHours(double runHours)
+{
+    return std::max(0.0, runHours * (1.0 - LATE_SHARE) - WINDOW_HOURS - SHOCK_HOUR);
+}
 constexpr std::uint64_t SCRIPTED_MONEY = 100000000;
 
 inline MarketSim::Renewal RenewalOf(AuctionRules::BuyLine line, double unitsPerHour) { return {line, unitsPerHour}; }
@@ -203,6 +238,15 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.clockRate = overrides.clockRate.value_or(params.clockRate);
     params.visitsPerHour = overrides.visitsPerHour.value_or(params.visitsPerHour);
     params.buyers = overrides.buyers.value_or(params.buyers);
+    params.arm.stateBy = overrides.stateBy.value_or(params.arm.stateBy);
+    params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
+    params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
+    params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
+    if (overrides.flippers)
+    {
+        params.flippers = overrides.flippers;
+        params.buyers = *overrides.flippers ? params.buyers | BUYER_RESALE : params.buyers & ~BUYER_RESALE;
+    }
     return params;
 }
 
@@ -213,6 +257,11 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.hours = params.hours;
     market.fees.rates.time = static_cast<float>(params.clockRate);
     market.resaleMargin = RESALE_MARGIN;
+    market.config.ListingRule = params.arm.rule;
+    market.config.StateBy = params.arm.stateBy;
+    market.config.BidByWorth = params.arm.bidByWorth;
+    market.config.DrawPercent = params.arm.drawPercent;
+    market.config.RunningSeconds = params.arm.runningSeconds;
     for (Good const& good : GOODS)
         market.goods.push_back(good.goods);
     for (std::size_t band = 0; band < market.bands.size(); ++band)
@@ -282,7 +331,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
         }
     }
     if (params.buyers & BUYER_RESALE)
-        for (std::uint32_t index = 0; index < ASSUMED_EACH; ++index)
+        for (std::uint32_t index = 0; index < params.flippers.value_or(ASSUMED_EACH); ++index)
         {
             MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Resale, RESALE_BAND, FLUSH_MONEY, 0);
             bot.renewals.push_back(RenewalOf(
@@ -308,6 +357,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
         shock.item = MATERIAL;
         shock.bot = static_cast<std::uint32_t>(market.bots.size());
         shock.relistFactor = RELIST_FACTOR;
+        shock.forHours = ShelfBuyHours(params.hours);
         market.shocks.push_back(shock);
         market.bots.push_back(BotOf(MarketSim::BuyerType::Scripted, RESALE_BAND, SCRIPTED_MONEY, 0));
     }
@@ -319,10 +369,42 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
         shock.item = MATERIAL;
         shock.band = SELLER_BAND;
         shock.units = material.lotUnits;
-        shock.lotsPerBot = FLOOD_LOTS;
+        shock.lotsPerBot = static_cast<std::uint32_t>(
+            std::ceil(demand[0] * WINDOW_HOURS / static_cast<double>(material.lotUnits * sellers)));
         market.shocks.push_back(shock);
     }
+    // [E] The greed trait (AH.25): spread evenly over [-1, 1] within each type and band, so no group leans one way;
+    // the resale buyers and the scripted player are the greediest
+    std::map<std::pair<MarketSim::BuyerType, std::uint8_t>, std::vector<std::size_t>> groups;
+    for (std::size_t index = 0; index < market.bots.size(); ++index)
+    {
+        MarketSim::BotSetup& bot = market.bots[index];
+        if (bot.type == MarketSim::BuyerType::Resale || bot.type == MarketSim::BuyerType::Scripted)
+            bot.greed = 1.0;
+        else
+            groups[{bot.type, bot.band}].push_back(index);
+    }
+    for (auto const& [group, members] : groups)
+        for (std::size_t at = 0; at < members.size(); ++at)
+            market.bots[members[at]].greed =
+                members.size() > 1 ? -1.0 + 2.0 * static_cast<double>(at) / static_cast<double>(members.size() - 1)
+                                   : 0.0;
     return market;
+}
+
+// The arm in words, for the prints
+inline std::string ArmWords(Arm const& arm)
+{
+    if (arm.rule == AuctionListingRule::Today)
+        return "today's listing rule";
+    std::string words = std::string("the queue rule, state by ") +
+                        (arm.stateBy == AuctionStateBy::Queue ? "the queue" : "the item class") + ", bids " +
+                        (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
+                        std::to_string(arm.drawPercent) + " %";
+    if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
+        words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
+                 std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
+    return words;
 }
 
 // The preset's inputs and assumptions, and each buyer type's purchases
@@ -342,6 +424,7 @@ inline void PrintState(std::ostream& out, Params const& params, MarketSim::Resul
             << (params.wealth == Wealth::Flush ? FLUSH_INCOME : POOR_INCOME) << " copper of income per hour.\n";
     out << "- Clock rate " << params.clockRate << " (Rate.Auction.Time), " << params.visitsPerHour
         << " visits per bot hour, " << params.hours << " model hours.\n";
+    out << "- " << ArmWords(params.arm) << ".\n";
     out << "- Goods: a material in lots of " << GOODS[0].lotUnits << ", a consumable in lots of " << GOODS[1].lotUnits
         << ", a piece of armour alone; a plain buyer's worth is " << GOODS[0].worthShare
         << " times the reference value; it keeps " << GOODS[0].lineUnits << ", " << GOODS[1].lineUnits << " and "
@@ -353,15 +436,17 @@ inline void PrintState(std::ostream& out, Params const& params, MarketSim::Resul
         out << "- Assumed bought profession: " << ASSUMED_EACH << " flush bots with a path line for the material at "
             << PATH_PRICE_SHARE << " times its reference, " << PROFESSION_RATE << " units an hour.\n";
     if (params.buyers & BUYER_RESALE)
-        out << "- Assumed resale: " << ASSUMED_EACH << " bots, a use line's owner with a resale tag (AH22 owns the "
+        out << "- Assumed resale: " << params.flippers.value_or(ASSUMED_EACH)
+            << " bots, a use line's owner with a resale tag (AH22 owns the "
             << "line); ceiling the typical price less the cut, the first deposit and a margin of " << RESALE_MARGIN
             << "; what they buy is listed again by Ask.\n";
     if (params.shock == ShockKind::ShelfBuy)
-        out << "- Shock at hour " << SHOCK_HOUR << ": a scripted player buys the material's shelf empty ("
-            << result.shelfLots << " auctions) and lists " << result.shelfRelisted << " lots again at " << RELIST_FACTOR
+        out << "- Shock at hour " << SHOCK_HOUR << ": a scripted player buys the material's shelf empty at every "
+            << "round for " << ShelfBuyHours(params.hours) << " h (" << result.shelfLots << " auctions) and lists "
+            << result.shelfRelisted << " lots again at " << RELIST_FACTOR
             << " times the price it paid, never under the floor.\n";
     if (params.shock == ShockKind::Flood)
-        out << "- Shock at hour " << SHOCK_HOUR << ": " << FLOOD_LOTS << " lots of the material come to every seller ("
+        out << "- Shock at hour " << SHOCK_HOUR << ": one price window's use of the material comes to the sellers ("
             << result.floodUnits << " units).\n";
     out << "- Lots listed again by their holder (a second deposit): " << result.secondDeposits
         << "; lots a vendor took after a listing: " << result.vendoredListed
@@ -377,7 +462,6 @@ inline void PrintState(std::ostream& out, Params const& params, MarketSim::Resul
 }
 
 // ---- the properties (PLAN 3.12): each a pure function over one run or two, met or failed with its numbers ----
-constexpr double LATE_SHARE = 0.25;    // [E] the run's last quarter: the price a market has settled at
 constexpr double BAND_WIDTH = 0.5;     // [E] in a band: the second half's highest typical price at most 1.5 x lowest
 constexpr double SPREAD_SHARE = 0.5;   // [E] lots differ: two prices or more in half the hours with two lots or more
 constexpr double RETURN_WIDTH = 0.25;  // [E] returned: the late price within a quarter of the unshocked run's
@@ -606,40 +690,81 @@ inline Verdict Ends(MarketSim::Result const& result)
             static_cast<double>(result.longestListing) / MarketSim::HOUR_SECONDS};
 }
 
-// After a shock the price returns: the shock happened and moved the price (within half the price window after it,
-// the shocked item's typical price lay beyond the width from the same market's without the shock on the same seed,
-// the shock's way: below after a flood, above after a shelf buy), and its late price lies within the width of that
-// market's. The measure: the late price over the unshocked one
-inline Verdict Returns(MarketSim::Result const& shocked, MarketSim::Result const& base, std::uint32_t item,
-                       double shockHour)
+// The lowest, the median and the highest of numbers (AH21c: today's late price spans a factor of about 3 between
+// seeds, so a rule is judged over the seeds); zeros for none
+struct SeedRange
+{
+    double lowest{0.0};
+    double median{0.0};
+    double highest{0.0};
+};
+
+inline SeedRange RangeOf(std::vector<double> values)
+{
+    if (values.empty())
+        return {};
+    std::sort(values.begin(), values.end());
+    std::size_t const middle = values.size() / 2;
+    double const median = values.size() % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2.0;
+    return {values.front(), median, values.back()};
+}
+
+// An item's typical price at an hour in each run that has one
+inline std::vector<double> PricesAt(std::vector<MarketSim::Result const*> const& runs, std::uint32_t item,
+                                    std::size_t hour)
+{
+    std::vector<double> prices;
+    for (MarketSim::Result const* run : runs)
+    {
+        if (hour >= run->hours.size())
+            continue;
+        auto const found = run->hours[hour].prices.find(item);
+        if (found != run->hours[hour].prices.end() && found->second.unitPrice)
+            prices.push_back(found->second.unitPrice);
+    }
+    return prices;
+}
+
+// After a shock the price returns, judged against the same market without the shock over every seed (AH21c: one
+// paired path diverges by chance): the shock happened and moved the price (within half the price window after it, the
+// shocked item's typical price lay beyond the width outside the unshocked runs' range at that hour, the shock's way:
+// below after a flood, above after a shelf buy), and its late price lies within the width of the unshocked runs'
+// range of late prices. The measure: the late price over the unshocked runs' median
+inline Verdict Returns(MarketSim::Result const& shocked, std::vector<MarketSim::Result const*> const& bases,
+                       std::uint32_t item, double shockHour)
 {
     double const a = LatePrice(shocked, item);
-    double const b = LatePrice(base, item);
+    std::vector<double> late;
+    for (MarketSim::Result const* base : bases)
+        if (double const price = LatePrice(*base, item))
+            late.push_back(price);
+    SeedRange const range = RangeOf(late);
     bool const happened = shocked.shelfLots || shocked.floodUnits;
     bool const down = shocked.floodUnits > 0;
     double gap = 0.0;
     auto const from = static_cast<std::size_t>(std::max(shockHour, 0.0));
-    std::size_t const to =
-        std::min({shocked.hours.size(), base.hours.size(), static_cast<std::size_t>(shockHour + WINDOW_HOURS / 2.0)});
+    std::size_t const to = std::min(shocked.hours.size(), static_cast<std::size_t>(shockHour + WINDOW_HOURS / 2.0));
     for (std::size_t hour = from; hour < to; ++hour)
     {
         auto const s = shocked.hours[hour].prices.find(item);
-        auto const u = base.hours[hour].prices.find(item);
-        if (s == shocked.hours[hour].prices.end() || u == base.hours[hour].prices.end() || !s->second.unitPrice ||
-            !u->second.unitPrice)
+        std::vector<double> const unshocked = PricesAt(bases, item, hour);
+        if (s == shocked.hours[hour].prices.end() || !s->second.unitPrice || unshocked.empty())
             continue;
-        double const ratio = static_cast<double>(s->second.unitPrice) / static_cast<double>(u->second.unitPrice);
-        gap = std::max(gap, down ? 1.0 - ratio : ratio - 1.0);
+        SeedRange const at = RangeOf(unshocked);
+        double const price = s->second.unitPrice;
+        gap = std::max(gap, down ? 1.0 - price / at.lowest : price / at.highest - 1.0);
     }
     bool const moved = gap > RETURN_WIDTH;
-    bool const met = happened && moved && a && b && std::abs(a / b - 1.0) <= RETURN_WIDTH;
-    return {met,
-            "item " + std::to_string(item) + " late typical price " + Whole(a) + " against " + Whole(b) +
-                " unshocked; the shock " + (moved ? "moved" : "did not move") + " it (widest gap " +
-                (down ? "below" : "above") + " the unshocked run within " + Whole(WINDOW_HOURS / 2.0) +
-                " h: " + Whole(gap * 100.0) + " %); shelf bought " + std::to_string(shocked.shelfLots) +
-                " auctions, flood " + std::to_string(shocked.floodUnits) + " units",
-            b ? a / b : 0.0, happened && moved};
+    bool const back =
+        a && !late.empty() && a >= (1.0 - RETURN_WIDTH) * range.lowest && a <= (1.0 + RETURN_WIDTH) * range.highest;
+    return {happened && moved && back,
+            "item " + std::to_string(item) + " late typical price " + Whole(a) + " against " + Whole(range.lowest) +
+                " to " + Whole(range.highest) + " unshocked over " + std::to_string(late.size()) +
+                " seeds; the shock " + (moved ? "moved" : "did not move") + " it (widest gap " +
+                (down ? "below the lowest" : "above the highest") + " unshocked run within " +
+                Whole(WINDOW_HOURS / 2.0) + " h: " + Whole(gap * 100.0) + " %); shelf bought " +
+                std::to_string(shocked.shelfLots) + " auctions, flood " + std::to_string(shocked.floodUnits) + " units",
+            range.median ? a / range.median : 0.0, happened && moved};
 }
 
 // ---- the crafter (PLAN AH21 item 4): profession coverage's sale crafts called from the model ----
@@ -731,6 +856,50 @@ inline MarketSim::Market CrafterMarket(std::shared_ptr<Recipes::RecipeIndex cons
     market.crafts = std::make_shared<SaleCrafter>(std::move(index), tailor, sell, market.fees, market.config);
     return market;
 }
+// ---- AH.17: a product nobody listed, its maker's first lots (PLAN 3.12) ----
+// A product with no reference value and no sale: a maker holds lots it made at a cost of its inputs and casts, flush
+// buyers want it. Under the queue rule the first listing's belief is that cost; under today's rule the evidence has
+// no price (every number [E])
+constexpr std::uint32_t PRODUCT = 3004;
+// [E] per unit: its inputs at their prices and a cast's other reagents (at 120 a lot is held: a 48 h deposit of 100 at
+// even odds asks a buyout of 137 or more)
+constexpr std::uint64_t PRODUCT_COST = 400;
+constexpr std::uint32_t PRODUCT_LOTS = 8;      // [E] the maker's first lots, one unit each
+constexpr std::uint32_t PRODUCT_WORTH = 1200;  // [E] a buyer's worth per unit
+constexpr double PRODUCT_HOURS = 96.0;
+
+inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed)
+{
+    MarketSim::Market market;
+    market.seed = seed;
+    market.hours = PRODUCT_HOURS;
+    market.fees.rates.time = 0.5f;
+    market.config.ListingRule = arm.rule;
+    market.config.StateBy = arm.stateBy;
+    market.config.BidByWorth = arm.bidByWorth;
+    market.config.DrawPercent = arm.drawPercent;
+    market.config.RunningSeconds = arm.runningSeconds;
+    market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};
+    for (std::size_t band = 0; band < market.bands.size(); ++band)
+    {
+        market.bands[band].slots = WorldTravel::DEFAULT_SLOT_BANDS[band];
+        market.bands[band].visitsPerHour = VISITS_PER_HOUR;
+    }
+    market.bands[BUYER_BAND].incomePerHour = FLUSH_INCOME;
+    MarketSim::BotSetup maker = BotOf(MarketSim::BuyerType::Plain, SELLER_BAND, SELLER_MONEY, 0);
+    for (std::uint32_t lot = 0; lot < PRODUCT_LOTS; ++lot)
+        maker.stock.push_back({PRODUCT, 1, 0, PRODUCT_COST});
+    market.bots.push_back(maker);
+    for (std::uint32_t buyer = 0; buyer < BUYERS / 2; ++buyer)
+    {
+        MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, FLUSH_MONEY, RESERVE);
+        bot.lines.push_back(AuctionRules::UseLine(PRODUCT, 1, PRODUCT_WORTH, 0, 30, {}));
+        bot.greed = -1.0 + 2.0 * static_cast<double>(buyer) / static_cast<double>(BUYERS / 2 - 1);
+        market.bots.push_back(bot);
+    }
+    return market;
+}
+
 }  // namespace MarketStates
 
 #endif

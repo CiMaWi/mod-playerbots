@@ -2224,12 +2224,13 @@ std::array<Preset, 6> const PRESETS = {
 // controls need no settled market; the verdicts' long runs are --preset today's
 constexpr double CHECK_HOURS = MarketStates::SHOCK_HOUR + 48.0;
 
-MarketSim::Market StateOf(std::string_view name, std::uint32_t seed)
+MarketSim::Market StateOf(std::string_view name, std::uint32_t seed, MarketStates::Arm const& arm = {})
 {
     auto const state = std::find_if(MarketStates::STATE_PRESETS.begin(), MarketStates::STATE_PRESETS.end(),
                                     [name](MarketStates::StatePreset const& row) { return row.name == name; });
     MarketStates::Params params = state->params;
     params.hours = CHECK_HOURS;
+    params.arm = arm;
     return MarketStates::StateMarket(params, seed);
 }
 
@@ -2256,6 +2257,50 @@ void CheckStates()
                   << first.Total().posts + first.Total().relists << " listings, " << first.Total().sales
                   << " sales, digest " << Digest(first) << '\n';
     }
+}
+
+// Why a run's lots never listed: its visits, the units a vendor took and the holds by reason
+std::string NeverListed(Result const& result)
+{
+    std::string words = "never listed: " + std::to_string(result.visits) + " visits, " +
+                        std::to_string(result.unitsVendored) + " units vendored, holds";
+    MarketSim::KindTally const total = result.Total();
+    for (std::size_t reason = 0; reason < total.holds.size(); ++reason)
+        if (total.holds[reason])
+            words += " " + std::string(AuctionWords::REASON_WORDS[reason]) + " " + std::to_string(total.holds[reason]);
+    return words;
+}
+
+// The invented markets under the proposal (AH10): each keeps the invariants and trades, the same seed gives the same
+// run; the maker's first lot of a product nobody listed starts at its cost to make (AH.17)
+void CheckProposal()
+{
+    using namespace MarketStates;
+    for (StatePreset const& preset : STATE_PRESETS)
+    {
+        MarketSim::Market const market = StateOf(preset.name, 1, PROPOSAL);
+        Result const first = Sim(market).Run();
+        std::string const what = "proposal, preset " + std::string(preset.name);
+        CheckClean(first, what);
+        Check(first.Total().sales > 0, what + ": the market trades");
+        if (preset.name == "balanced-flush")
+            Check(Digest(first) == Digest(Sim(market).Run()), what + ": the same seed gives the same run");
+        std::cout << what << ": " << first.Total().posts + first.Total().relists << " listings, " << first.Total().sales
+                  << " sales, " << first.Total().bids << " bids, " << first.Total().won << " won, digest "
+                  << Digest(first) << '\n';
+    }
+    Arm undrawn = PROPOSAL;
+    undrawn.drawPercent = 0;
+    Result const made = Sim(FirstProductMarket(undrawn, 1)).Run();
+    CheckClean(made, "proposal, a product nobody listed");
+    auto const found = made.items.find(PRODUCT);
+    bool const listed = found != made.items.end() && found->second.first;
+    Check(
+        listed && found->second.first->startBid == PRODUCT_COST && found->second.first->ask > PRODUCT_COST,
+        "proposal: a product nobody listed starts at its cost to make, the buyout above it (" +
+            (listed ? std::to_string(found->second.first->startBid) + " to " + std::to_string(found->second.first->ask)
+                    : NeverListed(made)) +
+            ")");
 }
 
 // ---- the properties (AH21b) ----
@@ -2344,18 +2389,24 @@ void PropertyControls()
         return result;
     };
     double const at = 2.0;
-    expect(Returns(shocked({400, 400, 250, 280, 350, 400, 410, 400}, 0, 50), Priced(flat), MATERIAL, at), true,
+    // The unshocked runs over the seeds: 360 to 440
+    Result const low = Priced(std::vector<std::uint32_t>(8, 360));
+    Result const high = Priced(std::vector<std::uint32_t>(8, 440));
+    std::vector<Result const*> const bases = {&low, &high};
+    expect(Returns(shocked({400, 400, 250, 280, 350, 400, 410, 400}, 0, 50), bases, MATERIAL, at), true,
            "a price back after a flood");
-    expect(Returns(shocked({400, 400, 600, 550, 450, 400, 410, 400}, 5, 0), Priced(flat), MATERIAL, at), true,
+    expect(Returns(shocked({400, 400, 600, 550, 450, 400, 410, 400}, 5, 0), bases, MATERIAL, at), true,
            "a price back after a shelf buy");
-    expect(Returns(shocked({400, 400, 250, 250, 250, 250, 250, 250}, 0, 50), Priced(flat), MATERIAL, at), false,
+    expect(Returns(shocked({400, 400, 250, 250, 250, 250, 250, 250}, 0, 50), bases, MATERIAL, at), false,
            "a price that stays down after a flood");
-    expect(Returns(shocked({400, 400, 600, 700, 800, 800, 800, 800}, 5, 0), Priced(flat), MATERIAL, at), false,
+    expect(Returns(shocked({400, 400, 600, 700, 800, 800, 800, 800}, 5, 0), bases, MATERIAL, at), false,
            "a price that stays up after a shelf buy");
-    expect(Returns(shocked(flat, 0, 50), Priced(flat), MATERIAL, at), false, "a flood that did not move the price");
-    expect(Returns(shocked({400, 400, 600, 600, 600, 400, 400, 400}, 0, 50), Priced(flat), MATERIAL, at), false,
+    expect(Returns(shocked(flat, 0, 50), bases, MATERIAL, at), false, "a flood that did not move the price");
+    expect(Returns(shocked({400, 400, 300, 300, 400, 400, 400, 400}, 0, 50), bases, MATERIAL, at), false,
+           "a flood that moved the price less than the width under the lowest unshocked seed");
+    expect(Returns(shocked({400, 400, 600, 600, 600, 400, 400, 400}, 0, 50), bases, MATERIAL, at), false,
            "a flood that moved the price the other way");
-    expect(Returns(shocked(flat, 0, 0), Priced(flat), MATERIAL, at), false, "a shock that never happened");
+    expect(Returns(shocked(flat, 0, 0), bases, MATERIAL, at), false, "a shock that never happened");
 }
 
 // The model's controls: the properties must catch a fault in the glue or a market compared with itself
@@ -2379,12 +2430,25 @@ std::string Hundredths(double value)
     return std::to_string(hundredths / 100) + (hundredths % 100 < 10 ? ".0" : ".") + std::to_string(hundredths % 100);
 }
 
-// Today's rules over the invented markets, as markdown: each property's verdict per seed, printed, not required (met
-// on every seed, failed on none, else unstable, with the spread of its measure over the seeds); the runs keep the
-// invariants (required). Then each market's typical price per model hour
-void TodayRules()
+// A listing rule over the invented markets (AH21 today's, AH10 the proposal), as markdown: each property's verdict per
+// seed, printed, not required (met on every seed, failed on none, else unstable, with the spread of its measure over
+// the seeds); the runs keep the invariants (required). Then each market's late price and trade over the seeds, a
+// product nobody listed (AH.17), and each market's typical price per model hour
+void RulesReport(MarketStates::Arm const& arm, MarketStates::Overrides const& overrides)
 {
     using namespace MarketStates;
+    auto const paramsOf = [&](StatePreset const& preset)
+    {
+        Params params = preset.params;
+        params.arm = arm;
+        return Applied(params, overrides);
+    };
+    Params const shown = paramsOf(STATE_PRESETS[2]);
+    std::cout << "# Rule: " << ArmWords(shown.arm) << "\n\nClock rate " << shown.clockRate << ", "
+              << shown.visitsPerHour << " visits per bot hour, " << shown.hours << " model hours, resale buyers "
+              << (overrides.flippers ? std::to_string(*overrides.flippers) + " in every market"
+                                     : std::to_string(ASSUMED_EACH) + " in buyer-types")
+              << ", seeds " << SEEDS.front() << " to " << SEEDS.back() << ".\n\n";
     struct Row
     {
         std::string property;
@@ -2412,8 +2476,8 @@ void TodayRules()
         std::map<std::string, Result, std::less<>> runs;
         for (StatePreset const& preset : STATE_PRESETS)
         {
-            Result const result = Sim(StateMarket(preset.params, seed)).Run();
-            CheckClean(result, "today, preset " + std::string(preset.name) + " seed " + std::to_string(seed));
+            Result const result = Sim(StateMarket(paramsOf(preset), seed)).Run();
+            CheckClean(result, "rule, preset " + std::string(preset.name) + " seed " + std::to_string(seed));
             runs.emplace(std::string(preset.name), result);
         }
         for (std::string const wealth : {"flush", "poor"})
@@ -2435,11 +2499,18 @@ void TodayRules()
             Shares(runs.at("buyer-types")));
         add(differ, "fresh-world", "share of the item-hours", Spread(runs.at("fresh-world")));
         add(ends, "fresh-world", "longest listing, h", Ends(runs.at("fresh-world")));
-        add(back, "shock-buyout against balanced-flush", "late price over the unshocked",
-            Returns(runs.at("shock-buyout"), runs.at("balanced-flush"), MATERIAL, SHOCK_HOUR));
-        add(back, "shock-flood against balanced-flush", "late price over the unshocked",
-            Returns(runs.at("shock-flood"), runs.at("balanced-flush"), MATERIAL, SHOCK_HOUR));
         bySeed.push_back(std::move(runs));
+    }
+    // The shocks against the unshocked market over every seed (AH21c)
+    std::vector<Result const*> unshocked;
+    for (auto const& runs : bySeed)
+        unshocked.push_back(&runs.at("balanced-flush"));
+    for (auto const& runs : bySeed)
+    {
+        add(back, "shock-buyout against balanced-flush", "late price over the unshocked median",
+            Returns(runs.at("shock-buyout"), unshocked, MATERIAL, SHOCK_HOUR));
+        add(back, "shock-flood against balanced-flush", "late price over the unshocked median",
+            Returns(runs.at("shock-flood"), unshocked, MATERIAL, SHOCK_HOUR));
     }
     std::cout << "| property | market | verdict | seeds met of decided | measure | lowest | highest |\n"
               << "|---|---|---|---|---|---|---|\n";
@@ -2467,6 +2538,77 @@ void TodayRules()
             std::cout << "- seed " << SEEDS[at] << ", "
                       << (row.seeds[at].met ? "met" : (row.seeds[at].decided ? "failed" : "undecided")) << ": "
                       << row.seeds[at].numbers << '\n';
+    }
+    // AH21c: today's late price differs between seeds by a factor of about 3, so rules are compared by these ranges
+    std::cout << "\n## Late typical price over the seeds\n\nCopper per unit, the mean over the run's last quarter, "
+              << "lowest, median and highest over the seeds that priced the item.\n\n"
+              << "| market | item | seeds | lowest | median | highest | highest over lowest |\n"
+              << "|---|---|---|---|---|---|---|\n";
+    for (StatePreset const& preset : STATE_PRESETS)
+        for (Good const& good : GOODS)
+        {
+            std::vector<double> late;
+            for (auto const& runs : bySeed)
+                if (double const price = LatePrice(runs.at(std::string(preset.name)), good.goods.item))
+                    late.push_back(price);
+            SeedRange const range = RangeOf(late);
+            std::cout << "| " << preset.name << " | " << good.goods.item << " | " << late.size() << " | "
+                      << Whole(range.lowest) << " | " << Whole(range.median) << " | " << Whole(range.highest) << " | "
+                      << (range.lowest ? Hundredths(range.highest / range.lowest) : std::string("-")) << " |\n";
+        }
+    std::cout
+        << "\n## Trade over the seeds\n\nSums over the seeds, every good: listings (by the state the ask read), "
+        << "sales, bids placed and auctions won by a bid, expiries, lots vendored, deposits lost and the sales' "
+        << "copper, each buyer type's units bought of units wanted.\n\n"
+        << "| market | listings | scarce / plenty / slow | sales | bids | won | expiries | vendored | "
+        << "deposits lost | sales copper | units bought of wanted |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+    for (StatePreset const& preset : STATE_PRESETS)
+    {
+        MarketSim::KindTally total;
+        std::array<std::uint64_t, MarketSim::LISTING_STATE_COUNT> states{};
+        std::array<MarketSim::TypeTally, MarketSim::BUYER_TYPE_COUNT> types{};
+        for (auto const& runs : bySeed)
+        {
+            Result const& result = runs.at(std::string(preset.name));
+            total.Add(result.Total());
+            for (auto const& [item, tally] : result.items)
+                for (std::size_t state = 0; state < states.size(); ++state)
+                    states[state] += tally.states[state];
+            for (std::size_t type = 0; type < types.size(); ++type)
+            {
+                types[type].unitsBought += result.types[type].unitsBought;
+                types[type].unitsWanted += result.types[type].unitsWanted;
+            }
+        }
+        std::string bought;
+        for (std::size_t type = 0; type < types.size(); ++type)
+            if (types[type].unitsWanted)
+                bought += (bought.empty() ? "" : ", ") + std::string(MarketSim::BUYER_TYPE_WORDS[type]) + " " +
+                          std::to_string(types[type].unitsBought) + " of " + std::to_string(types[type].unitsWanted);
+        std::cout << "| " << preset.name << " | " << total.posts + total.relists << " | " << states[1] << " / "
+                  << states[2] << " / " << states[3] << " | " << total.sales << " | " << total.bids << " | "
+                  << total.won << " | " << total.expiries << " | " << total.vendored << " | " << total.depositsLost
+                  << " | " << total.gold << " | " << bought << " |\n";
+    }
+    // AH.17: the maker's first lots of a product with no price and no reference
+    Result const made = Sim(FirstProductMarket(shown.arm, SEEDS[0])).Run();
+    CheckClean(made, "rule, a product nobody listed");
+    std::cout << "\n## A product nobody listed (AH.17)\n\nA maker holds " << PRODUCT_LOTS
+              << " lots of one unit made at " << PRODUCT_COST << " copper each; no reference value, no sale; "
+              << BUYERS / 2 << " flush buyers worth " << PRODUCT_WORTH << " a unit; " << PRODUCT_HOURS
+              << " model hours, seed " << SEEDS[0] << ".\n\n";
+    auto const product = made.items.find(PRODUCT);
+    if (product == made.items.end() || !product->second.first)
+        std::cout << "- Never listed; lots vendored " << made.unitsVendored << ".\n";
+    else
+    {
+        AuctionRules::AskResult const& first = *product->second.first;
+        std::cout << "- First listing: start bid " << first.startBid << ", buyout " << first.ask << ", floor "
+                  << first.floor << ", " << first.hours << " h nominal, state "
+                  << MarketSim::LISTING_STATE_WORDS[MarketSim::Slot(first.state)] << ".\n- Listings "
+                  << product->second.listings << ", sales " << product->second.sales << " (bids " << made.Total().bids
+                  << ", won " << made.Total().won << "), vendored " << made.unitsVendored << ", late typical price "
+                  << Whole(LatePrice(made, PRODUCT)) << ".\n";
     }
     std::cout
         << "\n## Typical price per model hour\n\nAt every 24th model hour, copper per unit: the material on every "
@@ -2526,7 +2668,7 @@ void CheckCrafter(std::string const& repo)
 }
 
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
-               MarketStates::Overrides const& overrides = {})
+               MarketStates::Overrides const& overrides = {}, MarketStates::Arm const& arm = {})
 {
     auto const preset =
         std::find_if(PRESETS.begin(), PRESETS.end(), [&name](Preset const& row) { return row.name == name; });
@@ -2536,15 +2678,17 @@ void RunPreset(std::string const& repo, std::string const& name, double hours, s
     Check(known || state != MarketStates::STATE_PRESETS.end(), "the preset " + name + " exists");
     if (!known && state == MarketStates::STATE_PRESETS.end())
         return;
-    if (known && (overrides.clockRate || overrides.visitsPerHour || overrides.buyers))
-        Check(false, "--rate, --visits and --buyers apply to the invented markets only");
+    if (known && (overrides.Any() || arm.rule != AuctionListingRule::Today))
+        Check(false, "--rate, --visits, --buyers and the rule's flags apply to the invented markets only");
     auto const setup = std::chrono::steady_clock::now();
     Built built;
     if (known)
         built = preset->make(repo, seed);
     else
     {
-        MarketStates::Params params = MarketStates::Applied(state->params, overrides);
+        MarketStates::Params params = state->params;
+        params.arm = arm;
+        params = MarketStates::Applied(params, overrides);
         if (hours > 0.0)
             params.hours = hours;
         built.market = MarketStates::StateMarket(params, seed);
@@ -2583,6 +2727,7 @@ int main(int argc, char** argv)
     std::uint32_t seed = 1;
     bool print = false;
     MarketStates::Overrides overrides;
+    MarketStates::Arm arm;
     for (int index = 1; index < argc; ++index)
     {
         std::string const arg = argv[index];
@@ -2614,6 +2759,39 @@ int main(int argc, char** argv)
             }
             overrides.buyers = buyers;
         }
+        else if (arg == "--arm" && valued)
+        {
+            std::string const word = argv[++index];
+            Check(word == "today" || word == "queue", "--arm is today or queue");
+            arm = word == "queue" ? MarketStates::PROPOSAL : MarketStates::Arm{};
+        }
+        else if (arg == "--draw" && valued)
+            overrides.drawPercent = static_cast<std::uint32_t>(std::stoul(argv[++index]));
+        else if (arg == "--state" && valued)
+        {
+            std::string const word = argv[++index];
+            Check(word == "queue" || word == "class", "--state is queue or class");
+            overrides.stateBy = word == "class" ? AuctionStateBy::ItemClass : AuctionStateBy::Queue;
+        }
+        else if (arg == "--bids" && valued)
+        {
+            std::string const word = argv[++index];
+            Check(word == "worth" || word == "raise", "--bids is worth or raise");
+            overrides.bidByWorth = word == "worth";
+        }
+        else if (arg == "--running" && valued)
+        {
+            // running hours of a 12, 24 and 48 h listing, e.g. 2,4,8
+            std::array<std::uint32_t, 3> seconds{};
+            std::stringstream words(argv[++index]);
+            std::size_t at = 0;
+            for (std::string word; std::getline(words, word, ',') && at < seconds.size(); ++at)
+                seconds[at] = static_cast<std::uint32_t>(std::llround(std::stod(word) * 3600.0));
+            Check(at == seconds.size(), "--running takes three running hours");
+            overrides.runningSeconds = seconds;
+        }
+        else if (arg == "--flippers" && valued)
+            overrides.flippers = static_cast<std::uint32_t>(std::stoul(argv[++index]));
         else if (index == 1 && arg.rfind("--", 0) != 0)
             repo = arg;
         else
@@ -2629,6 +2807,7 @@ int main(int argc, char** argv)
         RunPreset(repo, "night", 0.0, 1, false);
         RunPreset(repo, "cold-start", 0.0, 1, false);
         CheckStates();
+        CheckProposal();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);
@@ -2637,11 +2816,17 @@ int main(int argc, char** argv)
     {
         PropertyControls();
         ModelControls();
-        TodayRules();
+        RulesReport({}, overrides);
         CheckCrafter(repo);
     }
+    else if (preset == "queue")
+    {
+        PropertyControls();
+        ModelControls();
+        RulesReport(MarketStates::PROPOSAL, overrides);
+    }
     else
-        RunPreset(repo, preset, hours, seed, print, overrides);
+        RunPreset(repo, preset, hours, seed, print, overrides, arm);
     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::cout << "time: " << static_cast<long>(ms) << " ms\n";
     std::cout << "auction-market: " << passed << " passed, " << failed << " failed\n";

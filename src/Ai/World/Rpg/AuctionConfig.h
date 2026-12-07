@@ -15,6 +15,20 @@
 template <typename Struct>
 struct ConfigFamily;
 
+// The listing rule a market simulation runs beside today's (auction house plan AH10, the user's gate AH.7)
+enum class AuctionListingRule : std::uint8_t
+{
+    Today,  // AuctionRules::Ask: the typical price, under the cheapest buyout, the start bid a share of the buyout
+    Queue   // AuctionRules::QueueAsk: the highest price at which the lots ahead sell before the listing ends
+};
+
+// How the queue rule reads the market's state, which sets the listing's length
+enum class AuctionStateBy : std::uint8_t
+{
+    Queue,     // from the lots ahead and the house's sales (AuctionRules::QueueState)
+    ItemClass  // a fixed table by item class (AuctionRules::ClassState), AH.24's alternative
+};
+
 // The numbers of persistent bots' auction house trade (Playerbots.Auction.*), read once at config load
 // (PlayerbotAIConfig::Auction) through the rows in AuctionConfig.cpp; the initial values are the defaults. Kept apart
 // from PlayerbotAIConfig.h so that later members do not rebuild every user of that header. Std only, so the selftests
@@ -53,6 +67,16 @@ struct AuctionConfig
     std::uint32_t ChanceKindPriorHours = 48;
     // Chance.ItemPriorHours (1-1000): listing hours of an item its kind's rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
+
+    // Not rows (AH10): only the market simulation sets these, so the server keeps today's rule. The listing rule and
+    // how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
+    // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
+    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time)
+    AuctionListingRule ListingRule = AuctionListingRule::Today;
+    AuctionStateBy StateBy = AuctionStateBy::Queue;
+    bool BidByWorth = false;
+    std::uint32_t DrawPercent = 0;
+    std::array<std::uint32_t, 3> RunningSeconds{};
 };
 
 extern ConfigFamily<AuctionConfig> const AuctionFamily;
