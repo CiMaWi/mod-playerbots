@@ -636,12 +636,15 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
             TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards, pieceYards))
     {
         float const rest = ask->boundYards;
+        // The goal walk's region search is bounded by GoTo::ApproachBound (pathing PA115e): a leave beyond it would be
+        // refused there (no_walk); the route goes on instead
+        float const bound = std::min(rest, ::GoTo::ApproachBound(TravelRoute::Distance(at, ask->to)));
         std::optional<float> walked;
         if (!refused(trip.waypoints[trip.next - 1].at, ask->to))
         {
             PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Shortcut")
                                                             : nullptr);
-            walked = NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {ask->to.x, ask->to.y, ask->to.z}, rest);
+            walked = NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {ask->to.x, ask->to.y, ask->to.z}, bound);
         }
         TravelWalk::LinkWalk const held = trip.walk;
         if (TravelLegs::TakeLeave(trip, *ask, walked))

@@ -206,6 +206,12 @@ void After(Counts& counts)
     counts.Check(AfterRegion(true, false, false, true, false) == RegionStep::Unreachable &&
                      AfterRegion(false, false, true, false, true) == RegionStep::Unreachable,
                  "after: no way: not reachable from here, not asked again");
+    // PA115e: the drawn ring's way beyond the approach's bound asks the whole region; the whole region's does not widen
+    counts.Check(AfterRegion(true, false, false, false, false, false, true) == RegionStep::Widen &&
+                     AfterRegion(true, false, true, true, false, false, true) == RegionStep::Widen &&
+                     AfterRegion(false, false, false, false, false, false, true) == RegionStep::Unreachable &&
+                     AfterRegion(false, false, false, true, false, false, true) == RegionStep::Unreachable,
+                 "after: no way on the drawn ring within the bound: ask the whole region; none there: not reachable");
     // PA155: the drawn ring's usable end off the target's floor asks the whole region; the whole region's answer has no
     // further rung for it; the cheaper of the two by cost
     counts.Check(AfterRegion(true, true, false, true, true, true) == RegionStep::Widen &&

@@ -72,8 +72,9 @@ inline VisitEnd ApproachFailedEnd() { return VisitEnd::Unreached; }
 // (StandRules::ForSpot, SpotRegionYards) from where the bot stands, never a point search to the spawn's own place (a
 // station or a banker off the bots' floor answers that with no connection, and the walk fell to a trip's detour). A
 // region taken: the walk goes to its end. One not reachable from here ends the visit, unreached (as a failed approach,
-// ApproachFailedEnd). Not searched (a spawn beyond the local range or on an unloaded tile, a bot carried) or a bot with
-// no mesh under it (no start): the walk to the spawn, whose trip's goal walk searches the same region
+// ApproachFailedEnd). Not searched (a spawn beyond the local range or on an unloaded tile, a bot carried), a way beyond
+// GoTo::ApproachBound (too long: a way far round is the trip's, pathing PA115e) or a bot with no mesh under it (no
+// start): the walk to the spawn, whose trip's goal walk searches the same region
 enum class SpotAim : uint8_t
 {
     Spawn,
@@ -81,9 +82,9 @@ enum class SpotAim : uint8_t
     Unreached
 };
 
-inline SpotAim SpotAimOf(bool searched, bool taken, bool noStart)
+inline SpotAim SpotAimOf(bool searched, bool taken, bool noStart, bool tooLong = false)
 {
-    if (!searched || (!taken && noStart))
+    if (!searched || (!taken && (noStart || tooLong)))
         return SpotAim::Spawn;
     return taken ? SpotAim::RegionEnd : SpotAim::Unreached;
 }

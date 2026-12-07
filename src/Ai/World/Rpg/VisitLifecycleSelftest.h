@@ -805,10 +805,12 @@ inline void CheckWords(Checker& checker)
                       SpotAimOf(true, true, true) == SpotAim::RegionEnd &&
                       SpotAimOf(true, false, false) == SpotAim::Unreached,
                   "the spawn's region searched: taken walks to its end, not reachable ends the visit");
-    checker.Check(
-        SpotAimOf(false, false, false) == SpotAim::Spawn && SpotAimOf(false, true, false) == SpotAim::Spawn &&
-            SpotAimOf(true, false, true) == SpotAim::Spawn,
-        "not searched, or no mesh under the bot: the walk to the spawn (its trip's goal searches the region)");
+    checker.Check(SpotAimOf(false, false, false) == SpotAim::Spawn && SpotAimOf(false, true, false) == SpotAim::Spawn &&
+                      SpotAimOf(true, false, true) == SpotAim::Spawn &&
+                      SpotAimOf(true, false, false, true) == SpotAim::Spawn &&
+                      SpotAimOf(true, true, false, true) == SpotAim::RegionEnd,
+                  "not searched, no mesh under the bot or a way beyond the bound: the walk to the spawn (its trip's "
+                  "goal searches the region)");
     bool spotFits = true;
     for (float const search : {20.0f, 30.0f})
         for (float d = 0.0f; d <= SpotRegionYards(search) + 1.0f; d += 0.25f)

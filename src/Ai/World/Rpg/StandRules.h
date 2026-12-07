@@ -472,10 +472,12 @@ enum class RegionStep : std::uint8_t
     Unreachable
 };
 
-inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable, bool offFloor = false)
+inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowded, bool usable, bool offFloor = false,
+                              bool tooLong = false)
 {
+    // A drawn ring beyond GoTo::ApproachBound (pathing PA115e) says nothing of the whole region's nearer floor
     if (!found)
-        return RegionStep::Unreachable;
+        return onRing && tooLong ? RegionStep::Widen : RegionStep::Unreachable;
     if (!shortOf && usable)
         return onRing && offFloor ? RegionStep::Widen : RegionStep::Take;
     if (onRing)

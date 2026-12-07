@@ -187,8 +187,8 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         bool const offFloor = onRing && usable && !answer.shortOf && StandRules::OffFloor(target, floorZ) &&
                               NavMeshSnap::HoldsFloor(bot->GetMap(), target.x, target.y, target.z,
                                                       StandRules::GreatestAcross(target), StandRules::OFF_FLOOR_YARDS);
-        StandRules::RegionStep const step =
-            StandRules::AfterRegion(onRing, found, answer.shortOf, !region.occupants.empty(), usable, offFloor);
+        StandRules::RegionStep const step = StandRules::AfterRegion(
+            onRing, found, answer.shortOf, !region.occupants.empty(), usable, offFloor, answer.tooLong);
         // A test probe (pathing PA148): each rung's answer, for bots under a test constraint
         PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
         if (botAI && botAI->testConstraints)
@@ -291,14 +291,16 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             NewRpgInternal::AskRegion(bot, from, target, occupants, static_cast<float>(rand_norm()));
         bool const found = region.step == StandRules::RegionStep::Take;
         // The row: the end's side and how it was found (ok, wide: in the whole region, crowded: asked again without the
-        // occupants, nearest: the region's nearest point), or none unreachable; value the end's yards across from the
-        // target, then the ring and the end's bearing from the target in degrees (the spread is read from the rows)
+        // occupants, nearest: the region's nearest point), or none: unreachable (no way to the region) or trip (no way
+        // within GoTo::ApproachBound: the approach goes by a trip first, not a failure); value the end's yards across
+        // from the target, then the ring and the end's bearing from the target in degrees (the spread is read from the
+        // rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
         WorldLog::Decision(
             bot, WorldLogFormat::DecisionKind::Stand,
             found ? StandRules::Word(StandRules::SideOf(target, region.end[0], region.end[1])) : "none",
-            !found ? "unreachable"
+            !found ? (region.tooLong ? "trip" : "unreachable")
                    : (region.shortOf ? "nearest" : (region.alone ? "crowded" : (region.wide ? "wide" : "ok"))),
             found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
             {{"least", region.ring.least},

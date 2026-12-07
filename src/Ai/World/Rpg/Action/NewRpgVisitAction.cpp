@@ -7,6 +7,7 @@
 #include "NewRpgVisitAction.h"
 
 #include "BankMailState.h"
+#include "BotTravel.h"
 #include "GoToRules.h"
 #include "Log.h"
 #include "MoveSpline.h"
@@ -34,7 +35,12 @@ bool Moving(WorldObject const* object)
 }
 }  // namespace
 
-bool NewRpgVisitAction::isUseful() { return BankMail::VisitRuns(botAI->bankMail); }
+// A bot getting off a vessel with no trip (PA39b: NewRpgInternal::VesselLeaveStep, under the status action) is left to
+// it: the visit's walk only waits aboard, and its ticks kept the get-off from running (pathing PA115e, stuck aboard)
+bool NewRpgVisitAction::isUseful()
+{
+    return BankMail::VisitRuns(botAI->bankMail) && !botAI->GetTravel().VesselOff().trip.offFirst.sinceMs;
+}
 
 bool NewRpgVisitAction::Execute(Event /*event*/)
 {
@@ -114,8 +120,8 @@ BankMail::SpotAim NewRpgVisitAction::AimSpot(BankMail::VisitStep const& step)
             NewRpgInternal::ClaimStand(bot, region.end[0], region.end[1], region.end[2], now);
     }
     bool const taken = searched && region.step == StandRules::RegionStep::Take;
-    BankMail::SpotAim const aim =
-        BankMail::SpotAimOf(searched, taken, searched && region.way.why == TravelWalk::ProbeWhy::NoStart);
+    BankMail::SpotAim const aim = BankMail::SpotAimOf(
+        searched, taken, searched && region.way.why == TravelWalk::ProbeWhy::NoStart, searched && region.tooLong);
     float const endYards =
         taken ? StandRules::Distance(region.end[0], region.end[1], region.end[2], step.x, step.y, step.z) : 0.0f;
     if (aim == BankMail::SpotAim::RegionEnd)
