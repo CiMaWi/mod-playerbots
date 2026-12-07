@@ -24,6 +24,7 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "DatabaseEnv.h"
+#include "DeathKnightStartRules.h"
 #include "Define.h"
 #include "EventWanted.h"
 #include "FleeManager.h"
@@ -37,7 +38,9 @@
 #include "NewRpgInfo.h"
 #include "NewRpgStrategy.h"
 #include "ObjectGuid.h"
+#include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -2506,6 +2509,198 @@ uint32 DrawSpecNo(uint8 cls)
     }
     return sPlayerbotAIConfig.RandomClassSpecIndex[cls][0] + 1;
 }
+
+// GP48: a Death Knight made as a player's character starts where a player stands after the start zone, with what that
+// player holds (DeathKnightStartRules.h). Its gear is worn, what it replaces destroyed; its quests are rewarded without
+// RewardQuest (no XP, no money: the bot stays at its level), their spells come through the core's login path (the
+// mount and riding, runeforging), their reputation by the game's amounts; it is bound at an inn of its race's capital
+// and teleported there. No honesty row (GP.46): this is what the start zone gives.
+
+static_assert(DeathKnightStartRules::EbonHoldMap == MAP_EBON_HOLD);
+static_assert(DeathKnightStartRules::SlotHead == EQUIPMENT_SLOT_HEAD &&
+              DeathKnightStartRules::SlotChest == EQUIPMENT_SLOT_CHEST &&
+              DeathKnightStartRules::SlotHands == EQUIPMENT_SLOT_HANDS &&
+              DeathKnightStartRules::SlotFinger1 == EQUIPMENT_SLOT_FINGER1 &&
+              DeathKnightStartRules::SlotTrinket2 == EQUIPMENT_SLOT_TRINKET2 &&
+              DeathKnightStartRules::SlotBack == EQUIPMENT_SLOT_BACK &&
+              DeathKnightStartRules::SlotMainHand == EQUIPMENT_SLOT_MAINHAND &&
+              DeathKnightStartRules::SlotRanged == EQUIPMENT_SLOT_RANGED);
+
+// One equipment slot's reward, unless the bot holds one of its options already (a second pass gives nothing twice)
+void EquipDeathKnightGear(Player* bot, DeathKnightStartRules::Gear const& gear)
+{
+    for (uint32 const option : gear.options)
+        if (option && bot->HasItemCount(option, 1, true))
+            return;
+
+    uint32 const item = gear.options[urand(0, DeathKnightStartRules::OptionCount(gear) - 1)];
+    if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, gear.slot))
+        bot->DestroyItem(INVENTORY_SLOT_BAG_0, gear.slot, true);
+    // the chain's weapon is a two-hander
+    if (gear.slot == EQUIPMENT_SLOT_MAINHAND && bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
+        bot->DestroyItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
+
+    uint16 dest = 0;
+    InventoryResult const result = bot->CanEquipNewItem(gear.slot, dest, item, false);
+    if (result == EQUIP_ERR_OK && bot->EquipNewItem(dest, item, true))
+        return;
+
+    LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: item {} not worn in slot {} (error {}), carried",
+              bot->GetGUID().GetCounter(), bot->GetName(), item, gear.slot, static_cast<uint32>(result));
+    bot->StoreNewItemInBestSlots(item, 1);
+}
+
+// The chain's gear, carried rewards and rewarded quests with their spells and reputation; the faction's quest last
+void GrantDeathKnightStart(Player* bot)
+{
+    for (DeathKnightStartRules::Gear const& gear : DeathKnightStartRules::Worn)
+        EquipDeathKnightGear(bot, gear);
+    for (uint32 const item : DeathKnightStartRules::Carried)
+        if (!bot->HasItemCount(item, 1, true))
+            bot->StoreNewItemInBestSlots(item, 1);
+
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    for (uint32 const questId : DeathKnightStartRules::ChainQuests(bot->getRace(), alliance))
+    {
+        if (bot->IsQuestRewarded(questId))
+            continue;
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest)
+        {
+            LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: quest {} is missing from the world DB",
+                      bot->GetGUID().GetCounter(), bot->GetName(), questId);
+            continue;
+        }
+
+        uint16 const slot = bot->FindQuestSlot(questId);
+        if (slot < bot->GetQuestLogSize())
+        {
+            bot->SetQuestSlot(slot, 0);
+            bot->RemoveActiveQuest(questId, false);
+        }
+
+        bot->learnQuestRewardedSpells(quest);
+        // learnQuestRewardedSpells leaves out a spell that teaches a trade skill (the core's guard against adding
+        // profession specialties again at login); the chain's Runeforging is one: taught here, as the reward's cast
+        // does it for a player
+        if (SpellInfo const* reward = sSpellMgr->GetSpellInfo(static_cast<uint32>(quest->GetRewSpellCast())))
+            for (SpellEffectInfo const& effect : reward->Effects)
+                if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell &&
+                    !bot->HasSpell(effect.TriggerSpell))
+                    bot->learnSpell(effect.TriggerSpell);
+
+        bot->RewardReputation(quest);
+        bot->SetRewardedQuest(questId);
+    }
+}
+
+// The bind at an inn of the race's capital, else of the faction's capital, in front of an innkeeper of the planner's
+// index the bot may use (TravelMgr's inn list holds the levelling zones' inns only); false when neither has one
+bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexes)
+{
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    uint32 const factionZone =
+        alliance ? DeathKnightStartRules::AllianceCapitalZone : DeathKnightStartRules::HordeCapitalZone;
+    DeathKnightStartRules::RaceStart const* start = DeathKnightStartRules::RaceStartOf(bot->getRace());
+    for (uint32 const zone : {start ? start->capitalZone : factionZone, factionZone})
+    {
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(zone);
+        if (!area)
+            continue;
+
+        std::vector<Planner::Service const*> inZone;
+        for (Planner::Nearby const& found :
+             indexes.NearestAll(Planner::ServiceKind::Innkeeper, area->mapid, 0.0f, 0.0f, 0.0f))
+        {
+            Planner::Service const& innkeeper = indexes.services[found.index];
+            if (innkeeper.zoneId == zone &&
+                bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(innkeeper.factionTemplate), bot) >
+                    REP_UNFRIENDLY)
+                inZone.push_back(&innkeeper);
+        }
+        if (inZone.empty())
+            continue;
+
+        Planner::Service const& inn = *inZone[urand(0, inZone.size() - 1)];
+        WorldLocation const spot(inn.mapId, inn.x + std::cos(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.y + std::sin(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.z + WorldTravel::INN_FRONT_RISE, inn.orientation + static_cast<float>(M_PI));
+        bot->SetHomebind(spot, inn.areaId);
+        return true;
+    }
+
+    return false;
+}
+
+// World thread (the creation passes): the teleports out of Ebon Hold tried per bot whose start has not ended
+std::unordered_map<uint32, uint32> deathKnightTeleports;
+
+// The start's steps at the bot's creation passes: the grant and the bind once, the teleport to the bind, and once the
+// bot stands outside Ebon Hold its talent points (the core counts the quests' points only at login and level-up, and
+// outside Ebon Hold a Death Knight has its level's, Player::CalculateTalentsPoints). Returns whether the creation may
+// end: the bot is outside Ebon Hold, or it has no way out (then it plays on there, with its Death Gate)
+bool GiveDeathKnightStart(Player* bot)
+{
+    if (bot->IsBeingTeleported())
+        return false;
+
+    uint32 const botId = bot->GetGUID().GetCounter();
+    if (!bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
+    {
+        // The capital's inns come from the planner's index: while it is being built the bot waits in Ebon Hold; after
+        // a failed build it gets its start unbound, as with no capital inn
+        bool const ready = Planner::IndexesReady();
+        if (DeathKnightStartRules::WaitsForIndex(ready, Planner::IndexesFailed()))
+            return false;
+
+        GrantDeathKnightStart(bot);
+        std::shared_ptr<Planner::PlannerIndexes const> const indexes = ready ? Planner::Indexes() : nullptr;
+        bool const bound = indexes && BindDeathKnightAtCapital(bot, *indexes);
+        LOG_INFO("playerbots", "Bot #{} <{}>: Death Knight start given, bound at map {} area {}{}", botId,
+                 bot->GetName(), bot->m_homebindMapId, bot->m_homebindAreaId, bound ? "" : " (no capital inn known)");
+    }
+
+    auto const tried = deathKnightTeleports.find(botId);
+    uint32 const teleports = tried != deathKnightTeleports.end() ? tried->second : 0;
+    switch (DeathKnightStartRules::NextWayOut(bot->GetMapId() == DeathKnightStartRules::EbonHoldMap,
+                                              bot->m_homebindMapId == DeathKnightStartRules::EbonHoldMap, teleports))
+    {
+        case DeathKnightStartRules::WayOut::Outside:
+            deathKnightTeleports.erase(botId);
+            bot->InitTalentForLevel();
+            return true;
+        case DeathKnightStartRules::WayOut::NoInn:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: no capital inn, it stays in Ebon Hold", botId,
+                      bot->GetName());
+            return true;
+        case DeathKnightStartRules::WayOut::TeleportsSpent:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots",
+                      "Bot #{} <{}>: Death Knight start: still in Ebon Hold after {} teleports, it stays there", botId,
+                      bot->GetName(), teleports);
+            return true;
+        case DeathKnightStartRules::WayOut::Teleport:
+            break;
+    }
+
+    bot->GetMotionMaster()->Clear();
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        botAI->Reset(true);
+    bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
+    if (bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
+                        bot->GetOrientation()))
+    {
+        deathKnightTeleports[botId] = teleports + 1;
+        return false;
+    }
+
+    deathKnightTeleports.erase(botId);
+    LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: the teleport to its capital failed, it stays there",
+              botId, bot->GetName());
+    return true;
+}
 }  // namespace
 
 bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
@@ -2541,6 +2736,11 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
     // login (PlayerbotMgr::OnBotLoginInternal)
     if (step == CreationStep::AsPlayer)
     {
+        // GP48: a Death Knight first gets its start and leaves Ebon Hold; its creation ends at the pass that finds it
+        // outside (the mark stays until then, so a stop in between gives the rest at the next pass)
+        if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
+            return true;
+
         SetValue(botId, "specNo", DrawSpecNo(bot->getClass()));
         SetEventValue(botId, AsPlayerEvent, 0, 0);
         SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);

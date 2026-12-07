@@ -33,10 +33,11 @@ constexpr std::array<PopulationRow, 4> RetireRows = {{
     {"TestTarget", &PopulationOptions::RetireTestTarget, 0, Unbounded, ConfigKind::Test},
 }};
 
-constexpr std::array<PopulationRow, 3> StreamRows = {{
+constexpr std::array<PopulationRow, 4> StreamRows = {{
     {"PerHour", &PopulationOptions::StreamPerHour, 0, Unbounded, ConfigKind::TuningListed},
     {"Opening", &PopulationOptions::StreamOpening, 0, Unbounded, ConfigKind::TuningListed},
     {"StartAreaLimit", &PopulationOptions::StreamStartAreaLimit, 0, Unbounded, ConfigKind::TuningListed},
+    {"DeathKnightPercent", &PopulationOptions::StreamDeathKnightPercent, 0, 100, ConfigKind::TuningListed},
 }};
 
 // One family for the one key: the prefix is the whole key and the row's key is empty

@@ -60,6 +60,9 @@ public:
     static std::string const CreateRandomGuildName();
     static uint32 CalculateTotalAccountCount();
     static uint32 CalculateAvailableCharsPerAccount();
+    // GP20: whether a Death Knight may be made (PopulationPolicy::DeathKnightMayBeMade over Playerbots.
+    // DisableDeathKnightLogin, the expansion, the level cap and the heroic start level); every creation path asks it
+    static bool DeathKnightMayBeMade();
     static void LoadLocalizedNameColumns();
     static std::string GetGuildNameSelector(std::string const& column);
     static std::string GetArenaTeamNameSelector(std::string const& column);

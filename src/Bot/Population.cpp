@@ -739,6 +739,23 @@ bool MakeBot(uint32 account, uint32 classId, uint32 level, MadeBot& made, uint32
     return true;
 }
 
+// GP20: a replacement's class: the retired bot's, except a Death Knight while they may not be made, which becomes the
+// roster's least held other allowed class (PopulationPolicy::ResizeClass); 0 when none is allowed
+uint32 ReplacementClass(uint32 classId)
+{
+    if (classId != CLASS_DEATH_KNIGHT || RandomPlayerbotFactory::DeathKnightMayBeMade())
+        return classId;
+
+    std::vector<uint32> counts(MAX_CLASSES, 0);
+    for (PopulationRoster::Entry const& bot : GetRotation().roster.Entries())
+        if (bot.classId < MAX_CLASSES)
+            ++counts[bot.classId];
+
+    uint32 const mask = CLASSMASK_ALL_PLAYABLE & ~sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK) &
+                        ~(1u << (CLASS_DEATH_KNIGHT - 1));
+    return PopulationPolicy::ResizeClass(counts, mask);
+}
+
 // The owed replacements (world thread): the startup factory's creation and save on the retired bot's account, then a
 // confirm query. The factory's name pick runs up to two synchronous queries, hence at most MaxPerPass per call, timed.
 void CreateOwedBots(Retire& retire, uint32 now)
@@ -757,8 +774,9 @@ void CreateOwedBots(Retire& retire, uint32 now)
         }
 
         uint32 const start = getMSTime();
+        uint32 const classId = ReplacementClass(entry.classId);
         MadeBot made;
-        if (!MakeBot(entry.account, entry.classId, 0, made))
+        if (!classId || !MakeBot(entry.account, classId, 0, made))
         {
             PopulationPolicy::CreateDecision const decision =
                 PopulationPolicy::CreateApply(retire.creates, retiredGuid, PopulationPolicy::CreateOutcome::Failed, now,
@@ -780,7 +798,7 @@ void CreateOwedBots(Retire& retire, uint32 now)
 
         LOG_INFO("playerbots",
                  "[Population] create: {} (#{}, level {}, class {}, race {}, account {}) replaces {} (#{}), took {} ms",
-                 made.name, made.guid, made.level, entry.classId, made.race, entry.account, entry.retiredName,
+                 made.name, made.guid, made.level, classId, made.race, entry.account, entry.retiredName,
                  entry.retiredGuid, ms);
         StartCreateConfirm(retire, retiredGuid, made.guid, entry.account, now);
     }
@@ -798,6 +816,8 @@ struct Stream
 {
     PopulationPolicy::StreamSettings settings;        // the options and the ceiling at the last tick
     std::vector<PopulationPolicy::StreamCell> cells;  // the legal race and class pairs with their shares (LoadConfig)
+    std::vector<PopulationPolicy::StreamCell> deathKnightCells;  // GP20: the legal Death Knight races (LoadConfig)
+    PopulationPolicy::StreamWave wave;  // GP20: the creations while Death Knights may be made, since the start
     PopulationPolicy::StreamPace pace;
     PopulationPolicy::StreamCensus census;  // the roster's counts at the last census
     uint32 nextCensus = 0;
@@ -816,6 +836,7 @@ struct Stream
     bool confirmQuerying = false;
     uint32 timer = 0;  // ms since the last tick
     uint64 created = 0;
+    uint64 deathKnights = 0;  // GP20: the Death Knights among the creations
     uint64 failed = 0;
     uint64 createMsTotal = 0;
     uint32 createMsMax = 0;
@@ -1188,7 +1209,7 @@ void ResizeDeleteTick(Resize& resize, Retire& retire)
 uint32 ResizeClassMask(PopulationPolicy::ResizeRange const& range)
 {
     uint32 mask = CLASSMASK_ALL_PLAYABLE & ~sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK);
-    if (sPlayerbotAIConfig.DisableDeathKnightLogin ||
+    if (!RandomPlayerbotFactory::DeathKnightMayBeMade() ||
         range.lastLevel < sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL))
         mask &= ~(1u << (CLASS_DEATH_KNIGHT - 1));
 
@@ -1407,15 +1428,15 @@ PopulationPolicy::StreamCensus StreamCensusOf(Rotation const& rotation)
     for (PopulationRoster::Entry const& entry : rotation.roster.Entries())
         bots.push_back({entry.race, entry.classId, CachedLevel(entry.guid)});
 
-    return PopulationPolicy::StreamCount(bots);
+    return PopulationPolicy::StreamCount(bots, sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL));
 }
 
-// Whether a start area has room, from a census at most StreamCensusSeconds old; with no limit, whether any pair is
-// legal
+// Whether the stream has room (a start area with room or a due Death Knight), from a census at most
+// StreamCensusSeconds old; with no limit and a legal pair, room at once
 bool StreamRoom(Stream& stream, Rotation const& rotation, uint32 now)
 {
-    if (!stream.settings.startAreaLimit)
-        return !stream.cells.empty();
+    if (!stream.settings.startAreaLimit && !stream.cells.empty())
+        return true;
 
     if (now >= stream.nextCensus)
     {
@@ -1423,7 +1444,8 @@ bool StreamRoom(Stream& stream, Rotation const& rotation, uint32 now)
         stream.nextCensus = now + StreamCensusSeconds;
     }
 
-    return PopulationPolicy::StreamAnyRoom(stream.cells, stream.census, stream.settings.startAreaLimit);
+    return PopulationPolicy::StreamHasRoom(stream.cells, stream.deathKnightCells, stream.census, stream.settings,
+                                           stream.wave);
 }
 
 // A wait's rows: one when it begins, one when it ends (off and none write none), never one per tick
@@ -1535,12 +1557,14 @@ void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint3
     stream.account = 0;
     stream.census = StreamCensusOf(rotation);
     stream.nextCensus = now + StreamCensusSeconds;
-    int32 const index = PopulationPolicy::StreamPick(stream.cells, stream.census, stream.settings.startAreaLimit);
+    PopulationPolicy::StreamChoice const choice = PopulationPolicy::StreamChoose(
+        stream.cells, stream.deathKnightCells, stream.census, stream.settings, stream.wave);
     // The areas filled since the last census: the next tick waits for area_full
-    if (index < 0)
+    if (choice.index < 0)
         return;
 
-    PopulationPolicy::StreamCell const cell = stream.cells[index];
+    PopulationPolicy::StreamCell const cell =
+        choice.deathKnight ? stream.deathKnightCells[choice.index] : stream.cells[choice.index];
     uint32 const start = getMSTime();
     MadeBot made;
     if (!MakeBot(account, cell.cls, 0, made, cell.race))
@@ -1559,6 +1583,14 @@ void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint3
     uint32 const ms = GetMSTimeDiffToNow(start);
     stream.owed = false;
     ++stream.created;
+    stream.deathKnights += choice.deathKnight;
+    // GP20: the wave counts the creations while Death Knights may be made
+    if (stream.settings.deathKnightPercent)
+    {
+        ++stream.wave.made;
+        stream.wave.deathKnights += choice.deathKnight;
+    }
+
     stream.createMsTotal += ms;
     stream.createMsMax = std::max(stream.createMsMax, ms);
     stream.recent.push_back(now);
@@ -1570,8 +1602,8 @@ void StreamCreate(Stream& stream, Rotation const& rotation, uint32 roster, uint3
         "playerbots",
         "[Population] stream create: {} (#{}, level {}, class {}, race {}, account {}), roster {} of {}, took {} ms",
         made.name, made.guid, made.level, cell.cls, made.race, account, roster + 1, stream.settings.ceiling, ms);
-    WorldLog::Decision(made.guid, WorldLogFormat::DecisionKind::Population, "create", "stream",
-                       static_cast<float>(roster + 1),
+    WorldLog::Decision(made.guid, WorldLogFormat::DecisionKind::Population, "create",
+                       choice.deathKnight ? "death_knight" : "stream", static_cast<float>(roster + 1),
                        {{"race", static_cast<float>(made.race)}, {"class", static_cast<float>(cell.cls)}});
     stream.confirmGuid = made.guid;
     stream.confirmAccount = account;
@@ -1603,6 +1635,8 @@ void StreamTick(Stream& stream, uint32 now)
     stream.settings.perHour = on ? options.StreamPerHour : 0;
     stream.settings.opening = options.StreamOpening;
     stream.settings.startAreaLimit = options.StreamStartAreaLimit;
+    stream.settings.deathKnightPercent =
+        RandomPlayerbotFactory::DeathKnightMayBeMade() ? options.StreamDeathKnightPercent : 0;
     stream.settings.ceiling = Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots);
     // A made bot counts from its creation, before its confirm puts it into the roster; so does a retired bot's owed
     // replacement (the retired bot left the roster at its delete, the replacement joins at its confirm)
@@ -1664,16 +1698,21 @@ void LoadStreamConfig(bool reload)
                 legal.push_back({race, cls, static_cast<uint8>(IsAlliance(race) ? 0 : 1)});
 
     stream.cells = PopulationPolicy::StreamShares(legal);
+    stream.deathKnightCells = PopulationPolicy::StreamDeathKnightShares(legal);
     stream.nextCensus = 0;
     if (!Population::StreamOn())
         return;
 
     PopulationOptions const& options = Population::Options();
+    bool const deathKnights = RandomPlayerbotFactory::DeathKnightMayBeMade() && !stream.deathKnightCells.empty();
     LOG_INFO("playerbots",
              "[Population] {}level-1 stream: {} per hour, opening below {} roster bots, start area limit {}, ceiling "
-             "{}; {} race and class pairs",
+             "{}; {} race and class pairs; Death Knights {}",
              reload ? "reload: " : "", options.StreamPerHour, options.StreamOpening, options.StreamStartAreaLimit,
-             Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots), stream.cells.size());
+             Population::RosterBotCount(sPlayerbotAIConfig.MaxRandomBots), stream.cells.size(),
+             deathKnights ? Acore::StringFormat("up to {} % of the creations, {} races",
+                                                options.StreamDeathKnightPercent, stream.deathKnightCells.size())
+                          : std::string("none (they may not be made)"));
 }
 
 // A start area's name: the race id it is named by
@@ -1745,6 +1784,20 @@ void PrintStream(ChatHandler* handler, uint32 now)
 
     handler->PSendSysMessage("Start areas (roster bots of level {} or lower): {}", PopulationPolicy::StreamYoungLevel,
                              areas);
+    uint32 const heroicLevel = sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL);
+    if (stream.settings.deathKnightPercent && !stream.deathKnightCells.empty())
+        handler->PSendSysMessage(
+            "Death Knights: {} of {} roster bots of level {} and up (their share is one in {}); {} of the {} creations "
+            "since they may be made (at most {} %); {} made since the start",
+            census.highDeathKnights, census.high, heroicLevel, PopulationPolicy::StreamDeathKnightParts,
+            stream.wave.deathKnights, stream.wave.made, stream.settings.deathKnightPercent, stream.deathKnights);
+    else
+        handler->PSendSysMessage("Death Knights: none made ({}); {} of {} roster bots of level {} and up",
+                                 RandomPlayerbotFactory::DeathKnightMayBeMade()
+                                     ? "Playerbots.Population.Stream.DeathKnightPercent = 0"
+                                     : "they may not be made: Playerbots.DisableDeathKnightLogin, "
+                                       "the expansion or the level cap",
+                                 census.highDeathKnights, census.high, heroicLevel);
     for (RetireRecord const& record : stream.lastCreated)
         handler->PSendSysMessage("  stream created {} (#{}), level {}, {} s ago", record.name, record.guid,
                                  record.level, now - record.at);

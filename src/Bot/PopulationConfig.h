@@ -42,6 +42,9 @@ struct PopulationOptions
     uint32_t StreamOpening = 0;
     // Stream.StartAreaLimit: a start area has room while fewer roster bots of level 5 or lower belong to it; 0 = none
     uint32_t StreamStartAreaLimit = 0;
+    // Stream.DeathKnightPercent (0..100): GP20, of the stream's creations while Death Knights may be made at most this
+    // share are Death Knights; 0 = the stream makes none
+    uint32_t StreamDeathKnightPercent = 25;
     // FollowTargets (role): this server's population follows the targets (rotation and retirement)
     bool FollowTargets = true;
 };

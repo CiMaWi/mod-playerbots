@@ -551,6 +551,8 @@ std::shared_ptr<PlannerIndexes const> Indexes() { return indexBook.Current(); }
 
 bool IndexesReady() { return indexState.load(std::memory_order_acquire) == IndexState::Ready; }
 
+bool IndexesFailed() { return indexState.load(std::memory_order_acquire) == IndexState::Failed; }
+
 std::shared_ptr<CrowdingSnapshot const> Crowding() { return crowdingBook.Current(); }
 
 void UpdateCrowding(uint32 diff)

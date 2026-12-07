@@ -259,6 +259,13 @@
             "success": "config-table: \\d+ passed, 0 failed"
         },
         {
+            "file": "dk-start-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "dk-start: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"

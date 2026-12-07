@@ -958,8 +958,8 @@ Playerbots.Population.Retire.TestTarget = 0
 
 # Level-1 stream (global progression), on where Playerbots.Population.FollowTargets is and Stream.PerHour is above 0:
 # new random bots enter at level 1 at a steady pace by the server's uptime, each of the race and class furthest below
-# its share (factions equal, the races of a faction equal, a class at most 40 % of a race; no death knights) among
-# those whose start area has room, on a free slot of a roster account, up to the roster's ceiling
+# its share (factions equal, the races of a faction equal, a class at most 40 % of a race) among those whose
+# start area has room, on a free slot of a roster account, up to the roster's ceiling
 # (Rotation.RosterSize, or the online cap where that is larger). While it is on, a start creates no roster characters
 # (the accounts are still sized for the ceiling), and the login's "Can't log-in all the requested bots" error is
 # silent while the roster holds fewer bots than the online count. A stop loses at most a part of one bot; a wait (no
@@ -982,6 +982,15 @@ Playerbots.Population.Stream.Opening = 0
 #              by race (eight areas: dwarves and gnomes share one, orcs and trolls share one). 0 = no limit.
 # Default: 0
 Playerbots.Population.Stream.StartAreaLimit = 0
+
+# Playerbots.Population.Stream.DeathKnightPercent
+# Description: Death Knights are a tenth class of every race, made at the heroic start level (55) while they may be
+#              made (Playerbots.DisableDeathKnightLogin = 0, the Wrath expansion, a level cap of 55 or more). A new
+#              bot is one, of the race furthest below its share, while Death Knights hold less than a tenth of the
+#              roster's bots of level 55 and up, up to this percent of the stream's creations, so the start areas
+#              keep the rest. The start area limit does not apply to them. 0 = the stream makes none.
+# Default: 25
+Playerbots.Population.Stream.DeathKnightPercent = 25
 
 #
 #
