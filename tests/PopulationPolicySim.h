@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <queue>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -1352,7 +1353,8 @@ inline std::vector<std::string> StreamShareText(std::vector<StreamCell> const& c
 
 // A run of the stream over simulated seconds: ticks of random length (and uptime jumps), a roster that levels at
 // `hoursPerLevel` (each bot at its own speed, half to double), resizes, deletions that free the ceiling and one stop
-// that loses the pace's state. Every tick checks the stream's invariants.
+// that loses the pace's state, and the retirement at the level cap (GP20's Death Knights: settings.deathKnightPercent).
+// Every tick checks the stream's invariants.
 struct StreamSimParams
 {
     StreamSettings settings;
@@ -1368,6 +1370,8 @@ struct StreamSimParams
     uint32_t resizePermille = 0;   // per tick, a resize starts and runs resizeSeconds
     uint32_t resizeSeconds = 120;
     uint32_t stopAt = 0;  // the second of a stop and start (the uptime begins at 0 again); 0 for none
+    uint32_t capLevel = 80;      // the level cap: no bot levels above it
+    uint32_t retirePerHour = 0;  // bots at the cap deleted per hour (the retirement), their places the stream's
     uint32_t seed = 1;
 };
 
@@ -1379,11 +1383,18 @@ struct StreamSimStats
     uint64_t overHour = 0;      // more than PerHour + 1 bots in an hour of steady pace after the opening
     uint64_t bursts = 0;        // a second bot within one interval of a wait's end or an uptime jump
     uint64_t silent = 0;        // no bot for a whole interval while on with room, or a due bot without a pick
-    uint64_t badPicks = 0;      // a pick that is no legal pair or a Death Knight
+    uint64_t badPicks = 0;      // a pick that is no legal pair, or a Death Knight while none may be made
+    uint64_t deathKnightsMade = 0;
+    uint64_t deathKnightsWhileFull = 0;  // Death Knights made while no start area had room
+    uint64_t overShare = 0;  // a Death Knight made while they held a tenth of the bots of level 55 and up, or none was
+    uint64_t overWave = 0;   // the wave's Death Knights above DeathKnightPercent of its creations plus one
+    uint64_t deletedBelowCap = 0;  // a bot below the level cap deleted
     uint64_t waitsBegun = 0;
     uint64_t waitTicks = 0;
     uint32_t finalRoster = 0;
     uint32_t maxYoung = 0;  // the most young bots a start area held
+    uint32_t finalHigh = 0;  // the roster's bots of level 55 and up at the end
+    uint32_t finalHighDeathKnights = 0;
 };
 
 struct StreamSimBot
@@ -1394,14 +1405,15 @@ struct StreamSimBot
     double secondsPerLevel = 0.0;  // 0: its level stays `level`
     uint32_t level = 1;
     bool alive = true;
+    bool high = false;  // counted in the census's bots of level 55 and up
 };
 
-inline uint32_t StreamSimLevel(StreamSimBot const& bot, double now)
+inline uint32_t StreamSimLevel(StreamSimBot const& bot, double now, uint32_t cap)
 {
     if (bot.secondsPerLevel <= 0.0)
-        return bot.level;
+        return std::min(cap, bot.level);
 
-    return std::min<uint32_t>(80, 1 + static_cast<uint32_t>(std::max(0.0, now - bot.born) / bot.secondsPerLevel));
+    return std::min<uint32_t>(cap, 1 + static_cast<uint32_t>(std::max(0.0, now - bot.born) / bot.secondsPerLevel));
 }
 
 inline StreamSimStats SimulateStream(StreamSimParams const& params)
@@ -1418,11 +1430,23 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
     StreamSettings const& settings = params.settings;
     std::vector<StreamPair> const pairs = StreamWotlkPairs();
     std::vector<StreamCell> const cells = StreamShares(pairs);
+    std::vector<StreamCell> const deathKnightCells = StreamDeathKnightShares(pairs);
+    uint32_t const cap = params.capLevel;
     StreamSimStats stats;
     StreamCensus census;
+    StreamWave wave;
     std::vector<StreamSimBot> roster;
     std::vector<size_t> young;  // the bots that may still be young
+    // The levelling bots below level 55 by the second they reach it
+    std::priority_queue<std::pair<double, size_t>, std::vector<std::pair<double, size_t>>, std::greater<>> rising;
     double now = 0.0;
+    auto countHigh = [&](StreamSimBot& bot, bool high)
+    {
+        bot.high = high;
+        census.high = high ? census.high + 1 : census.high - 1;
+        if (bot.cls == StreamDeathKnight)
+            census.highDeathKnights = high ? census.highDeathKnights + 1 : census.highDeathKnights - 1;
+    };
     auto add = [&](StreamSimBot bot)
     {
         ++census.total;
@@ -1430,10 +1454,29 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
         if (bot.cls == StreamDeathKnight)
             ++census.deathKnights;
 
-        if (StreamSimLevel(bot, now) <= StreamYoungLevel)
+        if (StreamSimLevel(bot, now, cap) <= StreamYoungLevel)
             young.push_back(roster.size());
 
+        if (StreamSimLevel(bot, now, cap) >= StreamDeathKnightLevel)
+            countHigh(bot, true);
+        else if (bot.secondsPerLevel > 0.0 && cap >= StreamDeathKnightLevel)
+            rising.push({bot.born + (StreamDeathKnightLevel - 1) * bot.secondsPerLevel, roster.size()});
+
         roster.push_back(bot);
+    };
+    auto erase = [&](size_t i)
+    {
+        roster[i].alive = false;
+        --census.total;
+        --census.cells[StreamCellKey(roster[i].race, roster[i].cls)];
+        if (roster[i].cls == StreamDeathKnight)
+            --census.deathKnights;
+
+        if (roster[i].high)
+            countHigh(roster[i], false);
+
+        if (StreamSimLevel(roster[i], now, cap) < cap)
+            ++stats.deletedBelowCap;
     };
     // The bots' speeds come from their own sequence, so the ticks of two runs that make different bots stay the same
     uint64_t speedState = params.seed * 0xC2B2AE3D27D4EB4Full + 3;
@@ -1478,6 +1521,7 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
     uint32_t burstCount = 0;
     std::deque<double> steady;  // bots made at the steady pace, the last hour's
     double removeOwed = 0.0;
+    double retireOwed = 0.0;
     while (now < params.seconds)
     {
         uint32_t dt = params.tickMin + next(params.tickMax - params.tickMin + 1);
@@ -1495,7 +1539,12 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
             StreamDue(pace, 1, StreamWait::None, 0);
             uptime = dt;
             quietSince = now - dt;
+            wave = StreamWave();
         }
+
+        for (; !rising.empty() && rising.top().first <= now; rising.pop())
+            if (roster[rising.top().second].alive && !roster[rising.top().second].high)
+                countHigh(roster[rising.top().second], true);
 
         for (removeOwed += params.removePerHour * dt / 3600.0; removeOwed >= 1.0 && census.total; removeOwed -= 1.0)
         {
@@ -1503,11 +1552,19 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
             while (!roster[i].alive)
                 i = (i + 1) % roster.size();
 
-            roster[i].alive = false;
-            --census.total;
-            --census.cells[StreamCellKey(roster[i].race, roster[i].cls)];
-            if (roster[i].cls == StreamDeathKnight)
-                --census.deathKnights;
+            erase(i);
+        }
+
+        // The retirement: a bot at the cap, if one is
+        for (retireOwed += params.retirePerHour * dt / 3600.0; retireOwed >= 1.0 && census.total; retireOwed -= 1.0)
+        {
+            size_t i = next(static_cast<uint32_t>(roster.size()));
+            for (size_t n = 0; n < roster.size() && !(roster[i].alive && StreamSimLevel(roster[i], now, cap) >= cap);
+                 ++n)
+                i = (i + 1) % roster.size();
+
+            if (roster[i].alive && StreamSimLevel(roster[i], now, cap) >= cap)
+                erase(i);
         }
 
         resizeLeft = resizeLeft > dt ? resizeLeft - dt : 0;
@@ -1515,15 +1572,16 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
             resizeLeft = params.resizeSeconds;
 
         census.young.clear();
-        young.erase(std::remove_if(young.begin(), young.end(), [&](size_t i)
-                                   { return !roster[i].alive || StreamSimLevel(roster[i], now) > StreamYoungLevel; }),
-                    young.end());
+        young.erase(
+            std::remove_if(young.begin(), young.end(), [&](size_t i)
+                           { return !roster[i].alive || StreamSimLevel(roster[i], now, cap) > StreamYoungLevel; }),
+            young.end());
         for (size_t const i : young)
             stats.maxYoung = std::max(stats.maxYoung, ++census.young[StreamStartArea(roster[i].race)]);
 
         uint32_t const limit = settings.startAreaLimit;
-        StreamWait const wait =
-            StreamWaitFor(settings, census.total, resizeLeft > 0, StreamAnyRoom(cells, census, limit));
+        StreamWait const wait = StreamWaitFor(settings, census.total, resizeLeft > 0,
+                                              StreamHasRoom(cells, deathKnightCells, census, settings, wave));
         uint32_t const rate = StreamRate(settings, census.total);
         // The steady pace by the options alone (not by StreamRate, which is under test): past the opening
         bool const steadyPace = census.total >= settings.opening || settings.perHour >= 3600 / StreamOpeningSeconds;
@@ -1563,15 +1621,17 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
             continue;
         }
 
-        int32_t const pick = StreamPick(cells, census, limit);
-        if (pick < 0)
+        bool const areaRoom = StreamAnyRoom(cells, census, limit);
+        StreamChoice const choice = StreamChoose(cells, deathKnightCells, census, settings, wave);
+        if (choice.index < 0)
         {
             ++stats.silent;
             continue;
         }
 
-        StreamCell const& cell = cells[pick];
-        if (cell.cls == StreamDeathKnight ||
+        StreamCell const& cell = choice.deathKnight ? deathKnightCells[choice.index] : cells[choice.index];
+        if ((cell.cls == StreamDeathKnight) != choice.deathKnight ||
+            (choice.deathKnight && !settings.deathKnightPercent) ||
             std::none_of(pairs.begin(), pairs.end(), [&cell](StreamPair const& pair)
                          { return pair.race == cell.race && pair.cls == cell.cls && pair.team == cell.team; }))
             ++stats.badPicks;
@@ -1579,7 +1639,7 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
         if (census.total >= settings.ceiling)
             ++stats.overCeiling;
 
-        if (limit && census.young[StreamStartArea(cell.race)] >= limit)
+        if (!choice.deathKnight && limit && census.young[StreamStartArea(cell.race)] >= limit)
             ++stats.intoFullArea;
 
         StreamSimBot bot;
@@ -1587,8 +1647,29 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
         bot.cls = cell.cls;
         bot.born = now;
         bot.secondsPerLevel = speed();
+        if (choice.deathKnight)
+        {
+            // Made at level 55, half into it
+            bot.born = now - (StreamDeathKnightLevel - 0.5) * bot.secondsPerLevel;
+            if (!census.high || census.highDeathKnights * StreamDeathKnightParts >= census.high)
+                ++stats.overShare;
+
+            ++stats.deathKnightsMade;
+            stats.deathKnightsWhileFull += !areaRoom;
+        }
+
         add(bot);
-        ++census.young[StreamStartArea(cell.race)];
+        if (!choice.deathKnight)
+            ++census.young[StreamStartArea(cell.race)];
+
+        if (settings.deathKnightPercent)
+        {
+            ++wave.made;
+            wave.deathKnights += choice.deathKnight;
+            if (wave.deathKnights * 100 >= settings.deathKnightPercent * wave.made + 100)
+                ++stats.overWave;
+        }
+
         ++stats.created;
         quietSince = now;
         if (now < burstUntil && ++burstCount > 1)
@@ -1606,6 +1687,8 @@ inline StreamSimStats SimulateStream(StreamSimParams const& params)
     }
 
     stats.finalRoster = census.total;
+    stats.finalHigh = census.high;
+    stats.finalHighDeathKnights = census.highDeathKnights;
     return stats;
 }
 
@@ -1615,18 +1698,23 @@ inline std::string StreamSimText(StreamSimParams const& params)
     StreamSettings const& s = params.settings;
     return "seed=" + std::to_string(params.seed) + " perHour=" + std::to_string(s.perHour) +
            " opening=" + std::to_string(s.opening) + " limit=" + std::to_string(s.startAreaLimit) +
-           " ceiling=" + std::to_string(s.ceiling) + " seconds=" + std::to_string(params.seconds) + " tick=" +
-           std::to_string(params.tickMin) + "-" + std::to_string(params.tickMax) + " jumps=" +
-           std::to_string(params.jumpPermille) + "/" + std::to_string(params.jumpMax) +
+           " ceiling=" + std::to_string(s.ceiling) + " seconds=" + std::to_string(params.seconds) +
+           " tick=" + std::to_string(params.tickMin) + "-" + std::to_string(params.tickMax) +
+           " jumps=" + std::to_string(params.jumpPermille) + "/" + std::to_string(params.jumpMax) +
            " hoursPerLevel=" + std::to_string(params.hoursPerLevel) + " start=" + std::to_string(params.startRoster) +
            " remove=" + std::to_string(params.removePerHour) + " resize=" + std::to_string(params.resizePermille) +
-           "/" + std::to_string(params.resizeSeconds) + " stopAt=" + std::to_string(params.stopAt);
+           "/" + std::to_string(params.resizeSeconds) + " stopAt=" + std::to_string(params.stopAt) +
+           " deathKnightPercent=" + std::to_string(s.deathKnightPercent) + " cap=" + std::to_string(params.capLevel) +
+           " retire=" + std::to_string(params.retirePerHour);
 }
 
 // The stream's checks: the share table (GP.30), the picker, the waits and the pace, then random runs that search for
 // a counterexample to the invariants (never above the ceiling, never into a full area, at most PerHour + 1 in an hour
 // after the opening, no burst after a wait or a jump, a stop loses at most one bot, never silent while on with room,
-// only legal picks and no Death Knight). `seed` starts the random runs; "--full" runs more.
+// only legal picks), and GP20's Death Knights: their rule, their shares and their wave, the scenarios at a cap of 70
+// (their share from level 55 up converges, the start areas keep the rest of the inflow, nothing below the cap is
+// deleted, a due one comes with every start area full) and none while they may not be made. `seed` starts the random
+// runs; "--full" runs more.
 inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, uint32_t seed)
 {
     uint32_t checks = 0;
@@ -1659,7 +1747,7 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
         withinLimit &= cell.share <= StreamClassShareLimit * raceShares[cell.race] + 1e-9;
 
     check(within(sum, 1.0, 1e-9), "the shares add up to 1");
-    check(!deathKnight, "no Death Knight cell");
+    check(!deathKnight, "no Death Knight cell among the nine classes' shares");
     check(withinLimit, "every class at most 40 % of its race");
     bool racesEqual = raceShares.size() == 10;
     for (auto const& [race, share] : raceShares)
@@ -1712,6 +1800,92 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
     check(narrow.size() == 5 && within(narrow[0].share + narrow[1].share, 0.5, 1e-6) &&
               within(narrow[0].share, 0.25, 1e-3),
           "a race with two classes: its share met, each class its half");
+
+    // GP20: whether a Death Knight may be made; their own shares (teams equal, the races of a team equal)
+    check(DeathKnightMayBeMade(false, 2, 70, 55) && DeathKnightMayBeMade(false, 2, 55, 55) &&
+              !DeathKnightMayBeMade(true, 2, 80, 55) && !DeathKnightMayBeMade(false, 1, 70, 55) &&
+              !DeathKnightMayBeMade(false, 2, 54, 55),
+          "a Death Knight may be made with its switch on, Wrath and a cap of the heroic level or above; never with "
+          "the switch off");
+    std::vector<StreamCell> const deathKnightCells = StreamDeathKnightShares(pairs);
+    bool deathKnightsEqual = deathKnightCells.size() == 10;
+    for (StreamCell const& cell : deathKnightCells)
+        deathKnightsEqual &= cell.cls == StreamDeathKnight && within(cell.share, 0.1, 1e-9);
+
+    check(deathKnightsEqual, "ten Death Knight cells, one per race, each a tenth of the Death Knights");
+    std::vector<StreamCell> const hordeKnights = StreamDeathKnightShares(horde);
+    check(hordeKnights.size() == 5 && within(hordeKnights[0].share, 0.2, 1e-9),
+          "one team alone: five Death Knight cells of a fifth");
+    std::vector<StreamPair> nineClasses;
+    for (StreamPair const& pair : pairs)
+        if (pair.cls != StreamDeathKnight)
+            nineClasses.push_back(pair);
+
+    // Due: below a tenth of the bots of level 55 and up, within the wave's part; never without such bots or a cell
+    StreamCensus high;
+    high.high = 100;
+    high.highDeathKnights = 9;
+    StreamWave wave;
+    check(StreamDeathKnightDue(deathKnightCells, high, 25, wave) &&
+              !StreamDeathKnightDue(deathKnightCells, high, 0, wave) &&
+              !StreamDeathKnightDue(StreamDeathKnightShares(nineClasses), high, 25, wave),
+          "a Death Knight is due below a tenth; none with a part of 0 or no legal cell");
+    high.highDeathKnights = 10;
+    bool const atShare = StreamDeathKnightDue(deathKnightCells, high, 100, wave);
+    high.highDeathKnights = 0;
+    high.high = 0;
+    check(!atShare && !StreamDeathKnightDue(deathKnightCells, high, 100, wave),
+          "none is due at a tenth, nor without a bot of level 55 and up");
+    high.high = 100000;
+    uint32_t waveKnights = 0;
+    for (uint32_t n = 0; n < 100; ++n)
+    {
+        bool const due = StreamDeathKnightDue(deathKnightCells, high, 25, wave);
+        ++wave.made;
+        wave.deathKnights += due;
+        waveKnights += due;
+    }
+
+    check(waveKnights == 25, "a part of 25 %: 25 Death Knights in 100 creations, got " + std::to_string(waveKnights));
+    // Every start area full: a due Death Knight is still made (the limit does not apply), else the stream waits
+    StreamCensus allFull;
+    for (uint8_t const area : StreamStartAreas)
+        allFull.young[area] = 3;
+
+    allFull.high = 50;
+    StreamSettings fullSettings;
+    fullSettings.perHour = 60;
+    fullSettings.ceiling = 1000;
+    fullSettings.startAreaLimit = 3;
+    fullSettings.deathKnightPercent = 25;
+    StreamChoice const fullChoice = StreamChoose(cells, deathKnightCells, allFull, fullSettings, StreamWave());
+    bool const fullRoom = StreamHasRoom(cells, deathKnightCells, allFull, fullSettings, StreamWave());
+    fullSettings.deathKnightPercent = 0;
+    check(fullRoom && fullChoice.deathKnight && fullChoice.index >= 0 &&
+              StreamWaitFor(fullSettings, 50, false, fullRoom) == StreamWait::None &&
+              StreamChoose(cells, deathKnightCells, allFull, fullSettings, StreamWave()).index < 0 &&
+              !StreamHasRoom(cells, deathKnightCells, allFull, fullSettings, StreamWave()),
+          "every start area full: a due Death Knight is made; with the switch off the stream waits");
+    // The race: furthest below its share of the Death Knights
+    StreamCensus knights;
+    knights.cells[StreamCellKey(1, StreamDeathKnight)] = 5;
+    knights.deathKnights = 5;
+    for (uint32_t n = 0; n < 95; ++n)
+    {
+        int32_t const pick = StreamDeathKnightPick(deathKnightCells, knights);
+        ++knights.deathKnights;
+        ++knights.cells[StreamCellKey(deathKnightCells[pick].race, StreamDeathKnight)];
+    }
+
+    bool racesEven = true;
+    for (StreamCell const& cell : deathKnightCells)
+        racesEven &= knights.cells[StreamCellKey(cell.race, StreamDeathKnight)] == 10;
+
+    check(racesEven, "100 Death Knights from five Humans: ten of every race");
+    std::vector<StreamBot> const highRows = {{1, 6, 55}, {2, 1, 54}, {3, 2, 70}, {4, 6, 80}};
+    StreamCensus const highCount = StreamCount(highRows);
+    check(highCount.high == 3 && highCount.highDeathKnights == 2 && StreamCount(highRows, 71).high == 1,
+          "the census: the bots of the heroic level and up and their Death Knights");
 
     // Start areas: eight, gnomes with dwarves and trolls with orcs
     std::vector<uint8_t> areas;
@@ -1847,6 +2021,53 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
 
     check(stops == (full ? 200u : 40u), "a stop and start loses at most one bot");
 
+    // GP20's scenarios: Death Knights switched on at a cap of 70, the roster full and renewed by the retirement at the
+    // cap; the same with the switch off; and with crowded start areas
+    uint32_t const scenarios = full ? 8 : 3;
+    for (uint32_t i = 0; i < scenarios; ++i)
+    {
+        StreamSimParams params;
+        params.seed = seed + 104729 * i;
+        params.settings.perHour = 120;
+        params.settings.startAreaLimit = 30;
+        params.settings.ceiling = 800;
+        params.settings.deathKnightPercent = 25;
+        params.seconds = 12 * 3600;
+        params.hoursPerLevel = 0.1;
+        params.startRoster = 800;
+        params.deathKnightPct = 0;
+        params.capLevel = 70;
+        params.retirePerHour = 60;
+        StreamSimStats const on = SimulateStream(params);
+        std::string const inputs = StreamSimText(params);
+        double const share =
+            on.finalHigh ? static_cast<double>(on.finalHighDeathKnights) / static_cast<double>(on.finalHigh) : 0.0;
+        check(!on.overCeiling && !on.intoFullArea && !on.silent && !on.badPicks && !on.overShare && !on.overWave,
+              "cap 70, switch on: the invariants: " + inputs);
+        check(on.finalHigh >= 100 && within(share, 0.1, 0.02),
+              "cap 70, switch on: the Death Knights' share from level 55 up converges to a tenth, got " +
+                  std::to_string(on.finalHighDeathKnights) + " of " + std::to_string(on.finalHigh) + ": " + inputs);
+        check(on.deathKnightsMade && on.deathKnightsMade * 100 <= 25 * on.created + 100,
+              "cap 70, switch on: the start areas keep at least 75 % of the inflow (" +
+                  std::to_string(on.deathKnightsMade) + " Death Knights of " + std::to_string(on.created) +
+                  "): " + inputs);
+        check(!on.deletedBelowCap, "cap 70, switch on: no bot below the cap deleted: " + inputs);
+
+        params.settings.deathKnightPercent = 0;
+        StreamSimStats const off = SimulateStream(params);
+        check(!off.deathKnightsMade && !off.badPicks && !off.finalHighDeathKnights && off.created,
+              "cap 70, switch off: no Death Knight, the stream goes on: " + StreamSimText(params));
+
+        params.settings.deathKnightPercent = 25;
+        params.settings.startAreaLimit = 2;
+        params.hoursPerLevel = 0.5;
+        StreamSimStats const crowded = SimulateStream(params);
+        check(!crowded.intoFullArea && !crowded.silent && !crowded.overShare && !crowded.overWave &&
+                  crowded.deathKnightsWhileFull,
+              "crowded start areas: due Death Knights come while every area is full, no other bot does: " +
+                  StreamSimText(params));
+    }
+
     // Random runs searching for a counterexample to the invariants
     uint32_t const runs = full ? 400 : 60;
     for (uint32_t i = 0; i < runs; ++i)
@@ -1877,6 +2098,9 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
         params.resizePermille = next(2) ? next(5) : 0;
         params.resizeSeconds = 10 + next(600);
         params.stopAt = next(3) ? 0 : 1 + next(params.seconds);
+        params.settings.deathKnightPercent = next(2) ? next(101) : 0;
+        params.capLevel = next(3) ? 80 : 50 + next(31);
+        params.retirePerHour = next(2) ? next(200) : 0;
         StreamSimStats const stats = SimulateStream(params);
         std::string const inputs = StreamSimText(params);
         check(!stats.overCeiling, "above the ceiling " + std::to_string(stats.overCeiling) + "x: " + inputs);
@@ -1885,6 +2109,10 @@ inline uint32_t StreamSelftest(std::vector<std::string>& failures, bool full, ui
         check(!stats.bursts, "a burst after a wait or a jump " + std::to_string(stats.bursts) + "x: " + inputs);
         check(!stats.silent, "silent while on with room " + std::to_string(stats.silent) + "x: " + inputs);
         check(!stats.badPicks, "an illegal pick " + std::to_string(stats.badPicks) + "x: " + inputs);
+        check(!stats.overShare,
+              "a Death Knight at or above its share " + std::to_string(stats.overShare) + "x: " + inputs);
+        check(!stats.overWave,
+              "Death Knights above the wave's part " + std::to_string(stats.overWave) + "x: " + inputs);
     }
 
     return checks;
