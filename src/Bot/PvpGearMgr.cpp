@@ -266,6 +266,14 @@ bool IsStateDependent(InventoryResult result)
     }
 }
 
+// Whether the loadout takes a pick the equip probe answered. The probe refuses a second copy of a unique item the bot
+// already wears in the slot (its PvE gear), but the wear keeps that copy (DecideWear: Keep), so the pick stays and a
+// base loadout is not pushed to a higher step for it (GP47)
+bool TakesPick(uint32 pick, uint32 equipped, InventoryResult result)
+{
+    return pick == equipped || result == EQUIP_ERR_OK || IsStateDependent(result);
+}
+
 std::string Lower(std::string text)
 {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -961,7 +969,8 @@ PvpGearMgr::Pick PvpGearMgr::BestEquippable(Player* bot, StatsWeightCalculator& 
         // A check only: the probe item is deleted at once
         uint16 dest = 0;
         InventoryResult const result = bot->CanEquipNewItem(slot, dest, pick.Item->Entry, true);
-        if (result == EQUIP_ERR_OK || IsStateDependent(result))
+        Item const* const equipped = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (TakesPick(pick.Item->Entry, equipped ? equipped->GetEntry() : 0, result))
             return pick;
 
         LOG_DEBUG("playerbots", "PvP gear: {} cannot equip {} in the {} slot (error {}), trying the next",
@@ -2663,6 +2672,14 @@ bool PvpGearMgr::HandleSelftestCommand(ChatHandler* handler, char const* /*args*
     SelftestSteps(check);
     SelftestWear(check);
     SelftestBuy(check);
+
+    // GP47: the equip probe's refusal of a unique item the bot already wears in the slot keeps the pick
+    check(TakesPick(23264, 23264, EQUIP_ERR_CANT_CARRY_MORE_OF_THIS),
+          "probe: the base step's unique item the bot wears in the slot stays its pick");
+    check(!TakesPick(23264, 0, EQUIP_ERR_CANT_CARRY_MORE_OF_THIS),
+          "probe: a unique item the bot holds elsewhere is refused (the wear cannot make a second copy)");
+    check(!TakesPick(23264, 22886, EQUIP_ERR_CANT_EQUIP_SKILL), "probe: an item the bot cannot use is refused");
+    check(TakesPick(23264, 0, EQUIP_ERR_OK), "probe: an equippable item is taken");
 
     handler->PSendSysMessage("PvP gear selftest: {} checks, {} failed: {}", checks, failures,
                              failures ? "FAIL" : "PASS");
