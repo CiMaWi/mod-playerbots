@@ -7,6 +7,7 @@
 #include "RouteCheck.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -25,6 +27,7 @@
 #include "GameTime.h"
 #include "GridDefines.h"
 #include "Log.h"
+#include "MMapMgr.h"
 #include "Map.h"
 #include "MapMgr.h"
 #include "PathGenerator.h"
@@ -48,7 +51,9 @@ namespace
 using namespace RouteCheck;
 using Clock = std::chrono::steady_clock;
 
-constexpr std::chrono::milliseconds SLICE{20};  // world-thread time per slice; slices come at most every 50 ms
+constexpr std::chrono::milliseconds SLICE{20};     // world-thread time per slice; slices come at most every 50 ms
+constexpr std::uint32_t MAX_THREADS = 256;         // `pairs ... threads=N`: the most workers a job starts
+constexpr std::chrono::seconds PROGRESS_TOLD{30};  // a threaded job's progress line, at most this often
 constexpr std::uint32_t CONTINENTS[] = {0, 1, 530, 571};
 // The bots' polygons (PathGenerator::CreateFilter for a headless player, core v21): ground, steep ground and water;
 // no lava, slime or fatigue water. Every polygon the filter lets pass costs its length and water an entry (the corner
@@ -101,6 +106,12 @@ struct Job
     bool pairsMode{false};        // `route check pairs`: the listed point pairs instead of the graph's links
     std::vector<PairSpec> pairs;  // sorted by map
     std::size_t nextPair{0};
+    std::uint32_t threads{0};      // `pairs ... threads=N`: the job walks its pairs on N threads at once; 0: in slices
+    Clock::duration preload{};     // a threaded job's grid loading on the world thread
+    std::uint32_t workerGrids{0};  // grids the workers created themselves (a grid the preload missed; should be 0)
+    bool recheck{false};           // `pairs ... threads=N recheck`: each pair walked again on the world thread alone
+    std::uint32_t rechecked{0};
+    std::uint32_t recheckDiffers{0};  // pairs whose rows on one thread differ from the workers'
     bool probeWalk{false};  // `pairs ... probe`: each pair also walked by the bots' walk probe (RouteCheckProbe)
     std::unordered_set<std::uint32_t> offNodes;  // nodes of the map over OFFMESH_LIMIT yd from the mesh (or none)
     NodeLinkCounts nodeLinks;                    // per node key: its non-ok links by class
@@ -275,11 +286,12 @@ struct MeshAnswer
     bool steep{false};      // a polygon bots may not walk on lies within OFFMESH_LISTED
 };
 
-// The box reaches OFFMESH_LIMIT yd each way (horizontally), so a polygon within that distance is found
-MeshAnswer MeshDistance(Map* map, Vec const& at)
+// The box reaches OFFMESH_LIMIT yd each way (horizontally), so a polygon within that distance is found. own: the
+// caller's Detour query (a threaded job's worker's), else the map's
+MeshAnswer MeshDistance(Map* map, Vec const& at, dtNavMeshQuery const* own)
 {
     MMapData& mmap = map->GetMapCollisionData().GetMMapData();
-    dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+    dtNavMeshQuery const* query = own ? own : mmap.GetNavMeshQuery();
     float const point[3] = {at.y, at.z, at.x};
     float const extents[3] = {OFFMESH_LIMIT, 5.0f, OFFMESH_LIMIT};
     auto const nearest = [&](dtQueryFilter const& filter, dtPolyRef& ref)
@@ -316,7 +328,7 @@ void CheckNode(TravelGraph const& graph, std::uint32_t index)
     Map* map = job.probe->GetMap();
     EnsureGrids(map, node.x, node.x, node.y, node.y, 0);
     ++job.current.nodes;
-    MeshAnswer const answer = MeshDistance(map, At(node));
+    MeshAnswer const answer = MeshDistance(map, At(node), nullptr);
     if (answer.distance >= 0.0f && answer.distance <= OFFMESH_LISTED)
         return;
     ++job.current.offMesh;
@@ -334,11 +346,11 @@ void CheckNode(TravelGraph const& graph, std::uint32_t index)
 // The hazard areas an answer's path walks on (`areas=all`), read at its points and the middle of each leg: the nearest
 // polygon bots may use within a yard sideways and 4 yd up or down is lava, slime or fatigue water, and no plain polygon
 // (ground, water, steep ground) lies within HAZARD_PLAIN yd of the point, so a bank that borders a hazard does not
-// count. The end of a hop was copied in and is skipped
-std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop)
+// count. The end of a hop was copied in and is skipped. own: the caller's Detour query, else the map's
+std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop, dtNavMeshQuery const* own)
 {
     MMapData& mmap = map->GetMapCollisionData().GetMMapData();
-    dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+    dtNavMeshQuery const* query = own ? own : mmap.GetNavMeshQuery();
     if (!query)
         return 0;
     dtQueryFilter walk;
@@ -378,11 +390,23 @@ std::uint32_t AreasUnder(Map* map, Movement::PointsArray const& points, bool hop
     return areas;
 }
 
+// Who asks the engine: the check's path owner and the Detour query its searches use. Null: the map's own, which
+// serves the world thread alone; each worker of a threaded pairs job has its own on the same mesh (Detour gives a
+// query no thread promise)
+struct Searcher
+{
+    Probe const* probe{nullptr};
+    dtNavMeshQuery const* query{nullptr};
+};
+
 // One engine answer as a bot's MovePoint asks it: smooth path, no forced destination; the bots' polygons. The
 // points are copied only for a trace
-WalkAnswer Ask(Probe const* probe, Vec const& at, Vec const& target, bool keepPoints)
+WalkAnswer Ask(Searcher const& searcher, Vec const& at, Vec const& target, bool keepPoints)
 {
+    Probe const* probe = searcher.probe;
     PathGenerator path(probe);
+    if (searcher.query)
+        path.SetNavMeshQuery(searcher.query);
     path.SetExcludeFlags(BotExcludeFlags());
     WalkAnswer answer;
     answer.result = path.CalculatePath(at.x, at.y, at.z, target.x, target.y, target.z, false);
@@ -403,7 +427,7 @@ WalkAnswer Ask(Probe const* probe, Vec const& at, Vec const& target, bool keepPo
     G3D::Vector3 const& actual = path.GetActualEndPosition();
     answer.actualEnd = {actual.x, actual.y, actual.z};
     if (job.options.areasAll)
-        answer.areas = AreasUnder(probe->GetMap(), points, IsHop(answer));
+        answer.areas = AreasUnder(probe->GetMap(), points, IsHop(answer), searcher.query);
     // The water level (G35, G53), as a swimming unit's UpdateAllowedPositionZ finds it
     LiftToWater(answer,
                 [probe](Vec const& point)
@@ -441,11 +465,11 @@ FollowWay FollowRows(TravelGraph const& graph, std::uint32_t from, std::uint32_t
 // The walk a bot makes between the way's ends, as its movement asks the engine: node to node (RouteCheckRules.h
 // Walk), or under `mode=follow` (rows given) the follower's walk. The points it passes go to
 // trace when given
-WalkResult WalkDirection(Probe const* probe, std::vector<Vec> const& way, FollowWay const* rows,
+WalkResult WalkDirection(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const* rows,
                          std::mt19937& generator, std::vector<Vec>* trace)
 {
-    auto const ask = [probe, trace](Vec const& at, Vec const& target)
-    { return Ask(probe, at, target, trace != nullptr); };
+    auto const ask = [&searcher, trace](Vec const& at, Vec const& target)
+    { return Ask(searcher, at, target, trace != nullptr); };
     if (rows)
         return WalkFollow(way.front(), way.back(), rows->points, rows->reversed, ask, trace);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
@@ -464,19 +488,20 @@ struct Both
 
 // The way's first and last points are the link's ends; the reverse walks it backwards and is walked only when the
 // forward walk is neither ok nor capped. The cone's samples come from a generator seeded by the key, so a run repeats.
-// fwdRows, revRows: `mode=follow`'s stored points each way, else null
-Both ProbeBoth(Probe const* probe, std::vector<Vec> const& way, FollowWay const* fwdRows, FollowWay const* revRows,
-               bool fromOff, bool toOff, std::string const& key, bool wantPaths)
+// fwdRows, revRows: `mode=follow`'s stored points each way, else null. The generator is the walk's alone, so a
+// threaded job's worker that takes the pair does not change its answer
+Both ProbeBoth(Searcher const& searcher, std::vector<Vec> const& way, FollowWay const* fwdRows,
+               FollowWay const* revRows, bool fromOff, bool toOff, std::string const& key, bool wantPaths)
 {
     Both both;
     std::mt19937 generator(static_cast<std::uint32_t>(std::hash<std::string>{}(key)));
-    both.fwd = WalkDirection(probe, way, fwdRows, generator, wantPaths ? &both.fwdPath : nullptr);
+    both.fwd = WalkDirection(searcher, way, fwdRows, generator, wantPaths ? &both.fwdPath : nullptr);
     Direction const forward = DirectionOf(both.fwd);
     both.revAsked = forward != Direction::Ok && forward != Direction::Capped;
     if (both.revAsked)
     {
         std::vector<Vec> const back(way.rbegin(), way.rend());
-        both.rev = WalkDirection(probe, back, revRows, generator, wantPaths ? &both.revPath : nullptr);
+        both.rev = WalkDirection(searcher, back, revRows, generator, wantPaths ? &both.revPath : nullptr);
     }
     both.verdict = ClassifyLink(both.fwd, both.revAsked ? &both.rev : nullptr, way.front(), way.back(), fromOff, toOff);
     return both;
@@ -525,8 +550,9 @@ void CheckLink(TravelGraph const& graph, std::uint32_t index)
     dtNavMesh const* navMesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
     bool const startTile = TileLoaded(navMesh, At(from));
     bool const endTile = TileLoaded(navMesh, At(to));
-    Both const both = ProbeBoth(job.probe.get(), way, follow ? &fwdRows : nullptr, follow ? &revRows : nullptr,
-                                job.offNodes.count(link.from) != 0, job.offNodes.count(link.to) != 0, key, false);
+    Both const both =
+        ProbeBoth(Searcher{job.probe.get(), nullptr}, way, follow ? &fwdRows : nullptr, follow ? &revRows : nullptr,
+                  job.offNodes.count(link.from) != 0, job.offNodes.count(link.to) != 0, key, false);
     ++job.current.byClass[static_cast<int>(both.verdict.verdict)];
     if (both.verdict.verdict == Verdict::Ok)
     {
@@ -543,12 +569,20 @@ void CheckLink(TravelGraph const& graph, std::uint32_t index)
     CountNodeLink(job.nodeLinks, both.verdict.verdict, fromKey, toKey);
 }
 
-// A pair of points: a link without a stored link; the points each walk passed are written beside the class
-void CheckPair(PairSpec const& pair)
+// One pair's answer: its rows and what it adds to its map's counts
+struct PairResult
 {
-    Map* map = job.probe->GetMap();
-    EnsureGrids(map, std::min(pair.from.x, pair.to.x), std::max(pair.from.x, pair.to.x),
-                std::min(pair.from.y, pair.to.y), std::max(pair.from.y, pair.to.y), 1);
+    std::vector<std::string> rows;
+    Verdict verdict{Verdict::Ok};
+    bool chained{false};
+};
+
+// A pair of points: a link without a stored link; the points each walk passed are written beside the class. It
+// reads the job's options and writes nothing shared, so the workers of a threaded job walk pairs side by side; the
+// grids around the pair must exist (EnsureGrids)
+PairResult WalkPair(Searcher const& searcher, PairSpec const& pair)
+{
+    Map* map = searcher.probe->GetMap();
     dtNavMesh const* navMesh = map->GetMapCollisionData().GetMMapData().GetNavMesh();
     bool const notile = !TileLoaded(navMesh, pair.from) || !TileLoaded(navMesh, pair.to);
     std::string const key = PairKey(NodeKey(pair.mapId, pair.from.x, pair.from.y, pair.from.z),
@@ -556,25 +590,191 @@ void CheckPair(PairSpec const& pair)
     // `mode=follow`: a pair has no stored points, so the follower walks it node to node
     FollowWay const nodes;
     bool const follow = job.options.mode == WalkMode::Follow;
-    Both const both = ProbeBoth(job.probe.get(), {pair.from, pair.to}, follow ? &nodes : nullptr,
-                                follow ? &nodes : nullptr, IsOffMesh(MeshDistance(map, pair.from).distance),
-                                IsOffMesh(MeshDistance(map, pair.to).distance), key, true);
-    ++job.current.links;
-    ++job.current.byClass[static_cast<int>(both.verdict.verdict)];
-    if (both.verdict.verdict == Verdict::Ok && both.fwd.moves > 1)
-        ++job.current.chained;
-    job.rows.push_back(
+    Both const both = ProbeBoth(searcher, {pair.from, pair.to}, follow ? &nodes : nullptr, follow ? &nodes : nullptr,
+                                IsOffMesh(MeshDistance(map, pair.from, searcher.query).distance),
+                                IsOffMesh(MeshDistance(map, pair.to, searcher.query).distance), key, true);
+    PairResult result;
+    result.verdict = both.verdict.verdict;
+    result.chained = both.verdict.verdict == Verdict::Ok && both.fwd.moves > 1;
+    result.rows.push_back(
         Line("pair.class", key, LinkValue(both.verdict, both.fwd, both.revAsked ? &both.rev : nullptr, notile)));
-    job.rows.push_back(Line("pair.path.fwd", key, PathValue(both.fwdPath)));
+    result.rows.push_back(Line("pair.path.fwd", key, PathValue(both.fwdPath)));
     if (both.revAsked)
-        job.rows.push_back(Line("pair.path.rev", key, PathValue(both.revPath)));
+        result.rows.push_back(Line("pair.path.rev", key, PathValue(both.revPath)));
     if (!job.probeWalk)
-        return;
+        return result;
     RouteCheckProbe::Filter const filter{BotIncludeFlags(), BotExcludeFlags()};
-    job.rows.push_back(Line("pair.probe", key,
-                            RouteCheckProbe::PairValue(job.probe.get(), {pair.from.x, pair.from.y, pair.from.z},
-                                                       {pair.to.x, pair.to.y, pair.to.z}, filter,
-                                                       RouteCheckProbe::ArriveYards(pair.label))));
+    result.rows.push_back(Line("pair.probe", key,
+                               RouteCheckProbe::PairValue(searcher.probe, {pair.from.x, pair.from.y, pair.from.z},
+                                                          {pair.to.x, pair.to.y, pair.to.z}, filter,
+                                                          RouteCheckProbe::ArriveYards(pair.label), searcher.query)));
+    return result;
+}
+
+// A pair's answer into its map's counts and the report's rows
+void TakePair(PairResult&& result)
+{
+    ++job.current.links;
+    ++job.current.byClass[static_cast<int>(result.verdict)];
+    if (result.chained)
+        ++job.current.chained;
+    for (std::string& row : result.rows)
+        job.rows.push_back(std::move(row));
+}
+
+// The grids around a pair (a slice's pair; a threaded job's preload)
+void EnsurePairGrids(Map* map, PairSpec const& pair)
+{
+    EnsureGrids(map, std::min(pair.from.x, pair.to.x), std::max(pair.from.x, pair.to.x),
+                std::min(pair.from.y, pair.to.y), std::max(pair.from.y, pair.to.y), 1);
+}
+
+void CheckPair(PairSpec const& pair)
+{
+    EnsurePairGrids(job.probe->GetMap(), pair);
+    TakePair(WalkPair(Searcher{job.probe.get(), nullptr}, pair));
+}
+
+// `pairs ... threads=N` (pathing PA.44 item 2): the pairs of one map, job.pairs[begin, end), walked on N threads while
+// the world thread waits, so no map update, grid unload or game-object change runs beside them. First, on the world
+// thread, every grid the walks can read is created (terrain, vmap tile): the grids round each pair, as a slice makes
+// them, and the grid of every tile of the map's mesh, as a corner path may lead anywhere on the whole mesh
+// (MMapMgr::LoadWholeMesh) and its points are put on the ground there; a worker that found a grid missing would
+// create it beside readers of the vmap tree. Each worker has its own Detour query; the mesh, its tables, terrain,
+// vmaps and the DBCs are read only. Answers go to the pair's own place and are taken in the input order, so the report
+// does not depend on the thread count. While the workers make progress the world thread counts its loop on (the
+// freeze detector's MaxCoreStuckTime watches that counter): a stuck worker still trips it.
+void WalkMapThreaded(std::size_t begin, std::size_t end)
+{
+    Map* map = job.probe->GetMap();
+    MMapData& mmap = map->GetMapCollisionData().GetMMapData();
+    Clock::time_point const loadStart = Clock::now();
+    for (std::size_t i = begin; i < end; ++i)
+        EnsurePairGrids(map, job.pairs[i]);
+    if (MMAP::MeshTables const* tables = mmap.GetMeshTables())
+    {
+        for (std::uint32_t gx = 0; gx < MAX_NUMBER_OF_GRIDS; ++gx)
+        {
+            for (std::uint32_t gy = 0; gy < MAX_NUMBER_OF_GRIDS; ++gy)
+            {
+                GridCoord const grid(gx, gy);
+                if (!tables->HasTile(gx, gy) || map->IsGridCreated(grid))
+                    continue;
+                map->GetGridTerrainData(grid);
+                ++job.gridsCreated;
+            }
+        }
+    }
+    // The map's own query is made on first use (PathGenerator's constructor asks for it): made here, not by a worker
+    mmap.GetNavMeshQuery();
+    // The game-object floors (DynamicMapTree, the transports' and doors' models) rebuild their tree on the first
+    // lookup after a change (BIHWrap::balance), which a map update does on its own thread: a map the job has just
+    // created has had none. Built here, a worker's lookup only reads it; no map update runs until the job ends
+    map->GetMapCollisionData().GetDynamicTree().balance();
+    job.preload += Clock::now() - loadStart;
+
+    std::size_t const count = end - begin;
+    dtNavMesh const* navMesh = mmap.GetNavMesh();
+    std::vector<MMAP::ManagedNavMeshQuery> queries;
+    for (std::uint32_t t = 0; navMesh && t < std::min<std::size_t>(job.threads, count); ++t)
+    {
+        queries.push_back(MMAP::MMapMgr::CreateNavMeshQuery(navMesh));
+        if (!queries.back())
+        {
+            queries.clear();  // no query of its own: the map's, on the world thread alone
+            break;
+        }
+    }
+    std::uint32_t const gridsBefore = map->GetCreatedGridsCount();
+    std::vector<PairResult> results(count);
+    Probe const* probe = job.probe.get();
+    if (queries.empty())
+    {
+        for (std::size_t i = 0; i < count; ++i)
+            results[i] = WalkPair(Searcher{probe, nullptr}, job.pairs[begin + i]);
+    }
+    else
+    {
+        std::atomic<std::size_t> next{0};
+        std::atomic<std::size_t> done{0};
+        std::vector<std::thread> workers;
+        for (MMAP::ManagedNavMeshQuery const& query : queries)
+        {
+            workers.emplace_back(
+                [&, own = query.get()]()
+                {
+                    Searcher const searcher{probe, own};
+                    for (std::size_t i = next.fetch_add(1); i < count; i = next.fetch_add(1))
+                    {
+                        results[i] = WalkPair(searcher, job.pairs[begin + i]);
+                        done.fetch_add(1, std::memory_order_release);
+                    }
+                });
+        }
+        std::size_t seen = 0;
+        Clock::time_point told = Clock::now();
+        while (seen < count)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::size_t const now = done.load(std::memory_order_acquire);
+            if (now != seen)
+                ++World::m_worldLoopCounter;
+            seen = now;
+            if (Clock::now() - told >= PROGRESS_TOLD)
+            {
+                told = Clock::now();
+                LOG_INFO("playerbots", "ROUTE check pairs: map {}, {} of {} pairs on {} threads; {:.1f} s elapsed",
+                         job.current.mapId, seen, count, workers.size(), Seconds(told - job.started));
+            }
+        }
+        for (std::thread& worker : workers)
+            worker.join();
+    }
+    job.workerGrids += map->GetCreatedGridsCount() - gridsBefore;
+    // `recheck` (the proof of PA.44 item 2): every pair walked again on the world thread with the map's own query, as a
+    // slice walks it, in the same frozen world (transports and elevators move between two jobs, and their floors with
+    // them); a pair whose rows differ is told
+    for (std::size_t i = 0; job.recheck && i < count; ++i)
+    {
+        PairResult const again = WalkPair(Searcher{probe, nullptr}, job.pairs[begin + i]);
+        ++World::m_worldLoopCounter;
+        ++job.rechecked;
+        if (again.rows == results[i].rows && again.verdict == results[i].verdict && again.chained == results[i].chained)
+            continue;
+        if (job.recheckDiffers++ < 10)
+            LOG_ERROR("playerbots", "ROUTE check pairs: recheck: on one thread {} differs from the workers' {}",
+                      again.rows.empty() ? std::string("-") : again.rows.front(),
+                      results[i].rows.empty() ? std::string("-") : results[i].rows.front());
+    }
+    for (PairResult& result : results)
+        TakePair(std::move(result));
+    job.nextPair = end;
+}
+
+// The whole threaded job, map by map, on the world thread (it blocks until the last map's workers are done)
+void RunThreaded(TravelGraph const& graph)
+{
+    Clock::time_point const start = Clock::now();
+    while (!job.stop && job.mapIndex < job.maps.size())
+    {
+        std::size_t end = job.nextPair;
+        while (end < job.pairs.size() && job.pairs[end].mapId == job.maps[job.mapIndex])
+            ++end;
+        BeginMap(graph);
+        if (job.probe)
+            WalkMapThreaded(job.nextPair, end);
+        job.nextPair = end;
+        EndMap();
+    }
+    job.busy += Clock::now() - start;
+    ++job.slices;
+    job.notes.push_back(
+        Acore::StringFormat("{} threads: {:.1f} s loading grids on the world thread, {} grids "
+                            "created by the workers",
+                            job.threads, Seconds(job.preload), job.workerGrids));
+    if (job.recheck)
+        job.notes.push_back(Acore::StringFormat("recheck: {} pairs walked again on the world thread alone, {} differ",
+                                                job.rechecked, job.recheckDiffers));
 }
 
 // One unit of work; true when the job has nothing left
@@ -673,7 +873,8 @@ void Finish(TravelGraph const& graph)
                 << "MMAP_VERSION " << MMAP_VERSION << "); over water the walk keeps the water level\n";
         out << "# navmesh: " << sWorld->GetDataPath() << "mmaps\n";
         out << "# " << (job.stop ? "stopped" : "complete") << (job.limit ? ", first links only" : "") << ", "
-            << Acore::StringFormat("{:.1f}", elapsed) << " s\n";
+            << Acore::StringFormat("{:.1f}", elapsed) << " s"
+            << (job.threads ? Acore::StringFormat(", {} threads", job.threads) : std::string()) << "\n";
         for (std::string const& line : ReportLines(job.done, std::move(job.rows)))
             out << line << "\n";
     }
@@ -698,6 +899,12 @@ public:
         if (!job.running)
             return true;
         TravelGraph const& graph = TravelGraph::Instance();
+        if (job.pairsMode && job.threads)
+        {
+            RunThreaded(graph);
+            Finish(graph);
+            return true;
+        }
         Clock::time_point const sliceStart = Clock::now();
         bool finished = false;
         while (!finished && Clock::now() - sliceStart < SLICE)
@@ -891,6 +1098,31 @@ bool RouteCheck::HandlePairsCommand(ChatHandler* handler, char const* args)
         path.erase(path.rfind("probe"), 5);
         words.erase(probeWord);
     }
+    // `threads=N` (pathing PA.44 item 2): the pairs walked on N threads while the world thread waits (RunThreaded)
+    std::uint32_t threads = 0;
+    auto const threadsWord = std::find_if(words.begin(), words.end(),
+                                          [](std::string const& word) { return word.rfind("threads=", 0) == 0; });
+    if (threadsWord != words.end())
+    {
+        char* end = nullptr;
+        unsigned long const count = std::strtoul(threadsWord->c_str() + 8, &end, 10);
+        if (!end || *end || count < 1 || count > MAX_THREADS)
+        {
+            handler->SendErrorMessage("ROUTE check pairs: {}: use threads=1..{}", *threadsWord, MAX_THREADS);
+            return false;
+        }
+        threads = static_cast<std::uint32_t>(count);
+        path.erase(path.rfind(*threadsWord), threadsWord->size());
+        words.erase(threadsWord);
+    }
+    // `recheck` with threads=N: each pair walked again on the world thread, its rows compared (WalkMapThreaded)
+    auto const recheckWord = std::find(words.begin(), words.end(), "recheck");
+    bool const recheck = threads && recheckWord != words.end() && words.size() > 1;
+    if (recheck)
+    {
+        path.erase(path.rfind("recheck"), 7);
+        words.erase(recheckWord);
+    }
     while (!path.empty() && path.back() == ' ')
         path.pop_back();
     if (HandleStatusStop(handler, words))
@@ -943,8 +1175,12 @@ bool RouteCheck::HandlePairsCommand(ChatHandler* handler, char const* args)
     job.pairsMode = true;
     job.probeWalk = probeWalk;
     job.options = options;
+    job.threads = threads;
+    job.recheck = recheck;
     std::size_t const count = pairs.size();
     job.pairs = std::move(pairs);
     return StartJob(handler, maps,
-                    " [" + options.Name() + "]" + Acore::StringFormat(", {} pairs, {} lines skipped", count, skipped));
+                    " [" + options.Name() + "]" + Acore::StringFormat(", {} pairs, {} lines skipped", count, skipped) +
+                        (threads ? Acore::StringFormat(", on {} threads (the world thread waits for them)", threads)
+                                 : std::string()));
 }

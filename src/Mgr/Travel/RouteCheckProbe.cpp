@@ -20,11 +20,14 @@
 namespace
 {
 // The probe's one search, as NewRpgTravelWalk.cpp's AskTravelPath asks it for a bot (forceDest off), with the check's
-// filter on the check's path owner
+// filter on the check's path owner; query: the caller's own Detour query, else the map's
 TravelWalk::StepAnswer AskPath(WorldObject const* owner, RouteCheckProbe::Filter const& filter,
-                               TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end)
+                               TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end,
+                               dtNavMeshQuery const* query)
 {
     PathGenerator path(owner);
+    if (query)
+        path.SetNavMeshQuery(query);
     path.SetExcludeFlags(filter.exclude);
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
@@ -55,12 +58,13 @@ float RouteCheckProbe::ArriveYards(std::string const& label)
 }
 
 std::string RouteCheckProbe::PairValue(WorldObject const* owner, TravelWalk::ProbePoint const& from,
-                                       TravelWalk::ProbePoint const& to, Filter const& filter, float arriveYards)
+                                       TravelWalk::ProbePoint const& to, Filter const& filter, float arriveYards,
+                                       dtNavMeshQuery const* query)
 {
     TravelWalk::StepAnswer last;
     auto const step = [&](TravelWalk::ProbePoint const& start, TravelWalk::ProbePoint const& end)
     {
-        last = AskPath(owner, filter, start, end);
+        last = AskPath(owner, filter, start, end, query);
         return last;
     };
     auto const started = std::chrono::steady_clock::now();
