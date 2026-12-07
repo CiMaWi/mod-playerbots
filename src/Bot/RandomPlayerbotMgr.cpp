@@ -2574,6 +2574,15 @@ void GrantDeathKnightStart(Player* bot)
         }
 
         bot->learnQuestRewardedSpells(quest);
+        // learnQuestRewardedSpells leaves out a spell that teaches a trade skill (the core's guard against adding
+        // profession specialties again at login); the chain's Runeforging is one: taught here, as the reward's cast
+        // does it for a player
+        if (SpellInfo const* reward = sSpellMgr->GetSpellInfo(static_cast<uint32>(quest->GetRewSpellCast())))
+            for (SpellEffectInfo const& effect : reward->Effects)
+                if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell &&
+                    !bot->HasSpell(effect.TriggerSpell))
+                    bot->learnSpell(effect.TriggerSpell);
+
         bot->RewardReputation(quest);
         bot->SetRewardedQuest(questId);
     }
