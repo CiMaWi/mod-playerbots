@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
@@ -1095,8 +1096,14 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
     }
 }
 
-// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function; true today
-constexpr bool MayLearn(std::uint32_t) { return true; }
+// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function. False for the
+// spells the server's tier locks (ContentLocks.h, GP41); without global progression the set is empty. Planner workers
+// ask it in loops: the set is taken once (it is immutable from its first read on)
+inline bool MayLearn(std::uint32_t spell)
+{
+    static ContentLocks::LockSet const& locks = ContentLocks::Current();
+    return locks.SpellOpen(spell);
+}
 
 inline void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates)
 {
@@ -1560,6 +1567,16 @@ constexpr bool TameTargetSpawns(std::uint32_t spawns) { return spawns >= TAME_MI
 // stop found none to cast at): the index counts and places only standing spawns, and the stop's search skips a
 // patrolling beast. The core's MovementGeneratorType WAYPOINT_MOTION_TYPE (PlannerUpkeep.cpp asserts it)
 constexpr std::uint8_t MOVEMENT_WAYPOINT = 2;
+
+// A spawn in a place the server's tier keeps closed is no tame target (GP43), by the one rule of every place a bot may
+// choose (LockSet::PlaceOpen); asked before the spawns are counted, so only open spawns make a target. zoneOf is asked
+// only on a map with a closed zone. The empty set keeps every spawn
+template <class ZoneOf>
+bool TameSpawnOpen(Planner::TameableSpawn const& spawn, ContentLocks::LockSet const& locks, ZoneOf const& zoneOf)
+{
+    std::uint32_t const zone = locks.HasClosedZones(spawn.map) ? zoneOf(spawn) : 0;
+    return locks.PlaceOpen(spawn.map, zone, spawn.x, spawn.y);
+}
 
 constexpr bool TameSpawnStands(std::uint8_t movementType) { return movementType != MOVEMENT_WAYPOINT; }
 

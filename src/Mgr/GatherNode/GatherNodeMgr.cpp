@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameObject.h"
@@ -209,6 +210,8 @@ void GatherNodeMgr::Load()
     double shares = 0.0;
     uint32 guarded = 0;
     double mobLevels = 0.0;
+    uint32 closed = 0;
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
     std::unordered_map<uint64, std::vector<Hostile>> const hostiles = HostilesByCell();
 
     // Loot ids with at least one freely lootable row. Quest-gated
@@ -254,6 +257,18 @@ void GatherNodeMgr::Load()
         if (!openLootIds.contains(goInfo->GetLootId()))
             continue;
 
+        auto zoneItr = dbZoneIds.find(spawnId);
+        uint32 zoneId = zoneItr != dbZoneIds.end()
+                            ? zoneItr->second
+                            : sMapMgr->GetZoneId(PHASEMASK_NORMAL, goData.mapid, goData.posX, goData.posY, goData.posZ);
+        // GP43: a spawn in a place the tier keeps closed is no node, so no circuit, pass-by or recipe node row
+        // leads a bot there (one standing in the closed place too)
+        if (!locks.PlaceOpen(goData.mapid, zoneId, goData.posX, goData.posY))
+        {
+            ++closed;
+            continue;
+        }
+
         GatherNodeSpawn node;
         node.spawnId = spawnId;
         node.pos = WorldPosition(goData.mapid, goData.posX, goData.posY, goData.posZ);
@@ -265,10 +280,6 @@ void GatherNodeMgr::Load()
         node.share = Gather::PoolShare(chain);
         pooled += chain.empty() ? 0 : 1;
         shares += node.share;
-        auto zoneItr = dbZoneIds.find(spawnId);
-        uint32 zoneId = zoneItr != dbZoneIds.end()
-                            ? zoneItr->second
-                            : sMapMgr->GetZoneId(PHASEMASK_NORMAL, goData.mapid, goData.posX, goData.posY, goData.posZ);
         guarded += FillRisk(node, hostiles) ? 1 : 0;
         _nodes[goData.mapid][zoneId].push_back(std::move(node));
         ++count;
@@ -311,6 +322,9 @@ void GatherNodeMgr::Load()
              "level {:.1f}) in {} ms",
              count, pooled, count ? shares / count : 0.0, guarded, count ? mobLevels / count : 0.0,
              GetMSTimeDiffToNow(oldMSTime));
+    if (!locks.Empty())
+        LOG_INFO("server.loading", "Gather node index: tier {}: left out {} spawns in closed places", locks.tier,
+                 closed);
 }
 
 bool GatherNodeMgr::IsUsable(PlayerbotAI* botAI, Player* bot, GatherNodeSpawn const& node)

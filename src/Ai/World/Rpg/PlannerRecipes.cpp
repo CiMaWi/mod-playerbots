@@ -689,6 +689,13 @@ void StartRecipeIndex()
 
     auto const gatherStart = std::chrono::steady_clock::now();
     auto input = std::make_shared<Recipes::Gather>(GatherRecipes());
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    Recipes::LockedLeftOut const locked = Recipes::LeaveOutLocked(*input, locks);
+    if (locked.Any())
+        LOG_INFO("server.loading",
+                 "Recipe index: tier {}: left out for locked spells {} skill line abilities, {} spells, {} trainer "
+                 "rows, {} recipe items",
+                 locks.tier, locked.abilities, locked.spells, locked.trainers, locked.recipeItems);
     uint32 const gatherMs = RecipeMsSince(gatherStart);
     gatherMsValue.store(gatherMs);
     LOG_INFO("server.loading",
@@ -698,14 +705,15 @@ void StartRecipeIndex()
              input->processes.size(), input->items.size(), gatherMs, Recipes::RatesText(input->rates));
     auto const creatureStart = std::chrono::steady_clock::now();
     dropWorld = std::make_shared<Recipes::DropWorld>(GatherDropWorld());
+    std::size_t const closedSpawns = Recipes::LeaveOutClosed(*dropWorld, locks);
     dropLoot = std::make_shared<DropLoot>(DropLoot{LoadLootTable("creature_loot_template"),
                                                    LoadLootTable("skinning_loot_template"),
                                                    LoadLootTable("reference_loot_template")});
     LOG_INFO(
         "server.loading",
         "Recipe index: gathered {} creature kinds with loot and {} of their spawns ({} instance maps, left out by the "
-        "drop build) for the drop rows in {} ms",
-        dropWorld->creatures.size(), dropWorld->spawns.size(), dropWorld->instanceMaps.size(),
+        "drop build; {} spawns in closed places left out) for the drop rows in {} ms",
+        dropWorld->creatures.size(), dropWorld->spawns.size(), dropWorld->instanceMaps.size(), closedSpawns,
         RecipeMsSince(creatureStart));
 
     bool const posted = Pool().Post(

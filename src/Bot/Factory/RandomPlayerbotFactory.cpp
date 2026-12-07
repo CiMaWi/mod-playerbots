@@ -16,6 +16,7 @@
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
+#include "ContentLocks.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
@@ -1106,7 +1107,8 @@ bool RandomPlayerbotFactory::IsEligibleForBotArenaTeam(Player* bot)
             return false;
     }
 
-    return true;
+    return ContentLocks::ArenaTeamAllowed(ContentLocks::Current(), bot->GetLevel(), bot->getClass(),
+                                          sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
 }
 
 bool RandomPlayerbotFactory::SameArenaBracket(uint8 level, uint8 otherLevel)
@@ -1122,9 +1124,6 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
         return;
 
     if (sPlayerbotAIConfig.DeleteRandomBotArenaTeams)
-        return;
-
-    if (bot->GetLevel() < 70)
         return;
 
     for (uint8 arenaSlot = ARENA_SLOT_2v2; arenaSlot <= ARENA_SLOT_5v5; ++arenaSlot)

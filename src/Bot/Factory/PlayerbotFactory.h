@@ -72,8 +72,17 @@ public:
 
     static uint32 tradeSkills[];
     static float CalculateEnchantScore(uint32 enchant_id, Player* bot);
+    // The talents of the bot's spec, which it returns: a creation draws it, a random bot's level-up follows its stored
+    // spec (GP45); a random bot's draw or change is stored as "specNo"
     uint32 InitTalentsTree(bool incremental = false, bool use_template = true, bool reset = false);
     static void InitTalentsBySpecNo(Player* bot, int specNo, bool reset);
+    // The premade link spec specNo of the class follows at a level under the server's cap (TalentEraRules::LinkLevel),
+    // empty when it has none: the one link creation, level-up and the era reset learn (global progression GP45)
+    static std::vector<std::vector<uint32>> const& CapLink(uint32 cls, uint32 specNo, uint32 level);
+    // The tab that link spends most in (its first step's), -1 without a link
+    static int32 CapLinkTree(uint32 cls, uint32 specNo, uint32 level);
+    // The era reset at a login under a raised cap (GP45): true when a talent group had points to reset
+    bool RelearnForCap(uint32 storedSpecNo);
     static void InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink, bool reset);
     void InitAvailableSpells();
     static bool IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer const* trainer,
@@ -181,7 +190,8 @@ private:
     void ClearSpells();
     void ClearSkills();
     void InitTalents(uint32 specNo);
-    void InitTalentsByTemplate(uint32 specNo);
+    static void LearnCapLink(Player* bot, uint32 specNo);
+    static uint32 SpecNoOfTree(Player* bot);
     void InitQuests(std::list<uint32>& questMap, bool withRewardItem = true);
     void ClearInventory();
     void ClearAllItems();

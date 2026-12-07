@@ -13,11 +13,13 @@
 // for a level-60 bot from the Blasted Lands or Stormwind Harbor to a closed continent.
 // Usage: travel-graph-selftest [module root] [graph dir] (defaults: the current directory, the shipped graph)
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <iostream>
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "ContentLocks.h"
@@ -540,6 +542,76 @@ std::uint32_t LockBuilderChecks(std::vector<std::string>& failures)
     return checks;
 }
 
+// GP41: tier 2's closed area, the land behind the Gate of Ahn'Qiraj (a box of Kalimdor south of the gate, as the
+// module fills it). A node in the box keeps no link; the wall's node just north of the gate and one west of the box
+// (y 700, where spawns stand) keep theirs. The empty set keeps every link
+ContentLocks::LockSet TierTwo()
+{
+    ContentLocks::LockSet set;
+    set.tier = 2;
+    set.areas.push_back({1, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    set.spells = {28596, 29356};
+    return set;
+}
+
+std::uint32_t AreaBuilderChecks(std::vector<std::string>& failures)
+{
+    std::uint32_t checks = 0;
+    auto const check = [&checks, &failures](bool ok, char const* what)
+    {
+        ++checks;
+        if (!ok)
+            failures.push_back(std::string("area locks: ") + what);
+    };
+    auto const build = [](ContentLocks::LockSet const& locks, TravelGraph& graph)
+    {
+        std::string error;
+        TravelGraphBuilder builder;
+        builder.SetLocks(locks, {});
+        std::array<std::array<float, 2>, 5> const at = {
+            {{}, {-8500.0f, 1525.0f}, {-8106.0f, 1619.0f}, {-8500.0f, 700.0f}, {-8130.0f, 1525.0f}}};
+        builder.AddNode(1, "behind the gate", 1, at[1][0], at[1][1], 0.0f);
+        builder.AddNode(2, "the wall", 1, at[2][0], at[2][1], 0.0f);
+        builder.AddNode(3, "west of the box", 1, at[3][0], at[3][1], 0.0f);
+        builder.AddNode(4, "the gate itself", 1, at[4][0], at[4][1], 0.0f);
+        builder.AddLink(Walk(1, 2));
+        builder.AddLink(Walk(2, 1));
+        builder.AddLink(Walk(2, 3));
+        builder.AddLink(Walk(3, 2));
+        builder.AddLink(Walk(3, 1));
+        builder.AddLink(Walk(2, 4));
+        bool ok = builder.EndLinks(error);
+        std::pair<std::uint32_t, std::uint32_t> const links[] = {{1, 2}, {2, 1}, {2, 3}, {2, 4}, {3, 1}, {3, 2}};
+        for (auto const& [from, to] : links)
+        {
+            builder.AddPoint(from, to, 0, 1, at[from][0], at[from][1], 0.0f);
+            builder.AddPoint(from, to, 1, 1, at[to][0], at[to][1], 0.0f);
+        }
+        ok = builder.Finish(graph, error) && ok;
+        graph.Publish(0, 0);
+        return ok;
+    };
+
+    TravelGraph open;
+    check(build({}, open), "a small graph without locks builds");
+    check(open.Stats().links == 6 && !open.Stats().lockedLinks && !open.Stats().lockedNodes,
+          "an empty set keeps every link");
+
+    ContentLocks::LockSet const tier = TierTwo();
+    check(!tier.Empty() && tier.InClosedArea(1, -8500.0f, 1525.0f) && !tier.InClosedArea(1, -8130.0f, 1525.0f) &&
+              !tier.InClosedArea(1, -8500.0f, 700.0f) && !tier.InClosedArea(0, -8500.0f, 1525.0f),
+          "the box holds the land behind the gate, not the gate, the land west of it or another map");
+    TravelGraph closed;
+    check(build(tier, closed), "a small graph with the closed area builds");
+    TravelGraphStats const& stats = closed.Stats();
+    check(stats.links == 3 && stats.lockedLinks == 3 && stats.lockedNodes == 1,
+          "the node behind the gate loses its three links; the other three stay");
+    check(closed.LinksOf(closed.IndexOfId(1)).empty() && !closed.LinksOf(closed.IndexOfId(2)).empty() &&
+              !closed.LinksOf(closed.IndexOfId(3)).empty(),
+          "behind the gate no link; the wall and the land west of the box keep theirs");
+    return checks;
+}
+
 // Tier 1 on the shipped graph, against the graph without locks (open)
 std::uint32_t LockChecks(std::filesystem::path const& root, std::filesystem::path const& graphDir,
                          TravelGraph const& open, std::vector<std::string>& failures, std::vector<std::string>& notes)
@@ -879,7 +951,7 @@ int main(int argc, char** argv)
     std::vector<std::string> notes;
     auto const routeStart = std::chrono::steady_clock::now();
     std::uint32_t const checks = graph.Selftest(failures, notes) + BuilderChecks(failures) + JumpChecks(failures) +
-                                 CrossingChecks(failures) + LockBuilderChecks(failures) +
+                                 CrossingChecks(failures) + LockBuilderChecks(failures) + AreaBuilderChecks(failures) +
                                  LockChecks(root, graphDir, graph, failures, notes) + KindChecks(failures) +
                                  ProcessChecks(failures);
     auto const selftestMs =

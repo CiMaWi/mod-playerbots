@@ -13,6 +13,7 @@
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
 #include "CellImpl.h"
@@ -56,6 +57,7 @@
 #include "SharedDefines.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
+#include "TalentEraRules.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
@@ -1421,7 +1423,7 @@ void RandomPlayerbotMgr::CheckBgQueue()
     // If enabled, wait for all bots to have logged in before queueing for Arena's / BG's
     if (sPlayerbotAIConfig.RandomBotAutoJoinBG && playerBots.size() >= GetMaxAllowedBotCount())
     {
-        uint32 randomBotAutoJoinArenaBracket = sPlayerbotAIConfig.RandomBotAutoJoinArenaBracket;
+        int32 const ratedArenaBracket = RatedArenaBracket(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
         uint32 randomBotAutoJoinBGRatedArena2v2Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena2v2Count;
         uint32 randomBotAutoJoinBGRatedArena3v3Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena3v3Count;
         uint32 randomBotAutoJoinBGRatedArena5v5Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena5v5Count;
@@ -1467,12 +1469,13 @@ void RandomPlayerbotMgr::CheckBgQueue()
         };
 
         // Update rated arena instance counts
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena2v2Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena3v3Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena5v5Count);
+        if (ratedArenaBracket >= 0)
+        {
+            uint32 const bracket = static_cast<uint32>(ratedArenaBracket);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, bracket, randomBotAutoJoinBGRatedArena2v2Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, bracket, randomBotAutoJoinBGRatedArena3v3Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, bracket, randomBotAutoJoinBGRatedArena5v5Count);
+        }
 
         // Update battleground instance counts
         updateBGInstanceCount(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
@@ -2485,7 +2488,7 @@ void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
 }
 
 // The talent spec a creation draws (PlayerbotFactory::InitTalentsTree's draw by the class's spec weights, without the
-// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick does not write it
+// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick follows it (GP45)
 namespace
 {
 uint32 DrawSpecNo(uint8 cls)
@@ -3048,15 +3051,10 @@ void RandomPlayerbotMgr::LoadEvents(uint32 bot, bool lazy)
         } while (result->NextRow());
     }
 
+    // The rows under the writes made before this load (their commits may not have reached the DB yet); a cache another
+    // load completed first keeps its events
     std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-
-    // Another load or a SetEventValue got there first: keep theirs
-    if (cache.loaded)
-        return;
-
-    cache.events = std::move(events);
-    cache.loaded = true;
+    BotEventCacheRules::MergeLoad(eventCache[bot], std::move(events));
 }
 
 void RandomPlayerbotMgr::PreloadEvents(uint32 bot)
@@ -3183,25 +3181,19 @@ uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, std::string const& event, u
 
     PlayerbotsDatabase.CommitTransaction(trans);
 
-    uint32 const now = NowSeconds();
-
-    // Update in-memory cache
-    std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-    cache.loaded = true;
-
-    if (!value)
+    // Update in-memory cache: value 0 erases (an empty event). A cache never loaded stays so (the write is kept until
+    // the load), else a login mark written first would hide the bot's other events from its login
+    CachedEvent e;
+    if (value)
     {
-        cache.events.erase(event);
-        return 0;
+        e.value = value;
+        e.lastChangeTime = NowSeconds();
+        e.validIn = validIn;
+        e.data = data;
     }
 
-    CachedEvent& e = cache.events[event];  // create-on-write is OK here
-    e.value = value;
-    e.lastChangeTime = now;
-    e.validIn = validIn;
-    e.data = data;
-
+    std::lock_guard<std::mutex> guard(_eventCacheLock);
+    BotEventCacheRules::Write(eventCache[bot], event, e);
     return value;
 }
 
@@ -3541,6 +3533,23 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     {
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
+
+    // Global progression GP45: one free reset per cap raise. The lasting talent_cap mark holds the cap the bot's build
+    // follows; under a higher cap its talent groups learn the cap's links, one respec row per bot (no upkeep grant, no
+    // Honesty row). Before the strategies, which follow the talents
+    bool const randomBot = IsRandomBot(bot);
+    uint32 const botId = bot->GetGUID().GetCounter();
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    uint32 const stamp = randomBot ? GetEventValue(botId, TalentEraRules::CapEvent) : 0;
+    TalentEraRules::EraStep const step = TalentEraRules::EraStepOf(randomBot, stamp, cap);
+    if (step == TalentEraRules::EraStep::Reset)
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        if (factory.RelearnForCap(GetValue(botId, "specNo")))
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec", "era", static_cast<float>(cap));
+    }
+    if (step != TalentEraRules::EraStep::None)
+        SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
@@ -4472,6 +4481,14 @@ bool RandomPlayerbotMgr::PlaceArenaOnlyHome(Player* bot)
     bot->TeleportTo(home);
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "mgr_arena_wait", home.GetMapId());
     return true;
+}
+
+int32 RandomPlayerbotMgr::RatedArenaBracket(uint32 cap)
+{
+    // The arena maps share their brackets; Nagrand Arena's stands for all (as in SameArenaBracket)
+    constexpr uint32 NagrandArenaMap = 559;
+    PvPDifficultyEntry const* bracket = GetBattlegroundBracketByLevel(NagrandArenaMap, cap);
+    return bracket ? static_cast<int32>(bracket->GetBracketId()) : -1;
 }
 
 uint32 RandomPlayerbotMgr::RatedArenaQueueOpening(uint32 slots, uint32 count, uint32 running, bool uncapped)
