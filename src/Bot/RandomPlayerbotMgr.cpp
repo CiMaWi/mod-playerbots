@@ -40,6 +40,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -2578,25 +2579,38 @@ void GrantDeathKnightStart(Player* bot)
     }
 }
 
-// The bind at an inn of the race's capital, else of the faction's capital; false when neither has a known inn
-bool BindDeathKnightAtCapital(Player* bot)
+// The bind at an inn of the race's capital, else of the faction's capital, in front of an innkeeper of the planner's
+// index the bot may use (TravelMgr's inn list holds the levelling zones' inns only); false when neither has one
+bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexes)
 {
     bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
     uint32 const factionZone =
         alliance ? DeathKnightStartRules::AllianceCapitalZone : DeathKnightStartRules::HordeCapitalZone;
     DeathKnightStartRules::RaceStart const* start = DeathKnightStartRules::RaceStartOf(bot->getRace());
-    std::vector<TravelMgr::InnInfo> const& inns = sTravelMgr.GetInns(bot->GetTeamId());
     for (uint32 const zone : {start ? start->capitalZone : factionZone, factionZone})
     {
-        std::vector<TravelMgr::InnInfo const*> inZone;
-        for (TravelMgr::InnInfo const& inn : inns)
-            if (inn.zoneId == zone)
-                inZone.push_back(&inn);
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(zone);
+        if (!area)
+            continue;
+
+        std::vector<Planner::Service const*> inZone;
+        for (Planner::Nearby const& found :
+             indexes.NearestAll(Planner::ServiceKind::Innkeeper, area->mapid, 0.0f, 0.0f, 0.0f))
+        {
+            Planner::Service const& innkeeper = indexes.services[found.index];
+            if (innkeeper.zoneId == zone &&
+                bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(innkeeper.factionTemplate), bot) >
+                    REP_UNFRIENDLY)
+                inZone.push_back(&innkeeper);
+        }
         if (inZone.empty())
             continue;
 
-        TravelMgr::InnInfo const& inn = *inZone[urand(0, inZone.size() - 1)];
-        bot->SetHomebind(inn.loc, inn.areaId);
+        Planner::Service const& inn = *inZone[urand(0, inZone.size() - 1)];
+        WorldLocation const spot(inn.mapId, inn.x + std::cos(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.y + std::sin(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.z + WorldTravel::INN_FRONT_RISE, inn.orientation + static_cast<float>(M_PI));
+        bot->SetHomebind(spot, inn.areaId);
         return true;
     }
 
@@ -2615,8 +2629,14 @@ bool GiveDeathKnightStart(Player* bot)
     uint32 const botId = bot->GetGUID().GetCounter();
     if (!bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
     {
+        // The capital's inns come from the planner's index: until it is built the bot waits in Ebon Hold
+        std::shared_ptr<Planner::PlannerIndexes const> const indexes =
+            Planner::IndexesReady() ? Planner::Indexes() : nullptr;
+        if (!indexes)
+            return false;
+
         GrantDeathKnightStart(bot);
-        bool const bound = BindDeathKnightAtCapital(bot);
+        bool const bound = BindDeathKnightAtCapital(bot, *indexes);
         LOG_INFO("playerbots", "Bot #{} <{}>: Death Knight start given, bound at map {} area {}{}", botId,
                  bot->GetName(), bot->m_homebindMapId, bot->m_homebindAreaId, bound ? "" : " (no capital inn known)");
     }
