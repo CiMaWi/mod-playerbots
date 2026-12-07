@@ -208,6 +208,24 @@ int main(int argc, char** argv)
     }
     std::cout << "fixture: " << refusedRows << " bad links refused with the right kind\n";
 
+    // Links with a prerequisite in a higher column of the same row: the factory learns it first, so they are legal
+    std::vector<std::string> const sameRow = {
+        "7 60 -30305003105021333031121131051",
+        "7 80 053030152-30305003105021333031131131051",
+        "7 80 0503351-02305203105001333211131231251",
+        "8 60 -0055030011302231053120321341",
+        "8 80 -2305032012303331053120321351-023302031",
+        "8 60 --3533203210203100232102231151",
+        "8 80 23032103010203--3533203210203100232102231151",
+    };
+    for (std::string const& row : sameRow)
+    {
+        std::vector<std::string> const words = Words(row);
+        std::string const fault = TalentLinkRules::Check(classes.at(static_cast<std::uint32_t>(std::stoul(words[0]))),
+                                                         words[2], static_cast<std::uint32_t>(std::stoul(words[1])));
+        Expect(fault.empty(), "same-row prerequisite accepted: " + row + " -> " + fault);
+    }
+
     // Today's links: reported, not gated
     std::ifstream conf(root / "conf/playerbots.conf.dist");
     Expect(static_cast<bool>(conf), "conf/playerbots.conf.dist opens");
