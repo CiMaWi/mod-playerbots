@@ -965,6 +965,10 @@ Playerbots.Population.Retire.TestTarget = 0
 # silent while the roster holds fewer bots than the online count. A stop loses at most a part of one bot; a wait (no
 # start area with room, the ceiling, a running resize) owes nothing: the stream goes on at its rate afterwards,
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
+# At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
+# an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
+# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
+# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).
