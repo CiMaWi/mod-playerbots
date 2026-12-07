@@ -13,6 +13,7 @@
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
 #include "CellImpl.h"
@@ -3043,15 +3044,10 @@ void RandomPlayerbotMgr::LoadEvents(uint32 bot, bool lazy)
         } while (result->NextRow());
     }
 
+    // The rows under the writes made before this load (their commits may not have reached the DB yet); a cache another
+    // load completed first keeps its events
     std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-
-    // Another load or a SetEventValue got there first: keep theirs
-    if (cache.loaded)
-        return;
-
-    cache.events = std::move(events);
-    cache.loaded = true;
+    BotEventCacheRules::MergeLoad(eventCache[bot], std::move(events));
 }
 
 void RandomPlayerbotMgr::PreloadEvents(uint32 bot)
@@ -3178,25 +3174,19 @@ uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, std::string const& event, u
 
     PlayerbotsDatabase.CommitTransaction(trans);
 
-    uint32 const now = NowSeconds();
-
-    // Update in-memory cache
-    std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-    cache.loaded = true;
-
-    if (!value)
+    // Update in-memory cache: value 0 erases (an empty event). A cache never loaded stays so (the write is kept until
+    // the load), else a login mark written first would hide the bot's other events from its login
+    CachedEvent e;
+    if (value)
     {
-        cache.events.erase(event);
-        return 0;
+        e.value = value;
+        e.lastChangeTime = NowSeconds();
+        e.validIn = validIn;
+        e.data = data;
     }
 
-    CachedEvent& e = cache.events[event];  // create-on-write is OK here
-    e.value = value;
-    e.lastChangeTime = now;
-    e.validIn = validIn;
-    e.data = data;
-
+    std::lock_guard<std::mutex> guard(_eventCacheLock);
+    BotEventCacheRules::Write(eventCache[bot], event, e);
     return value;
 }
 

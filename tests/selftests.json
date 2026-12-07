@@ -73,6 +73,13 @@
             "success": "bot-events selftest: (\\d+)/\\1 checks passed"
         },
         {
+            "file": "bot-event-cache-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-event-cache selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "bot-kind-selftest.cpp",
             "includes": [
                 "src/Bot"
