@@ -931,6 +931,33 @@ void LocalCuts(CutFn cut, Counts& c)
     c.Check(cut(Path(), banker, 20.0f).x == banker.x, "PA47: no path, the place itself");
 }
 
+// PA115e, PA.26 item 2: the approach's bound and a bounded search's walk (an approach, a route's direct walk, a trip's
+// leave and join)
+void Bounds(Counts& c)
+{
+    c.Check(GoTo::ApproachBound(10.0f) == GoTo::APPROACH_FLOOR_YARDS && GoTo::ApproachBound(50.0f) == 200.0f,
+            "bound: the floor near, four times the straight line beyond it");
+    TravelWalk::StepAnswer answer;
+    answer.result = true;
+    answer.type = NORMAL;
+    answer.points = {{0.0f, 0.0f, 0.0f}, {30.0f, 0.0f, 0.0f}, {30.0f, 40.0f, 0.0f}};
+    TravelWalk::ProbePoint const aim{30.0f, 41.0f, 0.0f};
+    std::optional<float> const walked = GoTo::WalkWithin(answer, aim);
+    c.Check(walked && *walked > 69.9f && *walked < 70.1f, "walk within: a way that reaches the aim, its walked yards");
+    TravelWalk::StepAnswer far = answer;
+    far.points = {{0.0f, 0.0f, 0.0f}, {300.0f, 0.0f, 0.0f}};
+    c.Check(GoTo::WalkWithin(far, {300.0f, 0.0f, 0.0f}).has_value(), "walk within: at any length where it reaches");
+    TravelWalk::StepAnswer cut = answer;
+    cut.type = INCOMPLETE;
+    cut.why = TravelWalk::ProbeWhy::TooLong;
+    c.Check(!GoTo::WalkWithin(cut, aim), "walk within: no way within the bound (too_long) is none");
+    TravelWalk::StepAnswer shortOf = answer;
+    shortOf.type = INCOMPLETE;
+    c.Check(!GoTo::WalkWithin(shortOf, {30.0f, 60.0f, 0.0f}), "walk within: a way that stops 20 yd short is none");
+    TravelWalk::StepAnswer none;
+    c.Check(!GoTo::WalkWithin(none, aim), "walk within: no answer is none");
+}
+
 TravelWalk::ProbePoint CutAtEnd(Path const& points, TravelWalk::ProbePoint const& place, float)
 {
     return points.empty() ? place : points.back();
@@ -949,6 +976,7 @@ int main()
     Approaches(Real, GoTo::Carried, counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
+    Bounds(counts);
     Causes(counts);
     BeginRefused(GoTo::AfterBegin, counts);
     {

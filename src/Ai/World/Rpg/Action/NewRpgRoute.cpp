@@ -34,6 +34,7 @@
 #include "G3D/Vector2.h"
 #include "GameObjectModel.h"
 #include "GameTime.h"
+#include "GoToRules.h"
 #include "GossipDef.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -569,9 +570,9 @@ void NoteTravelShares(PlayerbotAI* botAI, Player* bot, TravelRoute::LegType type
 
 // PA117c (pathing PA.26 item 2): on a walk leg the trip leaves its route for the goal near the goal, or joins it at a
 // node ahead near its start (TravelLegs::AskLeave, TakeLeave, AskJoin, TakeJoin: each asked once per waypoint, a
-// leave first). The mesh's way is one corner search from the bot (PathGenerator::NearestByWalk, its walked yards on
-// the map; a single end is searched at any cost up to the search's node limit, so the rules ask only within
-// LEAVE_YARDS straight); nothing is taken into a walk the record of failed attempts refuses. The new piece is then
+// leave first; asked by the route's length, never the straight line: PA.26 item 2). The mesh's way is a corner search
+// from the bot bounded at the ask's yards (NewRpgInternal::BoundedWalk; a join's nodes one by one, the farthest first,
+// until one is found); nothing is taken into a walk the record of failed attempts refuses. The new piece is then
 // probed and walked as every walk off the graph (WalkPieceTarget: the goal walk ends at its stand point); a held graph
 // link's walk ends first. Not on a transport, in a taxi or a test's freewalk (its teleport ends the walk leg). Rows:
 // the trip decisions leave and join (the walked yards; the route's rest or the join's bound, the graph node not
@@ -634,17 +635,13 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     if (std::optional<TravelLegs::ShortcutAsk> const ask =
             TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards, pieceYards))
     {
-        float const rest = TravelLegs::RouteRestYards(trip, at, GraphNodeAt, knownYards, pieceYards);
+        float const rest = ask->boundYards;
         std::optional<float> walked;
         if (!refused(trip.waypoints[trip.next - 1].at, ask->to))
         {
             PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Shortcut")
                                                             : nullptr);
-            PathGenerator::WalkEnds const found =
-                PathGenerator::NearestByWalk(bot->GetMap(), G3D::Vector3(at.x, at.y, at.z),
-                                             {G3D::Vector3(ask->to.x, ask->to.y, ask->to.z)}, 1, ask->boundYards, true);
-            if (found.known && !found.ends.empty())
-                walked = found.ends.front().mapYards;
+            walked = NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {ask->to.x, ask->to.y, ask->to.z}, rest);
         }
         TravelWalk::LinkWalk const held = trip.walk;
         if (TravelLegs::TakeLeave(trip, *ask, walked))
@@ -666,26 +663,20 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     std::vector<TravelLegs::JoinCandidate> const candidates = TravelLegs::AskJoin(trip, at, knownYards);
     if (candidates.empty())
         return false;
+    // Farthest first, as TakeJoin takes them: the first way within its bound ends the asks
     std::vector<std::optional<float>> walked(candidates.size());
-    std::vector<G3D::Vector3> points;
-    std::vector<std::size_t> asked;
     for (std::size_t index = 0; index < candidates.size(); ++index)
     {
-        TravelRoute::Point const& to = candidates[index].ask.to;
-        if (refused(trip.waypoints[0].at, to))
+        TravelLegs::ShortcutAsk const& join = candidates[index].ask;
+        if (refused(trip.waypoints[0].at, join.to))
             continue;
-        points.emplace_back(to.x, to.y, to.z);
-        asked.push_back(index);
-    }
-    if (!points.empty())
-    {
+
         PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Shortcut")
                                                         : nullptr);
-        PathGenerator::WalkEnds const found = PathGenerator::NearestByWalk(
-            bot->GetMap(), G3D::Vector3(at.x, at.y, at.z), points, points.size(), TravelLegs::LEAVE_YARDS, true);
-        if (found.known)
-            for (PathGenerator::WalkEnd const& end : found.ends)
-                walked[asked[end.index]] = end.mapYards;
+        walked[index] =
+            NewRpgInternal::BoundedWalk(bot, {at.x, at.y, at.z}, {join.to.x, join.to.y, join.to.z}, join.boundYards);
+        if (walked[index] && *walked[index] <= join.boundYards)
+            break;
     }
     if (!TravelLegs::TakeJoin(trip, candidates, walked))
     {
@@ -1159,6 +1150,28 @@ static void EndsByWalk(Player* bot, TravelRoute::Request& request)
     }
 }
 
+// The direct walk's word (pathing PA.26 item 2; the user, 2026-12-07): a goal within DIRECT_YARDS straight of the bot
+// on its map is walked directly only where one corner search from the bot reaches it within GoTo::ApproachBound of the
+// straight line (an approach's bound and cost limit), priced by that way's walked yards; without such a way the graph
+// decides. Asked here, on the bot's map thread; off the bot's map, aboard or farther: no direct walk
+static void DirectWalkOf(Player* bot, TravelRoute::Request& request)
+{
+    request.direct.known = true;
+    TravelRoute::Point const& from = request.snapshot.position;
+    TravelRoute::Point const& to = request.goal;
+    float const straight = TravelRoute::Distance(from, to);
+    if (from.mapId != bot->GetMapId() || to.mapId != from.mapId || bot->GetTransport() ||
+        straight > TravelRoute::DIRECT_YARDS)
+        return;
+
+    PerfMonitorScope scope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::DirectWalk")
+                                                    : nullptr);
+    request.direct.yards =
+        NewRpgInternal::BoundedWalk(bot, {from.x, from.y, from.z}, {to.x, to.y, to.z}, ::GoTo::ApproachBound(straight));
+    LOG_DEBUG("playerbots", "[Route] {} direct walk to ({:.1f}, {:.1f}, {:.1f}), {:.0f} yd straight: {:.0f} yd walked",
+              bot->GetName(), to.x, to.y, to.z, straight, request.direct.yards.value_or(-1.0f));
+}
+
 bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 {
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, botAI->GetTravel().NextRouteRequest());
@@ -1182,6 +1195,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
         FailedAttempts::LiveEntries(botAI->GetTravel().Failures(), getMSTime()));
     request.freeRides = TestConstraints::RidesFree(botAI->testConstraints);  // a test's case that must ride
     EndsByWalk(bot, request);
+    DirectWalkOf(bot, request);
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
     for (TravelRoute::EndNode const& node : request.goalEnd.nodes)
         data.goalWalks.emplace_back(node.node, node.yards);

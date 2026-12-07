@@ -22,7 +22,9 @@
 //   the END_NODES nearest only when every one is refused.
 //   When an end's node leads nowhere (no route: a one-way or cut-off node), the search runs once more with every end
 //   at its END_NODES nearest
-//   Start and goal within DIRECT_YARDS on one map may also be walked directly, unless both ends are at a node
+//   Start and goal within DIRECT_YARDS on one map may also be walked directly, unless both ends are at a node. Where
+//   the request holds the mesh's word of that walk (DirectChoice, pathing PA.26 item 2) it is walked only where the
+//   mesh found it within its bound, priced by its walked yards; a request without it (an estimate) prices it straight
 // - walk: run part / run speed + swum part / swim speed, times the legacy annoyance of mobs (+10% per level they are
 //   more than 10 above the bot) and of the other faction's guards and NPCs (+30% per level); never removed
 // - portal (area trigger): its stored 3 s
@@ -99,7 +101,7 @@ namespace TravelRoute
 {
 constexpr std::size_t TAXI_MASK_SIZE = 14;      // TaxiMaskSize (DBCStructure.h): 448 taxi nodes, PlayerTaxi's layout
 constexpr std::size_t END_NODES = 5;            // graph nodes the bot, the goal and the bind point connect to
-constexpr float DIRECT_YARDS = 100.0f;          // start and goal this close on one map may also be walked directly
+constexpr float DIRECT_YARDS = 100.0f;          // start and goal this close on one map: the direct walk is asked
 constexpr float SAME_WALK_YARDS = 10.0f;        // a walk off the graph with both ends this close to a refused one's
 constexpr float HEARTH_CAST_SECONDS = 10.0f;    // the hearthstone's cast
 constexpr float HEARTH_WORTH_SECONDS = 300.0f;  // a ready hearthstone's worth: the route time its use must save
@@ -230,6 +232,17 @@ struct EndChoice
     std::vector<EndNode> nodes;
 };
 
+// The direct walk's word from the mesh (pathing PA.26 item 2; the user, 2026-12-07): known where one corner search from
+// the start, bounded at GoTo::ApproachBound of the straight line, was asked on the bot's map thread (NewRpgRoute.cpp,
+// DirectWalkOf); yards: its walked yards where it reached the goal, none: no direct walk, the graph decides (a lift, a
+// cliff's way round, priced straight, would look as short as the line). Not known (a planner's or a tool's estimate):
+// the straight line prices it
+struct DirectChoice
+{
+    bool known{false};
+    std::optional<float> yards;
+};
+
 struct Request
 {
     Request() = default;
@@ -237,8 +250,9 @@ struct Request
 
     Snapshot snapshot;
     Point goal;
-    EndChoice startEnd;  // the bot's nodes by walked yards
-    EndChoice goalEnd;   // the goal's
+    EndChoice startEnd;   // the bot's nodes by walked yards
+    EndChoice goalEnd;    // the goal's
+    DirectChoice direct;  // the direct walk's
     // What the route does not use: the live entries of the bot's record of failed attempts (FailedAttempts::
     // LiveEntries, a plain copy taken on the map thread: CONTRACT C3; TravelLegs::NextRequest) and the search's own
     // closures (RefuseLink, RefuseFlying). The search reads them once (Refusals)
@@ -789,7 +803,8 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     bool const startAtNode = atNode(startNodes, startYards, start, true);
     bool const goalAtNode = atNode(goalNodes, goalYards, goal, false);
     bool const direct = !costs && !(startAtNode && goalAtNode) && start.mapId == goal.mapId &&
-                        Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal);
+                        Distance(start, goal) <= DIRECT_YARDS && !refusals.AvoidsWalk(start, goal) &&
+                        (!request.direct.known || request.direct.yards);
     result.counts = CountsOf(
         refusals, startNodes.size(), goalNodes.size(),
         !costs && !refusals.flying && bot.MayFlyOn(goal.mapId) && (!bot.takeoffHere || refusals.NoTakeoffAt(start)));
@@ -1055,7 +1070,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
                        vertex == source && i < startYards.size() ? startYards[i] : 0.0f);
             Point const at = pointOf(vertex);
             if (!costs && (vertex == source ? direct : at.mapId == goal.mapId && Distance(at, goal) <= DIRECT_YARDS))
-                walkTo(vertex, target, false);
+                walkTo(vertex, target, false, vertex == source ? request.direct.yards.value_or(0.0f) : 0.0f);
             if (vertex == source && hearth)
                 relax(source, bind,
                       HEARTH_CAST_SECONDS + HEARTH_WORTH_SECONDS + static_cast<float>(bot.hearthCooldownMs) / 1000.0f,
@@ -1412,8 +1427,8 @@ inline Result Search(TravelGraph const& graph, Request const& request, StuckEdge
 // (Params::heuristic off), with these differences, which route-rules selftest q) counts:
 // - a stop with a wait point and a node at a refused place are priced through their links, as a trip passes them;
 //   no trip ends at one (its goal joins the nodes beside it)
-// - a goal within DIRECT_YARDS of the bot, its bind point or a class teleport's landing may be walked straight by a
-//   trip, cheaper than here
+// - a goal within DIRECT_YARDS of the bot (where the mesh found that walk: DirectChoice), its bind point or a class
+//   teleport's landing may be walked straight by a trip, cheaper than here
 // - of two nodes at one point each has its own seconds; a trip to that point ends at the first of them (NearestNodes'
 //   order) and has that node's seconds, which the way between the two sets apart (q1 prints the largest gap)
 // - from a start the retry served (NodeCosts::retried), a trip's goal joins its END_NODES nearest too: Search may be

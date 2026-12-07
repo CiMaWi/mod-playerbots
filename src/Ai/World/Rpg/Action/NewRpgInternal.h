@@ -180,6 +180,11 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none
 TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
                                      TravelWalk::ProbePoint const& end, float costLimit = 0.0f);
+// A walk the mesh measures within a bound (pathing PA.26 item 2: a route's direct walk, a trip's leave and join): one
+// corner search bounded at boundYards (AskTravelPath's cost limit), its walked yards where it reaches `to`
+// (GoTo::WalkWithin), none without such a way. Bot's map thread
+std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
+                                 float boundYards);
 }  // namespace NewRpgInternal
 
 #endif

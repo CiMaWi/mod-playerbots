@@ -2075,7 +2075,11 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
 // ahead near its start, decided as the bot gets there. LEAVE_YARDS is the walk of questing 2's field orders (QS.23: a
 // field order is at its place 150 yd from its node); that executor's own arrival (NewRpgQuestExec,
 // QuestFieldExec::ArrivesNow) measures straight yards and stays as it is. The follower asks the mesh, whose walked
-// yards are these rules' inputs. The invariant (travel-legs selftest CheckShortcuts):
+// yards are these rules' inputs. Near is the route's length, never the straight line (PA.26 item 2, the user
+// 2026-12-07): across a cliff the line is short while the way is long, and the mesh's search would run to its node
+// limit. The invariant (travel-legs selftest CheckShortcuts):
+// - a leave is asked once the route's rest (RouteRestYards) is below LEAVE_YARDS, a join of a node ahead whose route
+//   up to it (RouteYardsTo) is below LEAVE_YARDS; that length bounds the mesh's search (NewRpgInternal::BoundedWalk);
 // - a leave or a join is taken only when the mesh found a way of at most LEAVE_YARDS walked and of at most the yards
 //   of the route's part it replaces (RouteRestYards, RouteYardsTo: a lower bound, straight where no walked yards are
 //   known, so doubt stays on the route; the held link's piece in hand by its stored points from the bot onward,
@@ -2186,11 +2190,12 @@ struct ShortcutAsk
     float boundYards{0.0f};
 };
 
-// Whether the follower asks the mesh for a leave now: the goal (the last leg's end) lies on the bot's map within
-// LEAVE_YARDS straight, the leave was not asked at this waypoint, none failed on the trip, the leg in hand and every
-// leg after it are walks and a graph node is left to walk onto. The ask's bound is LEAVE_YARDS or the route's rest
-// (RouteRestYards) where that is less; asking marks the waypoint (Trip::leaveAsked). O(1) while the goal is farther,
-// then once per waypoint O(the route's rest and the held link's points)
+// Whether the follower asks the mesh for a leave now: the route's rest (RouteRestYards) to the goal (the last leg's
+// end, on the bot's map) is below LEAVE_YARDS, the leave was not asked at this waypoint, none failed on the trip, the
+// leg in hand and every leg after it are walks and a graph node is left to walk onto. The ask's bound is the rest;
+// asking marks the waypoint (Trip::leaveAsked), and so do legs that rule a leave out. O(1) while the goal lies farther
+// than LEAVE_YARDS straight (the rest is never shorter than the line), then O(the route's rest and the held link's
+// points) per call until it is asked
 template <class NodeAt, class KnownYards, class PieceYards>
 std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards,
                                     PieceYards const& pieceYards)
@@ -2199,24 +2204,32 @@ std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& 
         trip.leaveAsked == trip.next || trip.shortcut == Shortcut::Leave)
         return std::nullopt;
     Point const goal = trip.legs.back().to;
-    if (bot.mapId != goal.mapId || Distance(bot, goal) > LEAVE_YARDS)
+    if (bot.mapId != goal.mapId || Distance(bot, goal) >= LEAVE_YARDS)
         return std::nullopt;
-    trip.leaveAsked = trip.next;
+
     bool nodeAhead = false;
     for (std::uint32_t index = trip.next; index < trip.waypoints.size() && !nodeAhead; ++index)
         nodeAhead = trip.waypoints[index].node != NO_NODE;
     for (std::size_t index = trip.legIdx; index < trip.legs.size(); ++index)
     {
         if (trip.legs[index].type != LegType::Walk)
+        {
+            trip.leaveAsked = trip.next;
             return std::nullopt;
+        }
         nodeAhead = nodeAhead || (index > trip.legIdx && !trip.legs[index].nodes.empty());
     }
     if (!nodeAhead)
+    {
+        trip.leaveAsked = trip.next;
         return std::nullopt;
-    float const bound = std::min(LEAVE_YARDS, RouteRestYards(trip, bot, nodeAt, knownYards, pieceYards));
-    if (Distance(bot, goal) > bound)
+    }
+    float const rest = RouteRestYards(trip, bot, nodeAt, knownYards, pieceYards);
+    if (rest >= LEAVE_YARDS)
         return std::nullopt;
-    return ShortcutAsk{goal, bound};
+
+    trip.leaveAsked = trip.next;
+    return ShortcutAsk{goal, rest};
 }
 
 // The graph nodes of a walk leg's waypoints, in order: the leg's nodes as Waypoints reads them
@@ -2284,10 +2297,9 @@ struct JoinCandidate
 
 // The nodes ahead the follower asks the mesh about for a join, farthest first. Asked when the bot heads from the walk
 // leg's start off the graph (waypoints[0], no node) for its first waypoint, the join was not asked on this leg, none
-// failed on the trip and no change is in hand: each graph node after the first waypoint on this leg that lies within
-// LEAVE_YARDS straight of the bot and not farther straight than the route up to it (RouteYardsTo), the smaller of the
-// two its bound. Asking marks the waypoint (Trip::joinAsked), so an empty answer is not asked again. O(the leg's
-// waypoints), once per leg
+// failed on the trip and no change is in hand: each graph node after the first waypoint on this leg whose route up to
+// it (RouteYardsTo) is below LEAVE_YARDS, that length its bound. Asking marks the waypoint (Trip::joinAsked), so an
+// empty answer is not asked again. O(the leg's waypoints), once per leg
 template <class KnownYards>
 std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards const& knownYards)
 {
@@ -2302,11 +2314,13 @@ std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards cons
     {
         Waypoint const& point = trip.waypoints[index];
         yards += PairYards(trip.waypoints[index - 1], point, knownYards);
+        if (yards >= LEAVE_YARDS)
+            break;  // the nodes after it lie farther along the route
+
         if (point.node == NO_NODE || point.at.mapId != bot.mapId)
             continue;  // the goal is a leave's
-        float const bound = std::min(LEAVE_YARDS, yards);
-        if (Distance(bot, point.at) <= bound)
-            candidates.push_back({index, point.node, {point.at, bound}});
+
+        candidates.push_back({index, point.node, {point.at, yards}});
     }
     std::reverse(candidates.begin(), candidates.end());
     return candidates;
@@ -2854,12 +2868,8 @@ inline bool EndRefused(Trip& trip, FailReason reason)
     trip.endRefused = true;
     trip.endRefusedAt = end;
     TravelWalk::PieceWalk const& piece = trip.piece;
-    // A direct walk (no graph node before the end: the route's walk from the bot's spot to the goal, RouteRules'
-    // DIRECT_YARDS) is priced by straight yards, so its probe speaks of that walk, not of the end, which a ride may
-    // still reach (PA115e G1: a lift's foot 10 yd off its node, its top 36 yd above): it replans with the walk refused
-    bool const direct = trip.next > 0 && trip.waypoints[trip.next - 1].node == NO_NODE;
     bool const unreachable =
-        !direct && reason == FailReason::NoWalk && piece.For(trip.legIdx, trip.next) &&
+        reason == FailReason::NoWalk && piece.For(trip.legIdx, trip.next) &&
         (piece.probe == TravelWalk::Probe::Fragment || (piece.Refused() && piece.why == TravelWalk::ProbeWhy::NoEnd));
     return again || unreachable;
 }

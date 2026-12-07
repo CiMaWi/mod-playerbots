@@ -111,6 +111,12 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
     return answer;
 }
 
+std::optional<float> NewRpgInternal::BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from,
+                                                 TravelWalk::ProbePoint const& to, float boundYards)
+{
+    return ::GoTo::WalkWithin(NewRpgInternal::AskTravelPath(bot, from, to, boundYards), to);
+}
+
 // The probe's one search (TravelWalk::ProbePiece, pathing PA115b): the order's own call to the walk's end, judged as
 // the follower's order there. Its answer goes to the debug log (WT64i trace): its end, the judge's verdict and the
 // search's reason

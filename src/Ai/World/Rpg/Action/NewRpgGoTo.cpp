@@ -59,20 +59,6 @@ namespace
 // move is judged again
 constexpr uint32 LOCAL_GAP_MS = 10 * IN_MILLISECONDS;
 
-WorldTravel::SightPoint SightOf(WorldPosition const& pos);
-
-// A walk far round (GoTo::ApproachBound) noted as a walk off the graph refused (pathing PA115e): a trip's route then
-// walks none between the two and takes the graph's links (a lift)
-void RefuseRoundWalk(BotTravel& travel, WorldPosition const& from, WorldPosition const& to)
-{
-    FailedAttempts::Failure failure;
-    failure.leg = FailedAttempts::Leg::OffGraphWalk;
-    failure.walkFrom = SightOf(from);
-    failure.walkTo = SightOf(to);
-    failure.spot = failure.walkFrom;
-    travel.NoteFailure("no_walk", failure, 0);
-}
-
 WorldTravel::SightPoint SightOf(WorldPosition const& pos)
 {
     return {pos.GetMapId(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()};
@@ -321,10 +307,9 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             object->GetEntry());
         if (!found && region.tooLong)
         {
-            // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the walk is
-            // refused as a walk off the graph, so the trip's route takes the graph's links, and the region is asked
-            // again where the trip arrives (pathing PA115e)
-            RefuseRoundWalk(botAI->GetTravel(), WorldPosition(bot), WorldPosition(object));
+            // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's
+            // route walks directly only where the mesh finds the way within the same bound (RouteRules' DirectChoice),
+            // so it takes the graph's links, and the region is asked again where the trip arrives (pathing PA115e)
             LOG_DEBUG(
                 "playerbots",
                 "[Route] {} approach to {} at ({:.1f}, {:.1f}, {:.1f}), {:.0f} yd: no way within the bound, a trip "
@@ -547,9 +532,6 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // the points count, which tell a search that ran out from one over the engine's point limit
         if (!carried)
         {
-            // A way far round is refused as a walk off the graph: the trip asked instead takes the graph's links
-            if (answer.why == TravelWalk::ProbeWhy::TooLong)
-                RefuseRoundWalk(travel, WorldPosition(bot), WorldPosition(place.GetMapId(), to.x, to.y, to.z));
             // PA29: the refusal's reason in the world log, once per judge (the end in alt1/alt2, no probe steps)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip,
                                TravelWalk::RefusalChoice(trips ? TravelWalk::RefusalCaller::LocalPiece

@@ -134,6 +134,22 @@ inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::Prob
                       TravelWalk::REACH_YARDS);
 }
 
+// A walk a bounded search measured (pathing PA.26 item 2: a route's direct walk, a trip's leave and join): the walked
+// yards of the answer's way where it reaches the aim (carried to within TravelWalk::REACH_YARDS of it, at any length),
+// none where it does not: no way, a way that stops short, or none within the search's cost limit (TooLong)
+inline std::optional<float> WalkWithin(TravelWalk::StepAnswer const& answer, TravelWalk::ProbePoint const& aim)
+{
+    if (!answer.result || answer.points.size() < 2 || answer.why == TravelWalk::ProbeWhy::TooLong ||
+        !LegCarried(answer.type, MeshMove::LastStep(answer.points), false,
+                    TravelWalk::Distance(answer.points.back(), aim), 0.0f, TravelWalk::REACH_YARDS))
+        return std::nullopt;
+
+    float yards = 0.0f;
+    for (std::size_t index = 1; index < answer.points.size(); ++index)
+        yards += TravelWalk::Distance(answer.points[index - 1], answer.points[index]);
+    return yards;
+}
+
 // An approach's stand point (WT64g; pathing PA47: the stand rule's, StandRules.h): asked once per object and reach,
 // since a point asked each tick would make each tick a new place and ask the mesh each tick. Asked again for another
 // object, another reach, or an object that moved beyond the reach of where the point was asked
@@ -182,6 +198,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"abandoned", StatusEnd::Outcome::Abandoned},
     {"no_path", StatusEnd::Outcome::Abandoned},
     {"no_walk", StatusEnd::Outcome::Abandoned},
+    {"moved", StatusEnd::Outcome::Abandoned},  // a trip whose bot was teleported away, out of replans (PA115e)
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},

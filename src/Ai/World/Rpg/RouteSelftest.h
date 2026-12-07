@@ -1081,11 +1081,11 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
         check(legCount(flownNorth, LegType::Fly) == 1 && flownNorth.totalSeconds < noColdWeather.totalSeconds,
               "k) Northrend with Cold Weather Flying: no quicker fly leg");
 
-    // l) Walks off the graph are proposed by distance alone (WT56): from Thunder Bluff's foot to its mesa (53 yd
-    //    across, 68 yd up) and back, the route is one direct walk priced as a run over its distance. From the
-    //    elevator scenario's start (74 yd across, 66 yd up) both ends are at nodes: the route is graph links. The bot's
-    //    map thread probes it on the navmesh and a refusal replans without it (route-rules-selftest n). Without the
-    //    direct walk the route runs through nodes or there is none; a goal beyond DIRECT_YARDS is no direct walk
+    // l) Without the mesh's word (an estimate's request) walks off the graph are proposed by distance alone (WT56):
+    //    from Thunder Bluff's foot to its mesa (53 yd across, 68 yd up) and back, the route is one direct walk priced
+    //    as a run over its distance. From the elevator scenario's start (74 yd across, 66 yd up) both ends are at
+    //    nodes: the route is graph links. Without the direct walk the route runs through nodes or there is none; a
+    //    goal beyond DIRECT_YARDS is no direct walk
     Point const bluffFoot{1, -1290.7f, 172.0f, 67.4f};
     Point const liftStart{1, -1279.9f, 195.38f, 69.44f};
     Point const bluffTop{1, -1274.74f, 121.51f, 134.98f};
@@ -1123,6 +1123,27 @@ inline std::uint32_t Selftest(TravelGraph const& graph, std::vector<std::string>
     check(!directWalk(Search(graph, Request{climber, {1, bluffFoot.x + 150.0f, bluffFoot.y, bluffFoot.z}}, StuckEdges{},
                              aStar)),
           "l) a goal 150 yd off is one direct walk");
+    // l) With the mesh's word (DirectChoice, PA.26 item 2: a search bounded at GoTo::ApproachBound on the bot's map
+    //    thread) the walk is direct only where that search found the way, priced by its walked yards; without one the
+    //    graph decides
+    climber.position = bluffFoot;
+    Request measured{climber, bluffTop};
+    measured.direct = {true, 90.0f};
+    Result const measuredWalk = Search(graph, measured, StuckEdges{}, aStar);
+    check(directWalk(measuredWalk), "l) a direct walk the mesh measured at 90 yd is not one direct walk");
+    Request dearer{climber, bluffTop};
+    dearer.direct = {true, 300.0f};
+    Result const dear = Search(graph, dearer, StuckEdges{}, aStar);
+    check(dear.ok && (!directWalk(dear) || dear.totalSeconds > measuredWalk.totalSeconds + 20.0f),
+          "l) a direct walk is not priced by the mesh's walked yards");
+    notes.push_back("l) Thunder Bluff foot -> mesa, the direct walk measured 300 yd: " +
+                    (dear.ok ? describe(dear) : std::string(FailureWord(dear.failure))));
+    Request farRound{climber, bluffTop};
+    farRound.direct = {true, std::nullopt};
+    Result const round = Search(graph, farRound, StuckEdges{}, aStar);
+    check(!directWalk(round), "l) a direct walk the mesh found no way for within its bound is still walked directly");
+    notes.push_back("l) Thunder Bluff foot -> mesa, no direct walk within the bound: " +
+                    (round.ok ? describe(round) : std::string(FailureWord(round.failure))));
     return checks;
 }
 }  // namespace TravelRoute

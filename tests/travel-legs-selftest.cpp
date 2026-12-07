@@ -452,6 +452,17 @@ void CheckRefusedEnd()
     Check(TravelLegs::AfterFailure(outOfNodes, FailReason::NoWalk) == Recovery::Replan,
           "refused end: a search out of nodes replans");
 
+    // PA115e: a trip whose bot was teleported away (Moved) replans from where it stands, counted in MAX_REPLANS, and
+    // its record refuses nothing (no walk, link or place)
+    FailedAttempts::Record movedRecord;
+    Trip moved = lastPiece(1, Probe::PathType, ProbeWhy::None);
+    Check(Failed(movedRecord, moved, FailReason::Moved) == Recovery::Replan && moved.replans == 1 &&
+              !moved.endRefused && RefusesNothing(Refused(movedRecord)),
+          "moved: a teleported trip replans and refuses nothing");
+    moved.replans = TravelLegs::MAX_REPLANS;
+    Check(TravelLegs::AfterFailure(moved, FailReason::Moved) == Recovery::Abort,
+          "moved: beyond MAX_REPLANS the trip ends");
+
     // A search that spent the walk's piece of mesh short of the end (no_join) says nothing about the end: in the same
     // run five trips PA12's run had brought there ended at such a first refusal, 68-247 yd short of the goal
     // (mailbox-195617-150745, Nathomua: path_type no_join after 1 step from 96 yd; mailbox-195620-933,
@@ -4493,14 +4504,20 @@ void CheckShortcuts()
         return trip;
     };
 
-    // Leave: at node 2, heading for node 3; the rest 55 (the held link) + 55 + 60.8 straight to the goal = 170.8, the
-    // bound 150
+    // Leave (PA.26 item 2: by the route's rest, never the straight line): at node 2, heading for node 3, the rest 55
+    // (the held link) + 55 + 60.8 straight to the goal = 170.8 is over LEAVE_YARDS though the goal is 125 yd straight:
+    // not asked, the waypoint stays unasked. Halfway along the held link the rest is 27.5 + 55 + 60.8 = 143.3: asked
+    // with it as the bound
+    auto const within = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
+    Point const onLink{0, 125.0f, 11.456439f, 0.0f};
     Trip left = walkTrip(start, goal);
     left.next = 4;
-    std::optional<ShortcutAsk> const ask = TravelLegs::AskLeave(left, road[2], nodeAt, linkYards, held);
-    Check(ask && same(ask->to, goal) && ask->boundYards == TravelLegs::LEAVE_YARDS,
-          "leave: asked with the goal 125 yd straight away, bound LEAVE_YARDS below the route's rest of 171");
-    Check(left.leaveAsked == 4 && !TravelLegs::AskLeave(left, road[2], nodeAt, linkYards, held),
+    Check(!TravelLegs::AskLeave(left, road[2], nodeAt, linkYards, held) && left.leaveAsked == 0,
+          "leave: not asked at a route's rest of 171 yd, the goal 125 yd straight away");
+    std::optional<ShortcutAsk> const ask = TravelLegs::AskLeave(left, onLink, nodeAt, linkYards, held);
+    Check(ask && same(ask->to, goal) && within(ask->boundYards, 143.33f),
+          "leave: asked at a route's rest of 143 yd, the rest its bound");
+    Check(left.leaveAsked == 4 && !TravelLegs::AskLeave(left, onLink, nodeAt, linkYards, held),
           "leave: asked once per waypoint");
     std::uint32_t const clockBefore = TravelLegs::WalkTimeoutMs(left, left.legs[0]);
     Check(ask && TravelLegs::TakeLeave(left, *ask, 130.0f), "leave: a way of 130 walked yd is taken");
@@ -4540,20 +4557,20 @@ void CheckShortcuts()
                     MakeLeg(LegType::Walk, road[3], goal, {3, 4}, 25.0f)};
     TravelLegs::StartLeg(twoLegs, 0, 1000, nodeAt);
     twoLegs.next = 4;
-    std::optional<ShortcutAsk> const askTwo = TravelLegs::AskLeave(twoLegs, road[2], nodeAt, linkYards, held);
-    Check(askTwo && askTwo->boundYards == TravelLegs::LEAVE_YARDS && TravelLegs::TakeLeave(twoLegs, *askTwo, 140.0f) &&
+    std::optional<ShortcutAsk> const askTwo = TravelLegs::AskLeave(twoLegs, onLink, nodeAt, linkYards, held);
+    Check(askTwo && within(askTwo->boundYards, 143.33f) && TravelLegs::TakeLeave(twoLegs, *askTwo, 140.0f) &&
               twoLegs.legs.size() == 1 && twoLegs.legs[0].seconds == 45.0f && same(twoLegs.legs[0].to, goal) &&
               twoLegs.shortcutNode == 4 && twoLegs.shortcutSkipped == 2,
           "leave over two walk legs: one leg to the goal with both legs' 45 s; node 3 counted once");
 
-    // Leave before the first node, on a one-leg route: the rest 53.9 + 55 + 55 + 60.8 = 224.7
-    Point const offRoad{0, 120.0f, 50.0f, 0.0f};
+    // Leave before the first node, on a one-leg route: the rest 31.6 + 55 + 60.8 = 147.5
+    Point const offRoad{0, 160.0f, 30.0f, 0.0f};
     Trip first;
-    first.legs = {MakeLeg(LegType::Walk, offRoad, goal, {2, 3, 4}, 30.0f)};
+    first.legs = {MakeLeg(LegType::Walk, offRoad, goal, {3, 4}, 30.0f)};
     TravelLegs::StartLeg(first, 0, 1000, nodeAt);
     std::optional<ShortcutAsk> const askFirst = TravelLegs::AskLeave(first, offRoad, nodeAt, linkYards, held);
     Check(askFirst && TravelLegs::TakeLeave(first, *askFirst, 95.0f) && first.waypoints.size() == 2 &&
-              nodes(first).empty() && first.shortcutSkipped == 3 && TravelLegs::WalksOffGraph(first),
+              nodes(first).empty() && first.shortcutSkipped == 2 && TravelLegs::WalksOffGraph(first),
           "leave from the start: a walk straight to the goal, no node walked onto");
 
     // Stay when the way is longer: at node 3 heading for node 4; the rest 55 (the held link) + 60.8 = 115.8 bounds the
@@ -4578,7 +4595,6 @@ void CheckShortcuts()
     // the Goldshire inn's stair link walks 86.9 against 23). The piece in hand is its stored points from the bot on
     std::vector<Point> const stairs = {road[3], {0, 150.0f, 40.0f, 0.0f}, road[4]};
     std::vector<Point> const stairsBack = {road[4], {0, 150.0f, 40.0f, 0.0f}, road[3]};
-    auto const within = [](float a, float b) { return std::fabs(a - b) < 0.05f; };
     Check(within(TravelLegs::StoredYardsLeft(stairs, false, road[3], road[4]), 104.03f) &&
               within(TravelLegs::StoredYardsLeft(stairsBack, true, road[3], road[4]), 104.03f) &&
               within(TravelLegs::StoredYardsLeft(stairs, false, {0, 140.0f, 0.0f, 0.0f}, road[4]), 104.03f),
@@ -4594,11 +4610,9 @@ void CheckShortcuts()
     { return from.node == 3 && to.node == 4 ? TravelLegs::StoredYardsLeft(stairs, false, bot, road[4]) : -1.0f; };
     Trip climb = walkTrip(start, goal);
     climb.next = 5;
-    std::optional<ShortcutAsk> const askClimb = TravelLegs::AskLeave(climb, road[3], nodeAt, straight, stairsYards);
-    Check(
-        askClimb && askClimb->boundYards == TravelLegs::LEAVE_YARDS && TravelLegs::TakeLeave(climb, *askClimb, 130.0f),
-        "G509: at node 3 the rest 104.03 + 60.83 bounds at LEAVE_YARDS: a way of 130 is taken (straight priced 110.8 "
-        "refused it and the bot walked onto node 4)");
+    Check(!TravelLegs::AskLeave(climb, road[3], nodeAt, straight, stairsYards) && climb.leaveAsked == 0,
+          "G509, PA.26 item 2: at node 3 the stairs' rest 104.03 + 60.83 = 164.9 is over LEAVE_YARDS, the goal 64 yd "
+          "straight: not asked");
     Trip climbing = walkTrip(start, goal);
     climbing.next = 5;
     Point const onStairs{0, 175.0f, 20.0f, 0.0f};
@@ -4612,10 +4626,8 @@ void CheckShortcuts()
     Point const floor{0, 140.0f, 5.0f, 9.0f};
     Trip upstairs = walkTrip(start, floor);
     upstairs.next = 4;
-    std::optional<ShortcutAsk> const askUp = TravelLegs::AskLeave(upstairs, road[2], nodeAt, straight, noHeld);
-    Check(askUp && askUp->boundYards == TravelLegs::LEAVE_YARDS && !TravelLegs::TakeLeave(upstairs, *askUp, 180.0f) &&
-              upstairs.waypoints.size() == 7,
-          "floor: 41 yd straight, the stairs 180 walked: stays (over LEAVE_YARDS)");
+    Check(!TravelLegs::AskLeave(upstairs, road[2], nodeAt, straight, noHeld) && upstairs.waypoints.size() == 7,
+          "floor: 41 yd straight, the route's rest 161: not asked");
     upstairs.next = 5;
     std::optional<ShortcutAsk> const askUpNear = TravelLegs::AskLeave(upstairs, road[3], nodeAt, straight, noHeld);
     Check(askUpNear && askUpNear->boundYards < 115.0f && !TravelLegs::TakeLeave(upstairs, *askUpNear, 130.0f) &&
@@ -4643,41 +4655,44 @@ void CheckShortcuts()
     refused.leaveFailed = true;
     Check(!TravelLegs::AskLeave(refused, road[2], nodeAt, linkYards, held), "not asked: a leave failed on the trip");
 
-    // Join ahead: 60 yd beside the road; the route 96 to node 0, then 55 a link (node 1 151, node 2 206, node 3 261,
-    // node 4 316); straight 65, 65, 96, 139
-    Point const beside{0, 75.0f, 60.0f, 0.0f};
+    // Join ahead (PA.26 item 2: by the route's yards up to the node, never the straight line): 28 yd beside the road's
+    // start; the route 28.3 to node 0, then 55 a link (node 1 83.3, node 2 138.3, node 3 193.3, straight 61 within
+    // LEAVE_YARDS but not asked)
+    Point const beside{0, 20.0f, 20.0f, 0.0f};
     Point const away{0, 400.0f, 0.0f, 0.0f};
     Trip joined = walkTrip(beside, away);
     std::vector<JoinCandidate> const candidates = TravelLegs::AskJoin(joined, beside, linkYards);
-    Check(candidates.size() == 4 && candidates[0].node == 4 && candidates[3].node == 1 &&
-              candidates[3].ask.boundYards == TravelLegs::LEAVE_YARDS && candidates[0].index == 5,
-          "join: nodes 1-4 ahead are asked, the farthest first");
+    Check(candidates.size() == 2 && candidates[0].node == 2 && candidates[1].node == 1 &&
+              within(candidates[0].ask.boundYards, 138.28f) && within(candidates[1].ask.boundYards, 83.28f) &&
+              candidates[0].index == 3,
+          "join: nodes 1 and 2, within LEAVE_YARDS of route, are asked, the farthest first, their route's yards the "
+          "bound");
     Check(joined.joinAsked == 1 && TravelLegs::AskJoin(joined, beside, linkYards).empty(), "join: asked once per leg");
-    Check(TravelLegs::TakeJoin(joined, candidates, {std::nullopt, 160.0f, 70.0f, 66.0f}),
-          "join: node 4 has no way, node 3's is over LEAVE_YARDS: node 2 is taken");
-    Check(joined.next == 1 && joined.waypoints.size() == 5 && joined.waypoints[1].node == 2 &&
-              nodes(joined) == Nodes{2, 3, 4} && joined.shortcut == Shortcut::Join && joined.shortcutAt == 1 &&
-              joined.shortcutNode == 2 && joined.shortcutSkipped == 2 && joined.leaveAsked == 0,
-          "join: the walk heads from the start to node 2; nodes 0 and 1 are no waypoints");
+    Check(TravelLegs::TakeJoin(joined, candidates, {140.0f, 70.0f}),
+          "join: node 2's way is longer than the route up to it: node 1 is taken");
+    Check(joined.next == 1 && joined.waypoints.size() == 6 && joined.waypoints[1].node == 1 &&
+              nodes(joined) == Nodes{1, 2, 3, 4} && joined.shortcut == Shortcut::Join && joined.shortcutAt == 1 &&
+              joined.shortcutNode == 1 && joined.shortcutSkipped == 1 && joined.leaveAsked == 0,
+          "join: the walk heads from the start to node 1; node 0 is no waypoint");
     Check(TravelLegs::WalksOffGraph(joined) && TravelLegs::StuckEdge(joined).first == NO_NODE,
           "join: a walk off the graph, on no graph edge");
     Trip joinWalk = joined;
     Decision const toJoin = Step(joinWalk, At(beside, 2000));
-    Check(toJoin.act == Act::Walk && same(toJoin.target, road[2]), "join: the follower walks to node 2");
-    Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 330 yd away is no leave");
+    Check(toJoin.act == Act::Walk && same(toJoin.target, road[1]), "join: the follower walks to node 1");
+    Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 380 yd away is no leave");
 
-    // Join stays: near the road's start; the route 39 to node 0, node 1 94, node 2 149, node 3 204 (bound 150); node 4
-    // 178 straight is not asked
+    // Join stays: the route 39 to node 0, node 1 94, node 2 149 (bound 150); node 3, 204 by the route and 125 straight,
+    // is not asked
     Point const besideStart{0, 25.0f, 30.0f, 0.0f};
     Trip stay = walkTrip(besideStart, away);
     Trip noJoinWay = stay;
     std::vector<JoinCandidate> const stayCandidates = TravelLegs::AskJoin(stay, besideStart, linkYards);
-    Check(stayCandidates.size() == 3 && stayCandidates[0].node == 3 && stayCandidates[2].node == 1,
-          "join: nodes 1-3 within LEAVE_YARDS straight are asked");
-    Check(!TravelLegs::TakeJoin(stay, stayCandidates, {210.0f, 149.5f, 95.0f}) && stay.waypoints.size() == 7 &&
+    Check(stayCandidates.size() == 2 && stayCandidates[0].node == 2 && stayCandidates[1].node == 1,
+          "join: nodes 1-2 within LEAVE_YARDS of route are asked, not node 3 125 yd straight");
+    Check(!TravelLegs::TakeJoin(stay, stayCandidates, {149.5f, 95.0f}) && stay.waypoints.size() == 7 &&
               stay.shortcut == Shortcut::None && nodes(stay).size() == 5,
-          "join: each way over LEAVE_YARDS or longer than the route up to its node: stays");
-    Check(!TravelLegs::TakeJoin(noJoinWay, stayCandidates, {std::nullopt, std::nullopt, std::nullopt}) &&
+          "join: each way longer than the route up to its node: stays");
+    Check(!TravelLegs::TakeJoin(noJoinWay, stayCandidates, {std::nullopt, std::nullopt}) &&
               noJoinWay.waypoints.size() == 7,
           "join: the mesh found no way: stays");
     Trip atNode = walkTrip(road[0], away);
