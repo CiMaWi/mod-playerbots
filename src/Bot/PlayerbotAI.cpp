@@ -294,8 +294,9 @@ std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement con
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
 // `trip near_teleport` row, reason walk_order (the trip's walk has an order) or no_order, value the jump's yards, alt1
 // from_area, alt2 to_area, alt3 order_yd (where it lands from where the last order was given, -1 without one), ref
-// the trip; and a route debug line with both points. World thread, before the ack; once per near teleport
-void LogNearTeleport(Player* bot, HeldTrip const& travel)
+// the trip; and a route debug line with both points. World thread, before the ack; once per near teleport. Returns
+// order_yd
+float LogNearTeleport(Player* bot, HeldTrip const& travel)
 {
     WorldLocation const& to = bot->GetTeleportDest();
     float const jump = bot->GetExactDist(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
@@ -317,6 +318,7 @@ void LogNearTeleport(Player* bot, HeldTrip const& travel)
               bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), fromArea,
               to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, travel.walkOrderAt.GetPositionX(),
               travel.walkOrderAt.GetPositionY(), travel.walkOrderAt.GetPositionZ(), orderYards, travel.walkStill);
+    return orderYards;
 }
 }  // namespace
 
@@ -1442,8 +1444,11 @@ void PlayerbotAI::HandleTeleportAck()
         BankMail::EndVisits(this, BankMail::VisitEnd::Teleport);
 
         // PA17d: a near teleport during a trip says where from and where to (the bot still stands where it was)
-        if (HeldTrip const* trip = botTravel->Trip())
-            LogNearTeleport(bot, *trip);
+        // A landing beyond a direct walk from the walk's last order ends the leg as a replan, with no order from where
+        // it lands (pathing PA115e; NewRpgTravelAction::MoveFarTo reads it)
+        if (HeldTrip* trip = botTravel->Trip())
+            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+                trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
         p << plMover->GetPackGUID();

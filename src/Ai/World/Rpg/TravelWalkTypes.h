@@ -77,7 +77,8 @@ enum class ProbeWhy : std::uint8_t
     NoStart,  // no floor polygon at the bot within 7 yd (or no tile there)
     NoEnd,    // none at the place, the same way
     NoJoin,   // no way joins the bot's floor and the place's (the search's pieces, or the search spent its piece)
-    Nodes     // the search reached its node limit: nothing is known
+    Nodes,    // the search reached its node limit: nothing is known
+    TooLong   // no way within the caller's bound (GoTo::ApproachBound): a dearer one may exist
 };
 
 // The walk off the graph the bot walks now (Trip::piece; StartLeg resets it): its leg and the waypoint it heads for,

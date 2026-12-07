@@ -300,6 +300,8 @@ inline char const* FailWord(FailReason reason)
             return "crossing_failed";
         case FailReason::Teleport:
             return "teleport";
+        case FailReason::Moved:
+            return "moved";
     }
     return "?";
 }
@@ -380,6 +382,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:crossing_failed";
         case FailReason::Teleport:
             return "leg_failed:teleport";
+        case FailReason::Moved:
+            return "leg_failed:moved";
     }
     return "leg_failed:?";
 }
@@ -432,6 +436,8 @@ inline char const* AbortSource(FailReason reason)
             return "abort:crossing_failed";
         case FailReason::Teleport:
             return "abort:teleport";
+        case FailReason::Moved:
+            return "abort:moved";
     }
     return "abort:?";
 }

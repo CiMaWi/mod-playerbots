@@ -75,7 +75,8 @@ enum class FailReason : std::uint8_t
     // WT70c (WT.53): the stop has no stored crossing row, or the vessel seen has no mesh: no ride (before any walk)
     NoCrossing,
     CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
-    Teleport         // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
+    Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
+    Moved  // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the

@@ -148,6 +148,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
     {"landing", Target::Leg, false},
+    {"moved", Target::None, false},  // a near teleport moved the bot: nothing failed at a place
     {"takeoff", Target::Takeoff, false},
     {"hearth", Target::Leg, false},
     {"teleport", Target::Leg, false},  // a class teleport leg: every class teleport (Way::ClassTeleport)

@@ -59,6 +59,20 @@ namespace
 // move is judged again
 constexpr uint32 LOCAL_GAP_MS = 10 * IN_MILLISECONDS;
 
+WorldTravel::SightPoint SightOf(WorldPosition const& pos);
+
+// A walk far round (GoTo::ApproachBound) noted as a walk off the graph refused (pathing PA115e): a trip's route then
+// walks none between the two and takes the graph's links (a lift)
+void RefuseRoundWalk(BotTravel& travel, WorldPosition const& from, WorldPosition const& to)
+{
+    FailedAttempts::Failure failure;
+    failure.leg = FailedAttempts::Leg::OffGraphWalk;
+    failure.walkFrom = SightOf(from);
+    failure.walkTo = SightOf(to);
+    failure.spot = failure.walkFrom;
+    travel.NoteFailure("no_walk", failure, 0);
+}
+
 WorldTravel::SightPoint SightOf(WorldPosition const& pos)
 {
     return {pos.GetMapId(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ()};
@@ -155,15 +169,19 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
     RegionEnd answer;
     PathRegion region = NavMeshSnap::RegionOf(target, StandRules::DrawRing(target, draw), occupants);
     bool onRing = true;
+    float const bound = ::GoTo::ApproachBound(TravelWalk::Distance(
+        TravelWalk::ProbePoint{from[0], from[1], from[2]}, TravelWalk::ProbePoint{target.x, target.y, target.z}));
     auto const search = [&]
     {
         answer.ring = {region.least, region.greatest};
         PathGenerator path(bot);
+        path.SetPathCostLimit(bound);
         bool const result = path.CalculateRegionPath(from[0], from[1], from[2], region);
         uint32 const type = path.GetPathType();
         bool const found =
             result && (type & PATHFIND_NORMAL) && !(type & PATHFIND_NOT_USING_PATH) && path.GetPath().size() >= 2;
         answer.shortOf = (type & PATHFIND_SHORT_OF_REGION) != 0;
+        answer.tooLong = (path.GetSearchStatus() & TravelWalk::SEARCH_TOO_LONG) != 0;
         G3D::Vector3 const& end = path.GetActualEndPosition();
         answer.end = {end.x, end.y, end.z};
         answer.way = TravelWalk::StepAnswer{};
@@ -272,8 +290,8 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // PA96): on its end without it the approach ends no_path (row `stand none short`). A target not reachable from
     // here ends no_path at once. The caller's avoided points count as occupants (QS29: a quest use refused there for
     // sight)
-    if (::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(), walk.reach, distance,
-                            object->GetExactDist(walk.anchor)))
+    if (!walk.byTrip && ::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(), walk.reach, distance,
+                                            object->GetExactDist(walk.anchor)))
     {
         // A taxi or a vessel carries the bot: no world floor to search from, and the walk waits until it is off
         if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
@@ -301,6 +319,25 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
              {"reach", region.ring.greatest},
              {"deg", found ? std::atan2(dy, dx) * 180.0f / StandRules::PI : 0.0f}},
             object->GetEntry());
+        if (!found && region.tooLong)
+        {
+            // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the walk is
+            // refused as a walk off the graph, so the trip's route takes the graph's links, and the region is asked
+            // again where the trip arrives (pathing PA115e)
+            RefuseRoundWalk(botAI->GetTravel(), WorldPosition(bot), WorldPosition(object));
+            LOG_DEBUG(
+                "playerbots",
+                "[Route] {} approach to {} at ({:.1f}, {:.1f}, {:.1f}), {:.0f} yd: no way within the bound, a trip "
+                "first",
+                bot->GetName(), object->GetEntry(), target.x, target.y, target.z, bot->GetExactDist(object));
+            walk.byTrip = true;
+            walk.state = {};
+            walk.object = guid;
+            walk.anchor = WorldPosition(object);
+            walk.reach = distance;
+            walk.avoided = avoid.size();
+            return ::GoTo::Answer::Going;
+        }
         if (!found)
         {
             if (::GoTo::MarksFailure(quiet))
@@ -316,6 +353,21 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         walk.avoided = avoid.size();
         walk.searched = std::move(region.way);
         walk.searchedFrom = from;
+    }
+    // The trip first (a way far round): to the target's place, within its region's widest ring; there the region is
+    // asked again
+    if (walk.byTrip)
+    {
+        ::GoTo::Answer const trip =
+            JudgedWalk(walk, walk.anchor, walk.anchor, StandRules::GreatestAcross(StandTargetOf(bot, object, distance)),
+                       true, endsStatus, quiet);
+        if (trip != ::GoTo::Answer::There)
+            return trip;
+
+        walk.byTrip = false;
+        walk.object = ObjectGuid();
+        walk.state = {};
+        return ::GoTo::Answer::Going;
     }
     WorldPosition const anchor = walk.anchor;
     WorldPosition const point = walk.point;
@@ -459,7 +511,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             TravelWalk::Distance(from, TravelWalk::ProbePoint{walk.searchedFrom[0], walk.searchedFrom[1],
                                                               walk.searchedFrom[2]}) <= StandRules::ARRIVE_YARDS;
         TravelWalk::StepAnswer const answer =
-            searched ? std::move(*walk.searched) : NewRpgInternal::AskTravelPath(bot, from, to);
+            searched
+                ? std::move(*walk.searched)
+                : NewRpgInternal::AskTravelPath(bot, from, to, ::GoTo::ApproachBound(TravelWalk::Distance(from, to)));
         walk.searched.reset();
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
@@ -493,6 +547,9 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
         // the points count, which tell a search that ran out from one over the engine's point limit
         if (!carried)
         {
+            // A way far round is refused as a walk off the graph: the trip asked instead takes the graph's links
+            if (answer.why == TravelWalk::ProbeWhy::TooLong)
+                RefuseRoundWalk(travel, WorldPosition(bot), WorldPosition(place.GetMapId(), to.x, to.y, to.z));
             // PA29: the refusal's reason in the world log, once per judge (the end in alt1/alt2, no probe steps)
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip,
                                TravelWalk::RefusalChoice(trips ? TravelWalk::RefusalCaller::LocalPiece

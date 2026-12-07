@@ -194,6 +194,7 @@ private:
         // search, not a second one to its end
         std::optional<TravelWalk::StepAnswer> searched;
         std::array<float, 3> searchedFrom{};
+        bool byTrip{false};  // the region's way is far round (GoTo::ApproachBound): a trip to the target first
     };
     std::unique_ptr<GoToWalk> goTo;
     std::unique_ptr<GoToWalk> approachWalk;  // apart from goTo: a status walks to its place and approaches in turn

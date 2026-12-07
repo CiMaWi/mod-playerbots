@@ -39,6 +39,15 @@ constexpr float LOCAL_RANGE_YARDS = 70.0f;
 // An approach (WT64g) is one judged order at any distance on the map: the path's own length decides (a path longer
 // than the engine's point limit is not carried)
 constexpr float APPROACH_RANGE_YARDS = 1000.0f;
+// An approach's search and a local piece's judge take no way dearer than APPROACH_STRETCH times the straight distance,
+// or APPROACH_FLOOR_YARDS where that is more (pathing PA115e): a way far round (across a lift, round a wall) is the
+// travel graph's, and the search ends at the bound instead of flooding the floor. Tuning values, read from the nights
+constexpr float APPROACH_STRETCH = 4.0f;
+constexpr float APPROACH_FLOOR_YARDS = 100.0f;
+inline float ApproachBound(float straightYards)
+{
+    return std::max(APPROACH_FLOOR_YARDS, APPROACH_STRETCH * straightYards);
+}
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's

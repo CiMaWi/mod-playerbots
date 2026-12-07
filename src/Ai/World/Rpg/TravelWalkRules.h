@@ -289,6 +289,7 @@ struct ProbeAnswer
 // (PathGenerator::CornerSearch); NewRpgTravelWalk.cpp checks them against the engine's
 constexpr std::uint32_t SEARCH_OUT_OF_NODES = 1u << 5;  // DT_OUT_OF_NODES: the search reached its node limit
 constexpr std::uint32_t SEARCH_PARTIAL = 1u << 6;       // DT_PARTIAL_RESULT: no way joins the start and the end
+constexpr std::uint32_t SEARCH_TOO_LONG = 1u << 4;      // DT_BUFFER_TOO_SMALL: no way within the caller's bound
 
 // One engine call's reason for falling short of its end, from its PathType and its search's status
 // (PathGenerator::GetSearchStatus): no floor polygon within 7 yd of an end, or no tile there, is a FARFROMPOLY bit (for
@@ -303,6 +304,8 @@ inline ProbeWhy SearchWhy(std::uint32_t type, std::uint32_t status)
         return ProbeWhy::NoEnd;
     if (status & SEARCH_OUT_OF_NODES)
         return ProbeWhy::Nodes;
+    if (status & SEARCH_TOO_LONG)
+        return ProbeWhy::TooLong;
     if (status & SEARCH_PARTIAL)
         return ProbeWhy::NoJoin;
     return ProbeWhy::None;
@@ -514,6 +517,8 @@ inline char const* WhyWord(ProbeWhy why)
             return "no_join";
         case ProbeWhy::Nodes:
             return "nodes";
+        case ProbeWhy::TooLong:
+            return "too_long";
     }
     return "?";
 }

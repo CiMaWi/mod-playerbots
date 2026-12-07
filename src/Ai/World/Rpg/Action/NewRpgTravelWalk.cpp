@@ -97,9 +97,11 @@ float SplineYardsLeft(Unit const& unit)
 // type, its points (forceDest off, as the follower's order asks it) and why it fell short (SearchWhy). For a bot on a
 // map with mesh tables it is the corner search: one search, a way of any length or no way and why
 TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
-                                                     TravelWalk::ProbePoint const& end)
+                                                     TravelWalk::ProbePoint const& end, float costLimit)
 {
     PathGenerator path(bot);
+    if (costLimit > 0.0f)
+        path.SetPathCostLimit(costLimit);
     TravelWalk::StepAnswer answer;
     answer.result = path.CalculatePath(start.x, start.y, start.z, end.x, end.y, end.z, false);
     answer.type = path.GetPathType();
@@ -158,12 +160,17 @@ bool NewRpgTravelAction::MoveFarTo(WorldPosition dest)
     auto* const travel = botAI->GetTravel().Trip();
     if (!travel)
         return false;
-    bool const moved = !TravelLegs::HasWalkTarget(travel->trip, travel->bindInn)
-                           ? MoveFarToImpl(*travel, dest)
-                           : TravelProgress::ContinueWalk(
-                                 travel->progress, [&] { return botAI->GetTravel().ReadTravelWalk(); },
-                                 [&] { return MoveFarToImpl(*travel, dest); }, [&](char const* reason)
-                                 { botAI->GetTravel().TraceTravelInteraction("route_resume", reason); });
+    // A refusal before the walk (a near teleport far from its last order, PlayerbotAI) orders nothing from here
+    bool const refusedBefore = travel->walkRefused != TravelLegs::FailReason::None;
+    bool moved = false;
+    if (!refusedBefore)
+        moved = !TravelLegs::HasWalkTarget(travel->trip, travel->bindInn)
+                    ? MoveFarToImpl(*travel, dest)
+                    : TravelProgress::ContinueWalk(
+                          travel->progress, [&] { return botAI->GetTravel().ReadTravelWalk(); },
+                          [&] { return MoveFarToImpl(*travel, dest); }, [&](char const* reason)
+                          { botAI->GetTravel().TraceTravelInteraction("route_resume", reason); });
+
     TravelLegs::FailReason const refused = travel->walkRefused;
     if (refused == TravelLegs::FailReason::None)
         return moved;

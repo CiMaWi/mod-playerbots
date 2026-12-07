@@ -167,6 +167,7 @@ struct RegionEnd
     bool wide{false};       // asked the whole region
     bool alone{false};      // asked again without the occupants
     bool usable{false};     // the target can be used from the end (StandRules::Usable)
+    bool tooLong{false};    // no way within the approach's bound (GoTo::ApproachBound)
     float cost{0.0f};       // the search's cost (the way and the end's prices; 0 without a corner search)
     StandRules::Ring ring;  // the last ring asked
     std::array<float, 3> end{};
@@ -176,8 +177,9 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                     std::vector<std::array<float, 3>> const& occupants, float draw);
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
+// costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none
 TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& start,
-                                     TravelWalk::ProbePoint const& end);
+                                     TravelWalk::ProbePoint const& end, float costLimit = 0.0f);
 }  // namespace NewRpgInternal
 
 #endif
