@@ -56,6 +56,7 @@
 #include "SharedDefines.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
+#include "TalentEraRules.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
@@ -2478,7 +2479,7 @@ void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
 }
 
 // The talent spec a creation draws (PlayerbotFactory::InitTalentsTree's draw by the class's spec weights, without the
-// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick does not write it
+// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick follows it (GP45)
 namespace
 {
 uint32 DrawSpecNo(uint8 cls)
@@ -3534,6 +3535,23 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     {
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
+
+    // Global progression GP45: one free reset per cap raise. The lasting talent_cap mark holds the cap the bot's build
+    // follows; under a higher cap its talent groups learn the cap's links, one respec row per bot (no upkeep grant, no
+    // Honesty row). Before the strategies, which follow the talents
+    bool const randomBot = IsRandomBot(bot);
+    uint32 const botId = bot->GetGUID().GetCounter();
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    uint32 const stamp = randomBot ? GetEventValue(botId, TalentEraRules::CapEvent) : 0;
+    TalentEraRules::EraStep const step = TalentEraRules::EraStepOf(randomBot, stamp, cap);
+    if (step == TalentEraRules::EraStep::Reset)
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        if (factory.RelearnForCap(GetValue(botId, "specNo")))
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec", "era", static_cast<float>(cap));
+    }
+    if (step != TalentEraRules::EraStep::None)
+        SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)

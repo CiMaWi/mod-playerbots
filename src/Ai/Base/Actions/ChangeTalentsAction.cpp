@@ -116,7 +116,7 @@ std::string ChangeTalentsAction::SpecList()
         }
         specFound++;
         std::ostringstream out;
-        std::vector<std::vector<uint32>> parsed = sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][80];
+        std::vector<std::vector<uint32>> const& parsed = PlayerbotFactory::CapLink(cls, specNo, bot->GetLevel());
         std::unordered_map<int, int> tabCount;
         tabCount[0] = tabCount[1] = tabCount[2] = 0;
         for (auto& item : parsed)

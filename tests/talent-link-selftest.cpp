@@ -10,8 +10,11 @@
 // the check refuses is printed, it does not fail the run: their fixing is a later step's); the fixture of bad links
 // (tests/fixtures/talent-link-bad.txt) must be refused with the named fault kind, or the run fails.
 // Also: argv[3] = a single link to check as "<class> <level> <link>".
+// Global progression GP45: the era rules (src/Mgr/Talent/TalentEraRules.h) over today's links, with a model of the
+// factory's learn (PlayerbotFactory::LearnCapLink) and of Player::LearnTalent; the factory code itself is proven live.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "TalentEraRules.h"
 #include "TalentLinkRules.h"
 
 namespace
@@ -124,6 +128,301 @@ std::vector<std::string> Words(std::string const& line)
     for (std::string word; in >> word;)
         words.push_back(word);
     return words;
+}
+// GP45. A premade link's learn steps as PlayerbotAIConfig::ParseTempTalentsOrder makes them: each tab's talents by
+// row and column, the tab with the most steps first
+struct Step
+{
+    std::uint32_t tab = 0;
+    std::uint32_t row = 0;
+    std::uint32_t col = 0;
+    std::uint32_t rank = 0;
+};
+
+std::vector<Step> Order(Tabs const& tabs, std::string const& link)
+{
+    std::vector<std::string> const parts = TalentLinkRules::SplitTabs(link);
+    std::vector<std::vector<Step>> orders(3);
+    for (std::size_t tab = 0; tab < 3 && tab < parts.size(); ++tab)
+        for (std::size_t i = 0; i < parts[tab].size() && i < tabs[tab].size(); ++i)
+            if (parts[tab][i] > '0' && parts[tab][i] <= '9')
+                orders[tab].push_back({static_cast<std::uint32_t>(tab), tabs[tab][i].row, tabs[tab][i].col,
+                                       static_cast<std::uint32_t>(parts[tab][i] - '0')});
+    std::stable_sort(orders.begin(), orders.end(), [](auto const& a, auto const& b) { return a.size() > b.size(); });
+    std::vector<Step> order;
+    for (std::vector<Step> const& tabOrder : orders)
+        order.insert(order.end(), tabOrder.begin(), tabOrder.end());
+    return order;
+}
+
+// One talent group of a bot, its level and its talent_cap mark
+struct Bot
+{
+    std::map<std::uint32_t, std::uint32_t> ranks;  // talent id -> rank
+    std::array<std::uint32_t, 3> tabPoints{};
+    std::uint32_t free = 0;
+    std::uint32_t level = 0;
+    std::uint32_t stamp = 0;
+    std::uint32_t respecs = 0;
+};
+
+std::uint32_t PointsAt(std::uint32_t level) { return level >= 10 ? level - 9 : 0; }
+
+std::uint32_t Spent(Bot const& bot) { return bot.tabPoints[0] + bot.tabPoints[1] + bot.tabPoints[2]; }
+
+TalentLinkRules::Talent const* Find(Tabs const& tabs, std::uint32_t tab, std::uint32_t row, std::uint32_t col,
+                                    std::uint32_t id = 0)
+{
+    for (TalentLinkRules::Talent const& talent : tabs[tab])
+        if (id ? talent.id == id : talent.row == row && talent.col == col)
+            return &talent;
+    return nullptr;
+}
+
+// Player::LearnTalent to a rank (1-based): refused without the points, the row's gate or the prerequisite
+void LearnTalent(Bot& bot, std::uint32_t tab, TalentLinkRules::Talent const& talent, std::uint32_t rank)
+{
+    std::uint32_t const current = bot.ranks[talent.id];
+    if (!bot.free || current >= rank || bot.free < rank - current)
+        return;
+    if (talent.dependsOn && bot.ranks[talent.dependsOn] < talent.dependsOnRank + 1)
+        return;
+    if (bot.tabPoints[tab] < talent.row * 5)
+        return;
+    bot.free -= rank - current;
+    bot.tabPoints[tab] += rank - current;
+    bot.ranks[talent.id] = rank;
+}
+
+// PlayerbotFactory::LearnCapLink: each step in order as far as the free points go, a prerequisite just before its
+// dependant, a talent the bot holds counting its ranks
+void LearnLink(Tabs const& tabs, Bot& bot, std::string const& link)
+{
+    for (Step const& step : Order(tabs, link))
+    {
+        if (!bot.free)
+            return;
+        TalentLinkRules::Talent const* talent = Find(tabs, step.tab, step.row, step.col);
+        if (!talent)
+            continue;
+        if (talent->dependsOn)
+            if (TalentLinkRules::Talent const* dep = Find(tabs, step.tab, 0, 0, talent->dependsOn))
+                LearnTalent(bot, step.tab, *dep, std::min(talent->dependsOnRank + 1, bot.free));
+        LearnTalent(bot, step.tab, *talent, std::min(step.rank, bot.free + bot.ranks[talent->id]));
+    }
+}
+
+std::map<std::uint32_t, std::uint32_t> RanksOf(Tabs const& tabs, std::string const& link)
+{
+    std::map<std::uint32_t, std::uint32_t> ranks;
+    std::vector<std::string> const parts = TalentLinkRules::SplitTabs(link);
+    for (std::size_t tab = 0; tab < 3 && tab < parts.size(); ++tab)
+        for (std::size_t i = 0; i < parts[tab].size() && i < tabs[tab].size(); ++i)
+            if (parts[tab][i] > '0' && parts[tab][i] <= '9')
+                ranks[tabs[tab][i].id] = static_cast<std::uint32_t>(parts[tab][i] - '0');
+    return ranks;
+}
+
+std::map<std::uint32_t, std::uint32_t> Held(Bot const& bot)
+{
+    std::map<std::uint32_t, std::uint32_t> held;
+    for (auto const& [id, rank] : bot.ranks)
+        if (rank)
+            held[id] = rank;
+    return held;
+}
+
+// The bot's talents as a link, for TalentLinkRules::Check
+std::string LinkOf(Tabs const& tabs, Bot const& bot)
+{
+    std::string link;
+    for (std::size_t tab = 0; tab < 3; ++tab)
+    {
+        if (tab)
+            link += '-';
+        for (TalentLinkRules::Talent const& talent : tabs[tab])
+        {
+            auto const it = bot.ranks.find(talent.id);
+            link += static_cast<char>('0' + (it == bot.ranks.end() ? 0 : it->second));
+        }
+    }
+    return link;
+}
+
+bool Within(Bot const& bot, std::map<std::uint32_t, std::uint32_t> const& link)
+{
+    for (auto const& [id, rank] : Held(bot))
+        if (!link.count(id) || link.at(id) < rank)
+            return false;
+    return true;
+}
+
+using SpecLinks = std::map<std::uint32_t, std::string>;  // level -> link of one spec
+
+std::string const& CapLink(SpecLinks const& links, std::uint32_t cap, std::uint32_t level)
+{
+    static std::string const none;
+    std::uint32_t const at =
+        TalentEraRules::LinkLevel(cap, level, 100, [&links](std::uint32_t l) { return links.count(l) != 0; });
+    return at ? links.at(at) : none;
+}
+
+// The creation (and a reset): every point free, the cap's link learned
+void Learn(Tabs const& tabs, Bot& bot, SpecLinks const& links, std::uint32_t cap)
+{
+    bot.ranks.clear();
+    bot.tabPoints = {};
+    bot.free = PointsAt(bot.level);
+    LearnLink(tabs, bot, CapLink(links, cap, bot.level));
+}
+
+// The level-ups to a level: one point each, the cap's link learned on
+void LevelTo(Tabs const& tabs, Bot& bot, SpecLinks const& links, std::uint32_t cap, std::uint32_t level)
+{
+    while (bot.level < level)
+    {
+        ++bot.level;
+        bot.free = PointsAt(bot.level) - Spent(bot);
+        LearnLink(tabs, bot, CapLink(links, cap, bot.level));
+    }
+}
+
+// RandomPlayerbotMgr's login: the era step, a reset only of a group with points (one respec row per bot)
+void Login(Tabs const& tabs, Bot& bot, SpecLinks const& links, std::uint32_t cap, bool randomBot = true)
+{
+    switch (TalentEraRules::EraStepOf(randomBot, bot.stamp, cap))
+    {
+        case TalentEraRules::EraStep::None:
+            return;
+        case TalentEraRules::EraStep::Stamp:
+            break;
+        case TalentEraRules::EraStep::Reset:
+            if (Spent(bot))
+            {
+                Learn(tabs, bot, links, cap);
+                ++bot.respecs;
+            }
+            break;
+    }
+    bot.stamp = cap;
+}
+
+// Today's path before GP45 (InitTalentsByTemplate): down to the nearest link, then every link on up to 80
+Bot OldPath(Tabs const& tabs, SpecLinks const& links, std::uint32_t level)
+{
+    Bot bot;
+    bot.level = level;
+    bot.free = PointsAt(level);
+    std::uint32_t start = level;
+    while (start > 1 && start < 80 && !links.count(start))
+        --start;
+    for (std::uint32_t l = start; l <= 80; ++l)
+        if (links.count(l))
+            LearnLink(tabs, bot, links.at(l));
+    return bot;
+}
+
+void EraRules()
+{
+    using TalentEraRules::EraStep;
+    using TalentEraRules::EraStepOf;
+    std::set<std::uint32_t> const caps = {60, 70, 80};
+    auto const at = [](std::set<std::uint32_t> const& levels, std::uint32_t cap, std::uint32_t level)
+    { return TalentEraRules::LinkLevel(cap, level, 100, [&](std::uint32_t l) { return levels.count(l) != 0; }); };
+    Expect(at(caps, 60, 35) == 60, "link: level 35 under cap 60 follows .60");
+    Expect(at(caps, 70, 60) == 70, "link: level 60 under cap 70 follows .70");
+    Expect(at(caps, 80, 80) == 80, "link: level 80 under cap 80 follows .80");
+    Expect(at(caps, 60, 80) == 80, "link: a level-80 bot under cap 60 follows .80");
+    Expect(at(caps, 60, 65) == 70, "link: a level-65 bot under cap 60 follows .70");
+    Expect(at(caps, 100, 80) == 80, "link: a cap above every link follows the highest");
+    Expect(at({40, 60, 65, 70, 80}, 60, 35) == 60, "link: .40 and .65 are not taken under cap 60");
+    Expect(at({80}, 60, 35) == 80, "link: a spec with only .80 follows it");
+    Expect(at({40}, 60, 35) == 40, "link: a spec with only a link below the cap follows it");
+    Expect(at({}, 60, 35) == 0, "link: a spec without links has none");
+
+    Expect(EraStepOf(true, 0, 60) == EraStep::Stamp, "era: a random bot with no mark is stamped, not reset");
+    Expect(EraStepOf(true, 60, 60) == EraStep::None, "era: the same cap does nothing");
+    Expect(EraStepOf(true, 60, 70) == EraStep::Reset, "era: a higher cap resets");
+    Expect(EraStepOf(true, 70, 60) == EraStep::None, "era: a lower cap does nothing");
+    Expect(EraStepOf(false, 0, 60) == EraStep::None, "era: a player's character is not stamped");
+    Expect(EraStepOf(false, 60, 70) == EraStep::None, "era: a player's character is never reset");
+}
+
+// The five cases of GP45's Do over every spec with links at 60, 70 and 80
+void EraCases(std::map<std::uint32_t, Tabs> const& classes, std::map<std::string, SpecLinks> const& specs)
+{
+    int checked = 0;
+    for (auto const& [key, links] : specs)
+    {
+        std::uint32_t const cls = static_cast<std::uint32_t>(std::stoul(key));
+        if (!classes.count(cls) || !links.count(60) || !links.count(70) || !links.count(80))
+            continue;
+        ++checked;
+        Tabs const& tabs = classes.at(cls);
+        auto const named = [&key](std::string const& what) { return "spec " + key + ": " + what; };
+        auto const l60 = RanksOf(tabs, links.at(60));
+        auto const l70 = RanksOf(tabs, links.at(70));
+        auto const l80 = RanksOf(tabs, links.at(80));
+
+        // A level-60 bot under cap 60: its first login stamps it, its creation learns .60 alone
+        Bot bot;
+        bot.level = 60;
+        Login(tabs, bot, links, 60);
+        Expect(bot.stamp == 60 && bot.respecs == 0, named("first login under 60 stamps 60, no reset"));
+        Learn(tabs, bot, links, 60);
+        Expect(Held(bot) == l60 && !bot.free, named("a level-60 bot under cap 60 holds .60"));
+
+        // The same under cap 70: one reset, .70 as far as 51 points go
+        Login(tabs, bot, links, 70);
+        Expect(bot.stamp == 70 && bot.respecs == 1, named("under cap 70 one reset"));
+        Expect(Spent(bot) == 51 && Within(bot, l70), named("the reset learns .70 to 51 points"));
+        std::string const fault = TalentLinkRules::Check(tabs, LinkOf(tabs, bot), 60);
+        Expect(fault.empty(), named("the reset's talents are legal at 60: " + fault));
+        auto const afterReset = Held(bot);
+
+        // A second login under 70: nothing; a lower cap: nothing
+        Login(tabs, bot, links, 70);
+        Login(tabs, bot, links, 60);
+        Expect(bot.respecs == 1 && bot.stamp == 70 && Held(bot) == afterReset, named("no second reset under 70 or 60"));
+        LevelTo(tabs, bot, links, 70, 70);
+        Expect(Held(bot) == l70 && !bot.free, named("levelled to 70 under cap 70 it holds .70"));
+        Login(tabs, bot, links, 80);
+        Expect(bot.respecs == 2 && Spent(bot) == 61 && Within(bot, l80), named("cap 80: one more reset, into .80"));
+
+        // A player's character keeps its talents
+        Bot alt;
+        alt.level = 60;
+        Learn(tabs, alt, links, 60);
+        Login(tabs, alt, links, 70, false);
+        Expect(alt.stamp == 0 && alt.respecs == 0 && Held(alt) == l60, named("a player's character is untouched"));
+
+        // A level-35 bot: its first 26 points of the cap's link, then the build as it levels
+        Bot low;
+        low.level = 35;
+        Login(tabs, low, links, 60);
+        Learn(tabs, low, links, 60);
+        std::string const lowFault = TalentLinkRules::Check(tabs, LinkOf(tabs, low), 35);
+        Expect(Spent(low) == 26 && Within(low, l60) && lowFault.empty(),
+               named("a level-35 bot holds 26 points of .60 " + lowFault));
+        LevelTo(tabs, low, links, 60, 60);
+        Expect(Held(low) == l60 && !low.free, named("levelled to 60 it holds .60"));
+
+        // A bot below 10 at a raise: the new stamp, no respec
+        Bot young;
+        young.level = 5;
+        Login(tabs, young, links, 60);
+        Login(tabs, young, links, 70);
+        Expect(young.stamp == 70 && young.respecs == 0, named("a bot without points is restamped, no respec"));
+
+        // Where the cap is 80: a level-80 bot gets the talents of today's path
+        Bot top;
+        top.level = 80;
+        Learn(tabs, top, links, 80);
+        Expect(Held(top) == Held(OldPath(tabs, links, 80)) && Held(top) == l80 && !top.free,
+               named("cap 80, level 80: today's .80 talents"));
+    }
+    Expect(checked >= 60, "era: specs with links at 60, 70 and 80: " + std::to_string(checked));
+    std::cout << "era: " << checked << " specs through the five cases\n";
 }
 }  // namespace
 
@@ -283,6 +582,12 @@ int main(int argc, char** argv)
     Expect(!links.empty(), "conf.dist holds premade links");
     std::cout << "links: " << links.size() << " read, " << refused << " refused (" << atCaps - checkedAtCaps << " of "
               << atCaps << " at level 60/70/80)\n";
+
+    std::map<std::string, SpecLinks> specs;  // "<class>.<spec>" -> its links
+    for (std::vector<std::string> const& entry : links)
+        specs[entry[0] + "." + entry[1]][static_cast<std::uint32_t>(std::stoul(entry[2]))] = entry[3];
+    EraRules();
+    EraCases(classes, specs);
 
     std::cout << "talent-link: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
