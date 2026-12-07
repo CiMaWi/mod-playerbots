@@ -497,11 +497,34 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             !trips && walk.searched &&
             TravelWalk::Distance(from, TravelWalk::ProbePoint{walk.searchedFrom[0], walk.searchedFrom[1],
                                                               walk.searchedFrom[2]}) <= StandRules::ARRIVE_YARDS;
-        TravelWalk::StepAnswer const answer =
+        TravelWalk::StepAnswer answer =
             searched
                 ? std::move(*walk.searched)
                 : NewRpgInternal::AskTravelPath(bot, from, to, ::GoTo::ApproachBound(TravelWalk::Distance(from, to)));
         walk.searched.reset();
+        // A place off the joined floor (pathing PA129, GoTo::AsksPlaceRegion): the region round it within the reach,
+        // searched from the bot; a region end taken is the walk's (its way judged and ordered below as the place's)
+        TravelWalk::ProbePoint const pointEnd = answer.points.empty() ? from : answer.points.back();
+        bool const pointCarried = ::GoTo::Carried(answer.type, MeshMove::LastStep(answer.points),
+                                                  yardsTo(pointEnd.x, pointEnd.y, pointEnd.z), reach);
+        if (::GoTo::AsksPlaceRegion(trips, pointCarried, answer.why) &&
+            NewRpgInternal::NavTileLoaded(
+                bot, {place.GetMapId(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ()}))
+        {
+            NewRpgInternal::RegionEnd region = NewRpgInternal::AskRegion(
+                bot, {from.x, from.y, from.z},
+                StandRules::ForPlace(place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), reach), {},
+                static_cast<float>(rand_norm()));
+            bool const taken = region.step == StandRules::RegionStep::Take;
+            LOG_DEBUG("playerbots",
+                      "[Route] {} local piece to ({:.1f}, {:.1f}, {:.1f}), reach {:.1f}: the place's own search {}, "
+                      "the region round it {} (step {}), end ({:.1f}, {:.1f}, {:.1f})",
+                      bot->GetName(), place.GetPositionX(), place.GetPositionY(), place.GetPositionZ(), reach,
+                      TravelWalk::WhyWord(answer.why), taken ? "taken" : "not taken", static_cast<int>(region.step),
+                      region.end[0], region.end[1], region.end[2]);
+            if (taken)
+                answer = std::move(region.way);
+        }
         TravelWalk::ProbePoint const end = answer.points.empty() ? from : answer.points.back();
         float const lastStep = MeshMove::LastStep(answer.points);
         float const endYards = yardsTo(end.x, end.y, end.z);

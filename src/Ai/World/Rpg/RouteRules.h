@@ -695,6 +695,10 @@ struct NodeEnds
     // Where the request holds the mesh's word of an end's nodes (EndChoice) they are the end's nodes (route-rules
     // selftest j's mutants break these three)
     static bool TakesChoice() { return true; }
+    // A choice that told no node: the start's has none (no start node); a goal's floor joined to none of its scanned
+    // nodes (pathing PA129: a place off the bots' floor, as a vendor's spawn behind its counter) keeps the straight
+    // scan, and the trip's goal walk ends in the region round the goal (NewRpgRoute.cpp, WalkPieceTarget)
+    static bool TakesEmptyChoice(bool isStart) { return isStart; }
     // A walk between an end and its node is priced by the yards the mesh told, never below the straight distance (the
     // search's estimate rests on it; walked yards are measured on the map, the straight distance in 3D)
     static float WalkYards(float straightYards, float walkedYards) { return std::max(straightYards, walkedYards); }
@@ -761,7 +765,7 @@ Result GraphSearch(TravelGraph const& graph, Request const& request, StuckEdges 
     {
         EndChoice const& choice = isStart ? request.startEnd : request.goalEnd;
         std::vector<std::uint32_t> nodes;
-        if (Ends::TakesChoice() && choice.known)
+        if (Ends::TakesChoice() && choice.known && (!choice.nodes.empty() || Ends::TakesEmptyChoice(isStart)))
         {
             for (EndNode const& at : choice.nodes)
                 if (at.node < graph.NodeCount())

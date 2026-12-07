@@ -1119,6 +1119,22 @@ int main()
         }
     }
 
+    // Pathing PA129: a place order whose place lies off the joined floor (a vendor's spawn behind its counter: the
+    // search answers no_join, or no_end off every polygon) searches the region round the place and walks to its end;
+    // a carried place, an approach, no floor under the bot, the node limit and a way beyond the bound do not
+    {
+        using Why = TravelWalk::ProbeWhy;
+        counts.Check(GoTo::AsksPlaceRegion(true, false, Why::NoJoin) &&
+                         GoTo::AsksPlaceRegion(true, false, Why::NoEnd) &&
+                         GoTo::AsksPlaceRegion(true, false, Why::None),
+                     "PA129: a place off the joined floor (no_join, no_end, a way short of it) gets a region end");
+        counts.Check(
+            !GoTo::AsksPlaceRegion(true, true, Why::None) && !GoTo::AsksPlaceRegion(false, false, Why::NoJoin) &&
+                !GoTo::AsksPlaceRegion(true, false, Why::NoStart) && !GoTo::AsksPlaceRegion(true, false, Why::Nodes) &&
+                !GoTo::AsksPlaceRegion(true, false, Why::TooLong),
+            "PA129: no region for a carried place, an approach, no start, the node limit or a way too long");
+    }
+
     // Pathing PA54, class C (PA53: the link order refused where the mesh joins), decided as today: no arm change
     // until PA58's trace lines show one. Taasginain (G312 3982>5158): a path from a start more than 7 yd off a polygon
     // (0x40 with 0x04), 23 points, its end 0.6 yd from the point: refused (the bot off the mesh is the off-mesh

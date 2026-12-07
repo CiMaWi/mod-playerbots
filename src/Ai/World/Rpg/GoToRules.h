@@ -101,6 +101,18 @@ inline bool Carried(std::uint32_t pathType, float lastStep, float endToPlaceYard
     return MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried && endToPlaceYards <= reach;
 }
 
+// A place order the mesh does not carry to the place itself (pathing PA129: a vendor's spawn on floor behind its
+// counter, which the mesh joins to none of the bots' floor): the local piece searches the region round the place
+// within the order's reach (StandRules::ForPlace, as the trip's goal walk asks it) from the bot, and a region end
+// taken is the walk's, instead of a trip to the same place. Not where the region's search cannot answer better: no
+// floor under the bot (no_start), the search's node limit, or no way within the bound (too long: a way far round is
+// the trip's, whose goal walk asks the same region). An approach (no trip) has searched its region already
+inline bool AsksPlaceRegion(bool trips, bool carried, TravelWalk::ProbeWhy why)
+{
+    return trips && !carried && why != TravelWalk::ProbeWhy::NoStart && why != TravelWalk::ProbeWhy::Nodes &&
+           why != TravelWalk::ProbeWhy::TooLong;
+}
+
 // A roam sample (WT64g, site 15): carried as any order, its path ending within ROAM_REACH_YARDS of the sample; one that
 // is not is dropped and the next drawn. No end far from a polygon and no incomplete path that ends short
 inline bool RoamCarried(std::uint32_t pathType, float lastStep, float endToSampleYards)
@@ -198,7 +210,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"abandoned", StatusEnd::Outcome::Abandoned},
     {"no_path", StatusEnd::Outcome::Abandoned},
     {"no_walk", StatusEnd::Outcome::Abandoned},
-    {"moved", StatusEnd::Outcome::Abandoned},  // a trip whose bot was teleported away, out of replans (PA115e)
+    {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
