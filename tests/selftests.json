@@ -963,6 +963,21 @@
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
         },
         {
+            "file": "talent-link-selftest.cpp",
+            "includes": [
+                "src/Mgr/Talent"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/Talent.dbc",
+                "{dbc}/TalentTab.dbc"
+            ],
+            "success": "talent-link: \\d+ passed, 0 failed"
+        },
+        {
             "file": "test-constraints-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
