@@ -15,6 +15,7 @@
 #include "BattlegroundMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "ContentLocks.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Group.h"
@@ -1205,8 +1206,10 @@ LadderMgr::PoolCount LadderMgr::CountPool() const
 
 bool LadderMgr::IsFreePoolBot(ObjectGuid guid, uint8 maxLevel) const
 {
+    // GP17's one rule of a rated arena team: at the cap and a set of the class's own in an open PvP gear step
     CharacterCacheEntry const* entry = sCharacterCache->GetCharacterCacheByGuid(guid);
-    if (!entry || entry->Level < maxLevel || IsAway(guid.GetCounter()))
+    if (!entry || !ContentLocks::ArenaTeamAllowed(ContentLocks::Current(), entry->Level, entry->Class, maxLevel) ||
+        IsAway(guid.GetCounter()))
         return false;
 
     if (!sPlayerbotAIConfig.IsInRandomAccountList(entry->AccountId) ||

@@ -27,6 +27,11 @@ class Item;
 class Player;
 class StatsWeightCalculator;
 
+namespace ContentLocks
+{
+struct PvpStepItem;
+}
+
 // PvP gear of the ladder bots (Playerbots.PvpGear.*): a catalogue of the PvP vendor items grouped into tiers,
 // built at startup, and a stored loadout per ladder bot (one item entry per equipment slot, playerbots table
 // playerbots_pvp_loadout). A ladder bot is a random bot at the maximum level in an arena team. The loadout is plain
@@ -53,6 +58,7 @@ public:
         uint32 ArenaPoints = 0;
         uint32 Rating = 0;  // personal and team rating in any arena team (the 2v2 counts)
         bool CcBreak = false;
+        bool TokenCost = false;  // a step's item sold for items only (the first seasons' sets): worn, never bought
     };
 
     // One vendor offer (an npc_vendor row with its ExtendedCost), the catalogue's input
@@ -76,10 +82,12 @@ public:
         uint32 TokenCost = 0;
         uint32 NoPvpCurrency = 0;
         uint32 ArenaSlot = 0;
-        uint32 LowLevel = 0;
+        uint32 LowLevel = 0;  // below LevelFloor of the cap
         uint32 NotEquippable = 0;
         uint32 NoTier = 0;
         uint32 Duplicate = 0;
+        uint32 AboveCap = 0;      // needs a level above the cap
+        uint32 OutsideSteps = 0;  // with a step list: an item of no open step
     };
 
     struct LoadoutSlot
@@ -257,10 +265,22 @@ public:
 
     // Pure: the tier order option, one entry per tier, each a list of lower-case name prefixes ("hateful/savage")
     static std::vector<std::vector<std::string>> ParseTierOrder(std::string const& order);
-    // Pure: the offers grouped into tiers (sorted by tier, then entry); left-out offers are counted in skipped
+    // Pure: the lowest required level of the catalogue at a level cap, the cap before it + 1 (80: 71, 70: 61, 60: 0):
+    // the gear of an earlier cap is left behind
+    static uint8 LevelFloor(uint32 cap);
+    // Pure, without a step list (tier 12, no progression module): the offers grouped into tiers by name prefix (sorted
+    // by tier, then entry), required levels from LevelFloor(cap) to cap; left-out offers are counted in skipped
     static std::vector<CatalogueItem> BuildCatalogue(std::vector<Offer> const& offers,
-                                                     std::vector<std::vector<std::string>> const& tiers,
+                                                     std::vector<std::vector<std::string>> const& tiers, uint32 cap,
                                                      SkipCounts& skipped);
+    // Pure, with the open PvP gear steps (GP46): only their items, required levels from LevelFloor(cap) to cap, one
+    // tier per step that keeps an item, in the steps' order (stepOfTier gets each tier's step); a step's item sold for
+    // items only joins (TokenCost: worn, never bought)
+    static std::vector<CatalogueItem> BuildStepCatalogue(std::vector<Offer> const& offers,
+                                                         std::vector<ContentLocks::PvpStepItem> const& steps,
+                                                         uint32 cap, SkipCounts& skipped,
+                                                         std::vector<uint8>& stepOfTier);
+    static void SelftestSteps(std::function<void(bool, std::string const&)> const& check);
 
     static bool HandleStatusCommand(ChatHandler* handler, char const* args);
     static bool HandleResetCommand(ChatHandler* handler, char const* args);
@@ -331,6 +351,7 @@ private:
     uint32 _season = 1;
     std::vector<std::vector<CatalogueItem>> _tiers;
     std::unordered_map<uint32, CatalogueItem const*> _byEntry;  // into _tiers, which is not changed after Load
+    std::vector<uint32> _tokenItems;                            // the TokenCost items: never an upgrade to buy
     std::unordered_map<uint32, Loadout> _loadouts;
     // Lab copies' loadouts, by the copy's guid (world thread)
     std::unordered_map<uint32, Loadout> _pinnedLoadouts;

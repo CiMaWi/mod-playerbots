@@ -2069,25 +2069,29 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never
-# touched). The server builds a catalogue at startup from the PvP vendors (npc_vendor rows whose ExtendedCost
-# asks for honor and/or arena points; token costs and items that need a 3v3 or 5v5 rating are left out), grouped into
-# the tiers of Playerbots.PvpGear.TierOrder, and keeps for every ladder bot a stored PvP loadout: one item entry per
-# equipment slot, chosen for the bot's class and spec, in the playerbots table playerbots_pvp_loadout. A missing
-# loadout is created at the base tier at the bot's login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades;
-# the bots wear the loadout in arenas and battlegrounds (see below).
+# touched). The server builds a catalogue at startup from the vendors' offers in memory whose ExtendedCost asks for
+# honor and/or arena points (token costs and items that need a 3v3 or 5v5 rating are left out), from the previous
+# level cap + 1 up to the cap (71-80 at 80), grouped into the tiers of Playerbots.PvpGear.TierOrder. Below tier 12 of
+# mod-global-progression the catalogue holds only the items of its open PvP gear steps, one tier per step in the
+# steps' order, also the step items sold for tokens only (worn, never bought); the base tier is then the lowest step.
+# It keeps for every ladder bot a stored PvP loadout: one item entry per equipment slot, chosen for the bot's class
+# and spec, in the playerbots table playerbots_pvp_loadout. A missing loadout is created at the base tier at the bot's
+# login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades; the bots wear the loadout in arenas and
+# battlegrounds (see below).
 # All loadouts are loaded with one query at startup; a login reads memory only, writes are asynchronous.
 # Commands: .playerbots pvpgear status | reset [season] [tier] | show <bot> | check [count] [all] | selftest |
 # stats [count] | grant <bot|all> <honor> <arena points>
 # reset starts a season: every online ladder bot gets the given tier (default Playerbots.PvpGear.BaseTier) at once, the
 # other loadouts are deleted and rebuilt at the bot's next login (at the reset's tier until the restart).
 
-# The tiers, lowest first, comma-separated. A tier lists one or more item name prefixes separated by "/": an item named
+# The tiers without a step list (no mod-global-progression or its tier 12), lowest first, comma-separated (empty: PvP
+# gear off, also with the steps). A tier lists one or more item name prefixes separated by "/": an item named
 # "<prefix> Gladiator's ..." belongs to that tier; an item without such a name (e.g. the faction medallions) belongs to
 # the highest tier whose named items start at or below its item level. Unknown prefixes simply match nothing.
 # Default: "Hateful/Savage,Deadly,Furious,Relentless,Wrathful"
 
 # The tier every ladder bot starts a season with (and gets at its first login): a tier name or prefix from
-# Playerbots.PvpGear.TierOrder. A slot the tier has no item for (e.g. the Hateful/Savage vendors sell no weapons) takes
+# Playerbots.PvpGear.TierOrder (not used with the steps of mod-global-progression). A slot the tier has no item for (e.g. the Hateful/Savage vendors sell no weapons) takes
 # the lowest tier above that has one. The slot of the PvP trinket (the medallion that breaks crowd control) is always
 # filled when a tier has one, also for races with a racial that does the same. Within a tier a bot gets only items its
 # arena rating allows (e.g. the Furious weapons are all item level 239 at rating 2350); a slot with no such item takes
