@@ -11,7 +11,8 @@ TOOL_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOL_DIR))
 
 from quest_poi_z_baker import (  # noqa: E402
-    bake_point, box_floors, cluster_levels, dist2d, level_floor, poly_floor, spawns_in_radius, walkable,
+    bake_point, box_floors, cluster_levels, dist2d, level_floor, poly_floor, polys_in_radius, spawns_in_radius,
+    walkable,
 )
 
 
@@ -177,6 +178,20 @@ class LevelFloorTests(unittest.TestCase):
         slope = [_square(8.0 * i, 0.0, 38.0 + 4.0 * i) for i in range(1, 4)]
         got = bake_point(0.0, 0.0, slope, [], [], [], [], box_polys=slope + [big])
         self.assertAlmostEqual(got[0]["z"], 30.0)
+
+    def test_a_polygon_wider_than_the_radius_is_near_by_its_extent(self) -> None:
+        # pathing PA129: on the corner search's navmesh one polygon spans open ground; the point lies on it, its
+        # centroid 90 yd away, and it is the only floor there
+        wide = (90.0, 0.0, 30.0, [(-10.0, -50.0, 30.0), (190.0, -50.0, 30.0), (190.0, 50.0, 30.0),
+                                  (-10.0, 50.0, 30.0)])
+        far = _square(200.0, 0.0, 30.0)
+        polys = sorted([wide, far, _square(30.0, 0.0, 12.0)], key=lambda g: g[0])
+        xs = [g[0] for g in polys]
+        half = max(max(abs(p[0] - g[0]) for p in g[3]) for g in polys)
+        got = polys_in_radius(polys, xs, half, 0.0, 0.0, 40.0)
+        self.assertEqual([g[0] for g in got], [30.0, 90.0])
+        candidates = bake_point(0.0, 0.0, [wide], [], [], [], [], box_polys=[wide])
+        self.assertEqual([round(c["z"], 2) for c in candidates], [30.0])
 
     def test_spawn_only_level_keeps_its_height(self) -> None:
         spawn_only = bake_point(0.0, 0.0, [_square(0.0, 0.0, 10.0)], [], [], [(0.0, 0.0, 40.0, 7)], [])

@@ -177,6 +177,21 @@ def level_floor(level_z: float, own: set[int], box: list[tuple[float, float, int
     return level_z
 
 
+def polys_in_radius(gpolys: list, gx_arr: list, half_width: float, x: float, y: float, radius: float) -> list:
+    """The polygons (cx, cy, avgz, wpts[, flags], sorted by cx; gx_arr their cx) with a point within radius of (x, y)
+    in 2D. A polygon counts by its own extent, not its centroid: the corner search's navmesh (dataset v22, pathing
+    PA129) has polygons wider than the scan radius, whose centroid lies beyond it while the point is on them;
+    half_width is the widest polygon's reach from its centroid in x."""
+    lo = bisect.bisect_left(gx_arr, x - radius - half_width)
+    hi = bisect.bisect_right(gx_arr, x + radius + half_width)
+    out = []
+    for g in gpolys[lo:hi]:
+        near = dist2d(g[0], g[1], x, y) <= radius
+        if near or poly_floor(x, y, {"cx": g[0], "cy": g[1], "cz": g[2], "wpts": g[3]})[0] <= radius:
+            out.append(g)
+    return out
+
+
 def _point_key(point: dict) -> tuple[int, int, int]:
     return int(point["QuestID"]), int(point["PoiIdx"]), int(point["PointIdx"])
 
@@ -501,9 +516,7 @@ def _bake_point(point: dict, map_id: int, gpolys: list, gx_arr: list, half_width
     trigger_zs = [tr["z"] for tr in triggers.get(qid, [])
                   if tr["map"] == map_id and dist2d(tr["x"], tr["y"], px, py) <= SCAN_RADIUS]
 
-    lo = bisect.bisect_left(gx_arr, px - SCAN_RADIUS)
-    hi = bisect.bisect_right(gx_arr, px + SCAN_RADIUS)
-    near_polys = [g for g in gpolys[lo:hi] if dist2d(g[0], g[1], px, py) <= SCAN_RADIUS]
+    near_polys = polys_in_radius(gpolys, gx_arr, half_width, px, py, SCAN_RADIUS)
     # a polygon reaches the box by its bounds, whatever its centroid's distance: widen by the group's widest
     blo = bisect.bisect_left(gx_arr, px - FLOOR_BOX - half_width)
     bhi = bisect.bisect_right(gx_arr, px + FLOOR_BOX + half_width)
