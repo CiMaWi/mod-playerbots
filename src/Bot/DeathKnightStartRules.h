@@ -64,6 +64,30 @@ inline RaceStart const* RaceStartOf(uint8_t race)
 
 constexpr uint32_t FactionQuest(bool alliance) { return alliance ? AllianceQuest : HordeQuest; }
 
+// The grant and the bind wait for the planner index (the capital's inns) only while its build can still finish
+constexpr bool WaitsForIndex(bool ready, bool failed) { return !ready && !failed; }
+
+// A teleport out of Ebon Hold can succeed and its transfer still be aborted: after this many the creation gives up
+constexpr uint32_t MaxTeleports = 5;
+
+// What a pass does once the start is given; all but Teleport end the creation
+enum class WayOut : uint8_t
+{
+    Outside,         // the bot has left Ebon Hold
+    NoInn,           // bound in Ebon Hold: no capital inn, or the index build failed
+    TeleportsSpent,  // still in Ebon Hold after MaxTeleports
+    Teleport,        // to its bind; the next pass looks again
+};
+
+constexpr WayOut NextWayOut(bool inEbonHold, bool boundInEbonHold, uint32_t teleports)
+{
+    if (!inEbonHold)
+        return WayOut::Outside;
+    if (boundInEbonHold)
+        return WayOut::NoInn;
+    return teleports < MaxTeleports ? WayOut::Teleport : WayOut::TeleportsSpent;
+}
+
 // The quests a Death Knight of this race and faction has completed at the chain's end, the faction's quest last (the
 // grant's guard: it is rewarded only once everything else is); empty for a race without a Death Knight
 inline std::vector<uint32_t> ChainQuests(uint8_t race, bool alliance)

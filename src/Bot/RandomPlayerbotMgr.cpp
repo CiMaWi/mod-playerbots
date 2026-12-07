@@ -2626,6 +2626,9 @@ bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexe
     return false;
 }
 
+// World thread (the creation passes): the teleports out of Ebon Hold tried per bot whose start has not ended
+std::unordered_map<uint32, uint32> deathKnightTeleports;
+
 // The start's steps at the bot's creation passes: the grant and the bind once, the teleport to the bind, and once the
 // bot stands outside Ebon Hold its talent points (the core counts the quests' points only at login and level-up, and
 // outside Ebon Hold a Death Knight has its level's, Player::CalculateTalentsPoints). Returns whether the creation may
@@ -2638,29 +2641,41 @@ bool GiveDeathKnightStart(Player* bot)
     uint32 const botId = bot->GetGUID().GetCounter();
     if (!bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
     {
-        // The capital's inns come from the planner's index: until it is built the bot waits in Ebon Hold
-        std::shared_ptr<Planner::PlannerIndexes const> const indexes =
-            Planner::IndexesReady() ? Planner::Indexes() : nullptr;
-        if (!indexes)
+        // The capital's inns come from the planner's index: while it is being built the bot waits in Ebon Hold; after
+        // a failed build it gets its start unbound, as with no capital inn
+        bool const ready = Planner::IndexesReady();
+        if (DeathKnightStartRules::WaitsForIndex(ready, Planner::IndexesFailed()))
             return false;
 
         GrantDeathKnightStart(bot);
-        bool const bound = BindDeathKnightAtCapital(bot, *indexes);
+        std::shared_ptr<Planner::PlannerIndexes const> const indexes = ready ? Planner::Indexes() : nullptr;
+        bool const bound = indexes && BindDeathKnightAtCapital(bot, *indexes);
         LOG_INFO("playerbots", "Bot #{} <{}>: Death Knight start given, bound at map {} area {}{}", botId,
                  bot->GetName(), bot->m_homebindMapId, bot->m_homebindAreaId, bound ? "" : " (no capital inn known)");
     }
 
-    if (bot->GetMapId() != DeathKnightStartRules::EbonHoldMap)
+    auto const tried = deathKnightTeleports.find(botId);
+    uint32 const teleports = tried != deathKnightTeleports.end() ? tried->second : 0;
+    switch (DeathKnightStartRules::NextWayOut(bot->GetMapId() == DeathKnightStartRules::EbonHoldMap,
+                                              bot->m_homebindMapId == DeathKnightStartRules::EbonHoldMap, teleports))
     {
-        bot->InitTalentForLevel();
-        return true;
-    }
-
-    if (bot->m_homebindMapId == DeathKnightStartRules::EbonHoldMap)
-    {
-        LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: no capital inn, it stays in Ebon Hold", botId,
-                  bot->GetName());
-        return true;
+        case DeathKnightStartRules::WayOut::Outside:
+            deathKnightTeleports.erase(botId);
+            bot->InitTalentForLevel();
+            return true;
+        case DeathKnightStartRules::WayOut::NoInn:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: no capital inn, it stays in Ebon Hold", botId,
+                      bot->GetName());
+            return true;
+        case DeathKnightStartRules::WayOut::TeleportsSpent:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots",
+                      "Bot #{} <{}>: Death Knight start: still in Ebon Hold after {} teleports, it stays there", botId,
+                      bot->GetName(), teleports);
+            return true;
+        case DeathKnightStartRules::WayOut::Teleport:
+            break;
     }
 
     bot->GetMotionMaster()->Clear();
@@ -2669,8 +2684,12 @@ bool GiveDeathKnightStart(Player* bot)
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     if (bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
                         bot->GetOrientation()))
+    {
+        deathKnightTeleports[botId] = teleports + 1;
         return false;
+    }
 
+    deathKnightTeleports.erase(botId);
     LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: the teleport to its capital failed, it stays there",
               botId, bot->GetName());
     return true;

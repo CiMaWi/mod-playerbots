@@ -7,7 +7,8 @@
 // Standalone check of the Death Knight start's table (src/Bot/DeathKnightStartRules.h, global progression GP48): every
 // race with a Death Knight has its race quest (quest_template.AllowableRaces is the race's bit, read 2026-12-08) and a
 // capital of its own faction; the chain of each race holds 46 distinct quests, the faction's quest last; the worn gear
-// fills distinct slots with at least one option each; the rewards worn and carried are distinct items.
+// fills distinct slots with at least one option each; the rewards worn and carried are distinct items. Every wait ends:
+// a failed index build is not waited for, and the teleports out of Ebon Hold are bounded.
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -108,6 +109,19 @@ int main()
     Check(slots.size() == Worn.size(), "each worn slot once");
     Check(items.size() == itemCount, "no reward item twice");
     Check(itemCount == 21, "21 reward items (16 slots, the choices' 3 extra, 2 carried)");
+
+    Check(WaitsForIndex(false, false), "an index still building is waited for");
+    Check(!WaitsForIndex(true, false), "a built index is not waited for");
+    Check(!WaitsForIndex(false, true), "a failed build is not waited for");
+
+    Check(NextWayOut(false, false, 0) == WayOut::Outside, "outside Ebon Hold the creation ends");
+    Check(NextWayOut(false, false, MaxTeleports) == WayOut::Outside, "the last teleport's arrival counts");
+    Check(NextWayOut(true, true, 0) == WayOut::NoInn, "bound in Ebon Hold: no way out");
+    uint32_t teleports = 0;
+    while (teleports <= MaxTeleports && NextWayOut(true, false, teleports) == WayOut::Teleport)
+        ++teleports;
+    Check(teleports == MaxTeleports && teleports > 0, "aborted transfers: MaxTeleports attempts");
+    Check(NextWayOut(true, false, teleports) == WayOut::TeleportsSpent, "then the creation gives up");
 
     std::cout << "dk-start: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
