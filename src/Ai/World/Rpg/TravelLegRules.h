@@ -2848,8 +2848,12 @@ inline bool EndRefused(Trip& trip, FailReason reason)
     trip.endRefused = true;
     trip.endRefusedAt = end;
     TravelWalk::PieceWalk const& piece = trip.piece;
+    // A direct walk (no graph node before the end: the route's walk from the bot's spot to the goal, RouteRules'
+    // DIRECT_YARDS) is priced by straight yards, so its probe speaks of that walk, not of the end, which a ride may
+    // still reach (PA115e G1: a lift's foot 10 yd off its node, its top 36 yd above): it replans with the walk refused
+    bool const direct = trip.next > 0 && trip.waypoints[trip.next - 1].node == NO_NODE;
     bool const unreachable =
-        reason == FailReason::NoWalk && piece.For(trip.legIdx, trip.next) &&
+        !direct && reason == FailReason::NoWalk && piece.For(trip.legIdx, trip.next) &&
         (piece.probe == TravelWalk::Probe::Fragment || (piece.Refused() && piece.why == TravelWalk::ProbeWhy::NoEnd));
     return again || unreachable;
 }

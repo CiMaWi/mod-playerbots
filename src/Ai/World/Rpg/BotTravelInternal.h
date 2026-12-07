@@ -208,6 +208,24 @@ public:
             _player.SendMovementFlagUpdate();
     }
 
+    // An exit the sample judges lost is told once, at the change, with what the judgement read: the move's state and
+    // end, the bot's place, the membership and whether the vessel still stood at the issued dock (pathing PA115e G9:
+    // exits at a lift's bottom stop placed the bot 3 yd above the dock and failed the leg transport_lost)
+    void TellLostExit(TravelLifecycle::PassengerMotion const* motion, TravelLifecycle::Outcome before,
+                      TravelLifecycle::Sample const& sample) const
+    {
+        if (!motion || motion->Kind != TravelLifecycle::MotionKind::Exit || before == TravelLifecycle::Outcome::Lost ||
+            motion->Result != TravelLifecycle::Outcome::Lost)
+            return;
+        LOG_INFO(
+            "playerbots",
+            "[Route] {} exit lost: entry {} motion {} endpoint ({:.2f}, {:.2f}, {:.2f}) at ({:.2f}, {:.2f}, {:.2f}) "
+            "membership {} -> {}, at the issued dock {}, contact {}",
+            _player.GetName(), motion->Entry, MotionStateName(sample.Motion), motion->Endpoint.X, motion->Endpoint.Y,
+            motion->Endpoint.Z, _player.GetPositionX(), _player.GetPositionY(), _player.GetPositionZ(),
+            sample.Before.Guid, sample.After.Guid, ExitAtIssuedDock(*motion), ContactName(sample.Observed.Where));
+    }
+
     template <class Reconcile>
     void Observe(uint32 nowMs, uint32 gapMs, TravelLifecycle::PassengerMotion const* motion, Reconcile reconcile)
     {
@@ -218,9 +236,10 @@ public:
                 PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Travel::Maintenance") : nullptr);
             return reconcile();
         };
+        TravelLifecycle::Outcome const before = motion ? motion->Result : TravelLifecycle::Outcome::Pending;
         if (!_trace)
         {
-            observe();
+            TellLostExit(motion, before, observe());
             return;
         }
 
@@ -231,6 +250,7 @@ public:
         uint32 const period = transport ? TravelTransportGeometry::Period(*transport) : 0;
         Position const local = _player.m_movementInfo.transport.pos;
         TravelLifecycle::Sample const sample = observe();
+        TellLostExit(motion, before, sample);
         TravelLifecycle::Point const endpoint = motion ? motion->Endpoint : TravelLifecycle::Point{};
         LOG_DEBUG("playerbots",
                   "[TravelLifecycle] sample bot={} trip={} leg={} generation={} tick_ms={} probe_gap_ms={} map={} "
