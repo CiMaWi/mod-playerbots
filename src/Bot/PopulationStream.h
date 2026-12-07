@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "PopulationPolicy.h"
+
 // Pure rules of the level-1 stream, no game types: a concern of its own beside PopulationPolicy.h (CS26 keeps that
 // header within its ceiling). Population.cpp applies them; the population selftest checks them.
 namespace PopulationPolicy
@@ -98,13 +100,16 @@ inline bool StreamWaitLogged(StreamWait wait)
     return wait == StreamWait::Resize || wait == StreamWait::Ceiling || wait == StreamWait::AreaFull;
 }
 
-// The pace in bots per hour: the opening's quick pace while the roster is below Opening, else PerHour; 0 when off
+// The pace in bots per hour: the opening's quick pace while the roster is below Opening and below the ceiling, else
+// PerHour (GP13d: a replacement at the ceiling never runs at the opening's pace); 0 when off
 inline uint32_t StreamRate(StreamSettings const& settings, uint32_t roster)
 {
     if (!settings.perHour)
         return 0;
 
-    return roster < settings.opening ? std::max(settings.perHour, 3600 / StreamOpeningSeconds) : settings.perHour;
+    return roster < settings.opening && roster < settings.ceiling
+               ? std::max(settings.perHour, 3600 / StreamOpeningSeconds)
+               : settings.perHour;
 }
 
 // The seconds between two bots at a rate, rounded up; 0 for no rate
@@ -366,8 +371,11 @@ inline bool StreamAnyRoom(std::vector<StreamCell> const& cells, StreamCensus con
 }
 
 // What the stream waits for now; a ceiling of 0 leaves no room. `anyRoom`: a start area has room or a Death Knight is
-// due (StreamHasRoom)
-inline StreamWait StreamWaitFor(StreamSettings const& settings, uint32_t roster, bool resizing, bool anyRoom)
+// due (StreamHasRoom). GP13d: `replaceable`, a replacement may run (StreamMayReplace) and a bot may be deleted
+// (StreamReplacement::deletable); at exactly the ceiling the stream then goes on, `anyRoom` being whether the
+// replacement's bot can follow (its choice), else it waits there; above the ceiling it always waits
+inline StreamWait StreamWaitFor(StreamSettings const& settings, uint32_t roster, bool resizing, bool anyRoom,
+                                bool replaceable = false)
 {
     if (!settings.perHour)
         return StreamWait::Off;
@@ -375,7 +383,7 @@ inline StreamWait StreamWaitFor(StreamSettings const& settings, uint32_t roster,
     if (resizing)
         return StreamWait::Resize;
 
-    if (roster >= settings.ceiling)
+    if (roster > settings.ceiling || (roster == settings.ceiling && !replaceable))
         return StreamWait::Ceiling;
 
     return anyRoom ? StreamWait::None : StreamWait::AreaFull;
@@ -431,6 +439,144 @@ inline StreamChoice StreamChoose(std::vector<StreamCell> const& cells, std::vect
         return {StreamDeathKnightPick(deathKnightCells, census), true};
 
     return {StreamPick(cells, census, settings.startAreaLimit), false};
+}
+
+// GP13d: the full roster (PLAN 3.15, GP.49). At the ceiling each new bot needs a slot: the never-met bot at the level
+// cap whose race and class is furthest above its share is deleted through the existing deletion with its guards (DH.2,
+// DH.3) and the stream creates in its place; with none to delete the stream waits at the ceiling as before. A
+// replacement runs only at exactly the ceiling (above it, after a lowered ceiling, the resize is the tool), only when
+// its creation can follow, one at a time and at the PerHour pace (StreamRate). The game side counts its creation in the
+// roster from the delete on, as a retired bot's owed replacement, so the roster stays at the ceiling.
+
+// A roster bot as the replacement sees it
+struct StreamReplaceBot
+{
+    uint32_t guid = 0;
+    uint8_t race = 0;
+    uint8_t cls = 0;
+    uint32_t level = 0;
+    uint32_t score = 0;    // its highest acquaintance score with a real player
+    uint32_t protect = 0;  // RetireProtect bits
+};
+
+// A bot the replacement may delete: at the level cap and never met (score 0, no protection: no guild with a real
+// player, on no friend list, in no arena team, ...); `capLevel` 0 deletes none
+inline bool StreamDeletable(StreamReplaceBot const& bot, uint32_t capLevel)
+{
+    return capLevel && bot.guid && bot.level >= capLevel && !bot.score && !bot.protect;
+}
+
+// Whether a replacement may run now: the stream on, the roster exactly at the ceiling (counted as for StreamWaitFor:
+// with the bots in creation and the owed replacements), no resize, no retire pass busy and no replacement owed
+inline bool StreamMayReplace(StreamSettings const& settings, uint32_t roster, bool resizing, bool retireBusy,
+                             bool replacing)
+{
+    return settings.perHour && settings.ceiling && roster == settings.ceiling && !resizing && !retireBusy && !replacing;
+}
+
+// The replacement's pick: the bot to delete, the share numbers behind it (the decision row's) and the bot that follows
+struct StreamReplacement
+{
+    uint32_t guid = 0;  // the bot to delete; 0: none
+    uint8_t race = 0;
+    uint8_t cls = 0;
+    uint32_t held = 0;       // its cell's bots (a Death Knight: its race's Death Knights)
+    double target = 0.0;     // its cell's share of the base StreamPick uses (a Death Knight: StreamDeathKnightPick's)
+    uint32_t deletable = 0;  // the bots that may be deleted; above 0 with guid 0: none of them can be followed
+    StreamChoice choice;     // the bot that follows, chosen in the census without the deleted one
+};
+
+// The census without one of its bots
+inline StreamCensus StreamCensusWithout(StreamCensus census, StreamReplaceBot const& bot, uint32_t heroicLevel)
+{
+    auto const decrement = [](uint32_t& value) { value -= std::min(value, 1u); };
+    decrement(census.total);
+    decrement(census.cells[StreamCellKey(bot.race, bot.cls)]);
+    bool const knight = bot.cls == StreamDeathKnight;
+    if (knight)
+        decrement(census.deathKnights);
+
+    if (bot.level >= heroicLevel)
+    {
+        decrement(census.high);
+        if (knight)
+            decrement(census.highDeathKnights);
+    }
+
+    if (bot.level <= StreamYoungLevel)
+        decrement(census.young[StreamStartArea(bot.race)]);
+
+    return census;
+}
+
+// The bot to delete: among the deletable bots, of the cell with the largest excess (its bots minus its share of
+// StreamPick's base: the roster without its Death Knights, plus 1), even when no cell is above its share; ties go to
+// the lowest race, then class, and within the cell to the lowest RetireOrderKey. A Death Knight is a candidate only
+// while they hold more than a tenth of the bots of the heroic start level and up, its excess measured among the Death
+// Knights (StreamDeathKnightPick's base). A bot of no legal cell has a share of 0. Nothing is picked when the stream's
+// choice in the census without the bot finds no bot to follow (StreamChoose).
+inline StreamReplacement StreamReplacePick(std::vector<StreamCell> const& cells,
+                                           std::vector<StreamCell> const& deathKnightCells, StreamCensus const& census,
+                                           StreamSettings const& settings, StreamWave const& wave,
+                                           std::vector<StreamReplaceBot> const& bots, uint32_t capLevel, uint32_t seed,
+                                           uint32_t heroicLevel = StreamDeathKnightLevel)
+{
+    StreamReplacement result;
+    bool const knightsAbove =
+        census.high && static_cast<uint64_t>(census.highDeathKnights) * StreamDeathKnightParts > census.high;
+    double const base = static_cast<double>(census.total - std::min(census.total, census.deathKnights)) + 1.0;
+    double const knightBase = static_cast<double>(census.deathKnights) + 1.0;
+    StreamReplaceBot const* best = nullptr;
+    double bestExcess = 0.0;
+    uint32_t bestKey = 0;
+    for (StreamReplaceBot const& bot : bots)
+    {
+        bool const knight = bot.cls == StreamDeathKnight;
+        if (!StreamDeletable(bot, capLevel) || (knight && !knightsAbove))
+            continue;
+
+        ++result.deletable;
+        double share = 0.0;
+        for (StreamCell const& cell : knight ? deathKnightCells : cells)
+            if (cell.race == bot.race && cell.cls == bot.cls)
+                share = cell.share;
+
+        auto const held = census.cells.find(StreamCellKey(bot.race, bot.cls));
+        double const excess = (held == census.cells.end() ? 0 : held->second) - share * (knight ? knightBase : base);
+        uint32_t const key = RetireOrderKey(bot.guid, seed);
+        bool better = !best || excess > bestExcess + 1e-9;
+        if (best && !better && excess >= bestExcess - 1e-9)
+        {
+            if (bot.race != best->race || bot.cls != best->cls)
+                better = bot.race != best->race ? bot.race < best->race : bot.cls < best->cls;
+            else
+                better = key != bestKey ? key < bestKey : bot.guid < best->guid;
+        }
+
+        if (better)
+        {
+            best = &bot;
+            bestExcess = excess;
+            bestKey = key;
+        }
+    }
+
+    if (!best)
+        return result;
+
+    StreamChoice const choice =
+        StreamChoose(cells, deathKnightCells, StreamCensusWithout(census, *best, heroicLevel), settings, wave);
+    if (choice.index < 0)
+        return result;
+
+    auto const held = census.cells.find(StreamCellKey(best->race, best->cls));
+    result.guid = best->guid;
+    result.race = best->race;
+    result.cls = best->cls;
+    result.held = held == census.cells.end() ? 0 : held->second;
+    result.target = result.held - bestExcess;
+    result.choice = choice;
+    return result;
 }
 
 // The pace's state, in memory only: a restart begins with none and loses less than one bot
