@@ -4681,6 +4681,20 @@ void CheckShortcuts()
     Check(toJoin.act == Act::Walk && same(toJoin.target, road[1]), "join: the follower walks to node 1");
     Check(!TravelLegs::AskLeave(joinWalk, beside, nodeAt, linkYards, held), "join: the goal 380 yd away is no leave");
 
+    // Join onto the goal's node (pathing PA115e): the leg ends on node 2, so that join's walk is the goal walk, bounded
+    // as it is (GoTo::ApproachBound, here 100): its way of 120 within the route's 138.3 is too long, node 1 is taken
+    Trip ontoGoal;
+    ontoGoal.legs = {MakeLeg(LegType::Walk, beside, road[2], {0, 1, 2}, 40.0f)};
+    TravelLegs::StartLeg(ontoGoal, 0, 1000, nodeAt);
+    std::vector<JoinCandidate> goalCandidates = TravelLegs::AskJoin(ontoGoal, beside, linkYards);
+    TravelLegs::BoundGoalJoin(ontoGoal, goalCandidates, 100.0f);
+    Check(goalCandidates.size() == 2 && goalCandidates[0].node == 2 &&
+              TravelLegs::IsGoalWaypoint(ontoGoal, goalCandidates[0].index) &&
+              within(goalCandidates[0].ask.boundYards, 100.0f) && within(goalCandidates[1].ask.boundYards, 83.28f),
+          "join onto the goal's node: bounded as the goal walk; node 1 by its route");
+    Check(TravelLegs::TakeJoin(ontoGoal, goalCandidates, {120.0f, 70.0f}) && ontoGoal.shortcutNode == 1,
+          "join onto the goal's node: a way beyond the goal walk's bound is not taken; node 1 is");
+
     // Join stays: the route 39 to node 0, node 1 94, node 2 149 (bound 150); node 3, 204 by the route and 125 straight,
     // is not asked
     Point const besideStart{0, 25.0f, 30.0f, 0.0f};

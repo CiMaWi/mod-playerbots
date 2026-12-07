@@ -213,7 +213,7 @@ bool WalkPieceTarget(Player* bot, TravelLegs::Trip& trip, uint32 tripId, TravelR
         // The trip's goal walk ends in a region round the goal (pathing PA47, PA.40): searched with the goal's reach
         // from the walk's start, its end on the floor the walk arrives on, and the walk is probed to it; a goal not
         // reachable from there refuses the walk as fragment (TravelWalk::LastWalkEnd)
-        bool const goal = trip.legIdx + 1 == trip.legs.size() && trip.next + 1 == trip.waypoints.size();
+        bool const goal = TravelLegs::IsGoalWaypoint(trip, trip.next);
         bool const endLoaded = NavTileLoaded(bot, to.at);
         float const goalReach = TravelLegs::WaypointReach(trip, trip.next);
         NewRpgInternal::RegionEnd region;
@@ -663,9 +663,11 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
                   "{:.0f} yd",
                   bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest);
     }
-    std::vector<TravelLegs::JoinCandidate> const candidates = TravelLegs::AskJoin(trip, at, knownYards);
+    std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoin(trip, at, knownYards);
     if (candidates.empty())
         return false;
+    TravelLegs::BoundGoalJoin(trip, candidates,
+                              ::GoTo::ApproachBound(TravelRoute::Distance(at, trip.waypoints.back().at)));
     // Farthest first, as TakeJoin takes them: the first way within its bound ends the asks
     std::vector<std::optional<float>> walked(candidates.size());
     for (std::size_t index = 0; index < candidates.size(); ++index)

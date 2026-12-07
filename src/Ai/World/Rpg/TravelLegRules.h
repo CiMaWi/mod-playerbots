@@ -2287,6 +2287,12 @@ inline bool TakeLeave(Trip& trip, ShortcutAsk const& ask, std::optional<float> w
     return true;
 }
 
+// Whether a waypoint is the trip's goal: the last one of its last leg
+inline bool IsGoalWaypoint(Trip const& trip, std::uint32_t index)
+{
+    return trip.legIdx + 1 == trip.legs.size() && index + 1 == trip.waypoints.size();
+}
+
 // A node ahead a join may reach (AskJoin): its index in the leg's waypoints, the node, and the walk to it
 struct JoinCandidate
 {
@@ -2324,6 +2330,17 @@ std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards cons
     }
     std::reverse(candidates.begin(), candidates.end());
     return candidates;
+}
+
+// A join onto the goal's node (the trip's last waypoint) makes its walk the goal walk, whose region search takes no way
+// beyond goalWalkBound (GoTo::ApproachBound of the straight line, pathing PA115e): that candidate's bound is the lesser
+inline void BoundGoalJoin(Trip const& trip, std::vector<JoinCandidate>& candidates, float goalWalkBound)
+{
+    for (JoinCandidate& candidate : candidates)
+    {
+        if (IsGoalWaypoint(trip, candidate.index))
+            candidate.ask.boundYards = std::min(candidate.ask.boundYards, goalWalkBound);
+    }
 }
 
 // The mesh's answers to a join's candidates (AskJoin; walked yards in the same order, none without a way): the first,
@@ -2378,7 +2395,7 @@ inline bool ShortcutFailed(Trip& trip, FailReason reason)
 // follower orders a waypoint until then, and the probe of a walk off the graph is done there (TravelWalk::ProbePiece)
 inline float WaypointReach(Trip const& trip, std::uint32_t index)
 {
-    return trip.legIdx + 1 == trip.legs.size() && index + 1 == trip.waypoints.size() ? GOAL_YARDS : WAYPOINT_YARDS;
+    return IsGoalWaypoint(trip, index) ? GOAL_YARDS : WAYPOINT_YARDS;
 }
 
 // A test's freewalk (TestConstraints::FREEWALK): the current walk leg's waypoints count as passed and its last one is
