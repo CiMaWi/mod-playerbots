@@ -274,6 +274,42 @@ void CheckLocked(RecipeIndex const& open)
     Check(potion && HowLearned(*potion) == "item-found", "locks: a recipe item whose offer went is no vendor buy");
 }
 
+// GP43: every gather source keeps a tier's closed places out by one rule (LockSet::PlaceOpen): the creature spawns of
+// the drop world here, the gather nodes and fishing pools at their load. A closed map (571), a closed zone (530/3483)
+// and the land behind the gate (map 1's box) go; Silithus north of the gate and south of the box, and an open zone of
+// the same map, stay in order. The empty set keeps every spawn and opens every place
+void CheckClosedPlaces()
+{
+    DropWorld all;
+    all.spawns = {{1, 10, 3537, 571, 3578.0f, 6671.0f, 0.0f, 300}, {2, 10, 3483, 530, -300.0f, 2000.0f, 0.0f, 300},
+                  {3, 10, 1377, 1, -9000.0f, 2000.0f, 0.0f, 300},  {4, 10, 1377, 1, -8000.0f, 1500.0f, 0.0f, 300},
+                  {5, 10, 1377, 1, -9000.0f, 700.0f, 0.0f, 300},   {6, 10, 3519, 530, -1900.0f, 5400.0f, 0.0f, 300}};
+    ContentLocks::LockSet const none;
+    DropWorld same = all;
+    bool allOpen = true;
+    for (DropSpawn const& spawn : all.spawns)
+        allOpen = allOpen && none.PlaceOpen(spawn.mapId, spawn.zone, spawn.x, spawn.y);
+    Check(LeaveOutClosed(same, none) == 0 && same.spawns.size() == all.spawns.size() && allOpen,
+          "closed places: the empty set keeps every spawn and opens every place");
+
+    ContentLocks::LockSet locks;
+    locks.tier = 6;
+    locks.maps.insert(571);
+    locks.CloseZone(530, 3483);
+    locks.areas.push_back({1, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    DropWorld world = all;
+    std::size_t const left = LeaveOutClosed(world, locks);
+    std::vector<std::uint32_t> kept;
+    for (DropSpawn const& spawn : world.spawns)
+        kept.push_back(spawn.spawnId);
+    Check(left == 3 && kept == std::vector<std::uint32_t>{4, 5, 6},
+          "closed places: the closed map's, zone's and area's spawns go, the rest stays in order");
+    bool rule = true;
+    for (DropSpawn const& spawn : all.spawns)
+        rule = rule && locks.PlaceOpen(spawn.mapId, spawn.zone, spawn.x, spawn.y) == (spawn.spawnId >= 4);
+    Check(rule, "closed places: a gather node or fishing pool at the same places is open exactly where a spawn stays");
+}
+
 void CheckMadeBy(RecipeIndex const& index)
 {
     std::vector<std::size_t> const& made = index.MadeBy(9001);
@@ -1251,6 +1287,7 @@ int main(int argc, char** argv)
     CheckAbilities(index);
     CheckDrops(index);
     CheckLocked(index);
+    CheckClosedPlaces();
     if (argc > 1)
         CheckDumpedFixture(argv[1]);
     else

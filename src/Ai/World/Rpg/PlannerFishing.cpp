@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "DatabaseEnv.h"
 #include "Field.h"
 #include "Log.h"
@@ -45,6 +46,7 @@ struct FishInput
     std::map<uint32, std::vector<Recipes::Yield>> openFish;  // area -> expected items per cast
     std::map<uint32, std::vector<Fish::Spot>> spots;         // zone -> pool spawn positions
     uint32 resolved{0};                                      // spawns without a zone id, resolved by position
+    uint32 closed{0};                                        // spawns in a place the tier keeps closed (GP43)
     Recipes::ServerRates rates;                              // the server's, the yields are at them (WR29)
 };
 
@@ -63,6 +65,7 @@ FishInput GatherFish()
 
     // Every pool spawn with its position (WR16b: the planner's places); a spawn the world DB gives no zone (a third
     // of them) gets its zone from the map's terrain at its position, as the core's own zone calculation does
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
     if (QueryResult result = WorldDatabase.Query(
             "SELECT CAST(g.zoneId AS UNSIGNED), CAST(g.id AS UNSIGNED), CAST(g.map AS UNSIGNED), g.position_x, "
             "g.position_y, g.position_z FROM gameobject g JOIN gameobject_template t ON t.entry = g.id WHERE t.type = "
@@ -80,6 +83,12 @@ FishInput GatherFish()
                 if (!zone)
                     continue;
                 ++input.resolved;
+            }
+            // GP43: a pool in a closed place is no spot; a zone without spots offers no fishing
+            if (!locks.PlaceOpen(spot.map, zone, spot.x, spot.y))
+            {
+                ++input.closed;
+                continue;
             }
             ++input.pools[zone][entry];
             input.spots[zone].push_back(spot);
@@ -167,8 +176,9 @@ void StartFishIndex()
                 }
                 LOG_INFO("playerbots",
                          "Fishing index built on a worker: {} waters ({} base skills), {} pools in {} zones ({} zones "
-                         "resolved by position)",
-                         index->waters.size(), input->baseSkills.size(), pools, withPools, input->resolved);
+                         "resolved by position, {} pools in closed places left out)",
+                         index->waters.size(), input->baseSkills.size(), pools, withPools, input->resolved,
+                         input->closed);
                 fishBook.Publish(std::move(index));
             }
             catch (std::exception const& e)

@@ -463,6 +463,13 @@ inline LockedLeftOut LeaveOutLocked(Gather& gather, ContentLocks::LockSet const&
     return left;
 }
 
+// GP43: a creature spawn in a place the tier keeps closed is no drop source and no farm or gather circuit stop; an
+// instance spawn (zone 0) goes only with its closed map. The empty set changes nothing
+inline std::size_t LeaveOutClosed(DropWorld& world, ContentLocks::LockSet const& locks)
+{
+    return ContentLocks::LeaveOutClosed(world.spawns, locks, [](DropSpawn const& spawn) { return spawn.zone; });
+}
+
 // ---- loot stores: the expected yield of a template ----
 struct LootRow
 {

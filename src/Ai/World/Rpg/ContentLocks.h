@@ -17,7 +17,8 @@
 
 // The places a server's tier keeps closed (global progression, GP.1, GP.28), free of game types so the offline
 // selftests run the server's own rules. Bots never consider a closed place: the travel graph leaves out every link into
-// one, the planner its services and zones, the quest index its quest places. Another module (mod-global-progression)
+// one, the planner its services and zones, the quest index its quest places, the gather node, fishing and drop sources
+// their spawns (GP43). Another module (mod-global-progression)
 // fills the process's set once, on the world thread in its OnBeforeWorldInitialized, before playerbots' own starts the
 // travel graph and the indexes; from their first read on nobody writes it. Without that module the set stays empty and
 // every place is open: the behaviour without tiers. A tier change is a restart, so there is no swap and no rebuild.
@@ -84,6 +85,13 @@ struct LockSet
 
         return false;
     }
+
+    // The one rule of every place a bot may choose (graph node, service, quest place, gather node, fishing spot, drop
+    // spawn): its map and zone are open and it stands in no closed area
+    bool PlaceOpen(std::uint32_t map, std::uint32_t zone, float x, float y) const
+    {
+        return Open(map, zone) && !InClosedArea(map, x, y);
+    }
 };
 
 template <class Record>
@@ -109,7 +117,10 @@ std::size_t LeaveOutClosed(std::vector<Record>& records, LockSet const& locks, Z
                                                  return true;
                                          std::uint32_t const zone =
                                              locks.HasClosedZones(record.mapId) ? zoneOf(record) : 0;
-                                         return !locks.Open(record.mapId, zone);
+                                         if constexpr (HasPosition<Record>)
+                                             return !locks.PlaceOpen(record.mapId, zone, record.x, record.y);
+                                         else
+                                             return !locks.Open(record.mapId, zone);
                                      });
     std::size_t const left = static_cast<std::size_t>(records.end() - kept);
     records.erase(kept, records.end());
