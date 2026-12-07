@@ -122,12 +122,23 @@ public:
                                                      std::function<std::uint32_t(std::uint32_t)> const& held) const = 0;
 };
 
+// An auction standing in the house at the start (a race's lots): its seller, the lot and its buyout; listed with no
+// deposit for its hours
+struct Planted
+{
+    std::uint32_t seller{0};  // the bot's index
+    Lot lot;
+    std::uint32_t buyout{0};
+    std::uint32_t hours{12};
+};
+
 struct Market
 {
     std::vector<Goods> goods;
     std::vector<BagRung> ladder;
     std::array<Band, WorldTravel::LEVEL_BAND_COUNT> bands;
     std::vector<BotSetup> bots;
+    std::vector<Planted> planted;
     std::shared_ptr<PathSource> paths;  // empty: no path lines
     AuctionConfig config;
     AuctionRules::Fees fees;  // the shared house's: 5 and 5 % at rates 1
@@ -140,10 +151,11 @@ struct Market
 enum class Fault : std::uint8_t
 {
     None,
-    CutNotPaid,      // a sale pays the seller the price and the deposit without taking the cut
-    CeilingIgnored,  // the buy step hands the rule the line without its ceiling
-    ExpirySkipped,   // the settlement leaves an unsold auction standing past its end
-    KeptIgnored      // the buy step's purse ignores what the market keeps
+    CutNotPaid,         // a sale pays the seller the price and the deposit without taking the cut
+    CeilingIgnored,     // the buy step hands the rule the line without its ceiling
+    ExpirySkipped,      // the settlement leaves an unsold auction standing past its end
+    KeptIgnored,        // the buy step's purse ignores what the market keeps
+    RefusedLineDropped  // the buy step drops a line the core refused for the visit instead of trying its next offer
 };
 
 enum class Invariant : std::uint8_t
@@ -347,6 +359,8 @@ public:
             _bots.push_back(std::move(model));
             _result.moneyStart += bot.money;
         }
+        for (Planted const& planted : market.planted)
+            Plant(planted);
     }
 
     Result Run()
@@ -661,6 +675,24 @@ private:
         Away(bot, now);
     }
 
+    void Plant(Planted const& planted)
+    {
+        AuctionIndex::AuctionFacts facts;
+        facts.id = ++_lastId;
+        facts.item = planted.lot.item;
+        facts.count = planted.lot.units;
+        facts.startBid = planted.buyout;
+        facts.buyout = planted.buyout;
+        facts.endTime = static_cast<std::int64_t>(planted.hours) * HOUR_SECONDS;
+        facts.houseId = _market.houseId;
+        AuctionRules::AskResult ask;
+        ask.ask = planted.buyout;
+        _house[facts.id] = {facts, planted.seller, 0, ask};
+        _book.Add(facts, LevelKindOf(planted.lot.item));
+        _endings.push({facts.endTime, facts.id});
+        _result.unitsStart += planted.lot.units;
+    }
+
     // The core lists the lot for the ask's duration scaled by the time rate (ExpirySeconds) and takes the deposit;
     // the index's hook adds it under its kind and the seller's memory notes it (AuctionVisit.cpp Listed)
     void List(std::uint32_t index, Lot const& lot, AuctionRules::AskResult const& ask, std::int64_t now)
@@ -742,7 +774,8 @@ private:
 
     // AuctionVisit.cpp BuyNext and AwaitPurchase: the buy list once per visit at the published offers and the bot's
     // weight then, one decision per item, one bag per visit, the purse re-read at every line above the reserve, the
-    // house's offers without leaving out the bot's own (the core refuses them); a bid the core took counts as open
+    // house's offers without leaving out the bot's own (the core refuses them); a line the core refused is decided
+    // again without the auctions refused on the visit (AH19); a bid the core took counts as open
     void Buy(std::uint32_t index, std::int64_t now)
     {
         Bot& bot = _bots[index];
@@ -771,8 +804,8 @@ private:
         std::uint64_t const guid = Guid(index);
         std::uint32_t openBids = AuctionRules::OpenBids(_snapshot, guid);
         std::vector<std::uint64_t> decided;
+        std::vector<std::uint32_t> refused;
         bool bagTaken = false;
-        AuctionIndex::CurrentOffers const none;
         for (AuctionRules::BuyLine const& line : lines)
         {
             std::uint64_t const key = AuctionRules::DecidedKey(line);
@@ -782,25 +815,39 @@ private:
             bool const bag = line.owner == AuctionRules::LineOwner::Bag;
             if (bag && bagTaken)
                 continue;
+            if (Decide(index, line, now, openBids, refused) && bag)
+                bagTaken = true;
+        }
+    }
+
+    // One line until the core takes a purchase or the rule skips: a refusal leaves its auction out and the line is
+    // decided again (AuctionVisit.cpp AwaitPurchase, DecideLine); true when a purchase was taken
+    bool Decide(std::uint32_t index, AuctionRules::BuyLine const& line, std::int64_t now, std::uint32_t& openBids,
+                std::vector<std::uint32_t>& refused)
+    {
+        Bot const& bot = _bots[index];
+        AuctionIndex::CurrentOffers const none;
+        for (;;)
+        {
             AuctionRules::BuyInput buyer;
             buyer.spendable = AuctionRules::Spendable(bot.money, _fault == Fault::KeptIgnored ? 0 : bot.reserve, 0);
             buyer.openBids = openBids;
             buyer.openBidsMax = _market.config.OpenBidsMax;
             buyer.now = now;
-            buyer.ownGuid = guid;
+            buyer.ownGuid = Guid(index);
             AuctionIndex::ItemEntry const* entry = _snapshot.Find(line.item);
             AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
             AuctionRules::BuyChoice const choice = AuctionRules::ChooseLine(
-                offers, _fault == Fault::CeilingIgnored ? Unbounded(line) : line, _market.houseId, {}, buyer);
+                offers, _fault == Fault::CeilingIgnored ? Unbounded(line) : line, _market.houseId, refused, buyer);
             if (choice.kind == AuctionRules::BuyKind::Skip)
             {
                 ++Tally(now, line.item).skips[Slot(line.owner)][Slot(choice.reason)];
                 ++_result.items[line.item].skips[Slot(choice.reason)];
                 if (line.owner == AuctionRules::LineOwner::Path)
                     ++_result.items[line.item].pathSkips[bot.band][Slot(choice.reason)];
-                if (bag)
+                if (line.owner == AuctionRules::LineOwner::Bag)
                     ++_result.items[line.item].bagSkips[bot.band][Slot(choice.reason)];
-                continue;
+                return false;
             }
             bool const placed = Place(index, line, choice, now);
             if (line.owner == AuctionRules::LineOwner::Path)
@@ -808,11 +855,15 @@ private:
                 ItemTally& item = _result.items[line.item];
                 ++(placed ? item.pathPlaced : item.pathRefused)[bot.band];
             }
-            if (!placed)
-                continue;
-            bagTaken = bagTaken || bag;
-            if (choice.kind == AuctionRules::BuyKind::Bid)
-                ++openBids;
+            if (placed)
+            {
+                if (choice.kind == AuctionRules::BuyKind::Bid)
+                    ++openBids;
+                return true;
+            }
+            if (_fault == Fault::RefusedLineDropped)
+                return false;
+            refused.push_back(choice.auctionId);
         }
     }
 

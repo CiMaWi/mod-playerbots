@@ -116,7 +116,8 @@ struct CraftVisitData
 // The auction's own data of an auctioneer visit (AuctionVisit.h, auction house WA3b; the lifecycle is
 // BotBankMail::visit). The bag stock is read anew at every step; this keeps the stacks looked at, so none is listed or
 // held twice, and the awaited listing, whose stack the next read no longer finds once the core took it. The buy step
-// after it (WA4b) keeps the lines decided, so each is decided once, and the awaited bid or buyout.
+// after it (WA4b) keeps the lines decided, so each is decided once, the auctions the core refused, so a refused line is
+// decided again at the next offer (AH19), and the awaited bid or buyout.
 struct AuctionVisitData
 {
     uint32 stepTick{0};  // the world tick (game time ms) the awaited listing was queued in
@@ -132,7 +133,7 @@ struct AuctionVisitData
     std::vector<uint32> tried;  // item low guids listed, held or refused on this visit
     uint32 posted{0};
     uint32 held{0};
-    uint32 refused{0};   // listings the core did not take, and bids or buyouts it did not take
+    uint32 refused{0};   // listings the core did not take (a refused purchase writes a `refused` row, AH19)
     uint32 deposits{0};  // copper the listings cost
     // The buy step (WA4b)
     bool buying{false};
@@ -144,20 +145,24 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
-    std::vector<uint64> decided;  // the lines decided on this visit (AuctionRules::DecidedKey)
-    uint32 awaitAuction{0};       // the awaited bid or buyout's auction id; 0 = none (awaitingEntry: its item)
-    uint32 awaitPrice{0};         // its price, copper
-    uint32 awaitCeiling{0};       // the line's ceiling for the units the lot covers
-    uint32 awaitCost{0};          // the line cost (the price less the worth of units beyond the need)
-    uint32 awaitSpendable{0};     // the gold the market could spend at the choice
-    uint8 awaitKind{0};           // AuctionRules::BuyKind
-    uint8 awaitReason{0};         // AuctionWords::Reason of a bid: why not the buyout
-    uint32 awaitFactor{0};        // the line's need factor against the exchange, percent (the factor row, AH9)
+    std::vector<uint64> decided;          // the lines decided on this visit (AuctionRules::DecidedKey)
+    std::vector<uint32> refusedAuctions;  // auctions the core refused on this visit: no line chooses them again
+    uint64 awaitKey{0};                   // the awaited line's DecidedKey: a refusal opens the line again
+    uint32 awaitAuction{0};               // the awaited bid or buyout's auction id; 0 = none (awaitingEntry: its item)
+    uint32 awaitPrice{0};                 // its price, copper
+    uint32 awaitCeiling{0};               // the line's ceiling for the units the lot covers
+    uint32 awaitCost{0};                  // the line cost (the price less the worth of units beyond the need)
+    uint32 awaitSpendable{0};             // the gold the market could spend at the choice
+    uint8 awaitKind{0};                   // AuctionRules::BuyKind
+    uint8 awaitReason{0};                 // AuctionWords::Reason of a bid: why not the buyout
+    uint32 awaitFactor{0};                // the line's need factor against the exchange, percent (the factor row, AH9)
     bool awaitBag{false};
     bool awaitGear{false};
-    uint32 bought{0};  // buyouts the core took
-    uint32 bids{0};    // bids the core took
-    uint32 spent{0};   // copper they cost
+    uint32 awaitAge{0};  // seconds since the index publication its offer came from (AH19)
+    uint32 bidError{0};  // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
+    uint32 bought{0};    // buyouts the core took
+    uint32 bids{0};      // bids the core took
+    uint32 spent{0};     // copper they cost
 };
 
 struct BotBankMail

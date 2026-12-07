@@ -382,6 +382,76 @@ void Controls()
     }
 }
 
+// ---- the race (AH19) ----
+// Four buyers of one item, each with a path line for one unit under 4000 copper, at a house of five lots of it bought
+// out at 3000 to 3600 and one at 4500; one round of the house's publish interval, every buyer visiting about once a
+// second at that round's snapshot. Each loses the race for the cheaper lots the others took and buys the next lot
+// under its ceiling in the same visit, so every buyer holds a lot and the one over the ceiling stands. The negative
+// control drops a refused line for the visit: a buyer that lost the race finds the same gone lot at each visit
+constexpr std::uint32_t RACE_ITEM = 1101;
+constexpr std::uint32_t RACE_CLASS = 7;  // trade goods
+constexpr std::uint32_t RACE_BUYERS = 4;
+constexpr std::uint32_t RACE_CEILING = 4000;
+
+MarketSim::Market RaceMarket()
+{
+    MarketSim::Market market;
+    market.seed = 11;
+    market.hours = static_cast<double>(market.config.PublishSeconds) / MarketSim::HOUR_SECONDS;
+    market.goods = {{RACE_ITEM, RACE_CLASS, 1, 500, 3000, 0, 10}};
+    Band& band = market.bands[0];
+    band.slots = WorldTravel::DEFAULT_SLOT_BANDS[0];
+    band.visitsPerHour = static_cast<double>(MarketSim::HOUR_SECONDS);
+    BotSetup seller;
+    seller.band = 1;
+    market.bots.push_back(seller);
+    for (std::uint32_t buyer = 0; buyer < RACE_BUYERS; ++buyer)
+    {
+        BotSetup bot;
+        bot.money = 20000;
+        bot.lines.push_back(AuctionRules::PathLine(RACE_ITEM, 1, RACE_CEILING, RACE_CEILING, AT_RESERVE, 0, 0));
+        market.bots.push_back(bot);
+    }
+    for (std::uint32_t const buyout : {3000u, 3200u, 3400u, 3600u, 4500u})
+        market.planted.push_back({0, {RACE_ITEM, 1}, buyout});
+    return market;
+}
+
+void CheckRace()
+{
+    MarketSim::Market const market = RaceMarket();
+    auto const run = [&market](Fault fault)
+    {
+        Result const result = Sim(market, fault).Run();
+        auto const found = result.items.find(RACE_ITEM);
+        std::uint64_t const sales = found == result.items.end() ? 0 : found->second.bandSales[0];
+        return std::make_pair(result, sales);
+    };
+    auto const [result, sales] = run(Fault::None);
+    CheckClean(result, "race");
+    KindTally const total = result.Total();
+    std::uint64_t others = 0;
+    for (std::size_t refusal = 0; refusal < REFUSAL_COUNT; ++refusal)
+        others += refusal == Slot(Refusal::Vanished) ? 0 : total.refused[refusal];
+    std::uint64_t const vanished = total.refused[Slot(Refusal::Vanished)];
+    auto const left = result.houseLots.find(RACE_CLASS);
+    bool const overStands = left != result.houseLots.end() && left->second == 1;
+    Check(result.rounds == 1 && sales == RACE_BUYERS && total.buyouts == RACE_BUYERS && overStands,
+          "race: in one round every buyer holds a lot (" + std::to_string(sales) + " of " +
+              std::to_string(RACE_BUYERS) + " bought, " + std::to_string(result.rounds) + " rounds), the lot over " +
+              "the ceiling stands");
+    Check(vanished > 0 && !others, "race: the lost races are refused as vanished (" + std::to_string(vanished) +
+                                       " vanished, " + std::to_string(others) + " other refusals)");
+    Check(Digest(Sim(market).Run()) == Digest(result), "race: the same seed gives the same run");
+    auto const [dropped, droppedSales] = run(Fault::RefusedLineDropped);
+    CheckClean(dropped, "race, a refused line dropped");
+    Check(droppedSales < RACE_BUYERS,
+          "control a refused line dropped for the visit is caught: " + std::to_string(droppedSales) + " of " +
+              std::to_string(RACE_BUYERS) + " buyers hold a lot");
+    std::cout << "race: " << sales << " of " << RACE_BUYERS << " buyers hold a lot after " << vanished
+              << " vanished refusals; with the line dropped " << droppedSales << '\n';
+}
+
 // ---- the print ----
 std::string_view KindWord(std::uint32_t classId)
 {
@@ -2197,6 +2267,7 @@ int main(int argc, char** argv)
         CheckHand();
         Search();
         Controls();
+        CheckRace();
         RunPreset(repo, "night", 0.0, 1, false);
         RunPreset(repo, "cold-start", 0.0, 1, false);
     }

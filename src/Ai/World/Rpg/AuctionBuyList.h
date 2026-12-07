@@ -191,16 +191,16 @@ inline std::uint32_t OpenBids(AuctionIndex::Snapshot const& snapshot, std::uint6
     return open;
 }
 
-// The house's offers for a line: its lines of this house, without the bot's own auctions (AuctionFacts has no
-// owner: the visit passes the ids it listed; the core refuses a bid on them too). A line that names an auction
+// The house's offers for a line: its lines of this house, without the excluded auctions (the visit passes those the
+// core refused on it: gone, the bot's own, out of reach; AuctionFacts has no owner). A line that names an auction
 // gets that one only
 inline std::vector<OfferInput> OffersFor(AuctionIndex::CurrentOffers const& offers, BuyLine const& line,
-                                         std::uint8_t houseId, std::vector<std::uint32_t> const& ownAuctions)
+                                         std::uint8_t houseId, std::vector<std::uint32_t> const& excluded)
 {
     std::vector<OfferInput> inputs;
     for (AuctionIndex::OfferLine const& offer : offers.cheapest)
         if (offer.houseId == houseId && (!line.auctionId || offer.id == line.auctionId) &&
-            std::find(ownAuctions.begin(), ownAuctions.end(), offer.id) == ownAuctions.end())
+            std::find(excluded.begin(), excluded.end(), offer.id) == excluded.end())
             inputs.push_back({offer, line.units, line.excessUnitWorth});
     return inputs;
 }
@@ -208,10 +208,10 @@ inline std::vector<OfferInput> OffersFor(AuctionIndex::CurrentOffers const& offe
 // One line at the auctioneer: buyout, bid or skip among the house's current offers. `buyer` holds the spendable gold,
 // the open bids, the cap, the time and the bot's guid; the line sets the ceiling
 inline BuyChoice ChooseLine(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
-                            std::vector<std::uint32_t> const& ownAuctions, BuyInput buyer)
+                            std::vector<std::uint32_t> const& excluded, BuyInput buyer)
 {
     buyer.ceilingPerUnit = CeilingOf(line);
-    return ChooseBuy(OffersFor(offers, line, houseId, ownAuctions), buyer);
+    return ChooseBuy(OffersFor(offers, line, houseId, excluded), buyer);
 }
 }  // namespace AuctionRules
 

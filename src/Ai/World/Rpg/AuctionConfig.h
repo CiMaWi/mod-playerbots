@@ -78,11 +78,12 @@ enum class Choice : std::uint8_t
     Bid,
     Skip,
     Chance,  // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
-    Factor   // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Factor,  // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Refused  // a buyout or bid the core did not take (AH19): the reason is the core's answer
 };
-constexpr std::size_t CHOICE_COUNT = 8;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold", "relist", "buy",
-                                                                     "bid",  "skip", "chance", "factor"};
+constexpr std::size_t CHOICE_COUNT = 9;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",    "bid",
+                                                                     "skip", "chance", "factor", "refused"};
 
 enum class Reason : std::uint8_t
 {
@@ -94,12 +95,19 @@ enum class Reason : std::uint8_t
     Budget,
     BidCap,
     DetourTooLong,
-    UnderCeiling  // a buyout's row (WA4b): the line cost within the ceiling and in hand
+    UnderCeiling,  // a buyout's row (WA4b): the line cost within the ceiling and in hand
+    // A refused row's (AH19): the auction is gone, it is the bot's own (or its account's), the account may not bid,
+    // the purse lacks the price, or the core gave no answer (a price under the next bid, an auctioneer out of reach)
+    Gone,
+    Own,
+    Restricted,
+    Purse,
+    Unanswered
 };
-constexpr std::size_t REASON_COUNT = 9;
+constexpr std::size_t REASON_COUNT = 14;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor", "below_floor", "expired",         "no_offer",     "over_ceiling",
-    "budget",       "bid_cap",     "detour_too_long", "under_ceiling"};
+    "above_vendor",    "below_floor",   "expired", "no_offer", "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -113,8 +121,8 @@ constexpr std::string_view ReasonWord(Reason reason)
     return index < REASON_COUNT ? REASON_WORDS[index] : std::string_view("other");
 }
 
-static_assert(static_cast<std::size_t>(Choice::Factor) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::UnderCeiling) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Choice::Refused) + 1 == CHOICE_COUNT, "a word for every auction choice");
+static_assert(static_cast<std::size_t>(Reason::Unanswered) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif
