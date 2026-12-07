@@ -133,6 +133,7 @@ enum class Expect
     Walk,
     Fly,
     Hearth,
+    Teleport,
     Wrong  // an entry of the right kind with the wrong key
 };
 
@@ -151,7 +152,9 @@ Expect Classify(std::optional<Key> const& key)
         case Kind::Walk:
             return Same(key->from, WALK_FROM) && Same(key->to, WALK_TO) ? Expect::Walk : Expect::Wrong;
         case Kind::Way:
-            return key->way == Way::Flying ? Expect::Fly : Expect::Hearth;
+            return key->way == Way::Flying        ? Expect::Fly
+                   : key->way == Way::Hearthstone ? Expect::Hearth
+                                                  : Expect::Teleport;
     }
     return Expect::Wrong;
 }
@@ -198,6 +201,7 @@ constexpr Case CASES[] = {
     {"timeout", Leg::GraphWalk, false, Expect::None},
     {"timeout", Leg::Taxi, false, Expect::None},
     {"timeout", Leg::Hearth, false, Expect::None},
+    {"timeout", Leg::Teleport, false, Expect::None},
     {"timeout", Leg::Fly, false, Expect::Fly},
     {"transport_lost", Leg::Ride, false, Expect::Link},
     {"no_exit", Leg::Ride, false, Expect::Link},
@@ -211,6 +215,8 @@ constexpr Case CASES[] = {
     {"takeoff", Leg::Fly, false, Expect::Spot},
     {"takeoff", Leg::Fly, true, Expect::Link},
     {"hearth", Leg::Hearth, false, Expect::Hearth},
+    {"teleport", Leg::Teleport, false, Expect::Teleport},  // PA117g: a class teleport leg refuses every class teleport
+    {"death", Leg::Teleport, false, Expect::None},
     {"abort:not_bound", Leg::None, false, Expect::Goal},
     {"inn_failed", Leg::None, false, Expect::Goal},
     {"inn_no_walk", Leg::OffGraphWalk, false, Expect::Goal},  // an inn trip's no_walk end: the inn's place (NE3)
@@ -420,7 +426,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::CrossingFailed); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::Teleport); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&
@@ -478,7 +484,7 @@ void Table(Counts& counts)
     // Every row that writes an entry is covered above; a none row writes nothing on any leg
     bool covered = true;
     Leg const legs[] = {Leg::None,   Leg::GraphWalk, Leg::OffGraphWalk, Leg::LocalPiece, Leg::Ride,
-                        Leg::Portal, Leg::Taxi,      Leg::Fly,          Leg::Hearth};
+                        Leg::Portal, Leg::Taxi,      Leg::Fly,          Leg::Hearth,     Leg::Teleport};
     for (CauseRow const& row : FailedAttempts::CAUSES)
     {
         if (row.target == Target::None)

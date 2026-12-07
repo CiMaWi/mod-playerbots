@@ -51,9 +51,10 @@ struct VisitStep
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
-    ObjectGuid object;  // set when the object is in sight but out of reach
+    ObjectGuid object;  // set while the bot walks up to the object: out of reach, or not yet There (PA148)
     // The walk's reach: the kind's search yards to the spawn, its approach distance to the object
     float reach = 0.0f;
+    bool inReach = false;  // the object is in the kind's reach and waits only for the approach's There (PA148)
     // The end when the object's stand point cannot be reached: the approach failed, the object is there (NE5)
     VisitEnd unreached = VisitEnd::Unreached;
 };
