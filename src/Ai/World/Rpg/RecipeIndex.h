@@ -25,6 +25,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "ServerRates.h"
 
 // The recipe index (professions plan WR3a, PLAN 3.5): what can be made, from what, at which skill, and how a recipe is
@@ -427,6 +428,40 @@ struct Gather
     std::vector<NodeRow> nodes;
     ServerRates rates;  // the yields above are at these (WR29)
 };
+
+struct LockedLeftOut
+{
+    std::size_t abilities{0};
+    std::size_t spells{0};
+    std::size_t trainers{0};
+    std::size_t recipeItems{0};
+
+    bool Any() const { return abilities || spells || trainers || recipeItems; }
+};
+
+// GP41: the tier's locked profession spells go before the build, so no recipe, rank, trainer row or recipe item
+// leads to one: the ladders end at the era's cap and no plan or bot creation chooses a locked recipe. A trainer row
+// goes when the spell it lists or the one it teaches is locked. The empty set changes nothing
+inline LockedLeftOut LeaveOutLocked(Gather& gather, ContentLocks::LockSet const& locks)
+{
+    LockedLeftOut left;
+    if (locks.spells.empty())
+        return left;
+    auto const drop = [](auto& rows, auto const& locked)
+    {
+        auto const kept = std::remove_if(rows.begin(), rows.end(), locked);
+        std::size_t const count = static_cast<std::size_t>(rows.end() - kept);
+        rows.erase(kept, rows.end());
+        return count;
+    };
+    left.abilities = drop(gather.abilities, [&locks](AbilityRow const& row) { return !locks.SpellOpen(row.spell); });
+    left.spells = drop(gather.spells, [&locks](SpellRow const& row) { return !locks.SpellOpen(row.spell); });
+    left.trainers = drop(gather.trainers, [&locks](TrainerRow const& row)
+                         { return !locks.SpellOpen(row.listed) || !locks.SpellOpen(row.taught); });
+    left.recipeItems =
+        drop(gather.recipeItems, [&locks](RecipeItemRow const& row) { return !locks.SpellOpen(row.taught); });
+    return left;
+}
 
 // ---- loot stores: the expected yield of a template ----
 struct LootRow

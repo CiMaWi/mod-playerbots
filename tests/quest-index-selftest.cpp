@@ -618,6 +618,81 @@ void Locks(QuestGather const& input)
           "tier 1: the index keeps Eversong's giver and no closed one");
 }
 
+// GP41: tier 2's closed area, the land behind the Gate of Ahn'Qiraj (a box of Kalimdor in the open Silithus): every
+// quest place, target, source spawn, POI and trigger in the box goes, the same north of the gate stays; no zone is
+// asked (Silithus is open)
+constexpr std::uint32_t KALIMDOR = 1;
+constexpr std::uint32_t SILITHUS = 1377;
+constexpr std::uint32_t SCOUT = 1104;   // a giver north of the gate, and once behind it
+constexpr std::uint32_t BEETLE = 1105;  // a kill target on both sides
+
+void AddAreaTestPlaces(QuestGather& in, bool closed)
+{
+    QuestRecord beetles = Quest(70003, 58, 55);
+    beetles.objectives.push_back(Objective(ObjectiveKind::Kill, BEETLE, 4, 0));
+    in.quests.push_back(beetles);
+    in.relations.push_back({70003, SCOUT, false, false});
+    in.relations.push_back({70003, SCOUT, false, true});
+    in.places.push_back({KALIMDOR, -8000.0f, 1600.0f, 5.0f, SCOUT, false, SILITHUS, SILITHUS});
+    in.targets.push_back({BEETLE, false, KALIMDOR, -8050.0f, 1700.0f, 5.0f});
+    in.sources.spawns.push_back({BEETLE, false, KALIMDOR, -8050.0f, 1700.0f, 5.0f});
+    in.pois.push_back({70003, 0, KALIMDOR, {{-8050.0f, 1700.0f}, {-8600.0f, 1500.0f}}, {NO_FLOOR, NO_FLOOR}});
+    in.triggers.push_back({70003, TRIGGER + 20, KALIMDOR, -8020.0f, 1650.0f, 5.0f, 8.0f});
+    if (!closed)
+        return;
+    in.places.push_back({KALIMDOR, -8500.0f, 1525.0f, 5.0f, SCOUT, false, SILITHUS, SILITHUS});
+    in.targets.push_back({BEETLE, false, KALIMDOR, -9000.0f, 2000.0f, 5.0f});
+    in.sources.spawns.push_back({BEETLE, false, KALIMDOR, -9000.0f, 2000.0f, 5.0f});
+    in.pois.push_back({70003, 1, KALIMDOR, {{-9000.0f, 2000.0f}, {-8000.0f, 2000.0f}}, {NO_FLOOR, NO_FLOOR}});
+    in.triggers.push_back({70003, TRIGGER + 21, KALIMDOR, -9000.0f, 2000.0f, 5.0f, 8.0f});
+}
+
+void AreaLocks(QuestGather const& input)
+{
+    std::uint32_t asked = 0;
+    ZoneAt const zoneAt = [&asked](std::uint32_t, float, float, float) -> std::uint32_t
+    {
+        ++asked;
+        return SILITHUS;
+    };
+    ContentLocks::LockSet locks;
+    locks.tier = 2;
+    locks.areas.push_back({KALIMDOR, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    locks.spells = {28596, 29356};
+
+    QuestGather same = input;
+    AddAreaTestPlaces(same, true);
+    QuestGather const before = same;
+    QuestLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{}, zoneAt);
+    Check(none.places + none.targets + none.sources + none.pois + none.triggers == 0 &&
+              SameIndex(QuestIndex::Build(same), QuestIndex::Build(before)),
+          "tier 2's places: the empty lock set changes nothing");
+
+    QuestGather world = input;
+    AddAreaTestPlaces(world, true);
+    QuestGather open = input;
+    AddAreaTestPlaces(open, false);
+    QuestLeftOut const left = LeaveOutClosed(world, locks, zoneAt);
+    Check(left.places == 1 && left.targets == 1 && left.sources == 1 && left.pois == 1 && left.triggers == 1 &&
+              asked == 0,
+          "tier 2 takes the place, target, source spawn, POI and trigger behind the gate out, asking no zone");
+    bool outside = true;
+    for (QuestPlace const& place : world.places)
+        outside = outside && !locks.InClosedArea(place.mapId, place.x, place.y);
+    for (TargetSpawn const& target : world.targets)
+        outside = outside && !locks.InClosedArea(target.mapId, target.x, target.y);
+    for (SourceSpawn const& source : world.sources.spawns)
+        outside = outside && !locks.InClosedArea(source.mapId, source.x, source.y);
+    for (PoiInput const& poi : world.pois)
+        outside = outside && !locks.InClosedArea(poi.mapId, poi.points.front().first, poi.points.front().second);
+    for (TriggerInput const& trigger : world.triggers)
+        outside = outside && !locks.InClosedArea(trigger.mapId, trigger.x, trigger.y);
+    Check(outside, "tier 2: no quest place, target, source spawn, POI or trigger behind the gate");
+    QuestIndex const idx = QuestIndex::Build(world);
+    Check(SameIndex(idx, QuestIndex::Build(open)) && PlaceOf(idx, SCOUT, KALIMDOR) != NO_CAMP,
+          "tier 2: the index equals the build without the land behind and keeps the giver north of the gate");
+}
+
 // About lab4's size: 9000 quests, a giver and an ender each among 4000 places, two objectives each, 120k spawns
 void FullSize()
 {
@@ -1003,6 +1078,7 @@ int main()
     Guards(idx);
     Determinism(idx, input);
     Locks(input);
+    AreaLocks(input);
     FullSize();
     StatRules();
     StatBook();

@@ -35,6 +35,7 @@
 #include "ItemUseFacts.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "StartingHistoryRules.h"
 #include "economy-cases.h"
 
 using namespace Recipes;
@@ -223,6 +224,54 @@ void CheckLadder(RecipeIndex const& index)
               ladder[3].reqLevel == 20,
           "the 300 rung: price, skill needed, level");
     Check(index.Ladder(BLACKSMITHING).empty(), "no rungs gathered for another skill");
+}
+
+// The ranks a bot made at a level gets, as the factory takes them from the index (ApplyProfessionHistory)
+StartingHistory::ProfessionHistory MadeAt(RecipeIndex const& index, std::uint32_t level)
+{
+    std::vector<StartingHistory::HistoryRung> rungs;
+    for (Rung const& rung : index.Ladder(ALCHEMY))
+        if (rung.trainers)
+            rungs.push_back({rung.spell, rung.cap, rung.reqRank, rung.reqLevel});
+    return StartingHistory::ProfessionAt(level, rungs);
+}
+
+// GP41: a tier-2 set locks the Master rank (28596), the elixir and its trainers' wrapper (1000, 1001) and the sold
+// recipe (3000). They go with their trainer rows and recipe item; the ladder ends at 300, so a bot made at 58 or 70
+// gets 300 at most. A removed vendor offer is ObjectMgr's (the module's, before the gather): a recipe item without a
+// vendor stands for it and is no buy. The empty set changes nothing
+void CheckLocked(RecipeIndex const& open)
+{
+    std::string const openDump = open.Dump("m", "c");
+    Gather same = HandGather();
+    Check(!LeaveOutLocked(same, ContentLocks::LockSet{}).Any() &&
+              RecipeIndex::Build(std::move(same)).Dump("m", "c") == openDump,
+          "locks: the empty set changes nothing");
+
+    ContentLocks::LockSet locks;
+    locks.tier = 2;
+    locks.spells = {28596, 1000, 1001, 3000};
+    Gather gather = HandGather();
+    LockedLeftOut const left = LeaveOutLocked(gather, locks);
+    Check(left.abilities == 2 && left.spells == 3 && left.trainers == 3 && left.recipeItems == 1,
+          "locks: 2 abilities, 3 spells, 3 trainer rows and 1 recipe item left out");
+    RecipeIndex const index = RecipeIndex::Build(std::move(gather));
+    Check(!Find(index, 1000) && !Find(index, 3000) && Find(index, 4000) && Find(index, 2000),
+          "locks: the locked recipes are gone, the others stay");
+    std::vector<Rung> const ladder = index.Ladder(ALCHEMY);
+    Check(ladder.size() == 4 && ladder.back().cap == 300, "locks: the ladder ends at Artisan (300)");
+    Check(MadeAt(open, 70).cap == 375 && MadeAt(index, 70).cap == 300 && MadeAt(index, 70).value == 300,
+          "locks: a bot made at 70 gets 300 (375 without the lock)");
+    StartingHistory::ProfessionHistory const at58 = MadeAt(index, 58);
+    Check(at58.cap == 300 && at58.value <= 300, "locks: a bot made at 58 has skill 300 at most");
+
+    Gather removed = HandGather();
+    for (RecipeItemRow& row : removed.recipeItems)
+        if (row.taught == 3000)
+            row.vendors = 0;
+    RecipeIndex const unsold = RecipeIndex::Build(std::move(removed));
+    Recipe const* potion = Find(unsold, 3000);
+    Check(potion && HowLearned(*potion) == "item-found", "locks: a recipe item whose offer went is no vendor buy");
 }
 
 void CheckMadeBy(RecipeIndex const& index)
@@ -1201,6 +1250,7 @@ int main(int argc, char** argv)
     CheckDump(index);
     CheckAbilities(index);
     CheckDrops(index);
+    CheckLocked(index);
     if (argc > 1)
         CheckDumpedFixture(argv[1]);
     else

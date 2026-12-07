@@ -398,7 +398,7 @@ struct QuestLeftOut
 
 // GP8: the quest places, targets, loot owners' spawns, POIs and area triggers in a place the tier keeps closed go
 // before the build, so no quest leads there. A place carries its zone; the others ask zoneAt, only on a map with a
-// closed zone, a POI by its first point. A closed trigger goes wherever it is
+// closed zone, a POI by its first point (also for a closed area, GP41). A closed trigger goes wherever it is
 inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet const& locks, ZoneAt const& zoneAt)
 {
     QuestLeftOut left;
@@ -416,6 +416,18 @@ inline QuestLeftOut LeaveOutClosed(QuestGather& input, ContentLocks::LockSet con
             float const z = poi.floors.empty() || std::isnan(poi.floors.front()) ? 0.0f : poi.floors.front();
             return zoneAt(poi.mapId, poi.points.front().first, poi.points.front().second, z);
         });
+    if (!locks.areas.empty())
+    {
+        auto const inArea =
+            std::remove_if(input.pois.begin(), input.pois.end(),
+                           [&locks](PoiInput const& poi)
+                           {
+                               return !poi.points.empty() && locks.InClosedArea(poi.mapId, poi.points.front().first,
+                                                                                poi.points.front().second);
+                           });
+        left.pois += static_cast<std::size_t>(input.pois.end() - inArea);
+        input.pois.erase(inArea, input.pois.end());
+    }
     auto const kept = std::remove_if(input.triggers.begin(), input.triggers.end(), [&locks](TriggerInput const& trigger)
                                      { return !locks.TriggerOpen(trigger.triggerId); });
     left.triggers = static_cast<std::size_t>(input.triggers.end() - kept);

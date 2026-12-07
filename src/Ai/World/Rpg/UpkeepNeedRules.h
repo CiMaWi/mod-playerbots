@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "ContentLocks.h"
 #include "ItemWorthRules.h"
 #include "PlannerPool.h"
 #include "ProfessionRules.h"
@@ -1095,8 +1096,14 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
     }
 }
 
-// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function; true today
-constexpr bool MayLearn(std::uint32_t) { return true; }
+// The lock seam (WR.11): every rank, recipe or learn the professions choose passes this one function. False for the
+// spells the server's tier locks (ContentLocks.h, GP41); without global progression the set is empty. Planner workers
+// ask it in loops: the set is taken once (it is immutable from its first read on)
+inline bool MayLearn(std::uint32_t spell)
+{
+    static ContentLocks::LockSet const& locks = ContentLocks::Current();
+    return locks.SpellOpen(spell);
+}
 
 inline void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& snapshot, NeedRates const& rates)
 {

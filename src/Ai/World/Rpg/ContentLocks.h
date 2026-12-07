@@ -21,8 +21,20 @@
 // fills the process's set once, on the world thread in its OnBeforeWorldInitialized, before playerbots' own starts the
 // travel graph and the indexes; from their first read on nobody writes it. Without that module the set stays empty and
 // every place is open: the behaviour without tiers. A tier change is a restart, so there is no swap and no rebuild.
+// The set also holds the profession spells the tier locks (GP41): no plan and no bot's creation chooses one.
 namespace ContentLocks
 {
+// A closed box of a map, where no zone border runs (the land behind a gate the navmesh does not know): x in
+// [minX, maxX), y in [minY, maxY)
+struct Area
+{
+    std::uint32_t map = 0;
+    float minX = 0.0f;
+    float maxX = 0.0f;
+    float minY = 0.0f;
+    float maxY = 0.0f;
+};
+
 struct LockSet
 {
     std::uint32_t tier = 0;                        // the server's tier; 0 = none (no module)
@@ -31,6 +43,8 @@ struct LockSet
     std::unordered_set<std::uint32_t> zoneMaps;    // the maps that hold a closed zone
     std::unordered_set<std::uint32_t> transports;  // closed ships and zeppelins, by gameobject entry
     std::unordered_set<std::uint32_t> triggers;    // closed area triggers
+    std::vector<Area> areas;                       // closed boxes of open zones
+    std::unordered_set<std::uint32_t> spells;      // locked profession ranks, recipes and the spells that teach them
 
     static constexpr std::uint64_t ZoneKey(std::uint32_t map, std::uint32_t zone)
     {
@@ -43,7 +57,11 @@ struct LockSet
         zoneMaps.insert(map);
     }
 
-    bool Empty() const { return maps.empty() && zones.empty() && transports.empty() && triggers.empty(); }
+    // No closed place (the locked spells are no place)
+    bool Empty() const
+    {
+        return maps.empty() && zones.empty() && transports.empty() && triggers.empty() && areas.empty();
+    }
 
     // Only on a map with a closed zone does a place's zone need resolving
     bool HasClosedZones(std::uint32_t map) const { return zoneMaps.count(map) != 0; }
@@ -56,19 +74,39 @@ struct LockSet
 
     bool TransportOpen(std::uint32_t entry) const { return !transports.count(entry); }
     bool TriggerOpen(std::uint32_t trigger) const { return !triggers.count(trigger); }
+    bool SpellOpen(std::uint32_t spell) const { return !spells.count(spell); }
+
+    bool InClosedArea(std::uint32_t map, float x, float y) const
+    {
+        for (Area const& area : areas)
+            if (area.map == map && x >= area.minX && x < area.maxX && y >= area.minY && y < area.maxY)
+                return true;
+
+        return false;
+    }
 };
 
-// Leaves out the records (each with a mapId) in a closed place and returns how many went. zoneOf answers a record's
-// zone and is asked only on a map with a closed zone (0 = unknown, open). The others keep their order; a set without
-// closed maps or zones changes nothing
+template <class Record>
+concept HasPosition = requires(Record const& record) {
+    record.x;
+    record.y;
+};
+
+// Leaves out the records (each with a mapId) in a closed place and returns how many went: a closed map or zone, and
+// for a record with a position (x, y) a closed area. zoneOf answers a record's zone and is asked only on a map with a
+// closed zone (0 = unknown, open). The others keep their order; a set without closed maps, zones or (for records with
+// a position) areas changes nothing
 template <class Record, class ZoneOf>
 std::size_t LeaveOutClosed(std::vector<Record>& records, LockSet const& locks, ZoneOf const& zoneOf)
 {
-    if (locks.maps.empty() && locks.zones.empty())
+    if (locks.maps.empty() && locks.zones.empty() && (!HasPosition<Record> || locks.areas.empty()))
         return 0;
     auto const kept = std::remove_if(records.begin(), records.end(),
                                      [&locks, &zoneOf](Record const& record)
                                      {
+                                         if constexpr (HasPosition<Record>)
+                                             if (locks.InClosedArea(record.mapId, record.x, record.y))
+                                                 return true;
                                          std::uint32_t const zone =
                                              locks.HasClosedZones(record.mapId) ? zoneOf(record) : 0;
                                          return !locks.Open(record.mapId, zone);

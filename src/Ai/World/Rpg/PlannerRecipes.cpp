@@ -689,6 +689,13 @@ void StartRecipeIndex()
 
     auto const gatherStart = std::chrono::steady_clock::now();
     auto input = std::make_shared<Recipes::Gather>(GatherRecipes());
+    ContentLocks::LockSet const& locks = ContentLocks::Current();
+    Recipes::LockedLeftOut const locked = Recipes::LeaveOutLocked(*input, locks);
+    if (locked.Any())
+        LOG_INFO("server.loading",
+                 "Recipe index: tier {}: left out for locked spells {} skill line abilities, {} spells, {} trainer "
+                 "rows, {} recipe items",
+                 locks.tier, locked.abilities, locked.spells, locked.trainers, locked.recipeItems);
     uint32 const gatherMs = RecipeMsSince(gatherStart);
     gatherMsValue.store(gatherMs);
     LOG_INFO("server.loading",

@@ -1392,7 +1392,7 @@ void ProfessionNeeds()
     open.money = bot.money;
     AddProfessions(open, index, bot, Rates(5), [](std::uint32_t spell) { return MayLearn(spell); });
     Check(locked.needs.empty() && locked.reserveProfession == 0 && !open.needs.empty(),
-          "a locked spell is no need (MayLearn is the seam, true today)");
+          "a locked spell is no need (MayLearn is the seam, true with the empty lock set)");
 
     Snapshot miner = bot;
     hold(miner, MINING, 20, 75);
