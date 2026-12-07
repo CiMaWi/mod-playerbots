@@ -108,6 +108,9 @@ constexpr Set GHOSTSTALL = Set{1} << 34;
 // the bot's planner jobs take SLOW_PLAN_MS longer on their worker: a test's plan comes late, after the idle step's
 // wait (GoalApply::PLAN_WAIT_MS) and after the 30 s a plan might once be old (planner-pool)
 constexpr Set SLOWPLAN = Set{1} << 35;
+// the bot's errand plan gets no auctioneer stop: no stock, wanted-line or banked-stock offer, so a held bot of another
+// plan's case takes no auction detour (auction house 2, AH20)
+constexpr Set NOAUCTION = Set{1} << 36;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -182,6 +185,8 @@ constexpr Row ROWS[] = {
      "find corpse and spirit healer: a walk of the dead is taken as under way with no move (its progress test "
      "decides)"},
     {"slowplan", Kind::Other, SLOWPLAN, "planner job (PlannerService SubmitGoals): its worker waits 40 s before it"},
+    {"noauction", Kind::Other, NOAUCTION,
+     "errand start: no auctioneer stop in the plan (an ordered auction visit stays)"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -334,6 +339,10 @@ inline bool OftenFires(Set set) { return (set & OFTEN) != 0; }
 // noprofession, read by the errand start (NewRpgErrandStart.cpp, after CollectOffers; nothing to apply or undo): the
 // plan gets neither the profession offers nor the tool shop offer
 inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }
+// noauction, read by the errand start (NewRpgErrandStart.cpp, AddBankMail and after CollectOffers; nothing to apply or
+// undo): the plan gets no auctioneer stop and no offer for one (stock, wanted lines, banked stock); an ordered
+// `playerbots auction visit` is another path and stays
+inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }
 // walkflush, read where a walk is ordered and where it ends (TravelOrders::FlushWalk: `route start` ahead of the
 // order's Status row, a held trip's end after its Travel row, the end of GoTo's local piece; nothing to apply or
 // undo): the bot's MeshMiss rows are written there and not at the travel block's interval, so a test reads a walk's
