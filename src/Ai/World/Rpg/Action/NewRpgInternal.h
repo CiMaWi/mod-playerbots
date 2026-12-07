@@ -185,6 +185,11 @@ TravelWalk::StepAnswer AskTravelPath(Player* bot, TravelWalk::ProbePoint const& 
 // (GoTo::WalkWithin), none without such a way. Bot's map thread
 std::optional<float> BoundedWalk(Player* bot, TravelWalk::ProbePoint const& from, TravelWalk::ProbePoint const& to,
                                  float boundYards);
+// A walk leg's piece trace (NewRpgRoute.cpp, debug log only): also at a new route's start (NewRpgRouteRequest.cpp)
+void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when);
+// A walk leg's leave or join (NewRpgRoute.cpp; pathing PA117c): at each waypoint and at a new route's start
+// (NewRpgRouteRequest.cpp); whether the leg in hand changed
+bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data);
 }  // namespace NewRpgInternal
 
 #endif
