@@ -100,6 +100,7 @@ TravelWalk::StepAnswer NewRpgInternal::AskTravelPath(Player* bot, TravelWalk::Pr
                                                      TravelWalk::ProbePoint const& end, float costLimit)
 {
     PathGenerator path(bot);
+    path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
     if (costLimit > 0.0f)
         path.SetPathCostLimit(costLimit);
     TravelWalk::StepAnswer answer;
@@ -261,8 +262,10 @@ bool NewRpgTravelAction::MoveFarToImpl(HeldTrip& travel, WorldPosition dest)
     // local range a carried end that gains on it), counted as kind travel_walk. A refused order, or an accepted one
     // that moved nothing (TravelWalk::StillOrder), is the leg's typed end (MoveFarTo); no other move is tried
     TravelWalk::LinkWalk* const walk = travel.trip.walk.Active() ? &travel.trip.walk : nullptr;
-    // Every order is one search (pathing PA115b; for a bot the corner search, any length)
+    // Every order is one search (pathing PA115b; for a bot the corner search, any length). It takes no search bound
+    // (SearchBound.h): the order is the trip's own walk to its next point, whose way the travel graph planned
     PathGenerator path(bot);
+    path.SetCaller(Acore::CornerPath::Caller::TravelWalk);
     bool result = false;
     {
         // A link walk's order, its cost (PA54, G201)

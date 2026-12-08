@@ -30,6 +30,7 @@
 #include <string_view>
 
 #include "MeshMoveRules.h"
+#include "SearchBound.h"
 #include "StatusEndRules.h"
 
 namespace GoTo
@@ -41,13 +42,12 @@ constexpr float LOCAL_RANGE_YARDS = 70.0f;
 constexpr float APPROACH_RANGE_YARDS = 1000.0f;
 // An approach's search and a local piece's judge take no way dearer than APPROACH_STRETCH times the straight distance,
 // or APPROACH_FLOOR_YARDS where that is more (pathing PA115e): a way far round (across a lift, round a wall) is the
-// travel graph's, and the search ends at the bound instead of flooding the floor. Tuning values, read from the nights
-constexpr float APPROACH_STRETCH = 4.0f;
-constexpr float APPROACH_FLOOR_YARDS = 100.0f;
-inline float ApproachBound(float straightYards)
-{
-    return std::max(APPROACH_FLOOR_YARDS, APPROACH_STRETCH * straightYards);
-}
+// travel graph's, and the search ends at the bound instead of flooding the floor. The core's CostBound
+// (SearchBound.h, pathing PA158) is this rule; a chase's, follow's and fight's search take a flat bound of their own
+// (FIGHT_COST_BOUND_YARDS)
+constexpr float APPROACH_STRETCH = Acore::CornerPath::APPROACH_STRETCH;
+constexpr float APPROACH_FLOOR_YARDS = Acore::CornerPath::APPROACH_FLOOR_YARDS;
+inline float ApproachBound(float straightYards) { return Acore::CornerPath::CostBound(straightYards); }
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
@@ -213,6 +213,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
+    {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},
@@ -281,6 +282,9 @@ struct Facts
     std::uint32_t moveStamp{0};    // the caller's stamp of the bot's last move: it changes when the bot's motion is no
                                    // longer the local order GoTo gave (another action moved it, the motion ended)
     bool tripAllowed{true};        // false: an approach (WT64g), whose place not carried is Failed NOT_CARRIED, no trip
+    // A live entry that refuses only a start asking a route where the bot stands (no_start, pathing PA160): the trip's
+    // ask fails with its cause word; what the local mesh carries goes on
+    char const* routeRefused{nullptr};
 };
 
 // The holder's GoTo memory: in its status data, fresh with each status
@@ -401,6 +405,16 @@ Decision Decide(Facts const& facts, State& state, TakeEnd&& takeEnd, Judge&& jud
         decision.answer = Answer::Failed;
         decision.outcome = OutcomeOf(NO_SECOND_TRIP);
         decision.word = NO_SECOND_TRIP;
+        return decision;
+    }
+    if (facts.routeRefused)
+    {
+        // Step 2 for a trip (pathing PA160): where no route starts, the ask is Failed with the entry's cause and no
+        // request; a walk the mesh carries within the local range, an approach and a place in reach went on above
+        decision.step = Step::Refused;
+        decision.answer = Answer::Failed;
+        decision.outcome = OutcomeOf(facts.routeRefused);
+        decision.word = facts.routeRefused;
         return decision;
     }
     decision.askTrip = true;

@@ -450,14 +450,18 @@ GoTo::Answer NewRpgBaseAction::JudgedWalk(GoToWalk& walk, WorldPosition const& p
             return Answer::Going;
         // Step 2, the record of failed attempts: a live place entry refuses the place with its cause, a live entry
         // that refuses a start where the bot stands (off_mesh, takeoff, a walk refused at its start: PA56) refuses
-        // the start with its cause; no path query and no request. Not read while the status's trip is under way: the
+        // the start with its cause; no path query and no request. One that refuses only a start asking a route
+        // (no_start, PA160) refuses the trip's ask alone (Decide). Not read while the status's trip is under way: the
         // follower's ends are its own, and the trip's end tells
         FailedAttempts::Record const& record = travel.Failures();
+        WorldTravel::SightPoint const here = SightOf(WorldPosition(bot));
         std::string_view refused = FailedAttempts::IsPlaceRefused(record, SightOf(place), now);
         if (refused.empty())
-            refused = FailedAttempts::StartRefusedBy(record, SightOf(WorldPosition(bot)), now);
+            refused = FailedAttempts::StartRefusedBy(record, here, now, false);
         if (!refused.empty())
             facts.refused = refused.data();  // the cause table's literal
+        else if (std::string_view const route = FailedAttempts::StartRefusedBy(record, here, now, true); !route.empty())
+            facts.routeRefused = route.data();
     }
 
     // The move stamp changes when the bot's motion is no longer the local order given here (another action moved

@@ -292,6 +292,7 @@
         {
             "file": "failed-attempts-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
@@ -373,6 +374,7 @@
         {
             "file": "go-to-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"
@@ -774,6 +776,7 @@
         {
             "file": "quest-exec-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot"
             ],
@@ -881,6 +884,7 @@
         {
             "file": "route-check-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Mgr/Travel",
                 "src/Ai/World/Rpg"
             ],
@@ -1110,6 +1114,7 @@
         {
             "file": "travel-walk-selftest.cpp",
             "includes": [
+                "{core}/src/common/Navigation",
                 "src/Ai/World/Rpg",
                 "src/Bot",
                 "src/Mgr/Travel"

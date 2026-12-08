@@ -1063,8 +1063,11 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
 {
     botAI->GetTravel().TraceTravelInteraction("route_recovery", TravelLegs::FailWord(reason));
     // The leg's typed end in the record of failed attempts, keyed by the leg as it failed; an off_mesh end is noted by
-    // the recovery where it leaves the bot (RecoverOffMesh)
-    if (reason != TravelLegs::FailReason::OffMesh)
+    // the recovery where it leaves the bot (RecoverOffMesh), a start refused at the bot's spot by the route's answer
+    // (TakeRoute: no_start, PA160)
+    bool const notedBefore = reason == TravelLegs::FailReason::OffMesh ||
+                             (cause && std::string_view(cause) == FailedAttempts::NO_START_WORD);
+    if (!notedBefore)
         botAI->GetTravel().NoteFailure(
             reason == TravelLegs::FailReason::Stuck && cause ? cause : TravelLegs::FailWord(reason),
             FailureOf(bot, data), data.tripId);
