@@ -8,10 +8,11 @@
 #include "ArmsTable.h"
 #include "FuryTable.h"
 #include "GenericWarriorNonCombatStrategy.h"
+#include "GenericWarriorStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
+#include "ProtectionTable.h"
 #include "SpecTableStrategy.h"
-#include "TankWarriorStrategy.h"
 #include "TacticInterruptTrigger.h"
 #include "WarriorActions.h"
 #include "WarriorPullStrategy.h"
@@ -45,7 +46,7 @@ public:
     }
 
 private:
-    static Strategy* prot(PlayerbotAI* botAI) { return new TankWarriorStrategy(botAI); }
+    static Strategy* prot(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, warrior::ProtectionTable.View()); }
     static Strategy* arms(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, warrior::ArmsTable.View()); }
     static Strategy* fury(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, warrior::FuryTable.View()); }
 };
@@ -215,6 +216,7 @@ public:
         creators["battle shout taunt"] = &WarriorAiObjectContextInternal::battle_shout_taunt;
         creators["thunder clap"] = &WarriorAiObjectContextInternal::thunder_clap;
         creators["taunt"] = &WarriorAiObjectContextInternal::taunt;
+        creators["taunt spell"] = &WarriorAiObjectContextInternal::taunt;
         creators["revenge"] = &WarriorAiObjectContextInternal::revenge;
         creators["slam"] = &WarriorAiObjectContextInternal::slam;
         creators["shield slam"] = &WarriorAiObjectContextInternal::shield_slam;

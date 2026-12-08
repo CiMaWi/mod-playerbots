@@ -59,9 +59,9 @@ WarriorAoeStrategy::WarriorAoeStrategy(PlayerbotAI* botAI) : CombatStrategy(botA
 
 void WarriorAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    // Fury and Arms play their AoE from their tables (rows with the option "aoe")
+    // Every warrior spec plays its AoE from its table (rows with the option "aoe")
     uint8 const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    if (tab == WARRIOR_TAB_FURY || tab == WARRIOR_TAB_ARMS)
+    if (tab == WARRIOR_TAB_FURY || tab == WARRIOR_TAB_ARMS || tab == WARRIOR_TAB_PROTECTION)
         return;
 
     triggers.push_back(new TriggerNode(
