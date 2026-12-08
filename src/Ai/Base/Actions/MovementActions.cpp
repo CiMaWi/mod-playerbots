@@ -55,6 +55,24 @@
 #include "WaypointMovementGenerator.h"
 #include "WorldLog.h"
 
+namespace
+{
+// A fight's search for its target (the approach, the line of sight): the core's search bound and its range
+// (SearchBound.h, pathing PA158). A bot asks again each tick, so the core tells a search the bound ended once per
+// target (BotTravel::BoundToldTarget); its count rows hold every one
+void AskBoundedPath(PathGenerator& path, BotTravel& travel, ObjectGuid target, Acore::CornerPath::Caller caller,
+                    float x, float y, float z)
+{
+    ObjectGuid& toldTarget = travel.BoundToldTarget();
+    bool told = toldTarget == target;
+    path.SetCaller(caller, &told);
+    path.CalculatePath(x, y, z, false);
+    path.SetCaller(caller);  // the mark lives here only
+    if (told)
+        toldTarget = target;
+}
+}  // namespace
+
 MovementAction::MovementAction(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
 {
     bot = botAI->GetBot();
@@ -144,7 +162,7 @@ bool MovementAction::MoveToLOS(WorldObject* target, bool ranged)
 
     // Use standard PathGenerator to find a route.
     PathGenerator path(bot);
-    path.CalculatePath(x, y, z, false);
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::LineOfSight, x, y, z);
     PathType type = path.GetPathType();
     if (type != PATHFIND_NORMAL && type != PATHFIND_INCOMPLETE)
     {
@@ -772,7 +790,7 @@ bool MovementAction::ReachCombatTo(Unit* target, float distance)
         return false;
 
     PathGenerator path(bot);
-    path.CalculatePath(tx, ty, tz, false);
+    AskBoundedPath(path, botAI->GetTravel(), target->GetGUID(), Acore::CornerPath::Caller::FightApproach, tx, ty, tz);
     PathType type = path.GetPathType();
     int typeOk = PATHFIND_NORMAL | PATHFIND_INCOMPLETE | PATHFIND_SHORTCUT;
     if (!(type & typeOk))
