@@ -1,0 +1,436 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_GROUPPURPOSERULES_H
+#define _PLAYERBOT_GROUPPURPOSERULES_H
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
+
+// Why a bot-led group exists and when it ends (groups and guilds WS10, plan section 3.2). Game-free: the kinds, the
+// states and their legal moves, the end reasons, and the book of live purposes the world thread's GroupPurposeMgr
+// keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
+namespace GroupPurposeRules
+{
+// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Dungeon, Questing, EliteQuest,
+// Raid, GuildEvent
+enum class Kind : uint8_t
+{
+    Meet = 0  // be at a place together; ends when all are there
+};
+constexpr std::array<std::string_view, 1> KIND_WORDS = {"meet"};
+
+// Stored as the number (playerbots_group_purpose.state)
+enum class State : uint8_t
+{
+    Assembling = 0,  // members are sought (group 0 until a group exists)
+    Gathering = 1,   // the party is complete and on its way
+    Ready = 2,       // all at the meeting place: the kind's owner takes over (Meet ends here)
+    Ended = 3
+};
+constexpr std::array<std::string_view, 4> STATE_WORDS = {"assembling", "gathering", "ready", "ended"};
+
+// The code is the `Purpose ended` row's amount (with the failed step above it: code + 256 * step)
+enum class EndReason : uint8_t
+{
+    None = 0,
+    Done = 1,
+    Failed = 2,
+    Deadline = 3,
+    Cancelled = 4,
+    LostMember = 5
+};
+constexpr std::array<std::string_view, 6> END_WORDS = {"", "done", "failed", "deadline", "cancelled", "lost_member"};
+
+// A console set without seconds; assembly (WS12) moves the default into its config family
+constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
+constexpr uint32_t MAX_DEADLINE_SECONDS = 7 * 86400;
+
+struct Purpose
+{
+    uint32_t asker = 0;  // the bot that asked (characters.guid)
+    uint32_t group = 0;  // the core's group id, 0 until a group exists
+    Kind kind = Kind::Meet;
+    uint32_t target = 0;  // the kind's target (assembly's format, 0 in WS10)
+    uint32_t map = 0;     // the meeting place
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    State state = State::Assembling;
+    uint32_t deadline = 0;  // absolute unix seconds (game time; lab-clock shifts it); never 0 while live
+    EndReason reason = EndReason::None;
+    uint8_t step = 0;   // the failed step (failed:<step>)
+    std::string needs;  // an assembly's needs (section 3.5), empty in WS10
+};
+
+template <size_t N>
+inline std::string_view WordOf(std::array<std::string_view, N> const& words, uint8_t value)
+{
+    return value < N ? words[value] : std::string_view("?");
+}
+
+inline std::string_view KindWord(Kind kind) { return WordOf(KIND_WORDS, static_cast<uint8_t>(kind)); }
+inline std::string_view StateWord(State state) { return WordOf(STATE_WORDS, static_cast<uint8_t>(state)); }
+inline std::string_view EndWord(EndReason reason) { return WordOf(END_WORDS, static_cast<uint8_t>(reason)); }
+
+template <typename T, size_t N>
+inline std::optional<T> ParseWord(std::array<std::string_view, N> const& words, std::string_view word)
+{
+    for (size_t i = 0; i < N; ++i)
+        if (!words[i].empty() && words[i] == word)
+            return static_cast<T>(i);
+
+    return std::nullopt;
+}
+
+inline std::optional<Kind> ParseKind(std::string_view word) { return ParseWord<Kind>(KIND_WORDS, word); }
+inline std::optional<State> ParseState(std::string_view word) { return ParseWord<State>(STATE_WORDS, word); }
+inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size(); }
+
+// The legal moves: forward one state, or to Ended from any live state; Ended has none
+inline bool IsLegalMove(State from, State to)
+{
+    switch (from)
+    {
+        case State::Assembling:
+            return to == State::Gathering || to == State::Ended;
+        case State::Gathering:
+            return to == State::Ready || to == State::Ended;
+        case State::Ready:
+            return to == State::Ended;
+        case State::Ended:
+            return false;
+    }
+
+    return false;
+}
+
+// The kind's owner takes over at Ready; a Meet is done there
+inline bool EndsAtReady(Kind kind) { return kind == Kind::Meet; }
+
+// A purpose set for a party that exists is on its way; one set for a lone bot seeks members first
+inline State InitialState(uint32_t group) { return group ? State::Gathering : State::Assembling; }
+
+inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
+{
+    return purpose.deadline > now ? purpose.deadline - now : 0;
+}
+
+// The `Purpose ended` row's amount
+inline int64_t EndCode(EndReason reason, uint8_t step)
+{
+    return static_cast<int64_t>(reason) + 256 * static_cast<int64_t>(reason == EndReason::Failed ? step : 0);
+}
+
+// The live purposes: at most one per asker and one per group id (0, no group yet, is shared). Every record in the
+// book is live (not Ended) and has a deadline; End takes a record out, so nothing can end it twice. One owner, the
+// world thread's manager; no lock.
+class Book
+{
+public:
+    enum class Result : uint8_t
+    {
+        Ok,
+        AskerBusy,   // the asker has a live purpose
+        GroupBusy,   // the group has a live purpose
+        NoDeadline,  // deadline 0, or not after now on a set
+        Invalid      // an unknown kind, or an Ended state
+    };
+
+    // A stored row at startup: no time check (an overdue one ends at the first pass)
+    Result Admit(Purpose const& purpose)
+    {
+        if (!ValidKind(static_cast<uint8_t>(purpose.kind)) || purpose.state == State::Ended ||
+            static_cast<uint8_t>(purpose.state) >= STATE_WORDS.size())
+            return Result::Invalid;
+        if (!purpose.deadline)
+            return Result::NoDeadline;
+        if (_byAsker.count(purpose.asker))
+            return Result::AskerBusy;
+        if (purpose.group && _askerOfGroup.count(purpose.group))
+            return Result::GroupBusy;
+
+        Purpose& stored = _byAsker[purpose.asker];
+        stored = purpose;
+        stored.reason = EndReason::None;
+        if (purpose.group)
+            _askerOfGroup[purpose.group] = purpose.asker;
+
+        return Result::Ok;
+    }
+
+    // A new purpose: its deadline must lie after now
+    Result Set(Purpose const& purpose, uint32_t now)
+    {
+        if (purpose.deadline <= now)
+            return Result::NoDeadline;
+
+        return Admit(purpose);
+    }
+
+    // A legal move of a live purpose to a live state (Ended goes through End)
+    bool Move(uint32_t asker, State to)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || to == State::Ended || !IsLegalMove(it->second.state, to))
+            return false;
+
+        it->second.state = to;
+        return true;
+    }
+
+    // Assembly found the group of a group-0 purpose; refused when the group has one or the purpose a group already
+    bool AttachGroup(uint32_t asker, uint32_t group)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.group || !group || _askerOfGroup.count(group))
+            return false;
+
+        it->second.group = group;
+        _askerOfGroup[group] = asker;
+        return true;
+    }
+
+    // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
+    std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || reason == EndReason::None)
+            return std::nullopt;
+
+        Purpose ended = std::move(it->second);
+        _byAsker.erase(it);
+        if (ended.group)
+            _askerOfGroup.erase(ended.group);
+
+        ended.state = State::Ended;
+        ended.reason = reason;
+        ended.step = reason == EndReason::Failed ? step : 0;
+        return ended;
+    }
+
+    Purpose const* ByAsker(uint32_t asker) const
+    {
+        auto const it = _byAsker.find(asker);
+        return it == _byAsker.end() ? nullptr : &it->second;
+    }
+
+    Purpose const* ByGroup(uint32_t group) const
+    {
+        if (!group)
+            return nullptr;
+
+        auto const it = _askerOfGroup.find(group);
+        return it == _askerOfGroup.end() ? nullptr : ByAsker(it->second);
+    }
+
+    // The askers whose deadline has come (deadline <= now), in asker order
+    std::vector<uint32_t> Due(uint32_t now) const
+    {
+        std::vector<uint32_t> due;
+        for (auto const& [asker, purpose] : _byAsker)
+            if (purpose.deadline <= now)
+                due.push_back(asker);
+
+        std::sort(due.begin(), due.end());
+        return due;
+    }
+
+    // Every live purpose, in asker order
+    std::vector<Purpose const*> All() const
+    {
+        std::vector<Purpose const*> all;
+        all.reserve(_byAsker.size());
+        for (auto const& entry : _byAsker)
+            all.push_back(&entry.second);
+
+        std::sort(all.begin(), all.end(), [](Purpose const* a, Purpose const* b) { return a->asker < b->asker; });
+        return all;
+    }
+
+    size_t Size() const { return _byAsker.size(); }
+
+    // The book's invariant: every record live with a deadline, keyed by its asker, one per group id both ways
+    bool Holds() const
+    {
+        size_t grouped = 0;
+        for (auto const& [asker, purpose] : _byAsker)
+        {
+            if (purpose.asker != asker || purpose.state == State::Ended || !purpose.deadline)
+                return false;
+            if (purpose.group)
+            {
+                ++grouped;
+                auto const it = _askerOfGroup.find(purpose.group);
+                if (it == _askerOfGroup.end() || it->second != asker)
+                    return false;
+            }
+        }
+
+        return grouped == _askerOfGroup.size();
+    }
+
+private:
+    std::unordered_map<uint32_t, Purpose> _byAsker;
+    std::unordered_map<uint32_t, uint32_t> _askerOfGroup;
+};
+
+inline std::vector<std::string_view> Words(std::string_view text)
+{
+    std::vector<std::string_view> words;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        size_t const start = text.find_first_not_of(" \t", pos);
+        if (start == std::string_view::npos)
+            break;
+        size_t const end = std::min(text.find_first_of(" \t", start), text.size());
+        words.push_back(text.substr(start, end - start));
+        pos = end;
+    }
+
+    return words;
+}
+
+inline bool ParseUint(std::string_view word, uint32_t& value)
+{
+    if (word.empty())
+        return false;
+    auto const result = std::from_chars(word.data(), word.data() + word.size(), value);
+    return result.ec == std::errc() && result.ptr == word.data() + word.size();
+}
+
+inline bool ParseFloat(std::string_view word, float& value)
+{
+    if (word.empty() || word.size() > 31)
+        return false;
+    std::string const text(word);
+    char* end = nullptr;
+    value = std::strtof(text.c_str(), &end);
+    return end == text.c_str() + text.size();
+}
+
+// The console's set after the bot's name: <kind> <map> <x> <y> <z> [<seconds>]
+struct SetOrder
+{
+    Kind kind = Kind::Meet;
+    uint32_t map = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    uint32_t seconds = DEFAULT_DEADLINE_SECONDS;
+};
+
+// Empty on success, else what is wrong
+inline std::string ParseSet(std::string_view text, SetOrder& order)
+{
+    std::vector<std::string_view> const words = Words(text);
+    if (words.size() < 5 || words.size() > 6)
+        return "wants <kind> <map> <x> <y> <z> [<seconds>]";
+
+    std::optional<Kind> const kind = ParseKind(words[0]);
+    if (!kind)
+        return "unknown kind " + std::string(words[0]);
+    order.kind = *kind;
+    if (!ParseUint(words[1], order.map) || !ParseFloat(words[2], order.x) || !ParseFloat(words[3], order.y) ||
+        !ParseFloat(words[4], order.z))
+        return "map and place must be numbers";
+
+    order.seconds = DEFAULT_DEADLINE_SECONDS;
+    if (words.size() == 6 &&
+        (!ParseUint(words[5], order.seconds) || !order.seconds || order.seconds > MAX_DEADLINE_SECONDS))
+        return "seconds must be 1 to " + std::to_string(MAX_DEADLINE_SECONDS);
+
+    return "";
+}
+
+// `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state>, each optional, at least one
+struct CheckWants
+{
+    std::optional<uint32_t> members;
+    bool purposeWanted = false;
+    std::optional<Kind> purpose;  // with purposeWanted: none when empty
+    std::optional<State> state;
+};
+
+inline bool ParseCheck(std::string_view text, CheckWants& wants)
+{
+    std::vector<std::string_view> const words = Words(text);
+    if (words.empty())
+        return false;
+
+    for (std::string_view const word : words)
+    {
+        size_t const eq = word.find('=');
+        if (eq == std::string_view::npos)
+            return false;
+        std::string_view const key = word.substr(0, eq);
+        std::string_view const value = word.substr(eq + 1);
+        if (key == "members")
+        {
+            uint32_t members = 0;
+            if (!ParseUint(value, members))
+                return false;
+            wants.members = members;
+        }
+        else if (key == "purpose")
+        {
+            wants.purposeWanted = true;
+            if (value != "none")
+            {
+                wants.purpose = ParseKind(value);
+                if (!wants.purpose)
+                    return false;
+            }
+        }
+        else if (key == "state")
+        {
+            wants.state = ParseState(value);
+            if (!wants.state)
+                return false;
+        }
+        else
+            return false;
+    }
+
+    return true;
+}
+
+// The mismatches of a check ("; " between them), empty when every want holds. purpose: the live purpose of the bot's
+// group (or its own while it has no group), null when none
+inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose)
+{
+    std::string gaps;
+    auto const add = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
+    if (wants.members && *wants.members != members)
+        add("members want " + std::to_string(*wants.members) + " got " + std::to_string(members));
+
+    std::string const got = purpose ? std::string(KindWord(purpose->kind)) : "none";
+    if (wants.purposeWanted)
+    {
+        std::string const want = wants.purpose ? std::string(KindWord(*wants.purpose)) : "none";
+        if (want != got)
+            add("purpose want " + want + " got " + got);
+    }
+
+    if (wants.state && (!purpose || purpose->state != *wants.state))
+        add("state want " + std::string(StateWord(*wants.state)) + " got " +
+            (purpose ? std::string(StateWord(purpose->state)) : "none"));
+
+    return gaps;
+}
+}  // namespace GroupPurposeRules
+
+#endif

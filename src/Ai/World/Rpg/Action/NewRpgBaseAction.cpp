@@ -181,7 +181,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     return false;
 }
 
-void NewRpgBaseAction::RecoverOffMesh()
+WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh()
 {
     auto const* travel = botAI->GetTravel().Trip();
     uint32 const tripId = travel ? travel->tripId : 0;
@@ -221,13 +221,14 @@ void NewRpgBaseAction::RecoverOffMesh()
         botAI->GetTravel().NoteFailure("off_mesh", failure, tripId);
     }
     if (recovery != WorldTravel::OffMeshRecovery::Snap)
-        return;
+        return recovery;
 
     // A last-resort teleport a few yards onto the mesh, unseen (the sight rule), counted in the ledger
     bot->GetMotionMaster()->Clear();
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     bot->TeleportTo(bot->GetMapId(), x, y, z + 0.5f, bot->GetOrientation());
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "off_mesh_snap", bot->GetMapId());
+    return recovery;
 }
 
 WorldTravel::StuckCause NewRpgBaseAction::ClassifyGiveUp(WorldPosition const& dest)
@@ -244,7 +245,11 @@ WorldTravel::StuckCause NewRpgBaseAction::ClassifyGiveUp(WorldPosition const& de
     if (!input.OtherMap && !input.OnTransport && !input.FallingOrSwimming && !input.StartOffMesh &&
         !input.NearDoorOrElevator)
     {
+        // The approach's bound (pathing PA158): only why the bot gave up is asked, so a way too dear for it reads as
+        // no path (its TOO_LONG answer carries PATHFIND_NOPATH)
         PathGenerator path(bot);
+        path.SetCaller(Acore::CornerPath::Caller::StuckCheck);
+        path.SetPathCostLimit(::GoTo::ApproachBound(bot->GetExactDist2d(dest.GetPositionX(), dest.GetPositionY())));
         path.CalculatePath(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ());
         PathType const type = path.GetPathType();
         input.PathComputed = true;

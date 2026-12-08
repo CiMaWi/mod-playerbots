@@ -55,6 +55,8 @@ struct HeldTrip
     // The last route request's goal nodes by walked yards (its EndChoice: graph index, yards; empty where the mesh
     // said nothing): the walk from the route's last node to the goal in a leave's rest (PA117c, TakeShortcut)
     std::vector<std::pair<uint32, float>> goalWalks;
+    // The last route request's start joined none of its scanned nodes (TravelRoute::NodeEnds::JoinsNone, PA160)
+    bool startJoinsNone{false};
 
     TravelRoute::Leg const* CurrentLeg() const
     {

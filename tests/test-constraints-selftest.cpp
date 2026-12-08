@@ -370,6 +370,11 @@ bool RowWorks(Row const& row)
         return untouched && !ProfessionErrandsOffered(NOPROFESSION) && !ProfessionErrandsOffered(HOLD | NOPROFESSION) &&
                ProfessionErrandsOffered(0) && ProfessionErrandsOffered(STATES & ~NOPROFESSION) &&
                ProfessionErrandsOffered(HOLD) && (NOPROFESSION & HOLD) == 0 && !EndsStatus(0, NOPROFESSION);
+    // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "noauction")
+        return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
+               AuctionStopsOffered(0) && AuctionStopsOffered(STATES & ~NOAUCTION) && AuctionStopsOffered(HOLD) &&
+               (NOAUCTION & HOLD) == 0 && !EndsStatus(0, NOAUCTION);
     // Only ghoststall stands a ghost's walks of the dead (awareness AW33b); nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "ghoststall")
@@ -462,7 +467,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

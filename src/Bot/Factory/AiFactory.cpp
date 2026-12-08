@@ -11,6 +11,7 @@
 #include "DruidAiObjectContext.h"
 #include "Engine.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "HunterAiObjectContext.h"
 #include "Item.h"
 #include "MageAiObjectContext.h"
@@ -686,7 +687,10 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (sPlayerbotAIConfig.RandomBotJoinLfg)
             nonCombatEngine->addStrategy("lfg", false);
 
-        if (!player->GetGroup() || player->GetGroup()->GetLeaderGUID() == player->GetGUID())
+        // A member of a group with a live purpose is built as an ungrouped bot: its own engines and planner (groups
+        // and guilds WS1a; Part A's kinds never make members follow)
+        Group const* group = player->GetGroup();
+        if (!group || group->GetLeaderGUID() == player->GetGUID() || GroupPurposeMgr::Instance().ServesPurpose(group))
         {
             // let 25% of random not grouped (or grp leader) bots help other players
             // if (!urand(0, 3))

@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AuctionHouseMgr.h"
 #include "Awareness.h"
 #include "BankMailService.h"
 #include "Battleground.h"
@@ -43,6 +44,7 @@
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
@@ -53,6 +55,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "ItemUsable.h"
@@ -134,6 +137,7 @@ constexpr uint32 SPELL_DK_FROST_PRESENCE = 48263;
 constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
+constexpr std::size_t AUCTION_RESULT_BYTES = 3 * sizeof(uint32);  // SMSG_AUCTION_COMMAND_RESULT: id, action, error
 
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
 // `trip near_teleport` row, reason walk_order (the trip's walk has an order) or no_order, value the jump's yards, alt1
@@ -880,6 +884,14 @@ void PlayerbotAI::UpdateAIGroupMaster()
                 botAI->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
             }
         }
+        // A bot master in a group with a live purpose goes (groups and guilds WS1a): the member keeps its own engines
+        // and planner
+        else if (master && sRandomPlayerbotMgr.IsRandomBot(bot) && !bot->InBattleground() &&
+                 GroupPurposeMgr::Instance().ServesPurpose(group))
+        {
+            SetMaster(nullptr);
+            botAI->ResetStrategies();
+        }
     }
 }
 
@@ -1393,11 +1405,12 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     }
 }
 
-void PlayerbotAI::LeaveOrDisbandGroup()
+void PlayerbotAI::LeaveOrDisbandGroup(char const* cause)
 {
     if (!bot || !bot->GetGroup() || IsSelfBot(bot))
         return;
 
+    EventLog::Emit(bot, EventLog::EventType::GroupLeave, cause, bot->GetGroup()->GetGUID().GetCounter());
     WorldPacket* packet = new WorldPacket(CMSG_GROUP_DISBAND);
     bot->GetSession()->QueuePacket(packet);
 }
@@ -1883,6 +1896,22 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
             if (guid != bot->GetGUID())
                 return;
             AddWork(BotWork::Dismount);
+            return;
+        }
+        case SMSG_AUCTION_COMMAND_RESULT:
+        {
+            // The auction visit's awaited bid or buyout (AH19): an error carries auction id 0, so it is the one awaited
+            BankMail::AuctionVisitData& visit = bankMail.auctionData;
+            if (!visit.awaitAuction || packet.size() < AUCTION_RESULT_BYTES)
+                return;
+            WorldPacket p(packet);
+            p.rpos(0);
+            uint32 auctionId = 0;
+            uint32 action = 0;
+            uint32 error = 0;
+            p >> auctionId >> action >> error;
+            if (action == AUCTION_PLACE_BID && error != ERR_AUCTION_OK)
+                visit.bidError = error;
             return;
         }
         default:

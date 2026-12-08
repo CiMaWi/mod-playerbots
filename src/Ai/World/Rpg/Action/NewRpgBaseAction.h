@@ -29,8 +29,9 @@
 
 namespace WorldTravel
 {
-enum class StuckCause : uint8_t;  // WorldTravelRules.h
-}
+enum class StuckCause : uint8_t;       // WorldTravelRules.h
+enum class OffMeshRecovery : uint8_t;  // WorldTravelRules.h
+}  // namespace WorldTravel
 
 // WT33b: a place the quest executor walks to (QuestPlaceRules.h): the objective's quest-log slot, -1 the turn-in
 struct QuestDestination
@@ -81,8 +82,9 @@ protected:
     WorldTravel::StuckCause ClassifyGiveUp(WorldPosition const& dest);
     // The bot on the ground stands where no walkable poly is near (NavMeshSnap); false when the mesh cannot tell
     bool BotOffMesh();
-    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move
-    void RecoverOffMesh();
+    // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move; which
+    // one it took
+    WorldTravel::OffMeshRecovery RecoverOffMesh();
     // Casts the hearthstone as a player would (off the mount first, on the ground). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);

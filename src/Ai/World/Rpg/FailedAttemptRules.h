@@ -30,13 +30,15 @@ using WorldTravel::SightPoint;
 constexpr std::size_t MAX_ENTRIES = 16;
 constexpr float PLACE_YARDS = 10.0f;  // a place, and each end of a walk off the graph, matches within this
 constexpr std::string_view ABORT_PREFIX = "abort:";
+constexpr std::string_view NO_START_WORD = "no_start";  // a route's start refused at the bot's spot (pathing PA160)
 
 enum class Kind : std::uint8_t
 {
     Place,
     Link,  // a link of the travel graph, either way
     Walk,  // a walk off the graph, from its first point to its second
-    Way
+    Way,
+    Start  // a spot where no route starts (no_start, pathing PA160): it refuses there a start that asks a route
 };
 
 enum class Way : std::uint8_t
@@ -115,6 +117,7 @@ enum class Target : std::uint8_t
     Ride,     // as Leg, on a ride only (a timeout of any other leg is the bot's own)
     Goal,     // the place of the goal
     Spot,     // the place where the bot stood
+    Start,    // the bot's spot as a route's start (no_start, pathing PA160): no place, no goal
     Takeoff,  // the air link of a fly leg along one, else the spot
     Refusal   // as Leg; a walk off the graph refused where it began at the bot's spot also refuses starts there (PA56)
 };
@@ -138,6 +141,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"unreachable_poi", Target::Goal, false},
     {"no_route", Target::Goal, false},
     {"off_mesh", Target::Spot, false},
+    {"no_start", Target::Start, false},  // a route whose start reached no graph node (PA160): the bot's spot
     {"death", Target::Walk, false},
     {"timeout", Target::Ride, false},
     {"transport_lost", Target::Leg, false},
@@ -249,6 +253,7 @@ struct Rules
         switch (stored.kind)
         {
             case Kind::Place:
+            case Kind::Start:
                 return Near(stored.from, asked.from);
             case Kind::Link:
                 return (stored.fromNode == asked.fromNode && stored.toNode == asked.toNode) ||
@@ -288,6 +293,11 @@ struct Rules
                 key.from = failure.goal;
                 return key;
             case Target::Spot:
+                key.from = failure.spot;
+                key.spot = true;
+                return key;
+            case Target::Start:
+                key.kind = Kind::Start;
                 key.from = failure.spot;
                 key.spot = true;
                 return key;
@@ -348,8 +358,23 @@ struct Rules
     }
 
     // Only a spot the bot stood at refuses a start (a place entry's point, a refused walk's first point); every place
-    // entry refuses a goal near it
-    static bool RefusesStart(Key const& key) { return key.spot; }
+    // entry refuses a goal near it. A no_start entry (Kind::Start, pathing PA160) says only that no route starts at its
+    // spot: it refuses there a start that asks a route (a trip, a pick) and nothing the local mesh carries without a
+    // graph node (an approach, a visit in reach), and no goal. The other spot entries (off_mesh, takeoff, a walk
+    // refused at its start) refuse every start
+    static bool RefusesStart(Key const& key, bool asksRoute)
+    {
+        return key.spot && (asksRoute || key.kind != Kind::Start);
+    }
+
+    // A route refused at its start (no_start, pathing PA160) is the bot's spot's entry. Refused there again once that
+    // entry expired (its repeat), on a floor the mesh joined to none of the start's scanned nodes, and not aboard a
+    // vessel or a lift, the bot gets the off-mesh recovery (its hearthstone first). Not at the first refusal: a deck,
+    // a lift's car or a fall is no spot that lasts
+    static bool RescuesStart(Noted noted, bool joinsNone, bool rider)
+    {
+        return noted == Noted::Repeated && joinsNone && !rider;
+    }
 
     // A pick (PA32) offers a place unless the record refuses it (a live place entry near it) or refuses every start
     // where the bot stands (a live spot entry: off_mesh, takeoff; a walk refused at its start, PA56), as GoTo's step 2
@@ -432,29 +457,33 @@ std::string_view IsPlaceRefused(Record const& record, SightPoint const& place, s
 }
 
 // The cause of a live entry that refuses a start within PLACE_YARDS of spot: a spot the bot stood at (off_mesh,
-// takeoff) or a walk refused where it began at the bot's spot (no_walk, PA56); empty when none does. No trip starts
-// there, so the bot's next act is one that leaves the spot without a trip, or the entry's expiry
+// takeoff) or a walk refused where it began at the bot's spot (no_walk, PA56), and for a start that asks a route a
+// spot where none starts (no_start, PA160; Rules::RefusesStart); empty when none does. No trip starts there, so the
+// bot's next act is one that leaves the spot without a trip, or the entry's expiry
 template <typename R = Rules>
-std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, std::uint32_t nowMs)
+std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, std::uint32_t nowMs,
+                                bool asksRoute = true)
 {
     for (std::size_t i = 0; i < record.count; ++i)
     {
         Entry const& entry = record.entries[i];
-        if (R::RefusesStart(entry.key) && R::Near(entry.key.from, spot) && R::PhaseOf(entry, nowMs) == Phase::Live)
+        if (R::RefusesStart(entry.key, asksRoute) && R::Near(entry.key.from, spot) &&
+            R::PhaseOf(entry, nowMs) == Phase::Live)
             return entry.cause;
     }
     return {};
 }
 
 template <typename R = Rules>
-bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t nowMs)
+bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t nowMs, bool asksRoute = true)
 {
-    return !StartRefusedBy<R>(record, spot, nowMs).empty();
+    return !StartRefusedBy<R>(record, spot, nowMs, asksRoute).empty();
 }
 
 // The pickers' one question (PA32): may a pick offer this place, the bot standing at here? The record is all it
 // reads, no second memory beside it: a goal whose route was none, a refused approach's place and a refused start are
-// all entries of it (one writer, BotTravel::NoteFailure)
+// all entries of it (one writer, BotTravel::NoteFailure). A pick always asks a route, so from a spot where no route
+// starts (no_start, PA160) no pick is offered
 template <typename R = Rules>
 bool Offered(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs)
 {

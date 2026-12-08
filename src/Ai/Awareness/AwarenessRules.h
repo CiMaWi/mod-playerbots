@@ -28,6 +28,8 @@ constexpr std::uint32_t FRESH_OUTSIDE_MS = 3000;
 constexpr std::int16_t NOT_IN_PICTURE = -1;
 // A unit's link to the bot itself, which is not in the array: it is Picture::self
 constexpr std::int16_t THE_BOT = -2;
+// AW50 tuning value (§3.2): the points of a creature's route ahead that its picture entry keeps
+constexpr std::size_t PATH_AHEAD_POINTS = 3;
 
 // The side of a unit towards this bot. Each enum ends with Count, which is no value: the selftest loops up to it
 enum class Side : std::uint8_t
@@ -326,6 +328,12 @@ struct Seen
     // and for every unit not on a path (AW7)
     float moveX = 0.0f;
     float moveY = 0.0f;
+    // AW50: a creature on a waypoint path, its route ahead: up to PATH_AHEAD_POINTS points from its place through the
+    // nodes it walks to next, cut where their length reaches PATH_AHEAD_SECONDS at its speed (SetRouteAhead); none
+    // for every other unit and for a route the fill cannot follow
+    std::uint8_t aheadCount = 0;
+    float aheadX[PATH_AHEAD_POINTS] = {};
+    float aheadY[PATH_AHEAD_POINTS] = {};
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
 };
 
@@ -996,12 +1004,56 @@ constexpr bool CountsForPoint(Seen const& unit)
            unit.busy != Busy::Dead;
 }
 
-// The planar distance from a unit's ground to a point: an evading creature's home, the stretch a creature on a path
-// walks in PATH_AHEAD_SECONDS, every other unit's place
+// AW50 (§3.2): a creature's route ahead, from its place through the `nodes` points (`xs`, `ys`) in the order it walks
+// them, cut where the summed length reaches `yards`: at most PATH_AHEAD_POINTS points, a point within 0.1 yd of the
+// one before skipped. A wait at a node counts as no time
+inline void SetRouteAhead(Seen& unit, float const* xs, float const* ys, std::size_t nodes, float yards)
+{
+    unit.aheadCount = 0;
+    float fromX = unit.x;
+    float fromY = unit.y;
+    float left = yards;
+    for (std::size_t i = 0; i < nodes && left > 0.0f && unit.aheadCount < PATH_AHEAD_POINTS; ++i)
+    {
+        float const step = PlanarDistance(fromX, fromY, xs[i], ys[i]);
+        if (step < 0.1f)
+            continue;
+        float const part = std::min(1.0f, left / step);
+        unit.aheadX[unit.aheadCount] = fromX + part * (xs[i] - fromX);
+        unit.aheadY[unit.aheadCount] = fromY + part * (ys[i] - fromY);
+        ++unit.aheadCount;
+        left -= step;
+        fromX = xs[i];
+        fromY = ys[i];
+    }
+}
+
+// The planar distance from a point to the segment from a to b (to a where the two are one point)
+inline float SegmentDistance(float ax, float ay, float bx, float by, float x, float y)
+{
+    double const dx = double(bx) - ax;
+    double const dy = double(by) - ay;
+    double const lengthSq = dx * dx + dy * dy;
+    double const along =
+        lengthSq > 0.0 ? std::clamp(((double(x) - ax) * dx + (double(y) - ay) * dy) / lengthSq, 0.0, 1.0) : 0.0;
+    return static_cast<float>(std::hypot(ax + along * dx - x, ay + along * dy - y));
+}
+
+// The planar distance from a unit's ground to a point: an evading creature's home; a creature on a path along its
+// route ahead (AW50), without one along the stretch its velocity walks in PATH_AHEAD_SECONDS; every other unit's
+// place. A point behind a creature on a path measures from its place
 inline float GroundDistance(Seen const& unit, float x, float y)
 {
     if (unit.busy == Busy::Evading)
         return PlanarDistance(unit.homeX, unit.homeY, x, y);
+    if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
+    {
+        float distance = SegmentDistance(unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], x, y);
+        for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
+            distance = std::min(distance, SegmentDistance(unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i],
+                                                          unit.aheadY[i], x, y));
+        return distance;
+    }
     if (unit.busy != Busy::OnPath || (unit.moveX == 0.0f && unit.moveY == 0.0f))
         return PlanarDistance(unit.x, unit.y, x, y);
     double const dx = double(unit.moveX) * PATH_AHEAD_SECONDS;
@@ -1286,7 +1338,8 @@ struct SafePoint
 };
 
 // The search's order (§3.3): a clear candidate by the larger clearance capped at COMFORT_YARDS, else the least
-// reached (fewer reaching, lower top level, larger clearance); then the nearer to `from`, then the lower index
+// reached (AW50, Addendum 3: the lower weight, which the ghost's tests after the wait read; then fewer reaching, lower
+// top level, larger clearance); then the nearer to `from`, then the lower index
 inline bool Safer(PointAnswer const& a, float aYards, std::size_t aIndex, PointAnswer const& b, float bYards,
                   std::size_t bIndex)
 {
@@ -1301,6 +1354,8 @@ inline bool Safer(PointAnswer const& a, float aYards, std::size_t aIndex, PointA
     }
     else
     {
+        if (a.weight != b.weight)
+            return a.weight < b.weight;
         if (a.reaching != b.reaching)
             return a.reaching < b.reaching;
         if (a.topLevelDiff != b.topLevelDiff)
@@ -1374,6 +1429,9 @@ constexpr float GHOST_LOOK_YARDS = 60.0f;
 constexpr float ARRIVE_YARDS = 3.0f;
 constexpr float GRAVE_SEARCH_YARDS = 20.0f;
 constexpr std::uint32_t UNCLEAR_WAIT_SECONDS = 30;
+// AW50: how long a ghost keeps its waiting point before a better one may replace it (MovesOn; tuning: half the wait,
+// so within it the point changes at most once after the first choice)
+constexpr std::uint32_t POINT_HOLD_SECONDS = 15;
 constexpr std::uint32_t GHOST_BOUND_SECONDS = 600;
 constexpr std::uint32_t ROW_HEALER_AT = 3;
 // AW33b: a walk of the dead that comes less than WALK_PROGRESS_YARDS nearer its target within WALK_PROGRESS_SECONDS
@@ -1423,6 +1481,9 @@ struct DeadFacts
     std::uint32_t unclearSeconds = 0;  // since the first look without a clear point, 0 for none
     bool corpseWalkFailed = false;     // the walk to the corpse or the point could not start this tick
     bool healerChosen = false;         // this death already took the healer's way
+    bool boundTaken = false;           // AW50: this death already took the bound's steps where no way was left
+    bool lookedAround = false;  // AW50: a look of this death had every candidate in view or was made at the corpse
+    bool winnerRises = false;   // AW50, Addendum 3: this look's search found a point to rise at now (WinnerRises)
     bool graveKnown = true;
     bool atGravePoint = false;  // AW33b: within GRAVE_SEARCH_YARDS of the grave's point (planar), where it revives
     bool healerInRange = false;
@@ -1472,6 +1533,7 @@ enum class DeadReason : std::uint8_t
     DeadlyGround,  // AW38a: a second death in a row at a corpse in deadly ground takes the healer
     GraveDanger,   // AW38a: the wait of a healer's way closed by the grave's deadly ground
     ReachedHolds,  // AW38a: the rise on a closed healer's way where the bot holds what reaches the point
+    NoWay,         // AW50: the bound's steps before the bound, where no way is left (NoWayLeft) and from then on
     Count
 };
 
@@ -1554,6 +1616,8 @@ constexpr char const* Word(DeadReason reason)
             return "grave_danger";
         case DeadReason::ReachedHolds:
             return "reached_holds";
+        case DeadReason::NoWay:
+            return "no_way";
         default:
             return "?";
     }
@@ -1584,10 +1648,71 @@ constexpr bool Revives(DeadAct act)
     return act == DeadAct::HealerRevive || act == DeadAct::ReviveGrave || act == DeadAct::ReviveHere;
 }
 
-// The step that sets the memo's healerChosen (rule line 3): a step of the healer's way, not of the bound
+// The step that sets the memo's healerChosen (rule line 3): a step of the healer's way, not of the bound (AW50: nor of
+// the bound taken where no way is left)
 constexpr bool ChoosesHealer(DeadStep const& step)
 {
-    return HealerWay(step.act) && step.reason != DeadReason::WaitEnded;
+    return HealerWay(step.act) && step.reason != DeadReason::WaitEnded && step.reason != DeadReason::NoWay;
+}
+
+// AW38a: a closed healer's way (the corpse lies here and its grave had no healer or lies in deadly ground) rises where
+// the bot holds what reaches the point, not for a player's bot (rule lines 7 and 8; the kept point's MovesOn)
+constexpr bool ClosedRise(DeadFacts const& facts)
+{
+    return facts.corpseHere && (facts.graveWithoutHealer || facts.graveGround == Ground::Deadly) &&
+           !facts.ownedByPlayer;
+}
+
+// AW50, the kept point (INTERFACE.md §3.4, AW50). The ghost may rise at a point now: in view and clear, or after the
+// wait the way's test (Takeable on an open way or for a player's bot, HoldsAtRise on a closed way; ClosedRise)
+inline bool RisesAt(PointAnswer const& answer, bool afterWait, bool closedRise)
+{
+    if (!answer.inView)
+        return false;
+    if (answer.clear)
+        return true;
+    return afterWait && (closedRise ? HoldsAtRise(answer) : Takeable(answer));
+}
+
+// AW50, Addendum 3: the fact winnerRises. This look's search found a point the ghost may rise at now (RisesAt on its
+// winner, at the clock as it stood before this look), or stopped for its walkable tests before it found one (a search
+// that ran out of tests does not say no)
+inline bool WinnerRises(SafePoint const& searched, bool afterWait, bool closedRise)
+{
+    return searched.found ? RisesAt(searched.answer, afterWait, closedRise) : searched.outOfTests;
+}
+
+// AW50, at the point the point's answer (after AW50e): within ARRIVE_YARDS of its kept point the ghost rises by the
+// point's answer, not its own place's. JudgePoint is planar and pads every reach by POINT_MARGIN_YARDS, so a unit the
+// point's answer leaves out is beyond its reach from anywhere within ARRIVE_YARDS of the point
+static_assert(ARRIVE_YARDS <= POINT_MARGIN_YARDS, "the rise at the kept point reads the point's answer");
+
+// AW50 (after AW50e): the walk to the corpse or the point has failed: it could not start, or it ended at the kept point
+// out of the reclaim's reach (a walk that ended on another floor). Read wherever the rule reads a failed corpse walk
+constexpr bool WalkFailed(DeadFacts const& facts)
+{
+    return facts.corpseWalkFailed || (facts.atBest && !facts.reclaimHere);
+}
+
+// The facts a walk of the dead that could not start or stalled is asked again with (Awareness::NextOfDeadWalkFailed).
+// AW50, Addendum 3: line 8's walk to look from the corpse is the look (the ghost looked from as near as it got): the
+// death has looked around and the walk has not failed; every other walk has
+inline DeadFacts AfterWalkFailed(DeadFacts facts, DeadStep const& last)
+{
+    if (last == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint})
+        facts.lookedAround = true;
+    else
+        facts.corpseWalkFailed = true;
+    return facts;
+}
+
+// AW50, no way left (rule line 2): a closed healer's way, a failed walk out of the reclaim's reach (Addendum 3; was
+// beyond GHOST_LOOK_YARDS, which it implies: within the reach the ghost can still rise where it stands), not a player's
+// bot and no enemy player's hold that asks for the healer. Nothing the wait depends on changes during the death: the
+// grave and its healer are fixed, and a path search from the same place gives the same answer
+constexpr bool NoWayLeft(DeadFacts const& facts)
+{
+    return ClosedRise(facts) && WalkFailed(facts) && !facts.reclaimHere && facts.playerHold != PlayerHold::Healer;
 }
 
 // The healer's way (rule line 3): wait without a grave; at the grave's point the healer's revive or a wait for one;
@@ -1608,14 +1733,14 @@ inline DeadStep HealerWayStep(DeadFacts const& facts, DeadReason why)
 }
 
 // The bound (rule line 2): a revive here without a grave, at the grave's point the healer's or the grave's, else the
-// teleport there, seen or not
-inline DeadStep BoundStep(DeadFacts const& facts)
+// teleport there, seen or not; `why` wait_ended, or (AW50) no_way where no way is left before the bound
+inline DeadStep BoundStep(DeadFacts const& facts, DeadReason why = DeadReason::WaitEnded)
 {
     if (!facts.graveKnown)
-        return {DeadAct::ReviveHere, DeadReason::WaitEnded};
+        return {DeadAct::ReviveHere, why};
     if (facts.atGravePoint)
-        return {facts.healerInRange ? DeadAct::HealerRevive : DeadAct::ReviveGrave, DeadReason::WaitEnded};
-    return {DeadAct::TeleportGrave, DeadReason::WaitEnded};
+        return {facts.healerInRange ? DeadAct::HealerRevive : DeadAct::ReviveGrave, why};
+    return {DeadAct::TeleportGrave, why};
 }
 
 // A Rise of lines 5, 7 and 8, held while the real player who leads the bot lies dead near it
@@ -1630,9 +1755,16 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // 1. Not the rule's: a battleground, a body, a player's ghost whose corpse is on another map
     if (facts.inBattleground || !facts.released || (facts.ownedByPlayer && !facts.corpseHere))
         return {};
-    // 2. The bound
+    // 2. The bound. AW50: before it the bound's steps (no_way) where no way is left and from then on for the death; a
+    // teleport a real player would see waits until the bound
     if (facts.ghostSeconds >= GHOST_BOUND_SECONDS)
         return BoundStep(facts);
+    if (facts.boundTaken || NoWayLeft(facts))
+    {
+        DeadStep const step = BoundStep(facts, DeadReason::NoWay);
+        return step.act == DeadAct::TeleportGrave && facts.teleportSeen ? DeadStep{DeadAct::WaitGrave, DeadReason::Seen}
+                                                                        : step;
+    }
     // 3. The healer's way, kept once chosen. Closed for this death while the corpse lies here and its grave had no
     // healer (AW30b) or (AW38a) lies in ground deadly for the bot as that revive leaves it. On either closure an enemy
     // player's hold that asks for the healer waits as line 4 does; a walk that cannot start waits at the grave
@@ -1644,7 +1776,7 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     {
         if (facts.playerHold == PlayerHold::Healer)
             return {DeadAct::Wait, DeadReason::Player};
-        if (facts.corpseWalkFailed)
+        if (WalkFailed(facts))
             return healerClosed ? DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer}
                                 : DeadStep{DeadAct::Wait, DeadReason::NoPath};
     }
@@ -1659,7 +1791,7 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
             healer = DeadReason::DeadlyGround;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;
-        else if (facts.corpseWalkFailed)
+        else if (WalkFailed(facts))
             healer = DeadReason::NoPath;
         if (facts.healerChosen || healer != DeadReason::None)
             return HealerWayStep(facts, healer);
@@ -1674,31 +1806,45 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // 6. Too far to see what stands at the corpse
     if (facts.corpseYards > GHOST_LOOK_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::None};
-    // 7. A clear point: rise at the first place with room to spare on the way, at a place without only at the best
+    // 7. A clear point: rise at the first place with room to spare on the way. AW50 (after AW50e): at the kept point
+    // (atBest) the ghost reads the point's answer, not its own place's, and never walks to the point; the reclaim
+    // reaches there (line 3 took a failed walk). A clear point it cannot rise at is none (line 8). Addendum 3: off its
+    // point the place with room where the ghost stands comes first, whatever the point is
+    bool const closedRise = ClosedRise(facts);
+    bool (*const holds)(PointAnswer const&) = closedRise ? HoldsAtRise : Takeable;
+    bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
+    bool const atPoint = facts.atBest && facts.best.found;
+    bool const risesAtPoint = atPoint && facts.reclaimHere && RisesAt(facts.best.answer, afterWait, closedRise);
+    if (!atPoint && facts.reclaimHere && facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS)
+        return RiseUnlessLeaderDown(facts, DeadReason::Clear);
     if (facts.best.found && facts.best.clear)
     {
-        bool const rises = facts.reclaimHere && facts.own.clear && facts.own.inView &&
-                           (facts.own.clearance >= COMFORT_YARDS || facts.atBest);
-        return rises ? RiseUnlessLeaderDown(facts, DeadReason::Clear) : DeadStep{DeadAct::WalkPoint, DeadReason::Clear};
+        if (risesAtPoint)
+            return RiseUnlessLeaderDown(facts, DeadReason::Clear);
+        if (!atPoint)
+            return {DeadAct::WalkPoint, DeadReason::Clear};
     }
     // 8. No clear point: look from the corpse, wait at the best, then beside one ordinary creature or the healer. On a
     // closed healer's way (the corpse lies here past line 3; not a player's bot) there is no healer to prefer: the
     // rise where the bot holds what reaches the point at the health it rises with (AW38a), else the wait there,
-    // looking again
-    if (facts.best.unseen > 0 && facts.corpseYards > ARRIVE_YARDS)
+    // looking again. The look from the corpse once a death (AW50): after a look around an unseen candidate counts as
+    // not clear. At the point the point's answer (after AW50e): a point the bot holds at is in view (Takeable,
+    // HoldsAtRise), so at it the ghost rises; it walks only to a point it does not stand at. Addendum 3: while this
+    // look's search found a point to rise at (winnerRises) the wait's step goes on, as only the kept point's hold keeps
+    // the ghost from it, and the hold ends within POINT_HOLD_SECONDS; only then the exits
+    if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
-    if (facts.unclearSeconds < UNCLEAR_WAIT_SECONDS)
-        return facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
-                                                 : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
-    bool const closedRise = (healerClosed || dangerClosed) && !facts.ownedByPlayer;
-    bool (*const holds)(PointAnswer const&) = closedRise ? HoldsAtRise : Takeable;
+    DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
+                                                                : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+    if (!afterWait)
+        return waitStep;
+    DeadReason const why = closedRise ? DeadReason::ReachedHolds : DeadReason::ReachedOne;
+    if (risesAtPoint)
+        return RiseUnlessLeaderDown(facts, why);
     if (facts.best.found && holds(facts.best.answer))
-    {
-        DeadReason const why = closedRise ? DeadReason::ReachedHolds : DeadReason::ReachedOne;
-        bool const ownHeld = (facts.own.clear && facts.own.inView) || holds(facts.own);
-        return facts.atBest && facts.reclaimHere && ownHeld ? RiseUnlessLeaderDown(facts, why)
-                                                            : DeadStep{DeadAct::WalkPoint, why};
-    }
+        return {DeadAct::WalkPoint, why};
+    if (facts.winnerRises)
+        return waitStep;
     if (facts.ownedByPlayer)
         return {DeadAct::Wait, DeadReason::NoClearPoint};
     if (healerClosed)
@@ -1832,15 +1978,16 @@ constexpr char const* RiseWord(DeadStep const& last, bool ordered, bool atCorpse
         return atCorpse ? Word(last.reason) : "other";
     if (atCorpse || (!HealerWay(last.act) && !Revives(last.act)))
         return "other";
-    return last.reason == DeadReason::WaitEnded ? "bound" : "healer";
+    return last.reason == DeadReason::WaitEnded || last.reason == DeadReason::NoWay ? "bound" : "healer";
 }
 
 // AW9: the cause a step of the healer's way or of the bound names (the `death` rows and the healer's revive): the
-// bound's own word, else the cause the memo kept when the healer's way was chosen, else the step's reason
+// bound's own word (AW50: also no_way), else the cause the memo kept when the healer's way was chosen, else the step's
+// reason
 constexpr DeadReason HealerCause(DeadStep const& step, DeadReason healerReason)
 {
-    if (step.reason == DeadReason::WaitEnded)
-        return DeadReason::WaitEnded;
+    if (step.reason == DeadReason::WaitEnded || step.reason == DeadReason::NoWay)
+        return step.reason;
     return healerReason != DeadReason::None ? healerReason : step.reason;
 }
 
@@ -1871,15 +2018,22 @@ constexpr std::int64_t GhostSecondsOf(GhostClock const& clock)
     return std::max<std::int64_t>(0, std::min(since, clock.sinceLogin));
 }
 
-// The unclear clock: cleared by a look that finds a clear point, started (at now, never 0) by the first look without
-// one; a search that stopped for its walkable tests before it found anything is no look and changes nothing
+// The unclear clock, asked with the point the ghost goes to (AW50, Addendum 3: the kept point as KeepPoint fills it,
+// the point lines 7 and 8 read): started (at now, never 0) by the first look at which it is not clear; AW50: it does
+// not go back, a later clear look leaves it running (AW.15: the ghost waits 30 s). A look with a clear point before
+// it, or a search that stopped for its walkable tests before it found anything, leaves 0
 constexpr std::uint32_t UnclearStart(std::uint32_t startMs, SafePoint const& best, std::uint32_t nowMs)
 {
-    if (best.found && best.clear)
-        return 0;
-    if (!startMs && (best.found || !best.outOfTests))
-        return nowMs ? nowMs : 1;
-    return startMs;
+    if (startMs || (best.found && best.clear) || (!best.found && best.outOfTests))
+        return startMs;
+    return nowMs ? nowMs : 1;
+}
+
+// AW50: the death's ghost has looked around once from this look on: it had every candidate in view, or it was made at
+// the corpse (INTERFACE.md §3.4, AW50, line 8). Only the rise and a new death clear it (the memo)
+constexpr bool LooksAround(bool looked, SafePoint const& searched, float corpseYards)
+{
+    return looked || searched.unseen == 0 || corpseYards <= ARRIVE_YARDS;
 }
 
 // The ghost stands at the best point: one was found and it is within ARRIVE_YARDS of it
@@ -1888,12 +2042,64 @@ inline bool AtBest(SafePoint const& best, float x, float y)
     return best.found && PlanarDistance(x, y, best.x, best.y) <= ARRIVE_YARDS;
 }
 
+// Whether the search's winner replaces the kept point: with none kept the first found winner; else only when the point
+// was kept POINT_HOLD_SECONDS, the ghost cannot rise at it now and can at the winner (RisesAt; Addendum 3: no room
+// term, the search's order already puts room first). "Away from the creatures" is the search's order
+inline bool MovesOn(SafePoint const& kept, SafePoint const& searched, std::uint32_t keptSeconds, bool afterWait,
+                    bool closedRise)
+{
+    if (!searched.found)
+        return false;
+    if (!kept.found)
+        return true;
+    if (keptSeconds < POINT_HOLD_SECONDS || RisesAt(kept.answer, afterWait, closedRise))
+        return false;
+    return RisesAt(searched.answer, afterWait, closedRise);
+}
+
+// The facts' best as the caller fills it: the kept point (`kept`, its answer judged again at this look) or the
+// search's winner where MovesOn replaces it (`keptMs` then this look's time), with this look's unseen count and test
+// state; clear only while in view. The memo keeps the result for the death (cleared at a new death: no memory of a
+// place, AW.1)
+inline SafePoint KeepPoint(SafePoint kept, std::uint32_t& keptMs, SafePoint const& searched, std::uint32_t nowMs,
+                           bool afterWait, bool closedRise)
+{
+    std::uint32_t const keptSeconds = kept.found ? (nowMs - keptMs) / 1000 : 0;
+    if (MovesOn(kept, searched, keptSeconds, afterWait, closedRise))
+    {
+        kept = searched;
+        keptMs = nowMs;
+    }
+    kept.clear = kept.found && kept.answer.clear && kept.answer.inView;
+    kept.unseen = searched.unseen;
+    kept.tests = searched.tests;
+    kept.outOfTests = searched.outOfTests;
+    return kept;
+}
+
 // A walk under way goes on while the rule names the same step and its point moved at most ARRIVE_YARDS; otherwise a
 // new walk starts towards where the step points now (AW8's review, item 1)
 constexpr bool WalkGoesOn(bool moving, DeadStep const& before, DeadStep const& now, float pointMovedYards)
 {
     return moving && before == now && pointMovedYards <= ARRIVE_YARDS;
 }
+
+// AW50a: the walk-start row of a walk of the dead (INTERFACE.md §3.4, AW50 Rows): at the first order after a change of
+// step, at the first of the death, or when the target moved more than ARRIVE_YARDS from the last start's
+inline bool WalkStartDue(bool stepChanged, bool started, float lastX, float lastY, float x, float y)
+{
+    return stepChanged || !started || PlanarDistance(lastX, lastY, x, y) > ARRIVE_YARDS;
+}
+
+// AW50a: why a walk of the dead was refused, on the row the refusal leads to (its `gate` alternative, the number)
+enum class WalkGate : std::uint8_t
+{
+    None = 0,
+    Teleport = 1,    // the bot cannot move this instant: a teleport is pending (the release's)
+    CannotMove = 2,  // the bot cannot move this instant otherwise (a control effect, a root, a vehicle)
+    NoPath = 3,      // the bot could move and the order was refused: the path search found no path
+    Stalled = 4      // the walk watch: less than WALK_PROGRESS_YARDS nearer over its window (WalkStalled)
+};
 
 // AW30b, the memo's graveWithoutHealer (game side: the spirit healer action's search, Awareness::NextOfDeadAtGrave). A
 // search for the spirit healer counts as the grave's when the ghost made it within GRAVE_SEARCH_YARDS of the grave's
