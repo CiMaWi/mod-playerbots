@@ -379,6 +379,11 @@ bool RowWorks(Row const& row)
         return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
                !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
                !EndsStatus(0, GHOSTSTALL);
+    // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "joins")
+        return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
+               !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
     // Only slowplan makes the bot's planner jobs late (planner-pool); nothing on the bot changes, the hold never sets
     // it, and it ends no status
     if (name == "slowplan")
@@ -465,7 +470,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

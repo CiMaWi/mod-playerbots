@@ -40,7 +40,8 @@ namespace
 Planner::SharedSlot<GroupPurposeMgr::View> viewSlot;
 
 constexpr uint32 PASS_MS = 1000;
-constexpr char const* CHECK_USAGE = "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state>";
+constexpr char const* CHECK_USAGE =
+    "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage>";
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -673,10 +674,30 @@ bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
     if (!purpose)
         purpose = mgr._book.ByAsker(bot->GetGUID().GetCounter());
 
+    // The online members by spec (the bot alone without a group)
+    RoleCount roles;
+    auto const count = [&roles](Player* member)
+    {
+        if (PlayerbotAI::IsTank(member, true))
+            ++roles.tanks;
+        else if (PlayerbotAI::IsHeal(member, true))
+            ++roles.healers;
+        else
+            ++roles.damage;
+    };
+    if (group)
+    {
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource())
+                count(member);
+    }
+    else
+        count(bot);
+
     std::string const facts =
-        Acore::StringFormat("members {} group {} {}", members, id,
+        Acore::StringFormat("members {} group {} roles {} {}", members, id, RoleText(roles),
                             purpose ? Describe(*purpose, Now()) : std::string("purpose none state none"));
-    std::string const gaps = CheckGaps(wants, members, purpose);
+    std::string const gaps = CheckGaps(wants, members, purpose, roles);
     std::string const reply = gaps.empty()
                                   ? Acore::StringFormat("FIXTURE check {}: ok, {}", bot->GetName(), facts)
                                   : Acore::StringFormat("FIXTURE check {}: gap, {}; {}", bot->GetName(), gaps, facts);

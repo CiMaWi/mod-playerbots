@@ -169,12 +169,25 @@ void Grammars()
           "malformed checks refused");
 
     Purpose purpose = Make(1, 10, 2000);
-    Check(CheckGaps(wants, 3, &purpose).empty(), "check holds");
-    Check(CheckGaps(wants, 2, &purpose) == "members want 3 got 2", "member gap");
-    Check(CheckGaps(wants, 3, nullptr) == "purpose want meet got none; state want gathering got none",
+    RoleCount const party{1, 1, 3};
+    Check(CheckGaps(wants, 3, &purpose, party).empty(), "check holds");
+    Check(CheckGaps(wants, 2, &purpose, party) == "members want 3 got 2", "member gap");
+    Check(CheckGaps(wants, 3, nullptr, party) == "purpose want meet got none; state want gathering got none",
           "purpose and state gaps");
-    Check(CheckGaps(none, 0, nullptr).empty(), "a released bot: no members, no purpose");
-    Check(CheckGaps(none, 0, &purpose) == "purpose want none got meet", "none wanted");
+    Check(CheckGaps(none, 0, nullptr, party).empty(), "a released bot: no members, no purpose");
+    Check(CheckGaps(none, 0, &purpose, party) == "purpose want none got meet", "none wanted");
+
+    // The composition by spec (groups and guilds WS12c): tanks/healers/damage
+    CheckWants composed;
+    Check(ParseCheck("members=5 roles=1/1/3", composed) && composed.roles && *composed.roles == party &&
+              RoleText(party) == "1/1/3",
+          "roles key parsed");
+    Check(CheckGaps(composed, 5, nullptr, party).empty(), "roles hold");
+    Check(CheckGaps(composed, 5, nullptr, RoleCount{2, 0, 3}) == "roles want 1/1/3 got 2/0/3", "roles gap");
+    CheckWants badRoles;
+    Check(!ParseCheck("roles=1/1", badRoles) && !ParseCheck("roles=1/1/x", badRoles) &&
+              !ParseCheck("roles=1/1/3/1", badRoles) && !ParseCheck("roles=", badRoles),
+          "malformed roles refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
 }  // namespace

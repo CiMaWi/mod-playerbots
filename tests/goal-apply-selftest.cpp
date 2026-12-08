@@ -467,7 +467,7 @@ void RouteRules()
                     ++cells;
                     meet += !IsCellBlock(key) || IsRouteKey(key) || CellOfBlock(key) != cell || IsCellBlock(cell);
                 }
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Route); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Join); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -1015,9 +1015,9 @@ void GrindRules()
     Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, "route", 0);
     Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "deliver");
     std::vector<Active> others = {none, moneyNode, circuit, route, delivery};
-    for (Goals::GoalKind const kind :
-         {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::Rest,
-          Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish})
+    for (Goals::GoalKind const kind : {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag,
+                                       Goals::GoalKind::Rest, Goals::GoalKind::Gather, Goals::GoalKind::Hearth,
+                                       Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish, Goals::GoalKind::Join})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);

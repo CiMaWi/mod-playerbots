@@ -244,7 +244,8 @@ enum class Executor : std::uint8_t
     Errand,  // the errand entry (an errand or a bag): the trip around the vendor, an interlude
     Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
     Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
-    Route    // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Join     // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
 };
 
 // What a quest goal names (GoalModel): the circuit at the bot's own hub, a carried quest's delivery to its ender, a
@@ -313,6 +314,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Bind;
         case Goals::GoalKind::Fish:
             return Executor::Fish;
+        case Goals::GoalKind::Join:
+            return Executor::Join;
         default:
             return Executor::None;
     }
@@ -637,7 +640,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 // the game's map ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing
 // above bit 32
 constexpr std::uint64_t CELL_KEY = 1ULL << 63;
-static_assert(static_cast<std::uint64_t>(Executor::Route) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Join) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 

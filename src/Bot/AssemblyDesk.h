@@ -221,11 +221,13 @@ private:
 };
 
 // One look at a due asker, the manager's pass (and the selftest's): a step without its offers makes them (a hold when
-// the asker cannot be seen yet); a step with offers waits for its time; an empty step ends at once, so the next one's
-// offers come in the same look. The hooks: Resuming(asker) a loaded request starts its step again; Offer(request) the
-// step's offers, false for a hold; Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to
-// save; Close(asker, reason, step) a request the rules ended, which must reach Desk::Finish (the request is gone
-// after it). Every way out schedules the request again or ends it
+// the asker cannot be seen yet, which uses none of the step's time: it starts with the offers); a step with offers
+// waits for its time; an empty step ends at once, so the next one's offers come in the same look. The hooks:
+// Resuming(asker) a loaded request starts its step again; Offer(request) the step's offers, false for a hold;
+// Taken(request, taken) the ended step's new members of a live request, for the world thread's join (it may Lose one);
+// Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to save; Close(asker, reason, step) a
+// request the rules ended, which must reach Desk::Finish (the request is gone after it). Every way out schedules the
+// request again or ends it
 template <typename Hooks>
 void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
 {
@@ -240,9 +242,12 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         {
             if (!hooks.Offer(*request))
             {
+                request->held = true;
                 desk.Schedule(asker, now + holdSeconds);
                 return;
             }
+            if (request->held)
+                RestartStepTime(*request, now, tuning);
             if (!request->offered.empty())
             {
                 desk.Schedule(asker, NextCheck(*request));
@@ -256,6 +261,13 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         {
             hooks.Close(asker, request->reason, request->step);
             return;
+        }
+        if (!change.taken.empty())
+        {
+            hooks.Taken(*request, change.taken);
+            request = desk.Find(asker);
+            if (!request)
+                return;
         }
         if (request->serial != serial || request->state != State::Assembling)
             hooks.Withdraw(asker);

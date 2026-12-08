@@ -247,6 +247,8 @@ void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
 
         bool Resuming(uint32 who) const { return mgr._resume.count(who) > 0; }
         bool Offer(Request& offering) { return mgr.MakeOffers(offering, now, tuning); }
+        // The step's new members: the world thread's join is WS12c's part 3; until then no take reaches the desk
+        void Taken(Request const&, std::vector<uint32> const&) {}
         void Withdraw(uint32 who) { mgr.Withdraw(who); }
         void StepStarted(Request const& started) { mgr.SaveStep(started); }
         void Close(uint32 who, EndReason reason, Step step) { mgr.Close(who, reason, step); }

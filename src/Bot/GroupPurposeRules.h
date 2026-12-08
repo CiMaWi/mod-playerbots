@@ -373,13 +373,50 @@ inline std::string ParseSet(std::string_view text, SetOrder& order)
     return "";
 }
 
-// `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state>, each optional, at least one
+// A group's members by the role their spec fills (PlayerbotAI::IsTank, else IsHeal, by spec; the rest deal damage)
+struct RoleCount
+{
+    uint32_t tanks = 0;
+    uint32_t healers = 0;
+    uint32_t damage = 0;
+};
+
+inline bool operator==(RoleCount const& a, RoleCount const& b)
+{
+    return a.tanks == b.tanks && a.healers == b.healers && a.damage == b.damage;
+}
+
+// tanks/healers/damage, as the check's key reads it
+inline std::string RoleText(RoleCount const& roles)
+{
+    return std::to_string(roles.tanks) + "/" + std::to_string(roles.healers) + "/" + std::to_string(roles.damage);
+}
+
+inline bool ParseRoleCount(std::string_view text, RoleCount& roles)
+{
+    size_t const first = text.find('/');
+    size_t const second = first == std::string_view::npos ? first : text.find('/', first + 1);
+    if (second == std::string_view::npos)
+        return false;
+
+    RoleCount parsed;
+    if (!ParseUint(text.substr(0, first), parsed.tanks) ||
+        !ParseUint(text.substr(first + 1, second - first - 1), parsed.healers) ||
+        !ParseUint(text.substr(second + 1), parsed.damage))
+        return false;
+    roles = parsed;
+    return true;
+}
+
+// `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state> roles=T/H/D (the group's members by spec,
+// the bot alone without a group), each optional, at least one
 struct CheckWants
 {
     std::optional<uint32_t> members;
     bool purposeWanted = false;
     std::optional<Kind> purpose;  // with purposeWanted: none when empty
     std::optional<State> state;
+    std::optional<RoleCount> roles;
 };
 
 inline bool ParseCheck(std::string_view text, CheckWants& wants)
@@ -418,6 +455,13 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
             if (!wants.state)
                 return false;
         }
+        else if (key == "roles")
+        {
+            RoleCount roles;
+            if (!ParseRoleCount(value, roles))
+                return false;
+            wants.roles = roles;
+        }
         else
             return false;
     }
@@ -426,8 +470,8 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
 }
 
 // The mismatches of a check ("; " between them), empty when every want holds. purpose: the live purpose of the bot's
-// group (or its own while it has no group), null when none
-inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose)
+// group (or its own while it has no group), null when none; roles: the group's members by spec
+inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles)
 {
     std::string gaps;
     auto const add = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
@@ -445,6 +489,8 @@ inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose 
     if (wants.state && (!purpose || purpose->state != *wants.state))
         add("state want " + std::string(StateWord(*wants.state)) + " got " +
             (purpose ? std::string(StateWord(purpose->state)) : "none"));
+    if (wants.roles && !(*wants.roles == roles))
+        add("roles want " + RoleText(*wants.roles) + " got " + RoleText(roles));
 
     return gaps;
 }

@@ -105,17 +105,34 @@ bool PartyWithinSlots(Request const& request, std::set<uint32_t> const& party)
     return members == party && party.size() <= request.slots.size();
 }
 
-// 3. At Gathering every slot is filled by a member whose class can fill its role and whose level lies in its band,
-// as the member gave them in its take
-bool SlotsHold(Request const& request, std::map<uint32_t, std::pair<uint8_t, uint8_t>> const& gave)
+// What a member gave in its take: its class, level and the roles its spec fills
+struct Gave
+{
+    uint8_t classId = 0;
+    uint8_t level = 0;
+    uint8_t roles = 0;
+};
+
+// A spec's roles as a bit per role number; any role takes a spec that fills one
+bool SpecFills(Role role, uint8_t roles)
+{
+    if (role == Role::Any)
+        return roles != 0;
+    return ((roles >> static_cast<int>(role)) & 1) != 0;
+}
+
+// 3. At Gathering every slot is filled by a member whose class and spec can fill its role and whose level lies in its
+// band, as the member gave them in its take
+bool SlotsHold(Request const& request, std::map<uint32_t, Gave> const& gave)
 {
     if (request.state != State::Gathering)
         return true;
     for (Slot const& slot : request.slots)
     {
         auto const it = gave.find(slot.member);
-        if (!slot.member || it == gave.end() || !TruthFits(slot.role, it->second.first) ||
-            it->second.second < slot.minLevel || it->second.second > slot.maxLevel)
+        if (!slot.member || it == gave.end() || !TruthFits(slot.role, it->second.classId) ||
+            !SpecFills(slot.role, it->second.roles) || it->second.level < slot.minLevel ||
+            it->second.level > slot.maxLevel)
             return false;
     }
     return true;
@@ -203,7 +220,7 @@ void PurposeMoves()
           "Ready only ends");
 }
 
-void ClassRoles()
+void RolesOfClasses()
 {
     Role const roles[] = {Role::Any, Role::Tank, Role::Healer, Role::Damage};
     bool same = true;
@@ -213,9 +230,18 @@ void ClassRoles()
     Check(same, "class to role as LfgActions lists it");
     Check(ClassFits(Role::Tank, DRUID) && !ClassFits(Role::Tank, MAGE) && !ClassFits(Role::Any, 10), "role samples");
     Slot const slot{Role::Healer, 15, 20};
-    Check(SlotFits(slot, PRIEST, 15) && SlotFits(slot, PRIEST, 20) && !SlotFits(slot, PRIEST, 21) &&
-              !SlotFits(slot, PRIEST, 14) && !SlotFits(slot, WARRIOR, 18),
-          "a slot's band and role");
+    uint8_t const healer = RoleBit(Role::Healer);
+    Check(SlotTakes(slot, healer, 15) && SlotTakes(slot, healer, 20) && !SlotTakes(slot, healer, 21) &&
+              !SlotTakes(slot, healer, 14) && !SlotTakes(slot, ClassRoles(WARRIOR), 18) &&
+              !SlotTakes(slot, RoleBit(Role::Damage), 18),
+          "a slot's band and role, by the spec's roles");
+    bool specs = true;
+    for (Role const role : roles)
+        for (uint8_t mask = 0; mask < 16; ++mask)
+            specs = specs && RolesFit(role, mask) == SpecFills(role, mask & SPEC_ROLES);
+    Check(specs && ClassRoles(MAGE) == RoleBit(Role::Damage) && ClassRoles(10) == 0 &&
+              ClassRoles(DRUID) == SPEC_ROLES && !RolesFit(Role::Any, 0) && RolesFit(Role::Any, RoleBit(Role::Healer)),
+          "roles by spec: any fits a spec of any role, none fits nothing");
     Check(RoleWord(Role::Healer) == "healer" && ParseRole("tank") == Role::Tank && !ParseRole("dps"), "role words");
 }
 
@@ -356,19 +382,26 @@ void Answers()
     RecordOffer(request, {21, 0});
     RecordOffer(request, {22, 0});
     OffersMade(request);
-    Check(Receive(request, {23, serial, true, MAGE, 20, 1.0f}, now + 1) == Heard::NotOffered, "never offered");
-    Check(Receive(request, {20, serial - 1, true, MAGE, 20, 1.0f}, now + 1) == Heard::OtherStep, "an older step");
-    Check(Receive(request, {20, serial, false, MAGE, 20, 1.0f}, now + 1) == Heard::Counted, "an answer counts");
-    Check(Receive(request, {20, serial, true, MAGE, 20, 1.0f}, now + 2) == Heard::Again, "the first answer stands");
+    Check(Receive(request, {23, serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 1) == Heard::NotOffered,
+          "never offered");
+    Check(Receive(request, {20, serial - 1, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 1) == Heard::OtherStep,
+          "an older step");
+    Check(Receive(request, {20, serial, false, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 1) == Heard::Counted,
+          "an answer counts");
+    Check(Receive(request, {20, serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 2) == Heard::Again,
+          "the first answer stands");
     Check(!StepOver(request, now + 2), "the step waits for the others");
-    Check(Receive(request, {21, serial, true, MAGE, 20, 1.0f}, now + 10) == Heard::Late, "after the step's time");
+    Check(Receive(request, {21, serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 10) == Heard::Late,
+          "after the step's time");
     Change change = Advance(request, now + 10, tuning);
     Check(change.taken.empty() && request.step == Step::Zone && request.serial == serial + 1,
           "a late take counts as declined; the next step");
-    Check(Receive(request, {22, serial, true, MAGE, 20, 1.0f}, now + 11) == Heard::OtherStep, "a late answer");
+    Check(Receive(request, {22, serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 11) == Heard::OtherStep,
+          "a late answer");
     Cancel(request);
     Check(request.state == State::Ended && request.reason == EndReason::Cancelled, "cancelled");
-    Check(Receive(request, {22, request.serial, true, MAGE, 20, 1.0f}, now + 12) == Heard::Closed, "after the end");
+    Check(Receive(request, {22, request.serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 12) == Heard::Closed,
+          "after the end");
 }
 
 Change Close(Request& request, std::vector<Answer> const& answers, uint32_t now, Tuning const& tuning)
@@ -400,7 +433,10 @@ void BestFits()
             Request request = MakeRequest(roles, 10, 30, steps, now + 100);
             Begin(request, memory, now, tuning);
             float const paladinWay = order ? 10.0f : 50.0f;
-            Close(request, {{30, 0, true, PALADIN, 20, paladinWay}, {31, 0, true, MAGE, 20, 30.0f}}, now, tuning);
+            Close(request,
+                  {{30, 0, true, PALADIN, 20, paladinWay, ClassRoles(PALADIN)},
+                   {31, 0, true, MAGE, 20, 30.0f, ClassRoles(MAGE)}},
+                  now, tuning);
             bool placed = request.state == State::Gathering;
             for (Slot const& slot : request.slots)
                 placed = placed && slot.member == (slot.role == Role::Tank ? 30u : 31u);
@@ -411,25 +447,64 @@ void BestFits()
     // Friendship first, then the shorter way, then the lower guid
     Request request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    Change change = Close(request, {{40, 0, true, MAGE, 20, 1.0f}, {120, 0, true, MAGE, 20, 500.0f}}, now, tuning);
+    Change change = Close(
+        request, {{40, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, {120, 0, true, MAGE, 20, 500.0f, ClassRoles(MAGE)}},
+        now, tuning);
     Check(change.taken == std::vector<uint32_t>{120} && change.passedOver == std::vector<uint32_t>{40},
           "a friend before a nearer stranger");
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    change = Close(request, {{41, 0, true, MAGE, 20, 9.0f}, {42, 0, true, MAGE, 20, 3.0f}}, now, tuning);
+    change = Close(request,
+                   {{41, 0, true, MAGE, 20, 9.0f, ClassRoles(MAGE)}, {42, 0, true, MAGE, 20, 3.0f, ClassRoles(MAGE)}},
+                   now, tuning);
     Check(change.taken == std::vector<uint32_t>{42}, "the shorter way");
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    change = Close(request, {{44, 0, true, MAGE, 20, 3.0f}, {43, 0, true, MAGE, 20, 3.0f}}, now, tuning);
+    change = Close(request,
+                   {{44, 0, true, MAGE, 20, 3.0f, ClassRoles(MAGE)}, {43, 0, true, MAGE, 20, 3.0f, ClassRoles(MAGE)}},
+                   now, tuning);
     Check(change.taken == std::vector<uint32_t>{43}, "the lower guid last");
 
     // A taker that fits no open slot (its level left the band) is refused
     request = MakeRequest({Role::Damage}, 10, 20, steps, now + 100);
     Begin(request, memory, now, tuning);
-    change = Close(request, {{45, 0, true, MAGE, 21, 1.0f}}, now, tuning);
+    change = Close(request, {{45, 0, true, MAGE, 21, 1.0f, ClassRoles(MAGE)}}, now, tuning);
     Check(change.taken.empty() && request.state == State::Ended && request.reason == EndReason::Failed &&
               request.step == Step::Zone,
           "a taker out of band is refused; no step left fails at the last step");
+}
+
+// The slots are matched by the roles the takes' specs fill (Answer::roles), not by class: an arms warrior fits a tank
+// slot by its class only
+void SpecTakes()
+{
+    Tuning const tuning;
+    FailedMemory const memory;
+    uint32_t const now = 1000;
+    uint8_t const steps = Steps({Step::Zone});
+    uint8_t const arms = RoleBit(Role::Damage);
+    uint8_t const protection = RoleBit(Role::Tank);
+
+    // The arms warrior is a friend (guid 100 and up): it ranks first, and still is not seated in the tank slot
+    Request request = MakeRequest({Role::Tank, Role::Damage}, 10, 30, steps, now + 100);
+    Begin(request, memory, now, tuning);
+    Change change = Close(
+        request, {{130, 0, true, WARRIOR, 20, 1.0f, arms}, {31, 0, true, WARRIOR, 20, 30.0f, protection}}, now, tuning);
+    bool placed = request.state == State::Gathering && change.taken.size() == 2;
+    for (Slot const& slot : request.slots)
+        placed = placed && slot.member == (slot.role == Role::Tank ? 31u : 130u);
+    Check(placed, "the tank slot goes to the protection warrior, the damage slot to the arms one");
+
+    request = MakeRequest({Role::Tank}, 10, 30, steps, now + 100);
+    Begin(request, memory, now, tuning);
+    change = Close(request, {{132, 0, true, WARRIOR, 20, 1.0f, arms}}, now, tuning);
+    Check(change.taken.empty() && request.state == State::Ended && request.reason == EndReason::Failed,
+          "an arms warrior's take fills no tank slot");
+
+    request = MakeRequest({Role::Any}, 10, 30, steps, now + 100);
+    Begin(request, memory, now, tuning);
+    change = Close(request, {{133, 0, true, WARRIOR, 20, 1.0f, 0}}, now, tuning);
+    Check(change.taken.empty(), "a take without a spec's role fills nothing");
 }
 
 void RequestMoves()
@@ -446,9 +521,9 @@ void RequestMoves()
     for (uint32_t const guid : {50u, 51u, 52u})
         RecordOffer(request, {guid, 0});
     OffersMade(request);
-    Receive(request, {50, request.serial, true, MAGE, 20, 1.0f}, now + 1);
+    Receive(request, {50, request.serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, now + 1);
     Check(!StepOver(request, now + 1), "a step waits while takes leave slots open and offers are unanswered");
-    Receive(request, {51, request.serial, true, MAGE, 20, 2.0f}, now + 2);
+    Receive(request, {51, request.serial, true, MAGE, 20, 2.0f, ClassRoles(MAGE)}, now + 2);
     Check(StepOver(request, now + 2), "takes that fill every open slot end the step at once");
     Change change = Advance(request, now + 2, tuning);
     Check(change.taken.size() == 2 && request.state == State::Gathering && NextCheck(request) == request.deadline,
@@ -460,7 +535,7 @@ void RequestMoves()
           "a lost member: back to Assembling, sought from the first step");
     Check(!RecordOffer(request, {51, 0}), "one that could not come is not offered again");
     Check(!Lose(request, 99, now + 4, tuning), "a non-member is not lost");
-    Close(request, {{52, 0, true, MAGE, 20, 1.0f}}, now + 5, tuning);
+    Close(request, {{52, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 5, tuning);
     Check(request.state == State::Gathering, "the slot filled again");
     Arrive(request, 52, now + 6);
     Check(request.state == State::Gathering, "not all there without the asker");
@@ -469,7 +544,7 @@ void RequestMoves()
 
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    Close(request, {{53, 0, true, MAGE, 20, 1.0f}}, now + 1, tuning);
+    Close(request, {{53, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 1, tuning);
     Check(request.state == State::Gathering && NextCheck(request) == now + 100, "gathering until the deadline");
     Advance(request, now + 99, tuning);
     Check(request.state == State::Gathering, "live before the deadline");
@@ -479,12 +554,12 @@ void RequestMoves()
 
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    Close(request, {{54, 0, true, MAGE, 20, 1.0f}}, now + 1, tuning);
+    Close(request, {{54, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 1, tuning);
     Check(Lose(request, 54, now + 100, tuning) && request.reason == EndReason::Deadline,
           "a loss at the deadline ends it");
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
-    Close(request, {{55, 0, true, MAGE, 20, 1.0f}}, now + 1, tuning);
+    Close(request, {{55, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 1, tuning);
     Check(!Arrive(request, 55, now + 100) && request.reason == EndReason::Deadline, "no arrival after the deadline");
 
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
@@ -973,13 +1048,19 @@ private:
                 Broken(3, now, "a second offer recorded: " + std::to_string(offer.guid));
             if (!entry || !_rng.Chance(850))
                 continue;
+            // Its spec: one of the roles its class can fill
+            std::vector<uint8_t> specs;
+            for (Role const role : {Role::Tank, Role::Healer, Role::Damage})
+                if (ClassRoles(entry->classId) & RoleBit(role))
+                    specs.push_back(RoleBit(role));
             Answer answer{offer.guid,
                           _request.serial,
                           _rng.Chance(450),
                           entry->classId,
                           _world.gaveLevel[offer.guid],
-                          static_cast<float>(_rng.Below(500))};
-            _gave[offer.guid] = {answer.classId, answer.level};
+                          static_cast<float>(_rng.Below(500)),
+                          specs.empty() ? uint8_t{0} : specs[_rng.Below(static_cast<uint32_t>(specs.size()))]};
+            _gave[offer.guid] = {answer.classId, answer.level, answer.roles};
             _pending.push_back({now + _rng.Below(stepSeconds + 8), answer});
             if (_rng.Chance(100))
                 _pending.push_back({now + _rng.Below(stepSeconds + 8), answer});
@@ -991,14 +1072,16 @@ private:
         {
             uint32_t const stranger = 100 + _rng.Below(60);
             if (!_offerLog.count({_request.serial, stranger}))
-                _pending.push_back({now + _rng.Below(5), {stranger, _request.serial, true, MAGE, 20, 1.0f}});
+                _pending.push_back(
+                    {now + _rng.Below(5), {stranger, _request.serial, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}});
         }
         if (_rng.Chance(300) && !_offerLog.empty())
         {
             auto it = _offerLog.begin();
             std::advance(it, _rng.Below(static_cast<uint32_t>(_offerLog.size())));
             if (it->first != _request.serial)
-                _pending.push_back({now + _rng.Below(5), {it->second, it->first, true, MAGE, 20, 1.0f}});
+                _pending.push_back(
+                    {now + _rng.Below(5), {it->second, it->first, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}});
         }
     }
 
@@ -1014,7 +1097,7 @@ private:
     OfferLog _offerLog;
     std::set<std::pair<uint32_t, uint32_t>> _validTakes;
     std::set<uint32_t> _party;
-    std::map<uint32_t, std::pair<uint8_t, uint8_t>> _gave;
+    std::map<uint32_t, Gave> _gave;
     uint32_t _offeredSerial = 0;
     uint32_t _cityOffersAt = 0;
     State _before = State::Assembling;
@@ -1046,11 +1129,12 @@ void Search()
 int main()
 {
     PurposeMoves();
-    ClassRoles();
+    RolesOfClasses();
     StepOrder();
     CandidatesTable();
     Answers();
     BestFits();
+    SpecTakes();
     RequestMoves();
     Memory();
     Needs();

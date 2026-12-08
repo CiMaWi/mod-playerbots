@@ -71,6 +71,9 @@ struct SimHooks
     std::map<uint32_t, uint8_t> failedStep;
     uint32_t nextGuid = 100000;
     uint32_t withdrawals = 0;
+    std::vector<std::vector<uint32_t>> taken;  // per Taken call
+    bool takenLive = true;                     // every Taken call saw a live request
+    bool loseTaken = false;                    // the join fails: the first taken bot is lost
 
     bool Resuming(uint32_t) const { return false; }
 
@@ -86,6 +89,15 @@ struct SimHooks
         OffersMade(request);
         steps[request.asker].push_back({static_cast<uint8_t>(request.step), made});
         return true;
+    }
+
+    void Taken(Request const& request, std::vector<uint32_t> const& guids)
+    {
+        taken.push_back(guids);
+        takenLive = takenLive && Live(request);
+        if (loseTaken)
+            if (Request* live = desk.Find(request.asker))
+                Lose(*live, guids.front(), now, tuning);
     }
 
     void Withdraw(uint32_t) { ++withdrawals; }
@@ -228,6 +240,109 @@ void Nobody()
 
 // A search: requests of random steps, candidates, holds and deadlines; the purpose's own deadline pass and cancels
 // end some from outside, sometimes twice
+// The step's takes reach the join (Taken) once, at the step's end, only for a live request; a join that fails loses
+// the bot and its slot is sought again
+void Takes()
+{
+    Tuning const tuning = ShortTuning(10);
+    FailedMemory memory;
+    Desk desk;
+    SimHooks hooks(desk, memory, tuning);
+    uint32_t const now = 1000;
+    hooks.now = now;
+    Start start = Start::Invalid;
+    Request const request = MakeRequest(7, "3 d10-20,d10-20", now, 60, memory, tuning, start);
+    desk.Add(request, now);
+    hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 3;
+    LookAt(desk, 7, now, tuning, 2, hooks);
+    Request* live = desk.Find(7);
+    uint32_t const serial = live ? live->serial : 0;
+    uint8_t const damage = RoleBit(Role::Damage);
+    bool const counted = live &&
+                         Receive(*live, {100000, serial, true, 8, 15, 1.0f, damage}, now + 1) == Heard::Counted &&
+                         Receive(*live, {100001, serial, true, 8, 15, 2.0f, damage}, now + 1) == Heard::Counted;
+    Check(counted && hooks.taken.empty(), "takes are only recorded while the step runs");
+    hooks.now = now + 1;
+    LookAt(desk, 7, now + 1, tuning, 2, hooks);
+    live = desk.Find(7);
+    Check(hooks.taken.size() == 1 && hooks.taken[0] == std::vector<uint32_t>{100000, 100001} && hooks.takenLive &&
+              live && live->state == State::Gathering && desk.Holds(),
+          "takes that fill the party end the step early and reach the join once");
+    hooks.now = now + 2;
+    LookAt(desk, 7, now + 2, tuning, 2, hooks);
+    Check(hooks.taken.size() == 1, "no second join for the same takes");
+
+    // A join that fails: the bot is lost, its slot sought again from the first step
+    Desk second;
+    SimHooks failing(second, memory, tuning);
+    failing.now = now;
+    failing.loseTaken = true;
+    second.Add(MakeRequest(8, "34 d10-20", now, 60, memory, tuning, start), now);
+    failing.candidates[8][static_cast<uint8_t>(Step::Earshot)] = 1;
+    failing.candidates[8][static_cast<uint8_t>(Step::Zone)] = 1;
+    LookAt(second, 8, now, tuning, 2, failing);
+    live = second.Find(8);
+    bool const took = live && Receive(*live, {failing.nextGuid - 1, live->serial, true, 8, 15, 1.0f, damage},
+                                      now + 1) == Heard::Counted;
+    failing.now = now + 1;
+    LookAt(second, 8, now + 1, tuning, 2, failing);
+    live = second.Find(8);
+    Check(took && failing.taken.size() == 1 && live && live->state == State::Assembling && OpenSlots(*live) == 1 &&
+              live->step == Step::Earshot && live->lost.size() == 1 && second.Holds(),
+          "a failed join loses the bot: back to Assembling at the first step");
+
+    // At the deadline no take reaches the join
+    Desk third;
+    SimHooks late(third, memory, tuning);
+    late.now = now;
+    third.Add(MakeRequest(9, "3 d10-20", now, 5, memory, tuning, start), now);
+    late.candidates[9][static_cast<uint8_t>(Step::Earshot)] = 1;
+    LookAt(third, 9, now, tuning, 2, late);
+    live = third.Find(9);
+    if (live)
+        Receive(*live, {late.nextGuid - 1, live->serial, true, 8, 15, 1.0f, damage}, now + 1);
+    late.now = now + 5;
+    LookAt(third, 9, now + 5, tuning, 2, late);
+    Check(late.taken.empty() && !third.Find(9) && late.how[9] == EndReason::Deadline, "no join after the deadline");
+}
+
+// A hold (the asker not seen yet) uses none of the step's time: it starts with the offers; the round's asked bots
+// stay asked
+void HoldRestarts()
+{
+    Tuning const tuning = ShortTuning(10);
+    FailedMemory memory;
+    Desk desk;
+    SimHooks hooks(desk, memory, tuning);
+    uint32_t const now = 1000;
+    hooks.now = now;
+    Start start = Start::Invalid;
+    desk.Add(MakeRequest(7, "34 d10-20", now, 120, memory, tuning, start), now);
+    hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+    hooks.candidates[7][static_cast<uint8_t>(Step::Zone)] = 1;
+    hooks.visibleAt[7] = now + 15;
+    Request* live = desk.Find(7);
+    if (live)
+        live->asked.insert(77);
+    LookAt(desk, 7, now, tuning, 2, hooks);
+    live = desk.Find(7);
+    Check(live && live->held && !live->offersMade && live->stepEnds == now + 10, "a hold makes no offers");
+    hooks.now = now + 15;
+    LookAt(desk, 7, now + 15, tuning, 2, hooks);
+    live = desk.Find(7);
+    Check(live && !live->held && live->offersMade && live->step == Step::Earshot && live->stepEnds == now + 25 &&
+              live->asked.count(77) && live->offered.size() == 2 && desk.Holds(),
+          "after a hold the step's time starts with its offers, the asked stay asked");
+    hooks.now = now + 24;
+    LookAt(desk, 7, now + 24, tuning, 2, hooks);
+    live = desk.Find(7);
+    Check(live && live->step == Step::Earshot, "the step waits its full time after the hold");
+    hooks.now = now + 25;
+    LookAt(desk, 7, now + 25, tuning, 2, hooks);
+    live = desk.Find(7);
+    Check(live && live->step == Step::Zone, "then the next step");
+}
+
 void Search()
 {
     std::mt19937 rng(20261208);
@@ -326,6 +441,8 @@ int main()
     Grammar();
     Heap();
     Nobody();
+    Takes();
+    HoldRestarts();
     Search();
     std::cout << "assembly-desk: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

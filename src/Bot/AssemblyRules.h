@@ -83,6 +83,11 @@ constexpr uint8_t CLASS_DEATH_KNIGHT = 6;
 constexpr uint8_t CLASS_SHAMAN = 7;
 constexpr uint8_t CLASS_DRUID = 11;
 
+// A role mask: a bit per role (RoleBit; Any has none). A bot's spec fills one role (PlayerbotAI::IsTank, IsHeal, IsDps
+// by spec), a class may fill several (ClassRoles)
+constexpr uint8_t RoleBit(Role role) { return static_cast<uint8_t>(1u << static_cast<uint8_t>(role)); }
+constexpr uint8_t SPEC_ROLES = RoleBit(Role::Tank) | RoleBit(Role::Healer) | RoleBit(Role::Damage);
+
 struct Tuning
 {
     // Per step (index Step): how long it waits for answers; city's includes the asker's walk to the capital
@@ -118,7 +123,8 @@ struct Answer
     bool take = false;
     uint8_t classId = 0;
     uint8_t level = 0;
-    float way = 0.0f;  // the caller's measure of its way to the meeting place: shorter is better
+    float way = 0.0f;   // the caller's measure of its way to the meeting place: shorter is better
+    uint8_t roles = 0;  // the roles its spec fills (RoleBit): a take fills only a slot of one of them
 };
 
 struct Offered
@@ -129,6 +135,7 @@ struct Offered
     uint8_t classId = 0;
     uint8_t level = 0;
     float way = 0.0f;
+    uint8_t roles = 0;
 };
 
 struct Request
@@ -146,6 +153,7 @@ struct Request
     uint32_t serial = 0;     // counts the step starts
     uint32_t stepEnds = 0;
     bool offersMade = false;  // the step's offers are out (a city step's after the walk)
+    bool held = false;        // the step's offers waited for the asker to be seen: its time starts with them
     bool askerArrived = false;
     std::unordered_map<uint32_t, Offered> offered;  // in this step
     std::unordered_set<uint32_t> asked;             // in this round
@@ -185,37 +193,38 @@ inline Step NextStep(uint8_t steps, Step after)
 
 inline Step FirstStep(uint8_t steps) { return NextStep(steps, Step::None); }
 
-// By class only, as LfgActions assigns roles; the candidate rechecks its spec
-inline bool ClassFits(Role role, uint8_t classId)
+// The roles a class can fill, as LfgActions assigns them. The who data knows only the class, so the offers go by it;
+// a take gives its spec's role (Answer::roles), and the slots are matched by that
+inline uint8_t ClassRoles(uint8_t classId)
 {
     if (!classId || classId == 10 || classId > CLASS_DRUID)
-        return false;
+        return 0;
 
-    switch (role)
-    {
-        case Role::Tank:
-            return classId == CLASS_WARRIOR || classId == CLASS_PALADIN || classId == CLASS_DEATH_KNIGHT ||
-                   classId == CLASS_DRUID;
-        case Role::Healer:
-            return classId == CLASS_PALADIN || classId == CLASS_PRIEST || classId == CLASS_SHAMAN ||
-                   classId == CLASS_DRUID;
-        case Role::Any:
-        case Role::Damage:
-            return true;
-    }
-
-    return false;
+    uint8_t roles = RoleBit(Role::Damage);
+    if (classId == CLASS_WARRIOR || classId == CLASS_PALADIN || classId == CLASS_DEATH_KNIGHT || classId == CLASS_DRUID)
+        roles |= RoleBit(Role::Tank);
+    if (classId == CLASS_PALADIN || classId == CLASS_PRIEST || classId == CLASS_SHAMAN || classId == CLASS_DRUID)
+        roles |= RoleBit(Role::Healer);
+    return roles;
 }
 
-inline bool SlotFits(Slot const& slot, uint8_t classId, uint8_t level)
+// Any takes a bot that fills any role
+inline bool RolesFit(Role role, uint8_t roles)
 {
-    return ClassFits(slot.role, classId) && level >= slot.minLevel && level <= slot.maxLevel;
+    return role == Role::Any ? (roles & SPEC_ROLES) != 0 : (roles & RoleBit(role)) != 0;
 }
 
-inline bool FitsOpenSlot(Request const& request, uint8_t classId, uint8_t level)
+inline bool ClassFits(Role role, uint8_t classId) { return RolesFit(role, ClassRoles(classId)); }
+
+inline bool SlotTakes(Slot const& slot, uint8_t roles, uint8_t level)
+{
+    return RolesFit(slot.role, roles) && level >= slot.minLevel && level <= slot.maxLevel;
+}
+
+inline bool OpenSlotTakes(Request const& request, uint8_t roles, uint8_t level)
 {
     return std::any_of(request.slots.begin(), request.slots.end(),
-                       [&](Slot const& slot) { return !slot.member && SlotFits(slot, classId, level); });
+                       [&](Slot const& slot) { return !slot.member && SlotTakes(slot, roles, level); });
 }
 
 inline size_t OpenSlots(Request const& request)
@@ -316,7 +325,16 @@ inline void StartStep(Request& request, Step step, uint32_t now, Tuning const& t
     ++request.serial;
     request.stepEnds = std::min(now + tuning.stepSeconds[static_cast<uint8_t>(step)], request.deadline);
     request.offersMade = false;
+    request.held = false;
     request.offered.clear();
+}
+
+// The step's offers came after a hold (the asker could not be seen): the hold used none of the step's time, which
+// starts now. The round's asked bots stay asked
+inline void RestartStepTime(Request& request, uint32_t now, Tuning const& tuning)
+{
+    request.held = false;
+    request.stepEnds = std::min(now + tuning.stepSeconds[static_cast<uint8_t>(request.step)], request.deadline);
 }
 
 inline void StartRound(Request& request, uint32_t now, Tuning const& tuning)
@@ -367,8 +385,8 @@ inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, T
 }
 
 // The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
-// slot by class and level. `held(WhoEntry const&)` is the who entry's purpose bit or the caller's fresher check.
-// Guild and earshot read the whole snapshot, once per step start
+// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's purpose bit or the caller's fresher
+// check. Guild and earshot read the whole snapshot, once per step start
 template <typename Held>
 std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
                               FriendList const& friends, Held const& held, Tuning const& tuning)
@@ -386,7 +404,7 @@ std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& a
     auto const consider = [&](Planner::WhoEntry const& entry)
     {
         if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
-            !FitsOpenSlot(request, entry.classId, entry.level) || !seen.insert(entry.guid).second)
+            !OpenSlotTakes(request, ClassRoles(entry.classId), entry.level) || !seen.insert(entry.guid).second)
             return;
 
         auto const it = friendship.find(entry.guid);
@@ -491,6 +509,7 @@ inline Heard Receive(Request& request, Answer const& answer, uint32_t now)
     offered.classId = answer.classId;
     offered.level = answer.level;
     offered.way = std::isnan(answer.way) ? std::numeric_limits<float>::max() : answer.way;
+    offered.roles = answer.roles;
     return Heard::Counted;
 }
 
@@ -501,6 +520,7 @@ struct Taker
     float way = 0.0f;
     uint8_t classId = 0;
     uint8_t level = 0;
+    uint8_t roles = 0;
 };
 
 // Friendship first, then the shorter way, then the lower guid
@@ -513,13 +533,13 @@ inline bool Before(Taker const& a, Taker const& b)
     return a.guid < b.guid;
 }
 
-// The step's takes that fit an open slot, best first
+// The step's takes that fit an open slot by their spec's roles and level, best first
 inline std::vector<Taker> TakersOf(Request const& request)
 {
     std::vector<Taker> takers;
     for (auto const& [guid, offered] : request.offered)
-        if (offered.answered && offered.take && FitsOpenSlot(request, offered.classId, offered.level))
-            takers.push_back({guid, offered.friendship, offered.way, offered.classId, offered.level});
+        if (offered.answered && offered.take && OpenSlotTakes(request, offered.roles, offered.level))
+            takers.push_back({guid, offered.friendship, offered.way, offered.classId, offered.level, offered.roles});
 
     std::sort(takers.begin(), takers.end(), Before);
     return takers;
@@ -530,7 +550,7 @@ inline bool Augment(std::vector<Slot> const& slots, std::vector<Taker> const& ta
 {
     for (size_t slot = 0; slot < slots.size(); ++slot)
     {
-        if (slots[slot].member || visited[slot] || !SlotFits(slots[slot], takers[taker].classId, takers[taker].level))
+        if (slots[slot].member || visited[slot] || !SlotTakes(slots[slot], takers[taker].roles, takers[taker].level))
             continue;
 
         visited[slot] = true;
