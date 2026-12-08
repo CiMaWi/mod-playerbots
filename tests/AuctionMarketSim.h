@@ -938,6 +938,32 @@ private:
         return in;
     }
 
+    // What the seller's chances (AH27) read of the bot: its traits, its need of gold now and its two memories of the
+    // item; the listing's choice drawn once per bot, model second and item
+    AuctionRules::Seller SellerOf(Bot const& bot, std::uint32_t item, std::int64_t now) const
+    {
+        AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(item, LevelKindOf(item));
+        AuctionRules::Seller seller;
+        seller.bot = bot.drawId;
+        seller.listing = Decision(now, item, AuctionRules::DrawSide::Seller);
+        seller.patience = bot.patience;
+        seller.thrift = bot.thrift;
+        seller.thoroughness = bot.thoroughness;
+        seller.weight = WeightOf(bot);
+        seller.longPrice = evidence.typical.unitPrice;
+        seller.shortPrice = evidence.recent.unitPrice;
+        return seller;
+    }
+
+    // What a bot asks at the auctioneer: the rule's ask, with the seller's chances on (AH27) its own
+    AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now) const
+    {
+        AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
+        if (!AuctionRules::SellerChances(_market.config.Imperfect))
+            return AuctionRules::Ask(in, _market.config);
+        return AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config);
+    }
+
     // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while listing it is worth more than what
     // a vendor pays; else it is the vendor's, as white gear always is (AuctionRules::IsWhiteGear)
     bool Stock(Bot const& bot, Lot const& lot, std::int64_t now) const
@@ -996,7 +1022,7 @@ private:
                 remaining.push_back(lot);
                 continue;
             }
-            AuctionRules::AskResult const ask = AuctionRules::Ask(AskOf(bot, lot, true, now), _market.config);
+            AuctionRules::AskResult const ask = AskAt(bot, lot, now);
             bool const lists = lot.units && ask.kind == AuctionRules::AskResult::Kind::List;
             if (!lists || bot.money < ask.deposit)
             {

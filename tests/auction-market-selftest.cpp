@@ -2304,15 +2304,15 @@ void CheckProposal()
             ")");
 }
 
-// The estimate and the memories (AH26) reach the market, each alone: the proposal's balanced market trades with the
-// switch on, the same seed gives the same run, and it is another run than without it
-void CheckEstimateMarket()
+// Each imperfect actors' switch (AH26 on) reaches the market alone: the proposal's balanced market trades with the
+// switch on, the same seed gives the same run, and in one of the seeds it is another run than without it (a habit of
+// a minority can miss all ten sellers of a seed)
+void CheckImperfectMarket()
 {
     using namespace MarketStates;
-    std::uint64_t const off = Digest(Sim(StateOf("balanced-flush", 1, PROPOSAL)).Run());
-    for (auto const& [word, on] : {std::pair{std::string("estimate"), &AuctionImperfection::Estimate},
-                                   std::pair{std::string("memories"), &AuctionImperfection::Memories}})
+    for (auto const& [name, on] : IMPERFECTIONS)
     {
+        std::string const word(name);
         Arm arm = PROPOSAL;
         arm.imperfect.*on = true;
         MarketSim::Market const market = StateOf("balanced-flush", 1, arm);
@@ -2320,7 +2320,18 @@ void CheckEstimateMarket()
         CheckClean(first, word + ", balanced-flush");
         Check(first.Total().sales > 0 && Digest(first) == Digest(Sim(market).Run()),
               word + ": the market trades and the same seed gives the same run");
-        Check(Digest(first) != off, word + ": control: the switch off gives another run");
+        std::uint32_t reached = 0;
+        for (std::uint32_t const seed : SEEDS)
+        {
+            std::uint64_t const with =
+                seed == SEEDS.front() ? Digest(first) : Digest(Sim(StateOf("balanced-flush", seed, arm)).Run());
+            if (with != Digest(Sim(StateOf("balanced-flush", seed, PROPOSAL)).Run()))
+            {
+                reached = seed;
+                break;
+            }
+        }
+        Check(reached != 0, word + ": control: the switch off gives another run in one of the seeds");
     }
 }
 
@@ -2833,7 +2844,7 @@ int main(int argc, char** argv)
         RunPreset(repo, "cold-start", 0.0, 1, false);
         CheckStates();
         CheckProposal();
-        CheckEstimateMarket();
+        CheckImperfectMarket();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);

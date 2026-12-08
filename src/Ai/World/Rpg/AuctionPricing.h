@@ -870,40 +870,57 @@ inline std::uint64_t TopAsk(std::uint64_t belief, AuctionConfig const& config)
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
 }
 
-// The queue rule's ask: the belief, lowered under the lots ahead that do not sell before the listing ends; a step
-// above it (the start bid at it) only on an empty shelf. Lots that sell in time are no shortage, so they never lift the
-// ask. Away from the auctioneer (no shelf, R1) the lot asks its belief at the length its sales give
-inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config)
+// What the queue rule reads of a lot before it decides the ask: the lots it would stand behind, the house's sales an
+// hour, the market's state, the length the state lists for and the belief
+struct QueueView
 {
-    Queue const queue = QueueOf(in.shelf, in.houseId);
-    double const rate = QueueRate(in.itemRecord, in.kindRecord, config);
-    auto const expected = [&](std::uint32_t hours) { return rate * RunningHours(in.fees, config, hours); };
-    AskResult result;
-    result.state = config.StateBy == AuctionStateBy::ItemClass
-                       ? ClassState(in.itemClass)
-                       : QueueState(queue.Standing(), expected(LISTING_HOURS[0]), expected(LISTING_HOURS[1]));
-    result.hours = StateHours(result.state);
+    Queue queue;
+    double rate{0.0};
+    ListingState state{ListingState::None};
+    std::uint32_t hours{0};
+    std::uint64_t belief{0};
+};
+
+// The lots the house is expected to sell while a listing of `hours` runs
+inline double ExpectedSales(QueueView const& view, AskInput const& in, AuctionConfig const& config, std::uint32_t hours)
+{
+    return view.rate * RunningHours(in.fees, config, hours);
+}
+
+inline QueueView ViewQueue(AskInput const& in, AuctionConfig const& config)
+{
+    QueueView view;
+    view.queue = QueueOf(in.shelf, in.houseId);
+    view.rate = QueueRate(in.itemRecord, in.kindRecord, config);
+    view.state = config.StateBy == AuctionStateBy::ItemClass
+                     ? ClassState(in.itemClass)
+                     : QueueState(view.queue.Standing(), ExpectedSales(view, in, config, LISTING_HOURS[0]),
+                                  ExpectedSales(view, in, config, LISTING_HOURS[1]));
+    view.hours = StateHours(view.state);
+    view.belief = BeliefAsk(in, config);
+    return view;
+}
+
+// The terms of a queue-rule listing at a decided ask and length: its chance behind the lots ahead at that price, the
+// floor at that chance, deposit, cut and expected value, the start bid the belief within the floor and the ask. It
+// lists unless the ask lies under the floor or the item expired more often than the relist limit
+inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, QueueView const& view, std::uint64_t ask,
+                            std::uint32_t hours)
+{
     std::uint32_t const units = Units(in.count);
-    std::uint64_t const belief = BeliefAsk(in, config);
-    std::uint64_t ask = belief;
-    if (in.shelf)
-    {
-        std::int64_t const ahead = LotsAheadAtEvenOdds(expected(result.hours), queue.Standing());
-        std::uint64_t const unit = queue.Price(static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0)));
-        if (!queue.Standing())
-            ask = TopAsk(belief, config);
-        else if (unit != QUEUE_OPEN)
-            ask = std::min(belief, std::min(unit, MAX_LOT_PRICE) * units);
-    }
+    AskResult result;
+    result.state = view.state;
+    result.hours = hours;
     result.ask = std::min(ask, MAX_LOT_PRICE);
-    result.p = QueueChance(queue.Ahead((result.ask + units / 2) / units), expected(result.hours));
+    result.p = QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, hours));
     std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
     result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
     result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
     result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
     result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
-    result.startBid = std::min(std::max(std::min(belief, result.ask), lowest), std::max<std::uint64_t>(result.ask, 1));
+    result.startBid =
+        std::min(std::max(std::min(view.belief, result.ask), lowest), std::max<std::uint64_t>(result.ask, 1));
     if (result.floor == NEVER_LISTS || result.ask < result.floor)
         return result;
     if (in.expiredSteps > config.RelistLimit)
@@ -914,6 +931,26 @@ inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config)
     result.kind = AskResult::Kind::List;
     result.reason = in.expiredSteps ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
     return result;
+}
+
+// The queue rule's ask: the belief, lowered under the lots ahead that do not sell before the listing ends; a step
+// above it (the start bid at it) only on an empty shelf. Lots that sell in time are no shortage, so they never lift the
+// ask. Away from the auctioneer (no shelf, R1) the lot asks its belief at the length its sales give
+inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config)
+{
+    QueueView const view = ViewQueue(in, config);
+    std::uint64_t ask = view.belief;
+    if (in.shelf)
+    {
+        std::int64_t const ahead =
+            LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), view.queue.Standing());
+        std::uint64_t const unit = view.queue.Price(static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0)));
+        if (!view.queue.Standing())
+            ask = TopAsk(view.belief, config);
+        else if (unit != QUEUE_OPEN)
+            ask = std::min(view.belief, std::min(unit, MAX_LOT_PRICE) * Units(in.count));
+    }
+    return QueueTerms(in, config, view, ask, view.hours);
 }
 
 // ---- the queue rule's buyer, draw and resale (AH10) ----
