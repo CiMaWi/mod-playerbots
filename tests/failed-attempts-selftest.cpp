@@ -128,8 +128,9 @@ Failure On(Leg leg, bool airLink = false)
 enum class Expect
 {
     None,
-    Goal,  // a place at the goal
-    Spot,  // a place at the bot's spot, refusing a start
+    Goal,   // a place at the goal
+    Spot,   // a place at the bot's spot, refusing a start
+    Start,  // the bot's spot where no route starts (no_start), refusing a route's start there
     Link,
     Walk,
     Fly,
@@ -152,6 +153,8 @@ Expect Classify(std::optional<Key> const& key)
             return key->fromNode == NODE_A && key->toNode == NODE_B ? Expect::Link : Expect::Wrong;
         case Kind::Walk:
             return Same(key->from, WALK_FROM) && Same(key->to, WALK_TO) ? Expect::Walk : Expect::Wrong;
+        case Kind::Start:
+            return key->spot && Same(key->from, SPOT) ? Expect::Start : Expect::Wrong;
         case Kind::Way:
             return key->way == Way::Flying        ? Expect::Fly
                    : key->way == Way::Hearthstone ? Expect::Hearth
@@ -187,7 +190,7 @@ constexpr Case CASES[] = {
     {"abort:no_route", Leg::Fly, false, Expect::Goal},
     {"off_mesh", Leg::LocalPiece, false, Expect::Spot},
     {"off_mesh", Leg::Fly, false, Expect::Spot},
-    {"no_start", Leg::None, false, Expect::Spot},  // PA160: a route's start that reached no node: the bot's spot
+    {"no_start", Leg::None, false, Expect::Start},  // PA160: a route's start that reached no node: the bot's spot
     {"death", Leg::GraphWalk, false, Expect::Link},
     {"death", Leg::OffGraphWalk, false, Expect::Walk},
     {"death", Leg::Ride, false, Expect::None},
@@ -353,6 +356,35 @@ void StartRefusals(Counts& counts)
     counts.Check(first == Noted::Added && FailedAttempts::RefusesStartAt<R>(record, SPOT, MINUTE) &&
                      FailedAttempts::IsPlaceRefused<R>(record, GOAL, MINUTE).empty(),
                  "start refused: booked on the bot's spot (no start there), not on its goal");
+
+    // The PA160 fix round: the entry says only that no route starts at the spot. It refuses a start that asks a route
+    // (a trip; a pick beyond the local walk) and nothing the local mesh carries (a walk in the local range, an
+    // approach, a visit in reach), and no goal near the spot; an off_mesh end there is an entry of its own, which
+    // refuses every start as before
+    constexpr float LOCAL = 70.0f;  // GoTo::LOCAL_RANGE_YARDS, a picker's local walk
+    SightPoint const near = At(SPOT.X + 30.0f, SPOT.Y);
+    SightPoint const far = At(SPOT.X + 100.0f, SPOT.Y);
+    counts.Check(FailedAttempts::StartRefusedBy<R>(record, SPOT, MINUTE, true) == "no_start" &&
+                     FailedAttempts::StartRefusedBy<R>(record, SPOT, MINUTE, false).empty(),
+                 "start refused: a trip's start, not a walk the local mesh carries");
+    counts.Check(FailedAttempts::IsPlaceRefused<R>(record, SPOT, MINUTE).empty() &&
+                     FailedAttempts::IsPlaceRefused<R>(record, At(SPOT.X + 5.0f, SPOT.Y), MINUTE).empty(),
+                 "start refused: no goal near the spot (an object in reach stays a place to walk to)");
+    std::vector<SightPoint> picks = {near, far, At(SPOT.X, SPOT.Y, 1)};
+    FailedAttempts::KeepOffered<R>(
+        record, picks, SPOT, MINUTE, [](SightPoint const& place) { return std::optional<SightPoint>(place); }, LOCAL);
+    counts.Check(picks.size() == 1 && Same(picks[0], near) &&
+                     FailedAttempts::Offered<R>(record, near, SPOT, MINUTE, LOCAL) &&
+                     !FailedAttempts::Offered<R>(record, far, SPOT, MINUTE, LOCAL),
+                 "start refused: a pick within the local walk is offered, one beyond it or on another map is not");
+    std::optional<Noted> const offMesh =
+        FailedAttempts::NoteFailure<R>(record, "off_mesh", On(Leg::LocalPiece), MINUTE, BASE);
+    counts.Check(offMesh == Noted::Added &&
+                     FailedAttempts::StartRefusedBy<R>(record, SPOT, MINUTE, false) == "off_mesh" &&
+                     !FailedAttempts::Offered<R>(record, near, SPOT, MINUTE, LOCAL),
+                 "start refused: an off_mesh end at the spot is its own entry and refuses every start");
+    record = Record{};
+    FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 0, BASE);
     counts.Check(first && !R::RescuesStart(*first, true, false), "start refused: no rescue at the first refusal");
     std::optional<Noted> const live = FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), MINUTE, BASE);
     counts.Check(live == Noted::AlreadyLive && !R::RescuesStart(*live, true, false),
@@ -483,14 +515,14 @@ void Table(Counts& counts)
         tripWords = tripWords && FailedAttempts::FindCause(word);
     counts.Check(tripWords, "table: a row for every trip end");
 
-    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the four GoTo never sees (a
-    // trip refused at its start ends no_route for GoTo; no_start is only the record's word, PA160)
+    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the three GoTo never sees
+    // (no_start is GoTo's word too since the PA160 fix round: the trip's ask refused where no route starts)
     bool goTo = true;
     for (GoTo::CauseRow const& row : GoTo::CAUSES)
         goTo = goTo && FailedAttempts::FindCause(row.word);
     for (CauseRow const& row : FailedAttempts::CAUSES)
-        goTo = goTo && (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" ||
-                        row.word == "inn_no_walk" || row.word == "no_start");
+        goTo = goTo &&
+               (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
 
     // An end from outside, a service or the bot's own mishap writes nothing
@@ -989,7 +1021,38 @@ struct BookOffMesh : Rules
 
 struct AnyPlaceRefusesStart : Rules
 {
-    static bool RefusesStart(Key const&) { return true; }
+    static bool RefusesStart(Key const&, bool) { return true; }
+};
+
+// The PA160 fix round's mutants: a no_start entry refusing every start (the visit in reach ended unreached), one that
+// is a place (a goal near the spot refused), a spot entry refusing only a route's start, and a pick's distance read
+// wrong either way
+struct NoStartRefusesEveryStart : Rules
+{
+    static bool RefusesStart(Key const& key, bool) { return key.spot; }
+};
+
+struct NoStartIsPlace : Rules
+{
+    static std::optional<Key> KeyFor(Target target, Failure const& failure)
+    {
+        return Rules::KeyFor(target == Target::Start ? Target::Spot : target, failure);
+    }
+};
+
+struct SpotRefusesOnlyRoutes : Rules
+{
+    static bool RefusesStart(Key const& key, bool asksRoute) { return key.spot && asksRoute; }
+};
+
+struct PickAlwaysAsksRoute : Rules
+{
+    static bool AsksRoute(SightPoint const&, SightPoint const&, float) { return true; }
+};
+
+struct PickNeverAsksRoute : Rules
+{
+    static bool AsksRoute(SightPoint const&, SightPoint const&, float) { return false; }
 };
 
 struct ResetKeeps : Rules
@@ -1104,6 +1167,11 @@ int main()
         {"mutant killed: the stuck book takes any leg", Suite<BookAnyLeg>},
         {"mutant killed: the stuck book takes a bot off the mesh", Suite<BookOffMesh>},
         {"mutant killed: any place refuses a start", Suite<AnyPlaceRefusesStart>},
+        {"mutant killed: a no_start entry refuses every start", Suite<NoStartRefusesEveryStart>},
+        {"mutant killed: a no_start entry is a place", Suite<NoStartIsPlace>},
+        {"mutant killed: a spot entry refuses only a route's start", Suite<SpotRefusesOnlyRoutes>},
+        {"mutant killed: every pick asks a route", Suite<PickAlwaysAsksRoute>},
+        {"mutant killed: no pick asks a route", Suite<PickNeverAsksRoute>},
         {"mutant killed: the reset keeps the entries", Suite<ResetKeeps>},
         {"mutant killed: the pick ignores the record", Suite<PickIgnoresRecord>},
         {"mutant killed: the pick ignores a refused spot", Suite<PickIgnoresSpot>},

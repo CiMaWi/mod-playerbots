@@ -363,6 +363,9 @@ inline Refusals RefusalsOf(Request const& request)
                 else if (!key.spot)
                     refusals.places.push_back(RefusedPoint(key.from));
                 break;
+            case FailedAttempts::Kind::Start:
+                // No route starts at the bot's spot (no_start): the start search's own answer, nothing to refuse
+                break;
             case FailedAttempts::Kind::Way:
                 switch (key.way)
                 {

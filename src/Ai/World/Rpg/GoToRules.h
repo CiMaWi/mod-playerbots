@@ -213,6 +213,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
+    {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
     {"no_answer", StatusEnd::Outcome::Abandoned},
     {"no_service", StatusEnd::Outcome::Abandoned},
@@ -281,6 +282,9 @@ struct Facts
     std::uint32_t moveStamp{0};    // the caller's stamp of the bot's last move: it changes when the bot's motion is no
                                    // longer the local order GoTo gave (another action moved it, the motion ended)
     bool tripAllowed{true};        // false: an approach (WT64g), whose place not carried is Failed NOT_CARRIED, no trip
+    // A live entry that refuses only a start asking a route where the bot stands (no_start, pathing PA160): the trip's
+    // ask fails with its cause word; what the local mesh carries goes on
+    char const* routeRefused{nullptr};
 };
 
 // The holder's GoTo memory: in its status data, fresh with each status
@@ -401,6 +405,16 @@ Decision Decide(Facts const& facts, State& state, TakeEnd&& takeEnd, Judge&& jud
         decision.answer = Answer::Failed;
         decision.outcome = OutcomeOf(NO_SECOND_TRIP);
         decision.word = NO_SECOND_TRIP;
+        return decision;
+    }
+    if (facts.routeRefused)
+    {
+        // Step 2 for a trip (pathing PA160): where no route starts, the ask is Failed with the entry's cause and no
+        // request; a walk the mesh carries within the local range, an approach and a place in reach went on above
+        decision.step = Step::Refused;
+        decision.answer = Answer::Failed;
+        decision.outcome = OutcomeOf(facts.routeRefused);
+        decision.word = facts.routeRefused;
         return decision;
     }
     decision.askTrip = true;

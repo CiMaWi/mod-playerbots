@@ -195,6 +195,15 @@ void Approaches(DecideFn decide, CarriedFn carried, Counts& c)
     }
     {
         Bot bot;
+        bot.carried = carried(NORMAL, 3.0f, 0.5f, REACH);
+        Facts noStart = approach(7.0f);
+        noStart.routeRefused = "no_start";
+        Decision const d = decide(noStart, bot);
+        c.Check(d.step == Step::Local && d.answer == Answer::Going && d.orderLocal,
+                "approach: where no route starts (no_start, PA160) the stand point is still ordered");
+    }
+    {
+        Bot bot;
         Facts refused = approach(30.0f);
         refused.refused = "no_path";
         Decision const d = decide(refused, bot);
@@ -283,6 +292,35 @@ void Suite(DecideFn decide, CarriedFn carried, Counts& c)
                 "3: an unread failed end is Failed with its word, before the local piece (no query)");
         Decision const again = decide(Near(20.0f), bot);
         c.Check(again.step == Step::Local && again.orderLocal, "3: an end is read once: the next tick walks on");
+    }
+
+    // Step 2 for a trip (pathing PA160 fix round): an entry that refuses only a start asking a route (no_start) leaves
+    // a place in reach There and a carried local piece walked; the trip's ask, beyond the local range or for a near
+    // place the mesh does not carry, is Failed with its word, no request and no move
+    {
+        auto const noStart = [](float yards)
+        {
+            Facts facts = Near(yards);
+            facts.routeRefused = "no_start";
+            return facts;
+        };
+        Bot inReach;
+        c.Check(decide(noStart(3.0f), inReach).step == Step::There,
+                "2: where no route starts, a place in reach is There");
+        Bot local;
+        Decision const walked = decide(noStart(20.0f), local);
+        c.Check(walked.step == Step::Local && walked.orderLocal && !walked.askTrip,
+                "2: where no route starts, a carried local piece is walked");
+        Bot far;
+        Decision const trip = decide(noStart(GoTo::LOCAL_RANGE_YARDS + 10.0f), far);
+        c.Check(trip.step == Step::Refused && trip.answer == Answer::Failed && Word(trip, "no_start") &&
+                    trip.outcome == Outcome::Abandoned && NoMove(trip) && !far.state.tripAsked && far.judgeCalls == 0,
+                "2: where no route starts, the trip's ask fails no_start: no request, no move, no query");
+        Bot uncarried;
+        uncarried.carried = false;
+        Decision const near = decide(noStart(20.0f), uncarried);
+        c.Check(near.step == Step::Refused && Word(near, "no_start") && NoMove(near) && !uncarried.state.tripAsked,
+                "2: where no route starts, a near place the mesh does not carry asks no trip");
     }
 
     // Step 3: an arrived end is There, once; an end another status held is not this holder's
@@ -651,6 +689,23 @@ Decision QueryEveryTick(Facts const& facts, Bot& bot)
     return Real(facts, bot);
 }
 
+// The PA160 fix round's two: a refusal of a route's start read as one of every start (an approach in reach ended
+// unreached), and none read at all (the trip asked where no route starts)
+Decision RouteRefusalFirst(Facts const& facts, Bot& bot)
+{
+    Facts early = facts;
+    if (!early.refused)
+        early.refused = early.routeRefused;
+    return Real(early, bot);
+}
+
+Decision RouteRefusalIgnored(Facts const& facts, Bot& bot)
+{
+    Facts asked = facts;
+    asked.routeRefused = nullptr;
+    return Real(asked, bot);
+}
+
 // An approach that asks a trip where its stand point is not carried
 Decision ApproachAsksTrip(Facts const& facts, Bot& bot)
 {
@@ -1006,6 +1061,8 @@ int main()
         {"mutant killed: a near place not carried still orders a move", NotCarriedMoves, GoTo::Carried},
         {"mutant killed: the path query asked on every tick", QueryEveryTick, GoTo::Carried},
         {"mutant killed: an approach point not carried still ordered (a trip asked)", ApproachAsksTrip, GoTo::Carried},
+        {"mutant killed: where no route starts, every start refused", RouteRefusalFirst, GoTo::Carried},
+        {"mutant killed: where no route starts, a trip still asked", RouteRefusalIgnored, GoTo::Carried},
         {"mutant killed: an arrival holds wherever the bot has gone", ArrivalHoldsAnywhere, GoTo::Carried},
         {"mutant killed: an arrival judged by the place alone (a far one asks trip after trip)", ArrivalByPlaceAlone,
          GoTo::Carried},
