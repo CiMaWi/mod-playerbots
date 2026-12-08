@@ -5,7 +5,7 @@
  */
 
 #include "PriestAiObjectContext.h"
-#include "DiscPriestStrategy.h"
+#include "DiscTable.h"
 #include "GenericPriestStrategy.h"
 #include "HolyDpsTable.h"
 #include "HolyHealTable.h"
@@ -16,6 +16,7 @@
 #include "PriestTriggers.h"
 #include "PullStrategy.h"
 #include "ShadowPriestStrategy.h"
+#include "ShadowTable.h"
 #include "SpecTableStrategy.h"
 #include "TacticInterruptTrigger.h"
 
@@ -66,8 +67,8 @@ public:
     }
 
 private:
-    static Strategy* disc(PlayerbotAI* botAI) { return new DiscPriestStrategy(botAI); }
-    static Strategy* shadow(PlayerbotAI* botAI) { return new ShadowPriestStrategy(botAI); }
+    static Strategy* disc(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::DiscTable.View()); }
+    static Strategy* shadow(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::ShadowTable.View()); }
     static Strategy* holy_dps(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::HolyDpsTable.View()); }
     static Strategy* holy_heal(PlayerbotAI* botAI)
     {

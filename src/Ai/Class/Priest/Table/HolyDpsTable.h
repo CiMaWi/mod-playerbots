@@ -28,7 +28,7 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     spec::Heal("lesser heal on party", HealthTier::Low).Requires(NotKnows("heal")),
     spec::Heal("renew on party", HealthTier::Medium),
     // Rotation
-    RotationRows,
+    RotationRows, ManaRows,
     // option "shadow aoe"
     spec::Spender("cancel channel").When(spec::Trigger("mind sear channel check")).Option("shadow aoe"),
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),

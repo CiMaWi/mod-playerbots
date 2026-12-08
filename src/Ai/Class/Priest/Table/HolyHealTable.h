@@ -51,17 +51,9 @@ inline constexpr auto HolyHealRows = spec::Rows(
     spec::Heal("renew on party", HealthTier::AlmostFull),
     spec::Heal("prayer of mending on party", HealthTier::AlmostFull),
     // Rotation
-    RotationRows,
-    // option "healer dps": damage while nobody needs a heal; Mind Blast above Smite (PRIEST-12)
-    spec::Aoe("mind sear", spec::Centre::Target, 3).When(spec::Trigger("healer should attack")).Option("healer dps"),
-    spec::Renewal("shadow word: pain", spec::Subject::TargetMine)
-        .When(spec::Trigger("healer should attack"))
-        .Option("healer dps"),
-    spec::Renewal("holy fire", spec::Subject::TargetMine)
-        .When(spec::Trigger("healer should attack"))
-        .Option("healer dps"),
-    spec::Spender("mind blast").When(spec::Trigger("healer should attack")).Option("healer dps"),
-    spec::Spender("smite").When(spec::Trigger("healer should attack")).Option("healer dps"),
+    RotationRows, ManaRows,
+    // option "healer dps"
+    HealerDpsRows,
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 

@@ -12,9 +12,13 @@
 
 namespace
 {
-// The Holy tables play these rows themselves (rows with the strategy's name as option): the strategy stays on the
-// combat engine and carries no nodes there for a Holy priest
-bool PlaysFromTable(PlayerbotAI* botAI) { return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == PRIEST_TAB_HOLY; }
+// The priest tables play these rows themselves (rows with the strategy's name as option): the strategy stays on the
+// combat engine and carries no nodes there for a priest
+bool PlaysFromTable(PlayerbotAI* botAI)
+{
+    uint8 const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == PRIEST_TAB_HOLY || tab == PRIEST_TAB_DISCIPLINE || tab == PRIEST_TAB_SHADOW;
+}
 }  // namespace
 
 GenericPriestStrategy::GenericPriestStrategy(PlayerbotAI* botAI) : RangedCombatStrategy(botAI)
