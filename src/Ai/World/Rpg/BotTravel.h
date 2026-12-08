@@ -112,6 +112,9 @@ public:
     // The ground bound's memory (pathing PA31, GroundRules.h): its way down under way, its last floor read and its
     // last `none` spot
     Ground::Memo& GroundMemo() { return ground; }
+    // The last target whose fight approach or line-of-sight search the search bound ended and the core told
+    // (PathGenerator::SetCaller, pathing PA158): the bot asks again each tick, the row is told once per target
+    ObjectGuid& BoundToldTarget() { return boundToldTarget; }
 
 private:
     friend class LootObjectStack;  // the one writer of activeLootInteraction and completedLootInteractions
@@ -138,6 +141,7 @@ private:
     TravelLegs::Stranded strandedRider;                            // StrandedRider
     FailedAttempts::Record failures;                               // the record of failed attempts (NoteFailure)
     Ground::Memo ground;                                           // the ground bound's memory (GroundMemo)
+    ObjectGuid boundToldTarget;                                    // BoundToldTarget
 };
 
 #endif

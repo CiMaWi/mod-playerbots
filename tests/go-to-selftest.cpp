@@ -937,6 +937,10 @@ void Bounds(Counts& c)
 {
     c.Check(GoTo::ApproachBound(10.0f) == GoTo::APPROACH_FLOOR_YARDS && GoTo::ApproachBound(50.0f) == 200.0f,
             "bound: the floor near, four times the straight line beyond it");
+    bool sameBound = true;
+    for (float straight = 0.0f; straight <= 1000.0f; straight += 12.5f)
+        sameBound = sameBound && GoTo::ApproachBound(straight) == Acore::CornerPath::CostBound(straight);
+    c.Check(sameBound, "PA158: the approach's bound is the core's search bound (SearchBound.h)");
     TravelWalk::StepAnswer answer;
     answer.result = true;
     answer.type = NORMAL;

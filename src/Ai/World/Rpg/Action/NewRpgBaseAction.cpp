@@ -244,7 +244,11 @@ WorldTravel::StuckCause NewRpgBaseAction::ClassifyGiveUp(WorldPosition const& de
     if (!input.OtherMap && !input.OnTransport && !input.FallingOrSwimming && !input.StartOffMesh &&
         !input.NearDoorOrElevator)
     {
+        // The approach's bound (pathing PA158): only why the bot gave up is asked, so a way too dear for it reads as
+        // no path (its TOO_LONG answer carries PATHFIND_NOPATH)
         PathGenerator path(bot);
+        path.SetCaller(Acore::CornerPath::Caller::StuckCheck);
+        path.SetPathCostLimit(::GoTo::ApproachBound(bot->GetExactDist2d(dest.GetPositionX(), dest.GetPositionY())));
         path.CalculatePath(dest.GetPositionX(), dest.GetPositionY(), dest.GetPositionZ());
         PathType const type = path.GetPathType();
         input.PathComputed = true;
