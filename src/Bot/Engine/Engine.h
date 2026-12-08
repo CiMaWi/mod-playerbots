@@ -62,7 +62,7 @@ private:
 class Engine : public PlayerbotAIAware
 {
 public:
-    Engine(PlayerbotAI* botAI, AiObjectContext* factory);
+    Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state);
 
     virtual void Init();
     void addStrategy(std::string const name, bool init = true);
@@ -119,6 +119,7 @@ protected:
     std::vector<TriggerNode*> triggers;
     std::vector<Multiplier*> multipliers;
     AiObjectContext* aiObjectContext;
+    BotState const state;
     std::map<std::string, Strategy*> strategies;
     float lastRelevance;
     std::string lastAction;

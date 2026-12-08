@@ -75,7 +75,8 @@ HeldTrip* FollowerIdleTrip(PlayerbotAI* botAI)
 }
 }  // namespace
 
-Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory) : PlayerbotAIAware(botAI), aiObjectContext(factory)
+Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state)
+    : PlayerbotAIAware(botAI), aiObjectContext(factory), state(state)
 {
     lastRelevance = 0.0f;
     testMode = false;
@@ -187,6 +188,7 @@ void Engine::Init()
         Strategy* strategy = i->second;
         strategyTypeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
+        strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
         for (auto &iter : strategy->actionNodeFactories.creators)

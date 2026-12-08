@@ -676,6 +676,10 @@ inline constexpr spec::Table HealerTwice{"holy", spec::Role::Healer, 1u, Unsteal
                                          spec::Also(spec::SecondRole(spec::Role::Healer))};
 inline constexpr spec::Table TankAlsoMelee{"prot", spec::Role::Tank, 1u, Unstealth,
                                            spec::Also(spec::SecondRole(spec::Role::Melee))};
+inline constexpr spec::Table RangedAlsoHealer{"ele", spec::Role::Ranged, 1u, Unstealth,
+                                              spec::Also(spec::SecondRole(spec::Role::Healer))};
+inline constexpr spec::Table RangedAlsoMelee{"fire", spec::Role::Ranged, 1u, Unstealth,
+                                             spec::Also(spec::SecondRole(spec::Role::Melee))};
 
 std::string RoleNodeText(spec::TableView const& table)
 {
@@ -695,18 +699,21 @@ void TestRoleNodes()
 {
     Check(RoleNodeText(spec::TableView{"m", spec::Role::Melee}) == "reach melee" &&
               RoleNodeText(spec::TableView{"h", spec::Role::Healer}) == "reach heal,flee" &&
-              RoleNodeText(spec::TableView{"r", spec::Role::Ranged}).empty() &&
+              RoleNodeText(spec::TableView{"r", spec::Role::Ranged}) == "flee" &&
               RoleNodeText(spec::TableView{"t", spec::Role::Tank}) == "reach melee",
           "a table without extra roles emits its own role's nodes; a tank's is the melee's");
     Check(RoleNodeText(OffhealTable.View()) == "reach melee,reach heal",
           "the offheal table emits the melee's node and the healer's reach node");
     Check(RoleNodeText(CatTable.View()) == "reach melee,reach heal@offheal" &&
-              RoleNodeText(FireTable.View()) == "reach melee@firestarter",
+              RoleNodeText(FireTable.View()) == "flee,reach melee@firestarter",
           "an option's reach node carries the option");
     Check(RoleNodeText(HealerTwice.View()) == "reach heal,flee",
           "an extra role the table's own role gives adds nothing");
     Check(RoleNodeText(TankAlsoMelee.View()) == "reach melee",
           "a tank table with the melee as second role emits its node once");
+    Check(RoleNodeText(RangedAlsoHealer.View()) == "flee,reach heal" &&
+              RoleNodeText(RangedAlsoMelee.View()) == "flee,reach melee",
+          "a ranged table with a second role emits the flee once and that role's reach node");
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");

@@ -730,14 +730,14 @@ struct RoleNodeEntry
     std::string_view option;
 };
 
-// The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee), then each extra
-// role's reach node that its own role does not already give
+// The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
+// then each extra role's reach node that its own role does not already give
 inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
 {
     std::vector<RoleNodeEntry> nodes;
     if (RoleNode own{}; ReachNodeOf(table.role, own))
         nodes.push_back({own, {}});
-    if (table.role == Role::Healer)
+    if (table.role == Role::Healer || table.role == Role::Ranged)
         nodes.push_back({RoleNode::Flee, {}});
     for (size_t e = 0; e < table.extraCount; ++e)
     {

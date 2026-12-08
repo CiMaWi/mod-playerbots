@@ -13,7 +13,7 @@
 namespace
 {
 // The Holy tables play these rows themselves (rows with the strategy's name as option): the strategy stays on the
-// engine and carries no nodes for a Holy priest
+// combat engine and carries no nodes there for a Holy priest
 bool PlaysFromTable(PlayerbotAI* botAI) { return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == PRIEST_TAB_HOLY; }
 }  // namespace
 
@@ -57,7 +57,8 @@ PriestCureStrategy::PriestCureStrategy(PlayerbotAI* botAI) : Strategy(botAI)
 
 void PriestCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    if (PlaysFromTable(botAI))
+    // The tables' rows run in combat only: the factory gives the non-combat engine "cure" too, and it cures there
+    if (builtFor == BOT_STATE_COMBAT && PlaysFromTable(botAI))
         return;
 
     triggers.push_back(

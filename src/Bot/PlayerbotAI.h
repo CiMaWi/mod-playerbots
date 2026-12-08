@@ -37,6 +37,7 @@
 #include "QuestStatTypes.h"
 #include "RpgMemos.h"
 #include "SpellAuras.h"
+#include "Strategy.h"
 #include "TacticIds.h"
 #include "Util.h"
 #include "WorldPacket.h"
@@ -94,16 +95,6 @@ struct Store;
 }
 
 enum StrategyType : uint32;
-
-enum BotState
-{
-    BOT_STATE_COMBAT = 0,
-    BOT_STATE_NON_COMBAT = 1,
-    BOT_STATE_DEAD = 2,
-    BOT_STATE_REACTION = 3,
-
-    BOT_STATE_MAX
-};
 
 bool IsRealPlayer(Player* player);
 // A client's player, or the headless test player (no PlayerbotAI); never a bot
