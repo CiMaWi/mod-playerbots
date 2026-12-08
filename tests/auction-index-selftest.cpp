@@ -8,6 +8,7 @@
 // sales, expiries, cancels; stacks of different counts) against the expected offers, unit prices, medians and counts.
 // A seeded search over hook streams checks the invariants against a plain model. Exit code 1 on a failed check.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1071,6 +1072,97 @@ void CheckSuffix()
     Snapshot const again = Take(book);
     Check(idOf(again, 60) == -7 && idOf(again, 61) == 1203, "suffix: the same auction added again replaces its id");
 }
+// The two memories (AH26): after a price step the short memory follows it and the long one lags; without a step both
+// read the same; a step older than half the window moves the long one too; without a recent sale the short memory
+// is the long one
+void CheckMemories()
+{
+    // A sale every 6 hours for 6 days, at 100 before the step and at `after` once the sale is younger than stepAge
+    auto play = [](Book& book, std::uint32_t item, std::uint32_t after, std::int64_t stepAge)
+    {
+        std::uint32_t id = item * 1000;
+        for (std::int64_t age = 6 * DAY; age >= 0; age -= 6 * 3600)
+        {
+            std::uint32_t const unit = age < stepAge ? after : 100;
+            AuctionFacts const facts = Bought(Auction(++id, item, 1, unit, unit), 1);
+            book.Sale(facts, NOW - age);
+            book.Remove(facts.id);
+        }
+    };
+    Book book;
+    play(book, 1201, 200, 21 * 3600);
+    play(book, 1202, 100, 21 * 3600);
+    play(book, 1203, 50, 21 * 3600);
+    play(book, 1204, 200, 5 * DAY);
+    AuctionFacts const old = Bought(Auction(1205001, 1205, 1, 300, 300), 1);
+    book.Sale(old, NOW - 3 * DAY);
+    book.Remove(old.id);
+    book.Add(Auction(1206001, 1206, 1, 10, 40));
+    Snapshot const s = Take(book);
+    ItemEntry const* up = Item(s, 1201);
+    ItemEntry const* flat = Item(s, 1202);
+    ItemEntry const* down = Item(s, 1203);
+    ItemEntry const* settled = Item(s, 1204);
+    ItemEntry const* quiet = Item(s, 1205);
+    ItemEntry const* unsold = Item(s, 1206);
+    Check(up && up->recent.unitPrice == 200 && up->typical.unitPrice == 100,
+          "memories: after a step up the short memory follows it, the long one lags");
+    Check(down && down->recent.unitPrice == 50 && down->typical.unitPrice == 100,
+          "memories: after a step down the short memory follows it, the long one lags");
+    Check(flat && flat->recent.unitPrice == 100 && flat->typical.unitPrice == 100,
+          "memories: without a step both read the same (control)");
+    Check(up && up->recent.sample == 8 && up->typical.sample == 25 && up->recent.basis == PriceBasis::Sales,
+          "memories: the short memory counts the sales of its own window");
+    Check(settled && settled->typical.unitPrice == 200,
+          "memories: a step older than half the window moves the long one");
+    Check(quiet && quiet->recent.unitPrice == 300 && quiet->recent.sample == quiet->typical.sample &&
+              quiet->recent.basis == PriceBasis::Sales,
+          "memories: without a recent sale the short memory is the long one");
+    Check(unsold && unsold->recent.basis == PriceBasis::None && !unsold->recent.unitPrice,
+          "memories: without any sale or standing price neither memory has a price");
+    Evidence const evidence = s.EvidenceOf(1201, {});
+    Check(evidence.recent.unitPrice == 200 && evidence.typical.unitPrice == 100, "memories: the evidence carries both");
+}
+
+// The publish's cost (AH26): a large seeded book taken again and again. Prints the fastest take, so a change to the
+// index's rules is timed before and after; checks only that every item is published
+void TimePublish()
+{
+    constexpr std::uint32_t ITEMS = 4000;
+    constexpr int ROUNDS = 15;
+    Book book;
+    std::mt19937 rng(26);
+    std::uint32_t id = 0;
+    for (std::uint32_t item = 1; item <= ITEMS; ++item)
+    {
+        for (std::size_t sale = 0; sale < SALES_MAX; ++sale)
+        {
+            std::uint32_t const unit = 100 + rng() % 900;
+            AuctionFacts const facts = Bought(Auction(++id, item, 1 + rng() % 5, unit, unit), 1);
+            book.Sale(facts, NOW - static_cast<std::int64_t>(rng() % WINDOW));
+            book.Remove(facts.id);
+        }
+        for (int offer = 0; offer < 4; ++offer)
+        {
+            std::uint32_t const unit = 100 + rng() % 900;
+            book.Add(Auction(++id, item, 1 + rng() % 5, unit, unit * 2), KindOf(7, 1, 0, item % 80));
+        }
+    }
+    double best = 0.0;
+    std::size_t published = 0;
+    for (int round = 0; round < ROUNDS; ++round)
+    {
+        auto const start = std::chrono::steady_clock::now();
+        Snapshot const snapshot = Take(book);
+        double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        published = snapshot.items.size();
+        if (!round || ms < best)
+            best = ms;
+    }
+    Check(published == ITEMS, "timer: every item of the timed book is published");
+    std::cout << "auction-index: publish of " << ITEMS << " items with " << SALES_MAX << " sales each: best " << best
+              << " ms of " << ROUNDS << "\n";
+}
 }  // namespace
 
 int main()
@@ -1087,6 +1179,8 @@ int main()
     CheckLotFrontier();
     CheckStanding();
     CheckSuffix();
+    CheckMemories();
+    TimePublish();
     std::cout << "auction-index: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }
