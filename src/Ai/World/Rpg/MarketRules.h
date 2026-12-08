@@ -56,6 +56,7 @@ struct View
     AuctionRules::Fees fees;  // the house a bot would sell at: the shared house's row (7, WA.9)
     AuctionConfig config;     // the poster's durations and steps
     std::function<std::uint32_t(std::uint32_t)> lotOf;  // the units of an item listed at once (its stack); empty: 1
+    std::function<bool(std::uint32_t)> vendorOnly{};    // an item never listed (AuctionRules::IsWhiteGear); empty: none
 
     [[nodiscard]] bool Empty() const { return !snapshot || snapshot->items.empty(); }
 
@@ -79,12 +80,12 @@ struct View
     }
 
     // The sale side (PLAN 3.7): what one unit of an item is expected to fetch listed (ProceedsEach) in a lot of its
-    // stack, at most MAX_LOT; 0 without a market or a typical price, or when the vendor pays as much. Yields carry it
-    // as Gather::Yield::otherCopper, the disenchant outlet as its other buyer's price
+    // stack, at most MAX_LOT; 0 without a market or a typical price, when the vendor pays as much, or for an item never
+    // listed. Yields carry it as Gather::Yield::otherCopper, the disenchant outlet as its other buyer's price
     [[nodiscard]] double ProceedsOf(std::uint32_t item, std::uint32_t sellPrice) const
     {
         AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
-        if (!entry)
+        if (!entry || (vendorOnly && vendorOnly(item)))
             return 0.0;
         std::uint32_t const lot = lotOf ? std::clamp<std::uint32_t>(lotOf(item), 1, MAX_LOT) : 1;
         return ProceedsEach(entry->typical, entry->record, snapshot->KindRecord(entry->kind), sellPrice, lot, fees,

@@ -454,6 +454,35 @@ void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, ui
                            static_cast<float>(percent), {}, entry);
 }
 
+// The `refused` row of a buyout or bid the core did not take (AH19): the reason is the core's answer, value = the
+// price, beside it the age of the index publication the offer came from (s) and the kind (0 buyout, 1 bid)
+void WriteRefusedRow(Player* bot, AuctionWords::Reason reason, uint64 price, uint32 age, uint8 kind, uint32 entry)
+{
+    if (WorldLog::Active())
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
+                           AuctionWords::ChoiceWord(AuctionWords::Choice::Refused), AuctionWords::ReasonWord(reason),
+                           static_cast<float>(price),
+                           {{"age", static_cast<float>(age)}, {"kind", static_cast<float>(kind)}}, entry);
+}
+
+// The core's reason for a purchase it did not take. It answers a gone auction, the bot's own and a restricted account
+// with an error; a price under the next bid, an auctioneer out of reach and a short purse it refuses silently, and of
+// those only the purse can be told apart without reading the auction
+AuctionWords::Reason RefusalOf(uint32 error, bool purseShort)
+{
+    switch (error)
+    {
+        case ERR_AUCTION_ITEM_NOT_FOUND:
+            return AuctionWords::Reason::Gone;
+        case ERR_AUCTION_BID_OWN:
+            return AuctionWords::Reason::Own;
+        case ERR_AUCTION_RESTRICTED_ACCOUNT:
+            return AuctionWords::Reason::Restricted;
+        default:
+            return purseShort ? AuctionWords::Reason::Purse : AuctionWords::Reason::Unanswered;
+    }
+}
+
 uint32 FactorPercent(AuctionRules::BuyLine const& line)
 {
     return static_cast<uint32>(std::lround(std::max(line.ceiling.factor, 0.0f) * 100.0f));
@@ -466,9 +495,9 @@ void RenewLimit(PlayerbotAI* botAI)
     visit.limitMs = RenewedLimitMs(getMSTimeDiff(visit.startedMs, getMSTime()), LimitSeconds() * IN_MILLISECONDS);
 }
 
-// The core answers a refused bid with no packet and no hook (the handler returns silently): a buyout is taken when the
-// won mail's hook saw it, a bid when exactly its price left the purse (a bot never bids over its own bid). A bid's row
-// is the visit's; a buyout's AuctionBuy comes from that hook
+// A buyout is taken when the won mail's hook saw it, a bid when exactly its price left the purse (a bot never bids over
+// its own bid). A bid's row is the visit's; a buyout's AuctionBuy comes from that hook. A refusal writes its `refused`
+// row from the core's error answer (PlayerbotAI::HandleBotOutgoingPacket), or the purse where the core gave none
 VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -498,11 +527,19 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
     }
     else
     {
-        ++visit.refused;
-        LOG_DEBUG("playerbots", "[Auction] {} {} of item {} at {} copper on auction {} not taken by the core",
-                  bot->GetName(), buyout ? "buyout" : "bid", visit.awaitingEntry, visit.awaitPrice, visit.awaitAuction);
+        AuctionWords::Reason const reason = RefusalOf(visit.bidError, bot->GetMoney() < visit.awaitPrice);
+        WriteRefusedRow(bot, reason, visit.awaitPrice, visit.awaitAge, visit.awaitKind, visit.awaitingEntry);
+        // As a player clicks the next lot: the line is decided again without this auction (a gear line, which names
+        // it, then skips)
+        visit.refusedAuctions.push_back(visit.awaitAuction);
+        std::erase(visit.decided, visit.awaitKey);
+        LOG_DEBUG("playerbots",
+                  "[Auction] {} {} of item {} at {} copper on auction {} not taken by the core: {} (index {} s old)",
+                  bot->GetName(), buyout ? "buyout" : "bid", visit.awaitingEntry, visit.awaitPrice, visit.awaitAuction,
+                  AuctionWords::ReasonWord(reason), visit.awaitAge);
     }
     visit.awaitAuction = 0;
+    visit.bidError = 0;
     visit.awaitingEntry = 0;
     return VisitTurn{VisitNext::Continue};
 }
@@ -565,9 +602,10 @@ void RecordStep(std::string_view row, std::chrono::steady_clock::time_point star
         data->Record(static_cast<uint64>(std::max<long long>(us, 0)));
 }
 
-// One line of the buy step, decided once per visit: ChooseLine's buyout or bid goes out as the core's bid packet and
-// the step awaits its answer (true); a skip writes its rows (false). One bag and one gear purchase per visit; the
-// purse is read at every line, so the gold spent counts
+// One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
+// refused auctions): ChooseLine's buyout or bid goes out as the core's bid packet and the step awaits its answer
+// (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse is read at every line, so
+// the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
                 AuctionIndex::Snapshot const& index, AuctionRules::BuyLine const& line)
 {
@@ -591,7 +629,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     AuctionIndex::CurrentOffers const none;
     AuctionIndex::ItemEntry const* entry = index.Find(line.item);
     AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
-    AuctionRules::BuyChoice const choice = AuctionRules::ChooseLine(offers, line, houseId, {}, buyer);
+    AuctionRules::BuyChoice const choice =
+        AuctionRules::ChooseLine(offers, line, houseId, visit.refusedAuctions, buyer);
 
     // The chosen offer, or a skip's nearest, for the row's amounts
     AuctionRules::OfferInput offer;
@@ -618,7 +657,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     // QueuePacket takes ownership; the world thread runs the handler when it drains the bot's session
     WorldPacket* packet = new WorldPacket(CMSG_AUCTION_PLACE_BID, BID_PACKET_BYTES);
     *packet << auctioneer->GetGUID() << choice.auctionId << Clamped(choice.price);
+    visit.bidError = 0;
     bot->GetSession()->QueuePacket(packet);
+    visit.awaitKey = key;
     visit.awaitAuction = choice.auctionId;
     visit.awaitingEntry = line.item;
     visit.awaitPrice = Clamped(choice.price);
@@ -630,6 +671,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitFactor = FactorPercent(line);
     visit.awaitBag = bag;
     visit.awaitGear = gear;
+    visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
     visit.moneyBefore = bot->GetMoney();
     visit.stepTick = GameTick();
     return true;
@@ -656,8 +698,9 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
 
 // The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, at
 // the house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line.
-// The bot's own auctions are not left out by id (the index has no owner): the core refuses a bid on them, which
-// counts as refused
+// The bot's own auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`),
+// and the line goes on to the next offer as after any refusal; each refusal leaves one more auction out, so the
+// retries end
 VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
