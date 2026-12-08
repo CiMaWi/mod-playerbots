@@ -24,6 +24,7 @@
 #include "Config.h"
 #include "ConfigTables.h"
 #include "FleeConfig.h"
+#include "FriendsConfig.h"
 #include "ItemUseConfig.h"
 #include "ItemWorthRules.h"
 #include "LadderConfig.h"
@@ -125,6 +126,7 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       TestPlayer(TestPlayerConfigStorage()),
       PvpTest(PvpTestConfigStorage()),
       Acquaintance(AcquaintanceConfigStorage()),
+      Friends(FriendsConfigStorage()),
       Ladder(LadderConfigStorage()),
       MatchLog(MatchLogConfigStorage()),
       NaturalTraceConfig(TraceConfigStorage()),

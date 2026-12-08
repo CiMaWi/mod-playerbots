@@ -103,6 +103,7 @@ struct LevelBracketConfig
 };
 
 struct AcquaintanceConfig;
+struct FriendsConfig;
 struct ArenaOnlyConfig;
 struct ArenaRecruitConfig;
 struct ArenaTeamConfig;
@@ -423,6 +424,8 @@ public:
     PvpTestConfig& PvpTest;
     // Acquaintance: see AcquaintanceConfig.h
     AcquaintanceConfig& Acquaintance;
+    // Friends: see FriendsConfig.h
+    FriendsConfig& Friends;
     // Playerbots.Ladder.*: the role, the pool and the matchmaker (LadderConfig.h)
     LadderConfig& Ladder;
     // MatchLog: see MatchLogConfig.h

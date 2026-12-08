@@ -47,6 +47,7 @@
 #include "DisableMgr.h"
 #include "EventLog.h"
 #include "Fixture.h"
+#include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -418,6 +419,13 @@ public:
             {"", GroupPurposeMgr::HandlePurposeCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
+        // Show and check are read-only; set changes the world
+        static ChatCommandTable playerbotsFriendsCommandTable = {
+            {"set", FriendMgr::HandleSetCommand, SEC_GAMEMASTER, Console::Yes},
+            {"check", FriendMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
@@ -439,6 +447,7 @@ public:
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
             {"account", playerbotsAccountCommandTable},
             {"testplayer", playerbotsTestPlayerCommandTable},

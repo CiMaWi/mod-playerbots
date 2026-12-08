@@ -1601,6 +1601,23 @@ Playerbots.WorldLog.QueueRows = 200000
 #
 Playerbots.Acquaintance.GuildSampleSeconds = 60
 
+# Friendships of random bots (groups and guilds WS11a)
+# Two random bots become friends by spending time in the same group and by finishing a purpose together. One row per
+# pair in the playerbots table playerbots_friendship (the smaller guid first) with its score, grouped seconds and goals;
+# real players' acquaintances are the table above. The group time is sampled every
+# Playerbots.Acquaintance.GroupSampleSeconds; changed pairs are written every FlushSeconds (5..3600) and at shutdown.
+# Score: PointsPerGroupMinute per full minute grouped, PointsPerGoal per purpose ended done, capped at MaxScore. A
+# pair at FriendScore or more are friends; a bot keeps MaxFriends friends at most, and over it the weakest leaves (the
+# pair is erased for both bots). Pairs below FriendScore do not count against the cap. The score fades linearly to 0
+# over FadeSeconds (10..315360000) of running time apart; a pair apart that long is gone.
+# Console: .playerbots friends [<bot>] | check <bot> pairs=N seconds=S goals=G (any player); friends set <bot> <bot>
+# <minutes> (GM; 0 erases the pair).
+# Only FadeSeconds is listed below (a scenario sets it to seconds); the other keys keep their defaults until a line
+# sets them (the defaults and bounds are in src/Bot/FriendsConfig.h; "playerbots config Playerbots.Friends." prints
+# them).
+#
+Playerbots.Friends.FadeSeconds = 1209600
+
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
 # one random bot arena team out of and back into the running server. depart stops the members queueing, waits until

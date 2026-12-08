@@ -13,6 +13,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "EventLog.h"
+#include "FriendMgr.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupMgr.h"
@@ -443,6 +444,9 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     Emit(*ended, "ended", EndCode(reason, ended->step));
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ended {}", KindWord(ended->kind), NameOf(asker),
              ended->group, EndWord(reason));
+    // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
+    if (reason == EndReason::Done && ended->group)
+        FriendMgr::Instance().AddGoal(ended->group);
     if (release)
         Release(ended->group);
 
@@ -593,7 +597,15 @@ bool GroupPurposeMgr::HandlePurposeCommand(ChatHandler* handler, char const* arg
 bool GroupPurposeMgr::HandlePurposeEndCommand(ChatHandler* handler, char const* args)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandlePurposeEndCommand");
-    std::string const name = SplitName(args).first;
+    auto const [name, rest] = SplitName(args);
+    // `done` ends it as finished (the friendship's goal points, WS11a); without a word it is cancelled
+    std::vector<std::string_view> const words = Words(rest);
+    if (words.size() > 1 || (words.size() == 1 && words[0] != "done"))
+    {
+        handler->SendErrorMessage("GROUP purpose end: wants <bot> [done]");
+        return false;
+    }
+    EndReason const reason = words.empty() ? EndReason::Cancelled : EndReason::Done;
     // The asker may be offline: its name from the character cache
     Player* online = name.empty() ? nullptr : ObjectAccessor::FindPlayerByName(name);
     ObjectGuid const guid = online ? online->GetGUID() : sCharacterCache->GetCharacterGuidByName(name);
@@ -607,13 +619,13 @@ bool GroupPurposeMgr::HandlePurposeEndCommand(ChatHandler* handler, char const* 
     mgr.Drain();
     Purpose const* purpose = mgr._book.ByAsker(guid.GetCounter());
     uint32 const group = purpose ? purpose->group : 0;
-    if (!purpose || !mgr.End(guid.GetCounter(), EndReason::Cancelled))
+    if (!purpose || !mgr.End(guid.GetCounter(), reason))
     {
         handler->SendErrorMessage("GROUP purpose end {}: refused, no live purpose", name);
         return false;
     }
 
-    handler->PSendSysMessage("GROUP purpose end {}: ended cancelled, group {} released", name, group);
+    handler->PSendSysMessage("GROUP purpose end {}: ended {}, group {} released", name, EndWord(reason), group);
     return true;
 }
 
