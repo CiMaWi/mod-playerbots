@@ -483,8 +483,8 @@ bool MakeRouteWorld(Fixture const& f, RouteWorld& rw)
     build.build = "westfall-3301";
     build.graphNodes = static_cast<std::uint32_t>(rw.graph.NodeCount());
     rw.targets.emplace(NodeTargets::Build(build, rows, spawns));
-    std::string const refused = rw.targets->Refusal(
-        rw.graph.NodeCount(), [&rw](std::uint32_t id) { return rw.graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    std::string const refused = rw.targets->Refusal(rw.graph.NodeCount(), rw.graph.RoundName(), [&rw](std::uint32_t id)
+                                                    { return rw.graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     if (!refused.empty())
     {
         Fail("the node targets are refused: " + refused);

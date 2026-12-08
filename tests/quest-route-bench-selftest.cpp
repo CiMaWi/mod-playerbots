@@ -272,7 +272,7 @@ void GenerateNodeRows(BenchFixture::Fixture& fixture, TravelGraph const& graph)
     NodeTargetBuildRow& build = fixture.nodeBuild;
     build.build = "generated";
     build.navmesh = "-";
-    build.graphTag = "generated";
+    build.graphTag = graph.RoundName();
     build.graphNodes = static_cast<std::uint32_t>(graph.NodeCount());
     build.worldFingerprint = "-";
     build.reachYards = static_cast<std::uint16_t>(NODE_REACH_YARDS);
@@ -1306,8 +1306,8 @@ int main(int argc, char** argv)
     World const world = Built(std::move(fixture));
     long long const buildMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - buildStart).count();
-    std::string const refusal = world.nodes.Refusal(
-        graph.NodeCount(), [&graph](std::uint32_t id) { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
+                                                    { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     if (!refusal.empty())
     {
         std::printf("quest-route-bench-selftest: the node targets %s (graph %s) are refused: %s\n",
