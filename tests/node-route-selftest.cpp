@@ -2274,13 +2274,18 @@ std::string TieText(NodeRoute::Plan const& plan)
 
 std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
                                          NodeRoute::Ask const& ask,
-                                         std::vector<std::pair<float, std::uint32_t>>* byValue = nullptr);
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue = nullptr,
+                                         std::vector<UnderWay>* stops = nullptr,
+                                         std::vector<NodeRoute::TieKey>* keys = nullptr);
 float Earned(NodeRoute::Plan const& plan, float minutes);
 
 // The tie's keys in their order, each against a richer node within the margin: work at hand (the wolves 100 yd off,
 // the boars 400 yd), the yellow hand-in (the clerk 400 yd off against the boars at 300 yd: before the shorter walk),
 // the shorter walk (the wolves 300 yd off, the boars 400 yd); beyond the margin the larger figure wins, and so it does
-// at margin 0
+// at margin 0. Questing-3 QT37 (QT.25): the stop under way is before the shorter walk and the larger figure (the wolves
+// 400 yd off, the boars 300 yd), before a yellow hand-in (the boars under way against the richer clerk), after work at
+// hand; beyond the margin and at margin 0 it holds nothing, nor does a stop the bot's memory closed (dry or shut) or
+// another word at its node
 void TieKeys()
 {
     struct Case
@@ -2293,8 +2298,14 @@ void TieKeys()
         float margin;
         std::uint32_t first;
         NodeRoute::TieWord word;
+        UnderWay underWay{};
+        bool dry{false};
+        bool shut{false};
     };
     float const within = 1.1f;
+    UnderWay const toWolves{QuestOrderWord::Field, 2};
+    UnderWay const toBoars{QuestOrderWord::Field, 3};
+    std::vector<std::uint32_t> const wolvesClosed{2};
     float const beyond = 1.0f / (1.0f - NodeRoute::TIE_MARGIN) + 0.1f;
     for (Case const& c : {
              Case{"work at hand", 100.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2, NodeRoute::TieWord::AtHand},
@@ -2305,15 +2316,43 @@ void TieKeys()
              Case{"beyond the margin", 100.0f, 400.0f, false, beyond, NodeRoute::TIE_MARGIN, 3,
                   NodeRoute::TieWord::None},
              Case{"margin 0", 100.0f, 400.0f, false, within, 0.0f, 3, NodeRoute::TieWord::None},
+             Case{"under way before the shorter walk", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::UnderWay, toWolves},
+             Case{"under way before a yellow hand-in", 400.0f, 300.0f, true, 1.0f / within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::UnderWay, toBoars},
+             Case{"work at hand before the stop under way", 100.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::AtHand, toBoars},
+             Case{"under way beyond the margin", 400.0f, 300.0f, false, beyond, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves},
+             Case{"under way at margin 0", 400.0f, 300.0f, false, within, 0.0f, 3, NodeRoute::TieWord::None, toWolves},
+             Case{"under way to a dry node", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves, true},
+             Case{"under way to a shut node", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves, false, true},
+             Case{"under way to a hand-in at the field's node",
+                  400.0f,
+                  300.0f,
+                  false,
+                  within,
+                  NodeRoute::TIE_MARGIN,
+                  3,
+                  NodeRoute::TieWord::None,
+                  {QuestOrderWord::HandIn, 2}},
          })
     {
         Fixed f;
         TieWorld(f, c.near2, c.far3, c.handIn, c.ratio);
         f.ask.tieMargin = c.margin;
+        f.ask.underWay = c.underWay;
         std::string const what = std::string("route: the tie, ") + c.what + ": ";
         Check(Near(ValueAt(f, 3), c.ratio * ValueAt(f, 2)),
               what + "node 3 is worth " + std::to_string(c.ratio) + " x node 2 per minute (" +
                   std::to_string(ValueAt(f, 3)) + " and " + std::to_string(ValueAt(f, 2)) + ")");
+        // Questing-3 QT37: the bot's memory closes node 2 after its value is read
+        if (c.dry)
+            f.ask.dryNodes = wolvesClosed;
+        if (c.shut)
+            f.ask.shutNodes = wolvesClosed;
         NodeRoute::Meter meter;
         std::vector<NodeRoute::ListedChoice> listed;
         meter.choices = &listed;
@@ -2352,6 +2391,24 @@ void TieKeys()
     NodeRoute::Plan const larger = RouteOf(f);
     Check(!larger.stops.empty() && larger.stops.front().order.node == 3 && larger.tie == NodeRoute::TieWord::None,
           "route: at margin 0 the whole route that earned more is taken: " + TieText(larger));
+
+    // Questing-3 QT37: the whole routes' comparison keeps the stop under way too, where it is the longer walk and the
+    // smaller figure: the wolves 400 yd off, the boars 300 yd and richer
+    Fixed far;
+    TieWorld(far, 400.0f, 300.0f, false, within, true);
+    NodeRoute::Plan const plain = RouteOf(far);
+    far.ask.underWay = toWolves;
+    NodeRoute::Meter farMeter;
+    NodeRoute::ComparedRoutes farCompared;
+    farMeter.compared = &farCompared;
+    far.ask.meter = &farMeter;
+    NodeRoute::Plan const keptOn = RouteOf(far);
+    Check(!plain.stops.empty() && plain.stops.front().order.node == 3 && !keptOn.stops.empty() &&
+              keptOn.stops.front().order.node == 2 && keptOn.tie == NodeRoute::TieWord::UnderWay &&
+              farCompared.routes.size() == 2,
+          "route: of the whole routes within the margin the one begun at the stop under way is taken, the longer walk "
+          "and the smaller figure (mutant: no key in TieBefore): " +
+              TieText(plain) + " / " + TieText(keptOn));
 }
 
 // A failed search gives an empty plan, and so does none
@@ -2588,7 +2645,8 @@ void LastKillsFirst()
 // step's choices by value and node, in value order
 std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
                                          NodeRoute::Ask const& ask,
-                                         std::vector<std::pair<float, std::uint32_t>>* byValue)
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue,
+                                         std::vector<UnderWay>* stops, std::vector<NodeRoute::TieKey>* keys)
 {
     Counted counted{&world.graph};
     NodeRoute::Search const search = counted.Search();
@@ -2602,15 +2660,22 @@ std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& i
     base.offers.List(base.log.needs);
     TravelRoute::Failure failure = TravelRoute::Failure::None;
     std::vector<NodeRoute::Choice> choices = NodeRoute::Detail::Look(base, searches, ask, failure);
-    if (byValue)
-        for (NodeRoute::Choice const& choice : choices)
+    for (NodeRoute::Choice const& choice : choices)
+    {
+        if (byValue)
             byValue->emplace_back(choice.value, choice.candidate.node);
+        if (stops)
+            stops->push_back({choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field,
+                              choice.candidate.node});
+    }
     std::vector<NodeRoute::Plan> routes;
     if (NodeRoute::AtHand(choices, base.log.needs, ask))
         return routes;
     NodeRoute::Tie(choices, base.log.needs, index, ask);
     for (std::size_t i = 0; i < choices.size() && i < Route::FIRST_STOPS; ++i)
     {
+        if (keys)
+            keys->push_back(NodeRoute::TieKeyOf(choices[i], base.log.needs, index, ask));
         NodeRoute::Detail::Walk walk = base;
         NodeRoute::Detail::Take(walk, choices[i], index, advance, ask);
         NodeRoute::Detail::Extend(walk, searches, index, advance, ask);
@@ -3055,6 +3120,16 @@ void GeneratedRoutes(std::uint32_t seed)
         "route: at the tie's margin the first stop is one of the best three by value or within the margin of the "
         "best; the route is one of those begun at the first stops in the tie's order and has earned within the margin "
         "of the most at the common time; the tie is named where it took another than the most or brought it in"};
+    Invariant underWay{
+        "route: with a stop under way (one of the choices after the best by value) the first stop is that stop, or "
+        "work "
+        "at hand cut the first stops to one or is among them, or the stop is none of the first stops (beyond the "
+        "margin of the best and the three by value), or its route earned less than the margin allows of the most at "
+        "the common time; at margin 0 the route is the one without the key"};
+    Invariant underWayClosed{
+        "route: a stop under way the bot's memory closed (a field order at a dry node, any order "
+        "at a shut one) changes no route"};
+    std::size_t underWayKept = 0;
     std::size_t tiedFirst = 0;
     std::size_t routes = 0;
     std::size_t stops = 0;
@@ -3415,6 +3490,60 @@ void GeneratedRoutes(std::uint32_t seed)
         tied.Note(tiedOk, w, TieText(withTie));
         tiedFirst += withTie.tie != NodeRoute::TieWord::None ? 1 : 0;
 
+        // Questing-3 QT37 (QT.25): the stop under way, a choice after the best by value picked by the world's number
+        std::vector<UnderWay> byStop;
+        WholeRoutes(world, r.index, r.needs, tiedAsk, nullptr, &byStop);
+        if (byStop.size() > 1)
+        {
+            NodeRoute::Ask keyAsk = tiedAsk;
+            keyAsk.underWay = byStop[1 + w % std::min<std::size_t>(byStop.size() - 1, Route::FIRST_STOPS + 1)];
+            NodeRoute::Plan const keyed = RouteOf(world, r.index, r.needs, keyAsk);
+            std::vector<NodeRoute::TieKey> keys;
+            std::vector<NodeRoute::Plan> const keyRoutes =
+                WholeRoutes(world, r.index, r.needs, keyAsk, nullptr, nullptr, &keys);
+            bool const keyKept = !keyed.stops.empty() && keyed.stops.front().order.node == keyAsk.underWay.node &&
+                                 keyed.stops.front().order.word == keyAsk.underWay.word;
+            bool const atHandFirst =
+                keyRoutes.empty() ||
+                std::any_of(keys.begin(), keys.end(), [](NodeRoute::TieKey const& key) { return key.atHand; });
+            std::size_t const begun = static_cast<std::size_t>(
+                std::find_if(keys.begin(), keys.end(), [](NodeRoute::TieKey const& key) { return key.underWay; }) -
+                keys.begin());
+            bool outEarned = false;
+            if (begun < keyRoutes.size())
+            {
+                float common = keyRoutes.front().minutes;
+                float most = 0.0f;
+                for (NodeRoute::Plan const& route : keyRoutes)
+                    common = std::min(common, route.minutes);
+                for (NodeRoute::Plan const& route : keyRoutes)
+                    most = std::max(most, Earned(route, common));
+                outEarned = !AtLeast(Earned(keyRoutes[begun], common), (1.0f - NodeRoute::TIE_MARGIN) * most);
+            }
+            NodeRoute::Ask zeroAsk = keyAsk;
+            zeroAsk.tieMargin = 0.0f;
+            bool const zeroSame = RouteText(RouteOf(world, r.index, r.needs, zeroAsk)) == text;
+            underWay.Note(zeroSame && (keyKept || atHandFirst || begun >= keyRoutes.size() || outEarned), w,
+                          TieText(keyed));
+            underWayKept += keyKept ? 1 : 0;
+        }
+        std::vector<UnderWay> closedStops;
+        for (std::uint32_t const node : r.memory.dry)
+            closedStops.push_back({QuestOrderWord::Field, node});
+        for (std::uint32_t const node : r.memory.shut)
+        {
+            closedStops.push_back({QuestOrderWord::Field, node});
+            closedStops.push_back({QuestOrderWord::HandIn, node});
+        }
+        for (UnderWay const& closed : closedStops)
+        {
+            NodeRoute::Ask closedAsk = tiedAsk;
+            closedAsk.underWay = closed;
+            NodeRoute::Plan const closedPlan = RouteOf(world, r.index, r.needs, closedAsk);
+            underWayClosed.Note(RouteText(closedPlan) == RouteText(withTie) && closedPlan.tie == withTie.tie, w,
+                                TieText(closedPlan));
+        }
+
         // The gap, from the planting's rows
         std::vector<std::pair<std::uint32_t, std::uint32_t>> expectedGaps;
         for (Need const& need : r.needs)
@@ -3436,12 +3565,12 @@ void GeneratedRoutes(std::uint32_t seed)
     std::printf(
         "routes: seed=%u worlds=%zu skipped=%zu routes=%zu stops=%zu (field %zu, hand_in %zu) several=%zu "
         "projected=%zu unreached=%zu hand-ins at place=%zu whole routes compared=%zu, another first stop than the "
-        "best single one=%zu, first stops the tie decided=%zu\n",
+        "best single one=%zu, first stops the tie decided=%zu, stops under way kept=%zu\n",
         seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, gapCount, handsNear,
-        compared, otherFirst, tiedFirst);
+        compared, otherFirst, tiedFirst, underWayKept);
     for (Invariant const* inv :
-         {&work,     &shut, &same, &reach, &giver, &atHand, &longer, &closing, &nodes, &ends, &bounds,
-          &searches, &best, &sums, &bags,  &none,  &memo,   &single, &whole,   &kept,  &gaps, &tied})
+         {&work, &shut, &same, &reach, &giver, &atHand, &longer, &closing, &nodes, &ends, &bounds,   &searches,
+          &best, &sums, &bags, &none,  &memo,  &single, &whole,  &kept,    &gaps,  &tied, &underWay, &underWayClosed})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -3695,6 +3824,50 @@ void GoalNoWay()
               cut.orders[0].node == some.orders[0].node && std::string(Goals::RouteWord(cut)) == "cut_short" &&
               std::string(Goals::RouteWord(none)) == "no_way" && std::string(Goals::RouteWord(some)) == "ok",
           "goals: a search failing at the second step keeps the first order, the route cut short");
+}
+
+// Questing-3 QT37 (QT.25): the planner job's stop under way comes in the situation (GoalApply::UnderWayOf), and the
+// route reads it as the bench's depth: wolves west and boars east, as far, for equal quests; under way to either, the
+// route begins there; a depth that names one wins over the situation's
+void GoalUnderWay()
+{
+    Planting p;
+    p.Node(1, Mid(0), Mid(0));
+    p.Node(2, Mid(0) + 300.0f, Mid(0));
+    p.Node(3, Mid(0) - 300.0f, Mid(0));
+    p.Link(1, 2);
+    p.Link(1, 3);
+    p.Spawns(2, BOAR, 8);
+    p.Spawns(3, WOLF, 8);
+    World world;
+    Check(Plant(p, world).empty(), "goals: the stop under way's graph plants");
+    QuestGather gather;
+    gather.quests = {MakeQuest(94, 1000, {MakeObjective(ObjectiveKind::Kill, WOLF, 4, 0)}),
+                     MakeQuest(95, 1000, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)})};
+    QuestIndex const index = QuestIndex::Build(gather);
+    CircuitContext context;
+    context.quests = &index;
+    Snapshot const bot = TakeFixture::Answered(GoalBot(10, 0, p.PlaceOf(1), {{94, 0, {}}, {95, 0, {}}}), context);
+    auto const first = [&](UnderWay const& walking, UnderWay const& bench)
+    {
+        Goals::Situation situation;
+        situation.onCircuit = false;
+        situation.underWay = walking;
+        GoalRoute::Depth depth;
+        depth.underWay = bench;
+        Goals::RoutePlan const route =
+            GoalRoute::Build(world.graph, *world.targets, NodeSearch(world.graph, bot.route, {}), bot, context,
+                             situation, {}, nullptr, depth);
+        return route.orders.empty() ? 0u : route.orders.front().node;
+    };
+    UnderWay const toBoars{QuestOrderWord::Field, 2};
+    UnderWay const toWolves{QuestOrderWord::Field, 3};
+    std::uint32_t const plain = first({}, {});
+    Check(plain && first(toBoars, {}) == 2 && first(toWolves, {}) == 3 && first(toBoars, toWolves) == 3 &&
+              first({}, toWolves) == 3,
+          "goals: the situation's stop under way is the route's first stop within the tie's margin, as the bench's "
+          "depth's, which wins where both name one (without them: node " +
+              std::to_string(plain) + "; mutant: the build reads the depth alone, the rule before QT37)");
 }
 
 // Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and
@@ -3967,6 +4140,7 @@ int main(int argc, char** argv)
     GoalRouteTakes();
     GoalItems();
     GoalNoWay();
+    GoalUnderWay();
     GoalSickVisits();
     AtHandMounted();
     GoalRoutes(seed);

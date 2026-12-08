@@ -76,8 +76,7 @@ enum class TieWord : std::uint8_t
     AtHand,  // work at hand
     Yellow,  // more yellow hand-ins
     Walk,    // the shorter walk to the first stop
-    // Questing-3 QT36b: the stop under way (QT.25's key), a test input's word (NodeRoute::Ask::underWay); no bot gives
-    // it yet (QT37)
+    // Questing-3 QT36b, QT37: the stop under way (QT.25's key, NodeRoute::Ask::underWay)
     UnderWay,
     COUNT
 };

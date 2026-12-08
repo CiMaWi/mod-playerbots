@@ -1390,6 +1390,14 @@ bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const&
            Planner::QuestFieldExec::Working(*doing->order, getMSTime(), !doing->targetGuid.IsEmpty());
 }
 
+std::optional<bool> NewRpgInternal::OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& order)
+{
+    auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!doing || !doing->order || !Planner::SameOrder(doing->order->order, order))
+        return std::nullopt;
+    return doing->order->arrivedAt != 0;
+}
+
 std::optional<Planner::QuestOrderEnd> QuestGiveUp::OrderEnded(PlayerbotAI* botAI, NewRpgInfo::DoQuest const& data,
                                                               StatusEnd::Outcome outcome, char const* word)
 {

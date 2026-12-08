@@ -1039,6 +1039,22 @@ void RouteSwitch()
               "running; at the order's own end the new route's first order follows, then its second (mutant: every "
               "newer route ends the running order)");
 
+        // Questing-3 QT37 (QT.25): the stop under way the route's ask reads is the running order's word and node while
+        // its executor runs it, has not arrived and is not working; none otherwise
+        QuestOrder walked = b;
+        walked.node = 41;
+        BotGoals walking = running({walked, c});
+        UnderWay const toIt = UnderWayOf(walking, {true, false, false});
+        BotGoals routeOnly;
+        TakePlan(routeOnly, RouteOf({walked, c}), 1000);  // a route held, no order running yet
+        Check(toIt == UnderWay{Word::HandIn, 41} && UnderWayOf(walking, {false, false, false}) == UnderWay{} &&
+                  UnderWayOf(walking, {true, true, false}) == UnderWay{} &&
+                  UnderWayOf(walking, {true, false, true}) == UnderWay{} &&
+                  UnderWayOf(routeOnly, {true, false, false}) == UnderWay{},
+              "kept: the stop under way is the running order's word and node while its executor runs it, short of its "
+              "aim and not working; none in an interlude (no executor runs it), at the place, working, or with no "
+              "order running (mutant: the arrival not read)");
+
         BotGoals ready = running({a, b});
         TakePlan(ready, RouteOf({c, b}), 2000, completion);
         bool const marked = OrderReplaced(ready);

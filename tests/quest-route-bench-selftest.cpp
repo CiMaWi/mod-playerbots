@@ -25,7 +25,7 @@
 // skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:copper joined by ','
 // (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. questing-3 QT36b:
 // under_way the stop the bot is walking to as word:node (field or hand_in; '-' or a missing column for none): a state
-// with one is built once more with QT.25's key (NodeRoute::Ask::underWay, a test input no bot sets), printed per state
+// with one is built once more with QT.25's key (NodeRoute::Ask::underWay; live since QT37), printed per state
 // with the stop under way's value as a share of the best choice and the verdict (UnderWayVerdict). --per-state writes
 // one TSV line per state: its route at the default depth (stops, worth, minutes, the orders) and its build time (mean
 // and worst of the repeats). questing-3 QT33: then at_hand (1: a hand-in at hand was the first stop, no comparison) and
@@ -490,8 +490,8 @@ void Roundtrip(BenchFixture::Fixture const& fixture)
 struct State
 {
     Snapshot bot;
-    std::size_t size{0};             // into SIZES
-    NodeRoute::UnderWay underWay{};  // questing-3 QT36b: node 0 for none
+    std::size_t size{0};  // into SIZES
+    UnderWay underWay{};  // questing-3 QT36b: node 0 for none
 };
 
 std::uint8_t TeamOf(std::uint8_t race)
@@ -630,7 +630,7 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
                                           static_cast<std::uint32_t>(std::stoul(f[1])));
             }
         std::sort(bot.upgrades.begin(), bot.upgrades.end());
-        NodeRoute::UnderWay underWay;
+        UnderWay underWay;
         if (cols.size() > 12 && cols[12] != "-")
         {
             std::vector<std::string> const f = Split(cols[12], ':');
@@ -1034,8 +1034,8 @@ struct Bench
     // questing-3 QT36b: the state built again with the stop under way as the tie's key (QT.25): the first stop and its
     // tie word, the stop under way's value as a share of the best choice's, and why the key did or did not keep it.
     // Two invariants are counted: at margin 0 the key changes nothing, nor does a stop under way that is no candidate
-    std::string UnderWayColumns(Snapshot const& bot, NodeRoute::UnderWay const& underWay,
-                                Goals::RoutePlan const& plainPlan, std::string const& plain)
+    std::string UnderWayColumns(Snapshot const& bot, UnderWay const& underWay, Goals::RoutePlan const& plainPlan,
+                                std::string const& plain)
     {
         GoalRoute::Depth keyDepth = switches.depth;
         keyDepth.underWay = underWay;

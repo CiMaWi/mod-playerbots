@@ -200,6 +200,17 @@ struct NodeMemory
     bool operator==(NodeMemory const& other) const = default;
 };
 
+// Questing-3 QT36b, QT37 (QT.25): the stop the bot is walking to, word and node (node 0: none): the running order while
+// its executor has not arrived and is not working (GoalApply::UnderWayOf). The route puts it after work at hand in the
+// tie's order (NodeRoute::TieKey)
+struct UnderWay
+{
+    QuestOrderWord word{QuestOrderWord::Field};
+    std::uint32_t node{0};
+
+    bool operator==(UnderWay const& other) const = default;
+};
+
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left
 struct QuestOrderOpen

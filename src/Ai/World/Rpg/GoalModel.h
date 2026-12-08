@@ -527,6 +527,8 @@ struct Situation
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
     // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
     NodeMemory remembered;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
+    UnderWay underWay;
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests

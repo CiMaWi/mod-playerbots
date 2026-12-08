@@ -66,7 +66,7 @@ struct Depth
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
     QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
     float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
-    NodeRoute::UnderWay underWay{};                // questing-3 QT36b: a test input (NodeRoute::Ask::underWay)
+    UnderWay underWay{};  // questing-3 QT36b: the bench's stop under way; node 0: the situation's (QT37)
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
@@ -78,7 +78,8 @@ struct Depth
 // its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
 // the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
 // of a caller's meter). A failed first search or no search gives no route, a later failed search one cut short. The
-// depth is the stops, horizon, bound and first stops. A sick bot's needs are its safe visits (QuestFields::SafeVisits)
+// depth is the stops, horizon, bound and first stops. A sick bot's needs are its safe visits (QuestFields::SafeVisits).
+// The situation's stop under way (questing-3 QT37) comes after work at hand in the tie's order (NodeRoute::TieKey)
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
@@ -141,7 +142,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
     ask.tieMargin = depth.tieMargin;
-    ask.underWay = depth.underWay;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
+    ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,

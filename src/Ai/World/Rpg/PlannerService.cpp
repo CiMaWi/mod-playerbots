@@ -795,9 +795,9 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
 // gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
 // first order's node and up to two unreached quests; ref what the tie decided of the first stop (questing-3 QT34,
-// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk). With the node targets final
-// but not published (no dataset, refused, failed; the server log holds the cause) every plan writes reason `no_nodes`:
-// no route is built and no field order given
+// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37).
+// With the node targets final but not published (no dataset, refused, failed; the server log holds the cause) every
+// plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
 
 void LogRoute(Player* bot, Goals::GoalPlan const& plan)
@@ -1556,6 +1556,17 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     inputs.situation = SituationOf(botAI, bot);
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
+    // and is not working; within the tie's margin the route goes on with it
+    GoalApply::OrderWalk walk;
+    if (goals.route.running)
+    {
+        std::optional<bool> const arrived = NewRpgInternal::OrderArrived(botAI, *goals.route.running);
+        walk.runs = arrived.has_value();
+        walk.arrived = arrived.value_or(false);
+        walk.working = walk.runs && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
+    }
+    inputs.situation.underWay = GoalApply::UnderWayOf(goals, walk);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;

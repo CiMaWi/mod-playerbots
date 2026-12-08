@@ -1093,6 +1093,28 @@ inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint64_t log, std:
     return memory;
 }
 
+// Questing-3 QT37: what the service knows of the running order when it asks a plan: whether its executor runs it,
+// has arrived at its aim (QuestOrderRun::arrivedAt; an order that walks on to its next NPC aims anew and has not,
+// QuestFieldExec::NewAim) and is working there (QuestFieldExec::Working)
+struct OrderWalk
+{
+    bool runs{false};
+    bool arrived{false};
+    bool working{false};
+};
+
+// Questing-3 QT37 (QT.25: a bot under way keeps its mind): the stop the bot is walking to (Situation::underWay), which
+// the route's tie puts after work at hand (NodeRoute::TieKey): the running order's word and node while its executor
+// runs it, has not arrived and is not working. None without a running order, while an interlude holds the bot (no
+// executor runs the order), at the place or working there. A kept order still ends: a stop the bot's memory closed is
+// offered by no route (RememberedNodes), so it holds no key, and the walk's own bound ends an order that never arrives
+inline UnderWay UnderWayOf(BotGoals const& goals, OrderWalk const& walk)
+{
+    if (!goals.route.running || !walk.runs || walk.arrived || walk.working)
+        return {};
+    return {goals.route.running->word, goals.route.running->node};
+}
+
 // A changed log lifts every stall. An order remembered at this very log (one that failed while the goal ran) stays
 // remembered: its block is newer than the change
 inline void LiftStalls(BotGoals& goals, std::uint64_t log)
