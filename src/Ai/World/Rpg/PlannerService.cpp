@@ -39,6 +39,7 @@
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "InterludeInputs.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
@@ -93,7 +94,12 @@ constexpr uint32 SELFTEST_FAILURES_SHOWN = 5;
 constexpr uint32 STATE_ZONE_SHIFT = 8;
 constexpr uint32 STATE_ALIVE_BIT = 1u << 24;
 constexpr uint32 STATE_GROUP_BIT = 1u << 25;
-constexpr uint32 STATE_SCOPE_BIT = 1u << 31;  // in Planner::BotState::stateKey: the bot keeps its possessions
+constexpr uint32 STATE_PURPOSE_BIT = 1u << 26;    // the bot serves a live group purpose (WS1a)
+constexpr uint32 STATE_PURPOSE_STATE_SHIFT = 27;  // its state, bits 27-28
+constexpr uint32 STATE_PURPOSE_STATE_MASK = 3;
+constexpr uint32 STATE_PURPOSE_ASKED_BIT = 1u << 29;  // the bot asked for it
+constexpr uint32 STATE_PURPOSE_KIND_BIT = 1u << 30;   // its kind's low bit
+constexpr uint32 STATE_SCOPE_BIT = 1u << 31;          // in Planner::BotState::stateKey: the bot keeps its possessions
 constexpr double NANOS_PER_MICRO = 1000.0;
 static_assert(SNAPSHOT_SKILLS ==
                   std::array<std::uint16_t, 15>{SKILL_RIDING, SKILL_FIRST_AID, SKILL_COOKING, SKILL_FISHING,
@@ -148,6 +154,31 @@ uint32 StateKey(Player* bot)
     if (bot->GetGroup())
         key |= STATE_GROUP_BIT;
     return key;
+}
+
+// The group purpose's bits of the state key (groups and guilds WS1a), so a purpose that starts, moves or ends plans
+// again. The published view is read only when its generation or the bot's group changed: one atomic load otherwise
+uint32 PurposeKey(Planner::BotState& state, Player* bot)
+{
+    GroupPurposeMgr const& purposes = GroupPurposeMgr::Instance();
+    uint32 const generation = purposes.Generation();
+    Group const* group = bot->GetGroup();
+    uint32 const groupId = group ? group->GetGUID().GetCounter() : 0;
+    if (generation == state.purposeGeneration && groupId == state.purposeGroup)
+        return state.purposeBits;
+
+    state.purposeGeneration = generation;
+    state.purposeGroup = groupId;
+    state.purposeBits = 0;
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = purposes.PurposeOf(bot))
+    {
+        state.purposeBits =
+            STATE_PURPOSE_BIT |
+            ((static_cast<uint32>(purpose->state) & STATE_PURPOSE_STATE_MASK) << STATE_PURPOSE_STATE_SHIFT) |
+            ((static_cast<uint32>(purpose->kind) & 1u) ? STATE_PURPOSE_KIND_BIT : 0) |
+            (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
+    }
+    return state.purposeBits;
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -1899,6 +1930,13 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     {
         snapshot.groupSize = static_cast<uint8>(group->GetMembersCount());
     }
+    if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot))
+    {
+        snapshot.purpose = true;
+        snapshot.purposeKind = static_cast<uint8>(purpose->kind);
+        snapshot.purposeState = static_cast<uint8>(purpose->state);
+        snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
+    }
     FillUpkeep(bot, snapshot);
     // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone
     // while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a)
@@ -2219,7 +2257,8 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     // The scope (KeepsPossessions: two flags and the master) is compared on every update, beside the state key, so a
     // master that changes nothing in the key still takes the bot out of scope. Bit 31 keeps the verdict
     Planner::BotState& state = botAI->planner;
-    uint32 const key = StateKey(bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
+    uint32 const key =
+        StateKey(bot) | PurposeKey(botAI->planner, bot) | (botAI->KeepsPossessions() ? STATE_SCOPE_BIT : 0);
     if (key != state.stateKey)
     {
         state.stateKey = key;

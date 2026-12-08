@@ -8,6 +8,7 @@
 #include "BotTravel.h"
 #include "Event.h"
 #include "Formations.h"
+#include "GroupPurposeMgr.h"
 #include "LastMovementValue.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -284,6 +285,11 @@ bool FollowAction::isUseful()
         return false;
 
     if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
+        return false;
+
+    // A member of a group with a live purpose follows no bot leader, only a master (groups and guilds WS1a: Part A's
+    // kinds never make members follow)
+    if (!botAI->GetMaster() && bot->GetGroup() && GroupPurposeMgr::Instance().ServesPurpose(bot->GetGroup()))
         return false;
 
     Formation* formation = AI_VALUE(Formation*, "formation");

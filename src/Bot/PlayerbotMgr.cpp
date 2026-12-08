@@ -25,6 +25,7 @@
 #include "Define.h"
 #include "EventLog.h"
 #include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "LabCopies.h"
 #include "Mail.h"
@@ -611,9 +612,11 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     Group* group = bot->GetGroup();
     if (group)
     {
-        bool groupValid = false;
+        // Kept: a group with the bot's master (or, by config, an alt), or one that serves a live purpose (groups and
+        // guilds WS1a: the purpose owns the group's life); a bot-only group without one is left (WS.21)
+        bool groupValid = GroupPurposeMgr::Instance().ServesPurpose(group);
         Group::MemberSlotList const& slots = group->GetMemberSlots();
-        for (Group::MemberSlotList::const_iterator i = slots.begin(); i != slots.end(); ++i)
+        for (Group::MemberSlotList::const_iterator i = slots.begin(); !groupValid && i != slots.end(); ++i)
         {
             ObjectGuid member = i->guid;
             if (master)

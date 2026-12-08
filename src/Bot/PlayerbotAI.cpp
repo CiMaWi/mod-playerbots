@@ -54,6 +54,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "ItemUsable.h"
@@ -880,6 +881,14 @@ void PlayerbotAI::UpdateAIGroupMaster()
                 // we're in a battleground, stay with the pack and focus on objective
                 botAI->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
             }
+        }
+        // A bot master in a group with a live purpose goes (groups and guilds WS1a): the member keeps its own engines
+        // and planner
+        else if (master && sRandomPlayerbotMgr.IsRandomBot(bot) && !bot->InBattleground() &&
+                 GroupPurposeMgr::Instance().ServesPurpose(group))
+        {
+            SetMaster(nullptr);
+            botAI->ResetStrategies();
         }
     }
 }

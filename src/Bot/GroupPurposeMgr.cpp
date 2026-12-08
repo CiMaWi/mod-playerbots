@@ -25,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
+#include "RandomPlayerbotMgr.h"
 #include "SharedDefines.h"
 #include "ThreadCheck.h"
 #include "Timer.h"
@@ -240,6 +241,7 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
     Save(purpose);
     Publish();
     Emit(purpose, "set", order.seconds);
+    RebuildMembers(group);
     LOG_INFO("playerbots", "Group purpose: {} set {} for group {} ({}), {} s", asker->GetName(), KindWord(order.kind),
              group, StateWord(purpose.state), order.seconds);
     return "";
@@ -284,6 +286,40 @@ std::shared_ptr<GroupPurposeMgr::View const> GroupPurposeMgr::CurrentView() cons
 }
 
 bool GroupPurposeMgr::HasLivePurpose(uint32 group) const { return group && CurrentView()->byGroup.count(group); }
+
+bool GroupPurposeMgr::ServesPurpose(Group const* group) const
+{
+    if (!group)
+        return false;
+
+    std::shared_ptr<View const> const view = CurrentView();
+    if (view->byGroup.count(group->GetGUID().GetCounter()))
+        return true;
+
+    auto const asker = view->byAsker.find(group->GetLeaderGUID().GetCounter());
+    return asker != view->byAsker.end() && !asker->second.group;
+}
+
+std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeOf(Player const* bot) const
+{
+    std::shared_ptr<View const> const view = CurrentView();
+    if (Group const* group = bot->GetGroup())
+    {
+        auto const grouped = view->byGroup.find(group->GetGUID().GetCounter());
+        if (grouped != view->byGroup.end())
+            return grouped->second;
+
+        auto const leader = view->byAsker.find(group->GetLeaderGUID().GetCounter());
+        if (leader != view->byAsker.end() && !leader->second.group)
+            return leader->second;
+    }
+
+    auto const own = view->byAsker.find(bot->GetGUID().GetCounter());
+    if (own != view->byAsker.end() && !own->second.group)
+        return own->second;
+
+    return std::nullopt;
+}
 
 void GroupPurposeMgr::QueueJoin(uint32 group, uint32 member, bool leader)
 {
@@ -374,6 +410,7 @@ void GroupPurposeMgr::Publish()
     }
 
     viewSlot.Publish(std::move(view));
+    _generation.fetch_add(1, std::memory_order_release);
 }
 
 void GroupPurposeMgr::Emit(Purpose const& purpose, char const* source, int64 amount) const
@@ -410,6 +447,38 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         Release(ended->group);
 
     return true;
+}
+
+// World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built
+// as followers (a bot master from an invite, the grouped engines of a login); each is built again as the purpose says:
+// no master from a bot, its own engines and planner. Console commands and the world tick run between map updates
+void GroupPurposeMgr::RebuildMembers(uint32 groupId)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (!IsBot(member) || !sRandomPlayerbotMgr.IsRandomBot(member))
+            continue;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
+        if (botAI->HasGameClientMaster())
+            continue;
+
+        bool rebuild = false;
+        if (botAI->GetMaster())
+        {
+            botAI->SetMaster(nullptr);
+            rebuild = true;
+        }
+        if (sPlayerbotAIConfig.EnableNewRpgStrategy && !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+            rebuild = true;
+        if (rebuild)
+            botAI->ResetStrategies();
+    }
 }
 
 void GroupPurposeMgr::Release(uint32 groupId)

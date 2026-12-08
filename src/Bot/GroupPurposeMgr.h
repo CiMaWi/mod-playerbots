@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -17,6 +18,7 @@
 #include "GroupPurposeRules.h"
 
 class ChatHandler;
+class Group;
 class Player;
 
 // The purposes of bot-led groups (groups and guilds WS10, plan section 3.2): why a group exists and when it ends. The
@@ -74,6 +76,15 @@ public:
     std::shared_ptr<View const> CurrentView() const;
     // Any thread: the group has a live purpose
     bool HasLivePurpose(uint32 group) const;
+    // Any thread (WS1a): the group serves a live purpose: its own, or its leader's as an asker whose group the world
+    // thread has not joined to the purpose yet. Its bot members keep their own engines and planner, get no master from
+    // a bot and follow no bot leader; the login check keeps the group
+    bool ServesPurpose(Group const* group) const;
+    // Any thread (WS1a): the live purpose the bot serves (its group's, else its own as a lone asker), or none
+    std::optional<ViewEntry> PurposeOf(Player const* bot) const;
+    // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
+    // only when it changed
+    uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
 
     // Any thread (the group hooks): queue only
     void QueueJoin(uint32 group, uint32 member, bool leader);
@@ -110,11 +121,13 @@ private:
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
     static void Release(uint32 group);
+    static void RebuildMembers(uint32 group);
 
     // Shared with the hooks
     std::mutex _queueMutex;
     std::vector<HookEvent> _queue;
     std::atomic<bool> _queued{false};
+    std::atomic<uint32> _generation{0};
 
     // World thread only
     GroupPurposeRules::Book _book;
