@@ -135,4 +135,31 @@ private:
     }
 };
 
+class CurePriestStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
+{
+public:
+    CurePriestStrategyActionNodeFactory()
+    {
+        creators["abolish disease"] = &abolish_disease;
+        creators["abolish disease on party"] = &abolish_disease_on_party;
+    }
+
+private:
+    static ActionNode* abolish_disease([[maybe_unused]] PlayerbotAI* botAI)
+    {
+        return new ActionNode("abolish disease",
+                              /*P*/ {},
+                              /*A*/ {NextAction("cure disease")},
+                              /*C*/ {});
+    }
+
+    static ActionNode* abolish_disease_on_party([[maybe_unused]] PlayerbotAI* botAI)
+    {
+        return new ActionNode("abolish disease on party",
+                              /*P*/ {},
+                              /*A*/ {NextAction("cure disease on party")},
+                              /*C*/ {});
+    }
+};
+
 #endif
