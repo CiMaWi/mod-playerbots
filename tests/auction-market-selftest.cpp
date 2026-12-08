@@ -2462,6 +2462,59 @@ void CheckSellerStock()
             (underItem != underCost.items.end() ? std::to_string(underItem->second.lowestUnitAsk) : "none") + ")");
 }
 
+// The buyer (AH29), each element with its control, over the proposal's balanced-flush and buyer-types markets (gear
+// lines wait in both, path lines in the second)
+// - the buyer that waits: lines that can wait buy, none pays more than the bot's estimate per unit, and urgent lines
+//   still do (they pay up to their ceilings); off, lines that can wait pay over their estimates too
+// - bidders: each kind of bidder places bids; off, none is counted
+void CheckBuyer()
+{
+    using namespace MarketStates;
+    static constexpr std::array<std::string_view, 2> MARKETS = {"balanced-flush", "buyer-types"};
+    Arm waits = PROPOSAL;
+    waits.imperfect.BuyerWaits = true;
+    Arm bidders = PROPOSAL;
+    bidders.imperfect.Bidders = true;
+    Result sum;
+    Result off;
+    Result kinds;
+    Result plain;
+    for (std::string_view const state : MARKETS)
+        for (std::uint32_t const seed : SEEDS)
+        {
+            std::string const where = std::string(state) + " seed " + std::to_string(seed);
+            Result const waited = Sim(StateOf(state, seed, waits)).Run();
+            CheckClean(waited, "buyer waits, " + where);
+            Result const paid = Sim(StateOf(state, seed, PROPOSAL)).Run();
+            sum.waitingPaid += waited.waitingPaid;
+            sum.waitingOver += waited.waitingOver;
+            sum.urgentOver += waited.urgentOver;
+            off.waitingPaid += paid.waitingPaid;
+            off.waitingOver += paid.waitingOver;
+            if (state != MARKETS.front())
+                continue;
+            Result const bid = Sim(StateOf(state, seed, bidders)).Run();
+            CheckClean(bid, "bidders, " + where);
+            for (std::size_t kind = 0; kind < AuctionRules::BIDDER_KIND_COUNT; ++kind)
+            {
+                kinds.bidsByKind[kind] += bid.bidsByKind[kind];
+                plain.bidsByKind[kind] += paid.bidsByKind[kind];
+            }
+        }
+    std::cout << "buyer: waits: " << sum.waitingPaid << " purchases and bids of lines that can wait, "
+              << sum.waitingOver << " over the estimate, urgent lines " << sum.urgentOver << " over it; control: off, "
+              << off.waitingOver << " of " << off.waitingPaid << " over it\n";
+    Check(sum.waitingPaid > 0 && sum.waitingOver == 0 && sum.urgentOver > 0 && off.waitingOver > 0,
+          "buyer waits: no line that can wait pays over its estimate, urgent lines still do; control: off, some do");
+    std::cout << "buyer: bidders: bids by kind (least raise, worth, near the end) " << kinds.bidsByKind[0] << ", "
+              << kinds.bidsByKind[1] << ", " << kinds.bidsByKind[2] << "; control: off, "
+              << plain.bidsByKind[0] + plain.bidsByKind[1] + plain.bidsByKind[2] << "\n";
+    Check(
+        std::all_of(kinds.bidsByKind.begin(), kinds.bidsByKind.end(), [](std::uint64_t bids) { return bids > 0; }) &&
+            std::all_of(plain.bidsByKind.begin(), plain.bidsByKind.end(), [](std::uint64_t bids) { return bids == 0; }),
+        "bidders: every kind of bidder bids; control: off, none counted");
+}
+
 // Each imperfect actors' switch (AH26 on) reaches the market alone: the proposal's balanced market trades with the
 // switch on, the same seed gives the same run, and in one of the seeds it is another run than without it (a habit of
 // a minority can miss all ten sellers of a seed). The mark-up acts on made lots alone: its market is the product's
@@ -3016,6 +3069,7 @@ int main(int argc, char** argv)
         CheckImperfectMarket();
         CheckWayBack();
         CheckSellerStock();
+        CheckBuyer();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);

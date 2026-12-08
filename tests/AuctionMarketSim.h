@@ -430,6 +430,12 @@ struct Result
     std::uint64_t unbanked{0};
     std::uint64_t bankMost{0};
     std::uint64_t bankRefused{0};
+    // The buyer (AH29): the buyouts and bids placed for lines that can wait, those of them over the bot's estimate per
+    // unit and those of urgent lines over it; with the bidders the bids placed by AuctionRules::BidderKind
+    std::uint64_t waitingPaid{0};
+    std::uint64_t waitingOver{0};
+    std::uint64_t urgentOver{0};
+    std::array<std::uint64_t, AuctionRules::BIDDER_KIND_COUNT> bidsByKind{};
 
     bool Clean() const
     {
@@ -955,6 +961,27 @@ private:
                                           side);
     }
 
+    // The expected price a bot reads of the house: the typical price, with the memories (AH26) its blend of the long
+    // and the short memory
+    AuctionIndex::TypicalPrice ExpectedOf(Bot const& bot, AuctionIndex::Evidence const& evidence) const
+    {
+        if (!_market.config.Imperfect.Memories)
+            return evidence.typical;
+        return AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId));
+    }
+
+    // Whether a choice pays the line more than the bot's estimate per unit of its need (AH29's tally); never without
+    // an estimate
+    bool OverEstimate(AuctionRules::BuyLine const& line, AuctionRules::BuyChoice const& choice,
+                      std::uint64_t estimate) const
+    {
+        auto const found = _house.find(choice.auctionId);
+        if (!estimate || found == _house.end())
+            return false;
+        AuctionRules::OfferInput const offer{found->second.facts, line.units, line.excessUnitWorth};
+        return !AuctionRules::WithinCeiling(offer, estimate, choice.price);
+    }
+
     // The ask's input as the server builds it (AuctionVisit.cpp AskFor at the auctioneer; BankRulesInput.cpp
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
     // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
@@ -972,10 +999,7 @@ private:
         in.vendorPayout = AuctionRules::VendorPayout(goods.sellPrice, in.count, 0, 0, 1.0f);
         in.reference = goods.reference;
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
-        in.typical =
-            _market.config.Imperfect.Memories
-                ? AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId))
-                : evidence.typical;
+        in.typical = ExpectedOf(bot, evidence);
         in.itemRecord = evidence.item;
         in.kindRecord = evidence.kind;
         if (atAuctioneer)
@@ -1462,12 +1486,17 @@ private:
         Bot const& bot = _bots[index];
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(wanted.item);
         AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : _noOffers;
-        // The queue rule's buyer (AH10): the units its led bids bring are on their way, and its worth carries its draw
-        AuctionRules::BuyLine const line =
-            AuctionRules::DrawnLine(AuctionRules::LineAfterBids(wanted, offers, Guid(index), _market.config),
-                                    Draw(bot, now, wanted.item, AuctionRules::DrawSide::Buyer));
+        // The queue rule's buyer (AH10): the units its led bids bring are on their way, and its worth carries its draw;
+        // its estimate (AH29) is the expected price with the same draw
+        double const factor = Draw(bot, now, wanted.item, AuctionRules::DrawSide::Buyer);
+        AuctionRules::BuyLine const line = AuctionRules::DrawnLine(
+            AuctionRules::BidderLineAfterBids(wanted, offers, Guid(index), _market.config), factor);
         if (!line.units)
             return false;
+        std::uint64_t const estimate = AuctionRules::BuyerEstimate(
+            ExpectedOf(bot, _snapshot.EvidenceOf(wanted.item, LevelKindOf(wanted.item))).unitPrice, factor);
+        AuctionRules::BidderKind const kind =
+            AuctionRules::BidderOf(bot.drawId, bot.patience, AuctionRules::MoneySense(bot.thrift, bot.thoroughness));
         for (;;)
         {
             AuctionRules::BuyInput buyer;
@@ -1477,8 +1506,13 @@ private:
             buyer.now = now;
             buyer.ownGuid = Guid(index);
             buyer = AuctionRules::RuleBuyer(buyer, line.owner, _market.fees, _market.config);
-            AuctionRules::BuyChoice const choice = AuctionRules::ChooseLine(
-                offers, _fault == Fault::CeilingIgnored ? Unbounded(line) : line, _market.houseId, refused, buyer);
+            if (_market.config.Imperfect.Bidders)
+                buyer = AuctionRules::BidderBuyer(buyer, kind, line.owner, _market.fees, _market.config);
+            AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
+            AuctionRules::BuyChoice const choice =
+                _market.config.Imperfect.BuyerWaits
+                    ? AuctionRules::ChooseWaiting(offers, bounded, _market.houseId, refused, buyer, estimate)
+                    : AuctionRules::ChooseLine(offers, bounded, _market.houseId, refused, buyer);
             if (choice.kind == AuctionRules::BuyKind::Skip)
             {
                 ++Tally(now, line.item).skips[Slot(line.owner)][Slot(choice.reason)];
@@ -1489,7 +1523,16 @@ private:
                     ++_result.items[line.item].bagSkips[bot.band][Slot(choice.reason)];
                 return false;
             }
+            bool const over = OverEstimate(line, choice, estimate);
             bool const placed = Place(index, line, choice, now);
+            if (placed)
+            {
+                bool const waits = AuctionRules::CanWait(line.owner);
+                _result.waitingPaid += waits;
+                (waits ? _result.waitingOver : _result.urgentOver) += over;
+                if (_market.config.Imperfect.Bidders && choice.kind == AuctionRules::BuyKind::Bid)
+                    ++_result.bidsByKind[Slot(kind)];
+            }
             if (line.owner == AuctionRules::LineOwner::Path)
             {
                 ItemTally& item = _result.items[line.item];

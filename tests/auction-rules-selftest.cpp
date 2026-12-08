@@ -4050,6 +4050,100 @@ void CheckSellerStock()
                    std::to_string(highest) + ", by crafter and product; a made lot is worth its materials");
 }
 
+// A buyer check with its numbers in the output
+void BuyerShown(bool ok, std::string const& what)
+{
+    std::cout << "buyer: " << what << '\n';
+    Check(ok, what);
+}
+
+// ---- AH29: the buyer and the bidders (AuctionImperfect.h) ----
+// The buyer that waits on planted offers, each with its control (ChooseLine, today's choice): a line that can wait
+// takes no buyout above its estimate and bids within it or waits; an urgent line, and one without an estimate, buys
+// up to its ceiling. The bidders by their direction: impatience bids the worth at once, money sense the least raise,
+// the rest near the end; each kind's bid and patience; with the bidders a led lot is on its way
+void CheckBuyer()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    AuctionConfig byWorth = config;
+    byWorth.BidByWorth = true;
+    BuyLine const gear = LineOf(LineOwner::Gear, 2589, 1, 600.0, -1.0, 1.0f, 0);
+    BuyLine const use = LineOf(LineOwner::Use, 2589, 1, 600.0, -1.0, 1.0f, 0);
+    AuctionIndex::OfferLine lot = StandingLot(60, 1, 500);
+    lot.startBid = 300;
+    lot.endTime = 30 * 3600;
+    AuctionIndex::CurrentOffers const shelf = ShelfOf({lot});
+    BuyInput const purse = Wallet(0, 5000);
+    BuyInput const waiting = RuleBuyer(purse, LineOwner::Gear, FACTION_FEES, byWorth);
+    auto const choose = [&](BuyLine const& line, AuctionIndex::CurrentOffers const& offers, BuyInput const& buyer,
+                            std::uint64_t estimate)
+    { return ChooseWaiting(offers, line, HOUSE_NEUTRAL, {}, buyer, estimate); };
+    BuyChoice const today = ChooseLine(shelf, gear, HOUSE_NEUTRAL, {}, waiting);
+    BuyChoice const worthBid = choose(gear, shelf, waiting, 400);
+    BuyChoice const leastBid =
+        choose(gear, shelf, BidderBuyer(purse, BidderKind::LeastRaise, LineOwner::Gear, FACTION_FEES, config), 400);
+    BuyerShown(today.kind == BuyKind::Buyout && today.price == 500 && worthBid.kind == BuyKind::Bid &&
+                   worthBid.price == 380 && leastBid.kind == BuyKind::Bid && leastBid.price == 300,
+               "waits: gear estimated at 400 takes no buyout of 500 and bids its estimate less 5 % (" +
+                   std::to_string(worthBid.price) + ") or the least raise (" + std::to_string(leastBid.price) +
+                   "); control: ChooseLine buys it out");
+    BuyerShown(choose(gear, shelf, purse, 400).kind == BuyKind::Skip,
+               "waits: with today's two hours of patience a listing ending in 30 h is waited for");
+    BuyerShown(choose(use, shelf, waiting, 400).kind == BuyKind::Buyout &&
+                   choose(gear, shelf, waiting, 0).kind == BuyKind::Buyout &&
+                   choose(gear, shelf, waiting, 500).kind == BuyKind::Buyout,
+               "waits: an urgent line, a line without an estimate and one estimated at the buyout buy out at 500");
+    AuctionIndex::OfferLine raised = lot;
+    raised.bid = 390;
+    raised.bidder = 8;
+    raised.buyout = 0;
+    AuctionIndex::CurrentOffers const bidOn = ShelfOf({raised});
+    BuyInput const least = BidderBuyer(purse, BidderKind::LeastRaise, LineOwner::Gear, FACTION_FEES, config);
+    BuyChoice const over = choose(gear, bidOn, least, 400);
+    BuyChoice const raisedToday = ChooseLine(bidOn, gear, HOUSE_NEUTRAL, {}, least);
+    BuyerShown(over.kind == BuyKind::Skip && raisedToday.kind == BuyKind::Bid && raisedToday.price > 400,
+               "waits: without a buyout, a bid of 390 raised past the estimate of 400 is left; control: ChooseLine "
+               "raises to " +
+                   std::to_string(raisedToday.price));
+
+    auto const kindShare = [](double patience, double moneySense, BidderKind kind)
+    { return ShareOfBots([&](std::uint64_t bot) { return BidderOf(bot, patience, moneySense) == kind; }); };
+    double const hastyWorth = kindShare(-0.8, 0.5, BidderKind::Worth);
+    double const calmWorth = kindShare(0.8, 0.5, BidderKind::Worth);
+    double const sensibleLeast = kindShare(0.0, 0.9, BidderKind::LeastRaise);
+    double const carelessLeast = kindShare(0.0, 0.1, BidderKind::LeastRaise);
+    double const neutralWorth = kindShare(0.0, 0.5, BidderKind::Worth);
+    double const neutralLeast = kindShare(0.0, 0.5, BidderKind::LeastRaise);
+    double const neutralEnd = kindShare(0.0, 0.5, BidderKind::AtEnd);
+    BuyerShown(hastyWorth > calmWorth && sensibleLeast > carelessLeast,
+               "bidders: the worth more often impatient (" + Percent(hastyWorth) + " to " + Percent(calmWorth) +
+                   "), the least raise more often with money sense (" + Percent(sensibleLeast) + " to " +
+                   Percent(carelessLeast) + ")");
+    BuyerShown(neutralWorth > 0.0 && neutralLeast > 0.0 && neutralEnd > 0.0,
+               "bidders: at neutral traits each kind (worth " + Percent(neutralWorth) + ", least raise " +
+                   Percent(neutralLeast) + ", near the end " + Percent(neutralEnd) + ")");
+    std::int64_t const longest = LinePatienceSeconds(LineOwner::Gear, FACTION_FEES, config);
+    BuyInput const atEnd = BidderBuyer(purse, BidderKind::AtEnd, LineOwner::Gear, FACTION_FEES, config);
+    BuyInput const worth = BidderBuyer(purse, BidderKind::Worth, LineOwner::Gear, FACTION_FEES, config);
+    BuyInput const plain = RuleBuyer(purse, LineOwner::Gear, FACTION_FEES, config);
+    BuyerShown(!least.bidByWorth && least.patienceSeconds == longest && worth.bidByWorth &&
+                   worth.patienceSeconds == longest && atEnd.bidByWorth &&
+                   atEnd.patienceSeconds == BID_PATIENCE_SECONDS && longest > BID_PATIENCE_SECONDS &&
+                   !plain.bidByWorth && plain.patienceSeconds == BID_PATIENCE_SECONDS,
+               "bidders: the least raise and the worth wait the line's " + std::to_string(longest / 3600) +
+                   " h, near the end two hours; control: without bidders today's least raise within two hours");
+    AuctionConfig bidders = config;
+    bidders.Imperfect.Bidders = true;
+    BuyLine wanted = gear;
+    wanted.units = 3;
+    AuctionIndex::CurrentOffers led = ShelfOf({StandingLot(61, 2, 500)});
+    led.cheapest[0].bidder = 9;
+    BuyerShown(BidderLineAfterBids(wanted, led, 9, bidders).units == 1 &&
+                   BidderLineAfterBids(wanted, led, 9, config).units == 3,
+               "bidders: two units of a led lot are on their way; control: without bidders or bids by worth none");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -4069,6 +4163,7 @@ int main(int argc, char** argv)
     SearchSellerFloor();
     CheckWayBack();
     CheckSellerStock();
+    CheckBuyer();
     SearchPricing();
     SearchChance();
     SearchBuying();

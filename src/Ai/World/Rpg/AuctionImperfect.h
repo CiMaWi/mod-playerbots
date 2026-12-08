@@ -147,10 +147,12 @@ inline double DrawShare(std::uint64_t bot, std::uint64_t key) { return (DrawUnit
 inline double TraitShare(double trait) { return (std::clamp(trait, -1.0, 1.0) + 1.0) / 2.0; }
 
 // Money sense in [0, 1]: thrift and thoroughness
-inline double MoneySense(Seller const& seller)
+inline double MoneySense(double thrift, double thoroughness)
 {
-    return TraitShare((std::clamp(seller.thrift, -1.0, 1.0) + std::clamp(seller.thoroughness, -1.0, 1.0)) / 2.0);
+    return TraitShare((std::clamp(thrift, -1.0, 1.0) + std::clamp(thoroughness, -1.0, 1.0)) / 2.0);
 }
+
+inline double MoneySense(Seller const& seller) { return MoneySense(seller.thrift, seller.thoroughness); }
 
 // The need of gold in [-1, 1] from the need factor over the neutral exchange (1 at the reserve): for a bot short of
 // gold the factor's part above the neutral, for a flush one minus its part under it; 0 unknown
@@ -602,6 +604,75 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 {
     double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
     return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
+}
+
+// ---- the buyer and the bidders (AH29, AH.31, AH.32) ----
+constexpr double WORTH_BIDDER_SHARE = 1.0 / 3.0;  // [E] the bots that bid their worth at once, at neutral patience
+
+constexpr std::uint64_t SALT_BIDDER = 0x2C7F000000000000ull;
+
+// A line that can wait for a price it accepts: a skill's later material (path) and gear, the lines that wait for any
+// listing to end (LinePatienceSeconds). An item for use now and a bag for full bags are urgent
+inline bool CanWait(LineOwner owner) { return owner == LineOwner::Path || owner == LineOwner::Gear; }
+
+// A buyer's estimate of an item's unit price (R10): the expected price it reads of the house (the typical price, with
+// the memories its own blend) times the factor its worth carries (DrawnLine); 0 where the house shows no price
+inline std::uint64_t BuyerEstimate(std::uint32_t expectedUnit, double factor)
+{
+    return static_cast<std::uint64_t>(std::llround(static_cast<double>(expectedUnit) * std::max(factor, 0.0)));
+}
+
+// One line at the auctioneer for the buyer that waits (AH.31): a line that can wait pays no more than its estimate per
+// unit, by buyout or bid, so above it it bids lower or waits; an urgent line, and a line with no estimate, pays up to
+// its ceiling as ChooseLine. The line's own ceiling does not change
+inline BuyChoice ChooseWaiting(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
+                               std::vector<std::uint32_t> const& excluded, BuyInput buyer, std::uint64_t estimate)
+{
+    if (!CanWait(line.owner) || !estimate)
+        return ChooseLine(offers, line, houseId, excluded, buyer);
+    buyer.ceilingPerUnit = std::min(CeilingOf(line), estimate);
+    return ChooseBuy(OffersFor(offers, line, houseId, excluded), buyer);
+}
+
+enum class BidderKind : std::uint8_t
+{
+    LeastRaise,  // the least raise, as long as the line waits
+    Worth,       // the worth less the margin, as long as the line waits
+    AtEnd        // the worth less the margin, only near a listing's end
+};
+constexpr std::size_t BIDDER_KIND_COUNT = 3;
+
+// A bot's kind of bidder (AH.32, idea 6), a habit: impatience bids the worth at once (a third of the bots at neutral
+// patience, none at full patience); of the others, money sense raises the least and the rest wait for the end
+inline BidderKind BidderOf(std::uint64_t bot, double patience, double moneySense)
+{
+    double const draw = DrawShare(bot, SALT_BIDDER);
+    double const worth = std::clamp(2.0 * WORTH_BIDDER_SHARE * TraitShare(-patience), 0.0, 1.0);
+    if (draw < worth)
+        return BidderKind::Worth;
+    if (draw < worth + (1.0 - worth) * std::clamp(moneySense, 0.0, 1.0))
+        return BidderKind::LeastRaise;
+    return BidderKind::AtEnd;
+}
+
+// The buyer of a line as its kind of bidder bids: the least raise or the worth less the margin, waiting as long as the
+// line's need allows; near the end at most today's two hours
+inline BuyInput BidderBuyer(BuyInput buyer, BidderKind kind, LineOwner owner, Fees const& fees,
+                            AuctionConfig const& config)
+{
+    std::int64_t const patience = LinePatienceSeconds(owner, fees, config);
+    buyer.bidByWorth = kind != BidderKind::LeastRaise;
+    buyer.patienceSeconds = kind == BidderKind::AtEnd ? std::min(patience, BID_PATIENCE_SECONDS) : patience;
+    return buyer;
+}
+
+// With the bidders any bid may stand for a whole listing, so the units of the lots a bot leads are on their way as
+// with bids by worth (LineAfterBids)
+inline BuyLine BidderLineAfterBids(BuyLine line, AuctionIndex::CurrentOffers const& offers, std::uint64_t bidder,
+                                   AuctionConfig config)
+{
+    config.BidByWorth = config.BidByWorth || config.Imperfect.Bidders;
+    return LineAfterBids(line, offers, bidder, config);
 }
 }  // namespace AuctionRules
 
