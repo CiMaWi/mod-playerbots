@@ -742,6 +742,8 @@ public:
     bool GetStrategySnapshot(std::string& text, uint32& takenMs) const;
     // The combat engine's build count (Engine::GetBuildCount); a spec table row re-resolves its strategy when it moves
     uint32 GetCombatEngineBuild() const;
+    // The combat engine's queue holds an action pushed again after its prerequisites (spec table Form rows wait)
+    bool CombatAgainQueued() const;
     // Debug snapshot for .playerbots combat table (world thread): the bot's table rows and their standing state,
     // taken at the bot's next update after a request
     void RequestCombatTableSnapshot() { combatTableSnapshotRequested.store(true, std::memory_order_relaxed); }

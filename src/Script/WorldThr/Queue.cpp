@@ -26,6 +26,7 @@ void Queue::Push(ActionBasket* action)
         }
     }
 
+    again.Added(action->isSkipPrerequisites());
     actions.push_back(action);
 }
 
@@ -64,6 +65,7 @@ void Queue::RemoveExpired()
             continue;
         }
 
+        again.Removed(basket->isSkipPrerequisites());
         i = actions.erase(i);
         delete basket->getAction();
         delete basket;
@@ -116,6 +118,7 @@ ActionBasket* Queue::findHighestRelevanceBasket() const
 ActionNode* Queue::extractAndDeleteBasket(ActionBasket* basket)
 {
     ActionNode* action = basket->getAction();
+    again.Removed(basket->isSkipPrerequisites());
     actions.remove(basket);
     delete basket;
     return action;

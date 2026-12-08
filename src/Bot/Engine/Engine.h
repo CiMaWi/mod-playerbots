@@ -90,6 +90,8 @@ public:
     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
     // Counts Init calls: a change means the strategies' InitTriggers ran again
     uint32 GetBuildCount() const { return buildCount; }
+    // An action pushed again after its prerequisites waits in the queue (Form rows wait, INTERFACE 15.4)
+    bool HasAgainQueued() const { return queue.HasAgainQueued(); }
     virtual ~Engine(void);
 
     bool testMode;

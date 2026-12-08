@@ -66,6 +66,7 @@ private:
     spec::Row const* row = nullptr;
 
     KindRule::Rule rule;
+    spec::Gate gate = spec::Gate::None;
     Trigger* shared = nullptr;
     spec::SharedAnswer* sharedAnswer = nullptr;
     bool ownedAnswer = false;
@@ -76,6 +77,34 @@ private:
     Value<Unit*>* currentTarget = nullptr;
     Value<uint8>* combo = nullptr;
     Value<uint8>* attackers = nullptr;
+};
+
+// "spec role::<strategy>#<k>": the table's k-th role node (spec::RoleNodes) that an option adds, e.g. the healer's
+// reach node of the cat's `offheal` (INTERFACE §6). Due while the option is on the combat engine (asked when the
+// engine is rebuilt, which every strategy change does) and the role's own trigger holds
+class SpecRoleTrigger : public Trigger, public Qualified
+{
+public:
+    SpecRoleTrigger(PlayerbotAI* botAI) : Trigger(botAI, "spec role") {}
+
+    using Qualified::Qualify;
+    void Qualify(std::string const qual) override;
+    std::string const getName() override { return displayName; }
+    bool IsActive() override;
+
+private:
+    void Resolve();
+
+    std::string strategyName;
+    size_t index = 0;
+    bool parsed = false;
+    std::string displayName = "spec role";
+
+    uint32 resolvedBuild = 0;
+    bool resolvedOnce = false;
+    spec::RoleNodeEntry entry;
+    bool optionOn = false;
+    Trigger* inner = nullptr;
 };
 
 #endif

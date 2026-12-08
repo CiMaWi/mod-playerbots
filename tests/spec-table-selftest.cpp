@@ -9,7 +9,9 @@
 // nodes in order at the relevances of its bands; bands map from kinds; no two rows of a band share a relevance; a
 // row with an unknown spell, an unmet requirement or an option that is off is not live, in the rule's order; the
 // merge and end-of-tick rules of fresh pushes; two rows on one interval trigger; the static checks; executed
-// relevances back to rows; the startup row checks on fake resolvers.
+// relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
+// band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
+// the role nodes another role or an option adds.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table tests/spec-table-selftest.cpp
 
@@ -38,8 +40,11 @@ void Check(bool pass, std::string const& name)
 struct ModelQueue
 {
     std::vector<std::pair<std::string, spec::BasketRelevance>> baskets;
+    std::vector<bool> again;  // per basket: pushed again after its prerequisites (the basket's flag)
+    spec::AgainCount count;   // as Queue keeps it
 
-    void Push(std::string const& name, float relevance, bool fresh)
+    // again: an "again" push (Engine::PushAgain); merged into an existing basket it keeps that basket's flag
+    void Push(std::string const& name, float relevance, bool fresh, bool pushedAgain = false)
     {
         for (auto& basket : baskets)
         {
@@ -50,6 +55,28 @@ struct ModelQueue
             }
         }
         baskets.emplace_back(name, spec::PushOf(relevance, fresh));
+        again.push_back(pushedAgain);
+        count.Added(pushedAgain);
+    }
+
+    void Erase(size_t i)
+    {
+        count.Removed(again[i]);
+        baskets.erase(baskets.begin() + static_cast<std::ptrdiff_t>(i));
+        again.erase(again.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+
+    // ExpireActionTime passed for the basket
+    void Expire(std::string const& name)
+    {
+        for (size_t i = 0; i < baskets.size(); ++i)
+        {
+            if (baskets[i].first == name)
+            {
+                Erase(i);
+                return;
+            }
+        }
     }
 
     std::string Pop()
@@ -67,7 +94,7 @@ struct ModelQueue
         if (best == baskets.size())
             return {};
         std::string const name = baskets[best].first;
-        baskets.erase(baskets.begin() + static_cast<std::ptrdiff_t>(best));
+        Erase(best);
         return name;
     }
 
@@ -78,7 +105,7 @@ struct ModelQueue
             if (spec::EndOfTick(baskets[i].second))
                 ++i;
             else
-                baskets.erase(baskets.begin() + static_cast<std::ptrdiff_t>(i));
+                Erase(i);
         }
     }
 
@@ -272,7 +299,7 @@ void TestBands()
     std::vector<std::pair<Kind, Band>> const map = {
         {Kind::Defensive, Band::Survive}, {Kind::Dispel, Band::Dispel},    {Kind::Interrupt, Band::Interrupt},
         {Kind::MoveTool, Band::Move},     {Kind::Opener, Band::Move},      {Kind::Heal, Band::Heal},
-        {Kind::Form, Band::Rotation},     {Kind::Renewal, Band::Rotation}, {Kind::Proc, Band::Rotation},
+        {Kind::Form, Band::Move},         {Kind::Renewal, Band::Rotation}, {Kind::Proc, Band::Rotation},
         {Kind::Cooldown, Band::Rotation}, {Kind::Recover, Band::Rotation}, {Kind::Aoe, Band::Rotation},
         {Kind::Control, Band::Rotation},  {Kind::Pet, Band::Rotation},     {Kind::Builder, Band::Rotation},
         {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler}};
@@ -436,7 +463,20 @@ inline constexpr auto NoFiller = spec::Rows(spec::Spender("lightning bolt"));
 inline constexpr auto ConditionalFiller = spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)));
 inline constexpr auto WhenFiller = spec::Rows(spec::Filler("melee").When(spec::Solo()));
 inline constexpr auto OptionFiller = spec::Rows(spec::Filler("melee").Option("aoe"));
-inline constexpr auto ReservedKind = spec::Rows(spec::Opener("ambush"), spec::Filler("melee"));
+inline constexpr auto ReservedKind = spec::Rows(spec::Control("hamstring"), spec::Filler("melee"));
+// CFK2: Form rows head the Move band; an Opener row has a rule; a row whose action is no spell passes
+inline constexpr auto FormHeadsMove =
+    spec::Rows(spec::Form("battle stance"), spec::Form("berserker stance"),
+               spec::MoveTool("charge", spec::Purpose::Close), spec::Spender("victory rush"), spec::Filler("melee"));
+inline constexpr auto FormAfterMove =
+    spec::Rows(spec::MoveTool("charge", spec::Purpose::Close), spec::Form("battle stance"), spec::Filler("melee"));
+inline constexpr auto FormAfterOpener =
+    spec::Rows(spec::Opener("garrote"), spec::Form("stealth").Instead("no stealth"), spec::Filler("melee"));
+inline constexpr auto FormInRotation =
+    spec::Rows(spec::Spender("victory rush"), spec::Form("battle stance"), spec::Filler("melee"));
+inline constexpr auto OpenerAlone =
+    spec::Rows(spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Filler("melee"));
+inline constexpr auto Unstealth = spec::Rows(spec::Filler("unstealth").Instead("unstealth"), spec::Filler("melee"));
 inline constexpr auto ReservedSubject =
     spec::Rows(spec::Renewal("searing totem", spec::Subject::Totem), spec::Filler("melee"));
 inline constexpr auto ReservedWithInstead =
@@ -469,6 +509,16 @@ static_assert(spec::Check(ConditionalFiller) == spec::Fault::FinalFillerConditio
 static_assert(spec::Check(WhenFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(OptionFiller) == spec::Fault::FinalFillerConditional);
 static_assert(spec::Check(ReservedKind) == spec::Fault::ReservedWithoutInstead);
+static_assert(spec::Check(FormHeadsMove) == spec::Fault::None);
+static_assert(spec::Check(FormAfterMove) == spec::Fault::BandOrder);
+static_assert(spec::Check(FormAfterOpener) == spec::Fault::BandOrder);
+static_assert(spec::Check(FormInRotation) == spec::Fault::BandOrder);
+static_assert(spec::Check(OpenerAlone) == spec::Fault::None);
+static_assert(spec::Check(Unstealth) == spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Healer))) == spec::Fault::None);
+static_assert(spec::CheckExtra(spec::Also(spec::OptionRole(spec::Role::Ranged, "x"))) ==
+              spec::Fault::ExtraRoleWithoutNode);
+static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Tank))) == spec::Fault::ExtraRoleWithoutNode);
 static_assert(spec::Check(ReservedSubject) == spec::Fault::ReservedWithoutInstead);
 static_assert(spec::Check(ReservedWithInstead) == spec::Fault::None);
 static_assert(spec::Check(ProcNoEffect) == spec::Fault::ProcWithoutEffect);
@@ -485,9 +535,180 @@ void TestStaticChecks()
 {
     // The static_asserts above are the proof; this records that they compiled
     Check(true, "the static checks refuse band order, final filler, capacity, reserved, proc, aoe and term faults");
+    Check(true,
+          "Form rows head the Move band: a Form row after a Move tool or an Opener, or in the Rotation band, is a "
+          "band-order fault; an Opener row and a non-spell Filler with Instead pass; an extra role without a "
+          "reach node is refused");
     Check(ExampleTable.View().count == 10 && ExampleTable.View().name == "ele" &&
               ExampleTable.View().role == spec::Role::Ranged,
           "a valid table compiles and gives its view");
+}
+
+// CFK2 (INTERFACE §15.11 item 1): a Form row heads the Move band, above every other Move row and the melee role's
+// reach node (ACTION_HIGH + 1 = 21); with Fury's layout the stances take 39.99 and 39.94 and the tools follow
+void TestFormBand()
+{
+    constexpr float REACH_MELEE = 21.0f;
+    std::vector<spec::Node> const nodes =
+        spec::Nodes(spec::TableView{"fury", spec::Role::Melee, 1u, FormHeadsMove.rows.data(), 5});
+    Check(nodes[0].hundredths == 3999 && nodes[1].hundredths == 3994 && nodes[2].hundredths == 3989 &&
+              nodes[3].hundredths == 999 && nodes[4].hundredths == 599,
+          "Form rows take the head of the Move band, the Move tool and the rotation follow");
+    bool above = true;
+    for (uint32_t k = 0; k < spec::BandCapacity(spec::Band::Move); ++k)
+        above &= spec::RowRelevance(spec::Band::Move, k) > REACH_MELEE;
+    Check(above && nodes[0].relevance > nodes[2].relevance, "every Move row lies above the melee reach node (21)");
+}
+
+// CFK2 item 1: the Form rule is the form missing and no action pushed again waiting, for each of the four
+// combinations, Instead or not; the gate asks the queue every call
+void TestFormWait()
+{
+    spec::Row const form = spec::Form("battle stance");
+    spec::Row const formInstead = spec::Form("stealth").Instead("no stealth");
+    auto const due = [](spec::Row const& row, bool formMissing, bool againQueued)
+    { return spec::GateOpen(spec::GateOf(row), againQueued, false) && formMissing; };
+    Check(due(form, true, false) && !due(form, true, true) && !due(form, false, false) && !due(form, false, true),
+          "a Form row is due only while the form is missing and no action pushed again is queued");
+    Check(spec::GateOf(formInstead) == spec::Gate::NoAgainQueued && !due(formInstead, true, true) &&
+              due(formInstead, true, false),
+          "a Form row with Instead waits too");
+    Check(spec::GateOf(spec::Spender("x")) == spec::Gate::None &&
+              spec::GateOf(spec::Opener("x").Instead("y")) == spec::Gate::None,
+          "rows of other kinds and an Opener with Instead have no gate");
+}
+
+// CFK2 item 1: the queue's count. An "again" basket counts once; a push merged into it adds nothing; a push merged
+// into a basket that was not pushed again keeps that basket's flag; the pop, the end of a tick and the expiry take it
+// back to zero (a count left above zero would hold every Form row for good)
+void TestAgainCount()
+{
+    ModelQueue queue;
+    queue.Push("heal", 40.0f, false, true);
+    queue.Push("heal", 40.001f, false, true);
+    queue.Push("heal", 40.0f, true);
+    Check(queue.count.count == 1 && queue.count.Queued(), "an again push counts once, pushes merged into it add none");
+    queue.Push("battle stance", 40.002f, false);
+    Check(queue.Pop() == "battle stance" && queue.count.count == 1, "popping another action leaves the count");
+    Check(queue.Pop() == "heal" && queue.count.count == 0 && !queue.count.Queued(), "its pop takes it back to zero");
+
+    queue.Push("rebirth", 30.0f, false, true);
+    queue.EndOfTick();
+    Check(queue.count.count == 1, "a persistent again basket outlives the tick and still counts");
+    queue.Expire("rebirth");
+    Check(queue.count.count == 0 && queue.baskets.empty(), "its expiry takes it back to zero");
+
+    queue.Push("charge", 39.89f, true);
+    queue.Push("charge", 39.891f, false, true);
+    Check(queue.count.count == 0, "an again push merged into a fresh basket keeps that basket's flag: no count");
+    queue.EndOfTick();
+    Check(queue.Pop() == "charge" && queue.count.count == 0 && queue.baskets.empty(),
+          "that basket stays kept and its pop leaves zero");
+
+    queue.Push("a", 10.0f, true, true);
+    queue.EndOfTick();
+    Check(queue.count.count == 0 && queue.baskets.empty(),
+          "a fresh-only again basket dropped at the tick's end counts "
+          "back");
+    spec::AgainCount floor;
+    floor.Removed(true);
+    floor.Removed(false);
+    Check(floor.count == 0, "the count never falls below zero");
+}
+
+// CFK2 item 2: an Opener row without Instead is due only while the bot is stealthed, its When terms after that
+void TestOpener()
+{
+    spec::Row const garrote = spec::Opener("garrote").When(spec::PowerAtLeast(60));
+    Check(spec::GateOf(garrote) == spec::Gate::Stealthed && spec::GateOpen(spec::GateOf(garrote), false, true) &&
+              !spec::GateOpen(spec::GateOf(garrote), false, false) &&
+              !spec::GateOpen(spec::GateOf(garrote), true, false),
+          "an Opener row is due only while stealthed");
+    Check(!spec::IsReserved(garrote) && spec::CheckRow(garrote) == spec::Fault::None, "an Opener row needs no Instead");
+    spec::StandingFacts known;
+    known.castsSpell = true;
+    bool const stealthed = true;
+    Check(
+        spec::IsLive(
+            garrote, spec::StandingOf(known), [&]() { return spec::GateOpen(spec::GateOf(garrote), false, stealthed); },
+            [](spec::Term const&) { return false; }) == false &&
+            spec::IsLive(
+                garrote, spec::StandingOf(known),
+                [&]() { return spec::GateOpen(spec::GateOf(garrote), false, stealthed); },
+                [](spec::Term const&) { return true; }),
+        "in stealth its When terms decide");
+}
+
+// CFK2 item 3: a row whose action is no spell passes the checks and is never skipped as unlearned
+void TestNonSpellRow()
+{
+    spec::Row const unstealth = spec::Filler("unstealth").Instead("unstealth");
+    spec::StandingFacts facts;
+    facts.castsSpell = false;
+    facts.spellKnown = false;
+    Check(spec::CheckRow(unstealth) == spec::Fault::None && spec::StandingOf(facts) == spec::Standing::Known,
+          "a non-spell row passes CheckRow and stands whatever the bot knows");
+    Check(spec::IsLive(
+              unstealth, spec::StandingOf(facts), []() { return true; }, [](spec::Term const&) { return true; }) &&
+              !spec::IsLive(
+                  unstealth, spec::StandingOf(facts), []() { return false; }, [](spec::Term const&) { return true; }),
+          "it is live while its Instead trigger fires and only then");
+}
+
+// CFK2 item 4: the role nodes a table emits: its own role's, a second role's reach node, an option's reach node
+inline constexpr spec::Table OffhealTable{"offheal", spec::Role::Melee, 1u, Unstealth,
+                                          spec::Also(spec::SecondRole(spec::Role::Healer))};
+inline constexpr spec::Table CatTable{"cat", spec::Role::Melee, 1u, Unstealth,
+                                      spec::Also(spec::OptionRole(spec::Role::Healer, "offheal"))};
+inline constexpr spec::Table FireTable{"fire", spec::Role::Ranged, 1u, Unstealth,
+                                       spec::Also(spec::OptionRole(spec::Role::Melee, "firestarter"))};
+inline constexpr spec::Table HealerTwice{"holy", spec::Role::Healer, 1u, Unstealth,
+                                         spec::Also(spec::SecondRole(spec::Role::Healer))};
+
+std::string RoleNodeText(spec::TableView const& table)
+{
+    static char const* const words[] = {"reach melee", "reach heal", "flee"};
+    std::string text;
+    for (spec::RoleNodeEntry const& entry : spec::RoleNodes(table))
+    {
+        text += text.empty() ? "" : ",";
+        text += words[static_cast<size_t>(entry.node)];
+        if (!entry.option.empty())
+            text += "@" + std::string(entry.option);
+    }
+    return text;
+}
+
+void TestRoleNodes()
+{
+    Check(RoleNodeText(spec::TableView{"m", spec::Role::Melee}) == "reach melee" &&
+              RoleNodeText(spec::TableView{"h", spec::Role::Healer}) == "reach heal,flee" &&
+              RoleNodeText(spec::TableView{"r", spec::Role::Ranged}).empty() &&
+              RoleNodeText(spec::TableView{"t", spec::Role::Tank}).empty(),
+          "a table without extra roles emits its own role's nodes as before");
+    Check(RoleNodeText(OffhealTable.View()) == "reach melee,reach heal",
+          "the offheal table emits the melee's node and the healer's reach node");
+    Check(RoleNodeText(CatTable.View()) == "reach melee,reach heal@offheal" &&
+              RoleNodeText(FireTable.View()) == "reach melee@firestarter",
+          "an option's reach node carries the option");
+    Check(RoleNodeText(HealerTwice.View()) == "reach heal,flee",
+          "an extra role the table's own role gives adds nothing");
+    std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
+    Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
+          "an option's node is due only while the option is on");
+
+    spec::RowResolvers resolve;
+    resolve.hasTrigger = [](std::string_view) { return true; };
+    resolve.hasStrategy = [](std::string_view name) { return name == "offheal"; };
+    resolve.spell = [](std::string_view) { return spec::SpellName::Active; };
+    resolve.actionSpell = [](std::string_view) { return std::string(); };
+    resolve.inSiblingGroup = [](std::string_view) { return true; };
+    resolve.keepsLifeTime = [](std::string_view) { return true; };
+    std::vector<spec::RowFinding> const catFound = spec::RowChecks(CatTable.View(), resolve);
+    std::vector<spec::RowFinding> const fireFound = spec::RowChecks(FireTable.View(), resolve);
+    Check(catFound.empty() && fireFound.size() == 1 && fireFound[0].kind == "row-option" &&
+              fireFound[0].name == "firestarter",
+          "row checks list an extra role's unknown option");
 }
 
 // Executed relevances back to rows: the row's own value and the follow-up pushes inside its step name it
@@ -585,6 +806,12 @@ int main()
     TestStaticChecks();
     TestRelevanceToRow();
     TestRowChecks();
+    TestFormBand();
+    TestFormWait();
+    TestAgainCount();
+    TestOpener();
+    TestNonSpellRow();
+    TestRoleNodes();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

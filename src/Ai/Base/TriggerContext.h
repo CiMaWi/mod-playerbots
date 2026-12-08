@@ -295,6 +295,7 @@ public:
         creators["new pet"] = &TriggerContext::new_pet;
         creators["wait for attack safe distance"] = &TriggerContext::wait_for_attack_safe_distance;
         creators["spec row"] = &TriggerContext::spec_row;
+        creators["spec role"] = &TriggerContext::spec_role;
     }
 
 private:
@@ -540,6 +541,7 @@ private:
     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }
     static Trigger* wait_for_attack_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackSafeDistanceTrigger(botAI); }
     static Trigger* spec_row(PlayerbotAI* botAI) { return new SpecRowTrigger(botAI); }
+    static Trigger* spec_role(PlayerbotAI* botAI) { return new SpecRoleTrigger(botAI); }
 };
 
 #endif

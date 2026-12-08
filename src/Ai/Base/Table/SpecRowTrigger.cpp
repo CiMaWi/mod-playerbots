@@ -133,7 +133,8 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell)
         case spec::Kind::Aoe:
             rule.registered = row.count <= 2 ? "light aoe" : (row.count == 3 ? "medium aoe" : "high aoe");
             break;
-        default:  // Cooldown, Builder, Spender, Filler: no rule; Opener, Control, Pet carry Instead
+        default:  // Cooldown, Builder, Spender, Filler: no rule; Opener: its gate (spec::GateOf); Control, Pet
+                  // carry Instead
             break;
     }
     return rule;
@@ -171,6 +172,7 @@ void SpecRowTrigger::Resolve()
         if (CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row->action))))
             spell = cast->getSpell();
     rule = KindRule::Make(botAI, *row, spell);
+    gate = spec::GateOf(*row);
     shared = rule.registered.empty() ? nullptr : context->GetTrigger(rule.registered);
     if (!rule.registered.empty() && !shared)
         rule.missing = true;
@@ -216,6 +218,11 @@ bool SpecRowTrigger::IsActive()
 bool SpecRowTrigger::RuleHolds(uint32 now)
 {
     if (rule.missing)
+        return false;
+    // The row's gate first, asked every call: a Form row waits while an action pushed again is queued, an Opener
+    // without Instead is due only in stealth (INTERFACE §15.4, §15.11)
+    if (!spec::GateOpen(gate, gate == spec::Gate::NoAgainQueued && botAI->CombatAgainQueued(),
+                        gate == spec::Gate::Stealthed && bot->HasStealthAura()))
         return false;
     if (rule.owned)
     {
@@ -285,4 +292,44 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
         default:
             return false;
     }
+}
+
+void SpecRoleTrigger::Qualify(std::string const qual)
+{
+    Qualified::Qualify(qual);
+    std::string_view strategyView;
+    parsed = spec::ParseRowQualifier(qualifier, strategyView, index);
+    strategyName = parsed ? std::string(strategyView) : std::string();
+    displayName = parsed ? std::string(spec::ROLE_TRIGGER) + "::" + spec::RowQualifier(strategyName, index)
+                         : std::string(spec::ROLE_TRIGGER);
+}
+
+// Not per tick: once per engine build (the strategy, its role nodes, the option's state, the role's trigger)
+void SpecRoleTrigger::Resolve()
+{
+    inner = nullptr;
+    SpecTableStrategy* const found =
+        parsed ? dynamic_cast<SpecTableStrategy*>(botAI->GetStrategy(strategyName, BOT_STATE_COMBAT)) : nullptr;
+    if (!found)
+        return;
+
+    std::vector<spec::RoleNodeEntry> const nodes = spec::RoleNodes(found->Table());
+    if (index >= nodes.size())
+        return;
+
+    entry = nodes[index];
+    optionOn = !entry.option.empty() && botAI->HasStrategy(std::string(entry.option), BOT_STATE_COMBAT);
+    inner = botAI->GetAiObjectContext()->GetTrigger(RoleNodeTrigger(entry.node));
+}
+
+bool SpecRoleTrigger::IsActive()
+{
+    uint32 const build = botAI->GetCombatEngineBuild();
+    if (!resolvedOnce || build != resolvedBuild)
+    {
+        resolvedOnce = true;
+        resolvedBuild = build;
+        Resolve();
+    }
+    return inner && spec::RoleNodeDue(entry, optionOn) && inner->IsActive();
 }
