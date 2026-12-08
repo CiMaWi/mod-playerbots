@@ -1,0 +1,55 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_ARMSTABLE_H
+#define PLAYERBOTS_ARMSTABLE_H
+
+#include "SpecTable.h"
+#include "Strategy.h"
+#include "WarriorRows.h"
+
+// The Arms warrior's combat (combat-foundation CFK3), one table at every level: rows in band order, the rotation in
+// the old list's order at level 80, the `aoe` option's rows placed among it
+
+namespace warrior
+{
+inline constexpr auto ArmsRows = spec::Rows(
+    // Survive: Retaliation while the bot's health is between medium and almost full (its action asks for two melee
+    // attackers, WARRIOR-03); Enraged Regeneration at critical health (WARRIOR-04)
+    BerserkerRage, spec::Defensive("retaliation", spec::HealthTier::AlmostFull),
+    spec::Defensive("intimidating shout", spec::HealthTier::Critical),
+    spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
+    // Dispel: an enemy's magic shield broken before the approach (INTERFACE 15.13)
+    spec::Dispel("shattering throw", spec::DispelOn::Enemy, spec::DispelType::Magic)
+        .Instead("shattering throw trigger"),
+    // Move: the stance heads it, then Charge; walking is the role's node
+    spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
+    // Rotation
+    spec::Spender("victory rush").When(spec::Trigger("victory rush")),
+    spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
+    spec::Renewal("rend", spec::Subject::TargetMine),
+    spec::Renewal("rend on attacker", spec::Subject::Target).Instead("rend on attacker"), SweepingStrikesAoe,
+    BladestormAoe, ThunderClapAoe, ShockwaveOnSnareTarget,
+    // Execute works below a fifth of the target's health, or on Sudden Death
+    spec::Spender("execute").When(spec::TargetHealthBelow(20)), spec::Proc("execute", "sudden death"), ShockwaveAoe,
+    spec::Spender("overpower").When(spec::Trigger("overpower")), spec::Proc("overpower", "taste for blood"),
+    // the action is no debuff action: the old trigger keeps the rule
+    spec::Renewal("mortal strike", spec::Subject::Target).Instead("mortal strike"),
+    spec::Recover("bloodrage").Instead("bloodrage"), spec::Cooldown("death wish").Instead("death wish"),
+    // Death Wish's alternative while it cannot be cast
+    spec::Recover("bloodrage").Instead("death wish"), DemoralizingShoutAoe,
+    spec::Spender("slam").When(spec::PowerAtLeast(60)), spec::Spender("heroic strike").When(spec::PowerAtLeast(60)),
+    // the snare of an enemy that runs or goes for a group member, answered with Hamstring alone (WARRIOR-08, CF.20)
+    spec::Control("hamstring").Instead("hamstring"), CleaveAoe,
+    // the old default actions
+    spec::Spender("bladestorm"), spec::Spender("mortal strike"), spec::Spender("sunder armor"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table ArmsTable{"arms", spec::Role::Melee, STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE, ArmsRows};
+}  // namespace warrior
+
+#endif

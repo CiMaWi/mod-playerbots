@@ -90,6 +90,9 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell)
             else
                 owned(new TargetAuraDispelTrigger(botAI, spell, dispelType));
             break;
+        case spec::Kind::Taunt:
+            rule.registered = "lose aggro";
+            break;
         case spec::Kind::Interrupt:
             if (row.who == spec::Who::Target)
                 owned(new InterruptSpellTrigger(botAI, spell));

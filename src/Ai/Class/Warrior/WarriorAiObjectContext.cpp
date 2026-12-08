@@ -5,7 +5,7 @@
  */
 
 #include "WarriorAiObjectContext.h"
-#include "ArmsWarriorStrategy.h"
+#include "ArmsTable.h"
 #include "FuryTable.h"
 #include "GenericWarriorNonCombatStrategy.h"
 #include "NamedObjectContext.h"
@@ -46,7 +46,7 @@ public:
 
 private:
     static Strategy* prot(PlayerbotAI* botAI) { return new TankWarriorStrategy(botAI); }
-    static Strategy* arms(PlayerbotAI* botAI) { return new ArmsWarriorStrategy(botAI); }
+    static Strategy* arms(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, warrior::ArmsTable.View()); }
     static Strategy* fury(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, warrior::FuryTable.View()); }
 };
 

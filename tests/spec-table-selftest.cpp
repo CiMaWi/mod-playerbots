@@ -302,7 +302,7 @@ void TestBands()
         {Kind::Form, Band::Move},         {Kind::Renewal, Band::Rotation}, {Kind::Proc, Band::Rotation},
         {Kind::Cooldown, Band::Rotation}, {Kind::Recover, Band::Rotation}, {Kind::Aoe, Band::Rotation},
         {Kind::Control, Band::Rotation},  {Kind::Pet, Band::Rotation},     {Kind::Builder, Band::Rotation},
-        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler}};
+        {Kind::Spender, Band::Rotation},  {Kind::Filler, Band::Filler},    {Kind::Taunt, Band::Interrupt}};
     bool mapped = map.size() == spec::KIND_COUNT;
     for (auto const& [kind, band] : map)
         mapped &= spec::BandOf(kind) == band;
@@ -489,6 +489,13 @@ inline constexpr auto TooManyWhen =
     spec::Rows(spec::Spender("x").When(spec::Solo(), spec::Solo(), spec::Solo(), spec::Solo()), spec::Filler("melee"));
 inline constexpr auto TooManyNeeds = spec::Rows(
     spec::Spender("x").Requires(spec::Knows("a"), spec::Knows("b")).Requires(spec::Knows("c")), spec::Filler("melee"));
+// CFK3: a Taunt row shares the Interrupt band in either order, and stands above the Move band
+inline constexpr auto TauntThenInterrupt =
+    spec::Rows(spec::Taunt("taunt"), spec::Interrupt("shield bash"), spec::Filler("melee"));
+inline constexpr auto InterruptThenTaunt =
+    spec::Rows(spec::Interrupt("shield bash"), spec::Taunt("taunt"), spec::Filler("melee"));
+inline constexpr auto TauntAfterMove =
+    spec::Rows(spec::MoveTool("charge", spec::Purpose::Close), spec::Taunt("taunt"), spec::Filler("melee"));
 inline constexpr auto RageRecover = spec::Rows(spec::Recover("bloodrage"), spec::Filler("melee"));
 inline constexpr auto EmptyAura = spec::Rows(spec::Spender("x").When(spec::Has("")), spec::Filler("melee"));
 
@@ -518,7 +525,10 @@ static_assert(spec::Check(Unstealth) == spec::Fault::None);
 static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Healer))) == spec::Fault::None);
 static_assert(spec::CheckExtra(spec::Also(spec::OptionRole(spec::Role::Ranged, "x"))) ==
               spec::Fault::ExtraRoleWithoutNode);
-static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Tank))) == spec::Fault::ExtraRoleWithoutNode);
+static_assert(spec::CheckExtra(spec::Also(spec::SecondRole(spec::Role::Tank))) == spec::Fault::None);
+static_assert(spec::Check(TauntThenInterrupt) == spec::Fault::None);
+static_assert(spec::Check(InterruptThenTaunt) == spec::Fault::None);
+static_assert(spec::Check(TauntAfterMove) == spec::Fault::BandOrder);
 static_assert(spec::Check(ReservedSubject) == spec::Fault::ReservedWithoutInstead);
 static_assert(spec::Check(ReservedWithInstead) == spec::Fault::None);
 static_assert(spec::Check(ProcNoEffect) == spec::Fault::ProcWithoutEffect);
@@ -664,6 +674,8 @@ inline constexpr spec::Table FireTable{"fire", spec::Role::Ranged, 1u, Unstealth
                                        spec::Also(spec::OptionRole(spec::Role::Melee, "firestarter"))};
 inline constexpr spec::Table HealerTwice{"holy", spec::Role::Healer, 1u, Unstealth,
                                          spec::Also(spec::SecondRole(spec::Role::Healer))};
+inline constexpr spec::Table TankAlsoMelee{"prot", spec::Role::Tank, 1u, Unstealth,
+                                           spec::Also(spec::SecondRole(spec::Role::Melee))};
 
 std::string RoleNodeText(spec::TableView const& table)
 {
@@ -684,8 +696,8 @@ void TestRoleNodes()
     Check(RoleNodeText(spec::TableView{"m", spec::Role::Melee}) == "reach melee" &&
               RoleNodeText(spec::TableView{"h", spec::Role::Healer}) == "reach heal,flee" &&
               RoleNodeText(spec::TableView{"r", spec::Role::Ranged}).empty() &&
-              RoleNodeText(spec::TableView{"t", spec::Role::Tank}).empty(),
-          "a table without extra roles emits its own role's nodes as before");
+              RoleNodeText(spec::TableView{"t", spec::Role::Tank}) == "reach melee",
+          "a table without extra roles emits its own role's nodes; a tank's is the melee's");
     Check(RoleNodeText(OffhealTable.View()) == "reach melee,reach heal",
           "the offheal table emits the melee's node and the healer's reach node");
     Check(RoleNodeText(CatTable.View()) == "reach melee,reach heal@offheal" &&
@@ -693,6 +705,8 @@ void TestRoleNodes()
           "an option's reach node carries the option");
     Check(RoleNodeText(HealerTwice.View()) == "reach heal,flee",
           "an extra role the table's own role gives adds nothing");
+    Check(RoleNodeText(TankAlsoMelee.View()) == "reach melee",
+          "a tank table with the melee as second role emits its node once");
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");

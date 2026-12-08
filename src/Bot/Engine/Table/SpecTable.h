@@ -40,9 +40,10 @@ enum class Kind : uint8_t
     Pet,
     Builder,
     Spender,
-    Filler
+    Filler,
+    Taunt
 };
-constexpr size_t KIND_COUNT = 17;
+constexpr size_t KIND_COUNT = 18;
 
 // In the order a table lists its rows, top to bottom
 enum class Band : uint8_t
@@ -389,6 +390,7 @@ constexpr Row Proc(std::string_view action, std::string_view effect, uint32_t st
 }
 
 constexpr Row Cooldown(std::string_view action) { return MakeRow(Kind::Cooldown, action); }
+constexpr Row Taunt(std::string_view action) { return MakeRow(Kind::Taunt, action); }
 
 constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)
 {
@@ -511,6 +513,7 @@ constexpr Band BandOf(Kind kind)
         case Kind::Dispel:
             return Band::Dispel;
         case Kind::Interrupt:
+        case Kind::Taunt:  // an enemy that left the bot, answered before the approach (INTERFACE 15.13)
             return Band::Interrupt;
         case Kind::Form:  // a form comes before the approach and heads the band (CF.41)
         case Kind::MoveTool:
@@ -527,7 +530,7 @@ constexpr Band BandOf(Kind kind)
 
 constexpr std::array<std::string_view, KIND_COUNT> KIND_WORDS = {
     "defensive", "dispel",  "interrupt", "move tool", "opener", "heal",    "form",    "renewal", "proc",
-    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler"};
+    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler",  "taunt"};
 
 constexpr std::string_view KindWord(Kind kind) { return KIND_WORDS[static_cast<size_t>(kind)]; }
 
@@ -628,10 +631,11 @@ enum class RoleNode : uint8_t
     Flee
 };
 
-// The reach node of a role (INTERFACE §15.11 item 4): the one node another role adds to a table; false for none
+// The reach node of a role (INTERFACE §15.11 item 4): the one node another role adds to a table; a tank's is the
+// melee's (15.12); false for none
 constexpr bool ReachNodeOf(Role role, RoleNode& node)
 {
-    if (role == Role::Melee)
+    if (role == Role::Melee || role == Role::Tank)
         node = RoleNode::ReachMelee;
     else if (role == Role::Healer)
         node = RoleNode::ReachHeal;
@@ -726,18 +730,15 @@ struct RoleNodeEntry
     std::string_view option;
 };
 
-// The table's role nodes in emit order: its own role's (melee: reach; healer: reach, flee), then each extra role's
-// reach node that its own role does not already give
+// The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee), then each extra
+// role's reach node that its own role does not already give
 inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
 {
     std::vector<RoleNodeEntry> nodes;
-    if (table.role == Role::Melee)
-        nodes.push_back({RoleNode::ReachMelee, {}});
-    else if (table.role == Role::Healer)
-    {
-        nodes.push_back({RoleNode::ReachHeal, {}});
+    if (RoleNode own{}; ReachNodeOf(table.role, own))
+        nodes.push_back({own, {}});
+    if (table.role == Role::Healer)
         nodes.push_back({RoleNode::Flee, {}});
-    }
     for (size_t e = 0; e < table.extraCount; ++e)
     {
         RoleNode node{};
