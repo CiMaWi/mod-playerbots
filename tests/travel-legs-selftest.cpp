@@ -4898,6 +4898,22 @@ void CheckShortcuts()
         Point const further{0, 260.0f, 5.0f, 0.0f};
         Check(TravelLegs::AskLeaveOn(later, further, at, yards, piece, linkOf).has_value(),
               "leave: on a road the leave is asked later along the link");
+        // PA163b: points stored against the walking order (a link read from its far node) give the same ask
+        auto const reversedOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+            {
+                link.points.assign(points.rbegin(), points.rend());
+                link.reversed = true;
+            }
+            return link;
+        };
+        Trip backwards = route();
+        std::optional<TravelLegs::ShortcutAsk> const same =
+            TravelLegs::AskLeaveOn(backwards, bot, at, yards, piece, reversedOf);
+        Check(same && same->point == 6 && std::fabs(same->boundYards - 103.11f) < 0.1f,
+              "leave: a link stored against the walking order is read in walking order");
     }
     // roads (PA.51): a road's yards count 5 times in a join: it is joined sooner than the same way off the road
     {

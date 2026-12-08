@@ -610,7 +610,17 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         }
         TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
             [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
-        return rows.link ? rows.link->pathLength : -1.0f;
+        if (!rows.link)
+            return -1.0f;
+        // A waypoint a join put on the link's stored point (its node kept): the yards from that point on, not the
+        // whole link's (PA163b)
+        if (TravelWalk::Distance(from.at, graph.GetNode(from.node)) > TravelLegs::SAME_POINT_YARDS)
+        {
+            std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
+            if (!points.empty())
+                return TravelLegs::StoredYardsLeft(points, rows.reversed, from.at, graph.GetNode(to.node));
+        }
+        return rows.link->pathLength;
     };
     // The piece in hand's walked yards on a held walk link: its stored points from the bot onward (pathing G509,
     // TravelLegs::StoredYardsLeft); -1 (straight) off the graph or on a link without points
@@ -630,18 +640,13 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     // TravelNodeKind::Road; PA.26 item 4: a road node links to road neighbours): for the leave's and join's rules
     auto const linkOf = [&graph](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to)
     {
-        TravelLegs::StoredLink link;
+        TravelLegs::StoredLinkOf<std::span<TravelGraphPoint const>> link;
         TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
             [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
         if (!rows.link)
             return link;
-        std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
-        link.points.reserve(points.size());
-        for (std::uint32_t index = 0; index < points.size(); ++index)
-        {
-            TravelGraphPoint const& at = TravelWalk::PointAt(points, rows.reversed, index);
-            link.points.push_back({at.mapId, at.x, at.y, at.z});
-        }
+        link.points = graph.PathOf(*rows.link);  // in place: asked per tick, no copy
+        link.reversed = rows.reversed;
         link.road = graph.GetNode(from.node).kind == TravelNodeKind::Road &&
                     graph.GetNode(to.node).kind == TravelNodeKind::Road;
         return link;
