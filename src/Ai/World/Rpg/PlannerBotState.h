@@ -58,8 +58,13 @@ inline AskClass AskClassOf(bool first, uint8 why)
 
 struct BotState
 {
-    uint32 stateVersion{0};    // counts the bot's situation changes; a result of an older version is not used
-    uint32 stateKey{0};        // level, zone, life and group as last seen
+    uint32 stateVersion{0};  // counts the bot's situation changes; a result of an older version is not used
+    uint32 stateKey{0};      // level, zone, life and group as last seen
+    // The group purpose's part of the state key (groups and guilds WS1a), read again only when the purpose view's
+    // generation or the bot's group changed
+    uint32 purposeGeneration{0};
+    uint32 purposeGroup{0};
+    uint32 purposeBits{0};
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot

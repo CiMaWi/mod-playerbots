@@ -180,6 +180,16 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
         "nearby_seconds = GREATEST(nearby_seconds, ?), direct_events = GREATEST(direct_events, ?), "
         "event_points = GREATEST(event_points, ?)",
         CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GROUP_PURPOSE_ALL,
+                     "SELECT asker, group_id, kind, target, map, x, y, z, state, deadline, needs, step "
+                     "FROM playerbots_group_purpose",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GROUP_PURPOSE,
+                     "REPLACE INTO playerbots_group_purpose (asker, group_id, kind, target, map, x, y, z, state, "
+                     "deadline, needs, step) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GROUP_PURPOSE, "DELETE FROM playerbots_group_purpose WHERE asker = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,

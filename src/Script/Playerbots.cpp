@@ -45,6 +45,7 @@
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
+#include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
@@ -851,6 +852,8 @@ public:
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
+        GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
+        BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
@@ -908,6 +911,8 @@ public:
             TimeHookCall("WorldHook QuestFailRecord", [diff] { QuestFailRecord::Update(diff); });
             // Opt-in; drains the hook events, writes in batches
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
+            // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
+            TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
@@ -1099,6 +1104,7 @@ void AddPlayerbotsScripts()
     AddSC_world_log();
     AddSC_bot_watch();
     AddSC_acquaintance();
+    AddSC_group_purpose();
     AddSC_match_log();
     AddSC_match_trace();
     AddSC_combat_record();

@@ -44,6 +44,7 @@
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
@@ -54,6 +55,7 @@
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
 #include "ItemUsable.h"
@@ -882,6 +884,14 @@ void PlayerbotAI::UpdateAIGroupMaster()
                 botAI->ChangeStrategy("-follow", BOT_STATE_NON_COMBAT);
             }
         }
+        // A bot master in a group with a live purpose goes (groups and guilds WS1a): the member keeps its own engines
+        // and planner
+        else if (master && sRandomPlayerbotMgr.IsRandomBot(bot) && !bot->InBattleground() &&
+                 GroupPurposeMgr::Instance().ServesPurpose(group))
+        {
+            SetMaster(nullptr);
+            botAI->ResetStrategies();
+        }
     }
 }
 
@@ -1395,11 +1405,12 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     }
 }
 
-void PlayerbotAI::LeaveOrDisbandGroup()
+void PlayerbotAI::LeaveOrDisbandGroup(char const* cause)
 {
     if (!bot || !bot->GetGroup() || IsSelfBot(bot))
         return;
 
+    EventLog::Emit(bot, EventLog::EventType::GroupLeave, cause, bot->GetGroup()->GetGUID().GetCounter());
     WorldPacket* packet = new WorldPacket(CMSG_GROUP_DISBAND);
     bot->GetSession()->QueuePacket(packet);
 }
