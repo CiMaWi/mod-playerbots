@@ -42,7 +42,8 @@ enum class Kind : std::uint8_t
 enum class Way : std::uint8_t
 {
     Flying,
-    Hearthstone
+    Hearthstone,
+    ClassTeleport  // a class teleport (TravelRoute::CLASS_TELEPORTS): every one the bot knows
 };
 
 struct Key
@@ -84,7 +85,8 @@ enum class Leg : std::uint8_t
     Portal,
     Taxi,
     Fly,
-    Hearth
+    Hearth,
+    Teleport  // a class teleport leg
 };
 
 struct Failure
@@ -146,8 +148,10 @@ inline constexpr CauseRow CAUSES[] = {
     {"taxi", Target::Leg, false},
     {"fare", Target::Leg, false},
     {"landing", Target::Leg, false},
+    {"moved", Target::None, false},  // a near teleport moved the bot: nothing failed at a place
     {"takeoff", Target::Takeoff, false},
     {"hearth", Target::Leg, false},
+    {"teleport", Target::Leg, false},  // a class teleport leg: every class teleport (Way::ClassTeleport)
     {"not_bound", Target::Goal, false},
     {"trip_deaths", Target::Goal, false},  // the trip's third death (its leg's own death row is separate)
     {"inn_failed", Target::Goal, false},   // the inn trip's event word for not_bound
@@ -328,6 +332,10 @@ struct Rules
             case Leg::Hearth:
                 key.kind = Kind::Way;
                 key.way = Way::Hearthstone;
+                return key;
+            case Leg::Teleport:
+                key.kind = Kind::Way;
+                key.way = Way::ClassTeleport;
                 return key;
             default:
                 return std::nullopt;

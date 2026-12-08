@@ -245,6 +245,8 @@ private:
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);
     bool UseHearth(HeldTrip& data);
+    // The class teleport leg's cast (TravelLegs::TeleportRefusalWord: a refusal fails the leg)
+    bool CastTeleport(HeldTrip& data);
     // cause: a stuck leg's classified give-up cause, the record's word for it (BotTravel::NoteFailure)
     bool LegFailed(HeldTrip& data, TravelLegs::FailReason reason, char const* cause = nullptr);
     // After a fly leg failed in the air: the flight down or the fall (TravelLegs::StartDescent, StepDescent)

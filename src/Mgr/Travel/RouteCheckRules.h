@@ -789,7 +789,7 @@ inline void AddNodeLinkLines(std::vector<std::string>& lines, NodeLinkCounts con
 // The walk model's command words (NV19), beside the map words: `model=v20|v21` (v20: the v20 bots' polygons,
 // fatigue water allowed and steep ground excluded unless steep= says otherwise), `mode=nodes|follow` (node to node
 // by the older walk, the control, or as the follower walks), `steep=excluded|<cost>` (steep ground left out, or
-// allowed at that area cost over 0; the v21 default STEEP_COST)
+// allowed; the cost only names the report since the corner search prices no area, pathing PA115d3)
 constexpr float STEEP_COST = 40.0f;  // core v21's headless player filter (PathGenerator::CreateFilter)
 
 enum class WalkMode : std::uint8_t

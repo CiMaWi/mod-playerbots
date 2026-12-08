@@ -67,6 +67,44 @@ inline char const* VisitEndWord(VisitKind kind, VisitEnd end)
 // The end of a visit whose walk to the object failed (the object is there; pathing's fault, not a missing one)
 inline VisitEnd ApproachFailedEnd() { return VisitEnd::Unreached; }
 
+// The visit's walk to its spawn (pathing PA148, PA.40: every approach searches to a region), decided once per visit
+// at its first walk: within the walk's local range on loaded tiles, one region search round the spawn
+// (StandRules::ForSpot, SpotRegionYards) from where the bot stands, never a point search to the spawn's own place (a
+// station or a banker off the bots' floor answers that with no connection, and the walk fell to a trip's detour). A
+// region taken: the walk goes to its end. One not reachable from here ends the visit, unreached (as a failed approach,
+// ApproachFailedEnd). Not searched (a spawn beyond the local range or on an unloaded tile, a bot carried), a way beyond
+// GoTo::ApproachBound (too long: a way far round is the trip's, pathing PA115e) or a bot with no mesh under it (no
+// start): the walk to the spawn, whose trip's goal walk searches the same region
+enum class SpotAim : uint8_t
+{
+    Spawn,
+    RegionEnd,
+    Unreached
+};
+
+inline SpotAim SpotAimOf(bool searched, bool taken, bool noStart, bool tooLong = false)
+{
+    if (!searched || (!taken && (noStart || tooLong)))
+        return SpotAim::Spawn;
+    return taken ? SpotAim::RegionEnd : SpotAim::Unreached;
+}
+
+// The region round the spawn lies this far inside the kind's search reach, so the walk's reach to its end (SpotReach)
+// leaves the path's end room and a There on it puts the bot within the search reach of the spawn
+constexpr float SPOT_SLACK_YARDS = 3.0f;
+
+inline float SpotRegionYards(float searchYards)
+{
+    return searchYards > SPOT_SLACK_YARDS ? searchYards - SPOT_SLACK_YARDS : searchYards;
+}
+
+// The walk's reach to its region end: within it the bot is within the search reach of the spawn (the end lies
+// endToSpawnYards from it)
+inline float SpotReach(float searchYards, float endToSpawnYards)
+{
+    return searchYards > endToSpawnYards ? searchYards - endToSpawnYards : 0.0f;
+}
+
 // The approach's answer in an update whose reach test was false (StepVisit's walk to the object): does it end the
 // visit (with ApproachFailedEnd)? A failed approach does (NE5). One that answers there does too once neither the bot
 // nor the object moves (NR9; NR8: a stand point a floor below the banker, where the bot stood in sight and out of reach

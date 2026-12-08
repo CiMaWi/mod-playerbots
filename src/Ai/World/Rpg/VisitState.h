@@ -34,6 +34,9 @@ struct VisitState
     uint32 entry{0};      // the object's template, looked for near the spawn
     ObjectGuid object;    // found once the bot stands near the spawn; resolved at each use
     bool inPlace{false};  // no object: the kind acts where the bot stands (a craft without a spell focus)
+    // The approach answered There on its end (pathing PA148): the object is used only then, never the tick the walk
+    // crosses its reach
+    bool approached{false};
     uint32 startedMs{0};
     uint32 limitMs{0};  // from startedMs, the walk included; the auction visit renews it (RenewedLimitMs)
 };

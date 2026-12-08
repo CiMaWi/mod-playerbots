@@ -958,13 +958,17 @@ Playerbots.Population.Retire.TestTarget = 0
 
 # Level-1 stream (global progression), on where Playerbots.Population.FollowTargets is and Stream.PerHour is above 0:
 # new random bots enter at level 1 at a steady pace by the server's uptime, each of the race and class furthest below
-# its share (factions equal, the races of a faction equal, a class at most 40 % of a race; no death knights) among
-# those whose start area has room, on a free slot of a roster account, up to the roster's ceiling
+# its share (factions equal, the races of a faction equal, a class at most 40 % of a race) among those whose
+# start area has room, on a free slot of a roster account, up to the roster's ceiling
 # (Rotation.RosterSize, or the online cap where that is larger). While it is on, a start creates no roster characters
 # (the accounts are still sized for the ceiling), and the login's "Can't log-in all the requested bots" error is
 # silent while the roster holds fewer bots than the online count. A stop loses at most a part of one bot; a wait (no
 # start area with room, the ceiling, a running resize) owes nothing: the stream goes on at its rate afterwards,
 # without a burst. Re-read on ".reload config"; a changed rate gives no burst either.
+# At the ceiling it goes on at Stream.PerHour (never the opening's pace) by deleting a character for each new one:
+# an offline random bot at the level cap that no real player has met (no acquaintance, guild with a real player,
+# friend list, arena team, group, guild leadership or ladder roster), of the race and class furthest above its
+# share; it waits at the ceiling while there is none. While it is on, the bots at the level cap go offline first.
 
 # Playerbots.Population.Stream.PerHour
 # Description: New level-1 bots per running hour. 0 = off (the opening too).
@@ -982,6 +986,15 @@ Playerbots.Population.Stream.Opening = 0
 #              by race (eight areas: dwarves and gnomes share one, orcs and trolls share one). 0 = no limit.
 # Default: 0
 Playerbots.Population.Stream.StartAreaLimit = 0
+
+# Playerbots.Population.Stream.DeathKnightPercent
+# Description: Death Knights are a tenth class of every race, made at the heroic start level (55) while they may be
+#              made (Playerbots.DisableDeathKnightLogin = 0, the Wrath expansion, a level cap of 55 or more). A new
+#              bot is one, of the race furthest below its share, while Death Knights hold less than a tenth of the
+#              roster's bots of level 55 and up, up to this percent of the stream's creations, so the start areas
+#              keep the rest. The start area limit does not apply to them. 0 = the stream makes none.
+# Default: 25
+Playerbots.Population.Stream.DeathKnightPercent = 25
 
 #
 #
@@ -2069,29 +2082,34 @@ Playerbots.Ladder.Matchmaker.TimeoutSeconds = 60
 # Default: 1
 
 # PvP gear for ladder bots (a random bot at the maximum level in an arena team; real players and their bots are never
-# touched). The server builds a catalogue at startup from the PvP vendors (npc_vendor rows whose ExtendedCost
-# asks for honor and/or arena points; token costs and items that need a 3v3 or 5v5 rating are left out), grouped into
-# the tiers of Playerbots.PvpGear.TierOrder, and keeps for every ladder bot a stored PvP loadout: one item entry per
-# equipment slot, chosen for the bot's class and spec, in the playerbots table playerbots_pvp_loadout. A missing
-# loadout is created at the base tier at the bot's login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades;
-# the bots wear the loadout in arenas and battlegrounds (see below).
+# touched). The server builds a catalogue at startup from the vendors' offers in memory whose ExtendedCost asks for
+# honor and/or arena points (token costs and items that need a 3v3 or 5v5 rating are left out), from the previous
+# level cap + 1 up to the cap (71-80 at 80), grouped into the tiers of Playerbots.PvpGear.TierOrder. Below tier 12 of
+# mod-global-progression the catalogue holds only the items of its open PvP gear steps, one tier per step in the
+# steps' order, also the step items sold for tokens only (worn, never bought); the base tier is then the lowest step.
+# It keeps for every ladder bot a stored PvP loadout: one item entry per equipment slot, chosen for the bot's class
+# and spec, in the playerbots table playerbots_pvp_loadout. A missing loadout is created at the base tier at the bot's
+# login. Playerbots.PvpGear.Buy.Enable lets the bots buy upgrades; the bots wear the loadout in arenas and
+# battlegrounds (see below).
 # All loadouts are loaded with one query at startup; a login reads memory only, writes are asynchronous.
 # Commands: .playerbots pvpgear status | reset [season] [tier] | show <bot> | check [count] [all] | selftest |
 # stats [count] | grant <bot|all> <honor> <arena points>
 # reset starts a season: every online ladder bot gets the given tier (default Playerbots.PvpGear.BaseTier) at once, the
 # other loadouts are deleted and rebuilt at the bot's next login (at the reset's tier until the restart).
 
-# The tiers, lowest first, comma-separated. A tier lists one or more item name prefixes separated by "/": an item named
+# The tiers without a step list (no mod-global-progression or its tier 12), lowest first, comma-separated (empty: PvP
+# gear off, also with the steps). A tier lists one or more item name prefixes separated by "/": an item named
 # "<prefix> Gladiator's ..." belongs to that tier; an item without such a name (e.g. the faction medallions) belongs to
 # the highest tier whose named items start at or below its item level. Unknown prefixes simply match nothing.
 # Default: "Hateful/Savage,Deadly,Furious,Relentless,Wrathful"
 
 # The tier every ladder bot starts a season with (and gets at its first login): a tier name or prefix from
-# Playerbots.PvpGear.TierOrder. A slot the tier has no item for (e.g. the Hateful/Savage vendors sell no weapons) takes
-# the lowest tier above that has one. The slot of the PvP trinket (the medallion that breaks crowd control) is always
-# filled when a tier has one, also for races with a racial that does the same. Within a tier a bot gets only items its
-# arena rating allows (e.g. the Furious weapons are all item level 239 at rating 2350); a slot with no such item takes
-# one from the tiers above, then from the tiers below, and only then one that needs a higher rating.
+# Playerbots.PvpGear.TierOrder (not used with the steps of mod-global-progression). A slot the tier has no item for
+# (e.g. the Hateful/Savage vendors sell no weapons) takes the lowest tier above that has one. The slot of the PvP
+# trinket (the medallion that breaks crowd control) is always filled when a tier has one, also for races with a racial
+# that does the same. Within a tier a bot gets only items its arena rating allows (e.g. the Furious weapons are all item
+# level 239 at rating 2350); a slot with no such item takes one from the tiers above, then from the tiers below, and
+# only then one that needs a higher rating.
 # Default: "" (the first tier)
 
 # Ladder bots buy PvP gear upgrades with their honor and arena points at the vendor prices and rating requirements.
@@ -2902,11 +2920,7 @@ Playerbots.RandomBotAutoJoinBGAVCount = 0
 Playerbots.RandomBotAutoJoinBGEYCount = 1
 Playerbots.RandomBotAutoJoinBGICCount = 0
 
-# Arena bracket (single bracket only):
-# Custom code changes are required for lower-level arena brackets to function properly.
-Playerbots.RandomBotAutoJoinArenaBracket = 14
-
-# Arena battles count:
+# Arena battles count (rated arenas run in the level cap's arena bracket):
 Playerbots.RandomBotAutoJoinBGRatedArena2v2Count = 0
 Playerbots.RandomBotAutoJoinBGRatedArena3v3Count = 0
 Playerbots.RandomBotAutoJoinBGRatedArena5v5Count = 0
@@ -3151,26 +3165,32 @@ Playerbots.MaxRandomBotTeleportInterval = 18000
 Playerbots.PremadeSpecName.1.0 = arms pve
 Playerbots.PremadeSpecGlyph.1.0 = 43418,43395,43423,43399,43397,43421
 Playerbots.PremadeSpecLink.1.0.60 = 3022032023335100002012211231241
+Playerbots.PremadeSpecLink.1.0.70 = 3022032023335100002012213231251-205
 Playerbots.PremadeSpecLink.1.0.80 = 3022032023335100102012213231251-305-2033
 Playerbots.PremadeSpecName.1.1 = fury pve
 Playerbots.PremadeSpecGlyph.1.1 = 43418,43395,43414,43396,49084,43432
 Playerbots.PremadeSpecLink.1.1.60 = -305053000500310053120501351
+Playerbots.PremadeSpecLink.1.1.70 = 320023-305053000500310053120501351
 Playerbots.PremadeSpecLink.1.1.80 = 32002300233-305053000500310153120511351
 Playerbots.PremadeSpecName.1.2 = prot pve
 Playerbots.PremadeSpecGlyph.1.2 = 43429,43397,43425,43399,49084,45797
 Playerbots.PremadeSpecLink.1.2.60 = --053351225000210521030113321
+Playerbots.PremadeSpecLink.1.2.70 = 350002--053351225000210521030113321
 Playerbots.PremadeSpecLink.1.2.80 = 3500030023-301-053351225000210521030113321
 Playerbots.PremadeSpecName.1.3 = arms pvp
 Playerbots.PremadeSpecGlyph.1.3 = 43417,43397,43423,43396,49084,43421
-Playerbots.PremadeSpecLink.1.3.60 = 0320232023331100032212012221251
+Playerbots.PremadeSpecLink.1.3.60 = 0320332023335100202212013221201
+Playerbots.PremadeSpecLink.1.3.70 = 0320332023335100202212013221201-30502
 Playerbots.PremadeSpecLink.1.3.80 = 0320332023335100232212013231251-3250001
 Playerbots.PremadeSpecName.1.4 = fury pvp
 Playerbots.PremadeSpecGlyph.1.4 = 43432,43397,43417,43395,43396,43418
-Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250120511351
+Playerbots.PremadeSpecLink.1.4.60 = -325000131500212250122511331
+Playerbots.PremadeSpecLink.1.4.70 = 032203-325000131500212250122511331
 Playerbots.PremadeSpecLink.1.4.80 = 03220300233-325000131500212250122511351
 Playerbots.PremadeSpecName.1.5 = prot pvp
 Playerbots.PremadeSpecGlyph.1.5 = 43425,43397,43415,43396,49084,45792
-Playerbots.PremadeSpecLink.1.5.60 = --250031220223012520332113321
+Playerbots.PremadeSpecLink.1.5.60 = --250031220223012521332113311
+Playerbots.PremadeSpecLink.1.5.70 = 05023--250031220223012521332113311
 Playerbots.PremadeSpecLink.1.5.80 = 0502300123-3-250031220223012521332113321
 
 #
@@ -3184,27 +3204,33 @@ Playerbots.PremadeSpecLink.1.5.80 = 0502300123-3-250031220223012521332113321
 Playerbots.PremadeSpecName.2.0 = holy pve
 Playerbots.PremadeSpecGlyph.2.0 = 41106,43367,45741,43368,43365,41109
 Playerbots.PremadeSpecLink.2.0.60 = 50350151020013053100515221
+Playerbots.PremadeSpecLink.2.0.70 = 50350151020013053100515221-5032
 Playerbots.PremadeSpecLink.2.0.80 = 50350152100013053100515221-50320104203
 Playerbots.PremadeSpecName.2.1 = prot pve
 Playerbots.PremadeSpecGlyph.2.1 = 41100,43367,43869,43368,43369,45745
 Playerbots.PremadeSpecLink.2.1.60 = -05005135203102311333112321
+Playerbots.PremadeSpecLink.2.1.70 = -05005135203102311333312321-5021
 Playerbots.PremadeSpecLink.2.1.80 = -05005135203102311333312321-502302012003
 Playerbots.PremadeSpecName.2.2 = ret pve
 Playerbots.PremadeSpecGlyph.2.2 = 41092,43367,41099,43368,43340,43869
 Playerbots.PremadeSpecLink.2.2.60 = --05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.65 = -05-05230051203331302133231131
+Playerbots.PremadeSpecLink.2.2.70 = 05-05-05230051203331302133231131
 Playerbots.PremadeSpecLink.2.2.80 = 050501-05-05232051203331302133231331
 Playerbots.PremadeSpecName.2.3 = holy pvp
 Playerbots.PremadeSpecGlyph.2.3 = 41110,43367,45746,43369,43365,45747
-Playerbots.PremadeSpecLink.2.3.60 = 50332150300013050133215221
+Playerbots.PremadeSpecLink.2.3.60 = 50352150300013053103511211
+Playerbots.PremadeSpecLink.2.3.70 = 50352150300013053103511211-5032
 Playerbots.PremadeSpecLink.2.3.80 = 50332150300013050133315221-5032013122
 Playerbots.PremadeSpecName.2.4 = prot pvp
 Playerbots.PremadeSpecGlyph.2.4 = 41092,43367,41101,43369,43365,45745
-Playerbots.PremadeSpecLink.2.4.60 = -15320130223122311323311321
+Playerbots.PremadeSpecLink.2.4.60 = -15320130223122321333212301
+Playerbots.PremadeSpecLink.2.4.70 = -15320130223122321333212301-0523
 Playerbots.PremadeSpecLink.2.4.80 = -15320130223122321333312321-052300502
 Playerbots.PremadeSpecName.2.5 = ret pvp
 Playerbots.PremadeSpecGlyph.2.5 = 41095,43367,41102,43369,43365,45747
-Playerbots.PremadeSpecLink.2.5.60 = --05230250203331222133201321
+Playerbots.PremadeSpecLink.2.5.60 = --05232050203330322133201321
+Playerbots.PremadeSpecLink.2.5.70 = -0532-05232050203330322133201321
 Playerbots.PremadeSpecLink.2.5.80 = -1532013022-05230250203331322133201321
 
 #
@@ -3219,26 +3245,32 @@ Playerbots.PremadeSpecName.3.0 = bm pve
 Playerbots.PremadeSpecGlyph.3.0 = 42912,43350,42902,43351,43338,42914
 Playerbots.PremadeSpecLink.3.0.40 = 512002015051122301
 Playerbots.PremadeSpecLink.3.0.60 = 51200201505112233110531151
+Playerbots.PremadeSpecLink.3.0.70 = 51200201505112233110531351-0323
 Playerbots.PremadeSpecLink.3.0.80 = 51200201505112233111531351-0323031-5
 Playerbots.PremadeSpecName.3.1 = mm pve
 Playerbots.PremadeSpecGlyph.3.1 = 42912,43350,45625,43351,43338,42914
 Playerbots.PremadeSpecLink.3.1.60 = -035305101030013233115031151
+Playerbots.PremadeSpecLink.3.1.70 = 4-035305101230013233135031351
 Playerbots.PremadeSpecLink.3.1.80 = 502-035305101230013233135031351-5000002
 Playerbots.PremadeSpecName.3.2 = surv pve
 Playerbots.PremadeSpecGlyph.3.2 = 45733,43350,45731,43351,43338,45732
 Playerbots.PremadeSpecLink.3.2.60 = --5000032500033330502135201311
+Playerbots.PremadeSpecLink.3.2.70 = -0053-5000032500033330502135301321
 Playerbots.PremadeSpecLink.3.2.80 = -005305101-5000032500033330532135301321
 Playerbots.PremadeSpecName.3.3 = bm pvp
 Playerbots.PremadeSpecGlyph.3.3 = 42897,42900,42902,43356,43338,42900
-Playerbots.PremadeSpecLink.3.3.60 = 05203201505012233100531151
+Playerbots.PremadeSpecLink.3.3.60 = 052032015050122331005-005005001
+Playerbots.PremadeSpecLink.3.3.70 = 0520320150501223310053133-005005001
 Playerbots.PremadeSpecLink.3.3.80 = 05203201505012233100531351-005305101-03
 Playerbots.PremadeSpecName.3.4 = mm pvp
 Playerbots.PremadeSpecGlyph.3.4 = 42912,43351,42897,43338,43356,42904
-Playerbots.PremadeSpecLink.3.4.60 = -034305101030213231135031051
+Playerbots.PremadeSpecLink.3.4.60 = -005305031030213233135031031
+Playerbots.PremadeSpecLink.3.4.70 = -005305031030213233135031031-43003
 Playerbots.PremadeSpecLink.3.4.80 = -035305101030213233135031051-53013020102
 Playerbots.PremadeSpecName.3.5 = surv pvp
 Playerbots.PremadeSpecGlyph.3.5 = 42912,43350,42904,43356,43338,45731
-Playerbots.PremadeSpecLink.3.5.60 = --2300302410233030533135001031
+Playerbots.PremadeSpecLink.3.5.60 = --2300302510233330533134001001
+Playerbots.PremadeSpecLink.3.5.70 = -005005-2300302510233330533134001001
 Playerbots.PremadeSpecLink.3.5.80 = -005305201-2300302510233330533135001031
 
 
@@ -3265,26 +3297,32 @@ Playerbots.PremadeHunterPetLink.2.20 = 21000203300002110221
 Playerbots.PremadeSpecName.4.0 = as pve
 Playerbots.PremadeSpecGlyph.4.0 = 45768,43379,45761,43380,43378,45766
 Playerbots.PremadeSpecLink.4.0.60 = 005303104352100520103331051
+Playerbots.PremadeSpecLink.4.0.70 = 005303105352100520103331051-005004
 Playerbots.PremadeSpecLink.4.0.80 = 005303005352100520103331051-005005003-502
 Playerbots.PremadeSpecName.4.1 = combat pve
 Playerbots.PremadeSpecGlyph.4.1 = 42962,43379,45762,43380,43378,42969
 Playerbots.PremadeSpecLink.4.1.60 = -0252051000035015223100501251
+Playerbots.PremadeSpecLink.4.1.70 = 00532-0252051000035015223100501251
 Playerbots.PremadeSpecLink.4.1.80 = 00532000523-0252051000035015223100501251
 Playerbots.PremadeSpecName.4.2 = subtlety pve
 Playerbots.PremadeSpecGlyph.4.2 = 42967,43379,45764,43380,43378,45767
 Playerbots.PremadeSpecLink.4.2.60 = --5022012030321121350115031151
+Playerbots.PremadeSpecLink.4.2.70 = 00532--5022012030321121350115031151
 Playerbots.PremadeSpecLink.4.2.80 = 30532010114--5022012030321121350115031151
 Playerbots.PremadeSpecName.4.3 = as pvp
 Playerbots.PremadeSpecGlyph.4.3 = 42974,43380,45768,43379,43376,42971
-Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522103031--50002
+Playerbots.PremadeSpecLink.4.3.60 = 005303103342102522100301--532
+Playerbots.PremadeSpecLink.4.3.70 = 005303103342102522100301--532023203
 Playerbots.PremadeSpecLink.4.3.80 = 005303103342102522103031-004-532023203000012
 Playerbots.PremadeSpecName.4.4 = combat pvp
 Playerbots.PremadeSpecGlyph.4.4 = 42972,43380,45762,43376,43378,42971
-Playerbots.PremadeSpecLink.4.4.60 = -3250002050225010223102321251
+Playerbots.PremadeSpecLink.4.4.60 = -3250002050235010223102521221
+Playerbots.PremadeSpecLink.4.4.70 = 30502-3250002050235010223102521221
 Playerbots.PremadeSpecLink.4.4.80 = 305120105-3250002050235010223102521251
 Playerbots.PremadeSpecName.4.5 = subtlety pvp
 Playerbots.PremadeSpecGlyph.4.5 = 42968,43376,45764,43380,43379,42971
-Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121330133221251
+Playerbots.PremadeSpecLink.4.5.60 = --5120212030320121350135231201
+Playerbots.PremadeSpecLink.4.5.70 = 302203--5120212030320121350135231201
 Playerbots.PremadeSpecLink.4.5.80 = 3023031-3-5120212030320121350135231251
 
 #
@@ -3298,26 +3336,32 @@ Playerbots.PremadeSpecLink.4.5.80 = 3023031-3-5120212030320121350135231251
 Playerbots.PremadeSpecName.5.0 = disc pve
 Playerbots.PremadeSpecGlyph.5.0 = 42408,43371,42400,43374,43342,45756
 Playerbots.PremadeSpecLink.5.0.60 = 0503203130300512301323131051
+Playerbots.PremadeSpecLink.5.0.70 = 0503203130300512301323231251-0052
 Playerbots.PremadeSpecLink.5.0.80 = 0503203130300512331323231251-03520103
 Playerbots.PremadeSpecName.5.1 = holy pve
 Playerbots.PremadeSpecGlyph.5.1 = 42408,43371,42400,43374,43342,42396
 Playerbots.PremadeSpecLink.5.1.60 = -035050031301152530000331331
+Playerbots.PremadeSpecLink.5.1.70 = 0501-035050032302152530000331351
 Playerbots.PremadeSpecLink.5.1.80 = 05032031-235050032302152530000331351
 Playerbots.PremadeSpecName.5.2 = shadow pve
 Playerbots.PremadeSpecGlyph.5.2 = 45753,43371,42407,43374,43370,42415
 Playerbots.PremadeSpecLink.5.2.60 = --325003041203010323150301351
+Playerbots.PremadeSpecLink.5.2.70 = 05--325023051203010323152301351
 Playerbots.PremadeSpecLink.5.2.80 = 0503203--325023051223010323152301351
 Playerbots.PremadeSpecName.5.3 = disc pvp
 Playerbots.PremadeSpecGlyph.5.3 = 42408,43371,45760,43370,43374,45756
-Playerbots.PremadeSpecLink.5.3.60 = 5003203130320512201323031051
+Playerbots.PremadeSpecLink.5.3.60 = 0503203133322512331310121001
+Playerbots.PremadeSpecLink.5.3.70 = 0503203133322512331310121001-0352
 Playerbots.PremadeSpecLink.5.3.80 = 5003203130322512331013231151-23050113
 Playerbots.PremadeSpecName.5.4 = holy pvp
 Playerbots.PremadeSpecGlyph.5.4 = 42411,43371,42408,43370,43374,45755
-Playerbots.PremadeSpecLink.5.4.60 = -235501031000152430320031151
+Playerbots.PremadeSpecLink.5.4.60 = -235501031000152530320031321
+Playerbots.PremadeSpecLink.5.4.70 = 50032-235501031000152530320031321
 Playerbots.PremadeSpecLink.5.4.80 = 500320313-235501031000152530320031351
 Playerbots.PremadeSpecName.5.5 = shadow pvp
 Playerbots.PremadeSpecGlyph.5.5 = 42407,43371,45753,43370,43374,42408
 Playerbots.PremadeSpecLink.5.5.60 = --005323241223112003102311351
+Playerbots.PremadeSpecLink.5.5.70 = 50032--005323241223112003102311351
 Playerbots.PremadeSpecLink.5.5.80 = 50332031003--005323241223112003102311351
 
 #
@@ -3331,30 +3375,37 @@ Playerbots.PremadeSpecLink.5.5.80 = 50332031003--005323241223112003102311351
 Playerbots.PremadeSpecName.6.0 = blood pve
 Playerbots.PremadeSpecGlyph.6.0 = 45805,43673,43538,43544,43672,43542
 Playerbots.PremadeSpecLink.6.0.60 = 035502150300331320102013111-005
+Playerbots.PremadeSpecLink.6.0.70 = 035502150300331320102013111-3050205
 Playerbots.PremadeSpecLink.6.0.80 = 0055021533303310201020131-305020510002-00522
 Playerbots.PremadeSpecName.6.1 = frost pve
 Playerbots.PremadeSpecGlyph.6.1 = 45805,43673,43547,43544,43672,43543
 Playerbots.PremadeSpecLink.6.1.60 = -32003350332203012300023101351
+Playerbots.PremadeSpecLink.6.1.70 = -32003350352203012300033101351-2302
 Playerbots.PremadeSpecLink.6.1.80 = -32002350352203012300033101351-230200305003
 Playerbots.PremadeSpecName.6.2 = unholy pve
 Playerbots.PremadeSpecGlyph.6.2 = 43542,43673,43546,43535,43672,43549
 Playerbots.PremadeSpecLink.6.2.60 = --2301303050032151000150013131151
+Playerbots.PremadeSpecLink.6.2.70 = 03--2302303350032152000150013133151
 Playerbots.PremadeSpecLink.6.2.80 = 23050202--2302303350032152000150003133151
 Playerbots.PremadeSpecName.6.3 = double aura blood pve
 Playerbots.PremadeSpecGlyph.6.3 = 45805,43673,43538,43544,43672,43554
 Playerbots.PremadeSpecLink.6.3.60 = 005512153330030320102013-305
+Playerbots.PremadeSpecLink.6.3.70 = 005512153330030320102013-3050505
 Playerbots.PremadeSpecLink.6.3.80 = 005512153330030320102013-3050505002023001-002
 Playerbots.PremadeSpecName.6.4 = blood pvp
 Playerbots.PremadeSpecGlyph.6.4 = 43534,43535,45799,43673,43672,45805
 Playerbots.PremadeSpecLink.6.4.60 = 2305021503003313201222101351
+Playerbots.PremadeSpecLink.6.4.70 = 2305021503003313201222101351--0320023
 Playerbots.PremadeSpecLink.6.4.80 = 2305021503003313201222101351--032232300023
 Playerbots.PremadeSpecName.6.5 = frost pvp
 Playerbots.PremadeSpecGlyph.6.5 = 43543,43539,45800,43673,43672,45806
-Playerbots.PremadeSpecLink.6.5.60 = -32015351022203012001233101251
+Playerbots.PremadeSpecLink.6.5.60 = -32015351052203012001233111301
+Playerbots.PremadeSpecLink.6.5.70 = 0052-32015351052203012001233111301-03
 Playerbots.PremadeSpecLink.6.5.80 = 0055-32015351052203012001233131351-03
 Playerbots.PremadeSpecName.6.6 = unholy pvp
 Playerbots.PremadeSpecGlyph.6.6 = 45804,43539,43549,43673,43672,45805
-Playerbots.PremadeSpecLink.6.6.60 = --2301323301002152230101203103151
+Playerbots.PremadeSpecLink.6.6.60 = --2302323300202152230101003133121
+Playerbots.PremadeSpecLink.6.6.70 = -32005-2302323300202152230101003133121
 Playerbots.PremadeSpecLink.6.6.80 = -320050410002-2301323301002152230101203133151
 
 #
@@ -3368,26 +3419,32 @@ Playerbots.PremadeSpecLink.6.6.80 = -320050410002-230132330100215223010120313315
 Playerbots.PremadeSpecName.7.0 = ele pve
 Playerbots.PremadeSpecGlyph.7.0 = 41536,43385,41532,43386,44923,45776
 Playerbots.PremadeSpecLink.7.0.60 = 4530001520213351102301351
+Playerbots.PremadeSpecLink.7.0.70 = 4530001520213351302301351-00503
 Playerbots.PremadeSpecLink.7.0.80 = 4530001523213351302301351-00525003
 Playerbots.PremadeSpecName.7.1 = enh pve
 Playerbots.PremadeSpecGlyph.7.1 = 41542,43385,41539,43386,43725,45771
 Playerbots.PremadeSpecLink.7.1.60 = -30305003105021333031121131051
+Playerbots.PremadeSpecLink.7.1.70 = 05103-30305003105021333031131131051
 Playerbots.PremadeSpecLink.7.1.80 = 053030152-30305003105021333031131131051
 Playerbots.PremadeSpecName.7.2 = resto pve
 Playerbots.PremadeSpecGlyph.7.2 = 41527,43385,41517,43386,43725,45775
 Playerbots.PremadeSpecLink.7.2.60 = --50005301235310501102321251
+Playerbots.PremadeSpecLink.7.2.70 = -003-50005331335310501122331251
 Playerbots.PremadeSpecLink.7.2.80 = -00502033-50005331335310501122331251
 Playerbots.PremadeSpecName.7.3 = ele pvp
 Playerbots.PremadeSpecGlyph.7.3 = 45778,43388,45770,43725,43386,41524
-Playerbots.PremadeSpecLink.7.3.60 = 0533001503213051322301341
+Playerbots.PremadeSpecLink.7.3.60 = 1533001523210051322331311
+Playerbots.PremadeSpecLink.7.3.70 = 1533001523210051322331311-0050023
 Playerbots.PremadeSpecLink.7.3.80 = 0533051503213051322331351-023212001
 Playerbots.PremadeSpecName.7.4 = enh pvp
 Playerbots.PremadeSpecGlyph.7.4 = 45778,43388,41526,43725,43344,45771
-Playerbots.PremadeSpecLink.7.4.60 = -02305203105001333201131131151
+Playerbots.PremadeSpecLink.7.4.60 = -02305203105001333211131201251
+Playerbots.PremadeSpecLink.7.4.70 = 05023-02305203105001333211131201251
 Playerbots.PremadeSpecLink.7.4.80 = 0503351-02305203105001333211131231251
 Playerbots.PremadeSpecName.7.5 = resto pvp
 Playerbots.PremadeSpecGlyph.7.5 = 45778,43388,45775,43725,43344,41535
-Playerbots.PremadeSpecLink.7.5.60 = --05032331331013501120321251
+Playerbots.PremadeSpecLink.7.5.60 = --54003331030313551122301101
+Playerbots.PremadeSpecLink.7.5.70 = -0050023-54003331030313551122301101
 Playerbots.PremadeSpecLink.7.5.80 = -023222301004-05032331331013501120331251
 
 #
@@ -3401,30 +3458,37 @@ Playerbots.PremadeSpecLink.7.5.80 = -023222301004-05032331331013501120331251
 Playerbots.PremadeSpecName.8.0 = arcane pve
 Playerbots.PremadeSpecGlyph.8.0 = 42735,43339,44955,43364,43361,42751
 Playerbots.PremadeSpecLink.8.0.60 = 230005231100330150323102500321
+Playerbots.PremadeSpecLink.8.0.70 = 230005231100330150323102505321--203
 Playerbots.PremadeSpecLink.8.0.80 = 230005231100330150323102505321-03-203303001
 Playerbots.PremadeSpecName.8.1 = fire pve
 Playerbots.PremadeSpecGlyph.8.1 = 42739,43339,45737,43364,44920,42751
 Playerbots.PremadeSpecLink.8.1.60 = -0055030011302231053120321341
+Playerbots.PremadeSpecLink.8.1.70 = 230001-0055030012303331053120321351
 Playerbots.PremadeSpecLink.8.1.80 = 23000503110003-0055032012303330053120300351
 Playerbots.PremadeSpecName.8.2 = frost pve
 Playerbots.PremadeSpecGlyph.8.2 = 42742,43339,50045,43364,43361,42751
 Playerbots.PremadeSpecLink.8.2.60 = --0533030313203100030152231151
+Playerbots.PremadeSpecLink.8.2.70 = 230003--0533030313203100030152231351
 Playerbots.PremadeSpecLink.8.2.80 = 23002303110003--0533030313203100030152231351
 Playerbots.PremadeSpecName.8.3 = frostfire pve
 Playerbots.PremadeSpecGlyph.8.3 = 44684,44920,42751,43339,43364,45737
 Playerbots.PremadeSpecLink.8.3.60 = -2305032012303331053120300051
+Playerbots.PremadeSpecLink.8.3.70 = -2305032012303331053120300351-0232
 Playerbots.PremadeSpecLink.8.3.80 = -2305032012303331053120321351-023302031
 Playerbots.PremadeSpecName.8.4 = arcane pvp
 Playerbots.PremadeSpecGlyph.8.4 = 42735,43364,42738,43360,43357,42752
-Playerbots.PremadeSpecLink.8.4.60 = 205323200122032103303102015221
+Playerbots.PremadeSpecLink.8.4.60 = 005005230102032150303131-230500001
+Playerbots.PremadeSpecLink.8.4.70 = 00500523010203215030313201512-230500001
 Playerbots.PremadeSpecLink.8.4.80 = 205323200122032103303102015321-23002-303020301
 Playerbots.PremadeSpecName.8.5 = fire pvp
 Playerbots.PremadeSpecGlyph.8.5 = 42738,43364,42752,43360,43357,45737
-Playerbots.PremadeSpecLink.8.5.60 = -2305202312020031223122301351
+Playerbots.PremadeSpecLink.8.5.60 = -2305212312020031223122301341
+Playerbots.PremadeSpecLink.8.5.70 = 230221-2305212312020031223122301341
 Playerbots.PremadeSpecLink.8.5.80 = 230321030122-2305212312020031223122301351
 Playerbots.PremadeSpecName.8.6 = frost pvp
 Playerbots.PremadeSpecGlyph.8.6 = 42738,43364,45740,43357,43360,42752
-Playerbots.PremadeSpecLink.8.6.60 = --3533203210203100232102231151
+Playerbots.PremadeSpecLink.8.6.60 = --3533003310013100222132211351
+Playerbots.PremadeSpecLink.8.6.70 = 23032--3533003310013100222132211351
 Playerbots.PremadeSpecLink.8.6.80 = 23032103010203--3533203210203100232102231151
 
 #
@@ -3448,18 +3512,22 @@ Playerbots.PremadeSpecLink.9.1.80 = -003203301135112530135221351-55000005
 Playerbots.PremadeSpecName.9.2 = destro pve
 Playerbots.PremadeSpecGlyph.9.2 = 45785,43390,42454,43394,43393,42453
 Playerbots.PremadeSpecLink.9.2.60 = --05203215200231051305031151
+Playerbots.PremadeSpecLink.9.2.70 = --05203215220331051335231351
 Playerbots.PremadeSpecLink.9.2.80 = 23-0302-05203215220331051335231351
 Playerbots.PremadeSpecName.9.3 = affli pvp
 Playerbots.PremadeSpecGlyph.9.3 = 50077,43392,42455,43390,43389,45783
-Playerbots.PremadeSpecLink.9.3.60 = 0350002231223011053502301151
+Playerbots.PremadeSpecLink.9.3.60 = 2350002231223111053502301121
+Playerbots.PremadeSpecLink.9.3.70 = 2350002231223111053502301121-2032003
 Playerbots.PremadeSpecLink.9.3.80 = 2350002231223111053502301151-2032003011302
 Playerbots.PremadeSpecName.9.4 = demo pvp
 Playerbots.PremadeSpecGlyph.9.4 = 42459,43392,45780,43390,43389,45783
-Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135001251
+Playerbots.PremadeSpecLink.9.4.60 = -003203301135202530135011331
+Playerbots.PremadeSpecLink.9.4.70 = -003203301135202530135011331-0523
 Playerbots.PremadeSpecLink.9.4.80 = -003203301135202530135011351-052300152
 Playerbots.PremadeSpecName.9.5 = destro pvp
 Playerbots.PremadeSpecGlyph.9.5 = 42471,43392,42454,43390,43389,45783
-Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351005031051
+Playerbots.PremadeSpecLink.9.5.60 = --05230015220331351035031021
+Playerbots.PremadeSpecLink.9.5.70 = -2032003-05230015220331351035031021
 Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
 
 #
@@ -3473,30 +3541,37 @@ Playerbots.PremadeSpecLink.9.5.80 = -2032003311302-05230015220331351005031051
 Playerbots.PremadeSpecName.11.0 = balance pve
 Playerbots.PremadeSpecGlyph.11.0 = 40916,43331,40921,43335,44922,40919
 Playerbots.PremadeSpecLink.11.0.60 = 5032003125031003213304301231
+Playerbots.PremadeSpecLink.11.0.70 = 5032003125331303213305301231--201
 Playerbots.PremadeSpecLink.11.0.80 = 5032003125331303213305301231--205003012
 Playerbots.PremadeSpecName.11.1 = bear pve
 Playerbots.PremadeSpecGlyph.11.1 = 40897,43331,46372,43335,43332,40899
 Playerbots.PremadeSpecLink.11.1.60 = -503232132322010303120300013501
+Playerbots.PremadeSpecLink.11.1.70 = -503232132322010353120303013511-1
 Playerbots.PremadeSpecLink.11.1.80 = -503232132322010353120303013511-20350001
 Playerbots.PremadeSpecName.11.2 = resto pve
 Playerbots.PremadeSpecGlyph.11.2 = 40906,43331,45602,43335,43674,45603
 Playerbots.PremadeSpecLink.11.2.60 = --230033312031502331050313031
+Playerbots.PremadeSpecLink.11.2.70 = 04--230033312031502431053313051
 Playerbots.PremadeSpecLink.11.2.80 = 05320031--230033312031502431053313051
 Playerbots.PremadeSpecName.11.3 = cat pve
 Playerbots.PremadeSpecGlyph.11.3 = 40902,43331,40901,43674,43335,45604
 Playerbots.PremadeSpecLink.11.3.60 = -552202032322010053100030310501
+Playerbots.PremadeSpecLink.11.3.70 = -552202032322010053120030310511-2032
 Playerbots.PremadeSpecLink.11.3.80 = -553202032322010053120030310511-203503012
 Playerbots.PremadeSpecName.11.4 = balance pvp
 Playerbots.PremadeSpecGlyph.11.4 = 40921,43331,45622,43674,43335,45623
-Playerbots.PremadeSpecLink.11.4.60 = 5012203115331002213032311231
+Playerbots.PremadeSpecLink.11.4.60 = 5022203125331303213030211201
+Playerbots.PremadeSpecLink.11.4.70 = 5022203125331303213030211201--205003
 Playerbots.PremadeSpecLink.11.4.80 = 5022203125331003213035311231--230033012
 Playerbots.PremadeSpecName.11.5 = cat pvp
 Playerbots.PremadeSpecGlyph.11.5 = 40902,43331,45601,43674,43335,40901
-Playerbots.PremadeSpecLink.11.5.60 = -513202032322010053103030310501
+Playerbots.PremadeSpecLink.11.5.60 = -500232131322212350120333010001
+Playerbots.PremadeSpecLink.11.5.70 = -500232131322212350120333010001-205003
 Playerbots.PremadeSpecLink.11.5.80 = -523202032322010053103030310511-205503012
 Playerbots.PremadeSpecName.11.6 = resto pvp
 Playerbots.PremadeSpecGlyph.11.6 = 40913,43331,40906,43335,43674,45623
-Playerbots.PremadeSpecLink.11.6.60 = --230033312031500511350013051
+Playerbots.PremadeSpecLink.11.6.60 = --230033312031502231353012201
+Playerbots.PremadeSpecLink.11.6.70 = 0532--230033312031502231353012201
 Playerbots.PremadeSpecLink.11.6.80 = 05320021--230033312031500531353013251
 
 #

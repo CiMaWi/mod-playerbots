@@ -1976,8 +1976,11 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
     snapshot.route.allowTransport = true;
     if (PlayerbotAI const* botAI = GET_PLAYERBOT_AI(bot))
     {
-        snapshot.route.hasHearthstone =
-            snapshot.route.hasHearthstone && TestConstraints::HearthAllowed(botAI->testConstraints);
+        if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+        {
+            snapshot.route.hasHearthstone = false;
+            snapshot.route.teleports.clear();
+        }
         if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
             snapshot.route.knownTaxi.fill(0);
         if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))

@@ -87,12 +87,14 @@ struct RotationSettings
     uint32_t meanSessionSeconds = 7200;  // swap budget per tick: online x interval / mean session
     uint32_t minSessionSeconds = 1800;   // a rotation swap needs both bots this long in their current state
     uint32_t acquaintedSharePct = 90;    // online share owed to a bot a real player knows, as far as the cap allows
+    bool capOfflineFirst = false;        // GP13d: the stream is on, so unacquainted bots at the cap go offline first
 };
 
 struct RotationShares
 {
     double acquainted = 0.0;
-    double other = 0.0;
+    double other = 0.0;  // an unacquainted bot's; with capOfflineFirst one below the cap
+    double atCap = 0.0;  // GP13d: with capOfflineFirst an unacquainted bot's at the cap (RotationEntry::atCap)
 };
 
 // The online share each eligible bot is owed. An acquainted bot gets at least the fair share cap / eligible and at
@@ -138,6 +140,7 @@ struct RotationEntry
     bool blocked = false;     // never logs in (away on an arena server, a class kept offline): no share, never chosen
     bool online = false;      // in the random bot manager's online set
     bool pinned = false;      // online, but not to be logged out now (group, battleground, instance, combat, flight)
+    bool atCap = false;       // GP13d: at the level cap and in no arena team (rated play at the cap keeps its share)
     double weight = 1.0;      // weight of an unacquainted bot's share (1.0: all equal)
 };
 
@@ -161,11 +164,12 @@ struct RotationTickResult
 class RotationSchedule
 {
 public:
-    // Login order: bots past their minimum offline time first, then the most owed, then a seeded hash of the guid (so a
-    // restart does not always start with the same bots)
+    // Login order: bots past their minimum offline time first, then (GP13d) those not offline first, then the most
+    // owed, then a seeded hash of the guid (so a restart does not always start with the same bots)
     struct LoginKey
     {
         bool ready = true;
+        bool last = false;  // offline first (State::last)
         double credit = 0.0;
         uint32_t tie = 0;
     };
@@ -202,26 +206,54 @@ public:
         double const limit = static_cast<double>(std::max(settings.meanSessionSeconds, settings.intervalSeconds));
 
         // The unacquainted bots' shares weighted, normalised so that together
-        // they still fill what the acquainted ones leave (all weights 1: the shares above, unchanged)
-        double weightSum = 0.0;
-        uint32_t weighted = 0;
+        // they still fill what the acquainted ones leave (all weights 1: the shares above, unchanged). GP13d: with
+        // capOfflineFirst the bots below the cap (tier 0) are owed their share first, up to 1 each, and those at the
+        // cap (tier 1) share what is left, so they go offline first; without it every unacquainted bot is tier 0
+        auto const tierOf = [&settings](RotationEntry const& entry)
+        { return settings.capOfflineFirst && entry.atCap ? 1 : 0; };
+        double weightSum[2] = {0.0, 0.0};
+        uint32_t weighted[2] = {0, 0};
+        uint32_t onlineLast = 0;
         for (RotationEntry const& entry : roster)
             if (!entry.blocked && !entry.acquainted)
             {
-                weightSum += std::max(0.0, entry.weight);
-                ++weighted;
+                weightSum[tierOf(entry)] += std::max(0.0, entry.weight);
+                ++weighted[tierOf(entry)];
+                onlineLast += entry.online && tierOf(entry);
             }
-        double const weightNorm = weightSum > 0.0 ? weighted / weightSum : 1.0;
+
+        double tierShare[2] = {result.shares.other, result.shares.other};
+        if (weighted[1])
+        {
+            double const pool = result.shares.other * (weighted[0] + weighted[1]);
+            tierShare[0] = weighted[0] ? std::min(1.0, pool / weighted[0]) : 0.0;
+            tierShare[1] = std::clamp((pool - tierShare[0] * weighted[0]) / weighted[1], 0.0, 1.0);
+            // Bots at the cap online beyond their share (the login fill takes one while every bot below the cap is
+            // inside its minimum offline time) hold slots nobody else has: the bots below the cap share what is
+            // left, so their credits keep their balance instead of all rising to the limit
+            double const beyond = onlineLast - tierShare[1] * weighted[1];
+            if (beyond > 0.0 && weighted[0])
+                tierShare[0] = std::clamp((pool - tierShare[1] * weighted[1] - beyond) / weighted[0], 0.0, 1.0);
+
+            result.shares.other = tierShare[0];
+        }
+
+        result.shares.atCap = tierShare[1];
+        double weightNorm[2];
+        for (uint32_t tier = 0; tier < 2; ++tier)
+            weightNorm[tier] = weightSum[tier] > 0.0 ? weighted[tier] / weightSum[tier] : 1.0;
 
         std::vector<Candidate> outs[2];
         std::vector<Candidate> ins[2];
         for (RotationEntry const& entry : roster)
         {
+            int const tier = tierOf(entry);
             double const share = entry.acquainted
                                      ? result.shares.acquainted
-                                     : std::min(1.0, result.shares.other * std::max(0.0, entry.weight) * weightNorm);
+                                     : std::min(1.0, tierShare[tier] * std::max(0.0, entry.weight) * weightNorm[tier]);
             auto const [it, added] = _state.try_emplace(entry.guid);
             State& state = it->second;
+            state.last = !entry.acquainted && tier;
             if (added)
             {
                 // A head start by share, so acquainted bots come first at startup
@@ -245,22 +277,39 @@ public:
                 continue;
 
             uint8_t const team = entry.team ? 1 : 0;
+            // Equal credits (both at the limit): the seeded hash. GP13d: with capOfflineFirst an acquainted bot first
+            // in and last out, then the bot longest in its state, since the bots below the cap may then all be owed
+            // nearly 1 and the hash would always swap the same
+            uint32_t const tie = settings.capOfflineFirst ? state.since : Mix(entry.guid);
+            bool const kept = settings.capOfflineFirst && entry.acquainted;
             if (!entry.online)
             {
                 if (state.credit > 0.0)
-                    ins[team].push_back({entry.guid, state.credit, Mix(entry.guid)});
+                    ins[team].push_back({entry.guid, state.credit, tie, kept});
             }
             else if (!entry.pinned)
-                outs[team].push_back({entry.guid, state.credit, Mix(entry.guid)});
+                outs[team].push_back({entry.guid, state.credit, tie, kept});
         }
 
         result.budget = RotationBudget(result.online, settings);
         for (uint8_t team = 0; team < 2; ++team)
         {
-            std::sort(outs[team].begin(), outs[team].end(), [](Candidate const& a, Candidate const& b)
-                      { return a.credit != b.credit ? a.credit < b.credit : a.tie < b.tie; });
-            std::sort(ins[team].begin(), ins[team].end(), [](Candidate const& a, Candidate const& b)
-                      { return a.credit != b.credit ? a.credit > b.credit : a.tie < b.tie; });
+            std::sort(outs[team].begin(), outs[team].end(),
+                      [](Candidate const& a, Candidate const& b)
+                      {
+                          if (a.credit != b.credit)
+                              return a.credit < b.credit;
+
+                          return a.kept != b.kept ? b.kept : a.tie < b.tie;
+                      });
+            std::sort(ins[team].begin(), ins[team].end(),
+                      [](Candidate const& a, Candidate const& b)
+                      {
+                          if (a.credit != b.credit)
+                              return a.credit > b.credit;
+
+                          return a.kept != b.kept ? a.kept : a.tie < b.tie;
+                      });
         }
 
         size_t next[2] = {0, 0};
@@ -319,6 +368,7 @@ public:
             return key;
 
         key.ready = Ready(it->second, now, minSessionSeconds);
+        key.last = it->second.last;
         key.credit = it->second.credit;
         return key;
     }
@@ -327,6 +377,8 @@ public:
     {
         if (a.ready != b.ready)
             return a.ready;
+        if (a.last != b.last)
+            return b.last;
         if (a.credit != b.credit)
             return a.credit > b.credit;
         return a.tie < b.tie;
@@ -377,6 +429,7 @@ private:
         double credit = 0.0;
         uint32_t since = 0;  // last login or logout; 0 = offline since before the schedule saw it
         bool online = false;
+        bool last = false;  // GP13d: unacquainted at the cap while capOfflineFirst: logs in after the others
     };
 
     struct Candidate
@@ -384,6 +437,7 @@ private:
         uint32_t guid;
         double credit;
         uint32_t tie;
+        bool kept;  // an acquainted bot with capOfflineFirst: among equal credits first in, last out
     };
 
     static bool Ready(State const& state, uint32_t now, uint32_t minSessionSeconds)

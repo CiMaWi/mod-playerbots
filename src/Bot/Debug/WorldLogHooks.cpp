@@ -16,11 +16,14 @@
 #include "GameObject.h"
 #include "GatherNodeMgr.h"
 #include "Item.h"
+#include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestDef.h"
 #include "QuestFailRows.h"
@@ -553,10 +556,20 @@ public:
     // "sold" ItemOut is an upper bound: a later check of the sell handler can still refuse the sale, and the whole
     // stack is counted where SellAction sells only the part that quest items do not need. The item is alive here:
     // the sell handler reads it after this hook.
-    [[nodiscard]] bool OnPlayerCanSellItem(Player* player, Item* item, Creature* /*creature*/) override
+    [[nodiscard]] bool OnPlayerCanSellItem(Player* player, Item* item, Creature* creature) override
     {
         if (item)
             EventLog::Emit(player, EventLog::EventType::ItemOut, "sold", item->GetEntry(), item->GetCount());
+        // A test probe (pathing PA148): the vendor a bot under a test constraint sells to, and where both stand
+        PlayerbotAI* const botAI = item && creature && player ? GET_PLAYERBOT_AI(player) : nullptr;
+        if (botAI && botAI->testConstraints)
+            LOG_INFO("playerbots",
+                     "[Probe] {} sells item {} to {} entry {} spawn {} at ({:.1f}, {:.1f}, {:.1f}) from ({:.1f}, "
+                     "{:.1f}, {:.1f}), {:.1f} yd",
+                     player->GetName(), item->GetEntry(), creature->GetGUID().ToString(), creature->GetEntry(),
+                     creature->GetSpawnId(), creature->GetPositionX(), creature->GetPositionY(),
+                     creature->GetPositionZ(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ(),
+                     player->GetExactDist(creature));
 
         return true;
     }

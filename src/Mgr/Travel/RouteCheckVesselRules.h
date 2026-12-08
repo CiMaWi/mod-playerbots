@@ -36,7 +36,6 @@ struct FilterFlags
 {
     std::uint16_t include = 0;
     std::uint16_t exclude = 0;
-    float waterCost = 5.0f;
 };
 
 // The bots' polygons ashore, as PathGenerator::CreateFilter gives a headless player.

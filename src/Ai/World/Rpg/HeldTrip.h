@@ -9,6 +9,8 @@
 
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Define.h"
 #include "ObjectGuid.h"
@@ -49,6 +51,9 @@ struct HeldTrip
     uint8 walkStill{0};
     TravelLegs::FailReason walkRefused{TravelLegs::FailReason::None};
     std::optional<TravelLifecycle::PassengerMotion> passengerMotion;
+    // The last route request's goal nodes by walked yards (its EndChoice: graph index, yards; empty where the mesh
+    // said nothing): the walk from the route's last node to the goal in a leave's rest (PA117c, TakeShortcut)
+    std::vector<std::pair<uint32, float>> goalWalks;
 
     TravelRoute::Leg const* CurrentLeg() const
     {

@@ -31,8 +31,9 @@ enum class LegType : std::uint8_t
     Flight,  // a taxi
     Transport,
     Hearth,
-    Fly,          // on the bot's own flying mount
-    StaticPortal  // a portal object a player clicks (graph link type 6): the follower uses it at its node
+    Fly,           // on the bot's own flying mount
+    StaticPortal,  // a portal object a player clicks (graph link type 6): the follower uses it at its node
+    Teleport       // a class teleport (TravelRoute::CLASS_TELEPORTS) cast at the start: object holds its spell
 };
 
 enum class Failure : std::uint8_t
@@ -52,7 +53,8 @@ struct Leg
     // Graph node indices passed, in order: walk waypoints; a transport leg's stops, between the wait points where the
     // graph has them; the ends otherwise
     std::vector<std::uint32_t> nodes;
-    std::uint32_t object{0};  // area trigger, portal object (static portal), first TaxiPath or transport entry
+    // Area trigger, portal object (static portal), first TaxiPath, transport entry or a class teleport's spell
+    std::uint32_t object{0};
     std::vector<std::uint32_t> taxiNodes;  // flight legs: the taxi node chain for Player::ActivateTaxiPathTo
     float seconds{0.0f};
     std::uint32_t fareCopper{0};

@@ -13,6 +13,7 @@
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BotEventCacheRules.h"
 #include "BotKind.h"
 #include "Cell.h"
 #include "CellImpl.h"
@@ -23,6 +24,7 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "DatabaseEnv.h"
+#include "DeathKnightStartRules.h"
 #include "Define.h"
 #include "EventWanted.h"
 #include "FleeManager.h"
@@ -36,7 +38,9 @@
 #include "NewRpgInfo.h"
 #include "NewRpgStrategy.h"
 #include "ObjectGuid.h"
+#include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexes.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -56,6 +60,7 @@
 #include "SharedDefines.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
+#include "TalentEraRules.h"
 #include "TestConstraints.h"
 #include "ThreadCheck.h"
 #include "Tokenize.h"
@@ -1421,7 +1426,7 @@ void RandomPlayerbotMgr::CheckBgQueue()
     // If enabled, wait for all bots to have logged in before queueing for Arena's / BG's
     if (sPlayerbotAIConfig.RandomBotAutoJoinBG && playerBots.size() >= GetMaxAllowedBotCount())
     {
-        uint32 randomBotAutoJoinArenaBracket = sPlayerbotAIConfig.RandomBotAutoJoinArenaBracket;
+        int32 const ratedArenaBracket = RatedArenaBracket(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
         uint32 randomBotAutoJoinBGRatedArena2v2Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena2v2Count;
         uint32 randomBotAutoJoinBGRatedArena3v3Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena3v3Count;
         uint32 randomBotAutoJoinBGRatedArena5v5Count = sPlayerbotAIConfig.RandomBotAutoJoinBGRatedArena5v5Count;
@@ -1467,12 +1472,13 @@ void RandomPlayerbotMgr::CheckBgQueue()
         };
 
         // Update rated arena instance counts
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena2v2Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena3v3Count);
-        updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, randomBotAutoJoinArenaBracket,
-                                      randomBotAutoJoinBGRatedArena5v5Count);
+        if (ratedArenaBracket >= 0)
+        {
+            uint32 const bracket = static_cast<uint32>(ratedArenaBracket);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_2v2, bracket, randomBotAutoJoinBGRatedArena2v2Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_3v3, bracket, randomBotAutoJoinBGRatedArena3v3Count);
+            updateRatedArenaInstanceCount(BATTLEGROUND_QUEUE_5v5, bracket, randomBotAutoJoinBGRatedArena5v5Count);
+        }
 
         // Update battleground instance counts
         updateBGInstanceCount(BATTLEGROUND_QUEUE_IC, icBrackets, randomBotAutoJoinBGICCount);
@@ -2087,8 +2093,15 @@ void RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
             NavMeshSnap::Result const snap = NavMeshSnap::Nearest(map, x, y, z, 3.0f, 50.0f);
             if (snap == NavMeshSnap::Result::None)
                 continue;
+            // The snap is the on-mesh test and gives x, y; the height is the floor's there, read down from above the
+            // mesh's, which lies up to its height tolerance off the floor (pathing G498)
             if (snap == NavMeshSnap::Result::Found)
-                z += 0.05f;
+            {
+                constexpr float SNAP_FLOOR_LIFT = 2.0f;  // yd over the mesh's height the floor is read from
+                float const floorZ =
+                    map->GetHeight(bot->GetPhaseMask(), x, y, z + SNAP_FLOOR_LIFT, true, 2.0f * SNAP_FLOOR_LIFT);
+                z = 0.05f + (floorZ > INVALID_HEIGHT ? floorZ : z);
+            }
         }
 
         if (!botAI->StarterLevelDistanceCheck(bot, loc, true))
@@ -2478,7 +2491,7 @@ void RandomPlayerbotMgr::MarkOrigin(uint32 bot, LifecycleRules::Origin origin)
 }
 
 // The talent spec a creation draws (PlayerbotFactory::InitTalentsTree's draw by the class's spec weights, without the
-// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick does not write it
+// talents), as the 1-based "specNo" value IsSpecPvp reads; the level-up's talent pick follows it (GP45)
 namespace
 {
 uint32 DrawSpecNo(uint8 cls)
@@ -2495,6 +2508,198 @@ uint32 DrawSpecNo(uint8 cls)
         point -= weight;
     }
     return sPlayerbotAIConfig.RandomClassSpecIndex[cls][0] + 1;
+}
+
+// GP48: a Death Knight made as a player's character starts where a player stands after the start zone, with what that
+// player holds (DeathKnightStartRules.h). Its gear is worn, what it replaces destroyed; its quests are rewarded without
+// RewardQuest (no XP, no money: the bot stays at its level), their spells come through the core's login path (the
+// mount and riding, runeforging), their reputation by the game's amounts; it is bound at an inn of its race's capital
+// and teleported there. No honesty row (GP.46): this is what the start zone gives.
+
+static_assert(DeathKnightStartRules::EbonHoldMap == MAP_EBON_HOLD);
+static_assert(DeathKnightStartRules::SlotHead == EQUIPMENT_SLOT_HEAD &&
+              DeathKnightStartRules::SlotChest == EQUIPMENT_SLOT_CHEST &&
+              DeathKnightStartRules::SlotHands == EQUIPMENT_SLOT_HANDS &&
+              DeathKnightStartRules::SlotFinger1 == EQUIPMENT_SLOT_FINGER1 &&
+              DeathKnightStartRules::SlotTrinket2 == EQUIPMENT_SLOT_TRINKET2 &&
+              DeathKnightStartRules::SlotBack == EQUIPMENT_SLOT_BACK &&
+              DeathKnightStartRules::SlotMainHand == EQUIPMENT_SLOT_MAINHAND &&
+              DeathKnightStartRules::SlotRanged == EQUIPMENT_SLOT_RANGED);
+
+// One equipment slot's reward, unless the bot holds one of its options already (a second pass gives nothing twice)
+void EquipDeathKnightGear(Player* bot, DeathKnightStartRules::Gear const& gear)
+{
+    for (uint32 const option : gear.options)
+        if (option && bot->HasItemCount(option, 1, true))
+            return;
+
+    uint32 const item = gear.options[urand(0, DeathKnightStartRules::OptionCount(gear) - 1)];
+    if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, gear.slot))
+        bot->DestroyItem(INVENTORY_SLOT_BAG_0, gear.slot, true);
+    // the chain's weapon is a two-hander
+    if (gear.slot == EQUIPMENT_SLOT_MAINHAND && bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
+        bot->DestroyItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
+
+    uint16 dest = 0;
+    InventoryResult const result = bot->CanEquipNewItem(gear.slot, dest, item, false);
+    if (result == EQUIP_ERR_OK && bot->EquipNewItem(dest, item, true))
+        return;
+
+    LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: item {} not worn in slot {} (error {}), carried",
+              bot->GetGUID().GetCounter(), bot->GetName(), item, gear.slot, static_cast<uint32>(result));
+    bot->StoreNewItemInBestSlots(item, 1);
+}
+
+// The chain's gear, carried rewards and rewarded quests with their spells and reputation; the faction's quest last
+void GrantDeathKnightStart(Player* bot)
+{
+    for (DeathKnightStartRules::Gear const& gear : DeathKnightStartRules::Worn)
+        EquipDeathKnightGear(bot, gear);
+    for (uint32 const item : DeathKnightStartRules::Carried)
+        if (!bot->HasItemCount(item, 1, true))
+            bot->StoreNewItemInBestSlots(item, 1);
+
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    for (uint32 const questId : DeathKnightStartRules::ChainQuests(bot->getRace(), alliance))
+    {
+        if (bot->IsQuestRewarded(questId))
+            continue;
+
+        Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+        if (!quest)
+        {
+            LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: quest {} is missing from the world DB",
+                      bot->GetGUID().GetCounter(), bot->GetName(), questId);
+            continue;
+        }
+
+        uint16 const slot = bot->FindQuestSlot(questId);
+        if (slot < bot->GetQuestLogSize())
+        {
+            bot->SetQuestSlot(slot, 0);
+            bot->RemoveActiveQuest(questId, false);
+        }
+
+        bot->learnQuestRewardedSpells(quest);
+        // learnQuestRewardedSpells leaves out a spell that teaches a trade skill (the core's guard against adding
+        // profession specialties again at login); the chain's Runeforging is one: taught here, as the reward's cast
+        // does it for a player
+        if (SpellInfo const* reward = sSpellMgr->GetSpellInfo(static_cast<uint32>(quest->GetRewSpellCast())))
+            for (SpellEffectInfo const& effect : reward->Effects)
+                if (effect.Effect == SPELL_EFFECT_LEARN_SPELL && effect.TriggerSpell &&
+                    !bot->HasSpell(effect.TriggerSpell))
+                    bot->learnSpell(effect.TriggerSpell);
+
+        bot->RewardReputation(quest);
+        bot->SetRewardedQuest(questId);
+    }
+}
+
+// The bind at an inn of the race's capital, else of the faction's capital, in front of an innkeeper of the planner's
+// index the bot may use (TravelMgr's inn list holds the levelling zones' inns only); false when neither has one
+bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexes)
+{
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
+    uint32 const factionZone =
+        alliance ? DeathKnightStartRules::AllianceCapitalZone : DeathKnightStartRules::HordeCapitalZone;
+    DeathKnightStartRules::RaceStart const* start = DeathKnightStartRules::RaceStartOf(bot->getRace());
+    for (uint32 const zone : {start ? start->capitalZone : factionZone, factionZone})
+    {
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(zone);
+        if (!area)
+            continue;
+
+        std::vector<Planner::Service const*> inZone;
+        for (Planner::Nearby const& found :
+             indexes.NearestAll(Planner::ServiceKind::Innkeeper, area->mapid, 0.0f, 0.0f, 0.0f))
+        {
+            Planner::Service const& innkeeper = indexes.services[found.index];
+            if (innkeeper.zoneId == zone &&
+                bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(innkeeper.factionTemplate), bot) >
+                    REP_UNFRIENDLY)
+                inZone.push_back(&innkeeper);
+        }
+        if (inZone.empty())
+            continue;
+
+        Planner::Service const& inn = *inZone[urand(0, inZone.size() - 1)];
+        WorldLocation const spot(inn.mapId, inn.x + std::cos(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.y + std::sin(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
+                                 inn.z + WorldTravel::INN_FRONT_RISE, inn.orientation + static_cast<float>(M_PI));
+        bot->SetHomebind(spot, inn.areaId);
+        return true;
+    }
+
+    return false;
+}
+
+// World thread (the creation passes): the teleports out of Ebon Hold tried per bot whose start has not ended
+std::unordered_map<uint32, uint32> deathKnightTeleports;
+
+// The start's steps at the bot's creation passes: the grant and the bind once, the teleport to the bind, and once the
+// bot stands outside Ebon Hold its talent points (the core counts the quests' points only at login and level-up, and
+// outside Ebon Hold a Death Knight has its level's, Player::CalculateTalentsPoints). Returns whether the creation may
+// end: the bot is outside Ebon Hold, or it has no way out (then it plays on there, with its Death Gate)
+bool GiveDeathKnightStart(Player* bot)
+{
+    if (bot->IsBeingTeleported())
+        return false;
+
+    uint32 const botId = bot->GetGUID().GetCounter();
+    if (!bot->IsQuestRewarded(DeathKnightStartRules::FactionQuest(bot->GetTeamId() == TEAM_ALLIANCE)))
+    {
+        // The capital's inns come from the planner's index: while it is being built the bot waits in Ebon Hold; after
+        // a failed build it gets its start unbound, as with no capital inn
+        bool const ready = Planner::IndexesReady();
+        if (DeathKnightStartRules::WaitsForIndex(ready, Planner::IndexesFailed()))
+            return false;
+
+        GrantDeathKnightStart(bot);
+        std::shared_ptr<Planner::PlannerIndexes const> const indexes = ready ? Planner::Indexes() : nullptr;
+        bool const bound = indexes && BindDeathKnightAtCapital(bot, *indexes);
+        LOG_INFO("playerbots", "Bot #{} <{}>: Death Knight start given, bound at map {} area {}{}", botId,
+                 bot->GetName(), bot->m_homebindMapId, bot->m_homebindAreaId, bound ? "" : " (no capital inn known)");
+    }
+
+    auto const tried = deathKnightTeleports.find(botId);
+    uint32 const teleports = tried != deathKnightTeleports.end() ? tried->second : 0;
+    switch (DeathKnightStartRules::NextWayOut(bot->GetMapId() == DeathKnightStartRules::EbonHoldMap,
+                                              bot->m_homebindMapId == DeathKnightStartRules::EbonHoldMap, teleports))
+    {
+        case DeathKnightStartRules::WayOut::Outside:
+            deathKnightTeleports.erase(botId);
+            bot->InitTalentForLevel();
+            return true;
+        case DeathKnightStartRules::WayOut::NoInn:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: no capital inn, it stays in Ebon Hold", botId,
+                      bot->GetName());
+            return true;
+        case DeathKnightStartRules::WayOut::TeleportsSpent:
+            deathKnightTeleports.erase(botId);
+            LOG_ERROR("playerbots",
+                      "Bot #{} <{}>: Death Knight start: still in Ebon Hold after {} teleports, it stays there", botId,
+                      bot->GetName(), teleports);
+            return true;
+        case DeathKnightStartRules::WayOut::Teleport:
+            break;
+    }
+
+    bot->GetMotionMaster()->Clear();
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+        botAI->Reset(true);
+    bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
+    if (bot->TeleportTo(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
+                        bot->GetOrientation()))
+    {
+        deathKnightTeleports[botId] = teleports + 1;
+        return false;
+    }
+
+    deathKnightTeleports.erase(botId);
+    LOG_ERROR("playerbots", "Bot #{} <{}>: Death Knight start: the teleport to its capital failed, it stays there",
+              botId, bot->GetName());
+    return true;
 }
 }  // namespace
 
@@ -2531,6 +2736,11 @@ bool RandomPlayerbotMgr::ProcessPersistentBot(Player* bot)
     // login (PlayerbotMgr::OnBotLoginInternal)
     if (step == CreationStep::AsPlayer)
     {
+        // GP48: a Death Knight first gets its start and leaves Ebon Hold; its creation ends at the pass that finds it
+        // outside (the mark stays until then, so a stop in between gives the rest at the next pass)
+        if (bot->getClass() == CLASS_DEATH_KNIGHT && !GiveDeathKnightStart(bot))
+            return true;
+
         SetValue(botId, "specNo", DrawSpecNo(bot->getClass()));
         SetEventValue(botId, AsPlayerEvent, 0, 0);
         SetEventValue(botId, LifecycleRules::CreatedEvent, 1, 0);
@@ -3041,15 +3251,10 @@ void RandomPlayerbotMgr::LoadEvents(uint32 bot, bool lazy)
         } while (result->NextRow());
     }
 
+    // The rows under the writes made before this load (their commits may not have reached the DB yet); a cache another
+    // load completed first keeps its events
     std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-
-    // Another load or a SetEventValue got there first: keep theirs
-    if (cache.loaded)
-        return;
-
-    cache.events = std::move(events);
-    cache.loaded = true;
+    BotEventCacheRules::MergeLoad(eventCache[bot], std::move(events));
 }
 
 void RandomPlayerbotMgr::PreloadEvents(uint32 bot)
@@ -3176,25 +3381,19 @@ uint32 RandomPlayerbotMgr::SetEventValue(uint32 bot, std::string const& event, u
 
     PlayerbotsDatabase.CommitTransaction(trans);
 
-    uint32 const now = NowSeconds();
-
-    // Update in-memory cache
-    std::lock_guard<std::mutex> guard(_eventCacheLock);
-    BotEventCache& cache = eventCache[bot];
-    cache.loaded = true;
-
-    if (!value)
+    // Update in-memory cache: value 0 erases (an empty event). A cache never loaded stays so (the write is kept until
+    // the load), else a login mark written first would hide the bot's other events from its login
+    CachedEvent e;
+    if (value)
     {
-        cache.events.erase(event);
-        return 0;
+        e.value = value;
+        e.lastChangeTime = NowSeconds();
+        e.validIn = validIn;
+        e.data = data;
     }
 
-    CachedEvent& e = cache.events[event];  // create-on-write is OK here
-    e.value = value;
-    e.lastChangeTime = now;
-    e.validIn = validIn;
-    e.data = data;
-
+    std::lock_guard<std::mutex> guard(_eventCacheLock);
+    BotEventCacheRules::Write(eventCache[bot], event, e);
     return value;
 }
 
@@ -3534,6 +3733,23 @@ void RandomPlayerbotMgr::OnBotLoginInternal(Player* const bot)
     {
         bot->RemovePlayerFlag(PLAYER_FLAGS_NO_XP_GAIN);
     }
+
+    // Global progression GP45: one free reset per cap raise. The lasting talent_cap mark holds the cap the bot's build
+    // follows; under a higher cap its talent groups learn the cap's links, one respec row per bot (no upkeep grant, no
+    // Honesty row). Before the strategies, which follow the talents
+    bool const randomBot = IsRandomBot(bot);
+    uint32 const botId = bot->GetGUID().GetCounter();
+    uint32 const cap = sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL);
+    uint32 const stamp = randomBot ? GetEventValue(botId, TalentEraRules::CapEvent) : 0;
+    TalentEraRules::EraStep const step = TalentEraRules::EraStepOf(randomBot, stamp, cap);
+    if (step == TalentEraRules::EraStep::Reset)
+    {
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        if (factory.RelearnForCap(GetValue(botId, "specNo")))
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "respec", "era", static_cast<float>(cap));
+    }
+    if (step != TalentEraRules::EraStep::None)
+        SetEventValue(botId, TalentEraRules::CapEvent, cap, 0);
 }
 
 void RandomPlayerbotMgr::OnPlayerLogin(Player* player)
@@ -4465,6 +4681,14 @@ bool RandomPlayerbotMgr::PlaceArenaOnlyHome(Player* bot)
     bot->TeleportTo(home);
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "mgr_arena_wait", home.GetMapId());
     return true;
+}
+
+int32 RandomPlayerbotMgr::RatedArenaBracket(uint32 cap)
+{
+    // The arena maps share their brackets; Nagrand Arena's stands for all (as in SameArenaBracket)
+    constexpr uint32 NagrandArenaMap = 559;
+    PvPDifficultyEntry const* bracket = GetBattlegroundBracketByLevel(NagrandArenaMap, cap);
+    return bracket ? static_cast<int32>(bracket->GetBracketId()) : -1;
 }
 
 uint32 RandomPlayerbotMgr::RatedArenaQueueOpening(uint32 slots, uint32 count, uint32 running, bool uncapped)

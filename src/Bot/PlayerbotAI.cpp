@@ -98,7 +98,6 @@
 #include "RaceMgr.h"
 #include "RandomPlayerbotMgr.h"
 #include "ReactionEngine.h"
-#include "RpgNavMeshSnap.h"
 #include "SayAction.h"
 #include "ScriptMgr.h"
 #include "ServerFacade.h"
@@ -108,16 +107,19 @@
 #include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "TestProbe.h"
 #include "ThreadCheck.h"
+#include "Transport.h"
 #include "TravelLegRules.h"
 #include "Unit.h"
 #include "UpdateTime.h"
 #include "UseBuffsStrategy.h"
 #include "Vehicle.h"
+#include "WalkState.h"
 #include "WorkTally.h"
 #include "WorldLog.h"
 #include "WorldLogBotState.h"
@@ -133,162 +135,12 @@ constexpr uint32 SPELL_GRAVITY_LAPSE_TK = 39432;
 constexpr uint32 SPELL_GRAVITY_LAPSE_MGT = 44226;
 constexpr uint32 VEHICLE_FLAG_FIXED_POSITION = 0x00200000;
 
-// PA17d: a point as the route lines print it
-std::string PointText(float x, float y, float z)
-{
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(1) << "(" << x << ", " << y << ", " << z << ")";
-    return out.str();
-}
-
-// PA17d: one path from the bot to (x, y, z) as the walkstate query prints it: `<name> 0x<type> pts <n> end_yd <the
-// end's yards from the asked point> start_yd <the first point's yards from the bot, -1 none> first_yd <the first
-// step> len <the length>`. wide false is the core's own search, the one MovePoint runs from the bot (G202's H1)
-void AppendPathText(std::ostringstream& out, char const* name, Player* bot, float x, float y, float z, bool wide)
-{
-    PathGenerator path(bot);
-    if (wide)
-        path.SetWideSearch(true);
-    path.CalculatePath(x, y, z);
-    Movement::PointsArray const& points = path.GetPath();
-    float length = 0.0f;
-    for (size_t i = 1; i < points.size(); ++i)
-        length += (points[i] - points[i - 1]).length();
-    float const first = points.size() > 1 ? (points[1] - points[0]).length() : 0.0f;
-    float const start = points.empty() ? -1.0f : bot->GetExactDist(points[0].x, points[0].y, points[0].z);
-    float const endYards = (path.GetActualEndPosition() - G3D::Vector3(x, y, z)).length();
-    out << " " << name << " 0x" << std::hex << static_cast<uint32>(path.GetPathType()) << std::dec << " pts "
-        << points.size() << " end_yd " << endYards << " start_yd " << start << " first_yd " << first << " len "
-        << length;
-}
-
-// PA17d: the walkstate query (`playerbots inspect <bot> walkstate [x,y,z[,map]]`; test reads on the world thread,
-// in memory but for the two path searches): what can hold a walk order, one line in this order: team, map, pos, area,
-// zone; ustate and mflags (hex); root <unit state>/<root aura>/<root flag>, stun <state>/<aura>, conf, flee,
-// canfree, speed (run); gen (the top movement generator's type); spline id, init, fin, dur, passed (ms), segs, idx,
-// final; auras <count> [<spell ids, at most 16>]; veh, trans, mount, fly, swim, taxi, fall, tele; ground_dz (z above
-// the engine's ground, 999 none), poly_dz (the nearest walkable polygon within 8 yd across and 60 up or down minus z:
-// 999 none, -999 tile not loaded); last (the last movement's point), last_age_ms, last_delay_ms; natural <path>/<walk>
-// (the config's switches); trip <world log id, 0 none> leg <index>/<count> walk_mode (TravelWalk::Mode) walk_to,
-// order_at, moved_yd (from order_at, -1 no order), still, wr (the walk's refusal reason); the plain and the wide path
-// to x,y,z (else to walk_to, on the bot's map only); action (the engine's last action, may hold spaces)
-std::string WalkStateText(Player* bot, BotTravel const& travel, LastMovement const& last, std::string const& action,
-                          std::string const& args)
-{
-    std::ostringstream out;
-    out << std::fixed << std::setprecision(1);
-    TeamId const team = bot->GetTeamId();
-    out << "walkstate team "
-        << (team == TEAM_ALLIANCE ? "A"
-            : team == TEAM_HORDE  ? "H"
-                                  : "N")
-        << " map " << bot->GetMapId() << " pos "
-        << PointText(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()) << " area " << bot->GetAreaId()
-        << " zone " << bot->GetZoneId();
-    out << " ustate 0x" << std::hex << bot->GetUnitState() << " mflags 0x" << bot->GetUnitMovementFlags() << std::dec;
-    out << " root " << bot->HasUnitState(UNIT_STATE_ROOT) << "/" << bot->HasRootAura() << "/"
-        << bot->HasUnitMovementFlag(MOVEMENTFLAG_ROOT) << " stun " << bot->HasUnitState(UNIT_STATE_STUNNED) << "/"
-        << bot->HasAuraType(SPELL_AURA_MOD_STUN) << " conf " << bot->HasUnitState(UNIT_STATE_CONFUSED) << " flee "
-        << bot->HasUnitState(UNIT_STATE_FLEEING) << " canfree " << bot->CanFreeMove() << " speed "
-        << bot->GetSpeed(MOVE_RUN);
-    out << " gen " << static_cast<uint32>(bot->GetMotionMaster()->GetCurrentMovementGeneratorType());
-
-    // Duration() and MaxPathIdx() index the spline's arrays, which a unit that never moved has empty: read them only
-    // on an initialized spline (the walkstate poll crashed lab6 on a bot without one, batch E's run)
-    Movement::MoveSpline const* spline = bot->movespline;
-    bool const initialized = spline->Initialized();
-    out << " spline id " << spline->GetId() << " init " << initialized << " fin " << spline->Finalized() << " dur "
-        << (initialized ? spline->Duration() : 0) << " passed " << spline->timePassed() << " segs "
-        << (initialized ? spline->MaxPathIdx() + 1 : 0) << " idx " << spline->_currentSplineIdx();
-    G3D::Vector3 const splineEnd = spline->FinalDestination();
-    out << " final " << PointText(splineEnd.x, splineEnd.y, splineEnd.z);
-
-    Unit::AuraApplicationMap const& auras = bot->GetAppliedAuras();
-    out << " auras " << auras.size() << " [";
-    size_t listed = 0;
-    for (auto const& [spellId, application] : auras)
-    {
-        if (listed == 16)
-            break;
-        out << (listed++ ? "," : "") << spellId;
-    }
-    out << "]";
-
-    out << " veh " << (bot->GetVehicle() != nullptr) << " trans " << (bot->GetTransport() != nullptr) << " mount "
-        << bot->IsMounted() << " fly " << bot->IsFlying() << " swim " << bot->isSwimming() << " taxi "
-        << bot->IsInFlight() << " fall " << bot->Unit::IsFalling() << " tele " << bot->IsBeingTeleported();
-
-    float const ground = bot->GetMapHeight(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-    float x = bot->GetPositionX();
-    float y = bot->GetPositionY();
-    float z = bot->GetPositionZ();
-    NavMeshSnap::Result const found = NavMeshSnap::Nearest(bot->GetMap(), x, y, z, 8.0f, 60.0f);
-    out << " ground_dz " << (ground > INVALID_HEIGHT ? bot->GetPositionZ() - ground : 999.0f) << " poly_dz "
-        << (found == NavMeshSnap::Result::Found  ? z - bot->GetPositionZ()
-            : found == NavMeshSnap::Result::None ? 999.0f
-                                                 : -999.0f);
-
-    out << " last " << PointText(last.lastMoveToX, last.lastMoveToY, last.lastMoveToZ) << " last_age_ms "
-        << (last.msTime ? getMSTimeDiff(last.msTime, getMSTime()) : 0) << " last_delay_ms " << last.lastdelayTime;
-    out << " natural " << sPlayerbotAIConfig.NaturalPath.Enable << "/" << sPlayerbotAIConfig.NaturalPath.WalkEnable;
-
-    HeldTrip const* trip = travel.Trip();
-    bool target = false;
-    float tx = 0.0f;
-    float ty = 0.0f;
-    float tz = 0.0f;
-    if (trip)
-    {
-        bool const ordered = !(trip->walkOrderAt == WorldPosition());
-        out << " trip " << trip->tripId << " leg " << trip->trip.legIdx << "/" << trip->trip.legs.size()
-            << " walk_mode " << static_cast<uint32>(trip->trip.walk.mode) << " walk_to "
-            << PointText(trip->walkTo.GetPositionX(), trip->walkTo.GetPositionY(), trip->walkTo.GetPositionZ())
-            << " order_at "
-            << PointText(trip->walkOrderAt.GetPositionX(), trip->walkOrderAt.GetPositionY(),
-                         trip->walkOrderAt.GetPositionZ())
-            << " moved_yd " << (ordered ? bot->GetExactDist(trip->walkOrderAt) : -1.0f) << " still "
-            << static_cast<uint32>(trip->walkStill) << " wr " << static_cast<uint32>(trip->walkRefused);
-        if (!(trip->walkTo == WorldPosition()) && trip->walkTo.GetMapId() == bot->GetMapId())
-        {
-            target = true;
-            tx = trip->walkTo.GetPositionX();
-            ty = trip->walkTo.GetPositionY();
-            tz = trip->walkTo.GetPositionZ();
-        }
-    }
-    else
-        out << " trip 0";
-
-    std::string coords = args;
-    std::replace(coords.begin(), coords.end(), ',', ' ');
-    std::istringstream in(coords);
-    float ax = 0.0f;
-    float ay = 0.0f;
-    float az = 0.0f;
-    if (in >> ax >> ay >> az)
-    {
-        uint32 map = bot->GetMapId();
-        in >> map;
-        target = map == bot->GetMapId();
-        tx = ax;
-        ty = ay;
-        tz = az;
-    }
-    if (target)
-    {
-        out << " to " << PointText(tx, ty, tz);
-        AppendPathText(out, "plain", bot, tx, ty, tz, false);
-        AppendPathText(out, "wide", bot, tx, ty, tz, true);
-    }
-    out << " action " << action;
-    return out.str();
-}
-
 // PA17d: a near teleport of a bot that holds a trip (a walk order that a teleport undoes moves nothing, G202): the
 // `trip near_teleport` row, reason walk_order (the trip's walk has an order) or no_order, value the jump's yards, alt1
 // from_area, alt2 to_area, alt3 order_yd (where it lands from where the last order was given, -1 without one), ref
-// the trip; and a route debug line with both points. World thread, before the ack; once per near teleport
-void LogNearTeleport(Player* bot, HeldTrip const& travel)
+// the trip; and a route debug line with both points. World thread, before the ack; once per near teleport. Returns
+// order_yd
+float LogNearTeleport(Player* bot, HeldTrip const& travel)
 {
     WorldLocation const& to = bot->GetTeleportDest();
     float const jump = bot->GetExactDist(to.GetPositionX(), to.GetPositionY(), to.GetPositionZ());
@@ -310,6 +162,7 @@ void LogNearTeleport(Player* bot, HeldTrip const& travel)
               bot->GetName(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), fromArea,
               to.GetPositionX(), to.GetPositionY(), to.GetPositionZ(), toArea, jump, travel.walkOrderAt.GetPositionX(),
               travel.walkOrderAt.GetPositionY(), travel.walkOrderAt.GetPositionZ(), orderYards, travel.walkStill);
+    return orderYards;
 }
 }  // namespace
 
@@ -560,6 +413,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // be a minute apart for an idle bot, time enough for a new pet to start a fight
         if (GetWork() & BotWork::Constraints)
             TravelOrders::KeepConstraints(bot, testConstraints);
+
+        // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
+        // engine's one point move is all the bot does until it ends
+        if (TravelOrders::CornerWalking(this))
+            return;
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
@@ -1430,8 +1288,11 @@ void PlayerbotAI::HandleTeleportAck()
         BankMail::EndVisits(this, BankMail::VisitEnd::Teleport);
 
         // PA17d: a near teleport during a trip says where from and where to (the bot still stands where it was)
-        if (HeldTrip const* trip = botTravel->Trip())
-            LogNearTeleport(bot, *trip);
+        // A landing beyond a direct walk from the walk's last order ends the leg as a replan, with no order from where
+        // it lands (pathing PA115e; NewRpgTravelAction::MoveFarTo reads it)
+        if (HeldTrip* trip = botTravel->Trip())
+            if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
+                trip->walkRefused = TravelLegs::FailReason::Moved;
 
         WorldPacket p(MSG_MOVE_TELEPORT_ACK, 20);
         p << plMover->GetPackGUID();

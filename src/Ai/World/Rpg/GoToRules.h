@@ -39,6 +39,15 @@ constexpr float LOCAL_RANGE_YARDS = 70.0f;
 // An approach (WT64g) is one judged order at any distance on the map: the path's own length decides (a path longer
 // than the engine's point limit is not carried)
 constexpr float APPROACH_RANGE_YARDS = 1000.0f;
+// An approach's search and a local piece's judge take no way dearer than APPROACH_STRETCH times the straight distance,
+// or APPROACH_FLOOR_YARDS where that is more (pathing PA115e): a way far round (across a lift, round a wall) is the
+// travel graph's, and the search ends at the bound instead of flooding the floor. Tuning values, read from the nights
+constexpr float APPROACH_STRETCH = 4.0f;
+constexpr float APPROACH_FLOOR_YARDS = 100.0f;
+inline float ApproachBound(float straightYards)
+{
+    return std::max(APPROACH_FLOOR_YARDS, APPROACH_STRETCH * straightYards);
+}
 // A roam sample is carried when its path ends this close to it (WT.40: a tuning value, the engine's hop step)
 constexpr float ROAM_REACH_YARDS = 5.0f;
 // The follower's order beyond the local range: its carried path's end gains this much on the place (the old far walk's
@@ -92,6 +101,18 @@ inline bool Carried(std::uint32_t pathType, float lastStep, float endToPlaceYard
     return MeshMove::Classify(pathType, lastStep) == MeshMove::Class::Carried && endToPlaceYards <= reach;
 }
 
+// A place order the mesh does not carry to the place itself (pathing PA129: a vendor's spawn on floor behind its
+// counter, which the mesh joins to none of the bots' floor): the local piece searches the region round the place
+// within the order's reach (StandRules::ForPlace, as the trip's goal walk asks it) from the bot, and a region end
+// taken is the walk's, instead of a trip to the same place. Not where the region's search cannot answer better: no
+// floor under the bot (no_start), the search's node limit, or no way within the bound (too long: a way far round is
+// the trip's, whose goal walk asks the same region). An approach (no trip) has searched its region already
+inline bool AsksPlaceRegion(bool trips, bool carried, TravelWalk::ProbeWhy why)
+{
+    return trips && !carried && why != TravelWalk::ProbeWhy::NoStart && why != TravelWalk::ProbeWhy::Nodes &&
+           why != TravelWalk::ProbeWhy::TooLong;
+}
+
 // A roam sample (WT64g, site 15): carried as any order, its path ending within ROAM_REACH_YARDS of the sample; one that
 // is not is dropped and the next drawn. No end far from a polygon and no incomplete path that ends short
 inline bool RoamCarried(std::uint32_t pathType, float lastStep, float endToSampleYards)
@@ -111,11 +132,10 @@ inline bool LegCarried(std::uint32_t pathType, float lastStep, bool hopTaken, fl
     return yards <= LOCAL_RANGE_YARDS ? endToPlaceYards <= reach : endToPlaceYards + LEG_GAIN_YARDS < yards;
 }
 
-// A walk off the graph's probe step (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
-// follower's order from the step's start to the point the step asked, its aim (a corner on the way or the walk's end;
-// LegCarried without a counted hop, TravelWalk::REACH_YARDS as the follower's), on an answer with points. The probe
-// asks the order's own smooth path (TravelWalk::OrderStep), so the engine's one line refuses the piece before the bot
-// sets out, and so does an end the follower's order from there would refuse (WT64i round 4: a partial path that stops
+// A walk off the graph's probe (TravelWalk::ProbePiece; WT64i, WT.59), the one reader of the engine's answer: the
+// follower's order from the walk's start to its end, aim (LegCarried without a counted hop, TravelWalk::REACH_YARDS as
+// the follower's), on an answer with points. The probe asks the order's own call (one search since pathing PA115b), so
+// an end the follower's order would refuse refuses the piece before the bot sets out (WT64i round 4: a way that stops
 // more than REACH_YARDS short within the local range)
 inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::ProbePoint const& start,
                          TravelWalk::ProbePoint const& aim)
@@ -124,6 +144,22 @@ inline bool ProbeCarried(TravelWalk::ProbeAnswer const& answer, TravelWalk::Prob
            LegCarried(answer.type, MeshMove::LastStep(answer.points), false,
                       TravelWalk::Distance(answer.points.back(), aim), TravelWalk::Distance(start, aim),
                       TravelWalk::REACH_YARDS);
+}
+
+// A walk a bounded search measured (pathing PA.26 item 2: a route's direct walk, a trip's leave and join): the walked
+// yards of the answer's way where it reaches the aim (carried to within TravelWalk::REACH_YARDS of it, at any length),
+// none where it does not: no way, a way that stops short, or none within the search's cost limit (TooLong)
+inline std::optional<float> WalkWithin(TravelWalk::StepAnswer const& answer, TravelWalk::ProbePoint const& aim)
+{
+    if (!answer.result || answer.points.size() < 2 || answer.why == TravelWalk::ProbeWhy::TooLong ||
+        !LegCarried(answer.type, MeshMove::LastStep(answer.points), false,
+                    TravelWalk::Distance(answer.points.back(), aim), 0.0f, TravelWalk::REACH_YARDS))
+        return std::nullopt;
+
+    float yards = 0.0f;
+    for (std::size_t index = 1; index < answer.points.size(); ++index)
+        yards += TravelWalk::Distance(answer.points[index - 1], answer.points[index]);
+    return yards;
 }
 
 // An approach's stand point (WT64g; pathing PA47: the stand rule's, StandRules.h): asked once per object and reach,
@@ -174,6 +210,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"abandoned", StatusEnd::Outcome::Abandoned},
     {"no_path", StatusEnd::Outcome::Abandoned},
     {"no_walk", StatusEnd::Outcome::Abandoned},
+    {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"unreachable_poi", StatusEnd::Outcome::Abandoned},
@@ -186,6 +223,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"fare", StatusEnd::Outcome::Abandoned},
     {"landing", StatusEnd::Outcome::Abandoned},
     {"hearth", StatusEnd::Outcome::Abandoned},
+    {"teleport", StatusEnd::Outcome::Abandoned},  // a class teleport leg (PA117g)
     {"takeoff", StatusEnd::Outcome::Abandoned},
     {"transport_lost", StatusEnd::Outcome::Abandoned},
     {"no_exit", StatusEnd::Outcome::Abandoned},
@@ -388,20 +426,6 @@ inline Decision AfterBegin(Decision decision, State& state, bool begun)
     decision.word = BEGIN_REFUSED;
     decision.askTrip = false;
     return decision;
-}
-
-// An approach's order on its wide path (pathing PA5) is moved by the engine's point move, which searches its own path
-// of 1,024 nodes: the order is carried only when that path is. To the wide path's end it is carried as the judge's
-// own path (Carried, within the reach of the place); to a point on the way it is a NORMAL path ending within
-// TravelWalk::REACH_YARDS of the point: a partial one that ends short can bring the bot to a spot whose own order falls
-// short back to the first (offline, pathing PA5: one place, a ping-pong between two floors)
-inline bool OrderCarried(std::uint32_t pathType, float lastStep, bool toEnd, float endToPointYards,
-                         float endToPlaceYards, float reach)
-{
-    if (toEnd)
-        return Carried(pathType, lastStep, endToPlaceYards, reach);
-    return (pathType & TravelWalk::PATH_NORMAL) &&
-           Carried(pathType, lastStep, endToPointYards, TravelWalk::REACH_YARDS);
 }
 }  // namespace GoTo
 

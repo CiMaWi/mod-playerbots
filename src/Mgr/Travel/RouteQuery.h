@@ -7,18 +7,22 @@
 #ifndef PLAYERBOTS_ROUTEQUERY_H
 #define PLAYERBOTS_ROUTEQUERY_H
 
-// `playerbots route query <from> <to> [side] [level] [fly]` (NV3a): the legs the route search plans for a made-up bot,
-// with no bot online. The text parsing and the printing are header-only so tests/route-query-selftest.cpp runs them
-// on the shipped graph without the engine; RouteQuery.cpp is the console wiring.
+// `playerbots route query <from> <to> [side] [level] [fly] [class]` (NV3a): the legs the route search plans for a
+// made-up bot, with no bot online. The text parsing and the printing are header-only so tests/route-query-selftest.cpp
+// runs them on the shipped graph without the engine; RouteQuery.cpp is the console wiring.
 // <from>/<to> are a TravelPlaces name or "x,y,z,map" (no spaces); [side] alliance|horde (default: the side a route to
 // the named <to> is tested for, else Horde); [level] 1-80 (default 80). The bot is rich, knows every flight master
 // and may use ships, zeppelins and elevators (Snapshot::allowTransport), so the transport legs show. [fly]: the bot
 // may fly on Outland and Northrend (a 280% mount), so the air links (WT61) show; the console flies them over its
-// flight maps, a query without maps lists them unflown.
+// flight maps, a query without maps lists them unflown. [class] (PA117g): the bot is of that class and knows its class
+// teleports (TravelRoute::CLASS_TELEPORTS; today `druid`), which the console reads from the core (ClassTeleports) and
+// the harness gives itself.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,7 +46,25 @@ struct Parsed
     std::uint8_t level{80};
     bool sideGiven{false};
     bool fly{false};
+    std::uint8_t classId{0};                       // 0: no class word
+    std::vector<TravelRoute::Teleport> teleports;  // the class's teleports, filled by the caller (not by Parse)
 };
+
+// The class words a query takes: a class with a class teleport (TravelRoute::CLASS_TELEPORTS)
+struct ClassWord
+{
+    char const* word;
+    std::uint8_t classId;
+};
+constexpr ClassWord CLASS_WORDS[] = {{"druid", 11}};
+
+inline char const* ClassWordOf(std::uint8_t classId)
+{
+    for (ClassWord const& entry : CLASS_WORDS)
+        if (entry.classId == classId)
+            return entry.word;
+    return "";
+}
 
 constexpr float QUERY_FLY_SPEED = 7.0f * 3.8f;  // yd/s: the core's base flight speed with a 280% mount
 
@@ -68,15 +90,15 @@ inline std::vector<std::string> Tokens(std::string_view text)
 
 inline char const* Usage()
 {
-    return "Usage: .playerbots route query <from> <to> [alliance|horde] [level] [fly]; a place name or x,y,z,map "
-           "(no spaces) for <from> and <to>; fly: the bot may fly";
+    return "Usage: .playerbots route query <from> <to> [alliance|horde] [level] [fly] [druid]; a place name or "
+           "x,y,z,map (no spaces) for <from> and <to>; fly: the bot may fly; druid: the bot knows its class teleport";
 }
 
 // False with an error text when the arguments do not parse
 inline bool Parse(std::string_view args, Parsed& out, std::string& error)
 {
     std::vector<std::string> const tokens = Tokens(args);
-    if (tokens.size() < 2 || tokens.size() > 5)
+    if (tokens.size() < 2 || tokens.size() > 6)
     {
         error = Usage();
         return false;
@@ -104,6 +126,10 @@ inline bool Parse(std::string_view args, Parsed& out, std::string& error)
         }
         else if (word == "fly")
             out.fly = true;
+        else if (auto const named = std::find_if(std::begin(CLASS_WORDS), std::end(CLASS_WORDS),
+                                                 [&word](ClassWord const& entry) { return word == entry.word; });
+                 named != std::end(CLASS_WORDS))
+            out.classId = named->classId;
         else
         {
             char* end = nullptr;
@@ -131,6 +157,8 @@ inline std::string ObjectText(TravelRoute::Leg const& leg)
     if (!leg.object)
         return "";
     std::string text = ", object " + std::to_string(leg.object);
+    if (leg.type == TravelRoute::LegType::Teleport)
+        return ", spell " + std::to_string(leg.object);
     if (leg.type == TravelRoute::LegType::Transport && leg.object == 164871)
         text += " (The Thundercaller)";
     return text;
@@ -146,6 +174,7 @@ inline TravelRoute::Request RequestOf(Parsed const& query)
     request.snapshot.money = 100000000;
     request.snapshot.knownTaxi.fill(~0u);
     request.snapshot.allowTransport = true;
+    request.snapshot.teleports = query.teleports;
     if (query.fly)
     {
         request.snapshot.flyOutland = true;
@@ -178,7 +207,10 @@ inline std::vector<std::string> Run(TravelGraph const& graph, Parsed const& quer
                     std::to_string(query.level) + ", all flight masters known, transport allowed" +
                     (!query.fly          ? ""
                      : params.flightMaps ? ", bot may fly"
-                                         : ", bot may fly (no flight maps: fly legs unflown)"));
+                                         : ", bot may fly (no flight maps: fly legs unflown)") +
+                    (query.classId ? std::string(", ") + ClassWordOf(query.classId) + " with " +
+                                         std::to_string(query.teleports.size()) + " class teleport(s)"
+                                   : ""));
     TravelRoute::Result const route = TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, params);
     if (!route.ok)
     {

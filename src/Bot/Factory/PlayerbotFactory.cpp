@@ -48,6 +48,7 @@
 #include "StatsWeightCalculator.h"
 #include "SpellMgr.h"
 #include "StartingHistoryRules.h"
+#include "TalentEraRules.h"
 #include "Trainer.h"
 #include "TravelMgr.h"
 #include "Upkeep.h"
@@ -761,8 +762,7 @@ void PlayerbotFactory::Randomize(bool incremental)
     if (!incremental || !sPlayerbotAIConfig.EquipAndSpecPersistence ||
         bot->GetLevel() < sPlayerbotAIConfig.EquipAndSpecPersistenceLevel)
     {
-        uint32 specIndex = InitTalentsTree();
-        sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", specIndex + 1);
+        InitTalentsTree();
     }
     if (botAI)
     {
@@ -906,13 +906,11 @@ void PlayerbotFactory::Randomize(bool incremental)
     if (pmo)
         pmo->finish();
 
-    if (bot->GetLevel() >= 70)
-    {
-        pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
-        RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
-        if (pmo)
-            pmo->finish();
-    }
+    // The level the arena team asks for is the eligibility's (the cap, GP17)
+    pmo = sPerfMonitor.start(PERF_MON_RNDBOT, "PlayerbotFactory_Arenas");
+    RandomPlayerbotFactory::AssignBotToArenaTeam(bot);
+    if (pmo)
+        pmo->finish();
 
     if (!incremental)
     {
@@ -1579,31 +1577,24 @@ void PlayerbotFactory::ResetQuests()
 
 uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_template /*true*/, bool reset /*false*/)
 {
-    uint32 specTab;
     uint8 cls = bot->getClass();
     std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(bot);
     uint32 total_tabs = tabs[0] + tabs[1] + tabs[2];
+    // A random bot levels in its stored spec, the creation's draw (GP45); with talents only while that spec's link
+    // spends most in the tree the bot has (a build set by chat keeps its tree)
+    bool const randomBot = sRandomPlayerbotMgr.IsRandomBot(bot);
+    uint32 const stored = randomBot ? sRandomPlayerbotMgr.GetValue(bot, "specNo") : 0;
+    bool const hasStored = stored && stored <= MAX_SPECNO;
+    uint32 specNo = 0;
     if (increment && total_tabs != 0)
     {
-        /// @todo: match current talent with template
-        specTab = AiFactory::GetPlayerSpecTab(bot);
-        /// @todo: fix cat druid hardcode
-        if (bot->getClass() == CLASS_DRUID && specTab == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
-        {
-            bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
-            if (!isCat && bot->GetLevel() == 20)
-            {
-                uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
-                uint32 catP = sPlayerbotAIConfig.RandomClassSpecProb[cls][3];
-                if (urand(1, bearP + catP) <= catP)
-                    isCat = true;
-            }
-            if (isCat)
-            {
-                specTab = 3;
-            }
-        }
+        if (hasStored && CapLinkTree(cls, stored - 1, bot->GetLevel()) == AiFactory::GetPlayerSpecTab(bot))
+            specNo = stored - 1;
+        else
+            specNo = SpecNoOfTree(bot);
     }
+    else if (increment && hasStored)
+        specNo = stored - 1;
     else
     {
         uint32 pointSum = 0;
@@ -1619,16 +1610,18 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
             currentP += sPlayerbotAIConfig.RandomClassSpecProb[cls][i];
             if (point <= currentP)
             {
-                specTab = i;
+                specNo = sPlayerbotAIConfig.RandomClassSpecIndex[cls][i];
                 break;
             }
         }
         if (i == MAX_SPECNO)
         {
-            specTab = 0;
+            specNo = sPlayerbotAIConfig.RandomClassSpecIndex[cls][0];
             LOG_ERROR("playerbots", "Fail to select spec num for bot {}! Set to 0.", bot->GetName());
         }
     }
+    if ((randomBot || !increment) && specNo + 1 != stored)
+        sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
     if (reset)
     {
         bot->resetTalents(true);
@@ -1636,14 +1629,16 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
     // use template if can
     if (use_template)
     {
-        InitTalentsByTemplate(specTab);
+        LearnCapLink(bot, specNo);
     }
     // if LimitTalentsExpansion = 1 there may be unused talent points
+    int32 const linkTree = CapLinkTree(cls, specNo, bot->GetLevel());
+    uint32 const tree = linkTree >= 0 ? uint32(linkTree) : uint32(AiFactory::GetPlayerSpecTab(bot)) % 3;
     if (bot->GetFreeTalentPoints())
-        InitTalents((specTab + 1) % 3);
+        InitTalents((tree + 1) % 3);
 
     if (bot->GetFreeTalentPoints())
-        InitTalents((specTab + 2) % 3);
+        InitTalents((tree + 2) % 3);
 
     if (bot->getClass() == CLASS_SHAMAN && bot->HasTalent(SPELL_SHAMAN_DUAL_WIELD, bot->GetActiveSpec()))
     {
@@ -1652,7 +1647,7 @@ uint32 PlayerbotFactory::InitTalentsTree(bool increment /*false*/, bool use_temp
     }
 
     bot->SendTalentsInfoData(false);
-    return sPlayerbotAIConfig.RandomClassSpecIndex[cls][specTab];
+    return specNo;
 }
 
 // LimitTalentsExpansion: up to level 60 rows 0-5 and the middle talent of row 6, up to 70 rows 0-7 and the
@@ -1677,8 +1672,40 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
     {
         bot->resetTalents(true);
     }
-    uint32 cls = bot->getClass();
-    int startLevel = bot->GetLevel();
+    LearnCapLink(bot, specNo);
+
+    if (bot->getClass() == CLASS_SHAMAN && bot->HasTalent(SPELL_SHAMAN_DUAL_WIELD, bot->GetActiveSpec()))
+    {
+        bot->SetSkill(SKILL_DUAL_WIELD, 0, 1, 1);
+        bot->SetCanDualWield(true);
+    }
+
+    bot->SendTalentsInfoData(false);
+    sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", (uint32)specNo + 1);
+}
+
+std::vector<std::vector<uint32>> const& PlayerbotFactory::CapLink(uint32 cls, uint32 specNo, uint32 level)
+{
+    static std::vector<std::vector<uint32>> const none;
+    if (cls >= MAX_CLASSES || specNo >= MAX_SPECNO)
+        return none;
+    auto const& links = sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo];
+    uint32 const at = TalentEraRules::LinkLevel(sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), level, MAX_LEVEL,
+                                                [&links](uint32 linkLevel) { return !links[linkLevel].empty(); });
+    return at ? links[at] : none;
+}
+
+int32 PlayerbotFactory::CapLinkTree(uint32 cls, uint32 specNo, uint32 level)
+{
+    std::vector<std::vector<uint32>> const& link = CapLink(cls, specNo, level);
+    return link.empty() ? -1 : int32(link.front()[0]);
+}
+
+// The cap's link in its order as far as the free points go; a talent the bot holds counts its ranks
+void PlayerbotFactory::LearnCapLink(Player* bot, uint32 specNo)
+{
+    if (!bot->GetFreeTalentPoints())
+        return;
     uint32 classMask = bot->getClassMask();
     std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
     for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
@@ -1696,68 +1723,119 @@ void PlayerbotFactory::InitTalentsBySpecNo(Player* bot, int specNo, bool reset)
 
         spells_row[talentInfo->Row].push_back(talentInfo);
     }
-    while (startLevel > 1 && startLevel < 80 &&
-           sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][startLevel].size() == 0)
+    for (std::vector<uint32> const& p : CapLink(bot->getClass(), specNo, bot->GetLevel()))
     {
-        startLevel--;
-    }
-    for (int level = startLevel; level <= 80; level++)
-    {
-        if (sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][level].size() == 0)
-        {
+        uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
+        if (IsAboveTalentExpansionLimit(bot, row, col))
             continue;
-        }
-        for (std::vector<uint32>& p : sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][level])
+
+        uint32 talentID = 0;
+        uint32 learnLevel = 0;
+        std::vector<TalentEntry const*>& spells = spells_row[row];
+        if (spells.size() <= 0)
         {
-            uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-            if (IsAboveTalentExpansionLimit(bot, row, col))
-                continue;
-
-            uint32 talentID = -1;
-
-            std::vector<TalentEntry const*>& spells = spells_row[row];
-            if (spells.size() <= 0)
-            {
-                return;
-            }
-            for (TalentEntry const* talentInfo : spells)
-            {
-                if (talentInfo->Col != col)
-                {
-                    continue;
-                }
-                TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-                if (talentTabInfo->tabpage != tab)
-                {
-                    continue;
-                }
-                if (talentInfo->DependsOn)
-                {
-                    bot->LearnTalent(talentInfo->DependsOn,
-                                     std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-                }
-                talentID = talentInfo->TalentID;
-            }
-            bot->LearnTalent(talentID, std::min(lvl, bot->GetFreeTalentPoints()) - 1);
-            if (bot->GetFreeTalentPoints() == 0)
-            {
-                break;
-            }
+            return;
         }
+        for (TalentEntry const* talentInfo : spells)
+        {
+            if (talentInfo->Col != col)
+            {
+                continue;
+            }
+            TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
+            if (talentTabInfo->tabpage != tab)
+            {
+                continue;
+            }
+            if (talentInfo->DependsOn)
+            {
+                bot->LearnTalent(talentInfo->DependsOn,
+                                 std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
+            }
+            talentID = talentInfo->TalentID;
+
+            uint32 currentTalentRank = 0;
+            for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
+            {
+                if (talentInfo->RankID[rank] && bot->HasTalent(talentInfo->RankID[rank], bot->GetActiveSpec()))
+                {
+                    currentTalentRank = rank + 1;
+                    break;
+                }
+            }
+            learnLevel = std::min(lvl, bot->GetFreeTalentPoints() + currentTalentRank) - 1;
+        }
+        bot->LearnTalent(talentID, learnLevel);
         if (bot->GetFreeTalentPoints() == 0)
         {
             break;
         }
     }
+}
+
+// The spec of the tree the bot has spent most in
+uint32 PlayerbotFactory::SpecNoOfTree(Player* bot)
+{
+    uint8 const cls = bot->getClass();
+    uint32 slot = AiFactory::GetPlayerSpecTab(bot);
+    /// @todo: fix cat druid hardcode
+    if (cls == CLASS_DRUID && slot == DRUID_TAB_FERAL && bot->GetLevel() >= 20)
+    {
+        bool isCat = !bot->HasAura(SPELL_DRUID_THICK_HIDE);
+        if (!isCat && bot->GetLevel() == 20)
+        {
+            uint32 bearP = sPlayerbotAIConfig.RandomClassSpecProb[cls][1];
+            uint32 catP = sPlayerbotAIConfig.RandomClassSpecProb[cls][3];
+            if (urand(1, bearP + catP) <= catP)
+                isCat = true;
+        }
+        if (isCat)
+            slot = 3;
+    }
+    return sPlayerbotAIConfig.RandomClassSpecIndex[cls][slot];
+}
+
+// Each talent group with points, the active one first, is reset at no cost (the pet is sent away, as at a player's
+// respec) and learns its spec's cap link: the active group its stored spec while that spec's tree is the group's,
+// another group (and a mismatch) the spec of its tree. A group without points is left to the level-up
+bool PlayerbotFactory::RelearnForCap(uint32 storedSpecNo)
+{
+    uint8 const cls = bot->getClass();
+    uint8 const active = bot->GetActiveSpec();
+    bool hadPoints = false;
+    for (uint8 i = 0; i < bot->GetSpecsCount(); ++i)
+    {
+        uint8 const group = i == 0 ? active : (i == active ? 0 : i);
+        bot->ActivateSpec(group);
+        std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(bot);
+        if (!(tabs[0] + tabs[1] + tabs[2]))
+            continue;
+        hadPoints = true;
+        uint32 const tree = AiFactory::GetPlayerSpecTab(bot);
+        uint32 specNo = SpecNoOfTree(bot);
+        if (group == active && storedSpecNo && storedSpecNo <= MAX_SPECNO &&
+            CapLinkTree(cls, storedSpecNo - 1, bot->GetLevel()) == int32(tree))
+            specNo = storedSpecNo - 1;
+        bot->resetTalents(true);
+        LearnCapLink(bot, specNo);
+        int32 const linkTree = CapLinkTree(cls, specNo, bot->GetLevel());
+        uint32 const fill = linkTree >= 0 ? uint32(linkTree) : tree % 3;
+        if (bot->GetFreeTalentPoints())
+            InitTalents((fill + 1) % 3);
+        if (bot->GetFreeTalentPoints())
+            InitTalents((fill + 2) % 3);
+        if (group == active && specNo + 1 != storedSpecNo)
+            sRandomPlayerbotMgr.SetValue(bot, "specNo", specNo + 1);
+    }
+    bot->ActivateSpec(active);
 
     if (bot->getClass() == CLASS_SHAMAN && bot->HasTalent(SPELL_SHAMAN_DUAL_WIELD, bot->GetActiveSpec()))
     {
         bot->SetSkill(SKILL_DUAL_WIELD, 0, 1, 1);
         bot->SetCanDualWield(true);
     }
-
     bot->SendTalentsInfoData(false);
-    sRandomPlayerbotMgr.SetValue(bot->GetGUID().GetCounter(), "specNo", (uint32)specNo + 1);
+    return hadPoints;
 }
 
 void PlayerbotFactory::InitTalentsByParsedSpecLink(Player* bot, std::vector<std::vector<uint32>> parsedSpecLink,
@@ -3892,101 +3970,6 @@ void PlayerbotFactory::InitTalents(uint32 specNo)
         }
 
         freePoints = bot->GetFreeTalentPoints();
-    }
-}
-
-void PlayerbotFactory::InitTalentsByTemplate(uint32 specTab)
-{
-    // if (sPlayerbotAIConfig.ParsedSpecLinkOrder[bot->getClass()][specNo][80].size() == 0)
-    // {
-    //     return;
-    // }
-    uint32 cls = bot->getClass();
-    int startLevel = bot->GetLevel();
-    uint32 specIndex = sPlayerbotAIConfig.RandomClassSpecIndex[cls][specTab];
-    uint32 classMask = bot->getClassMask();
-    std::unordered_map<uint32, std::vector<TalentEntry const*>> spells_row;
-    for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
-    {
-        TalentEntry const* talentInfo = sTalentStore.LookupEntry(i);
-        if (!talentInfo)
-            continue;
-
-        TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-        if (!talentTabInfo)
-            continue;
-
-        if ((classMask & talentTabInfo->ClassMask) == 0)
-            continue;
-
-        spells_row[talentInfo->Row].push_back(talentInfo);
-    }
-    while (startLevel > 1 && startLevel < 80 &&
-           sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specIndex][startLevel].size() == 0)
-    {
-        startLevel--;
-    }
-    for (int level = startLevel; level <= 80; level++)
-    {
-        if (sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specIndex][level].size() == 0)
-        {
-            continue;
-        }
-        for (std::vector<uint32>& p : sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specIndex][level])
-        {
-            uint32 tab = p[0], row = p[1], col = p[2], lvl = p[3];
-            if (sPlayerbotAIConfig.LimitTalentsExpansion && bot->GetLevel() <= 60 && (row > 6 || (row == 6 && col != 1)))
-                continue;
-
-            if (sPlayerbotAIConfig.LimitTalentsExpansion && bot->GetLevel() <= 70 && (row > 8 || (row == 8 && col != 1)))
-                continue;
-
-            uint32 talentID = 0;
-            uint32 learnLevel = 0;
-            std::vector<TalentEntry const*>& spells = spells_row[row];
-            if (spells.size() <= 0)
-            {
-                return;
-            }
-            for (TalentEntry const* talentInfo : spells)
-            {
-                if (talentInfo->Col != col)
-                {
-                    continue;
-                }
-                TalentTabEntry const* talentTabInfo = sTalentTabStore.LookupEntry(talentInfo->TalentTab);
-                if (talentTabInfo->tabpage != tab)
-                {
-                    continue;
-                }
-                if (talentInfo->DependsOn)
-                {
-                    bot->LearnTalent(talentInfo->DependsOn,
-                                     std::min(talentInfo->DependsOnRank, bot->GetFreeTalentPoints() - 1));
-                }
-                talentID = talentInfo->TalentID;
-
-                uint32 currentTalentRank = 0;
-                for (uint8 rank = 0; rank < MAX_TALENT_RANK; ++rank)
-                {
-                    if (talentInfo->RankID[rank] && bot->HasTalent(talentInfo->RankID[rank], bot->GetActiveSpec()))
-                    {
-                        currentTalentRank = rank + 1;
-                        break;
-                    }
-                }
-                learnLevel = std::min(lvl, bot->GetFreeTalentPoints() + currentTalentRank) - 1;
-            }
-            bot->LearnTalent(talentID, learnLevel);
-            if (bot->GetFreeTalentPoints() == 0)
-            {
-                break;
-            }
-        }
-        if (bot->GetFreeTalentPoints() == 0)
-        {
-            break;
-        }
     }
 }
 

@@ -131,13 +131,17 @@ VisitStep StepVisit(PlayerbotAI* botAI)
             EndVisit(botAI, row.missing);
             return step;
         }
+        // The one rule of a use (pathing PA148, PA.40): the object is used in its reach once the approach answered
+        // There on its region end (NewRpgVisitAction), not the tick the walk crosses the reach
         float range = 0.0f;
-        if (!row.reach(bot, *object, range))
+        bool const inReach = row.reach(bot, *object, range);
+        if (!inReach || !visit.approached)
         {
             visit.phase = VisitPhase::Walk;
             step.result = VisitResult::Walk;
             step.object = visit.object;
             step.reach = row.approach ? row.approach(range) : INTERACTION_DISTANCE;
+            step.inReach = inReach;
             return step;
         }
     }

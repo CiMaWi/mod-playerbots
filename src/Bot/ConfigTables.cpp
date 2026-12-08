@@ -445,6 +445,10 @@ public:
             // The walk set the role-derived values (formation, recruiting, PvP gear buying, the seed) to their keys'
             // again
             sPlayerbotAIConfig.ApplyLadderRole();
+            // GP51: the Death Knight switch holds from ".reload config" (the prelude command's), before the stream
+            // line of Population::LoadConfig asks it; every reader asks the value at its decision
+            sPlayerbotAIConfig.DisableDeathKnightLogin =
+                sConfigMgr->GetOption<bool>("Playerbots.DisableDeathKnightLogin", false);
             WorldLog::LoadConfig(true);
             Population::LoadConfig(true);
         }

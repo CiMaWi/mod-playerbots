@@ -492,6 +492,54 @@ void Locks(GatherInput const& input)
     Check(SameIndexes(idx, expected) && idx.zones.size() == expected.zones.size(),
           "tier 1: the rest equals the build without the closed places");
 }
+
+// GP41: tier 2's closed area, the land behind the Gate of Ahn'Qiraj (a box of Kalimdor in the open Silithus): the
+// services in the box go, the zone and the services north of the gate and west of the box stay
+constexpr std::uint32_t KALIMDOR = 1;
+constexpr std::uint32_t SILITHUS = 1377;
+
+void AddAreaTestPlaces(GatherInput& in, bool closed)
+{
+    std::uint32_t entry = 9100;
+    auto add = [&in, &entry](float x, float y, std::uint32_t flags)
+    { in.spawns.push_back(Spawn(KALIMDOR, x, y, ++entry, flags, SILITHUS, SILITHUS)); };
+    add(-8000.0f, 1600.0f, NpcFlag::VENDOR | NpcFlag::REPAIR);  // north of the gate
+    add(-8500.0f, 700.0f, NpcFlag::FLIGHTMASTER);               // west of the box
+    in.zones.push_back({SILITHUS, 55, 60, ZoneSide::Contested, KALIMDOR});
+    if (!closed)
+        return;
+    add(-8500.0f, 1525.0f, NpcFlag::VENDOR);
+    add(-9500.0f, 2500.0f, NpcFlag::INNKEEPER);
+}
+
+void AreaLocks(GatherInput const& input)
+{
+    ContentLocks::LockSet locks;
+    locks.tier = 2;
+    locks.areas.push_back({KALIMDOR, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    locks.spells = {28596, 29356};
+
+    GatherInput same = input;
+    AddAreaTestPlaces(same, true);
+    GatherInput const before = same;
+    GatherLeftOut const none = LeaveOutClosed(same, ContentLocks::LockSet{});
+    Check(
+        none.spawns == 0 && none.zones == 0 && SameIndexes(PlannerIndexes::Build(same), PlannerIndexes::Build(before)),
+        "tier 2's places: the empty lock set changes nothing");
+
+    GatherInput world = input;
+    AddAreaTestPlaces(world, true);
+    GatherInput open = input;
+    AddAreaTestPlaces(open, false);
+    GatherLeftOut const left = LeaveOutClosed(world, locks);
+    Check(left.spawns == 2 && left.zones == 0, "tier 2 takes the 2 services behind the gate out and no zone");
+    PlannerIndexes const idx = PlannerIndexes::Build(world);
+    bool outside = true;
+    for (Service const& service : idx.services)
+        outside = outside && !locks.InClosedArea(service.mapId, service.x, service.y);
+    Check(outside && idx.FindZone(SILITHUS), "tier 2: no service behind the gate; the zone stays");
+    Check(SameIndexes(idx, PlannerIndexes::Build(open)), "tier 2: the rest equals the build without the land behind");
+}
 }  // namespace
 
 int main()
@@ -507,6 +555,7 @@ int main()
     Guards(idx);
     Radii(idx);
     Locks(input);
+    AreaLocks(input);
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

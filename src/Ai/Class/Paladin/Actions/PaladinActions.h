@@ -301,8 +301,14 @@ public:
     bool isUseful() override;
 };
 
-// 3.3.5 names spells 1022, 5599 and 10278 "Hand of Protection" (the key "blessing of protection on party" stays)
-PROTECT_ACTION(CastBlessingOfProtectionProtectAction, "hand of protection");
+class CastHandOfProtectionOnPartyAction : public CastProtectSpellAction, public PartyMemberActionNameSupport
+{
+public:
+    CastHandOfProtectionOnPartyAction(PlayerbotAI* botAI)
+        : CastProtectSpellAction(botAI, "hand of protection"), PartyMemberActionNameSupport("hand of protection") {}
+
+    std::string const getName() override { return PartyMemberActionNameSupport::getName(); }
+};
 
 class CastDivinePleaAction : public CastBuffSpellAction
 {

@@ -237,6 +237,8 @@ void StartPlannerIndexes();
 std::shared_ptr<PlannerIndexes const> Indexes();
 // False until the build finished: planners keep today's pick meanwhile
 bool IndexesReady();
+// True once the build failed: it is not tried again, so nothing may wait for it
+bool IndexesFailed();
 // Any thread: the last crowding snapshot (null before the first refresh)
 std::shared_ptr<CrowdingSnapshot const> Crowding();
 // World thread, every world tick: a timer add; every Crowding.RefreshSeconds one pass over the online players

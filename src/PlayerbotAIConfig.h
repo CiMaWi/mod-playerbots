@@ -326,8 +326,6 @@ public:
     uint32 RandomBotAutoJoinBGABCount;
     uint32 RandomBotAutoJoinBGWSCount;
 
-    uint32 RandomBotAutoJoinArenaBracket;
-
     uint32 RandomBotAutoJoinBGRatedArena2v2Count;
     uint32 RandomBotAutoJoinBGRatedArena3v3Count;
     uint32 RandomBotAutoJoinBGRatedArena5v5Count;

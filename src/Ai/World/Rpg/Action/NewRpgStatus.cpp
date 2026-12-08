@@ -340,6 +340,19 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
         return true;
     }
 
+    // The one rule of a use (pathing PA148, PA.40): the npc is used once its approach answered There, on the walk's
+    // own end of the region round it, never the tick the walk crosses its reach; the stay after it asks none. The npc
+    // is the status's goal: an approach that fails ends the status with its cause (no random step); an npc that is
+    // gone is passed
+    if (!data.lastReach)
+    {
+        ::GoTo::Answer const approach = Approach(data.npcOrGo, INTERACTION_DISTANCE, true);
+        if (approach == ::GoTo::Answer::Failed)
+            if (auto* const still = std::get_if<NewRpgInfo::WanderNpc>(&info.data))
+                still->npcOrGo = ObjectGuid();
+        if (approach != ::GoTo::Answer::There)
+            return true;
+    }
     WorldObject* object = ObjectAccessor::GetWorldObject(*bot, data.npcOrGo);
     if (object && IsWithinInteractionDist(object))
     {
@@ -385,17 +398,12 @@ bool NewRpgWanderNpcAction::Execute(Event /*event*/)
         // has reached the npc for more than `npcStayTime`, select the next target
         data.npcOrGo = ObjectGuid();
         data.lastReach = 0;
-    }
-    else
-    {
-        // The npc is the status's goal: an approach that fails ends the status with its cause (no random step); an
-        // npc that is gone is passed
-        if (Approach(data.npcOrGo, INTERACTION_DISTANCE, true) == ::GoTo::Answer::Failed)
-            if (auto* const still = std::get_if<NewRpgInfo::WanderNpc>(&info.data))
-                still->npcOrGo = ObjectGuid();
         return true;
     }
 
+    // Gone, or out of reach while it stays (it walked off): the next target
+    data.npcOrGo = ObjectGuid();
+    data.lastReach = 0;
     return true;
 }
 

@@ -16,6 +16,7 @@
 #include "BotKind.h"
 #include "BotProfileMgr.h"
 #include "BotStores.h"
+#include "ContentLocks.h"
 #include "CharacterCache.h"
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
@@ -31,6 +32,7 @@
 #include "Playerbots.h"
 #include "Population.h"
 #include "PopulationPolicy.h"
+#include "PopulationStream.h"
 #include "RaceMgr.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
@@ -208,6 +210,14 @@ Player* RandomPlayerbotFactory::CreateRandomBot(
     uint8 wantedRace)
 {
     LOG_DEBUG("playerbots", "Creating a new random bot for class: {}", cls);
+    // GP20: no creation path makes a Death Knight while they may not be made
+    if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
+    {
+        LOG_ERROR("playerbots",
+                  "No Death Knight is made: Playerbots.DisableDeathKnightLogin, the expansion or the "
+                  "level cap forbids them");
+        return nullptr;
+    }
 
     std::vector<uint8> raceOptions;
     if (wantedRace)
@@ -624,10 +634,17 @@ uint32 RandomPlayerbotFactory::CalculateTotalAccountCount()
     return calculatedTotal;
 }
 
+bool RandomPlayerbotFactory::DeathKnightMayBeMade()
+{
+    return PopulationPolicy::DeathKnightMayBeMade(
+        sPlayerbotAIConfig.DisableDeathKnightLogin, sWorld->getIntConfig(CONFIG_EXPANSION),
+        sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL), sWorld->getIntConfig(CONFIG_START_HEROIC_PLAYER_LEVEL));
+}
+
 uint32 RandomPlayerbotFactory::CalculateAvailableCharsPerAccount()
 {
-    // Death Knight availability according to their login eligibility, and if WotLK is enabled at all.
-    bool noDK = sPlayerbotAIConfig.DisableDeathKnightLogin || sWorld->getIntConfig(CONFIG_EXPANSION) != EXPANSION_WRATH_OF_THE_LICH_KING;
+    // Death Knight availability (GP20: the one rule of every creation path)
+    bool noDK = !DeathKnightMayBeMade();
 
     uint32 availableChars = noDK ? 9 : 10;
 
@@ -931,6 +948,10 @@ void RandomPlayerbotFactory::CreateRandomBots()
             if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
                 continue;
 
+            // GP20: no Death Knight while they may not be made
+            if (cls == CLASS_DEATH_KNIGHT && !DeathKnightMayBeMade())
+                continue;
+
             Player* playerBot = factory.CreateRandomBot(session, cls, nameCache);
             if (!playerBot)
             {
@@ -1106,7 +1127,8 @@ bool RandomPlayerbotFactory::IsEligibleForBotArenaTeam(Player* bot)
             return false;
     }
 
-    return true;
+    return ContentLocks::ArenaTeamAllowed(ContentLocks::Current(), bot->GetLevel(), bot->getClass(),
+                                          sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL));
 }
 
 bool RandomPlayerbotFactory::SameArenaBracket(uint8 level, uint8 otherLevel)
@@ -1122,9 +1144,6 @@ void RandomPlayerbotFactory::AssignBotToArenaTeam(Player* bot)
         return;
 
     if (sPlayerbotAIConfig.DeleteRandomBotArenaTeams)
-        return;
-
-    if (bot->GetLevel() < 70)
         return;
 
     for (uint8 arenaSlot = ARENA_SLOT_2v2; arenaSlot <= ARENA_SLOT_5v5; ++arenaSlot)

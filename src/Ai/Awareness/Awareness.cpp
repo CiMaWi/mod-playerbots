@@ -2775,6 +2775,7 @@ FootWay FootWayOf(PlayerbotAI* botAI, TravelRoute::Point const& goal)
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness quiet walk", nullptr) : nullptr;
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, 0);
     snapshot.hasHearthstone = false;
+    snapshot.teleports.clear();
     snapshot.allowTransport = false;
     snapshot.knownTaxi.fill(0);
     snapshot.flyOutland = snapshot.flyNorthrend = false;
@@ -3006,7 +3007,11 @@ bool HandleWayCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view
     // The request the bot's trip would make now (NewRpgTravelAction::RequestRoute): its snapshot, its constraints and
     // the live entries of its record of failed attempts, with the stuck edges flagged now
     TravelRoute::Snapshot snapshot = TravelRoute::FillSnapshot(bot, 0);
-    snapshot.hasHearthstone = snapshot.hasHearthstone && TestConstraints::HearthAllowed(botAI->testConstraints);
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+    {
+        snapshot.hasHearthstone = false;
+        snapshot.teleports.clear();
+    }
     snapshot.allowTransport = true;
     if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
         snapshot.knownTaxi.fill(0);
