@@ -643,7 +643,7 @@ void Invariant(Maker const& make)
 
 // The executor's clocks and its passed set, with rules a mutant may replace
 using PursueFn = std::function<Pause(std::uint32_t&, bool&, bool, std::uint32_t)>;
-using StalledFn = std::function<bool(float&, std::uint32_t&, bool, std::uint32_t, float)>;
+using StalledFn = std::function<bool(float&, float&, std::uint32_t&, bool, std::uint32_t, float)>;
 using Ring = std::array<std::uint64_t, PASSED_TARGETS>;
 using RememberFn = std::function<void(Ring&, std::uint8_t&, std::uint64_t)>;
 
@@ -651,8 +651,8 @@ struct ClockRules
 {
     PursueFn pursue = [](std::uint32_t& engaged, bool& ticking, bool combat, std::uint32_t since)
     { return Pursue(engaged, ticking, combat, since); };
-    StalledFn stalled = [](float& nearest, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)
-    { return WalkStalled(nearest, stalledMs, first, since, yards); };
+    StalledFn stalled = [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since,
+                           float yards) { return WalkStalled(nearest, best, stalledMs, first, since, yards); };
     RememberFn remember = [](Ring& ring, std::uint8_t& next, std::uint64_t id) { Remember(ring, next, id); };
     std::function<Step(QuestRecord const&, std::uint8_t, std::vector<PlaceKey> const&)> ender =
         [](QuestRecord const& quest, std::uint8_t team, std::vector<PlaceKey> const& tried)
@@ -711,13 +711,14 @@ void TurnIns(ClockRules const& rules)
     int restarts = 0;
     Step step = rules.ender(quest, ALLIANCE, tried);
     float nearest = -1.0f;
+    float best = -1.0f;
     std::uint32_t stalledMs = 0;
     bool first = true;
     for (; step.act == Act::TurnIn && !cause && ticks < 10000; ++ticks)
     {
         Pursuit::Tick(clock, true, 1, ticks ? 1000 : 0, 0);
         cause = Pursuit::Decide(clock, limit, nullptr, Pursuit::NO_ENDER);
-        if (cause || !rules.stalled(nearest, stalledMs, first, first ? 0 : 1000, 90.0f))
+        if (cause || !rules.stalled(nearest, best, stalledMs, first, first ? 0 : 1000, 90.0f))
         {
             first = false;
             continue;
@@ -789,27 +790,28 @@ void Clocks(ClockRules const& rules)
 
     // A walk that gains goes on; one that gains nothing stops at WALK_STALL_MS, before travel's 90 s give-up
     float nearest = -1.0f;
+    float best = -1.0f;
     std::uint32_t stalledMs = 0;
     bool stall = false;
     for (int i = 0; i < 100 && !stall; ++i)
-        stall = rules.stalled(nearest, stalledMs, i == 0, i ? 1000 : 0, 800.0f - 7.0f * static_cast<float>(i));
+        stall = rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 800.0f - 7.0f * static_cast<float>(i));
     Check(!stall, "a walk that gains 7 yd/s is never given up");
     nearest = -1.0f;
     stalledMs = 0;
     ticks = 0;
     for (stall = false; !stall && ticks < 1000; ++ticks)
-        stall = rules.stalled(nearest, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
+        stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 1000 : 0, 120.0f);
     Check(ticks == 31, "a walk without gain is given up after 30 s (" + std::to_string(ticks) + " ticks), not 90 s");
 
     // After a pause the walk is measured from where the bot stands, its time held
     nearest = -1.0f;
     stalledMs = 0;
     for (int i = 0; i < 21; ++i)
-        rules.stalled(nearest, stalledMs, i == 0, i ? 1000 : 0, 120.0f);
-    rules.stalled(nearest, stalledMs, false, 40000, 140.0f);
+        rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 120.0f);
+    rules.stalled(nearest, best, stalledMs, false, 40000, 140.0f);
     Check(stalledMs == 20000 + CLOCK_GAP_MS && nearest == 140.0f,
           "a pause moves the walk's base, holds its time (" + std::to_string(stalledMs) + " ms)");
-    bool const gained = !rules.stalled(nearest, stalledMs, false, 1000, 130.0f) && stalledMs == 0;
+    bool const gained = !rules.stalled(nearest, best, stalledMs, false, 1000, 130.0f) && stalledMs == 0;
     Check(gained, "a gain after the pause restarts the watch");
 
     // Sparse ticks without gain still stop the walk
@@ -817,8 +819,40 @@ void Clocks(ClockRules const& rules)
     stalledMs = 0;
     ticks = 0;
     for (stall = false; !stall && ticks < 1000; ++ticks)
-        stall = rules.stalled(nearest, stalledMs, ticks == 0, ticks ? 20000 : 0, 120.0f);
+        stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? 20000 : 0, 120.0f);
     Check(ticks <= 8, "walk ticks 20 s apart are given up within 8 ticks (" + std::to_string(ticks) + ")");
+
+    // QT47: while travel carries a walk its ticks lie 5 to 35 s apart. A closing walk is never given up, a standing
+    // one and one pacing between two points still are
+    std::array<std::uint32_t, 5> const apart{5001, 34000, 8900, 6000, 35000};
+    nearest = -1.0f;
+    stalledMs = 0;
+    stall = false;
+    float yards = 5000.0f;
+    for (int i = 0; i < 40 && !stall; ++i)
+    {
+        std::uint32_t const since = i ? apart[i % apart.size()] : 0;
+        yards -= static_cast<float>(since) / 1000.0f * 3.0f;
+        stall = rules.stalled(nearest, best, stalledMs, i == 0, since, yards);
+    }
+    Check(!stall, "a closing walk with ticks 5 to 35 s apart is never given up");
+    nearest = -1.0f;
+    stalledMs = 0;
+    for (int i = 0; i < 27; ++i)
+        rules.stalled(nearest, best, stalledMs, i == 0, i ? 1000 : 0, 88.0f);
+    Check(!rules.stalled(nearest, best, stalledMs, false, 8900, 28.0f) && stalledMs == 0,
+          "a gain across a pause restarts the watch (QT44: 26 s held, 60 yd gained)");
+    for (bool const paces : {false, true})
+    {
+        nearest = -1.0f;
+        stalledMs = 0;
+        ticks = 0;
+        for (stall = false; !stall && ticks < 1000; ++ticks)
+            stall = rules.stalled(nearest, best, stalledMs, ticks == 0, ticks ? apart[ticks % apart.size()] : 0,
+                                  paces && ticks % 2 ? 140.0f : 120.0f);
+        Check(ticks <= 12, std::string(paces ? "a pacing" : "a standing") + " walk with sparse ticks is given up (" +
+                               std::to_string(ticks) + " ticks)");
+    }
 
     // The passed set keeps the last PASSED_TARGETS and never an empty id
     Ring ring{};
@@ -1194,18 +1228,36 @@ int main()
     };
     ClockMutant("restarts the pursuit after a gap", restartsAfterGap);
     ClockRules walkRestarts;
-    walkRestarts.stalled = [](float& nearest, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)
+    walkRestarts.stalled =
+        [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)
     {
         if (since > CLOCK_GAP_MS)
             stalledMs = 0;
-        return WalkStalled(nearest, stalledMs, first, since, yards);
+        return WalkStalled(nearest, best, stalledMs, first, since, yards);
     };
     ClockMutant("restarts the walk after a pause", walkRestarts);
+    ClockRules uncredited;
+    uncredited.stalled =
+        [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)
+    {
+        if (since > CLOCK_GAP_MS)
+            nearest = -1.0f;
+        return WalkStalled(nearest, best, stalledMs, first, since, yards);
+    };
+    ClockMutant("never credits a gain across a pause (QT44)", uncredited);
+    ClockRules creditsRaised;
+    creditsRaised.stalled =
+        [](float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t since, float yards)
+    {
+        best = nearest;
+        return WalkStalled(nearest, best, stalledMs, first, since, yards);
+    };
+    ClockMutant("credits a pause against the re-measured base (pacing never stalls)", creditsRaised);
     ClockRules holdsOne;
     holdsOne.remember = [](Ring& ring, std::uint8_t&, std::uint64_t id) { ring[0] = id; };
     ClockMutant("passes over only one target", holdsOne);
     ClockRules noWatch;
-    noWatch.stalled = [](float&, std::uint32_t&, bool, std::uint32_t, float) { return false; };
+    noWatch.stalled = [](float&, float&, std::uint32_t&, bool, std::uint32_t, float) { return false; };
     ClockMutant("walks to an ender without a watch (the q791 loop)", noWatch);
     ClockRules forgetsEnders;
     forgetsEnders.ender = [](QuestRecord const& quest, std::uint8_t team, std::vector<PlaceKey> const&)

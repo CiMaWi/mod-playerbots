@@ -882,10 +882,11 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     char const* const kind = toTarget ? "target" : (ender ? "ender" : "place");
     WorldLogFormat::Alternatives const where{
         {"x", dest.GetPositionX()}, {"y", dest.GetPositionY()}, {toTarget ? "entry" : "place", static_cast<float>(id)}};
-    if (dest != data.walkDest)
+    if (dest != data.walkDest || toTarget != data.walkToTarget)
     {
         ResetWalk(data);
         data.walkDest = dest;
+        data.walkToTarget = toTarget;
         Trace(bot, "walk", kind, yards, questId, where);
     }
     bool const first = !data.lastWalk;
@@ -893,7 +894,7 @@ bool NewRpgDoQuestAction::WalkOn(NewRpgInfo::DoQuest& data, WorldPosition const 
     data.lastWalk = getMSTime();
     // GoTo's own watch does not count a pause (its local piece's gap) and is longer than the executor's, which gives a
     // stalled walk up first
-    if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkStalledMs, first, sinceLast, yards))
+    if (Planner::QuestExec::WalkStalled(data.walkNearest, data.walkBest, data.walkStalledMs, first, sinceLast, yards))
     {
         Trace(bot, "walk_stall", kind, yards, questId, where);
         if (toTarget)

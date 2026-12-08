@@ -594,21 +594,25 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
 inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
 
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
-// A gain restarts its watch; after a pause the walk is measured from where the bot stands (the pause moved it), its
-// time held. True: the walk is given up (the target passed over, the place tried), before travel's give-up would end
-// the order
-inline bool WalkStalled(float& nearest, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs, float yards)
+// A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
+// gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured
+// from where the bot stands. True: the walk is given up (the target passed over, the place tried), before travel's
+// give-up would end the order
+inline bool WalkStalled(float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
+                        float yards)
 {
-    if (!first && sinceLastMs > CLOCK_GAP_MS)
-        nearest = -1.0f;
+    bool const pause = !first && sinceLastMs > CLOCK_GAP_MS;
     stalledMs += Counted(first, sinceLastMs);
     if (nearest < 0.0f)
-        nearest = yards;
-    else if (yards + WALK_GAIN_YARDS < nearest)
+        nearest = best = yards;
+    else if (yards + WALK_GAIN_YARDS < (pause ? best : nearest))
     {
         nearest = yards;
+        best = std::min(best, yards);
         stalledMs = 0;
     }
+    else if (pause)
+        nearest = yards;
     return stalledMs >= WALK_STALL_MS;
 }
 

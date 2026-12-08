@@ -84,6 +84,8 @@ struct NewRpgInfo
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
         float walkNearest{-1.0f};
+        float walkBest{-1.0f};
+        bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
         uint32 walkStalledMs{0};
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
