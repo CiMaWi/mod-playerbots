@@ -181,7 +181,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
     return false;
 }
 
-void NewRpgBaseAction::RecoverOffMesh()
+WorldTravel::OffMeshRecovery NewRpgBaseAction::RecoverOffMesh()
 {
     auto const* travel = botAI->GetTravel().Trip();
     uint32 const tripId = travel ? travel->tripId : 0;
@@ -221,13 +221,14 @@ void NewRpgBaseAction::RecoverOffMesh()
         botAI->GetTravel().NoteFailure("off_mesh", failure, tripId);
     }
     if (recovery != WorldTravel::OffMeshRecovery::Snap)
-        return;
+        return recovery;
 
     // A last-resort teleport a few yards onto the mesh, unseen (the sight rule), counted in the ledger
     bot->GetMotionMaster()->Clear();
     bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
     bot->TeleportTo(bot->GetMapId(), x, y, z + 0.5f, bot->GetOrientation());
     EventLog::Honesty(bot, EventLog::HonestyKind::Teleport, "off_mesh_snap", bot->GetMapId());
+    return recovery;
 }
 
 WorldTravel::StuckCause NewRpgBaseAction::ClassifyGiveUp(WorldPosition const& dest)

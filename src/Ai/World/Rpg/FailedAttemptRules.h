@@ -30,6 +30,7 @@ using WorldTravel::SightPoint;
 constexpr std::size_t MAX_ENTRIES = 16;
 constexpr float PLACE_YARDS = 10.0f;  // a place, and each end of a walk off the graph, matches within this
 constexpr std::string_view ABORT_PREFIX = "abort:";
+constexpr std::string_view NO_START_WORD = "no_start";  // a route's start refused at the bot's spot (pathing PA160)
 
 enum class Kind : std::uint8_t
 {
@@ -138,6 +139,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"unreachable_poi", Target::Goal, false},
     {"no_route", Target::Goal, false},
     {"off_mesh", Target::Spot, false},
+    {"no_start", Target::Spot, false},  // a route whose start reached no graph node (PA160): the bot's spot
     {"death", Target::Walk, false},
     {"timeout", Target::Ride, false},
     {"transport_lost", Target::Leg, false},
@@ -350,6 +352,15 @@ struct Rules
     // Only a spot the bot stood at refuses a start (a place entry's point, a refused walk's first point); every place
     // entry refuses a goal near it
     static bool RefusesStart(Key const& key) { return key.spot; }
+
+    // A route refused at its start (no_start, pathing PA160) is the bot's spot's entry. Refused there again once that
+    // entry expired (its repeat), on a floor the mesh joined to none of the start's scanned nodes, and not aboard a
+    // vessel or a lift, the bot gets the off-mesh recovery (its hearthstone first). Not at the first refusal: a deck,
+    // a lift's car or a fall is no spot that lasts
+    static bool RescuesStart(Noted noted, bool joinsNone, bool rider)
+    {
+        return noted == Noted::Repeated && joinsNone && !rider;
+    }
 
     // A pick (PA32) offers a place unless the record refuses it (a live place entry near it) or refuses every start
     // where the bot stands (a live spot entry: off_mesh, takeoff; a walk refused at its start, PA56), as GoTo's step 2

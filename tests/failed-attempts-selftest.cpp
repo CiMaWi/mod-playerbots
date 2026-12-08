@@ -10,7 +10,8 @@
 // kinds' matching, a row for every word of FailWord, StuckCauseWord, the trip's own ends and GoTo::CAUSES, the entry
 // each cause writes, which causes reach the stuck book, the reset and the plain copy, and the pickers' reading of it
 // (PA32: a refused goal or approach place is not offered again, a refused spot offers none; PA56: a walk refused where
-// it began at the bot's spot refuses every start there, as a spot does, until it expires). The numbers follow
+// it began at the bot's spot refuses every start there, as a spot does, until it expires; PA160: a route refused at its
+// start is booked on the bot's spot, and only its second refusal there gets the rescue). The numbers follow
 // INTERFACE 5, not the memos the record replaces: a place matches within 10 yd (the stuck avoid widened from 20 yd with
 // repeats, the inn memo used 15 yd and 60 min). Each mutant (one rule broken on purpose) must fail the suite. Build
 // (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel
@@ -186,6 +187,7 @@ constexpr Case CASES[] = {
     {"abort:no_route", Leg::Fly, false, Expect::Goal},
     {"off_mesh", Leg::LocalPiece, false, Expect::Spot},
     {"off_mesh", Leg::Fly, false, Expect::Spot},
+    {"no_start", Leg::None, false, Expect::Spot},  // PA160: a route's start that reached no node: the bot's spot
     {"death", Leg::GraphWalk, false, Expect::Link},
     {"death", Leg::OffGraphWalk, false, Expect::Walk},
     {"death", Leg::Ride, false, Expect::None},
@@ -339,6 +341,40 @@ void Spots(Counts& counts)
                  "spot: a goal's entry refuses the goal, not a start there");
 }
 
+// Pathing PA160: a route whose start reached no graph node is booked on the bot's spot (no_start), not on its goal, so
+// no trip starts there while the entry lives; the second refusal at that spot, once the entry expired, gets the rescue
+// (the off-mesh recovery); a first refusal, one while the entry lives, one at another spot, one aboard and one on a map
+// whose start the mesh was not asked of get none. The record's clock is driven here, no 10 minutes are waited
+template <typename R>
+void StartRefusals(Counts& counts)
+{
+    Record record;
+    std::optional<Noted> const first = FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 0, BASE);
+    counts.Check(first == Noted::Added && FailedAttempts::RefusesStartAt<R>(record, SPOT, MINUTE) &&
+                     FailedAttempts::IsPlaceRefused<R>(record, GOAL, MINUTE).empty(),
+                 "start refused: booked on the bot's spot (no start there), not on its goal");
+    counts.Check(first && !R::RescuesStart(*first, true, false), "start refused: no rescue at the first refusal");
+    std::optional<Noted> const live = FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), MINUTE, BASE);
+    counts.Check(live == Noted::AlreadyLive && !R::RescuesStart(*live, true, false),
+                 "start refused: none while the spot's entry lives");
+    std::optional<Noted> const second =
+        FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 11 * MINUTE, BASE);
+    counts.Check(second == Noted::Repeated && R::RescuesStart(*second, true, false),
+                 "start refused: the second refusal at the spot after its entry's live time: the rescue");
+    counts.Check(!R::RescuesStart(Noted::Repeated, true, true),
+                 "start refused: a rider (a vessel, a lift) is never rescued");
+    counts.Check(!R::RescuesStart(Noted::Repeated, false, false),
+                 "start refused: a start the mesh was not asked of (a map without nodes) is no stranded floor");
+
+    Record moved;
+    FailedAttempts::NoteFailure<R>(moved, "no_start", On(Leg::None), 0, BASE);
+    Failure elsewhere = On(Leg::None);  // the same goal, 11 yd away
+    elsewhere.spot = At(SPOT.X + 11.0f, SPOT.Y);
+    std::optional<Noted> const other = FailedAttempts::NoteFailure<R>(moved, "no_start", elsewhere, 11 * MINUTE, BASE);
+    counts.Check(other == Noted::Added && !R::RescuesStart(*other, true, false),
+                 "start refused: a refusal at another spot after the first's live time: no rescue");
+}
+
 template <typename R>
 void Capacity(Counts& counts)
 {
@@ -447,13 +483,14 @@ void Table(Counts& counts)
         tripWords = tripWords && FailedAttempts::FindCause(word);
     counts.Check(tripWords, "table: a row for every trip end");
 
-    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the three GoTo never sees
+    // In step with GoTo's table: every GoTo word has a row, every row is a GoTo word but the four GoTo never sees (a
+    // trip refused at its start ends no_route for GoTo; no_start is only the record's word, PA160)
     bool goTo = true;
     for (GoTo::CauseRow const& row : GoTo::CAUSES)
         goTo = goTo && FailedAttempts::FindCause(row.word);
     for (CauseRow const& row : FailedAttempts::CAUSES)
-        goTo = goTo &&
-               (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" || row.word == "inn_no_walk");
+        goTo = goTo && (InGoToCauses(row.word) || row.word == "none" || row.word == "inn_failed" ||
+                        row.word == "inn_no_walk" || row.word == "no_start");
     counts.Check(goTo, "table: in step with GoTo::CAUSES");
 
     // An end from outside, a service or the bot's own mishap writes nothing
@@ -784,6 +821,7 @@ void Suite(Counts& counts)
     Expiry<R>(counts);
     Repeats<R>(counts);
     Spots<R>(counts);
+    StartRefusals<R>(counts);
     Capacity<R>(counts);
     Matching<R>(counts);
     Table<R>(counts);
@@ -1017,6 +1055,21 @@ struct RefusedForever : Rules
 {
     static Phase PhaseOf(Entry const&, std::uint32_t) { return Phase::Live; }
 };
+struct RescueAtFirst : Rules
+{
+    static bool RescuesStart(Noted noted, bool joinsNone, bool rider)
+    {
+        return noted != Noted::AlreadyLive && joinsNone && !rider;
+    }
+};
+struct RescueAboard : Rules
+{
+    static bool RescuesStart(Noted noted, bool joinsNone, bool) { return noted == Noted::Repeated && joinsNone; }
+};
+struct RescueAnyStart : Rules
+{
+    static bool RescuesStart(Noted noted, bool, bool rider) { return noted == Noted::Repeated && !rider; }
+};
 
 using SuiteFn = void (*)(Counts&);
 
@@ -1059,6 +1112,9 @@ int main()
         {"mutant killed: a refusal never expires", Suite<RefusedForever>},
         {"mutant killed: a walk refused at the start keys only the walk", Suite<WalkStartKeysWalkOnly>},
         {"mutant killed: every refused walk refuses its first point's starts", Suite<AnyRefusedWalkRefusesStart>},
+        {"mutant killed: the rescue at a start's first refusal", Suite<RescueAtFirst>},
+        {"mutant killed: a rider rescued", Suite<RescueAboard>},
+        {"mutant killed: a start the mesh was not asked of rescued", Suite<RescueAnyStart>},
     };
     for (Mutant const& mutant : mutants)
     {

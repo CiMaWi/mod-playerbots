@@ -1516,6 +1516,11 @@ struct EmptyGoalTaken : TravelRoute::NodeEnds
 {
     static bool TakesEmptyChoice(bool) { return true; }
 };
+// Pathing PA160: a start the mesh was not asked of (no node on its map, aboard) taken for a floor that joins nothing
+struct UntoldJoinsNone : TravelRoute::NodeEnds
+{
+    static bool JoinsNone(TravelRoute::EndChoice const& choice) { return choice.nodes.empty(); }
+};
 
 enum JoinedEndNode : std::uint32_t
 {
@@ -1695,6 +1700,9 @@ EndCases JoinedEndCases(TravelGraph const& graph)
     TravelRoute::Result const noStart = chosen(under, goal0, told({}), untold);
     expect(!noStart.ok && noStart.failure == TravelRoute::Failure::NoStartNode,
            "start by walk: no scanned node can be walked to: no start node, the nearest are not offered");
+    expect(Ends::JoinsNone(told({})) && !Ends::JoinsNone(untold) && !Ends::JoinsNone(told({{JE_J, 40.0f}})),
+           "start by walk: a floor joined to none of its scanned nodes joins nothing (PA160: its spot's second refusal "
+           "gets the rescue); a start the mesh said nothing of (no node on its map, aboard) and a joined one do not");
     TravelRoute::Result const offFloor = chosen(bot1, hill, untold, told({}));
     expect(offFloor.ok,
            "goal by walk: a goal whose floor joins no scanned node (a place off the bots' floor) keeps the straight "
@@ -1737,6 +1745,7 @@ std::uint32_t JoinedEndSelftest(std::vector<std::string>& failures)
     killed(JoinedEndCases<StraightPrice>(graph), "a told walk priced straight");
     killed(JoinedEndCases<ReachStraightOnly>(graph), "at a node within reach straight whatever the walk");
     killed(JoinedEndCases<EmptyGoalTaken>(graph), "a goal joined to no node ends the search");
+    killed(JoinedEndCases<UntoldJoinsNone>(graph), "a start the mesh was not asked of joins nothing");
     return checks;
 }
 

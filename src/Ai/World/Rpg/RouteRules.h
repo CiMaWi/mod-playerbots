@@ -699,6 +699,9 @@ struct NodeEnds
     // nodes (pathing PA129: a place off the bots' floor, as a vendor's spawn behind its counter) keeps the straight
     // scan, and the trip's goal walk ends in the region round the goal (NewRpgRoute.cpp, WalkPieceTarget)
     static bool TakesEmptyChoice(bool isStart) { return isStart; }
+    // A start whose floor the mesh joined to none of its scanned nodes joins nothing (pathing PA160: its spot's second
+    // refusal gets the off-mesh recovery); a start the mesh said nothing of (no node on its map, aboard) does not
+    static bool JoinsNone(EndChoice const& choice) { return choice.known && choice.nodes.empty(); }
     // A walk between an end and its node is priced by the yards the mesh told, never below the straight distance (the
     // search's estimate rests on it; walked yards are measured on the map, the straight distance in 3D)
     static float WalkYards(float straightYards, float walkedYards) { return std::max(straightYards, walkedYards); }
