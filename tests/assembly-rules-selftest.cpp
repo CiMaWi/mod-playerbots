@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <iterator>
@@ -263,7 +264,7 @@ void StepOrder()
     FailedMemory const memory;
     tuning.stepSeconds = {0, 10, 10, 10, 10, 60};
     Check(Begin(request, memory, 1000, tuning) == Start::Ok && request.step == Step::Friends &&
-              request.stepEnds == 1010 && NextCheck(request) == 1010,
+              request.stepEnds == 1010 && NextCheck(request, 1000) == 1010,
           "a step's time");
     OffersMade(request);
     Advance(request, 1000, tuning);
@@ -271,7 +272,7 @@ void StepOrder()
     Advance(request, 1010, tuning);
     Check(request.step == Step::Earshot && request.stepEnds == 1020, "the step after its time");
     Advance(request, 1020, tuning);
-    Check(request.step == Step::Zone && request.stepEnds == 1025 && NextCheck(request) == 1025,
+    Check(request.step == Step::Zone && request.stepEnds == 1025 && NextCheck(request, 1020) == 1025,
           "a step's time never passes the deadline");
 }
 
@@ -526,8 +527,10 @@ void RequestMoves()
     Receive(request, {51, request.serial, true, MAGE, 20, 2.0f, ClassRoles(MAGE)}, now + 2);
     Check(StepOver(request, now + 2), "takes that fill every open slot end the step at once");
     Change change = Advance(request, now + 2, tuning);
-    Check(change.taken.size() == 2 && request.state == State::Gathering && NextCheck(request) == request.deadline,
-          "every slot filled: Gathering");
+    Check(change.taken.size() == 2 && request.state == State::Gathering &&
+              NextCheck(request, now + 2) == now + 2 + GATHER_LOOK_SECONDS &&
+              NextCheck(request, request.deadline - 1) == request.deadline,
+          "every slot filled: Gathering, looked at every GATHER_LOOK_SECONDS until the deadline");
     Check(Arrive(request, 50, now + 3) && request.state == State::Gathering, "one arrived");
     uint32_t const serial = request.serial;
     Check(Lose(request, 51, now + 4, tuning) && request.state == State::Assembling && request.step == Step::Friends &&
@@ -542,10 +545,38 @@ void RequestMoves()
     Arrive(request, 1, now + 7);
     Check(request.state == State::Ended && request.reason == EndReason::Done, "all there: a meet is done");
 
+    // The world thread's look (WS12d): who stands at the meeting place is counted again from nothing every time
+    request = MakeRequest({Role::Damage, Role::Damage}, 10, 30, steps, now + 100);
+    Begin(request, memory, now, tuning);
+    Close(request, {{60, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}, {61, 0, true, MAGE, 20, 2.0f, ClassRoles(MAGE)}},
+          now + 1, tuning);
+    Check(request.state == State::Gathering && !Gather(request, {1, 60}, now + 2) && request.state == State::Gathering,
+          "two of three there: gathering");
+    Check(!Gather(request, {1, 61}, now + 4) && request.state == State::Gathering &&
+              std::none_of(request.slots.begin(), request.slots.end(),
+                           [](Slot const& slot) { return slot.member == 60 && slot.arrived; }),
+          "one that came and went again does not count");
+    Request late = request;
+    Check(!Gather(late, {1, 60, 61}, now + 100) && late.state == State::Ended && late.reason == EndReason::Deadline,
+          "all there at the deadline: it ends Deadline, not done");
+    Check(
+        Lose(request, 61, now + 5, tuning) && !Gather(request, {1, 60}, now + 6) && request.state == State::Assembling,
+        "a lost member: back to Assembling, which is not gathered");
+    Close(request, {{62, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 7, tuning);
+    Check(request.state == State::Gathering && !Gather(request, {1, 60, 61}, now + 8),
+          "the lost bot standing there does not count for its old slot");
+    Check(
+        Gather(request, {77, 62, 1, 60}, now + 9) && request.state == State::Ended && request.reason == EndReason::Done,
+        "all there, a passer-by beside them: a meet is done");
+    Check(AtMeeting(15.0f, 0.0f, 0.0f) && AtMeeting(8.0f, 8.0f, 8.0f) && !AtMeeting(9.0f, 9.0f, 9.0f) &&
+              !AtMeeting(0.0f, 0.0f, 15.5f) && !AtMeeting(std::nanf(""), 0.0f, 0.0f) && MEET_YARDS == 15.0f,
+          "the meeting radius is 15 yards in 3D");
+
     request = MakeRequest({Role::Damage}, 10, 30, steps, now + 100);
     Begin(request, memory, now, tuning);
     Close(request, {{53, 0, true, MAGE, 20, 1.0f, ClassRoles(MAGE)}}, now + 1, tuning);
-    Check(request.state == State::Gathering && NextCheck(request) == now + 100, "gathering until the deadline");
+    Check(request.state == State::Gathering && NextCheck(request, now + 99) == now + 100,
+          "gathering until the deadline");
     Advance(request, now + 99, tuning);
     Check(request.state == State::Gathering, "live before the deadline");
     Advance(request, now + 100, tuning);
@@ -699,12 +730,13 @@ struct Invariant
     std::string first = "";
 };
 
-std::array<Invariant, 6> invariants = {{{"every request ends by its deadline"},
+std::array<Invariant, 7> invariants = {{{"every request ends by its deadline"},
                                         {"a party never exceeds its slots"},
                                         {"at Gathering every slot's role and level band holds"},
                                         {"no candidate is offered the same request twice in one step"},
                                         {"a bot a purpose holds is offered nothing"},
-                                        {"a failed request is not repeated inside its memory"}}};
+                                        {"a failed request is not repeated inside its memory"},
+                                        {"Ready only with the asker and every member at the meeting place now"}}};
 
 struct World
 {
@@ -955,13 +987,33 @@ private:
                 _party.erase(guid);
             After(now);
         }
-        if (_request.state == State::Gathering)
+        // The world thread's look (WS12d): a random part of the party stands at the meeting place now; one that came
+        // and went again does not count, so Ready needs everyone in this look
+        if (_request.state == State::Gathering && _rng.Chance(300))
         {
-            for (uint32_t const member : members)
-                if (_rng.Chance(120))
-                    Arrive(_request, member, now);
-            if (_rng.Chance(120))
-                Arrive(_request, _request.asker, now);
+            std::vector<uint32_t> present;
+            size_t party = 1;
+            for (Slot const& slot : _request.slots)
+                if (slot.member)
+                {
+                    ++party;
+                    if (_rng.Chance(700))
+                        present.push_back(slot.member);
+                }
+            if (_rng.Chance(700))
+                present.push_back(_request.asker);
+            uint32_t const passer = 100 + _rng.Below(80);  // a passer-by is no member
+            if (_rng.Chance(50) && passer != _request.asker && !HasMember(_request, passer))
+                present.push_back(passer);
+            size_t const members = std::count_if(present.begin(), present.end(), [this](uint32_t guid)
+                                                 { return guid == _request.asker || HasMember(_request, guid); });
+            bool const all = members == party && party == _request.slots.size() + 1;
+            bool const ready = Gather(_request, present, now);
+            _exercised[6] = true;
+            if (now < _request.deadline && ready != all)
+                Broken(6, now, all ? "all there and not ready" : "ready without all there");
+            if (ready && !(_request.state == State::Ended && _request.reason == EndReason::Done))
+                Broken(6, now, "a meet that is ready did not end done");
             After(now);
         }
         if (_rng.Chance(2))
@@ -973,7 +1025,7 @@ private:
 
     void Manager(uint32_t now)
     {
-        if (IsLive(_request) && now >= NextCheck(_request))
+        if (IsLive(_request) && now >= NextCheck(_request, now))
             AdvanceNow(now);
         for (int guard = 0; guard < 20 && IsLive(_request); ++guard)
         {
@@ -1101,8 +1153,8 @@ private:
     uint32_t _offeredSerial = 0;
     uint32_t _cityOffersAt = 0;
     State _before = State::Assembling;
-    std::array<bool, 6> _exercised{};
-    std::array<bool, 6> _brokenHere{};
+    std::array<bool, 7> _exercised{};
+    std::array<bool, 7> _brokenHere{};
 };
 
 void Search()

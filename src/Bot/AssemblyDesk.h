@@ -226,7 +226,9 @@ private:
 // Resuming(asker) a loaded request starts its step again; Offer(request) the step's offers, false for a hold;
 // Taken(request, taken) the ended step's new members of a live request, for the world thread's join (it may Lose one);
 // Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to save; Close(asker, reason, step) a
-// request the rules ended, which must reach Desk::Finish (the request is gone after it). Every way out schedules the
+// request the rules ended, which must reach Desk::Finish (the request is gone after it); Present(request) the asker and
+// members within the meeting radius now (a Gathering request, every GATHER_LOOK_SECONDS); Ready(asker) all stood there:
+// the purpose moves to Ready (a meet ends Done there, and its end finishes the request). Every way out schedules the
 // request again or ends it
 template <typename Hooks>
 void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
@@ -236,6 +238,25 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         Request* request = desk.Find(asker);
         if (!request)
             return;
+
+        // Gathering (WS12d): who stands at the meeting place now; the deadline still ends it through Advance
+        if (now < request->deadline && request->state == State::Gathering)
+        {
+            if (Gather(*request, hooks.Present(*request), now))
+            {
+                hooks.Ready(asker);
+                request = desk.Find(asker);
+                if (!request)
+                    return;
+                if (!Live(*request))
+                {
+                    hooks.Close(asker, request->reason, request->step);
+                    return;
+                }
+            }
+            desk.Schedule(asker, NextCheck(*request, now));
+            return;
+        }
 
         if (now < request->deadline && request->state == State::Assembling &&
             (hooks.Resuming(asker) || !request->offersMade))
@@ -250,7 +271,7 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
                 RestartStepTime(*request, now, tuning);
             if (!request->offered.empty())
             {
-                desk.Schedule(asker, NextCheck(*request));
+                desk.Schedule(asker, NextCheck(*request, now));
                 return;
             }
         }
@@ -274,7 +295,7 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         // A join that failed may have started a new round (Lose): its offers go out in this look too
         if (!change.stepStarted && request->serial == serial)
         {
-            desk.Schedule(asker, NextCheck(*request));
+            desk.Schedule(asker, NextCheck(*request, now));
             return;
         }
 
@@ -282,7 +303,7 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
     }
 
     if (Request const* request = desk.Find(asker))
-        desk.Schedule(asker, NextCheck(*request));
+        desk.Schedule(asker, NextCheck(*request, now));
 }
 }  // namespace AssemblyRules
 

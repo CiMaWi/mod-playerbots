@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_GOALOFFERHARNESS_H
 #define _PLAYERBOT_GOALOFFERHARNESS_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -177,6 +178,58 @@ inline std::vector<Check> OfferChecks()
             std::string(UntakenWord(worse, OFFER_ASKER)) == "outranked" &&
             std::string(UntakenWord(none, OFFER_ASKER)) == "outranked",
         std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(worse, OFFER_ASKER));
+
+    // A live purpose (groups and guilds WS12d): a Gathering one's bots, asker and members, get one forced Join to the
+    // meeting place; every bot with a live purpose keeps only Join and rest, a sick one the sick gate
+    auto const onlyJoinRest = [](Ranked const& ranked)
+    {
+        return std::all_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                           { return option.kind == GoalKind::Join || option.kind == GoalKind::Rest; });
+    };
+    auto const droppedFor = [](Ranked const& ranked, char const* reason)
+    {
+        return std::any_of(ranked.dropped.begin(), ranked.dropped.end(),
+                           [reason](Dropped const& dropped) { return dropped.reason == reason; });
+    };
+    Snapshot gathering = bot;
+    gathering.purpose = true;
+    gathering.purposeState = PURPOSE_GATHERING;
+    gathering.purposeAsker = OFFER_ASKER;
+    gathering.purposePlace = {EASTERN, -9300.0f, 60.0f, 0.0f};
+    Situation hurt = OfferSituation({OfferOf(1.0f)}, true);
+    hurt.healthPercent = 30.0f;
+    Ranked const member = Rank(gathering, hurt);
+    Option const* const own = Top(member);
+    Add(checks, "purpose: a gathering bot's top goal is the forced Join to its meeting place; only Join and rest stay",
+        own && own->kind == GoalKind::Join && own->target == OFFER_ASKER && own->forced && own->reason == "gathering" &&
+            own->place.x == -9300.0f && Has(member, GoalKind::Rest) && onlyJoinRest(member) &&
+            droppedFor(member, PURPOSE_REASON) && AnswerOf(member) == "purpose",
+        Summary(member));
+
+    Snapshot asking = gathering;
+    asking.purposeState = 0;  // Assembling: the asker waits for its party
+    Ranked const asker = Rank(asking, hurt);
+    Situation healthy = OfferSituation({}, true);
+    Ranked const idle = Rank(asking, healthy);
+    Add(checks, "purpose: an Assembling asker keeps rest only, no Join of its own",
+        !Has(asker, GoalKind::Join) && Has(asker, GoalKind::Rest) && onlyJoinRest(asker) &&
+            droppedFor(asker, PURPOSE_REASON) && idle.options.empty() && droppedFor(idle, PURPOSE_REASON),
+        Summary(asker) + " | " + Summary(idle));
+
+    Snapshot sickMember = gathering;
+    sickMember.sickMs = 60000;
+    Situation deadSituation = hurt;
+    deadSituation.dead = true;
+    Snapshot noAsker = gathering;
+    noAsker.purposeAsker = 0;
+    Ranked const sickRanked = Rank(sickMember, hurt);
+    Ranked const deadMember = Rank(gathering, deadSituation);
+    Ranked const askerless = Rank(noAsker, hurt);
+    Add(checks, "purpose: no own Join while sick (the sick rest and gate stay), dead, or without an asker",
+        !Has(sickRanked, GoalKind::Join) && TopIs(sickRanked, GoalKind::Rest, 0) &&
+            droppedFor(sickRanked, SICK_REASON) && !droppedFor(sickRanked, PURPOSE_REASON) &&
+            !Has(deadMember, GoalKind::Join) && !Has(askerless, GoalKind::Join),
+        Summary(sickRanked) + " | " + Summary(deadMember) + " | " + Summary(askerless));
     return checks;
 }
 }  // namespace GoalHarness

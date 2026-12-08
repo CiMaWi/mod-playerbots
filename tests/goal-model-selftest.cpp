@@ -33,10 +33,12 @@ int main()
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::OfferChecks())
         checks.push_back(std::move(check));
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
-    // WS12c), and every purpose kind has a provider entry
-    bool rolesAgree = Planner::Goals::OFFER_SPEC_ROLES == AssemblyRules::SPEC_ROLES &&
-                      Planner::Goals::OFFER_ROLE_COUNT == AssemblyRules::ROLE_WORDS.size() &&
-                      Planner::Goals::OFFER_KINDS >= GroupPurposeRules::KIND_WORDS.size();
+    // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)
+    bool rolesAgree =
+        Planner::Goals::OFFER_SPEC_ROLES == AssemblyRules::SPEC_ROLES &&
+        Planner::Goals::OFFER_ROLE_COUNT == AssemblyRules::ROLE_WORDS.size() &&
+        Planner::Goals::OFFER_KINDS >= GroupPurposeRules::KIND_WORDS.size() &&
+        Planner::Goals::PURPOSE_GATHERING == static_cast<std::uint8_t>(GroupPurposeRules::State::Gathering);
     for (std::uint8_t role = 0; role < Planner::Goals::OFFER_ROLE_COUNT; ++role)
         for (std::uint8_t roles = 0; roles < 16; ++roles)
             rolesAgree = rolesAgree && Planner::Goals::OfferRoleFits(role, roles) ==

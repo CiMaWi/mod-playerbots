@@ -204,6 +204,19 @@ public:
         return true;
     }
 
+    // Assembly takes a group of two apart (WS12d: its member cannot come, so the core disbands it): the purpose
+    // goes on alone, group 0, and its next take makes a new group. False when the purpose has no group
+    bool DetachGroup(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !it->second.group)
+            return false;
+
+        _askerOfGroup.erase(it->second.group);
+        it->second.group = 0;
+        return true;
+    }
+
     // Assembly's needs and current step of a live purpose (WS12b); false when the asker has none
     bool SetNeeds(uint32_t asker, std::string const& needs, uint8_t step)
     {

@@ -17,6 +17,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,6 +75,14 @@ struct SimHooks
     std::vector<std::vector<uint32_t>> taken;  // per Taken call
     bool takenLive = true;                     // every Taken call saw a live request
     bool loseTaken = false;                    // the join fails: the first taken bot is lost
+    // Gathering (WS12d): who stands at the meeting place. A guid in there stands there; with a mix the search draws
+    // each one's presence at random per look (in per mille), and every Ready must follow a look that found all
+    std::set<uint32_t> there;
+    std::mt19937* mix = nullptr;
+    uint32_t presentPerMille = 0;
+    bool lastLookAll = false;
+    uint32_t readies = 0;
+    bool readyWithoutAll = false;
 
     bool Resuming(uint32_t) const { return false; }
 
@@ -102,6 +111,28 @@ struct SimHooks
 
     void Withdraw(uint32_t) { ++withdrawals; }
     void StepStarted(Request const&) {}
+
+    std::vector<uint32_t> Present(Request const& request)
+    {
+        std::vector<uint32_t> present;
+        std::vector<uint32_t> party = {request.asker};
+        for (Slot const& slot : request.slots)
+            if (slot.member)
+                party.push_back(slot.member);
+        for (uint32_t const guid : party)
+            if (mix ? (*mix)() % 1000 < presentPerMille : there.count(guid) > 0)
+                present.push_back(guid);
+        lastLookAll = present.size() == request.slots.size() + 1;
+        return present;
+    }
+
+    // GroupPurposeMgr::Move(asker, Ready): a meet ends Done there, and its end finishes the request
+    void Ready(uint32_t asker)
+    {
+        ++readies;
+        readyWithoutAll = readyWithoutAll || !lastLookAll;
+        End(asker, EndReason::Done, 0);
+    }
     // The manager's Close withdraws the step's offers, then ends the purpose
     void Close(uint32_t asker, EndReason reason, Step step)
     {
@@ -345,6 +376,173 @@ void HoldRestarts()
     Check(live && live->step == Step::Zone, "then the next step");
 }
 
+// A filled request on its own desk: asker 7, two damage slots taken by 100000 and 100001 at now + 1
+Desk FilledDesk(SimHooks& hooks, uint32_t now, uint32_t seconds)
+{
+    Desk desk;
+    Start start = Start::Invalid;
+    desk.Add(MakeRequest(7, "3 d10-20,d10-20", now, seconds, hooks.memory, hooks.tuning, start), now);
+    return desk;
+}
+
+void TakeAll(Desk& desk, SimHooks& hooks, uint32_t now)
+{
+    uint8_t const damage = RoleBit(Role::Damage);
+    hooks.now = now;
+    LookAt(desk, 7, now, hooks.tuning, 2, hooks);
+    if (Request* live = desk.Find(7))
+        for (auto const& [guid, offered] : live->offered)
+            Receive(*live, {guid, live->serial, true, 8, 15, 1.0f, damage}, now);
+    hooks.now = now + 1;
+    LookAt(desk, 7, now + 1, hooks.tuning, 2, hooks);
+}
+
+// Gathering (WS12d): a filled request is looked at every GATHER_LOOK_SECONDS for who stands at the meeting place;
+// all there is Ready, which ends a meet Done; the deadline ends one that never gathers
+void Gathering()
+{
+    Tuning const tuning = ShortTuning(10);
+    FailedMemory memory;
+    uint32_t const now = 1000;
+    Desk placeholder;
+    SimHooks hooks(placeholder, memory, tuning);
+    Desk desk = FilledDesk(hooks, now, 60);
+    SimHooks gather(desk, memory, tuning);
+    gather.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+    TakeAll(desk, gather, now);
+    Request* live = desk.Find(7);
+    Check(live && live->state == State::Gathering && desk.Holds() && desk.Due(now + 2).empty() &&
+              desk.Due(now + 3) == std::vector<uint32_t>{7},
+          "a filled request is looked at GATHER_LOOK_SECONDS later");
+    gather.there = {7, 100000};
+    gather.now = now + 3;
+    LookAt(desk, 7, now + 3, tuning, 2, gather);
+    gather.there = {7, 100001};
+    gather.now = now + 5;
+    desk.Due(now + 5);
+    LookAt(desk, 7, now + 5, tuning, 2, gather);
+    live = desk.Find(7);
+    Check(live && live->state == State::Gathering && gather.readies == 0 && desk.Holds() && desk.Due(now + 6).empty() &&
+              desk.Due(now + 7) == std::vector<uint32_t>{7},
+          "one that came and went again: still gathering, the next look two seconds on");
+    gather.there = {7, 100000, 100001};
+    gather.now = now + 7;
+    LookAt(desk, 7, now + 7, tuning, 2, gather);
+    Check(!desk.Find(7) && gather.readies == 1 && gather.finishes[7] == 1 && gather.how[7] == EndReason::Done &&
+              !memory.Blocks(7, Kind::Meet, 0, now + 8) && desk.Holds(),
+          "all there: Ready, the meet ends done once and is not remembered as failed");
+
+    // Ready did not reach the purpose (no purpose to move): the ended request still reaches Finish through Close
+    Desk lone = FilledDesk(hooks, now, 60);
+    SimHooks noPurpose(lone, memory, tuning);
+    noPurpose.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+    TakeAll(lone, noPurpose, now);
+    struct NoReady : SimHooks
+    {
+        using SimHooks::SimHooks;
+        void Ready(uint32_t) { ++readies; }
+    } stub(lone, memory, tuning);
+    stub.there = {7, 100000, 100001};
+    stub.now = now + 3;
+    LookAt(lone, 7, now + 3, tuning, 2, stub);
+    Check(!lone.Find(7) && stub.readies == 1 && stub.finishes[7] == 1 && stub.how[7] == EndReason::Done,
+          "a request ended at Ready reaches Desk::Finish once without the purpose's end");
+    Check(!lone.Finish(7, EndReason::Done, 0, memory, now + 4, tuning), "a second Finish finds nothing");
+
+    // Never all there: the deadline ends it through the look
+    Desk never = FilledDesk(hooks, now, 9);
+    SimHooks absent(never, memory, tuning);
+    absent.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+    TakeAll(never, absent, now);
+    for (uint32_t at = now + 2; at <= now + 9; ++at)
+    {
+        absent.now = at;
+        absent.there = {7};
+        for (uint32_t const asker : never.Due(at))
+            LookAt(never, asker, at, tuning, 2, absent);
+    }
+    Check(!never.Find(7) && absent.readies == 0 && absent.finishes[7] == 1 && absent.how[7] == EndReason::Deadline &&
+              absent.finishedAt[7] == now + 9,
+          "a party that never gathers ends at its deadline");
+}
+
+// Gathering against losses (WS12d): random presence per look, a member that cannot come now and then (the world
+// thread's Lose, then a look at once); every request ends once, by its deadline, and Ready follows a look that found
+// everyone
+void GatherSearch()
+{
+    std::mt19937 rng(20261209);
+    uint32_t gathered = 0;
+    uint32_t lost = 0;
+    uint32_t ready = 0;
+    bool holds = true;
+    bool once = true;
+    bool inTime = true;
+    bool honest = true;
+    for (uint32_t round = 0; round < 400; ++round)
+    {
+        Tuning const tuning = ShortTuning(1 + rng() % 4);
+        FailedMemory memory;
+        Desk desk;
+        SimHooks hooks{desk, memory, tuning};
+        hooks.mix = &rng;
+        hooks.presentPerMille = 300 + rng() % 700;
+        uint32_t const deadline = 10 + rng() % 50;
+        Start start = Start::Invalid;
+        desk.Add(MakeRequest(7, "34 d10-20,d10-20", 0, deadline, memory, tuning, start), 0);
+        hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 1 + rng() % 3;
+        hooks.candidates[7][static_cast<uint8_t>(Step::Zone)] = 1 + rng() % 3;
+        uint8_t const damage = RoleBit(Role::Damage);
+        for (uint32_t now = 0; now <= deadline + 2; ++now)
+        {
+            hooks.now = now;
+            if (Request* live = desk.Find(7))
+            {
+                if (live->state == State::Assembling && live->offersMade)
+                    for (auto const& [guid, offered] : live->offered)
+                        if (!offered.answered && rng() % 3 == 0)
+                            Receive(*live, {guid, live->serial, true, 8, 15, 1.0f, damage}, now);
+                if (live->state == State::Gathering)
+                {
+                    ++gathered;
+                    if (rng() % 12 == 0)
+                    {
+                        // The member's trip failed: cannot_come, its slot sought again in a look at once
+                        uint32_t const member = live->slots[rng() % live->slots.size()].member;
+                        if (Lose(*live, member, now, tuning))
+                        {
+                            ++lost;
+                            if (!Live(*live))
+                                hooks.Close(7, live->reason, live->step);
+                            else
+                                LookAt(desk, 7, now, tuning, 2, hooks);
+                        }
+                    }
+                }
+            }
+            // GroupPurposeMgr's pass first: a due purpose ends at its deadline
+            if (Request const* live = desk.Find(7))
+                if (live->deadline <= now)
+                    hooks.End(7, EndReason::Deadline, 0);
+            for (uint32_t const asker : desk.Due(now))
+                LookAt(desk, asker, now, tuning, 2, hooks);
+            holds = holds && desk.Holds();
+        }
+        ready += hooks.readies;
+        once = once && hooks.finishes[7] == 1 && hooks.readies <= 1;
+        inTime = inTime && hooks.finishedAt[7] <= deadline;
+        honest = honest && !hooks.readyWithoutAll && (hooks.how[7] == EndReason::Done) == (hooks.readies == 1);
+    }
+
+    Check(holds, "gather search: the desk's invariant after every pass");
+    Check(once, "gather search: every request ends once, Ready at most once");
+    Check(inTime, "gather search: every request ends by its deadline");
+    Check(honest, "gather search: done only through Ready, Ready only after a look that found everyone");
+    Check(gathered > 1000 && lost > 50 && ready > 50, "gather search: gathering, losses and readies exercised (" +
+                                                          std::to_string(gathered) + " " + std::to_string(lost) + " " +
+                                                          std::to_string(ready) + ")");
+}
+
 void Search()
 {
     std::mt19937 rng(20261208);
@@ -445,7 +643,9 @@ int main()
     Nobody();
     Takes();
     HoldRestarts();
+    Gathering();
     Search();
+    GatherSearch();
     std::cout << "assembly-desk: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
 }

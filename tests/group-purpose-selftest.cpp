@@ -112,6 +112,11 @@ void BookRules()
     Check(book.AttachGroup(3, 20) && book.ByGroup(20)->asker == 3, "assembly attaches a group");
     Check(!book.AttachGroup(4, 20), "an attached group is not attached twice");
     Check(!book.AttachGroup(3, 21), "a grouped purpose keeps its group");
+    // A group of two whose member cannot come (WS12d): detached first, so the core's disband finds no purpose
+    Check(book.DetachGroup(3) && !book.ByGroup(20) && book.ByAsker(3) && book.ByAsker(3)->group == 0 && book.Holds(),
+          "a detached purpose goes on alone, its old group holds none");
+    Check(!book.DetachGroup(3) && !book.DetachGroup(9), "no detach without a group or a purpose");
+    Check(book.AttachGroup(3, 20) && book.ByGroup(20)->asker == 3, "a detached purpose takes a new group");
     Check(book.Holds(), "invariant after the moves");
 
     // Assembly (WS12b) keeps its needs and current step in the live purpose

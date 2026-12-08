@@ -126,6 +126,9 @@ inline bool OwnStopReason(std::string_view reason)
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
 constexpr char const* QUESTING_ONLY_REASON = "questing_only";
+// A bot with a live group purpose (groups and guilds WS12d, plan section 3.6) takes only Join and what keeps it alive
+// (rest; a sick bot keeps the sick gate): every other option is dropped with this word
+constexpr char const* PURPOSE_REASON = "purpose";
 
 constexpr float HEARTH_USES = 1.0f;
 constexpr float BIND_MINUTES = 0.5f;
@@ -523,6 +526,8 @@ struct RoutePlan;
 // that both agree)
 constexpr std::uint8_t OFFER_ROLE_COUNT = 4;
 constexpr std::uint8_t OFFER_SPEC_ROLES = 0x0E;  // tank, healer and damage
+// GroupPurposeRules::State::Gathering's number (Snapshot::purposeState): the party is complete and on its way
+constexpr std::uint8_t PURPOSE_GATHERING = 1;
 
 // Any takes a bot that fills any role
 inline bool OfferRoleFits(std::uint8_t role, std::uint8_t roles)
@@ -881,6 +886,7 @@ public:
         AddHearth();
         AddClassQuests();
         AddOffers();
+        AddOwnJoin();
         if (Sick())
             AddSickRest();
         return Finish();
@@ -964,6 +970,12 @@ private:
         if (_situation.questsHeld && option.kind == GoalKind::Quest)
         {
             Drop(option, "noquest");
+            return;
+        }
+        // A live purpose (WS12d): only Join and rest; a sick bot keeps the sick gate below
+        if (_bot.purpose && !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::Rest)
+        {
+            Drop(option, PURPOSE_REASON);
             return;
         }
         if (_situation.questingOnly && !ServesLevelling(option))
@@ -1692,6 +1704,32 @@ private:
             }
             _ranked.offerAnswers.push_back(std::move(answer));
         }
+    }
+
+    // The way to its own purpose's meeting place (groups and guilds WS12d, plan section 3.6): a bot whose live purpose
+    // gathers, the asker and every member, gets one forced Join, its target the asker, so a reset, a relog or a restart
+    // sends it there again with one rule. Not while sick (the sick rest comes first) or dead. Worth the reference rate,
+    // a value without a provider; forced, so its minutes rank nothing
+    void AddOwnJoin()
+    {
+        if (!_bot.purpose || _bot.purposeState != PURPOSE_GATHERING || !_bot.purposeAsker || Sick() ||
+            _situation.dead || !Finite(_bot.purposePlace))
+            return;
+
+        float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
+        Option option;
+        option.kind = GoalKind::Join;
+        option.target = _bot.purposeAsker;
+        option.place = _bot.purposePlace;
+        option.minutes = MIN_OPTION_MINUTES;
+        option.reason = "gathering";
+        option.forced = true;
+        option.expected = rate * option.minutes;
+        option.value = option.expected;
+        option.valuePerMinute = rate;
+        option.steadyPerMinute = rate;
+        ++_ranked.considered;
+        _options.push_back(std::move(option));
     }
 
     // Where the next planned goal lies: the route's first order, else where the circuit moves on

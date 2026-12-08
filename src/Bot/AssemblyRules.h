@@ -75,6 +75,17 @@ constexpr size_t MAX_SLOTS = 12;
 constexpr size_t LONGEST_NEEDS = LAST_STEP + 1 + MAX_SLOTS * (1 + 3 + 1 + 3 + 1 + 10) + (MAX_SLOTS - 1);
 static_assert(LONGEST_NEEDS <= NEEDS_LENGTH, "the longest request must fit the needs column");
 
+// The meeting radius (groups and guilds WS12d): a bot within so many yards (3D) of the meeting place stands there
+constexpr float MEET_YARDS = 15.0f;
+// A Gathering request is looked at so often (seconds): who stands at the meeting place now
+constexpr uint32_t GATHER_LOOK_SECONDS = 2;
+
+inline bool AtMeeting(float dx, float dy, float dz)
+{
+    return std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+           dx * dx + dy * dy + dz * dz <= MEET_YARDS * MEET_YARDS;
+}
+
 // SharedDefines' class ids
 constexpr uint8_t CLASS_WARRIOR = 1;
 constexpr uint8_t CLASS_PALADIN = 2;
@@ -605,11 +616,14 @@ inline bool StepOver(Request const& request, uint32_t now)
     return static_cast<size_t>(std::count_if(owner.begin(), owner.end(), [](int index) { return index >= 0; })) == open;
 }
 
-// When the manager looks again (a live request); never after the deadline
-inline uint32_t NextCheck(Request const& request)
+// When the manager looks again (a live request); never after the deadline. A Gathering one is looked at every
+// GATHER_LOOK_SECONDS for who stands at the meeting place
+inline uint32_t NextCheck(Request const& request, uint32_t now)
 {
     if (request.state == State::Assembling)
         return std::min(request.stepEnds, request.deadline);
+    if (request.state == State::Gathering)
+        return std::min(now + GATHER_LOOK_SECONDS, request.deadline);
 
     return request.deadline;
 }
@@ -716,6 +730,28 @@ inline bool Arrive(Request& request, uint32_t guid, uint32_t now)
 
     ReadyIfAllThere(request);
     return true;
+}
+
+// The world thread's look at a Gathering request (WS12d): present holds the asker and the members it found within the
+// meeting radius now. The arrivals are counted again from nothing, so one that came and went again does not count;
+// all there is Ready (a meet ends Done). True when the request left Gathering that way; false while the party
+// gathers, and at or after the deadline, which ends it
+inline bool Gather(Request& request, std::vector<uint32_t> const& present, uint32_t now)
+{
+    if (request.state != State::Gathering)
+        return false;
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return false;
+    }
+
+    request.askerArrived = false;
+    for (Slot& slot : request.slots)
+        slot.arrived = false;
+    for (uint32_t const guid : present)
+        Arrive(request, guid, now);
+    return request.state != State::Gathering;
 }
 
 // A member that cannot come (no way, its trip failed, it died and gave up) leaves; its slot is sought again in a new
