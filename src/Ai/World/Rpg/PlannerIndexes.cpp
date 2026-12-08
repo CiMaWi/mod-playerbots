@@ -18,6 +18,7 @@
 #include <sstream>
 #include <unordered_set>
 
+#include "BotKind.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "CraftRules.h"
@@ -565,6 +566,13 @@ std::shared_ptr<WhoSnapshot const> Who() { return whoBook.Current(); }
 
 namespace
 {
+// IsRandomBot's answer from the bot's own flag in a living world (PlayerbotAI::RefreshKind): the manager's test scans
+// the account list for every bot of every pass. The arena role has no persistent bot and asks the manager
+bool ListedInWho(Player* player, PlayerbotAI const* botAI)
+{
+    return BotKind::LivingWorld() ? botAI->IsPersistentBot() : sRandomPlayerbotMgr.IsRandomBot(player);
+}
+
 // World thread, inside the crowding pass: a random bot's who entry; its zone is the pass's
 WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
 {
@@ -603,6 +611,8 @@ void UpdateCrowding(uint32 diff)
         // The players are only read here, on the world thread, while no map update runs (as the world log writer's
         // state pass)
         std::shared_lock<std::shared_mutex> guard(*HashMapHolder<Player>::GetLock());
+        who->entries.reserve(ObjectAccessor::GetPlayers().size());
+        who->byGuid.reserve(ObjectAccessor::GetPlayers().size());
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
         {
             if (!player || !player->IsInWorld())
@@ -617,7 +627,7 @@ void UpdateCrowding(uint32 diff)
             snapshot->Add(player->GetMapId(), zoneId, areaId, botAI != nullptr,
                           botAI && botAI->rpgInfo.GetStatus() == RPG_DO_GATHER);
             // Assembly and the friendship store deal in random bots: no altbot, no self bot
-            if (botAI && sRandomPlayerbotMgr.IsRandomBot(player))
+            if (botAI && ListedInWho(player, botAI))
                 who->Add(WhoOf(player, zoneId, *purposes));
         }
     }
