@@ -271,6 +271,15 @@ struct NewRpgInfo
         // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
         bool auction{false};
     };
+    // RPG_DO_JOIN: an assembly offer the bot took (groups and guilds WS12c, NewRpgDoJoin.h): the asker and the step
+    // its take answered, and the game time the wait ends unless the join or the purpose ends it first
+    struct DoJoin
+    {
+        uint32 asker{0};     // the asker's guid counter
+        uint32 serial{0};    // the step's
+        uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
+        bool joined{false};  // the bot was seen in the asker's group
+    };
     struct Errands
     {
         std::vector<ErrandStop> stops;
@@ -297,7 +306,7 @@ struct NewRpgInfo
     Gather::Memory gatherMemory;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
-                                 OutdoorPvP, DoGather, Travel, Errands, DoFish>;
+                                 OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;
     RpgData data;
 
     NewRpgStatus GetStatus();

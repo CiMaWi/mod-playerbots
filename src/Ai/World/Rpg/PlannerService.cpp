@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
 #include "BankMailService.h"
@@ -34,6 +35,7 @@
 #include "DBCStores.h"
 #include "EventLog.h"
 #include "Formulas.h"
+#include "GameTime.h"
 #include "GatherLive.h"
 #include "GearWorthInput.h"
 #include "GoalInterface.h"
@@ -45,6 +47,7 @@
 #include "Log.h"
 #include "LoneKeys.h"
 #include "NewRpgAction.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgErrandInternal.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
@@ -179,6 +182,106 @@ uint32 PurposeKey(Planner::BotState& state, Player* bot)
             (purpose->asker == bot->GetGUID().GetCounter() ? STATE_PURPOSE_ASKED_BIT : 0);
     }
     return state.purposeBits;
+}
+
+// Assembly's offers (groups and guilds WS12c, plan section 3.6). The roles the bot's spec fills, as a take names them
+// (AssemblyRules::RoleBit): one, by spec
+uint8 SpecRoles(Player* bot)
+{
+    if (PlayerbotAI::IsTank(bot, true))
+        return AssemblyRules::RoleBit(AssemblyRules::Role::Tank);
+    if (PlayerbotAI::IsHeal(bot, true))
+        return AssemblyRules::RoleBit(AssemblyRules::Role::Healer);
+    return AssemblyRules::RoleBit(AssemblyRules::Role::Damage);
+}
+
+bool Answered(Planner::BotState const& state, uint32 asker, uint32 serial)
+{
+    return std::find(state.offersAnswered.begin(), state.offersAnswered.end(), std::make_pair(asker, serial)) !=
+           state.offersAnswered.end();
+}
+
+// The bot's offers in the published inbox (a guid lookup); null when it holds none
+std::vector<AssemblyMgr::OfferNote> const* OffersIn(AssemblyMgr::Inbox const& inbox, Player* bot)
+{
+    auto const it = inbox.byBot.find(bot->GetGUID().GetCounter());
+    return it == inbox.byBot.end() ? nullptr : &it->second;
+}
+
+// The inbox changed the bot's offers (T5: the state key has no room for them): one atomic load while its generation
+// stands; when it moved, the bot's offers are looked up, the answered ones no longer offered are forgotten, and a new
+// signature plans again
+bool OffersChanged(Planner::BotState& state, Player* bot)
+{
+    uint32 const generation = AssemblyMgr::Instance().Generation();
+    if (generation == state.offerGeneration)
+        return false;
+    state.offerGeneration = generation;
+    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
+    constexpr uint64 SIGNATURE_PRIME = 1099511628211ull;  // FNV-1a's
+    uint64 signature = 0;
+    if (notes)
+        for (AssemblyMgr::OfferNote const& note : *notes)
+            signature = (signature ^ ((static_cast<uint64>(note.asker) << 32) | note.serial)) * SIGNATURE_PRIME;
+    std::erase_if(state.offersAnswered,
+                  [notes](std::pair<uint32, uint32> const& answered)
+                  {
+                      return !notes ||
+                             std::none_of(notes->begin(), notes->end(), [&answered](AssemblyMgr::OfferNote const& note)
+                                          { return note.asker == answered.first && note.serial == answered.second; });
+                  });
+    if (signature == state.offerSignature)
+        return false;
+    state.offerSignature = signature;
+    return true;
+}
+
+// The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
+// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays)
+std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot)
+{
+    std::vector<Goals::JoinOffer> offers;
+    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+    std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
+    if (!notes)
+        return offers;
+    uint32 const now = static_cast<uint32>(GameTime::GetGameTime().count());
+    for (AssemblyMgr::OfferNote const& note : *notes)
+    {
+        if (Answered(state, note.asker, note.serial))
+            continue;
+        Goals::JoinOffer offer;
+        offer.asker = note.asker;
+        offer.serial = note.serial;
+        offer.kind = static_cast<uint8>(note.kind);
+        offer.target = note.target;
+        offer.place = {note.map, note.x, note.y, note.z};
+        offer.walkMinutes = std::numeric_limits<float>::quiet_NaN();
+        offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
+        for (AssemblyRules::Slot const& slot : note.open)
+            offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
+        offers.push_back(std::move(offer));
+    }
+    return offers;
+}
+
+// One answer of the bot to an offer, once per step: queued to the world thread (AssemblyMgr) and written as its
+// decision:offer row (take or decline, the reason, the worth; ref the asker)
+void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
+                float worth)
+{
+    botAI->planner.offersAnswered.emplace_back(asker, serial);
+    AssemblyRules::Answer answer;
+    answer.guid = bot->GetGUID().GetCounter();
+    answer.serial = serial;
+    answer.take = take;
+    answer.classId = bot->getClass();
+    answer.level = static_cast<uint8>(bot->GetLevel());
+    answer.way = way;
+    answer.roles = SpecRoles(bot);
+    AssemblyMgr::Instance().PushAnswer(answer);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, {}, asker);
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -719,6 +822,30 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             NoteEstimate(bot, Professions::Reason::Trip, goal);
             return true;
         }
+        case GoalApply::Executor::Join:
+        {
+            // The take (groups and guilds WS12c): the asker's offer still in the bot's inbox and not answered yet; the
+            // world thread seats the takers at the step's end and joins them, DO_JOIN waits for that. The way the
+            // take names is the yards to the meeting place (shorter is seated first); another map is farthest
+            std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+            std::vector<AssemblyMgr::OfferNote> const* const notes = OffersIn(*inbox, bot);
+            AssemblyMgr::OfferNote const* note = nullptr;
+            for (std::size_t index = 0; notes && !note && index < notes->size(); ++index)
+                if ((*notes)[index].asker == goal.target)
+                    note = &(*notes)[index];
+            if (!note || Answered(botAI->planner, note->asker, note->serial))
+                return false;
+            float const way = note->map == bot->GetMapId() ? bot->GetExactDist(note->x, note->y, note->z)
+                                                           : std::numeric_limits<float>::max();
+            NewRpgInfo::DoJoin join;
+            join.asker = note->asker;
+            join.serial = note->serial;
+            join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
+                       goal.valuePerMinute * goal.minutes);
+            RpgStatus::Start(botAI, std::move(join), word);
+            return true;
+        }
         case GoalApply::Executor::Travel:
             // ApplyTravelOrder's refusals: the route follower starts alive, on the ground and in the open world
             if (!Placed(bot, goal.place, false) || !bot->IsAlive() || bot->IsInFlight() ||
@@ -1107,6 +1234,14 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
             break;
     }
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable));
+    // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
+    // answered is declined now, with the plan's reason, or for a ranked Join it did not start Goals::UntakenWord's. A
+    // bot in a status the plan does not break answers so too: late is declined
+    for (Goals::OfferAnswer const& offer : ranked.offerAnswers)
+        if (!Answered(botAI->planner, offer.asker, offer.serial))
+            SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
+                       offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
+                       offer.worth);
     Publish(bot, goals);
 }
 
@@ -1422,6 +1557,13 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.fightsHeld = !TestConstraints::StartsFights(botAI->testConstraints);         // a test's nofight
     situation.questingOnly = sPlayerbotAIConfig.Lone.TestQuestingOnly;  // the questing test's setting (WQ37)
     situation.governed = botAI->KeepsPossessions();
+    // Assembly's offers (groups and guilds WS12c): the ones not answered yet, with the candidate's own facts for its
+    // check (Goals::OfferRefusal); a test's joins takes every one it may take
+    situation.offers = OffersOf(botAI->planner, bot);
+    situation.dead = !bot->IsAlive();
+    situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    if (!situation.offers.empty())
+        situation.specRoles = SpecRoles(bot);
     if (situation.governed)
     {
         // At the level cap the next level's XP is 0: the last level's is the bonus's basis (DECISIONS WU.30)
@@ -2272,6 +2414,14 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
     // A test's hold on the planner (TestConstraints): no jobs, no goals taken
     if (!TestConstraints::GateOf(botAI->testConstraints).planner)
         return;
+    // A change of the bot's assembly offers plans again (groups and guilds WS12c); looked at only while the planner
+    // runs, so a hold's release still sees the change
+    if (OffersChanged(state, bot))
+    {
+        state.AskPlan(ASK_SITUATION);
+        if (state.goals)
+            state.goals->situationChanged = true;
+    }
 
     WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
     uint32 const now = getMSTime();

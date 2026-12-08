@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -44,6 +45,8 @@ public:
         float y = 0.0f;
         float z = 0.0f;
         uint32 ends = 0;  // game time of its step's end
+        // The step's open slots (role, level band; member 0): the candidate's own check reads them (WS12c)
+        std::vector<AssemblyRules::Slot> open;
     };
     // What map threads read: one immutable copy per pass that changed an offer
     struct Inbox
@@ -68,6 +71,9 @@ public:
     std::string Want(Player* asker, AssemblyRules::WantOrder const& order);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
+    // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to an offer (a take or a decline,
+    // naming the step's serial), queued for the world thread's next pass
+    void PushAnswer(AssemblyRules::Answer const& answer);
 
     // Any thread: the published inbox (never null) and its number (a reader keeps what it read with the number)
     std::shared_ptr<Inbox const> CurrentInbox() const;
@@ -110,6 +116,9 @@ private:
     uint32 _lastPassDue = 0;
 
     std::atomic<uint32> _generation{0};
+    // The candidates' answers since the world thread last took them (PushAnswer); guarded by _answersLock
+    std::mutex _answersLock;
+    std::vector<AssemblyRules::Answer> _answers;
 };
 
 #endif

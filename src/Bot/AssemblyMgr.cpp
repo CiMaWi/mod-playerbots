@@ -291,6 +291,9 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
     note.kind = request.kind;
     note.target = request.target;
     note.ends = request.stepEnds;
+    for (AssemblyRules::Slot const& slot : request.slots)
+        if (!slot.member)
+            note.open.push_back(slot);
     if (purpose)
     {
         note.map = purpose->map;
@@ -379,6 +382,12 @@ void AssemblyMgr::Withdraw(uint32 asker)
 
     _offeredBy.erase(it);
     _inboxChanged = true;
+}
+
+void AssemblyMgr::PushAnswer(AssemblyRules::Answer const& answer)
+{
+    std::lock_guard<std::mutex> const lock(_answersLock);
+    _answers.push_back(answer);
 }
 
 void AssemblyMgr::PublishInbox()

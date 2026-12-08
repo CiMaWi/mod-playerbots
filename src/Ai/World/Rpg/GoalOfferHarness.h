@@ -149,6 +149,34 @@ inline std::vector<Check> OfferChecks()
         Summary(joins) + " | " + Summary(sickJoins));
     Ranked const none = Rank(bot, OfferSituation({}, true));
     Add(checks, "offers: no offer, no answer", none.offerAnswers.empty() && !Has(none, GoalKind::Join), Summary(none));
+
+    // The job measures the way the service left open (NaN): the travel cost, else straight yards on the bot's map;
+    // no route and another map without a cost are no way; a way already measured stays
+    float const unmeasured = std::numeric_limits<float>::quiet_NaN();
+    Situation ways = OfferSituation({OfferOf(unmeasured), OfferOf(unmeasured), OfferOf(4.0f)}, false);
+    ways.offers[1].place.map = EASTERN + 1;
+    CircuitContext costed;
+    costed.travel = [](Place const&, Place const& to) { return to.map == EASTERN ? 120.0f : -1.0f; };
+    Situation costedWays = ways;
+    FillOfferWays(bot, costed, 7.0f, costedWays);
+    Situation straightWays = ways;
+    FillOfferWays(bot, CircuitContext{}, 7.0f, straightWays);
+    float const yards = std::hypot(-9300.0f - bot.position.x, 60.0f - bot.position.y);
+    float const straight = straightWays.offers[0].walkMinutes;
+    Ranked const noRoute = Rank(bot, costedWays);
+    Add(checks, "offers: the job measures the way by the travel cost, else straight yards on the bot's map",
+        std::abs(costedWays.offers[0].walkMinutes - 2.0f) < 0.01f && costedWays.offers[1].walkMinutes < 0.0f &&
+            costedWays.offers[2].walkMinutes == 4.0f && std::abs(straight - yards / 7.0f / 60.0f) < 0.01f &&
+            straightWays.offers[1].walkMinutes < 0.0f && straightWays.offers[2].walkMinutes == 4.0f &&
+            AnswerOf(noRoute, 1) == "no_way",
+        std::to_string(costedWays.offers[0].walkMinutes) + " " + std::to_string(straight) + " " + AnswerOf(noRoute, 1));
+
+    // A ranked Join the plan did not start is declined: busy when it led the plan, outranked when a better goal did
+    Add(checks, "offers: a ranked Join not started is declined busy when it led, else outranked",
+        std::string(UntakenWord(better, OFFER_ASKER)) == "busy" &&
+            std::string(UntakenWord(worse, OFFER_ASKER)) == "outranked" &&
+            std::string(UntakenWord(none, OFFER_ASKER)) == "outranked",
+        std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(worse, OFFER_ASKER));
     return checks;
 }
 }  // namespace GoalHarness

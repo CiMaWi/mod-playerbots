@@ -2149,6 +2149,36 @@ inline bool BindFar(Snapshot const& bot)
     return std::isfinite(yards) && WorldTravel::BindIsFar(bot.hearth.map == bot.position.map, yards);
 }
 
+// The way to each offer's meeting place (groups and guilds WS12c), for the offers whose way is not measured yet (NaN:
+// the service leaves it to the job): the travel cost, else straight yards at the run speed on the bot's map. No way
+// (no route, past the job's searches, another map without a cost) stays negative: the offer is declined no_way
+inline void FillOfferWays(Snapshot const& bot, CircuitContext const& context, float runSpeed, Situation& situation)
+{
+    for (JoinOffer& offer : situation.offers)
+    {
+        if (!std::isnan(offer.walkMinutes))
+            continue;
+        if (context.travel)
+        {
+            float const seconds = context.travel(bot.position, offer.place);
+            offer.walkMinutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / SECONDS_PER_MINUTE : -1.0f;
+        }
+        else if (offer.place.map == bot.position.map)
+            offer.walkMinutes = WorldTravel::WalkMinutes(
+                std::hypot(offer.place.x - bot.position.x, offer.place.y - bot.position.y), runSpeed);
+        else
+            offer.walkMinutes = -1.0f;
+    }
+}
+
+// The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
+// the Join led the plan (the bot's status kept it, or its start was refused), else outranked (a goal worth more led)
+inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker)
+{
+    Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
+    return best && best->kind == GoalKind::Join && best->target == asker ? "busy" : "outranked";
+}
+
 // The planner job: the circuit with the bot's own weights, then every goal beside it. The ways are asked near before
 // far, so the job's search cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the circuit's
 // moves, the turn-ins, the way back from the bind, then the next zones' hubs
@@ -2187,6 +2217,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, CircuitContext context, Situation
             situation.routeGaps.Note(RouteCaller::Bind, seconds);
     }
     FillFromIndexes(bot, context, model, situation);
+    FillOfferWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = plan.circuit.routeGaps;
     plan.routeGaps.Add(situation.routeGaps);
     plan.ranked = Rank(bot, situation);

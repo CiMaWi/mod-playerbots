@@ -53,6 +53,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgDoFish.h"
 #include "NewRpgDoGather.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgOutdoorPvP.h"
 #include "NewRpgVisitAction.h"
 #include "OutfitAction.h"
@@ -308,6 +309,7 @@ public:
         creators["new rpg outdoor pvp"] = &ActionContext::new_rpg_outdoor_pvp;
         creators["new rpg do gather"] = &ActionContext::new_rpg_do_gather;
         creators["new rpg do fish"] = &ActionContext::new_rpg_do_fish;
+        creators["new rpg do join"] = &ActionContext::new_rpg_do_join;
         creators["new rpg start errands"] = &ActionContext::new_rpg_start_errands;
         creators["new rpg start inn"] = &ActionContext::new_rpg_start_inn;
         creators["new rpg errands"] = &ActionContext::new_rpg_errands;
@@ -541,6 +543,7 @@ private:
     static Action* new_rpg_outdoor_pvp(PlayerbotAI* botAI) { return new NewRpgOutdoorPvpAction(botAI); }
     static Action* new_rpg_do_gather(PlayerbotAI* botAI) { return new NewRpgDoGatherAction(botAI); }
     static Action* new_rpg_do_fish(PlayerbotAI* botAI) { return new NewRpgDoFishAction(botAI); }
+    static Action* new_rpg_do_join(PlayerbotAI* botAI) { return new NewRpgDoJoinAction(botAI); }
     static Action* new_rpg_start_errands(PlayerbotAI* botAI) { return new NewRpgStartErrandsAction(botAI); }
     static Action* new_rpg_start_inn(PlayerbotAI* botAI) { return new NewRpgStartInnAction(botAI); }
     static Action* new_rpg_errands(PlayerbotAI* botAI) { return new NewRpgErrandsAction(botAI); }

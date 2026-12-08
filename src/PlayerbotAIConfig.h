@@ -89,7 +89,9 @@ enum NewRpgStatus : int
     RPG_ERRANDS = 11,
     // A fishing trip (professions WR16b)
     RPG_DO_FISH = 12,
-    RPG_STATUS_END = 13
+    // An assembly offer taken (groups and guilds WS12c): the wait for the join and its purpose
+    RPG_DO_JOIN = 13,
+    RPG_STATUS_END = 14
 };
 
 #define MAX_SPECNO 20
