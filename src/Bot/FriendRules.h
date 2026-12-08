@@ -421,6 +421,40 @@ inline std::string CheckGaps(CheckWants const& wants, std::vector<Pair const*> c
     }
     return gaps;
 }
+
+// What the planner's workers and the assembly manager read (WS11b): per bot its pairs that had not faded out at the
+// publish, (partner, effective score at the publish), strongest first. Scores below the friend score are included,
+// as FriendsOf gives them: a reader applies its threshold. A copy of the book, immutable once published; between
+// publishes it lags the book
+struct FriendView
+{
+    std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> byBot;
+    uint32_t takenAt = 0;   // game time of the publish
+    uint64_t sequence = 0;  // the publish's number, from 1 (0: nothing published yet)
+
+    // The bot's pairs, empty when it has none
+    std::vector<std::pair<uint32_t, uint32_t>> const& Of(uint32_t bot) const
+    {
+        static std::vector<std::pair<uint32_t, uint32_t>> const none;
+        auto const it = byBot.find(bot);
+        return it == byBot.end() ? none : it->second;
+    }
+};
+
+// O(all pairs): the view of the book now; a bot whose pairs all faded out is not listed
+inline FriendView BuildView(Book const& book, uint32_t now, Tuning const& tuning)
+{
+    FriendView view;
+    view.takenAt = now;
+    view.byBot.reserve(book.Bots());
+    for (auto const& entry : book.ByBot())
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> list = book.FriendsOf(entry.first, now, tuning);
+        if (!list.empty())
+            view.byBot.emplace(entry.first, std::move(list));
+    }
+    return view;
+}
 }  // namespace FriendRules
 
 #endif

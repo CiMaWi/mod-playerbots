@@ -22,6 +22,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "PerfMonitor.h"
+#include "PlannerIndexes.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotsDatabase.h"
@@ -36,6 +37,9 @@ constexpr uint32 MS_PER_SECOND = 1000;
 constexpr size_t LIST_LIMIT = 50;
 constexpr char const* CHECK_USAGE = "FRIENDS check: wants <bot> pairs=N seconds=S goals=G (at least one)";
 constexpr char const* SET_USAGE = "FRIENDS set: wants <bot> <bot> <minutes>";
+
+// The published view (WS11b): swapped whole, readers keep theirs
+Planner::SharedSlot<FriendRules::FriendView> friendViewSlot;
 
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
@@ -122,6 +126,7 @@ void FriendMgr::Load()
         } while (result->NextRow());
     }
 
+    PublishView();
     LOG_INFO("server.loading", ">> Loaded {} bot friendship pairs of {} bots ({} faded out) in {} ms", _book.Size(),
              _book.Bots(), _deletes.size(), GetMSTimeDiffToNow(start));
 }
@@ -152,7 +157,10 @@ void FriendMgr::ForgetBot(uint32 bot)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("FriendMgr::ForgetBot");
     for (uint64 const key : _book.Forget(bot))
+    {
         _dirty.erase(key);
+        _viewStale = true;
+    }
 }
 
 void FriendMgr::AddGoal(uint32 groupId)
@@ -245,6 +253,8 @@ void FriendMgr::Apply(FriendRules::Changes& changes)
 {
     // In order: the last entry of a key decides; a flush deletes before it writes, so an erased and re-created pair
     // ends as its new row
+    if (!changes.empty())
+        _viewStale = true;
     for (FriendRules::Change const& change : changes)
     {
         if (change.erased)
@@ -260,6 +270,9 @@ void FriendMgr::Apply(FriendRules::Changes& changes)
 
 void FriendMgr::Flush()
 {
+    // Before the early return: a forgotten bot leaves the book without a row to write
+    if (_viewStale)
+        PublishView();
     if (_dirty.empty() && _deletes.empty())
         return;
 
@@ -294,6 +307,26 @@ void FriendMgr::Flush()
     _deletes.clear();
     _dirty.clear();
     PlayerbotsDatabase.CommitTransaction(transaction);
+}
+
+// No thread check: Load runs before the world thread is known to the checks; the other callers check themselves
+void FriendMgr::PublishView()
+{
+    PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Friends view");
+    auto view = std::make_shared<FriendRules::FriendView>(FriendRules::BuildView(_book, Now(), TuningNow()));
+    view->sequence = ++_viewSequence;
+    friendViewSlot.Publish(std::move(view));
+    _viewStale = false;
+    if (pmo)
+        pmo->finish();
+}
+
+std::shared_ptr<FriendRules::FriendView const> Friends::View()
+{
+    static std::shared_ptr<FriendRules::FriendView const> const empty =
+        std::make_shared<FriendRules::FriendView const>();
+    std::shared_ptr<FriendRules::FriendView const> view = friendViewSlot.Current();
+    return view ? view : empty;
 }
 
 std::vector<std::pair<uint32, uint32>> FriendMgr::FriendsOf(uint32 bot) const
@@ -351,6 +384,14 @@ bool FriendMgr::HandleListCommand(ChatHandler* handler, char const* args)
     for (size_t i = 0; i < list.size() && i < LIST_LIMIT; ++i)
         if (FriendRules::Pair const* pair = mgr._book.Find(bot, list[i].first))
             handler->PSendSysMessage("FRIENDS {}: {}", name, DescribePair(*pair, bot, now, tuning));
+
+    // The view other threads read (WS11b): equal to the lines above right after a publish
+    std::shared_ptr<FriendRules::FriendView const> const view = Friends::View();
+    std::vector<std::pair<uint32, uint32>> const& seen = view->Of(bot);
+    std::string pairs;
+    for (size_t i = 0; i < seen.size() && i < LIST_LIMIT; ++i)
+        pairs += Acore::StringFormat(", {} {}", NameOf(seen[i].first), seen[i].second);
+    handler->PSendSysMessage("FRIENDS {} view #{}: {} pairs{}", name, view->sequence, seen.size(), pairs);
     return true;
 }
 
@@ -380,6 +421,8 @@ bool FriendMgr::HandleSetCommand(ChatHandler* handler, char const* args)
     FriendRules::Tuning const tuning = TuningNow();
     mgr._book.Set(a, b, now, minutes, tuning, mgr._changes);
     mgr.Apply(mgr._changes);
+    // At once, so the console and a scenario read the new pair in the view too
+    mgr.PublishView();
     FriendRules::Pair const* pair = mgr._book.Find(a, b);
     if (!pair)
         handler->PSendSysMessage("FRIENDS set {} {}: ok, the pair is gone ({})", first, second,

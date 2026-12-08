@@ -303,20 +303,24 @@ bool GroupPurposeMgr::ServesPurpose(Group const* group) const
 
 std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeOf(Player const* bot) const
 {
-    std::shared_ptr<View const> const view = CurrentView();
+    return PurposeIn(*CurrentView(), bot);
+}
+
+std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const& view, Player const* bot)
+{
     if (Group const* group = bot->GetGroup())
     {
-        auto const grouped = view->byGroup.find(group->GetGUID().GetCounter());
-        if (grouped != view->byGroup.end())
+        auto const grouped = view.byGroup.find(group->GetGUID().GetCounter());
+        if (grouped != view.byGroup.end())
             return grouped->second;
 
-        auto const leader = view->byAsker.find(group->GetLeaderGUID().GetCounter());
-        if (leader != view->byAsker.end() && !leader->second.group)
+        auto const leader = view.byAsker.find(group->GetLeaderGUID().GetCounter());
+        if (leader != view.byAsker.end() && !leader->second.group)
             return leader->second;
     }
 
-    auto const own = view->byAsker.find(bot->GetGUID().GetCounter());
-    if (own != view->byAsker.end() && !own->second.group)
+    auto const own = view.byAsker.find(bot->GetGUID().GetCounter());
+    if (own != view.byAsker.end() && !own->second.group)
         return own->second;
 
     return std::nullopt;

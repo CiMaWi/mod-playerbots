@@ -9,7 +9,9 @@
 // bots; no bot has more friends than the cap; the effective score never rises without a meeting and is 0 after the
 // fading length. Cases: minute crossings, goals, a bot with more friends than the cap (the weakest leaves, for both of
 // its bots; a newcomer below the friend score is not evicted), a pair not met for the fading length, the same pair
-// asked from both sides, a deleted bot, the console's set and the check grammar.
+// asked from both sides, a deleted bot, the console's set and the check grammar. The view (WS11b): it equals each bot's
+// FriendsOf at its publish (scores below the friend score included), a held view stays as it was, and a forgotten bot
+// is in no view after the next build.
 
 #include <iostream>
 #include <string>
@@ -216,6 +218,53 @@ void Cap()
     Check(!book.Find(10, 39) && Erased(changes, PairKey(10, 39)), "set 0 erases the pair");
 }
 
+// The view equals FriendsOf of every bot of the book, and lists no bot without pairs
+bool ViewMatches(FriendView const& view, Book const& book, uint32_t now, Tuning const& tuning)
+{
+    size_t listed = 0;
+    for (auto const& [bot, partners] : book.ByBot())
+    {
+        std::vector<std::pair<uint32_t, uint32_t>> const list = book.FriendsOf(bot, now, tuning);
+        if (view.Of(bot) != list)
+            return false;
+        listed += list.empty() ? 0 : 1;
+    }
+    return view.byBot.size() == listed;
+}
+
+void View()
+{
+    Tuning const tuning = Small();
+    Book book;
+    Changes changes;
+    FriendView const empty = BuildView(book, 0, tuning);
+    Check(empty.byBot.empty() && empty.Of(1).empty(), "view: an empty book gives an empty view");
+
+    book.Set(1, 2, 100, 30, tuning, changes);
+    book.Set(1, 3, 100, 5, tuning, changes);
+    book.Set(2, 4, 100, 12, tuning, changes);
+    FriendView const first = BuildView(book, 100, tuning);
+    Check(ViewMatches(first, book, 100, tuning), "view: equals every bot's FriendsOf");
+    Check(first.Of(1).size() == 2 && first.Of(1)[0].first == 2 && first.Of(1)[1].first == 3 &&
+              first.Of(1)[1].second < tuning.friendScore,
+          "view: strongest first, a score below the friend score included");
+    Check(first.takenAt == 100, "view: the publish's game time");
+
+    // A deleted bot: in no list of the next view, while a view built before keeps it (a copy)
+    book.Forget(1);
+    FriendView const second = BuildView(book, 110, tuning);
+    bool gone = second.Of(1).empty();
+    for (auto const& [bot, list] : second.byBot)
+        for (auto const& [partner, score] : list)
+            gone = gone && partner != 1;
+    Check(gone && ViewMatches(second, book, 110, tuning), "view: a forgotten bot is in no view after the next build");
+    Check(first.Of(1).size() == 2 && first.Of(2).size() == 2, "view: a view built before is unchanged");
+
+    // Faded pairs leave the view; a bot whose pairs all faded is not listed
+    FriendView const late = BuildView(book, 100 + tuning.fadeSeconds + 1, tuning);
+    Check(late.byBot.empty(), "view: faded pairs leave the view");
+}
+
 void Grammar()
 {
     CheckWants wants;
@@ -251,6 +300,7 @@ int main()
     Scores();
     Fading();
     Cap();
+    View();
     Grammar();
     std::cout << "friend-rules: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

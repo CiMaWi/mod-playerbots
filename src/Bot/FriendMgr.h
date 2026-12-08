@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_FRIENDMGR_H
 #define _PLAYERBOT_FRIENDMGR_H
 
+#include <memory>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -22,7 +23,9 @@ class Group;
 // rows are loaded with one query at startup; changed pairs are written and erased pairs deleted in one asynchronous
 // transaction every FlushSeconds. What feeds it: time in the same group (one pass over the groups at the acquaintance
 // sampler's cadence, the cost per group and its bot pairs) and a purpose finished together (`done`, GroupPurposeMgr).
-// The stored state changes hands only in Load, Flush, an erase and the console's set (WS11b publishes its view there).
+// The stored state changes hands only in Load, Flush, an erase and the console's set. WS11b: a copy for other threads,
+// Friends::View(), is published at Load, at a flush when the book changed since the last publish (also an erase
+// alone) and at the console's set; between flushes it lags the book by up to FlushSeconds.
 class FriendMgr
 {
 public:
@@ -52,7 +55,7 @@ public:
     // caller compares with its store's threshold (Playerbots.Friends.FriendScore for bots)
     static uint32 Knows(uint32 bot, uint32 other);
 
-    // .playerbots friends [<bot>]: the store's counters, or the bot's pairs
+    // .playerbots friends [<bot>]: the store's counters, or the bot's pairs and then its view's line
     static bool HandleListCommand(ChatHandler* handler, char const* args);
     // .playerbots friends set <bot> <bot> <minutes> (GM): the pair's grouped minutes, met now; 0 erases it
     static bool HandleSetCommand(ChatHandler* handler, char const* args);
@@ -68,6 +71,8 @@ private:
     // Takes the book's changes into the dirty and delete lists
     void Apply(FriendRules::Changes& changes);
     void Flush();
+    // The book's view for other threads (PerfMonitor `Friends view`, O(all pairs))
+    void PublishView();
 
     FriendRules::Book _book;
     FriendRules::Changes _changes;
@@ -84,6 +89,16 @@ private:
     uint64 _passes = 0;
     uint32 _lastPassMicroseconds = 0;
     uint32 _lastPassGroups = 0;
+    // The book changed since the last view was published
+    bool _viewStale = false;
+    uint64 _viewSequence = 0;
 };
+
+namespace Friends
+{
+// Any thread (WS11b): the friend view the world thread published last; never null (empty before Load). A reader
+// keeps its copy alive and applies Playerbots.Friends.FriendScore itself
+std::shared_ptr<FriendRules::FriendView const> View();
+}  // namespace Friends
 
 #endif

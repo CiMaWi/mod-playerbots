@@ -478,6 +478,8 @@ public:
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
+            // Groups and guilds WS11b: the online random bots of a zone (read only)
+            {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable wlogCommandTable = {

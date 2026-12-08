@@ -82,6 +82,9 @@ public:
     bool ServesPurpose(Group const* group) const;
     // Any thread (WS1a): the live purpose the bot serves (its group's, else its own as a lone asker), or none
     std::optional<ViewEntry> PurposeOf(Player const* bot) const;
+    // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
+    // group is read: the bot's own thread, or the world thread while no map update runs
+    static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
