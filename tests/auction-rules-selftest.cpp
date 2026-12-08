@@ -22,6 +22,7 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <random>
@@ -3926,6 +3927,129 @@ void CheckWayBack()
               std::to_string(longest / 3600) + " h)");
 }
 
+// A seller stock check with its numbers in the output
+void StockShown(bool ok, std::string const& what)
+{
+    std::cout << "seller stock: " << what << '\n';
+    Check(ok, what);
+}
+
+// ---- AH28b: the seller's stock (AuctionImperfect.h) ----
+// The unsold reaction by its direction, with controls: impatience and a need of gold send more lots to a vendor and
+// money sense fewer; patience lists more the same again; money sense banks more, none where the bank has no room; the
+// relist limit reads every unsold step though the price reads fewer. Holders: a habit of money sense; a lot is kept
+// under the long memory and sold over it, the fuller the bank the less kept and the more sold; a stream of lots under
+// the memory never fills a bank (control: with the fill ignored it does). Lot sizes and the mark-up as habits within
+// their bounds
+void CheckSellerStock()
+{
+    auto const share = [](SellerTraits const& traits, double room, UnsoldChoice choice)
+    { return ShareOfBots([&](std::uint64_t bot) { return ChooseUnsold(SellerOf(bot, traits), room) == choice; }); };
+    double const hasty = share({-0.8}, 0.5, UnsoldChoice::Vendor);
+    double const calm = share({0.8}, 0.5, UnsoldChoice::Vendor);
+    double const broke = share({0.0, 0.0, 4.0f}, 0.5, UnsoldChoice::Vendor);
+    double const reserved = share({}, 0.5, UnsoldChoice::Vendor);
+    double const sensible = share({0.0, 0.8}, 0.5, UnsoldChoice::Vendor);
+    double const careless = share({0.0, -0.8}, 0.5, UnsoldChoice::Vendor);
+    StockShown(hasty > calm && broke > reserved && sensible < careless,
+               "unsold: to a vendor more often impatient (" + Percent(hasty) + " to " + Percent(calm) +
+                   "), short of gold (" + Percent(broke) + " to " + Percent(reserved) + "), less with money sense (" +
+                   Percent(sensible) + " to " + Percent(careless) + ")");
+    double const patientSame = share({0.8}, 0.5, UnsoldChoice::Same);
+    double const hastySame = share({-0.8}, 0.5, UnsoldChoice::Same);
+    StockShown(patientSame > hastySame, "unsold: the same again more often patient (" + Percent(patientSame) + " to " +
+                                            Percent(hastySame) + ")");
+    double const sensibleBank = share({0.0, 0.8}, 0.5, UnsoldChoice::Bank);
+    double const carelessBank = share({0.0, -0.8}, 0.5, UnsoldChoice::Bank);
+    StockShown(sensibleBank > carelessBank && share({0.0, 0.8}, 0.0, UnsoldChoice::Bank) == 0.0,
+               "unsold: to the bank more often with money sense (" + Percent(sensibleBank) + " to " +
+                   Percent(carelessBank) + "); control: no room, none");
+    StockShown(share({}, 0.5, UnsoldChoice::Lower) > 0.0 && share({}, 0.5, UnsoldChoice::Same) > 0.0 &&
+                   share({}, 0.5, UnsoldChoice::Bank) > 0.0 && share({}, 0.5, UnsoldChoice::Vendor) > 0.0,
+               "unsold: a neutral bot draws every reaction");
+    AuctionConfig const config;
+    AskResult listing;
+    listing.kind = AskResult::Kind::List;
+    StockShown(WithinRelistLimit(listing, config.RelistLimit + 1, config).kind == AskResult::Kind::Hold &&
+                   WithinRelistLimit(listing, config.RelistLimit, config).kind == AskResult::Kind::List &&
+                   PricedSteps(3, 1) == 2 && PricedSteps(1, 3) == 0,
+               "unsold: the price reads the steps not listed the same after, the relist limit all of them");
+
+    double const holdersSensible = ShareOfBots([](std::uint64_t bot) { return Holder(SellerOf(bot, {0.0, 0.8})); });
+    double const holdersNeutral = ShareOfBots([](std::uint64_t bot) { return Holder(SellerOf(bot, {})); });
+    double const holdersNone = ShareOfBots([](std::uint64_t bot) { return Holder(SellerOf(bot, {0.0, -1.0})); });
+    StockShown(holdersSensible > holdersNeutral && holdersNeutral > 0.0 && holdersNone == 0.0,
+               "holders: a habit of money sense (" + Percent(holdersSensible) + ", " + Percent(holdersNeutral) +
+                   "; none without money sense)");
+    StockShown(
+        KeepChance(0.9, 0) > KeepChance(0.95, 0) && KeepChance(0.95, 0) > 0.0 && KeepChance(1.0, 0) == 0.0 &&
+            KeepChance(0.9, 14) < KeepChance(0.9, 0) && KeepChance(0.5, BANK_SLOTS - 1) == 0.0,
+        "holders: a lot is kept under the long memory, the deeper the more, none at it, less the fuller the bank, "
+        "never into its last slot");
+    StockShown(
+        BankSellChance(1.1, 0) > BankSellChance(1.05, 0) && BankSellChance(1.05, 0) > 0.0 &&
+            BankSellChance(1.0, 0) == 0.0 && BankSellChance(0.9, 20) > BankSellChance(0.9, 5) &&
+            BankSellChance(0.5, BANK_SLOTS) == 1.0,
+        "holders: a banked lot is sold over the long memory, the higher the more, none at it on an empty bank, the "
+        "more the fuller the bank, every lot from a full one");
+    auto const stream = [](bool fill)
+    {
+        Seller seller = SellerOf(7, {0.0, 0.8});
+        seller.longPrice = 100;
+        seller.shortPrice = 85;
+        std::size_t banked = 0;
+        std::size_t most = 0;
+        for (std::uint64_t visit = 1; visit <= 400; ++visit)
+        {
+            seller.listing = visit * 7919;
+            std::size_t const read = fill ? banked : 0;
+            std::size_t out = 0;
+            for (std::size_t lot = 0; lot < banked; ++lot)
+            {
+                Seller one = seller;
+                one.listing ^= static_cast<std::uint64_t>(lot) << 24;
+                out += SellsFromBank(one, read) ? 1 : 0;
+            }
+            banked -= out;
+            banked += KeepsInBank(seller, fill ? banked : 0) ? 1 : 0;
+            most = std::max(most, banked);
+        }
+        return most;
+    };
+    std::size_t const bounded = stream(true);
+    std::size_t const unbounded = stream(false);
+    StockShown(bounded > 0 && bounded < BANK_SLOTS && unbounded > BANK_SLOTS,
+               "holders: lots offered under the memory at 400 visits fill a bank to " + std::to_string(bounded) +
+                   " of " + std::to_string(BANK_SLOTS) + " slots; control: the fill ignored, " +
+                   std::to_string(unbounded));
+
+    std::map<std::uint32_t, std::uint32_t> sizes;
+    bool single = true;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        ++sizes[LotUnits(bot, 3001, 10)];
+        single = single && LotUnits(bot, 3003, 1) == 1;
+    }
+    StockShown(sizes.size() == LOT_SHARES.size() && sizes.begin()->first >= 1 && single,
+               "lot sizes: bots list a good of ten in " + std::to_string(sizes.size()) + " sizes from " +
+                   std::to_string(sizes.begin()->first) + " to " + std::to_string(sizes.rbegin()->first) +
+                   "; one that comes alone stays alone");
+
+    std::uint64_t lowest = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t highest = 0;
+    std::uint32_t byProduct = 0;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        std::uint64_t const cost = MarkedUpCost(400, bot, 3004);
+        lowest = std::min(lowest, cost);
+        highest = std::max(highest, cost);
+        byProduct += cost != MarkedUpCost(400, bot, 3005) ? 1 : 0;
+    }
+    StockShown(lowest >= 480 && highest <= 640 && lowest < highest && byProduct > 0 && MadeKeepWorth(400, 3) == 1200,
+               "mark-up: a crafter's cost of materials of 400 lies at " + std::to_string(lowest) + " to " +
+                   std::to_string(highest) + ", by crafter and product; a made lot is worth its materials");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -3944,6 +4068,7 @@ int main(int argc, char** argv)
     CheckSellerTerms();
     SearchSellerFloor();
     CheckWayBack();
+    CheckSellerStock();
     SearchPricing();
     SearchChance();
     SearchBuying();

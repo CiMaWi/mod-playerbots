@@ -114,7 +114,7 @@ struct Lot
     std::uint32_t item{0};
     std::uint32_t units{0};
     std::uint32_t listed{0};      // times its holder listed it; each listing after the first pays a deposit again
-    std::uint64_t costToMake{0};  // per unit: what its maker's inputs and casts cost (AH.17); 0 none
+    std::uint64_t costToMake{0};  // per unit: what its maker's materials cost (AH.17; AH.32: no cast term); 0 none
 };
 
 // Demand that renews (an input): the bot keeps the line's units on hand and uses unitsPerHour of model time of what it
@@ -238,7 +238,8 @@ enum class Fault : std::uint8_t
     ExpirySkipped,       // the settlement leaves an unsold auction standing past its end
     KeptIgnored,         // the buy step's purse ignores what the market keeps
     RefusedLineDropped,  // the buy step drops a line the core refused for the visit instead of trying its next offer
-    SponsorShutOut       // the buy step leaves the sponsors' lines unbought (a buyer type shut out)
+    SponsorShutOut,      // the buy step leaves the sponsors' lines unbought (a buyer type shut out)
+    BankFillIgnored      // a holder's rules read an empty bank, so the bank's filling holds nothing back
 };
 
 enum class Invariant : std::uint8_t
@@ -333,6 +334,8 @@ struct ItemTally
     std::array<std::array<std::uint64_t, AuctionWords::REASON_COUNT>, WorldTravel::LEVEL_BAND_COUNT> bagSkips{};
     std::array<std::uint64_t, LISTING_STATE_COUNT> states{};  // listings by the state the ask read (AskResult::state)
     std::optional<AuctionRules::AskResult> first;             // the item's first listing's terms
+    std::map<std::uint32_t, std::uint64_t> sizes;             // listings by the lot's units
+    std::uint64_t lowestUnitAsk{std::numeric_limits<std::uint64_t>::max()};  // the lowest listing's buyout a unit
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -420,6 +423,13 @@ struct Result
     std::uint64_t longestListing{0};    // the longest listing's duration, model seconds
     std::uint64_t unitsCrafted{0};      // products the sale crafts made
     std::uint64_t reagentsUsed{0};      // reagent units the sale crafts used
+    // The seller's stock (AH28b): the reactions to unsold listings by AuctionRules::UnsoldChoice, the lots holders
+    // banked and took out, the most lots one bank held at once and the lots a full bank refused
+    std::array<std::uint64_t, AuctionRules::UNSOLD_CHOICE_COUNT> unsold{};
+    std::uint64_t banked{0};
+    std::uint64_t unbanked{0};
+    std::uint64_t bankMost{0};
+    std::uint64_t bankRefused{0};
 
     bool Clean() const
     {
@@ -597,6 +607,8 @@ private:
         double thoroughness{0.0};
         std::uint64_t drawId{0};                         // the bot in the belief draw's hash: the seed and the bot
         std::map<std::uint32_t, std::int64_t> lastStep;  // the way back (AH28): by item, its last unsold step
+        std::vector<Lot> bank;                           // a holder's banked stock (AH28b)
+        std::map<std::uint32_t, std::uint32_t> kept;     // by item, the unsold steps it chose to list the same after
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
         bool Resells() const { return type == BuyerType::Resale || type == BuyerType::Scripted; }
@@ -743,10 +755,48 @@ private:
         ++_result.lotsCome;
         _result.unitsCome += lot.units;
         Trace(bot, lot, now, "come");
+        if (_market.config.Imperfect.LotSizes)
+        {
+            Sized(bot, lot, now);
+            return;
+        }
         if (Stock(bot, lot, now))
             bot.stock.push_back(lot);
         else
             Vendor(bot, lot, now);
+    }
+
+    // Lots in the bot's sizes (AH28b): a lot that comes by is split into lots of the bot's units for the good
+    // (AuctionRules::LotUnits), and a part joins a lot of the item the bot carries unlisted until that one has them;
+    // each part is stock or a vendor's as any lot
+    void Sized(Bot& bot, Lot const& lot, std::int64_t now)
+    {
+        std::uint32_t const size = AuctionRules::LotUnits(bot.drawId, lot.item, lot.units);
+        for (std::uint32_t left = lot.units; left;)
+        {
+            Lot part = lot;
+            part.units = std::min(size, left);
+            left -= part.units;
+            if (!Stock(bot, part, now))
+            {
+                Vendor(bot, part, now);
+                continue;
+            }
+            auto const open = std::find_if(bot.stock.begin(), bot.stock.end(),
+                                           [&part, size](Lot const& held)
+                                           {
+                                               return held.item == part.item && !held.listed &&
+                                                      held.costToMake == part.costToMake && held.units < size;
+                                           });
+            if (open != bot.stock.end())
+            {
+                std::uint32_t const joined = std::min(size - open->units, part.units);
+                open->units += joined;
+                part.units -= joined;
+            }
+            if (part.units)
+                bot.stock.push_back(part);
+        }
     }
 
     // False while a shelf buy finds no shelf: it waits for the next round with one
@@ -910,7 +960,9 @@ private:
     // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
     // made lot's cost to make and the seller's belief draw. With the memories (AH26) the typical price is the bot's
-    // blend of the long and the short memory
+    // blend of the long and the short memory; with the unsold reaction (AH28b) the price reads the steps it did not
+    // choose to list the same after; with the mark-up (AH28b) a made lot's cost is the crafter's marked-up cost and
+    // the lot is worth its materials to it
     AuctionRules::AskInput AskOf(Bot const& bot, Lot const& lot, bool atAuctioneer, std::int64_t now) const
     {
         Goods const& goods = GoodsOf(lot.item);
@@ -933,12 +985,19 @@ private:
             in.shelf = entry ? &entry->offers : &_noOffers;
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
-        in.expiredSteps = StepsOf(bot, lot.item, now);
+        std::uint32_t const steps = StepsOf(bot, lot.item, now);
+        in.expiredSteps =
+            _market.config.Imperfect.Unsold ? AuctionRules::PricedSteps(steps, KeptOf(bot, lot.item)) : steps;
         in.quickSale = memory.quickSale;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
         in.itemClass = goods.classId;
         in.costToMake = lot.costToMake;
+        if (_market.config.Imperfect.MarkUp && lot.costToMake)
+        {
+            in.costToMake = AuctionRules::MarkedUpCost(lot.costToMake, bot.drawId, lot.item);
+            in.keepWorth = AuctionRules::MadeKeepWorth(lot.costToMake, in.count);
+        }
         in.beliefFactor = Draw(bot, now, lot.item, AuctionRules::DrawSide::Seller);
         return in;
     }
@@ -954,15 +1013,25 @@ private:
                                           : AuctionRules::RememberedSteps(steps, now - last->second, bot.drawId);
     }
 
-    // Before an unsold step (a hold or an expiry), with the way back: a forgotten item starts again at the first
+    // Before an unsold step (a hold or an expiry), with the way back: a forgotten item starts again at the first,
+    // and the steps it chose to list the same after (AH28b) start again with the memory's
     void Step(Bot& bot, std::uint32_t item, std::int64_t now)
     {
-        if (!_market.config.Imperfect.WayBack)
-            return;
-        if (bot.memory.Of(item).expiredSteps && !StepsOf(bot, item, now))
-            std::erase_if(bot.memory.items,
-                          [item](AuctionMemory::ItemMemory const& kept) { return kept.entry == item; });
-        bot.lastStep[item] = now;
+        if (_market.config.Imperfect.WayBack)
+        {
+            if (bot.memory.Of(item).expiredSteps && !StepsOf(bot, item, now))
+                std::erase_if(bot.memory.items,
+                              [item](AuctionMemory::ItemMemory const& kept) { return kept.entry == item; });
+            bot.lastStep[item] = now;
+        }
+        if (!bot.memory.Of(item).expiredSteps)
+            bot.kept.erase(item);
+    }
+
+    static std::uint32_t KeptOf(Bot const& bot, std::uint32_t item)
+    {
+        auto const found = bot.kept.find(item);
+        return found == bot.kept.end() ? 0 : found->second;
     }
 
     // What the seller's chances (AH27) read of the bot: its traits, its need of gold now and its two memories of the
@@ -986,9 +1055,13 @@ private:
     AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now) const
     {
         AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
-        if (!AuctionRules::SellerChances(_market.config.Imperfect))
-            return AuctionRules::Ask(in, _market.config);
-        return AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config);
+        AuctionRules::AskResult const ask =
+            AuctionRules::SellerChances(_market.config.Imperfect)
+                ? AuctionRules::SellerAsk(in, SellerOf(bot, lot.item, now), _market.config)
+                : AuctionRules::Ask(in, _market.config);
+        if (!_market.config.Imperfect.Unsold)
+            return ask;
+        return AuctionRules::WithinRelistLimit(ask, StepsOf(bot, lot.item, now), _market.config);
     }
 
     // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while listing it is worth more than what
@@ -999,6 +1072,8 @@ private:
         if (AuctionRules::IsWhiteGear(goods.classId, goods.quality, goods.inventoryType))
             return false;
         AuctionRules::AskInput const in = AskOf(bot, lot, false, now);
+        if (_market.config.Imperfect.Unsold)
+            return AuctionRules::StockWorthWithin(in, StepsOf(bot, lot.item, now), _market.config) > in.vendorPayout;
         return AuctionRules::StockWorth(in, _market.config) > in.vendorPayout;
     }
 
@@ -1070,22 +1145,28 @@ private:
 
     // AuctionVisit.cpp ListNext then BuyNext: each stock lot asked once, a hold with the ask's reason (the deposit
     // above the purse: budget) marks the entry's other lots tried (MarkEntryTried: one hold and one expiry step per
-    // entry and visit), then the buy list; afterwards the bags' plan
+    // entry and visit), then the buy list; afterwards the bags' plan. A holder (AH28b) first takes out the banked lots
+    // it sells now and may bank a lot it carried instead of listing it
     void Visit(std::uint32_t index, std::int64_t now)
     {
         Bot& bot = _bots[index];
         ++_result.visits;
         ++_result.bandVisits[bot.band];
         Craft(bot);
+        std::size_t const carried = bot.stock.size();
+        Unbank(bot, now);
         std::vector<Lot> remaining;
         std::vector<std::uint32_t> heldEntries;
-        for (Lot const& lot : bot.stock)
+        for (std::size_t at = 0; at < bot.stock.size(); ++at)
         {
+            Lot const& lot = bot.stock[at];
             if (std::find(heldEntries.begin(), heldEntries.end(), lot.item) != heldEntries.end())
             {
                 remaining.push_back(lot);
                 continue;
             }
+            if (at < carried && Bank(bot, lot, at, now))
+                continue;
             AuctionRules::AskResult const ask = AskAt(bot, lot, now);
             bool const lists = lot.units && ask.kind == AuctionRules::AskResult::Kind::List;
             if (!lists || bot.money < ask.deposit)
@@ -1103,6 +1184,87 @@ private:
         bot.stock = std::move(remaining);
         Buy(index, now);
         Away(bot, now);
+    }
+
+    // A holder's banked lots read the bank's lots, none with the fault
+    std::size_t BankedOf(Bot const& bot) const { return _fault == Fault::BankFillIgnored ? 0 : bot.bank.size(); }
+
+    // The seller of a lot of the visit: its listing key names the lot's place, so each lot draws once
+    AuctionRules::Seller LotSeller(Bot const& bot, std::uint32_t item, std::size_t at, std::int64_t now) const
+    {
+        AuctionRules::Seller seller = SellerOf(bot, item, now);
+        seller.listing ^= static_cast<std::uint64_t>(at) << 24;
+        return seller;
+    }
+
+    // A holder at the auctioneer takes out the banked lots it sells now (AuctionRules::SellsFromBank); they come after
+    // the lots it carried and are not banked again in the visit
+    void Unbank(Bot& bot, std::int64_t now)
+    {
+        if (!_market.config.Imperfect.Holders || bot.bank.empty())
+            return;
+        std::size_t const banked = BankedOf(bot);
+        std::vector<Lot> kept;
+        for (std::size_t at = 0; at < bot.bank.size(); ++at)
+        {
+            Lot const& lot = bot.bank[at];
+            if (AuctionRules::SellsFromBank(LotSeller(bot, lot.item, at, now), banked))
+            {
+                bot.stock.push_back(lot);
+                ++_result.unbanked;
+            }
+            else
+                kept.push_back(lot);
+        }
+        bot.bank = std::move(kept);
+    }
+
+    // A holder keeps a lot it carried in the bank instead of listing it (AuctionRules::KeepsInBank)
+    bool Bank(Bot& bot, Lot const& lot, std::size_t at, std::int64_t now)
+    {
+        if (!_market.config.Imperfect.Holders)
+            return false;
+        AuctionRules::Seller const seller = LotSeller(bot, lot.item, at, now);
+        return AuctionRules::Holder(seller) && AuctionRules::KeepsInBank(seller, BankedOf(bot)) && ToBank(bot, lot);
+    }
+
+    // The lot into the bank; a full bank takes none
+    bool ToBank(Bot& bot, Lot const& lot)
+    {
+        if (bot.bank.size() >= AuctionRules::BANK_SLOTS)
+        {
+            ++_result.bankRefused;
+            return false;
+        }
+        bot.bank.push_back(lot);
+        ++_result.banked;
+        _result.bankMost = std::max<std::uint64_t>(_result.bankMost, bot.bank.size());
+        return true;
+    }
+
+    // The reaction to an unsold listing (AH28b), drawn per listing (AuctionRules::ChooseUnsold): a step lower as the
+    // rule, the same again (its step counts for the relist limit only), a holder's bank or a vendor at once. True when
+    // the lot left the stock
+    bool Unsold(Bot& bot, Lot const& lot, std::uint32_t id, std::int64_t now)
+    {
+        if (!_market.config.Imperfect.Unsold)
+            return false;
+        AuctionRules::Seller seller = SellerOf(bot, lot.item, now);
+        seller.listing = id;
+        bool const holds = _market.config.Imperfect.Holders && AuctionRules::Holder(seller);
+        double const room = holds ? 1.0 - AuctionRules::BankFill(BankedOf(bot) + 1) : 0.0;
+        AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, room);
+        ++_result.unsold[Slot(choice)];
+        if (choice == AuctionRules::UnsoldChoice::Same)
+            ++bot.kept[lot.item];
+        if (choice == AuctionRules::UnsoldChoice::Bank)
+            return ToBank(bot, lot);
+        if (choice == AuctionRules::UnsoldChoice::Vendor)
+        {
+            Vendor(bot, lot, now);
+            return true;
+        }
+        return false;
     }
 
     // The sale crafts of a bot that holds reagents, before it lists: the products come to its stock
@@ -1180,6 +1342,8 @@ private:
         ++item.states[Slot(ask.state)];
         if (!item.first)
             item.first = ask;
+        ++item.sizes[lot.units];
+        item.lowestUnitAsk = std::min<std::uint64_t>(item.lowestUnitAsk, ask.ask / AuctionRules::Units(lot.units));
         ++LevelTally(now, lot.item).listings;
         tally.depositsPaid += ask.deposit;
         ++_result.bandListings[bot.band];
@@ -1429,7 +1593,7 @@ private:
     }
 
     // An unsold end: the house keeps the deposit, the lot goes back to the seller (the core mails it), the hooks
-    // record the expiry and remove it (AuctionVisit.cpp Expired)
+    // record the expiry and remove it (AuctionVisit.cpp Expired); with the unsold reaction (AH28b) the seller's choice
     void Expire(std::uint32_t id, std::int64_t now)
     {
         auto const found = _house.find(id);
@@ -1441,7 +1605,9 @@ private:
         Bot& seller = _bots[auction.seller];
         Step(seller, auction.facts.item, now);
         seller.memory.Expired(id, auction.facts.item);
-        seller.stock.push_back({auction.facts.item, auction.facts.count, auction.listed, auction.costToMake});
+        Lot const lot{auction.facts.item, auction.facts.count, auction.listed, auction.costToMake};
+        if (!Unsold(seller, lot, id, now))
+            seller.stock.push_back(lot);
         KindTally& tally = Tally(now, auction.facts.item);
         ++tally.expiries;
         tally.depositsLost += auction.deposit;
@@ -1597,6 +1763,8 @@ private:
             for (auto const& [item, units] : bot.reagents)
                 carried += units;
             for (Lot const& lot : bot.stock)
+                carried += lot.units;
+            for (Lot const& lot : bot.bank)
                 carried += lot.units;
         }
         std::uint64_t const held = purses + escrow + deposits + _feesKept + _result.spent;

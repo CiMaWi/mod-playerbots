@@ -93,7 +93,7 @@ struct Arm
 };
 
 // The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
-constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 10> IMPERFECTIONS{{
+constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 14> IMPERFECTIONS{{
     {"estimate", &AuctionImperfection::Estimate},
     {"memories", &AuctionImperfection::Memories},
     {"undercut", &AuctionImperfection::Undercut},
@@ -104,6 +104,10 @@ constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 1
     {"margin", &AuctionImperfection::Margin},
     {"length", &AuctionImperfection::Length},
     {"way-back", &AuctionImperfection::WayBack},
+    {"unsold", &AuctionImperfection::Unsold},
+    {"holders", &AuctionImperfection::Holders},
+    {"lot-sizes", &AuctionImperfection::LotSizes},
+    {"mark-up", &AuctionImperfection::MarkUp},
 }};
 
 inline bool AnyOn(AuctionImperfection const& imperfect)
@@ -903,18 +907,20 @@ inline MarketSim::Market CrafterMarket(std::shared_ptr<Recipes::RecipeIndex cons
     return market;
 }
 // ---- AH.17: a product nobody listed, its maker's first lots (PLAN 3.12) ----
-// A product with no reference value and no sale: a maker holds lots it made at a cost of its inputs and casts, flush
-// buyers want it. Under the queue rule the first listing's belief is that cost; under today's rule the evidence has
-// no price (every number [E])
+// A product with no reference value and no sale: a maker holds lots it made from materials of a known cost, buyers
+// want it (flush ones at a worth above that cost; `worth` sets it). Under the queue rule the first listing's belief is
+// that cost, with the mark-up (AH28b) the maker's marked-up cost; under today's rule the evidence has no price. With
+// `cheapUnit` another seller's lots of it stand at that unit buyout (every number [E])
 constexpr std::uint32_t PRODUCT = 3004;
-// [E] per unit: its inputs at their prices and a cast's other reagents (at 120 a lot is held: a 48 h deposit of 100 at
-// even odds asks a buyout of 137 or more)
+// [E] per unit: its materials at their prices, no cast term (AH.32; at 120 a lot is held: a 48 h deposit of 100 at even
+// odds asks a buyout of 137 or more)
 constexpr std::uint64_t PRODUCT_COST = 400;
 constexpr std::uint32_t PRODUCT_LOTS = 8;      // [E] the maker's first lots, one unit each
 constexpr std::uint32_t PRODUCT_WORTH = 1200;  // [E] a buyer's worth per unit
 constexpr double PRODUCT_HOURS = 96.0;
 
-inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed)
+inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, std::uint32_t worth = PRODUCT_WORTH,
+                                            std::uint32_t cheapUnit = 0)
 {
     MarketSim::Market market;
     market.seed = seed;
@@ -937,10 +943,16 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed)
     for (std::uint32_t lot = 0; lot < PRODUCT_LOTS; ++lot)
         maker.stock.push_back({PRODUCT, 1, 0, PRODUCT_COST});
     market.bots.push_back(maker);
+    if (cheapUnit)
+    {
+        market.bots.push_back(BotOf(MarketSim::BuyerType::Plain, SELLER_BAND, SELLER_MONEY, 0));
+        for (std::uint32_t lot = 0; lot < PRODUCT_LOTS; ++lot)
+            market.planted.push_back({1, {PRODUCT, 1}, cheapUnit, 48});
+    }
     for (std::uint32_t buyer = 0; buyer < BUYERS / 2; ++buyer)
     {
         MarketSim::BotSetup bot = BotOf(MarketSim::BuyerType::Plain, BUYER_BAND, FLUSH_MONEY, RESERVE);
-        bot.lines.push_back(AuctionRules::UseLine(PRODUCT, 1, PRODUCT_WORTH, 0, 30, {}));
+        bot.lines.push_back(AuctionRules::UseLine(PRODUCT, 1, worth, 0, 30, {}));
         bot.greed = -1.0 + 2.0 * static_cast<double>(buyer) / static_cast<double>(BUYERS / 2 - 1);
         market.bots.push_back(bot);
     }

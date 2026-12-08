@@ -8,7 +8,9 @@
 #define _PLAYERBOT_AUCTIONIMPERFECT_H
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 #include "AuctionBuyList.h"
@@ -445,6 +447,161 @@ inline std::int64_t ForgetSeconds(std::uint64_t bot)
 inline std::uint32_t RememberedSteps(std::uint32_t steps, std::int64_t sinceLastStep, std::uint64_t bot)
 {
     return sinceLastStep >= ForgetSeconds(bot) ? 0 : steps;
+}
+
+// ---- the seller's stock (AH28, AH.32) ----
+constexpr double UNSOLD_VENDOR = 0.3;  // [E] the chance an unsold lot goes to a vendor: by full impatience, as much
+                                       // again by a full need of gold, none by full money sense
+constexpr double UNSOLD_SAME = 0.4;    // [E] the chance it is listed again without the step down: by full patience
+constexpr double UNSOLD_BANK = 0.4;    // [E] the chance a holder banks it: by full money sense, while the bank has room
+constexpr double HOLDER_SHARE = 0.3;   // [E] the bots that keep stock in the bank, at neutral money sense
+constexpr std::size_t BANK_SLOTS = 28;  // [E] the bank slots a holder gives its stock: a bank's own slots
+constexpr double HOLD_SPAN = 0.1;       // [E] the price's distance under (over) the long memory at which a holder keeps
+                                        // (sells) every lot it can
+constexpr double BANK_SELL_POWER = 2.0;  // [E] how a full bank's willingness grows: the filled share to this power
+constexpr std::array<double, 4> LOT_SHARES = {0.2, 0.5, 1.0, 2.0};  // [E] the lot sizes of the habits, over the
+                                                                    // units a good comes by in
+constexpr double MARKUP_LEAST = 0.2;  // [E] a crafter's mark-up over the materials' cost, between the least
+constexpr double MARKUP_MOST = 0.6;   // [E] and the most
+
+constexpr std::uint64_t SALT_UNSOLD = 0x7A43000000000000ull;
+constexpr std::uint64_t SALT_HOLDER = 0xD16E000000000000ull;
+constexpr std::uint64_t SALT_BANK_KEEP = 0x35F9000000000000ull;
+constexpr std::uint64_t SALT_BANK_SELL = 0x8C27000000000000ull;
+constexpr std::uint64_t SALT_LOT_SIZE = 0x4B90000000000000ull;
+constexpr std::uint64_t SALT_MARKUP = 0xE6D5000000000000ull;
+
+enum class UnsoldChoice : std::uint8_t
+{
+    Lower,  // the rule's: listed again a step lower
+    Same,   // listed again without the step down
+    Bank,   // kept in the bank (a holder's)
+    Vendor  // sold to a vendor at once
+};
+constexpr std::size_t UNSOLD_CHOICE_COUNT = 4;
+
+// The reaction to an unsold listing (AH.32, idea 8), one draw per listing: to a vendor by impatience and the need of
+// gold, held back by money sense; else listed again without the step down by patience; else to the bank by money
+// sense, as far as the bank has room (`room` its free share with the lot in it; 0 no bank); else a step lower. The
+// relist limit stays the bound: every unsold listing is a step of the bot's memory whatever it chose
+inline UnsoldChoice ChooseUnsold(Seller const& seller, double room)
+{
+    double const draw = DrawShare(seller.bot, SALT_UNSOLD ^ seller.listing);
+    double const vendor =
+        std::clamp(UNSOLD_VENDOR * (TraitShare(-seller.patience) + std::max(GoldNeed(seller.weight), 0.0)) *
+                       (1.0 - MoneySense(seller)),
+                   0.0, 1.0);
+    if (draw < vendor)
+        return UnsoldChoice::Vendor;
+    double const same = vendor + (1.0 - vendor) * UNSOLD_SAME * TraitShare(seller.patience);
+    if (draw < same)
+        return UnsoldChoice::Same;
+    if (draw < same + (1.0 - same) * UNSOLD_BANK * MoneySense(seller) * std::clamp(room, 0.0, 1.0))
+        return UnsoldChoice::Bank;
+    return UnsoldChoice::Lower;
+}
+
+// The unsold steps a lot's price reads: the bot's steps less those after which it chose to list the same again
+// (`kept`). The relist limit reads all of them (WithinRelistLimit)
+inline std::uint32_t PricedSteps(std::uint32_t steps, std::uint32_t kept) { return steps - std::min(kept, steps); }
+
+// The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold)
+inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, AuctionConfig const& config)
+{
+    if (result.kind == AskResult::Kind::List && steps > config.RelistLimit)
+    {
+        result.kind = AskResult::Kind::Hold;
+        result.reason = AuctionWords::Reason::Expired;
+    }
+    return result;
+}
+
+// What a lot is worth as stock under the relist limit over all the unsold steps: nothing past it
+inline std::uint32_t StockWorthWithin(AskInput const& in, std::uint32_t steps, AuctionConfig const& config)
+{
+    return steps > config.RelistLimit ? 0 : StockWorth(in, config);
+}
+
+// A bot that keeps stock in its bank (AH.32, idea 7), a habit: none without money sense, twice the share at full
+inline bool Holder(Seller const& seller)
+{
+    return DrawShare(seller.bot, SALT_HOLDER) < 2.0 * HOLDER_SHARE * MoneySense(seller);
+}
+
+// The price now against the bot's long memory: its short memory over its long one; 1 without both
+inline double PriceToMemory(Seller const& seller)
+{
+    if (!seller.longPrice || !seller.shortPrice)
+        return 1.0;
+    return static_cast<double>(seller.shortPrice) / static_cast<double>(seller.longPrice);
+}
+
+// The bank's filled share with `lots` lots in it, one slot each
+inline double BankFill(std::size_t lots)
+{
+    return std::min(static_cast<double>(lots) / static_cast<double>(BANK_SLOTS), 1.0);
+}
+
+// The chance a holder keeps a lot in the bank instead of listing it: where the price lies under its long memory, the
+// more the deeper, and the less the fuller the bank would be with it: never into the last slot, so stock never fills a
+// bank
+inline double KeepChance(double toMemory, std::size_t banked)
+{
+    double const below = std::clamp((1.0 - toMemory) / HOLD_SPAN, 0.0, 1.0);
+    return below * (1.0 - BankFill(banked + 1));
+}
+
+// The chance a holder takes a banked lot out to list: where the price lies over its long memory, the more the higher;
+// at any price the more willing the fuller the bank
+inline double BankSellChance(double toMemory, std::size_t banked)
+{
+    double const above = std::clamp((toMemory - 1.0) / HOLD_SPAN, 0.0, 1.0);
+    return above + (1.0 - above) * std::pow(BankFill(banked), BANK_SELL_POWER);
+}
+
+// A holder's draws per lot of a visit (the glue's listing key names the lot): keep it in the bank, take it out
+inline bool KeepsInBank(Seller const& seller, std::size_t banked)
+{
+    return DrawShare(seller.bot, SALT_BANK_KEEP ^ seller.listing) < KeepChance(PriceToMemory(seller), banked);
+}
+
+inline bool SellsFromBank(Seller const& seller, std::size_t banked)
+{
+    return DrawShare(seller.bot, SALT_BANK_SELL ^ seller.listing) < BankSellChance(PriceToMemory(seller), banked);
+}
+
+// A bot's habit (AH.32, idea 9): the units of its lots of a good, a share of the units the good comes by in, at least
+// one. A good that comes by one at a time does not stack
+inline std::uint32_t LotUnits(std::uint64_t bot, std::uint32_t item, std::uint32_t units)
+{
+    if (units <= 1)
+        return units;
+    auto const at = static_cast<std::size_t>(DrawShare(bot, SALT_LOT_SIZE ^ item) * LOT_SHARES.size());
+    double const share = LOT_SHARES[std::min(at, LOT_SHARES.size() - 1)];
+    return std::max<std::uint32_t>(static_cast<std::uint32_t>(std::lround(static_cast<double>(units) * share)), 1);
+}
+
+// A crafter's mark-up on a product (AH.32), a habit per crafter and product: the time to gather or buy the materials,
+// to craft what it does not use and to list it, which nothing measures; no cast-time term
+inline double MarkUp(std::uint64_t bot, std::uint32_t item)
+{
+    return MARKUP_LEAST + (MARKUP_MOST - MARKUP_LEAST) * DrawShare(bot, SALT_MARKUP ^ item);
+}
+
+// A unit's cost to its crafter: the materials' cost raised by its mark-up. The first ask's belief where the house has
+// no price, and the least price the crafter makes the product for; unsold it steps down as any lot
+inline std::uint64_t MarkedUpCost(std::uint64_t materials, std::uint64_t bot, std::uint32_t item)
+{
+    double const cost = std::ceil(static_cast<double>(materials) * (1.0 + MarkUp(bot, item)));
+    return cost >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(cost);
+}
+
+// A made lot is worth its materials' cost to its crafter, who could have sold them: undrawn, so no listing of it lies
+// under that cost and no draw moves its floor (R11)
+inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
+{
+    double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
+    return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
 }
 }  // namespace AuctionRules
 

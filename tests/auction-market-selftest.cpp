@@ -2335,28 +2335,157 @@ void CheckWayBack()
                                         std::to_string(without) + ")");
 }
 
+// A seller stock check with its numbers in the output
+void StockShown(bool ok, std::string const& what)
+{
+    std::cout << "seller stock: " << what << '\n';
+    Check(ok, what);
+}
+
+// The seller's stock (AH28b), each element with its control
+// - the unsold reaction: lots are lowered, listed the same again, banked by holders and taken to a vendor; with the
+//   switch off nothing of it is counted
+// - holders: in every seed of the four markets a holder's bank stays under its slots and no full bank refuses a lot,
+//   lots are banked and taken out again; with the fill ignored (a fault) a bank fills
+// - lot sizes: the material is listed in several sizes and every unit is kept (invariant items); off, in one
+// - the mark-up: a product is first listed above its materials' cost in every seed and, where another seller's lots
+//   stand under that cost and buyers pay no more, never under it; without the mark-up it is first listed at that
+//   cost and there under it
+void CheckSellerStock()
+{
+    using namespace MarketStates;
+    using AuctionRules::UnsoldChoice;
+    static constexpr std::array<std::string_view, 4> MARKETS = {"balanced-flush", "balanced-poor", "glut-flush",
+                                                                "scarce-flush"};
+    Arm stock = PROPOSAL;
+    stock.imperfect.Unsold = true;
+    stock.imperfect.Holders = true;
+    Result const reacted = Sim(StateOf("glut-flush", 1, stock)).Run();
+    CheckClean(reacted, "unsold and holders, glut-flush");
+    Result const plain = Sim(StateOf("glut-flush", 1, PROPOSAL)).Run();
+    auto const choices = [](Result const& result)
+    {
+        std::string words;
+        for (UnsoldChoice const choice :
+             {UnsoldChoice::Lower, UnsoldChoice::Same, UnsoldChoice::Bank, UnsoldChoice::Vendor})
+            words += (words.empty() ? "" : ", ") + std::to_string(result.unsold[Slot(choice)]);
+        return words + " lowered, the same, banked, vendored";
+    };
+    StockShown(
+        std::all_of(reacted.unsold.begin(), reacted.unsold.end(), [](std::uint64_t count) { return count > 0; }) &&
+            std::all_of(plain.unsold.begin(), plain.unsold.end(), [](std::uint64_t count) { return count == 0; }),
+        "unsold: every reaction is drawn (" + choices(reacted) + "); control: off, none (" + choices(plain) + ")");
+    Arm holders = PROPOSAL;
+    holders.imperfect.Holders = true;
+    std::uint64_t most = 0;
+    std::uint64_t refused = 0;
+    std::uint64_t banked = 0;
+    std::uint64_t unbanked = 0;
+    std::uint64_t faultMost = 0;
+    std::uint64_t faultRefused = 0;
+    std::uint64_t offBanked = 0;
+    for (std::string_view const state : MARKETS)
+        for (std::uint32_t const seed : SEEDS)
+        {
+            Result const held = Sim(StateOf(state, seed, holders)).Run();
+            CheckClean(held, "holders, " + std::string(state) + " seed " + std::to_string(seed));
+            most = std::max(most, held.bankMost);
+            refused += held.bankRefused;
+            banked += held.banked;
+            unbanked += held.unbanked;
+            Result const filled = Sim(StateOf(state, seed, holders), MarketSim::Fault::BankFillIgnored).Run();
+            faultMost = std::max(faultMost, filled.bankMost);
+            faultRefused += filled.bankRefused;
+        }
+    offBanked = plain.banked;
+    StockShown(most < AuctionRules::BANK_SLOTS && refused == 0 && banked > 0 && unbanked > 0 && offBanked == 0,
+               "holders: a bank holds at most " + std::to_string(most) + " lots of " +
+                   std::to_string(AuctionRules::BANK_SLOTS) + " in every seed of four markets, " +
+                   std::to_string(refused) + " refused; " + std::to_string(banked) + " lots banked, " +
+                   std::to_string(unbanked) + " taken out; control: off, " + std::to_string(offBanked) + " banked");
+    StockShown(faultMost == AuctionRules::BANK_SLOTS && faultRefused > 0,
+               "holders: control: with the fill ignored a bank fills (" + std::to_string(faultMost) + " lots, " +
+                   std::to_string(faultRefused) + " refused)");
+    auto const sizes = [](Result const& result)
+    {
+        auto const found = result.items.find(MATERIAL);
+        return found == result.items.end() ? std::size_t{0} : found->second.sizes.size();
+    };
+    Arm sized = PROPOSAL;
+    sized.imperfect.LotSizes = true;
+    Result const varied = Sim(StateOf("balanced-flush", 1, sized)).Run();
+    CheckClean(varied, "lot sizes, balanced-flush");
+    Result const even = Sim(StateOf("balanced-flush", 1, PROPOSAL)).Run();
+    StockShown(sizes(varied) >= 3 && sizes(even) == 1, "lot sizes: the material is listed in " +
+                                                           std::to_string(sizes(varied)) + " sizes; control: off, in " +
+                                                           std::to_string(sizes(even)));
+    Arm marked = PROPOSAL;
+    marked.imperfect.MarkUp = true;
+    Arm undrawn = PROPOSAL;
+    undrawn.drawPercent = 0;
+    constexpr std::uint32_t CHEAP_WORTH = static_cast<std::uint32_t>(PRODUCT_COST * 3 / 4);  // [E] under the cost
+    constexpr std::uint32_t CHEAP_UNIT = static_cast<std::uint32_t>(PRODUCT_COST * 5 / 8);   // [E] and the lots there
+    std::uint32_t above = 0;
+    std::uint32_t never = 0;
+    std::map<std::uint64_t, std::uint32_t> firstAsks;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        Result const first = Sim(FirstProductMarket(marked, seed)).Run();
+        CheckClean(first, "mark-up, seed " + std::to_string(seed));
+        auto const item = first.items.find(PRODUCT);
+        if (item != first.items.end() && item->second.first && item->second.first->startBid > PRODUCT_COST &&
+            item->second.first->ask > PRODUCT_COST)
+        {
+            ++above;
+            ++firstAsks[item->second.first->ask];
+        }
+        Result const cheap = Sim(FirstProductMarket(marked, seed, CHEAP_WORTH, CHEAP_UNIT)).Run();
+        CheckClean(cheap, "mark-up, cheaper lots, seed " + std::to_string(seed));
+        auto const lowest = cheap.items.find(PRODUCT);
+        if (lowest == cheap.items.end() || lowest->second.lowestUnitAsk >= PRODUCT_COST)
+            ++never;
+    }
+    Result const atCost = Sim(FirstProductMarket(undrawn, 1)).Run();
+    Result const underCost = Sim(FirstProductMarket(PROPOSAL, 1, CHEAP_WORTH, CHEAP_UNIT)).Run();
+    auto const costItem = atCost.items.find(PRODUCT);
+    auto const underItem = underCost.items.find(PRODUCT);
+    StockShown(above == SEEDS.size() && firstAsks.size() > 1,
+               "mark-up: a product is first listed above its materials' cost in " + std::to_string(above) + " of " +
+                   std::to_string(SEEDS.size()) + " seeds, at " + std::to_string(firstAsks.size()) + " first asks");
+    StockShown(never == SEEDS.size(),
+               "mark-up: beside cheaper lots a product is never listed under its materials' cost (" +
+                   std::to_string(never) + " of " + std::to_string(SEEDS.size()) + " seeds)");
+    StockShown(
+        costItem != atCost.items.end() && costItem->second.first && costItem->second.first->startBid == PRODUCT_COST &&
+            underItem != underCost.items.end() && underItem->second.lowestUnitAsk < PRODUCT_COST,
+        "mark-up: control: off, the first start bid is the cost and beside cheaper lots it is listed under it (" +
+            (underItem != underCost.items.end() ? std::to_string(underItem->second.lowestUnitAsk) : "none") + ")");
+}
+
 // Each imperfect actors' switch (AH26 on) reaches the market alone: the proposal's balanced market trades with the
 // switch on, the same seed gives the same run, and in one of the seeds it is another run than without it (a habit of
-// a minority can miss all ten sellers of a seed)
+// a minority can miss all ten sellers of a seed). The mark-up acts on made lots alone: its market is the product's
 void CheckImperfectMarket()
 {
     using namespace MarketStates;
     for (auto const& [name, on] : IMPERFECTIONS)
     {
         std::string const word(name);
+        bool const made = on == &AuctionImperfection::MarkUp;
+        auto const marketOf = [made](std::uint32_t seed, Arm const& arm)
+        { return made ? FirstProductMarket(arm, seed) : StateOf("balanced-flush", seed, arm); };
         Arm arm = PROPOSAL;
         arm.imperfect.*on = true;
-        MarketSim::Market const market = StateOf("balanced-flush", 1, arm);
+        MarketSim::Market const market = marketOf(1, arm);
         Result const first = Sim(market).Run();
-        CheckClean(first, word + ", balanced-flush");
+        CheckClean(first, word + (made ? ", a product nobody listed" : ", balanced-flush"));
         Check(first.Total().sales > 0 && Digest(first) == Digest(Sim(market).Run()),
               word + ": the market trades and the same seed gives the same run");
         std::uint32_t reached = 0;
         for (std::uint32_t const seed : SEEDS)
         {
-            std::uint64_t const with =
-                seed == SEEDS.front() ? Digest(first) : Digest(Sim(StateOf("balanced-flush", seed, arm)).Run());
-            if (with != Digest(Sim(StateOf("balanced-flush", seed, PROPOSAL)).Run()))
+            std::uint64_t const with = seed == SEEDS.front() ? Digest(first) : Digest(Sim(marketOf(seed, arm)).Run());
+            if (with != Digest(Sim(marketOf(seed, PROPOSAL)).Run()))
             {
                 reached = seed;
                 break;
@@ -2886,6 +3015,7 @@ int main(int argc, char** argv)
         CheckProposal();
         CheckImperfectMarket();
         CheckWayBack();
+        CheckSellerStock();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);
