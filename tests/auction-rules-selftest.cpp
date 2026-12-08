@@ -3800,13 +3800,68 @@ void CheckSellerTerms()
           "length: control: off, every impatient, broke bot lists for the state's 24 h (caught)");
 }
 
-// The floor search: random lots, shelves, bots and switches; no listed drawn ask lies under its floor
+// AH.36: a drawn price is never raised to its floor. Planted (AH30b's trace): a gear piece behind five lots that do not
+// sell within its listing; a seller whose drawn price stands above them decides as the rule does (holds the piece or
+// lists at the rule's ask). Control: there the terms at the drawn price have a floor far above the belief, and a price
+// raised to it would list, so the case reaches what the raise listed
+void CheckDrawnNotRaised()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    config.Imperfect.Undercut = true;
+    config.Imperfect.NonReaders = true;
+    AskInput piece = Lot(1, 1500);
+    piece.itemClass = ITEM_CLASS_ARMOR;
+    piece.typical.unitPrice = 6000;
+    piece.typical.sample = 5;
+    piece.kindRecord = KindAtRate(0.02, config);
+    std::vector<AuctionIndex::OfferLine> lots;
+    for (std::uint32_t id = 1; id <= 5; ++id)
+        lots.push_back(StandingLot(id, 1, 5000));
+    AuctionIndex::CurrentOffers const shelf = ShelfOf(lots);
+    piece.shelf = &shelf;
+    QueueView const view = ViewQueue(piece, config);
+    AskResult const rule = QueueAsk(piece, config);
+    std::uint64_t above = 0;
+    std::uint64_t astray = 0;
+    std::uint64_t raisedLists = 0;
+    std::uint64_t lowestFloor = NEVER_LISTS;
+    for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
+    {
+        Seller const seller = SellerOf(bot, {0.8, 0.0, 0.1f});
+        std::uint64_t const drawn = DrawnAsk(piece, seller, config, view);
+        if (drawn <= 5000)
+            continue;
+        ++above;
+        AskResult const terms = QueueTerms(piece, config, view, drawn, view.hours);
+        lowestFloor = std::min(lowestFloor, terms.floor);
+        if (terms.floor != NEVER_LISTS)
+            raisedLists +=
+                QueueTerms(piece, config, view, terms.floor, view.hours).kind == AskResult::Kind::List ? 1 : 0;
+        astray += Equal(SellerAsk(piece, seller, config), rule) ? 0 : 1;
+    }
+    std::cout << "drawn not raised: " << above << " of " << SELLERS << " bots draw above the five lots; the rule "
+              << (rule.kind == AskResult::Kind::List ? "lists at " + std::to_string(rule.ask) : std::string("holds"))
+              << " (floor " << rule.floor << "); the drawn price's lowest floor " << lowestFloor
+              << " against the belief " << view.belief << "; raised, " << raisedLists << " would list\n";
+    Check(above > 0 && astray == 0,
+          "seller: a drawn price behind lots that do not sell in time is not raised: " + std::to_string(above) +
+              " bots above the five lots decide as the rule (" +
+              (rule.kind == AskResult::Kind::List ? "lists at " + std::to_string(rule.ask) : std::string("holds")) +
+              "), " + std::to_string(astray) + " astray");
+    Check(lowestFloor != NEVER_LISTS && lowestFloor > 10 * view.belief && raisedLists == above,
+          "seller: control: there the drawn price's floor is far above the belief (" + std::to_string(lowestFloor) +
+              " to " + std::to_string(view.belief) + ") and a price raised to it lists (caught)");
+}
+
+// The floor search: random lots, shelves, bots and switches; no drawn price is raised: every listed ask is the drawn
+// price (at the drawn or the state's length) or the rule's ask, and none lies under its floor
 void SearchSellerFloor()
 {
     std::uint64_t asks = 0;
     std::uint64_t listed = 0;
     std::uint64_t drawnUnder = 0;
-    std::uint64_t raised = 0;
+    std::uint64_t notDrawn = 0;
     std::uint64_t ruled = 0;
     std::uint64_t underFloor = 0;
     std::uint64_t badStart = 0;
@@ -3865,10 +3920,13 @@ void SearchSellerFloor()
             seller.longPrice = typical;
             seller.shortPrice = static_cast<std::uint32_t>(typical * dice.Real(0.7, 1.6));
             QueueView view = ViewQueue(in, config);
+            QueueView const stateView = view;
             std::uint32_t const stateHours = view.hours;
             if (config.Imperfect.Length)
                 view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
             AskResult const drawn = QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
+            AskResult const drawnAtState =
+                QueueTerms(in, config, stateView, DrawnAsk(in, seller, config, stateView), stateHours);
             AskResult const result = SellerAsk(in, seller, config);
             bool const under = drawn.floor == NEVER_LISTS || drawn.ask < drawn.floor;
             ++asks;
@@ -3885,20 +3943,25 @@ void SearchSellerFloor()
                 result.startBid < std::max<std::uint64_t>(result.floor, 1) || result.startBid > result.ask ? 1 : 0;
             reserved += config.Imperfect.Reserve && result.startBid < std::min(view.belief, result.ask) ? 1 : 0;
             lengthened += result.hours != stateHours ? 1 : 0;
-            if (under)
-                ++(result.ask == drawn.floor ? raised : ruled);
+            bool const asDrawn = (result.hours == view.hours && result.ask == drawn.ask) ||
+                                 (result.hours == stateHours && result.ask == drawnAtState.ask);
+            bool const asRule = result.hours == stateHours && result.ask == QueueAsk(in, config).ask;
+            notDrawn += asDrawn || asRule ? 0 : 1;
+            ruled += under ? 1 : 0;
         }
     }
     std::cout << "seller floor search: " << asks << " asks, " << listed << " listed; drawn under the floor "
-              << drawnUnder << ", listed raised to it " << raised << ", at the rule's ask " << ruled
+              << drawnUnder << ", of them listed at the state's length or the rule's ask " << ruled
               << "; start bids under the belief (reserve) " << reserved << ", lengths not the state's " << lengthened
-              << "; counterexamples: under the floor " << underFloor << ", start bid " << badStart << ", floor moved "
-              << moved << ", length " << badHours << ", held where the rule lists " << heldRuleLists << '\n';
-    Check(underFloor == 0 && badStart == 0 && moved == 0 && badHours == 0 && heldRuleLists == 0 && listed > asks / 4,
-          "seller: no drawn ask lists under its floor, every start bid within the floor and the ask, every floor the "
-          "rule's at the price and length listed, every length the state's or the drawn one, no lot held that the "
-          "rule lists");
-    Check(drawnUnder > 0 && raised > 0 && reserved > 0 && lengthened > 0,
+              << "; counterexamples: under the floor " << underFloor << ", neither the drawn nor the rule's ask "
+              << notDrawn << ", start bid " << badStart << ", floor moved " << moved << ", length " << badHours
+              << ", held where the rule lists " << heldRuleLists << '\n';
+    Check(underFloor == 0 && notDrawn == 0 && badStart == 0 && moved == 0 && badHours == 0 && heldRuleLists == 0 &&
+              listed > asks / 4,
+          "seller: no drawn price raised: every listed ask the drawn price (at the drawn or the state's length) or the "
+          "rule's ask, none under its floor, every start bid within the floor and the ask, every floor the rule's at "
+          "the price and length listed, every length the state's or the drawn one, no lot held that the rule lists");
+    Check(drawnUnder > 0 && reserved > 0 && lengthened > 0,
           "seller: control: drawn prices fall under the floor before it is read, reserves under the belief and "
           "lengths off the state's are drawn (caught)");
 }
@@ -4204,6 +4267,7 @@ int main(int argc, char** argv)
     CheckMemories();
     CheckSellerChances();
     CheckSellerTerms();
+    CheckDrawnNotRaised();
     SearchSellerFloor();
     CheckWayBack();
     CheckSellerStock();

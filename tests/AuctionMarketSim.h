@@ -1117,8 +1117,9 @@ private:
         return AuctionRules::StockWorth(in, _market.config) > in.vendorPayout;
     }
 
-    // AH28's trace line of a lot's decision: the seller's memory, the evidence, the queue rule's view away, what
-    // stock is worth, the terms away and at the auctioneer (kind 0 lists; reason AuctionWords::Reason's order)
+    // AH28's trace line of a lot's decision (it comes, goes to a vendor, is held, or is listed from stock at a visit):
+    // the seller's memory, the evidence, the queue rule's view away, what stock is worth, the terms away and at the
+    // auctioneer (kind 0 lists; reason AuctionWords::Reason's order)
     void Trace(Bot const& bot, Lot const& lot, std::int64_t now, std::string_view where) const
     {
         if (!_market.trace || now / HOUR_SECONDS != _market.traceHour)
@@ -1219,6 +1220,7 @@ private:
                 remaining.push_back(lot);
                 continue;
             }
+            Trace(bot, lot, now, "listed");
             List(index, lot, ask, now);
         }
         bot.stock = std::move(remaining);

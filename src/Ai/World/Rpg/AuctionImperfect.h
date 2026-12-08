@@ -385,20 +385,19 @@ inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionC
 
 inline bool AtOrOverFloor(AskResult const& result) { return result.floor != NEVER_LISTS && result.ask >= result.floor; }
 
-// The queue rule's terms at the view's length and the drawn price; a drawn price (a price switch on) under its floor
-// raised to the floor. An undrawn price under the floor stays there, as the rule's
+// The queue rule's terms at the view's length and the drawn price as it is. A drawn price under its floor is never
+// raised to it (AH.36): behind lots that do not sell before the listing ends its chance is near zero and the floor
+// at that chance far above what the item fetches, so a raised price would stand as the cheapest ask while nothing sells
 inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionConfig const& config,
                             QueueView const& view)
 {
-    AskResult const drawn = QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
-    if (!PriceChances(config.Imperfect) || drawn.floor == NEVER_LISTS || drawn.ask >= drawn.floor)
-        return drawn;
-    return QueueTerms(in, config, view, drawn.floor, view.hours);
+    return QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
 }
 
 // The seller's ask: the queue rule's terms at the drawn length and price, the chance and floor at both. Where that
-// does not list, the state's length; where that does not either, the rule's ask. So no draw lists under a floor or
-// moves one (R11), and a drawn length never holds a lot the state's length lists. The start bid then: the reserve, else
+// does not list, the state's length; where that does not either, the rule's terms (its ask, or the lot held). So every
+// listed ask is the drawn price or the rule's, no draw lists under a floor or moves one (R11), and a drawn length never
+// holds a lot the state's length lists. The start bid then: the reserve, else
 // the drawn margin under the buyout, else the rule's. Away from the auctioneer there is no shelf to read (R1) and with
 // the switches off nothing is drawn: Ask's, so a lot is judged stock and listed by one rule; the start bid and the
 // margin do not change what a listing is worth (the deposit does not read the start bid)
