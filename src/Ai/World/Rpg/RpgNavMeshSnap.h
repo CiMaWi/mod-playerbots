@@ -137,16 +137,52 @@ inline bool HoldsFloor(Map* map, float x, float y, float z, float across, float 
     return count > 0;
 }
 
+// An object's floor over its base (pathing PA161d, StandRules::LiftOf): the bots' floor heights at its place (within
+// OBJECT_FLOOR_ACROSS_YARDS across, from its base up to FLOOR_DEPTH_YARDS over it). One small query per stand pick;
+// the map's query, so the thread rule of Nearest holds
+inline float ObjectLift(Map* map, StandRules::Target const& target)
+{
+    if (!map)
+        return 0.0f;
+    MMapData& mmap = map->GetMapCollisionData().GetMMapData();
+    dtNavMeshQuery const* query = mmap.GetNavMeshQuery();
+    if (!mmap.GetNavMesh() || !query)
+        return 0.0f;
+    float const half = StandRules::FLOOR_DEPTH_YARDS * 0.5f;
+    float const centre[3] = {target.y, target.z + half, target.x};
+    float const extents[3] = {StandRules::OBJECT_FLOOR_ACROSS_YARDS, half, StandRules::OBJECT_FLOOR_ACROSS_YARDS};
+    dtQueryFilter filter;
+    filter.setIncludeFlags(NAV_GROUND | NAV_WATER);
+    filter.setExcludeFlags(TravelWalk::BOT_EXCLUDE_FLAGS);
+    constexpr int MOST = 16;
+    dtPolyRef polys[MOST];
+    int count = 0;
+    if (dtStatusFailed(query->queryPolygons(centre, extents, &filter, polys, &count, MOST)))
+        return 0.0f;
+    float const base[3] = {target.y, target.z, target.x};
+    std::vector<float> floors;
+    for (int i = 0; i < count; ++i)
+    {
+        float closest[3] = {0.0f, 0.0f, 0.0f};
+        bool over = false;
+        if (dtStatusSucceed(query->closestPointOnPoly(polys[i], base, closest, &over)) &&
+            StandRules::Distance(closest[2], closest[0], 0.0f, target.x, target.y, 0.0f) <=
+                StandRules::OBJECT_FLOOR_ACROSS_YARDS)
+            floors.push_back(closest[1]);
+    }
+    return StandRules::LiftOf(target.z, floors);
+}
+
 // The region an approach or a trip's end searches to (pathing PA.40, StandRules.h): a ring (the walk's DrawRing, or
-// the WholeRing), the band round the target's place (BandYards) with the height price, the occupants on the target's
-// floor at APART_YARDS, the blind ends an approach asked before at BLIND_APART_YARDS (after the occupants: pathing
-// PA161), a creature's front with its prices. PathGenerator::CalculateRegionPath searches it
+// the WholeRing), the band round the target's floor (BandYards, FloorZ) with the height price, the occupants on the
+// target's floor at APART_YARDS, the blind ends an approach asked before at BLIND_APART_YARDS (after the occupants:
+// pathing PA161), a creature's front with its prices. PathGenerator::CalculateRegionPath searches it
 inline PathRegion RegionOf(StandRules::Target const& target, StandRules::Ring const& ring,
                            std::vector<std::array<float, 3>> const& occupants,
                            std::vector<std::array<float, 3>> const& blind = {})
 {
     PathRegion region;
-    region.centre = G3D::Vector3(target.x, target.y, target.z);
+    region.centre = G3D::Vector3(target.x, target.y, StandRules::FloorZ(target));
     region.least = ring.least;
     region.greatest = ring.greatest;
     region.below = StandRules::BandYards(target);

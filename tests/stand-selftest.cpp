@@ -335,6 +335,7 @@ struct ToyAnswer
 {
     RegionStep step{RegionStep::Unreachable};
     std::array<float, 3> end{};
+    bool shortOf{false};
 };
 
 constexpr float RING_YARDS = 3.0f;
@@ -346,7 +347,8 @@ struct ToySearch
     std::vector<std::array<float, 3>> occupants;
     float beside{BESIDE_PRICE_YARDS};
     float behind{BEHIND_PRICE_YARDS};
-    bool priced{true};  // mutant: false charges no side
+    bool priced{true};    // mutant: false charges no side
+    bool nearest{false};  // the search falls short of the region: its answer is the region's nearest point
 
     ToyAnswer operator()(std::vector<std::array<float, 3>> const& blind) const
     {
@@ -374,6 +376,7 @@ struct ToySearch
                 answer.end = end;
             }
         }
+        answer.shortOf = nearest && answer.step == RegionStep::Take;
         return answer;
     }
 };
@@ -476,6 +479,65 @@ void Sight_(Counts& counts)
     Sight facedSight;
     counts.Check(Pick(facedMailbox, SeesAll, facedSight).end[0] > 0.0f,
                  "mutant killed: an object charged a creature's front walks round it");
+    // 7. the region's nearest point (the search fell short of the region): taken as it is, its sight not asked (blind
+    //    discs cannot bring a region the search does not reach), the row's word nearest, not out_of_sight (PA161d)
+    ToySearch shortOfRegion = fromFlank;
+    shortOfRegion.nearest = true;
+    int nearTests = 0;
+    auto const blindNear = [&nearTests](std::array<float, 3> const&)
+    {
+        ++nearTests;
+        return false;
+    };
+    Sight nearSight;
+    ToyAnswer const near = Pick(shortOfRegion, blindNear, nearSight);
+    counts.Check(near.step == RegionStep::Take && near.shortOf && nearSight.asks == 0 && nearTests == 0 &&
+                     std::string(TakenWord(near.shortOf, nearSight.seen, false, false)) == "nearest",
+                 "nearest: the region's nearest point is taken without a sight ask, its row's word nearest");
+    ToySearch unmarked = shortOfRegion;
+    unmarked.nearest = false;
+    nearTests = 0;
+    Sight unmarkedSight;
+    ToyAnswer const asked = Pick(unmarked, blindNear, unmarkedSight);
+    counts.Check(nearTests == static_cast<int>(MAX_SIGHT_ASKS) &&
+                     std::string(TakenWord(asked.shortOf, unmarkedSight.seen, false, false)) == "out_of_sight",
+                 "mutant killed: a nearest point asked as a ring's end: every sight test spent, out_of_sight");
+}
+
+// PA161d: an object's floor over its base. A smithy's forge (Goldshire's, 4090): its base on the ground, the building's
+// floor 1.86 yd over it, both layers of the mesh at its place; the smith stands on the building's floor
+void Lift_(Counts& counts)
+{
+    std::vector<float> const twoLayers{56.5f, 58.36f};
+    float const lift = LiftOf(56.5f, twoLayers);
+    counts.Check(Near(lift, 1.86f), "lift: of two layers at an object's place, the floor over its base");
+    counts.Check(Near(LiftOf(56.5f, {56.4f, 56.5f}), 0.0f) && Near(LiftOf(56.5f, {59.5f}), 0.0f) &&
+                     Near(LiftOf(56.5f, {}), 0.0f),
+                 "lift: none for a base on its floor, a storey over it, or no floor at its place");
+    Target forge = ForFocus(-9460.0f, 94.2f, 56.5f, 0.0f, FOCUS_YARDS);
+    forge.lift = lift;
+    counts.Check(
+        Near(FloorZ(forge), 58.36f) && !OffFloor(forge, 58.36f) && OffFloor(forge, 56.5f) &&
+            OnTargetFloor(forge, 58.4f) && Reaches(forge, {-9457.0f, 94.2f, 58.36f}, {-9457.0f, 94.2f, 58.36f}),
+        "lift: an end on the smithy's floor is on the forge's floor and reaches it, the ground under it is off");
+    Target based = forge;
+    based.lift = 0.0f;
+    counts.Check(OffFloor(based, 58.36f),
+                 "mutant killed: the base as the forge's floor puts the smithy's floor off it (PA161b's far ends)");
+    auto const nearestLayer = [](float base, std::vector<float> const& floors)
+    {
+        float best = 1e9f;
+        float pick = base;
+        for (float const floor : floors)
+            if (std::fabs(floor - base) < best)
+            {
+                best = std::fabs(floor - base);
+                pick = floor;
+            }
+        return pick - base;
+    };
+    counts.Check(!Near(nearestLayer(56.5f, twoLayers), lift),
+                 "mutant killed: the layer nearest the base taken (the ground under the smithy's floor)");
 }
 }  // namespace
 
@@ -491,6 +553,7 @@ int main()
     Arrival_(counts);
     Visit(counts);
     Sight_(counts);
+    Lift_(counts);
     std::cout << "stand: " << counts.passed << " passed, " << counts.failures << " failed\n";
     return counts.failures ? 1 : 0;
 }

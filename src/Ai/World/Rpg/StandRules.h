@@ -23,7 +23,8 @@
 // 2. the band is what the reach allows (BandYards: every floor the core's check reaches the target from), and the
 //    height price picks the floor (HEIGHT_PRICE, pathing PA155): a floor a storey off the target's costs more than any
 //    walk within a building, a target over its only floor keeps its end; the search reaches only floor joined to the
-//    bot's;
+//    bot's. The target's floor is its place's, or for an object whose base lies under a floor the floor it rises
+//    through (FloorZ, LiftOf: pathing PA161d);
 // 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
 //    to the next free point;
 // 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
@@ -94,8 +95,12 @@ constexpr float TALK_YARDS = 3.5f;
 // a stretch, not a point)
 constexpr std::size_t MAX_SIGHT_ASKS = 4;
 constexpr float BLIND_APART_YARDS = 3.0f;
-// An object's point of sight over its base (pathing PA161): an object has no hit sphere, its middle a yard up
+// An object's point of sight over its floor (pathing PA161, PA161d: FloorZ): an object has no hit sphere, its middle
+// a yard up
 constexpr float OBJECT_SIGHT_YARDS = 1.0f;
+// An object's place as its floor is read (pathing PA161d, LiftOf): the bots' floor within this much across of its base
+// (the mesh keeps off a wall by a body's width, and an object holds no floor of its own: the mesh has no objects)
+constexpr float OBJECT_FLOOR_ACROSS_YARDS = 1.0f;
 // The visit's end turns the bot to its target (pathing PA161) when the target lies outside this arc of its facing
 constexpr float FACE_DEGREES = 30.0f;
 // The search's sectors (Acore::CornerPath::Region): in front within 45 degrees of the facing, behind beyond 135
@@ -152,7 +157,25 @@ struct Target
     float rotation[4]{0.0f, 0.0f, 0.0f, 1.0f};  // the object's world rotation (x, y, z, w), for the box
     float capYards{0.0f};            // a centre-to-centre bound the caller's own reach check adds (CallerCap); 0: none
     float depth{FLOOR_DEPTH_YARDS};  // the depth the radius allows for (GreatestAcross); a spot's more (ForSpot)
+    float lift{0.0f};  // an object's floor over its base (LiftOf, pathing PA161d); 0 for a creature or a place
 };
+
+// The target's floor (pathing PA161d): the height the region, its floor checks and an object's sight are measured
+// from. A creature's feet and a place stand on it; an object's base may lie under it (LiftOf)
+inline float FloorZ(Target const& target) { return target.z + target.lift; }
+
+// An object's floor over its base (pathing PA161d), from the bots' floor heights at its place: the highest above its
+// base within FLOOR_DEPTH_YARDS (less than a storey), else 0 (its base on its floor or over it). A smithy's forge
+// stands with its base on the ground, under the building's floor it rises through, where the smith stands; the ground
+// under that floor, where the mesh holds it, is a layer under the forge's floor and no place to use it from
+inline float LiftOf(float base, std::vector<float> const& floors)
+{
+    float lift = 0.0f;
+    for (float const floor : floors)
+        if (floor - base > lift && floor - base <= FLOOR_DEPTH_YARDS)
+            lift = floor - base;
+    return lift;
+}
 
 // The core's check for a creature: 5.5 plus both objects' sizes, 3D (Player::GetNPCIfCanInteractWith, Object.cpp
 // _IsWithinDist); `targetSize` is the creature's combat reach (its model's, times its scale)
@@ -303,7 +326,7 @@ inline float OccupantYards(Target const& target) { return OuterYards(target) + A
 
 inline bool CountsFor(Target const& target, float x, float y, float z)
 {
-    return Distance(target.x, target.y, target.z, x, y, z) <= OccupantYards(target);
+    return Distance(target.x, target.y, FloorZ(target), x, y, z) <= OccupantYards(target);
 }
 
 // The approach's target (pathing PA47), built from the live creature or object as the offline check builds it from the
@@ -460,11 +483,14 @@ inline Ring WholeRing(Target const& target) { return {LeastAcross(target), Great
 inline float BandYards(Target const& target) { return OuterYards(target); }
 
 // A search's end off the target's floor (pathing PA155): the mesh's height at the end (the floor the search chose) more
-// than OFF_FLOOR_YARDS under or over the target's place
-inline bool OffFloor(Target const& target, float floorZ) { return std::fabs(floorZ - target.z) > OFF_FLOOR_YARDS; }
+// than OFF_FLOOR_YARDS under or over the target's floor (FloorZ)
+inline bool OffFloor(Target const& target, float floorZ)
+{
+    return std::fabs(floorZ - FloorZ(target)) > OFF_FLOOR_YARDS;
+}
 
 // A height on the target's floor (an occupant's feet): within the depth the radius allows for
-inline bool OnTargetFloor(Target const& target, float z) { return std::fabs(z - target.z) <= target.depth; }
+inline bool OnTargetFloor(Target const& target, float z) { return std::fabs(z - FloorZ(target)) <= target.depth; }
 
 // The core's reach as the region measures it: its greatest distance plus the margin it keeps inside the core's check
 inline float ReachYards(Target const& target) { return target.maxYards + MARGIN_YARDS; }
@@ -554,20 +580,34 @@ struct Sight
     bool seen{false};
 };
 
+// The stand row's reason for a taken end (pathing PA161), first match: nearest (the region's nearest point, whose
+// sight is not asked), out_of_sight (no end asked sees the target), crowded (asked again without the occupants), wide
+// (in the whole region), ok
+inline char const* TakenWord(bool shortOf, bool seen, bool alone, bool wide)
+{
+    if (shortOf)
+        return "nearest";
+    if (!seen)
+        return "out_of_sight";
+    return alone ? "crowded" : (wide ? "wide" : "ok");
+}
+
 // The region asked for an end in sight (pathing PA161): ask(blind) answers a region search with the blind ends kept
-// free (an answer with `step` and `end`), sees(end) whether the target is in sight from an end. A first answer that is
-// no end returns as it is (sight asks 0); else the ladder of AfterSight. Bounded: MAX_SIGHT_ASKS asks and sight tests
+// free (an answer with `step`, `end` and `shortOf`), sees(end) whether the target is in sight from an end. A first
+// answer that is no end, or the region's nearest point (shortOf: the search fell short of the region, and blind discs
+// cannot bring a region it does not reach), returns as it is (sight asks 0); else the ladder of AfterSight, where a
+// later nearest point counts as no end found. Bounded: MAX_SIGHT_ASKS asks and sight tests
 template <class Answer, class AskFn, class SeesFn>
 Answer AskInSight(AskFn&& ask, SeesFn&& sees, Sight& sight)
 {
     std::vector<std::array<float, 3>> blind;
     Answer answer = ask(blind);
-    if (answer.step != RegionStep::Take)
+    if (answer.step != RegionStep::Take || answer.shortOf)
         return answer;
     Answer const best = answer;
     for (;;)
     {
-        bool const found = answer.step == RegionStep::Take;
+        bool const found = answer.step == RegionStep::Take && !answer.shortOf;
         if (found)
             ++sight.asks;
         bool const seen = found && sees(answer.end);

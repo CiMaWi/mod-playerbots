@@ -93,9 +93,10 @@ StandRules::Target StandTargetOf(Player* bot, WorldObject* object, float distanc
 
 // Whether the bot standing on a region's end sees the target (pathing PA161), with IsWithinLOSInMap's heights: the
 // bot's eyes over the end, a creature's hit sphere towards them (its own model is no wall); an object's middle
-// (StandRules::OBJECT_SIGHT_YARDS) against the world's models only, since its own model holds that point. Trees and
+// (StandRules::OBJECT_SIGHT_YARDS over its floor, StandRules::FloorZ: a forge's base under the smithy's floor is hidden
+// by that floor, pathing PA161d) against the world's models only, since its own model holds that point. Trees and
 // lamps (M2) do not hide a target, as for the bind's sight (NewRpgErrandVisit.cpp). Bot's map thread, a few per pick
-bool SeesFrom(Player* bot, WorldObject* object, std::array<float, 3> const& end)
+bool SeesFrom(Player* bot, WorldObject* object, StandRules::Target const& target, std::array<float, 3> const& end)
 {
     float const eye = end[2] + bot->GetCollisionHeight();
     if (object->ToUnit())
@@ -106,8 +107,8 @@ bool SeesFrom(Player* bot, WorldObject* object, std::array<float, 3> const& end)
                                               VMAP::ModelIgnoreFlags::M2);
     }
     return bot->GetMap()->isInLineOfSight(end[0], end[1], eye, object->GetPositionX(), object->GetPositionY(),
-                                          object->GetPositionZ() + StandRules::OBJECT_SIGHT_YARDS, bot->GetPhaseMask(),
-                                          LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::M2);
+                                          StandRules::FloorZ(target) + StandRules::OBJECT_SIGHT_YARDS,
+                                          bot->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::M2);
 }
 
 // The stand points bots took in the last minute (tuning), by place (StandRules::CountsFor): an approach or a trip's end
@@ -206,7 +207,7 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
         // the drawn ring's end off the target's floor (pathing PA155): the whole region is asked as well where it holds
         // floor at the target's height; a target over its only floor (a raised spawn) asks nothing more
         bool const offFloor = onRing && usable && !answer.shortOf && StandRules::OffFloor(target, floorZ) &&
-                              NavMeshSnap::HoldsFloor(bot->GetMap(), target.x, target.y, target.z,
+                              NavMeshSnap::HoldsFloor(bot->GetMap(), target.x, target.y, StandRules::FloorZ(target),
                                                       StandRules::GreatestAcross(target), StandRules::OFF_FLOOR_YARDS);
         StandRules::RegionStep const step = StandRules::AfterRegion(
             onRing, found, answer.shortOf, region.occupants.size() > blind.size(), usable, offFloor, answer.tooLong);
@@ -217,10 +218,10 @@ RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::T
                 "playerbots",
                 "[Probe] {} region rung ring {:.2f}-{:.2f} occupants {} from ({:.1f}, {:.1f}, {:.1f}): type 0x{:x} "
                 "found {} short {} end ({:.2f}, {:.2f}, {:.2f}) {:+.2f} over the centre ({:.1f}, {:.1f}, {:.1f}), "
-                "floor {:+.2f}, nodes {}, cost {:.2f}, usable {} -> step {}",
+                "floor {:+.2f} (lift {:.2f}), nodes {}, cost {:.2f}, usable {} -> step {}",
                 bot->GetName(), region.least, region.greatest, region.occupants.size(), from[0], from[1], from[2], type,
                 found ? 1 : 0, answer.shortOf ? 1 : 0, end.x, end.y, end.z, end.z - target.z, target.x, target.y,
-                target.z, floorZ - target.z, path.GetCornerSearch().nodes, answer.cost, usable ? 1 : 0,
+                target.z, floorZ - target.z, target.lift, path.GetCornerSearch().nodes, answer.cost, usable ? 1 : 0,
                 static_cast<int>(step));
         return step;
     };
@@ -305,17 +306,26 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         // A taxi or a vessel carries the bot: no world floor to search from, and the walk waits until it is off
         if (bot->IsInFlight() || bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT))
             return ::GoTo::Answer::Going;
-        StandRules::Target const target = StandTargetOf(bot, object, distance);
+        StandRules::Target target = StandTargetOf(bot, object, distance);
+        // an object's floor (pathing PA161d): its base may lie under the floor it rises through (a smithy's forge)
+        if (object->ToGameObject())
+            target.lift = NavMeshSnap::ObjectLift(bot->GetMap(), target);
         uint32 const now = getMSTime();
         std::array<float, 3> const from{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
         std::vector<std::array<float, 3>> occupants = NewRpgInternal::StandOccupants(bot, target, now);
         occupants.insert(occupants.end(), avoid.begin(), avoid.end());
-        float const draw = StandRules::VisitDraw(target, static_cast<float>(rand_norm()));
+        // the near draw is a visit's (a talk, a trade, a station): a creature hostile to the bot (a beast to tame, a
+        // ranged quest use on a mob) is approached anywhere within the caller's reach, not walked up to; a neutral
+        // town's vendor is no such creature
+        Unit* const unit = object->ToUnit();
+        float const draw = unit && bot->IsHostileTo(unit)
+                               ? static_cast<float>(rand_norm())
+                               : StandRules::VisitDraw(target, static_cast<float>(rand_norm()));
         StandRules::Sight sight;
         NewRpgInternal::RegionEnd region = StandRules::AskInSight<NewRpgInternal::RegionEnd>(
             [&](std::vector<std::array<float, 3>> const& blind)
             { return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, blind); },
-            [&](std::array<float, 3> const& end) { return SeesFrom(bot, object, end); }, sight);
+            [&](std::array<float, 3> const& end) { return SeesFrom(bot, object, target, end); }, sight);
         bool const found = region.step == StandRules::RegionStep::Take;
         // The row: the end's side and how it was found (ok, wide: in the whole region, crowded: asked again without the
         // occupants, nearest: the region's nearest point; out_of_sight: no end asked sees the target, the first is
@@ -326,9 +336,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
         float const dy = region.end[1] - target.y;
         char const* how = region.tooLong ? "trip" : "unreachable";
         if (found)
-            how = !sight.seen
-                      ? "out_of_sight"
-                      : (region.shortOf ? "nearest" : (region.alone ? "crowded" : (region.wide ? "wide" : "ok")));
+            how = StandRules::TakenWord(region.shortOf, sight.seen, region.alone, region.wide);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand,
                            found ? StandRules::Word(StandRules::SideOf(target, region.end[0], region.end[1])) : "none",
                            how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
