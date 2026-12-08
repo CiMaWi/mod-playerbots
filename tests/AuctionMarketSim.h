@@ -904,7 +904,7 @@ private:
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
     // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
-    // made lot's cost to make and the seller's belief draw. With the estimate (AH26) the typical price is the bot's
+    // made lot's cost to make and the seller's belief draw. With the memories (AH26) the typical price is the bot's
     // blend of the long and the short memory
     AuctionRules::AskInput AskOf(Bot const& bot, Lot const& lot, bool atAuctioneer, std::int64_t now) const
     {
@@ -916,7 +916,7 @@ private:
         in.reference = goods.reference;
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
         in.typical =
-            _market.config.Imperfect.Estimate
+            _market.config.Imperfect.Memories
                 ? AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId))
                 : evidence.typical;
         in.itemRecord = evidence.item;

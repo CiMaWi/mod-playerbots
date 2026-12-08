@@ -3257,7 +3257,7 @@ void CheckQueueRule()
           "resale: control: no margin 14 a unit; no expected price no use (caught)");
 }
 
-// The estimate and the two memories (AH26, AH.32)
+// The estimate (AH26, AH.32)
 void CheckEstimate()
 {
     std::uint32_t const item = 2589;
@@ -3330,8 +3330,12 @@ void CheckEstimate()
           "estimate: the error narrows as the item's sales grow (mean deviation " + std::to_string(wide) + ", " +
               std::to_string(middle) + ", " + std::to_string(narrow) + " at 0, 4, 48 sales)");
     Check(spread(4.0) == middle, "estimate: control: the same record, the same spread");
+}
 
-    // The expected price blends the long and the short memory by the bot's weight
+// The two memories (AH26, AH.32): the expected price blends the long and the short memory by the bot's weight
+void CheckMemories()
+{
+    std::uint64_t const bots = 4000;
     AuctionIndex::TypicalPrice longMemory;
     longMemory.unitPrice = 100;
     longMemory.sample = 20;
@@ -3377,6 +3381,7 @@ int main(int argc, char** argv)
     CheckRateCases();
     CheckQueueRule();
     CheckEstimate();
+    CheckMemories();
     SearchPricing();
     SearchChance();
     SearchBuying();

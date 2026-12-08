@@ -33,7 +33,8 @@ enum class AuctionStateBy : std::uint8_t
 // the server reads none until AH11
 struct AuctionImperfection
 {
-    bool Estimate = false;     // a bot's error on an item's price, kept for a slow period; short and long memory
+    bool Estimate = false;     // a bot's error on an item's price, kept for a slow period
+    bool Memories = false;     // a bot's own blend of the short and the long memory of the price
     bool Undercut = false;     // undercut, join or list above by chance: the stock ahead, patience, money sense, gold
     bool Habits = false;       // the depth and look of a price as the bot's habits
     bool NonReaders = false;   // a minority prices from its estimate without reading the shelf

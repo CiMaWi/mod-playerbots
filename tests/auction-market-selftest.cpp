@@ -2304,20 +2304,24 @@ void CheckProposal()
             ")");
 }
 
-// The estimate (AH26) reaches the market: the proposal's balanced market trades with it, the same seed gives the same
-// run, and it is another run than without it
+// The estimate and the memories (AH26) reach the market, each alone: the proposal's balanced market trades with the
+// switch on, the same seed gives the same run, and it is another run than without it
 void CheckEstimateMarket()
 {
     using namespace MarketStates;
-    Arm estimated = PROPOSAL;
-    estimated.imperfect.Estimate = true;
-    MarketSim::Market const market = StateOf("balanced-flush", 1, estimated);
-    Result const first = Sim(market).Run();
-    CheckClean(first, "estimate, balanced-flush");
-    Check(first.Total().sales > 0 && Digest(first) == Digest(Sim(market).Run()),
-          "estimate: the market trades and the same seed gives the same run");
-    Check(Digest(first) != Digest(Sim(StateOf("balanced-flush", 1, PROPOSAL)).Run()),
-          "estimate: control: the switch off gives another run");
+    std::uint64_t const off = Digest(Sim(StateOf("balanced-flush", 1, PROPOSAL)).Run());
+    for (auto const& [word, on] : {std::pair{std::string("estimate"), &AuctionImperfection::Estimate},
+                                   std::pair{std::string("memories"), &AuctionImperfection::Memories}})
+    {
+        Arm arm = PROPOSAL;
+        arm.imperfect.*on = true;
+        MarketSim::Market const market = StateOf("balanced-flush", 1, arm);
+        Result const first = Sim(market).Run();
+        CheckClean(first, word + ", balanced-flush");
+        Check(first.Total().sales > 0 && Digest(first) == Digest(Sim(market).Run()),
+              word + ": the market trades and the same seed gives the same run");
+        Check(Digest(first) != off, word + ": control: the switch off gives another run");
+    }
 }
 
 // ---- the properties (AH21b) ----
