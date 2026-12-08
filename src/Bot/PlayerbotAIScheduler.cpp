@@ -16,6 +16,7 @@
 #include "GameTime.h"
 #include "LastSpellCastValue.h"
 #include "PerfMonitor.h"
+#include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Spell.h"
@@ -23,6 +24,18 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 #include "World.h"
+
+namespace
+{
+// An enemy on the bot or its pet (O(1): their attacker sets)
+bool EnemyOn(Player const& bot)
+{
+    if (!bot.getAttackers().empty())
+        return true;
+    Pet const* const pet = bot.GetPet();
+    return pet && !pet->getAttackers().empty();
+}
+}  // namespace
 
 // The scheduler's events of this update (BotEvents.h): the bits the server's hooks set, and the edges of the bot's
 // own state (combat, a move's end, a cast's end, a victim gone). They bring the next check: at once for what the bot
@@ -56,18 +69,50 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         seen |= BotEvents::VictimGone;
     lastVictim = victimGuid;
 
+    // The hold after a kill (HoldAfterKill) ends by its own time, at a new fight or the bot's death, or once an enemy
+    // is on the bot, which ends its wait too; while it goes on the kill's own combat end does not cut it short
+    bool killHeld = false;
+    if (killHold)
+    {
+        bool const attacked = EnemyOn(*bot);
+        killHeld = BotEvents::KillHoldGoesOn(getMSTimeDiff(killHoldAtMs, getMSTime()), seen, attacked);
+        killHold = killHeld;
+        if (attacked && !isCasting)
+        {
+            ResetActionDuration();
+            sleepCause = BotEvents::Cause::Event;
+        }
+    }
+
     if (!seen)
         return;
 
     wokenBy |= seen;
     BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
-    if (wake.urgent && !isCasting)
+    if (wake.urgent && !isCasting && !killHeld)
     {
         ResetActionDuration();
         sleepCause = BotEvents::Cause::Event;
     }
     else if (WakeIn(wake.inMs))
         sleepCause = BotEvents::Cause::Event;
+}
+
+// The kill's update turns the bot to the loot at once (drop target, the move to the corpse, the loot's kneel: one work
+// chain), and a client cuts the last swing's animation short (most likely at that turn; no client was read to tell
+// which call). So after a kill with no enemy left the bot's next check waits until the swing has played out (QT39). No enemy left: none on the bot or its pet, and no other
+// living unit in its fight (the attackers value, its group's too)
+void PlayerbotAI::HoldAfterKill(ObjectGuid killed)
+{
+    if (EnemyOn(*bot))
+        return;
+    for (ObjectGuid const guid : aiObjectContext->GetValue<GuidVector>("attackers")->Get())
+        if (guid != killed)
+            if (Unit const* const unit = GetUnit(guid); unit && unit->IsAlive())
+                return;
+    SetNextCheckDelay(BotEvents::KILL_HOLD_MS);
+    killHold = true;
+    killHoldAtMs = getMSTime();
 }
 
 uint32 PlayerbotAI::EventReactMs()
