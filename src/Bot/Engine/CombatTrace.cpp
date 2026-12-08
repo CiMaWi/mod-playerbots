@@ -387,9 +387,18 @@ void Known(PlayerbotAI* botAI)
         numbers.Add({"kinds", static_cast<float>(known.kinds)});
         numbers.Add({"cd", known.cd});
         numbers.Add({"cost", static_cast<float>(known.cost)});
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatKnown, CHOICE_KNOWN, info->SpellName[0], 0.0f,
-                           numbers, spellId);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatKnown, CHOICE_KNOWN, info->SpellName[0],
+                           static_cast<float>(bot->GetLevel()), numbers, spellId);
     }
+}
+
+void KnownChanged(Player* player)
+{
+    if (!player)
+        return;
+
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(player))
+        botAI->combatKnownTraced = false;
 }
 
 void Table(PlayerbotAI* botAI, bool first)
