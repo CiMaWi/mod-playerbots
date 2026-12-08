@@ -192,6 +192,22 @@ constexpr FirstActor WhoActsFirst(bool held, std::uint32_t holder, std::uint32_t
     return held && holder == status ? FirstActor::Follower : FirstActor::Holder;
 }
 
+// QT38 (QS.6: a bot takes every quest it comes across): the follower of a held trip runs its holder's giver search on
+// the way, for a holder whose own executor runs it off a trip (questing's statuses: the trips of errands, gathering,
+// fishing, outdoor PvP and travel's own status belong to other plans and keep going), and only on foot on a walk: a
+// flight, a vessel's leg (its approach to the dock too) and a route still asked for keep going; a fight never reaches
+// the follower. The search's own bounds hold (its reach, its give-up and its skip), so the detour has no second rule
+constexpr bool HolderTakesGivers(std::uint32_t holder)
+{
+    return holder == STATUS_GO_GRIND || holder == STATUS_GO_CAMP || holder == STATUS_WANDER_RANDOM ||
+           holder == STATUS_WANDER_NPC || holder == STATUS_DO_QUEST || holder == STATUS_TRAVEL_FLIGHT;
+}
+
+constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walking)
+{
+    return onFoot && walking && HolderTakesGivers(holder);
+}
+
 // Whose end a held trip's own end is (WT64b): travel's status is its trip, so that status ends with it; any other
 // holder's status goes on and reads the end once (TripHold::Finish, TakeEnd)
 constexpr bool TripEndsHolder(std::uint32_t holder) { return holder == STATUS_TRAVEL; }
