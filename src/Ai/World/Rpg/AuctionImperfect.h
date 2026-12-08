@@ -96,6 +96,11 @@ constexpr double DEPTH_PERCENT_MOST = 5.0;   // [E]
 constexpr double ROUND_SHARE = 0.5;          // [E] the bots that price in round sums
 constexpr double NON_READER_SHARE = 0.15;    // [E] the bots that do not read the shelf at neutral thoroughness
 constexpr double SPECULATE_NOTICE = 1.05;    // [E] a rise a bot notices: its short memory this far over the long one
+constexpr double RESERVE_HALF_SALES = 2.0;   // [E] lots sold while a listing runs at which its reserve may lie halfway
+                                             // from the expected price down to the floor
+constexpr double LENGTH_STEP = 0.5;  // [E] the chance of a length a step from the state's: shorter by full impatience,
+                                     // as much again by a full need of gold; longer by full patience, as much again by
+                                     // a full purse
 
 constexpr std::uint64_t SALT_CHOICE = 0x51C4000000000000ull;
 constexpr std::uint64_t SALT_SPECULATE = 0x9B3E000000000000ull;
@@ -103,6 +108,9 @@ constexpr std::uint64_t SALT_DEPTH = 0x2F68000000000000ull;
 constexpr std::uint64_t SALT_DEPTH_SIZE = 0xE41D000000000000ull;
 constexpr std::uint64_t SALT_LOOK = 0x6A05000000000000ull;
 constexpr std::uint64_t SALT_NON_READER = 0xC7B2000000000000ull;
+constexpr std::uint64_t SALT_RESERVE = 0x4E8A000000000000ull;
+constexpr std::uint64_t SALT_MARGIN = 0xB317000000000000ull;
+constexpr std::uint64_t SALT_LENGTH = 0x1D9C000000000000ull;
 
 // What the seller's chances read of the bot: its id in the draws, the listing (one choice each), its traits in
 // [-1, 1], its need of gold now and its two memories of the item's unit price
@@ -118,9 +126,16 @@ struct Seller
     std::uint32_t shortPrice{0};  // the recent price; 0 none
 };
 
-inline bool SellerChances(AuctionImperfection const& on)
+// The seller's price drawn: undercut, join or above, the habits, the non-readers, speculation
+inline bool PriceChances(AuctionImperfection const& on)
 {
     return on.Undercut || on.Habits || on.NonReaders || on.Speculation;
+}
+
+// Any of the seller's chances: its price or its terms (the reserve, the margin, the length)
+inline bool SellerChances(AuctionImperfection const& on)
+{
+    return PriceChances(on) || on.Reserve || on.Margin || on.Length;
 }
 
 // A draw in [0, 1)
@@ -145,17 +160,22 @@ inline double GoldNeed(CopperWeight weight)
     return share >= 1.0 ? 1.0 - 1.0 / share : share - 1.0;
 }
 
-// The chance to undercut: the share of the lots ahead at the belief that do not sell in time, impatience and a need
-// of gold raise it. Where the lot sells in time at its belief, money sense lowers it, and a patient bot or one with
-// money sense waits though short of gold: its calm discounts the need (AH.32, idea 3)
+// The need of gold that hurries a seller, in [0, 1]. Where its lot sells in time at its belief (`sells`), a patient
+// bot or one with money sense waits though short of gold: its calm discounts the need (AH.32, idea 3)
+inline double HurryingNeed(Seller const& seller, bool sells)
+{
+    double const calm =
+        sells ? std::max({std::clamp(seller.patience, 0.0, 1.0), 2.0 * MoneySense(seller) - 1.0, 0.0}) : 0.0;
+    return std::max(GoldNeed(seller.weight), 0.0) * (1.0 - calm);
+}
+
+// The chance to undercut: the share of the lots ahead at the belief that do not sell in time, impatience and the
+// hurrying need of gold raise it. Where the lot sells in time at its belief, money sense lowers it
 inline double UndercutChance(double stock, bool sells, Seller const& seller)
 {
-    double const sense = MoneySense(seller);
-    double const calm = sells ? std::max({std::clamp(seller.patience, 0.0, 1.0), 2.0 * sense - 1.0, 0.0}) : 0.0;
-    double const need = std::max(GoldNeed(seller.weight), 0.0) * (1.0 - calm);
-    double const restraint = sells ? UNDERCUT_SENSE * sense : 0.0;
+    double const restraint = sells ? UNDERCUT_SENSE * MoneySense(seller) : 0.0;
     double const chance = UNDERCUT_STOCK * std::clamp(stock, 0.0, 1.0) +
-                          UNDERCUT_HURRY * (TraitShare(-seller.patience) + need) - restraint;
+                          UNDERCUT_HURRY * (TraitShare(-seller.patience) + HurryingNeed(seller, sells)) - restraint;
     return std::clamp(chance, 0.0, 1.0);
 }
 
@@ -237,10 +257,81 @@ inline bool Speculates(Seller const& seller, ListingState state)
     return DrawShare(seller.bot, SALT_SPECULATE ^ seller.listing) < 2.0 * MoneySense(seller) - 1.0;
 }
 
-// The price a seller draws before the floor is read. A bot that does not read the shelf asks its belief; on an empty
-// shelf the rule's step above it; else the tendency, a depth under the first price level past the lots that sell in
-// time and at most the belief. From the tendency a speculator lists above the lowest standing price by the rise it
-// noticed, or the listing's choice goes under the lowest or waits at the belief. The habits set the depth and the look
+// ---- the seller's terms as chances (AH27b, AH.32) ----
+// The margin between a listing's start bid and its buyout, drawn per listing: up to twice the step by which the rule
+// raises an empty shelf's buyout over the belief, so the rule's step in the mean
+inline double MarginShare(Seller const& seller, AuctionConfig const& config)
+{
+    double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
+    return 2.0 * step * DrawShare(seller.bot, SALT_MARGIN ^ seller.listing);
+}
+
+// A price raised by a margin, at most the largest lot price
+inline std::uint64_t RaisedBy(std::uint64_t price, double margin)
+{
+    double const lot = static_cast<double>(price) * (1.0 + std::max(margin, 0.0));
+    return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
+}
+
+// The start bid a margin under the buyout (rounded up, so an empty shelf's buyout raised by it gives the belief back),
+// at most the belief, within the floor (`lowest`, at least 1) and the buyout. With no margin the rule's: the belief
+// within the floor and the buyout
+inline std::uint64_t MarginBid(std::uint64_t lowest, std::uint64_t belief, std::uint64_t buyout, double margin)
+{
+    auto const under =
+        static_cast<std::uint64_t>(std::ceil(static_cast<double>(buyout) / (1.0 + std::max(margin, 0.0))));
+    return std::min(std::max(std::min(belief, under), lowest), buyout);
+}
+
+// How fast an item sells, for the reserve, in [0, 1): the lots the house sells while the listing runs, halfway at
+// RESERVE_HALF_SALES. Where it is high several bidders are likely, where it is low one or none
+inline double SaleSpeed(double sales)
+{
+    double const lots = std::max(sales, 0.0);
+    return lots / (lots + RESERVE_HALF_SALES);
+}
+
+// The start bid as a reserve (AH.32): drawn per listing between the least price worth selling at (the floor, `lowest`)
+// and the belief, never over the buyout; the faster the item sells the deeper it may lie, the slower the nearer it
+// stays to the belief
+inline std::uint64_t ReserveBid(std::uint64_t lowest, std::uint64_t belief, std::uint64_t buyout, double sales,
+                                Seller const& seller)
+{
+    std::uint64_t const top = std::max(std::min(belief, buyout), lowest);
+    double const depth = SaleSpeed(sales) * DrawShare(seller.bot, SALT_RESERVE ^ seller.listing);
+    auto const below = static_cast<std::uint64_t>(depth * static_cast<double>(top - lowest));
+    return std::min(top - below, buyout);
+}
+
+// Whether a lot at the belief sells before the view's listing ends at even odds, behind the lots at or under it
+inline bool SellsAtBelief(AskInput const& in, AuctionConfig const& config, QueueView const& view)
+{
+    std::uint64_t const units = Units(in.count);
+    std::int64_t const ahead = LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), view.queue.Standing());
+    return ahead >= 0 && view.queue.Ahead((view.belief + units / 2) / units) <= static_cast<std::uint64_t>(ahead);
+}
+
+// The listing's length, a chance per listing around the state's: a step shorter by impatience and the hurrying need
+// of gold (`sells` at the state's length, as for the undercut), a step longer by patience and a full purse; at the
+// shortest or the longest of the three the state's
+inline std::uint32_t DrawnHours(Seller const& seller, std::uint32_t stateHours, bool sells)
+{
+    auto const at = std::find(LISTING_HOURS.begin(), LISTING_HOURS.end(), stateHours);
+    if (at == LISTING_HOURS.end())
+        return stateHours;
+    double const draw = DrawShare(seller.bot, SALT_LENGTH ^ seller.listing);
+    if (draw < LENGTH_STEP * (TraitShare(-seller.patience) + HurryingNeed(seller, sells)))
+        return at == LISTING_HOURS.begin() ? stateHours : *(at - 1);
+    if (draw >= 1.0 - LENGTH_STEP * (TraitShare(seller.patience) + std::max(-GoldNeed(seller.weight), 0.0)))
+        return at + 1 == LISTING_HOURS.end() ? stateHours : *(at + 1);
+    return stateHours;
+}
+
+// The price a seller draws before the floor is read, for the length in the view. A bot that does not read the shelf
+// asks its belief; on an empty shelf the rule's step above it, or with the margin drawn that margin; else the tendency,
+// a depth under the first price level past the lots that sell in time and at most the belief. From the tendency a
+// speculator lists above the lowest standing price by the rise it noticed, or the listing's choice goes under the
+// lowest or waits at the belief. The habits set the depth and the look
 inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
                               QueueView const& view)
 {
@@ -251,7 +342,10 @@ inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionC
     if (on.NonReaders && NonReader(seller))
         return round ? RoundSum(belief, false) : belief;
     if (!standing)
-        return round ? RoundSum(TopAsk(belief, config), false) : TopAsk(belief, config);
+    {
+        std::uint64_t const top = on.Margin ? RaisedBy(belief, MarginShare(seller, config)) : TopAsk(belief, config);
+        return round ? RoundSum(top, false) : top;
+    }
     std::uint64_t const units = Units(in.count);
     double const percent = on.Habits ? DepthPercent(seller.bot) : 0.0;
     std::int64_t const ahead = LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), standing);
@@ -285,25 +379,50 @@ inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionC
     return round ? RoundSum(ask, ask < belief) : ask;
 }
 
-// The seller's ask: the queue rule's terms at the drawn price. A drawn price under its floor is raised to the floor
-// where that lists, else the seller does as the rule does, so no draw lists under a floor or moves one (R11). Away from
-// the auctioneer there is no shelf to read (R1) and with the switches off nothing is drawn: Ask's, so a lot is judged
-// stock and listed by one rule
+inline bool AtOrOverFloor(AskResult const& result) { return result.floor != NEVER_LISTS && result.ask >= result.floor; }
+
+// The queue rule's terms at the view's length and the drawn price; a drawn price (a price switch on) under its floor
+// raised to the floor. An undrawn price under the floor stays there, as the rule's
+inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                            QueueView const& view)
+{
+    AskResult const drawn = QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
+    if (!PriceChances(config.Imperfect) || drawn.floor == NEVER_LISTS || drawn.ask >= drawn.floor)
+        return drawn;
+    return QueueTerms(in, config, view, drawn.floor, view.hours);
+}
+
+// The seller's ask: the queue rule's terms at the drawn length and price, the chance and floor at both. Where that
+// does not list, the state's length; where that does not either, the rule's ask. So no draw lists under a floor or
+// moves one (R11), and a drawn length never holds a lot the state's length lists. The start bid then: the reserve, else
+// the drawn margin under the buyout, else the rule's. Away from the auctioneer there is no shelf to read (R1) and with
+// the switches off nothing is drawn: Ask's, so a lot is judged stock and listed by one rule; the start bid and the
+// margin do not change what a listing is worth (the deposit does not read the start bid)
 inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config)
 {
-    if (config.ListingRule != AuctionListingRule::Queue || !in.shelf || !SellerChances(config.Imperfect))
+    AuctionImperfection const& on = config.Imperfect;
+    if (config.ListingRule != AuctionListingRule::Queue || !in.shelf || !SellerChances(on))
         return Ask(in, config);
-    QueueView const view = ViewQueue(in, config);
-    AskResult const drawn = QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
-    if (drawn.floor != NEVER_LISTS && drawn.ask >= drawn.floor)
-        return drawn;
-    if (drawn.floor != NEVER_LISTS)
+    QueueView view = ViewQueue(in, config);
+    std::uint32_t const stateHours = view.hours;
+    if (on.Length)
+        view.hours = DrawnHours(seller, stateHours, SellsAtBelief(in, config, view));
+    AskResult result = DrawnTerms(in, seller, config, view);
+    if (!AtOrOverFloor(result) && view.hours != stateHours)
     {
-        AskResult const raised = QueueTerms(in, config, view, drawn.floor, view.hours);
-        if (raised.floor != NEVER_LISTS && raised.ask >= raised.floor)
-            return raised;
+        view.hours = stateHours;
+        result = DrawnTerms(in, seller, config, view);
     }
-    return QueueAsk(in, config);
+    if (!AtOrOverFloor(result))
+        result = QueueAsk(in, config);
+    std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
+    std::uint64_t const buyout = std::max<std::uint64_t>(result.ask, 1);
+    if (on.Reserve)
+        result.startBid =
+            ReserveBid(lowest, view.belief, buyout, ExpectedSales(view, in, config, result.hours), seller);
+    else if (on.Margin)
+        result.startBid = MarginBid(lowest, view.belief, buyout, MarginShare(seller, config));
+    return result;
 }
 }  // namespace AuctionRules
 

@@ -93,13 +93,16 @@ struct Arm
 };
 
 // The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
-constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 6> IMPERFECTIONS{{
+constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 9> IMPERFECTIONS{{
     {"estimate", &AuctionImperfection::Estimate},
     {"memories", &AuctionImperfection::Memories},
     {"undercut", &AuctionImperfection::Undercut},
     {"habits", &AuctionImperfection::Habits},
     {"non-readers", &AuctionImperfection::NonReaders},
     {"speculation", &AuctionImperfection::Speculation},
+    {"reserve", &AuctionImperfection::Reserve},
+    {"margin", &AuctionImperfection::Margin},
+    {"length", &AuctionImperfection::Length},
 }};
 
 inline bool AnyOn(AuctionImperfection const& imperfect)
