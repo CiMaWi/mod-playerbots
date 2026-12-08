@@ -13,8 +13,9 @@
 
 // The Discipline priest healer's combat (combat-foundation CFK4 a), one table at every level. The heal rows are the
 // old list's heals in the order of its relevances, equal ones in its order; one row per action of a node (15.9).
-// Below each Flash Heal the old fall-back chain (Heal, then Lesser Heal) stands as rows that only a bot without the
-// better spell plays. A solo Discipline priest plays "holy dps" (15.2)
+// Below each Flash Heal its old alternatives (Greater Heal, then Heal, then Lesser Heal) stand as the next rows, tried
+// when the row above cannot cast (INTERFACE 6: the next row is the alternative). A solo Discipline priest plays
+// "holy dps" (15.2)
 
 namespace priest
 {
@@ -32,21 +33,18 @@ inline constexpr auto DiscRows = spec::Rows(
     spec::Heal("prayer of healing on party", HealthTier::Low, spec::HealScope::GroupHard),
     spec::Heal("penance on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Critical),
-    spec::Heal("flash heal on party", HealthTier::Critical),
-    spec::Heal("heal on party", HealthTier::Critical).Requires(NotKnows("flash heal")),
-    spec::Heal("lesser heal on party", HealthTier::Critical).Requires(NotKnows("heal")),
+    spec::Heal("flash heal on party", HealthTier::Critical), spec::Heal("greater heal on party", HealthTier::Critical),
+    spec::Heal("heal on party", HealthTier::Critical), spec::Heal("lesser heal on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Medium, spec::HealScope::Group),
     spec::Heal("power word: shield on not full", HealthTier::Medium, spec::HealScope::Group),
     spec::Heal("power word: shield on party", HealthTier::Low),
     spec::Heal("prayer of mending on party", HealthTier::Low), spec::Heal("penance on party", HealthTier::Low),
-    spec::Heal("flash heal on party", HealthTier::Low),
-    spec::Heal("heal on party", HealthTier::Low).Requires(NotKnows("flash heal")),
-    spec::Heal("lesser heal on party", HealthTier::Low).Requires(NotKnows("heal")),
+    spec::Heal("flash heal on party", HealthTier::Low), spec::Heal("greater heal on party", HealthTier::Low),
+    spec::Heal("heal on party", HealthTier::Low), spec::Heal("lesser heal on party", HealthTier::Low),
     spec::Heal("power word: shield on party", HealthTier::Medium),
     spec::Heal("prayer of mending on party", HealthTier::Medium), spec::Heal("penance on party", HealthTier::Medium),
-    spec::Heal("flash heal on party", HealthTier::Medium),
-    spec::Heal("heal on party", HealthTier::Medium).Requires(NotKnows("flash heal")),
-    spec::Heal("lesser heal on party", HealthTier::Medium).Requires(NotKnows("heal")),
+    spec::Heal("flash heal on party", HealthTier::Medium), spec::Heal("greater heal on party", HealthTier::Medium),
+    spec::Heal("heal on party", HealthTier::Medium), spec::Heal("lesser heal on party", HealthTier::Medium),
     spec::Heal("power word: shield on party", HealthTier::AlmostFull),
     spec::Heal("prayer of mending on party", HealthTier::AlmostFull),
     spec::Heal("renew on party", HealthTier::AlmostFull),
