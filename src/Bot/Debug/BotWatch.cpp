@@ -316,6 +316,21 @@ void MirrorQuests(Player* watcher, Player* bot)
             watcher->SetRewardedQuest(quest);
 }
 
+// The bot's kind of power bar, and its share of health and of that power. The watcher's class may have no pool of that
+// kind, so the bot's maximum goes with its value. Its own regeneration moves both until the next tick
+void MirrorVitals(Player* watcher, Player* bot)
+{
+    // A dead bot's watcher shows 1 health, never 0
+    uint64 const share = uint64(watcher->GetMaxHealth()) * bot->GetHealth() / std::max(1u, bot->GetMaxHealth());
+    watcher->SetHealth(bot->IsAlive() ? std::max(1u, uint32(share)) : 1u);
+
+    Powers const power = bot->getPowerType();
+    if (watcher->getPowerType() != power)
+        watcher->setPowerType(power);
+    watcher->SetMaxPower(power, bot->GetMaxPower(power));
+    watcher->SetPower(power, bot->GetPower(power));
+}
+
 void Mirror(Player* watcher, Player* bot)
 {
     if (watcher->GetLevel() != bot->GetLevel())
@@ -324,6 +339,8 @@ void Mirror(Player* watcher, Player* bot)
     watcher->SetMoney(bot->GetMoney());
     MirrorItems(watcher, bot);
     MirrorQuests(watcher, bot);
+    // After the level and the items, which both recompute the watcher's maxima
+    MirrorVitals(watcher, bot);
 }
 
 // A game master no one sees or attacks, flying; set again whenever a login dropped it. Not undone: a relog of a
@@ -492,10 +509,14 @@ std::string StateOf(Player* watcher, Player* bot)
     bool const sameMap = watcher->GetMap() == bot->GetMap();
     return Acore::StringFormat(
         " (level {} of {}, view {}, {}, items {} differing {}, quests {} of {}, credit {} of {}, money {} of {}, "
-        "lines {})",
+        "health {}/{} of {}/{}, power {} {}/{} of {} {}/{}, lines {})",
         watcher->GetLevel(), bot->GetLevel(), watcher->GetGuidValue(PLAYER_FARSIGHT) == bot->GetGUID() ? "yes" : "no",
         sameMap ? Acore::StringFormat("{:.0f} yd", watcher->GetDistance(bot)) : std::string("another map"), items,
-        differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), linesSent);
+        differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), watcher->GetHealth(),
+        watcher->GetMaxHealth(), bot->GetHealth(), bot->GetMaxHealth(), uint32(watcher->getPowerType()),
+        watcher->GetPower(watcher->getPowerType()), watcher->GetMaxPower(watcher->getPowerType()),
+        uint32(bot->getPowerType()), bot->GetPower(bot->getPowerType()), bot->GetMaxPower(bot->getPowerType()),
+        linesSent);
 }
 
 // One line per objective of a held quest that rose since the last tick, and one when the quest is complete. The mirror
