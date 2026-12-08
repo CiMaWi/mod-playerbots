@@ -100,8 +100,9 @@ void PlayerbotAI::TakeEvents(bool isCasting)
 
 // The kill's update turns the bot to the loot at once (drop target, the move to the corpse, the loot's kneel: one work
 // chain), and a client cuts the last swing's animation short (most likely at that turn; no client was read to tell
-// which call). So after a kill with no enemy left the bot's next check waits until the swing has played out (QT39). No enemy left: none on the bot or its pet, and no other
-// living unit in its fight (the attackers value, its group's too)
+// which call). So after a kill with no enemy left the bot's next check waits until the swing has played out (QT39).
+// No enemy left: none on the bot or its pet, and no other living unit in its fight (the attackers value, its group's
+// too)
 void PlayerbotAI::HoldAfterKill(ObjectGuid killed)
 {
     if (EnemyOn(*bot))
