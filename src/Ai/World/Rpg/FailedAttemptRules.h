@@ -359,19 +359,12 @@ struct Rules
 
     // Only a spot the bot stood at refuses a start (a place entry's point, a refused walk's first point); every place
     // entry refuses a goal near it. A no_start entry (Kind::Start, pathing PA160) says only that no route starts at its
-    // spot: it refuses there a start that asks a route (a trip; a pick beyond the local walk, AsksRoute) and nothing
-    // the local mesh carries without a graph node (a walk within the local range, an approach, a visit in reach), and
-    // no goal. The other spot entries (off_mesh, takeoff, a walk refused at its start) refuse every start
+    // spot: it refuses there a start that asks a route (a trip, a pick) and nothing the local mesh carries without a
+    // graph node (an approach, a visit in reach), and no goal. The other spot entries (off_mesh, takeoff, a walk
+    // refused at its start) refuse every start
     static bool RefusesStart(Key const& key, bool asksRoute)
     {
         return key.spot && (asksRoute || key.kind != Kind::Start);
-    }
-
-    // A pick at place asks a route from here unless it lies within localYards on the bot's map: GoTo walks that on the
-    // local mesh (its local range), a trip only where the mesh does not carry it
-    static bool AsksRoute(SightPoint const& here, SightPoint const& place, float localYards)
-    {
-        return !WorldTravel::WithinSight(here, place, localYards);
     }
 
     // A route refused at its start (no_start, pathing PA160) is the bot's spot's entry. Refused there again once that
@@ -489,14 +482,12 @@ bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t 
 
 // The pickers' one question (PA32): may a pick offer this place, the bot standing at here? The record is all it
 // reads, no second memory beside it: a goal whose route was none, a refused approach's place and a refused start are
-// all entries of it (one writer, BotTravel::NoteFailure). localYards: the picker's local walk (GoTo's local range), a
-// place within it asks no route (Rules::AsksRoute); 0: every pick asks one
+// all entries of it (one writer, BotTravel::NoteFailure). A pick always asks a route, so from a spot where no route
+// starts (no_start, PA160) no pick is offered
 template <typename R = Rules>
-bool Offered(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs,
-             float localYards = 0.0f)
+bool Offered(Record const& record, SightPoint const& place, SightPoint const& here, std::uint32_t nowMs)
 {
-    return R::Offers(!IsPlaceRefused<R>(record, place, nowMs).empty(),
-                     RefusesStartAt<R>(record, here, nowMs, R::AsksRoute(here, place, localYards)));
+    return R::Offers(!IsPlaceRefused<R>(record, place, nowMs).empty(), RefusesStartAt<R>(record, here, nowMs));
 }
 
 // A picker's candidates without those the record refuses, in their order; O(MAX_ENTRIES) per candidate and nothing to
@@ -505,16 +496,14 @@ bool Offered(Record const& record, SightPoint const& place, SightPoint const& he
 // a refused place
 template <typename R = Rules, typename T, typename PlaceOf>
 void KeepOffered(Record const& record, std::vector<T>& candidates, SightPoint const& here, std::uint32_t nowMs,
-                 PlaceOf const& placeOf, float localYards = 0.0f)
+                 PlaceOf const& placeOf)
 {
     if (record.count == 0)
         return;
-    bool const routeRefused = RefusesStartAt<R>(record, here, nowMs, true);
-    bool const walkRefused = RefusesStartAt<R>(record, here, nowMs, false);
+    bool const startRefused = RefusesStartAt<R>(record, here, nowMs);
     auto const refused = [&](T const& candidate)
     {
         std::optional<SightPoint> const place = placeOf(candidate);
-        bool const startRefused = place && !R::AsksRoute(here, *place, localYards) ? walkRefused : routeRefused;
         return !R::Offers(place && !IsPlaceRefused<R>(record, *place, nowMs).empty(), startRefused);
     };
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), refused), candidates.end());
@@ -524,11 +513,11 @@ void KeepOffered(Record const& record, std::vector<T>& candidates, SightPoint co
 // KeepOffered. placeOf gives std::nullopt for a gone one
 template <typename R = Rules, typename T, typename PlaceOf>
 void KeepPresentOffered(Record const& record, std::vector<T>& candidates, SightPoint const& here, std::uint32_t nowMs,
-                        PlaceOf const& placeOf, float localYards = 0.0f)
+                        PlaceOf const& placeOf)
 {
     auto const gone = [&](T const& candidate) { return !placeOf(candidate); };
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(), gone), candidates.end());
-    KeepOffered<R>(record, candidates, here, nowMs, placeOf, localYards);
+    KeepOffered<R>(record, candidates, here, nowMs, placeOf);
 }
 
 constexpr std::size_t NPC_WALK_SEEN = 3;  // with fewer NPCs in view there is no walk to one

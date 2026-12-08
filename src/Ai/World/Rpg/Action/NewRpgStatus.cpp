@@ -14,7 +14,6 @@
 #include "DBCStores.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
-#include "GoToRules.h"
 #include "GroundRules.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
@@ -79,14 +78,12 @@ std::optional<WorldTravel::SightPoint> PlaceOf(WorldLocation const& loc) { retur
 
 // The pickers read the record of failed attempts (PA32): a place it refuses (a route none, a refused approach) is not
 // drawn, and where it refuses the bot's start (off_mesh, takeoff) nothing is, so a bot told "no route" picks another
-// place at its next pick instead of asking again. Where no route starts (no_start, PA160) only a place beyond GoTo's
-// local range is not drawn: the local mesh walks to the rest
+// place at its next pick instead of asking again
 template <typename T, typename Place>
 void KeepOffered(Player* bot, std::vector<T>& candidates, Place const& placeOf)
 {
     if (PlayerbotAI* const ai = GET_PLAYERBOT_AI(bot))
-        FailedAttempts::KeepOffered(ai->GetTravel().Failures(), candidates, SightOf(*bot), getMSTime(), placeOf,
-                                    ::GoTo::LOCAL_RANGE_YARDS);
+        FailedAttempts::KeepOffered(ai->GetTravel().Failures(), candidates, SightOf(*bot), getMSTime(), placeOf);
 }
 
 // The same for objects named by guid, one no longer in the world dropped (QS31)
@@ -99,7 +96,7 @@ void KeepPresentOffered(Player* bot, FailedAttempts::Record const& record, GuidV
             return SightOf(*object);
         return std::nullopt;
     };
-    FailedAttempts::KeepPresentOffered(record, guids, SightOf(*bot), getMSTime(), placeOf, ::GoTo::LOCAL_RANGE_YARDS);
+    FailedAttempts::KeepPresentOffered(record, guids, SightOf(*bot), getMSTime(), placeOf);
 }
 }  // namespace
 
@@ -539,8 +536,7 @@ bool NewRpgBaseAction::SelectRandomFlightTaxiNode(uint32& flightMasterEntry, Wor
     if (!info)
         return false;
     // A flight master whose place the record of failed attempts refuses is not walked to again (PA32)
-    if (!FailedAttempts::Offered(botAI->GetTravel().Failures(), SightOf(info->pos), SightOf(*bot), getMSTime(),
-                                 ::GoTo::LOCAL_RANGE_YARDS))
+    if (!FailedAttempts::Offered(botAI->GetTravel().Failures(), SightOf(info->pos), SightOf(*bot), getMSTime()))
         return false;
 
     std::vector<std::vector<uint32>> availablePaths = sTravelMgr.GetOptimalFlightDestinations(bot);

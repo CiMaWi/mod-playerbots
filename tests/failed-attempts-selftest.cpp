@@ -358,10 +358,8 @@ void StartRefusals(Counts& counts)
                  "start refused: booked on the bot's spot (no start there), not on its goal");
 
     // The PA160 fix round: the entry says only that no route starts at the spot. It refuses a start that asks a route
-    // (a trip; a pick beyond the local walk) and nothing the local mesh carries (a walk in the local range, an
-    // approach, a visit in reach), and no goal near the spot; an off_mesh end there is an entry of its own, which
-    // refuses every start as before
-    constexpr float LOCAL = 70.0f;  // GoTo::LOCAL_RANGE_YARDS, a picker's local walk
+    // (a trip, a pick) and nothing the local mesh carries (an approach, a visit in reach), and no goal near the
+    // spot; an off_mesh end there is an entry of its own, which refuses every start as before
     SightPoint const near = At(SPOT.X + 30.0f, SPOT.Y);
     SightPoint const far = At(SPOT.X + 100.0f, SPOT.Y);
     counts.Check(FailedAttempts::StartRefusedBy<R>(record, SPOT, MINUTE, true) == "no_start" &&
@@ -371,17 +369,16 @@ void StartRefusals(Counts& counts)
                      FailedAttempts::IsPlaceRefused<R>(record, At(SPOT.X + 5.0f, SPOT.Y), MINUTE).empty(),
                  "start refused: no goal near the spot (an object in reach stays a place to walk to)");
     std::vector<SightPoint> picks = {near, far, At(SPOT.X, SPOT.Y, 1)};
-    FailedAttempts::KeepOffered<R>(
-        record, picks, SPOT, MINUTE, [](SightPoint const& place) { return std::optional<SightPoint>(place); }, LOCAL);
-    counts.Check(picks.size() == 1 && Same(picks[0], near) &&
-                     FailedAttempts::Offered<R>(record, near, SPOT, MINUTE, LOCAL) &&
-                     !FailedAttempts::Offered<R>(record, far, SPOT, MINUTE, LOCAL),
-                 "start refused: a pick within the local walk is offered, one beyond it or on another map is not");
+    FailedAttempts::KeepOffered<R>(record, picks, SPOT, MINUTE,
+                                   [](SightPoint const& place) { return std::optional<SightPoint>(place); });
+    counts.Check(picks.empty() && !FailedAttempts::Offered<R>(record, near, SPOT, MINUTE) &&
+                     !FailedAttempts::Offered<R>(record, far, SPOT, MINUTE),
+                 "start refused: no pick is offered from the spot, near or far (the bot stands, PA160)");
     std::optional<Noted> const offMesh =
         FailedAttempts::NoteFailure<R>(record, "off_mesh", On(Leg::LocalPiece), MINUTE, BASE);
     counts.Check(offMesh == Noted::Added &&
                      FailedAttempts::StartRefusedBy<R>(record, SPOT, MINUTE, false) == "off_mesh" &&
-                     !FailedAttempts::Offered<R>(record, near, SPOT, MINUTE, LOCAL),
+                     !FailedAttempts::Offered<R>(record, near, SPOT, MINUTE),
                  "start refused: an off_mesh end at the spot is its own entry and refuses every start");
     record = Record{};
     FailedAttempts::NoteFailure<R>(record, "no_start", On(Leg::None), 0, BASE);
@@ -1025,8 +1022,8 @@ struct AnyPlaceRefusesStart : Rules
 };
 
 // The PA160 fix round's mutants: a no_start entry refusing every start (the visit in reach ended unreached), one that
-// is a place (a goal near the spot refused), a spot entry refusing only a route's start, and a pick's distance read
-// wrong either way
+// is a place (a goal near the spot refused), a spot entry refusing only a route's start, and a no_start entry that
+// refuses no pick
 struct NoStartRefusesEveryStart : Rules
 {
     static bool RefusesStart(Key const& key, bool) { return key.spot; }
@@ -1045,14 +1042,9 @@ struct SpotRefusesOnlyRoutes : Rules
     static bool RefusesStart(Key const& key, bool asksRoute) { return key.spot && asksRoute; }
 };
 
-struct PickAlwaysAsksRoute : Rules
+struct NoStartRefusesNoPick : Rules
 {
-    static bool AsksRoute(SightPoint const&, SightPoint const&, float) { return true; }
-};
-
-struct PickNeverAsksRoute : Rules
-{
-    static bool AsksRoute(SightPoint const&, SightPoint const&, float) { return false; }
+    static bool RefusesStart(Key const& key, bool) { return key.spot && key.kind != Kind::Start; }
 };
 
 struct ResetKeeps : Rules
@@ -1170,8 +1162,7 @@ int main()
         {"mutant killed: a no_start entry refuses every start", Suite<NoStartRefusesEveryStart>},
         {"mutant killed: a no_start entry is a place", Suite<NoStartIsPlace>},
         {"mutant killed: a spot entry refuses only a route's start", Suite<SpotRefusesOnlyRoutes>},
-        {"mutant killed: every pick asks a route", Suite<PickAlwaysAsksRoute>},
-        {"mutant killed: no pick asks a route", Suite<PickNeverAsksRoute>},
+        {"mutant killed: a no_start spot offers a pick", Suite<NoStartRefusesNoPick>},
         {"mutant killed: the reset keeps the entries", Suite<ResetKeeps>},
         {"mutant killed: the pick ignores the record", Suite<PickIgnoresRecord>},
         {"mutant killed: the pick ignores a refused spot", Suite<PickIgnoresSpot>},
