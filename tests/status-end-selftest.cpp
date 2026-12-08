@@ -252,6 +252,16 @@ int main()
         std::snprintf(detail, sizeof(detail), "status %u keeps its trip going", st);
         counts.Check(!StatusEnd::FollowerTakesGivers(st, true, true), "trip givers: other plans' statuses", detail);
     }
+    // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
+    // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
+    counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",
+                 "no giver holds the bot: the trip steps");
+    counts.Check(StatusEnd::FollowerGiver(true, false) == StatusEnd::TripGiver::Aside, "trip givers: an approach",
+                 "the approach or the take holds the bot: the trip yields");
+    counts.Check(StatusEnd::FollowerGiver(true, true) == StatusEnd::TripGiver::Skip, "trip givers: far round",
+                 "an approach by a trip of its own skips the giver (mutant: the trip yields and stands still)");
+    counts.Check(StatusEnd::FollowerGiver(false, true) == StatusEnd::TripGiver::Step,
+                 "trip givers: a stale far-round walk", "no giver holds the bot: the trip steps");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

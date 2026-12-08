@@ -725,10 +725,14 @@ bool NewRpgTravelAction::Execute(Event /*event*/)
     if (StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
                                        !leg || leg->type == TravelRoute::LegType::Walk))
     {
-        aside = SearchQuestGiverAndAcceptOrReward();
+        bool const held = SearchQuestGiverAndAcceptOrReward();
         data = botAI->GetTravel().Trip();
         if (!data)
             return true;
+        StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
+        if (giver == StatusEnd::TripGiver::Skip)
+            SkipApproachedGiver();
+        aside = giver == StatusEnd::TripGiver::Aside;
     }
     data->aside = aside;
     if (aside)
