@@ -324,6 +324,32 @@ void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& 
                   walk.hops, walk.strikes, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
 }
 
+// A portal or static portal leg taken as done (pathing PA164): its trip decision row portal_done with where the bot
+// stood when the rule judged it (x, y and z, which no stream carries) and its 3D yards from the leg's arrival (-1 on
+// another map); in the debug log the leg's ends with their graph node ids. One row per portal leg, nothing per tick
+void LogPortalDone(Player* bot, HeldTrip const& data, uint32 index, TravelRoute::Point const& at)
+{
+    TravelRoute::Leg const& leg = data.trip.legs[index];
+    float const yards = at.mapId == leg.to.mapId ? TravelRoute::Distance(at, leg.to) : -1.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "portal_done", TravelRoute::LegTypeWord(leg.type),
+                       yards, {{"x", at.x}, {"y", at.y}, {"z", at.z}}, data.tripId);
+    if (!sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+        return;
+    TravelGraph const& graph = TravelGraph::Instance();
+    uint32 const fromNode = leg.nodes.empty() ? 0 : graph.GetNode(leg.nodes.front()).id;
+    uint32 const toNode = leg.nodes.empty() ? 0 : graph.GetNode(leg.nodes.back()).id;
+    LOG_DEBUG("playerbots",
+              "[Route] {} portal_done {} leg {}/{} object {}: judged at map {} ({:.1f}, {:.1f}, {:.1f}), now at map {} "
+              "({:.1f}, {:.1f}, {:.1f}); from node {} map {} ({:.1f}, {:.1f}, {:.1f}) to node {} map {} ({:.1f}, "
+              "{:.1f}, {:.1f}); {:.1f} yd from the arrival, {:.1f} yd from the departure, triggered {}, approached {}",
+              bot->GetName(), TravelRoute::LegTypeWord(leg.type), index + 1, data.trip.legs.size(), leg.object,
+              at.mapId, at.x, at.y, at.z, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+              bot->GetPositionZ(), fromNode, leg.from.mapId, leg.from.x, leg.from.y, leg.from.z, toNode, leg.to.mapId,
+              leg.to.x, leg.to.y, leg.to.z, yards,
+              at.mapId == leg.from.mapId ? TravelRoute::Distance(at, leg.from) : -1.0f, data.trip.triggered,
+              data.trip.approached);
+}
+
 constexpr float FLY_SAMPLE_YARDS = 50.0f;  // the real-height check samples the ground ahead this far apart
 constexpr uint32 FLY_SAMPLES_MAX = 8;      // and at most this often per waypoint
 
@@ -911,6 +937,9 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         uint32 const seconds = i == legBefore ? (seen.nowMs - legStartBefore) / IN_MILLISECONDS : 0;
         EventLog::Emit(bot, EventLog::EventType::Travel, TravelLegs::LegDoneSource(trip.legs[i].type), data->tripId,
                        seconds);
+        if (trip.legs[i].type == TravelRoute::LegType::Portal ||
+            trip.legs[i].type == TravelRoute::LegType::StaticPortal)
+            LogPortalDone(bot, *data, i, seen.bot);
         if (i == legBefore &&
             (trip.legs[i].type == TravelRoute::LegType::Walk || trip.legs[i].type == TravelRoute::LegType::Fly))
             NoteTravelShares(botAI, bot, trip.legs[i].type, seen.nowMs - legStartBefore, seen.nowMs);
