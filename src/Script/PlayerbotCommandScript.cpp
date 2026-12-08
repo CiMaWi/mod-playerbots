@@ -19,6 +19,7 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
+#include "AssemblyMgr.h"
 #include "AuctionFixture.h"
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
@@ -426,6 +427,12 @@ public:
             {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
         };
 
+        // Groups and guilds WS12b: a bot's request for members; want changes the world, list reads
+        static ChatCommandTable playerbotsAssemblyCommandTable = {
+            {"want", AssemblyMgr::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
@@ -478,6 +485,7 @@ public:
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
+            {"assembly", playerbotsAssemblyCommandTable},
             // Groups and guilds WS11b: the online random bots of a zone (read only)
             {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };

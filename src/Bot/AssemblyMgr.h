@@ -1,0 +1,115 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_ASSEMBLYMGR_H
+#define _PLAYERBOT_ASSEMBLYMGR_H
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "AssemblyDesk.h"
+#include "Define.h"
+
+class ChatHandler;
+class Player;
+
+// Assembly (groups and guilds WS12b, plan section 3.5): a bot's request for members runs through its steps (friends,
+// guild, earshot, zone) on the world thread. The request is the asker's purpose in Assembling (GroupPurposeMgr owns
+// the record; its needs and current step are saved there); the desk (AssemblyDesk.h) keeps the live requests and a
+// due heap, so a pass looks only at the requests whose step time or deadline has come, never at the bots. A step reads
+// its candidates once from the views (Planner::Who, Friends::View, the purpose view), files an offer for each in the
+// per-bot inbox and waits its time; an offer without an answer counts as declined (the answers come with WS12c).
+// Every end of the purpose, whoever ends it, reaches OnPurposeEnded: the one place that drops the request and lets
+// the memory (AssemblyRules::FailedMemory) remember a failed one. Map threads read the inbox through its published
+// copy. The memory is in memory only; after a restart an Assembling request starts its current step again.
+class AssemblyMgr
+{
+public:
+    // An offer in a bot's inbox: the request it belongs to (an answer names the serial) and when its step ends
+    struct OfferNote
+    {
+        uint32 asker = 0;
+        uint32 serial = 0;
+        AssemblyRules::Kind kind = AssemblyRules::Kind::Meet;
+        uint32 target = 0;
+        uint32 map = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        uint32 ends = 0;  // game time of its step's end
+    };
+    // What map threads read: one immutable copy per pass that changed an offer
+    struct Inbox
+    {
+        std::unordered_map<uint32, std::vector<OfferNote>> byBot;
+        uint64 sequence = 0;
+    };
+
+    static AssemblyMgr& Instance()
+    {
+        static AssemblyMgr instance;
+        return instance;
+    }
+
+    // Startup, after GroupPurposeMgr::Load: every live purpose with needs is a request again; an Assembling one starts
+    // its current step again once its asker is in the who snapshot
+    void Load();
+    // World thread, every world tick: the requests whose look has come (O(1) when none); the memory pruned now and then
+    void Update(uint32 diff);
+
+    // World thread: a lone random bot asks; empty on success, else why it was refused
+    std::string Want(Player* asker, AssemblyRules::WantOrder const& order);
+    // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
+    void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
+
+    // Any thread: the published inbox (never null) and its number (a reader keeps what it read with the number)
+    std::shared_ptr<Inbox const> CurrentInbox() const;
+    uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
+
+    // playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] | list
+    static bool HandleWantCommand(ChatHandler* handler, char const* args);
+    static bool HandleListCommand(ChatHandler* handler, char const* args);
+
+private:
+    AssemblyMgr() = default;
+
+    static AssemblyRules::Tuning TuningNow();
+    void Process(uint32 asker, uint32 now, AssemblyRules::Tuning const& tuning);
+    // The step's candidates, offers and rows; false when the asker is not in the who snapshot yet (a hold)
+    bool MakeOffers(AssemblyRules::Request& request, uint32 now, AssemblyRules::Tuning const& tuning);
+    // A request the rules ended: its purpose ends with the same reason, which comes back as OnPurposeEnded
+    void Close(uint32 asker, AssemblyRules::EndReason reason, AssemblyRules::Step step);
+    void SaveStep(AssemblyRules::Request const& request) const;
+    // The step's offers out of the inbox
+    void Withdraw(uint32 asker);
+    void PublishInbox();
+    void Emit(AssemblyRules::Request const& request, char const* source, uint32 id, int64 amount) const;
+    // Every live assembly purpose has its request and every request its purpose (the console's list)
+    bool Holds() const;
+
+    // World thread only
+    AssemblyRules::Desk _desk;
+    AssemblyRules::FailedMemory _memory;
+    std::unordered_map<uint32, std::vector<OfferNote>> _inbox;   // bot -> its offers
+    std::unordered_map<uint32, std::vector<uint32>> _offeredBy;  // asker -> the bots of its step
+    std::unordered_set<uint32> _resume;  // loaded requests: their step starts again once the asker is seen
+    bool _inboxChanged = false;
+    uint64 _inboxSequence = 0;
+    uint32 _pruneElapsed = 0;
+    uint64 _passes = 0;
+    uint64 _steps = 0;
+    uint64 _offers = 0;
+    uint32 _lastPassMicroseconds = 0;
+    uint32 _lastPassDue = 0;
+
+    std::atomic<uint32> _generation{0};
+};
+
+#endif

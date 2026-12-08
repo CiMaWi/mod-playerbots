@@ -1,0 +1,276 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_ASSEMBLYDESK_H
+#define _PLAYERBOT_ASSEMBLYDESK_H
+
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "AssemblyRules.h"
+
+// The assembly manager's game-free part (groups and guilds WS12b, plan section 3.5): the console's request grammar
+// and the desk of live requests with its due heap. The world thread's AssemblyMgr owns one desk; the selftest
+// assembly-desk-selftest.cpp compiles it.
+// - One request per asker. Every request is scheduled once, never later than its deadline (Schedule clamps), so a
+//   manager that looks at the due requests ends each by its deadline.
+// - A heap entry carries a ticket: a later Schedule or the request's end makes the older entries stale, and Due drops
+//   them lazily, so the work of a pass is its due entries.
+// - Finish is the one end, whoever ends the purpose: it takes the request out, ends it with the purpose's reason and
+//   lets the memory remember a failed one; a second Finish of the same asker finds nothing.
+namespace AssemblyRules
+{
+// The console's want after the bot's name: <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]
+struct WantOrder
+{
+    Kind kind = Kind::Meet;
+    std::string needs;  // ParseNeeds' text: "<steps> <slots>"
+    uint32_t map = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    uint32_t seconds = 0;  // 0: the family's default deadline
+};
+
+// Empty on success, else what is wrong. The city step is refused until its walk exists (WS12e)
+inline std::string ParseWant(std::string_view text, WantOrder& order)
+{
+    std::vector<std::string_view> const words = GroupPurposeRules::Words(text);
+    if (words.size() < 7 || words.size() > 8)
+        return "wants <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]";
+
+    std::optional<Kind> const kind = GroupPurposeRules::ParseKind(words[0]);
+    if (!kind)
+        return "unknown kind " + std::string(words[0]);
+
+    std::string const needs = std::string(words[2]) + " " + std::string(words[1]);
+    Request probe;
+    if (!ParseNeeds(needs, probe))
+        return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 4 in order";
+    if (probe.steps & StepBit(Step::City))
+        return "the step city is not built yet";
+    if (std::any_of(probe.slots.begin(), probe.slots.end(), [](Slot const& slot) { return slot.member; }))
+        return "slots are open: no member";
+
+    if (!GroupPurposeRules::ParseUint(words[3], order.map) || !GroupPurposeRules::ParseFloat(words[4], order.x) ||
+        !GroupPurposeRules::ParseFloat(words[5], order.y) || !GroupPurposeRules::ParseFloat(words[6], order.z))
+        return "map and place must be numbers";
+
+    order.seconds = 0;
+    if (words.size() == 8 && (!GroupPurposeRules::ParseUint(words[7], order.seconds) || !order.seconds ||
+                              order.seconds > GroupPurposeRules::MAX_DEADLINE_SECONDS))
+        return "seconds must be 1 to " + std::to_string(GroupPurposeRules::MAX_DEADLINE_SECONDS);
+
+    order.kind = *kind;
+    order.needs = needs;
+    return "";
+}
+
+class Desk
+{
+public:
+    // A new live request, looked at first at `when`; false when the asker has one or the request is not live
+    bool Add(Request const& request, uint32_t when)
+    {
+        if (!request.asker || !Live(request) || _byAsker.count(request.asker))
+            return false;
+
+        _byAsker[request.asker].request = request;
+        Schedule(request.asker, when);
+        return true;
+    }
+
+    Request* Find(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        return it == _byAsker.end() ? nullptr : &it->second.request;
+    }
+
+    Request const* Find(uint32_t asker) const
+    {
+        auto const it = _byAsker.find(asker);
+        return it == _byAsker.end() ? nullptr : &it->second.request;
+    }
+
+    // The asker's next look, at the latest at its deadline; its older entries go stale
+    void Schedule(uint32_t asker, uint32_t when)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end())
+            return;
+
+        Held& held = it->second;
+        held.when = std::min(when, held.request.deadline);
+        held.ticket = ++_tickets;
+        _heap.push_back({held.when, asker, held.ticket});
+        std::push_heap(_heap.begin(), _heap.end(), Later);
+    }
+
+    // The askers whose look has come (when <= now), each once, earliest first; a returned asker is not scheduled
+    // until the caller schedules it again
+    std::vector<uint32_t> Due(uint32_t now)
+    {
+        std::vector<uint32_t> due;
+        while (!_heap.empty() && _heap.front().when <= now)
+        {
+            std::pop_heap(_heap.begin(), _heap.end(), Later);
+            Entry const entry = _heap.back();
+            _heap.pop_back();
+
+            auto const it = _byAsker.find(entry.asker);
+            if (it == _byAsker.end() || it->second.ticket != entry.ticket)
+                continue;
+
+            it->second.ticket = 0;
+            due.push_back(entry.asker);
+        }
+
+        return due;
+    }
+
+    // The one end of a request: out of the desk, ended with the purpose's reason (the step kept for Failed), and
+    // remembered when it failed. Nothing when the asker has none (an end of an end)
+    std::optional<Request> Finish(uint32_t asker, EndReason reason, uint8_t step, FailedMemory& memory, uint32_t now,
+                                  Tuning const& tuning)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || reason == EndReason::None)
+            return std::nullopt;
+
+        Request ended = std::move(it->second.request);
+        _byAsker.erase(it);
+        End(ended, reason);
+        if (reason == EndReason::Failed)
+            ended.step = step <= LAST_STEP ? static_cast<Step>(step) : Step::None;
+        memory.Remember(ended, now, tuning);
+        return ended;
+    }
+
+    size_t Size() const { return _byAsker.size(); }
+    // Heap entries, stale ones included
+    size_t Entries() const { return _heap.size(); }
+
+    // Every live request, in asker order
+    std::vector<Request const*> All() const
+    {
+        std::vector<Request const*> all;
+        all.reserve(_byAsker.size());
+        for (auto const& entry : _byAsker)
+            all.push_back(&entry.second.request);
+
+        std::sort(all.begin(), all.end(), [](Request const* a, Request const* b) { return a->asker < b->asker; });
+        return all;
+    }
+
+    // The desk's invariant: every request live, keyed by its asker, scheduled no later than its deadline, with one
+    // heap entry that carries its ticket (a request just returned by Due is the caller's until it schedules it)
+    bool Holds(bool allScheduled = true) const
+    {
+        std::unordered_map<uint32_t, uint32_t> current;
+        for (Entry const& entry : _heap)
+        {
+            auto const it = _byAsker.find(entry.asker);
+            if (it != _byAsker.end() && it->second.ticket == entry.ticket)
+                ++current[entry.asker];
+        }
+
+        for (auto const& [asker, held] : _byAsker)
+        {
+            if (held.request.asker != asker || !Live(held.request) || held.when > held.request.deadline)
+                return false;
+            auto const it = current.find(asker);
+            size_t const entries = it == current.end() ? 0 : it->second;
+            if (entries > 1 || (allScheduled && entries != 1) || (held.ticket && entries != 1))
+                return false;
+        }
+
+        return true;
+    }
+
+private:
+    struct Entry
+    {
+        uint32_t when = 0;
+        uint32_t asker = 0;
+        uint64_t ticket = 0;
+    };
+    struct Held
+    {
+        Request request;
+        uint64_t ticket = 0;  // the current heap entry's; 0 while the caller holds it (returned by Due)
+        uint32_t when = 0;
+    };
+
+    // A min-heap on when, then ticket (the earlier schedule first)
+    static bool Later(Entry const& a, Entry const& b)
+    {
+        return a.when != b.when ? a.when > b.when : a.ticket > b.ticket;
+    }
+
+    std::unordered_map<uint32_t, Held> _byAsker;
+    std::vector<Entry> _heap;
+    uint64_t _tickets = 0;
+};
+
+// One look at a due asker, the manager's pass (and the selftest's): a step without its offers makes them (a hold when
+// the asker cannot be seen yet); a step with offers waits for its time; an empty step ends at once, so the next one's
+// offers come in the same look. The hooks: Resuming(asker) a loaded request starts its step again; Offer(request) the
+// step's offers, false for a hold; Withdraw(asker) the ended step's offers out; StepStarted(request) a new step to
+// save; Close(asker, reason, step) a request the rules ended, which must reach Desk::Finish (the request is gone
+// after it). Every way out schedules the request again or ends it
+template <typename Hooks>
+void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint32_t holdSeconds, Hooks& hooks)
+{
+    for (uint8_t turn = 0; turn <= LAST_STEP + 1; ++turn)
+    {
+        Request* request = desk.Find(asker);
+        if (!request)
+            return;
+
+        if (now < request->deadline && request->state == State::Assembling &&
+            (hooks.Resuming(asker) || !request->offersMade))
+        {
+            if (!hooks.Offer(*request))
+            {
+                desk.Schedule(asker, now + holdSeconds);
+                return;
+            }
+            if (!request->offered.empty())
+            {
+                desk.Schedule(asker, NextCheck(*request));
+                return;
+            }
+        }
+
+        uint32_t const serial = request->serial;
+        Change const change = Advance(*request, now, tuning);
+        if (!Live(*request))
+        {
+            hooks.Close(asker, request->reason, request->step);
+            return;
+        }
+        if (request->serial != serial || request->state != State::Assembling)
+            hooks.Withdraw(asker);
+        if (!change.stepStarted)
+        {
+            desk.Schedule(asker, NextCheck(*request));
+            return;
+        }
+
+        hooks.StepStarted(*request);
+    }
+
+    if (Request const* request = desk.Find(asker))
+        desk.Schedule(asker, NextCheck(*request));
+}
+}  // namespace AssemblyRules
+
+#endif

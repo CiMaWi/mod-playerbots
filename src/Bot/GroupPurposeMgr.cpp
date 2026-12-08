@@ -10,6 +10,7 @@
 #include <string_view>
 #include <unordered_set>
 
+#include "AssemblyMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "EventLog.h"
@@ -225,6 +226,9 @@ std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
     purpose.z = order.z;
     purpose.state = InitialState(group);
     purpose.deadline = now + order.seconds;
+    purpose.target = order.target;
+    purpose.needs = order.needs;
+    purpose.step = order.step;
     switch (_book.Set(purpose, now))
     {
         case Book::Result::Ok:
@@ -262,6 +266,16 @@ bool GroupPurposeMgr::Move(uint32 asker, State to)
 
     Save(purpose);
     Publish();
+    return true;
+}
+
+bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 step)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::SetNeeds");
+    if (!_book.SetNeeds(asker, needs, step))
+        return false;
+
+    Save(*_book.ByAsker(asker));
     return true;
 }
 
@@ -448,6 +462,8 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     Emit(*ended, "ended", EndCode(reason, ended->step));
     LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ended {}", KindWord(ended->kind), NameOf(asker),
              ended->group, EndWord(reason));
+    // Every end reaches assembly: the one place that drops a request and remembers a failed one (WS12b)
+    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, ended->step);
     // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
     if (reason == EndReason::Done && ended->group)
         FriendMgr::Instance().AddGoal(ended->group);

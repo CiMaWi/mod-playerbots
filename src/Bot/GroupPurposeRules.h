@@ -54,7 +54,7 @@ enum class EndReason : uint8_t
 };
 constexpr std::array<std::string_view, 6> END_WORDS = {"", "done", "failed", "deadline", "cancelled", "lost_member"};
 
-// A console set without seconds; assembly (WS12) moves the default into its config family
+// A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
 constexpr uint32_t MAX_DEADLINE_SECONDS = 7 * 86400;
 
@@ -71,7 +71,7 @@ struct Purpose
     State state = State::Assembling;
     uint32_t deadline = 0;  // absolute unix seconds (game time; lab-clock shifts it); never 0 while live
     EndReason reason = EndReason::None;
-    uint8_t step = 0;   // the failed step (failed:<step>)
+    uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
 };
 
@@ -204,6 +204,18 @@ public:
         return true;
     }
 
+    // Assembly's needs and current step of a live purpose (WS12b); false when the asker has none
+    bool SetNeeds(uint32_t asker, std::string const& needs, uint8_t step)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end())
+            return false;
+
+        it->second.needs = needs;
+        it->second.step = step;
+        return true;
+    }
+
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
     {
@@ -332,6 +344,10 @@ struct SetOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = DEFAULT_DEADLINE_SECONDS;
+    // Assembly's (WS12b), never the console's: the kind's target, the needs text and the first step
+    uint32_t target = 0;
+    std::string needs;
+    uint8_t step = 0;
 };
 
 // Empty on success, else what is wrong

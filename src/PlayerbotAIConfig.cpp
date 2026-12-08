@@ -15,6 +15,7 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
+#include "AssemblyConfig.h"
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BisListMgr.h"
@@ -127,6 +128,7 @@ PlayerbotAIConfig::PlayerbotAIConfig()
       PvpTest(PvpTestConfigStorage()),
       Acquaintance(AcquaintanceConfigStorage()),
       Friends(FriendsConfigStorage()),
+      Assembly(AssemblyConfigStorage()),
       Ladder(LadderConfigStorage()),
       MatchLog(MatchLogConfigStorage()),
       NaturalTraceConfig(TraceConfigStorage()),

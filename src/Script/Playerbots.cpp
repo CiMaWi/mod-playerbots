@@ -7,6 +7,7 @@
 #include "Playerbots.h"
 #include "AcquaintanceMgr.h"
 #include "ArenaTeamFormation.h"
+#include "AssemblyMgr.h"
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
 #include "BankMailState.h"
@@ -855,6 +856,8 @@ public:
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
         BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
+        // Assembly's requests (WS12b): from the purposes just loaded, no query of its own
+        AssemblyMgr::Instance().Load();
         FriendMgr::Instance().Load();  // The bots' friendships (WS11a): one query, before any bot logs in
         BotStores::RegisterForget("friendship", [](uint32 guid) { FriendMgr::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
@@ -916,6 +919,8 @@ public:
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
             // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
             TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
+            // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
+            TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
             // Opt-in; bot arena team rosters, every UpdateSeconds

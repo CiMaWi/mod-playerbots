@@ -1618,6 +1618,25 @@ Playerbots.Acquaintance.GuildSampleSeconds = 60
 #
 Playerbots.Friends.FadeSeconds = 1209600
 
+# Assembly: a bot asks for members (groups and guilds WS12b)
+# A request is a purpose in the state assembling (playerbots_group_purpose: its needs and current step). Its steps
+# run in order: friends (online friends), guild (online guild members), earshot (bots within yell range of the
+# asker), zone (the asker's zone); each offers the open slots to the random bots of the asker's side that fit and
+# that no purpose holds, waits its seconds for answers, and passes the open slots on. The deadline, or no step left,
+# ends the request failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in
+# memory only). The step seconds are 1..3600 (CitySeconds 1..7200, the walk to the capital included), the deadline
+# when the console names none and the memory 1..604800.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
+# <role><min>-<max>,.. with roles a t h d, steps as digits 1234) | assembly list (any player).
+#
+Playerbots.Assembly.FriendsSeconds = 20
+Playerbots.Assembly.GuildSeconds = 20
+Playerbots.Assembly.EarshotSeconds = 15
+Playerbots.Assembly.ZoneSeconds = 20
+Playerbots.Assembly.CitySeconds = 600
+Playerbots.Assembly.DeadlineSeconds = 3600
+Playerbots.Assembly.MemorySeconds = 1800
+
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
 # one random bot arena team out of and back into the running server. depart stops the members queueing, waits until

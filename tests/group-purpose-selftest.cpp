@@ -114,6 +114,12 @@ void BookRules()
     Check(!book.AttachGroup(3, 21), "a grouped purpose keeps its group");
     Check(book.Holds(), "invariant after the moves");
 
+    // Assembly (WS12b) keeps its needs and current step in the live purpose
+    Check(book.SetNeeds(4, "1234 d60-60", 2) && book.ByAsker(4)->needs == "1234 d60-60" && book.ByAsker(4)->step == 2 &&
+              book.ByAsker(4)->state == State::Assembling,
+          "needs and step of a live purpose");
+    Check(!book.SetNeeds(9, "1 a1-2", 1), "no needs without a live purpose");
+
     // The deadline pass: every record whose deadline has come is due and leaves the book by its end
     std::vector<uint32_t> due = book.Due(now);
     Check(due.size() == 1 && due[0] == 6, "the overdue row is due at once");
