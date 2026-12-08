@@ -76,6 +76,10 @@ public:
     // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
     // published view (no publish). False when the asker has none
     bool SetNeeds(uint32 asker, std::string const& needs, uint8 step);
+    // World thread (WS12c): the group assembly made at a lone asker's first take, with the needs that hold its first
+    // members; saved in one write, published, `Purpose grouped`. False when the asker has no purpose, the purpose a
+    // group, or the group a purpose
+    bool AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step);
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;

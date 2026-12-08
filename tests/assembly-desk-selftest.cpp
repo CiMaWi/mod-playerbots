@@ -290,6 +290,8 @@ void Takes()
     Check(took && failing.taken.size() == 1 && live && live->state == State::Assembling && OpenSlots(*live) == 1 &&
               live->step == Step::Earshot && live->lost.size() == 1 && second.Holds(),
           "a failed join loses the bot: back to Assembling at the first step");
+    Check(live && live->offersMade && failing.steps[8].size() == 2 && !live->offered.empty(),
+          "the new round's offers go out in the same look as the failed join");
 
     // At the deadline no take reaches the join
     Desk third;

@@ -280,7 +280,7 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
     answer.level = static_cast<uint8>(bot->GetLevel());
     answer.way = way;
     answer.roles = SpecRoles(bot);
-    AssemblyMgr::Instance().PushAnswer(answer);
+    AssemblyMgr::Instance().PushAnswer(asker, answer);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, {}, asker);
 }
 

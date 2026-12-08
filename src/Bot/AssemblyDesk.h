@@ -271,7 +271,8 @@ void LookAt(Desk& desk, uint32_t asker, uint32_t now, Tuning const& tuning, uint
         }
         if (request->serial != serial || request->state != State::Assembling)
             hooks.Withdraw(asker);
-        if (!change.stepStarted)
+        // A join that failed may have started a new round (Lose): its offers go out in this look too
+        if (!change.stepStarted && request->serial == serial)
         {
             desk.Schedule(asker, NextCheck(*request));
             return;

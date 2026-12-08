@@ -280,6 +280,22 @@ bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 ste
     return true;
 }
 
+bool GroupPurposeMgr::AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::AttachGroup");
+    if (!_book.AttachGroup(asker, group))
+        return false;
+
+    _book.SetNeeds(asker, needs, step);
+    Purpose const purpose = *_book.ByAsker(asker);
+    Save(purpose);
+    Publish();
+    // The first row that names the group: a check that matches purposes by group id finds it from here on
+    Emit(purpose, "grouped", SecondsLeft(purpose, Now()));
+    LOG_INFO("playerbots", "Group purpose: {} of {} now has group {}", KindWord(purpose.kind), NameOf(asker), group);
+    return true;
+}
+
 bool GroupPurposeMgr::End(uint32 asker, EndReason reason, uint8 step)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::End");

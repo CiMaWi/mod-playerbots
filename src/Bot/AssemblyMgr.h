@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "AssemblyDesk.h"
@@ -26,7 +27,9 @@ class Player;
 // the record; its needs and current step are saved there); the desk (AssemblyDesk.h) keeps the live requests and a
 // due heap, so a pass looks only at the requests whose step time or deadline has come, never at the bots. A step reads
 // its candidates once from the views (Planner::Who, Friends::View, the purpose view), files an offer for each in the
-// per-bot inbox and waits its time; an offer without an answer counts as declined (the answers come with WS12c).
+// per-bot inbox and waits its time; an offer without an answer counts as declined. The candidates' answers come
+// from their planners (PushAnswer) and are counted at the next pass, which looks at the asker at once; at the step's
+// end its takers join the asker's group in the same pass that withdraws the step's offers (WS12c).
 // Every end of the purpose, whoever ends it, reaches OnPurposeEnded: the one place that drops the request and lets
 // the memory (AssemblyRules::FailedMemory) remember a failed one. Map threads read the inbox through its published
 // copy. The memory is in memory only; after a restart an Assembling request starts its current step again.
@@ -71,9 +74,9 @@ public:
     std::string Want(Player* asker, AssemblyRules::WantOrder const& order);
     // World thread, GroupPurposeMgr::EndPurpose: every end of a purpose (assembly's own failure comes back here too)
     void OnPurposeEnded(uint32 asker, AssemblyRules::EndReason reason, uint8 step);
-    // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to an offer (a take or a decline,
-    // naming the step's serial), queued for the world thread's next pass
-    void PushAnswer(AssemblyRules::Answer const& answer);
+    // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a
+    // decline, naming the step's serial), queued for the world thread's next pass
+    void PushAnswer(uint32 asker, AssemblyRules::Answer const& answer);
 
     // Any thread: the published inbox (never null) and its number (a reader keeps what it read with the number)
     std::shared_ptr<Inbox const> CurrentInbox() const;
@@ -95,6 +98,10 @@ private:
     void SaveStep(AssemblyRules::Request const& request) const;
     // The step's offers out of the inbox
     void Withdraw(uint32 asker);
+    // The queued answers into their requests: a counted one has its asker looked at in this pass
+    void TakeAnswers(uint32 now);
+    // The step's new members join the asker's group (made with the first of them); a failed join loses the bot
+    void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
     void PublishInbox();
     void Emit(AssemblyRules::Request const& request, char const* source, uint32 id, int64 amount) const;
     // Every live assembly purpose has its request and every request its purpose (the console's list)
@@ -106,19 +113,27 @@ private:
     std::unordered_map<uint32, std::vector<OfferNote>> _inbox;   // bot -> its offers
     std::unordered_map<uint32, std::vector<uint32>> _offeredBy;  // asker -> the bots of its step
     std::unordered_set<uint32> _resume;  // loaded requests: their step starts again once the asker is seen
+    std::vector<uint32> _unreadable;     // loaded purposes whose request could not be read: ended at the first pass
+    std::vector<std::pair<uint32, AssemblyRules::Answer>> _taking;
     bool _inboxChanged = false;
     uint64 _inboxSequence = 0;
     uint32 _pruneElapsed = 0;
     uint64 _passes = 0;
     uint64 _steps = 0;
     uint64 _offers = 0;
+    uint64 _answersCounted = 0;
+    uint64 _answersIgnored = 0;  // an old step's, an ended request's, a second or a late one
+    uint64 _joins = 0;
+    uint64 _joinsFailed = 0;
     uint32 _lastPassMicroseconds = 0;
     uint32 _lastPassDue = 0;
 
     std::atomic<uint32> _generation{0};
-    // The candidates' answers since the world thread last took them (PushAnswer); guarded by _answersLock
+    // The candidates' answers (asker, answer) since the world thread last took them (PushAnswer); guarded by
+    // _answersLock, _answered says there are some without the lock
     std::mutex _answersLock;
-    std::vector<AssemblyRules::Answer> _answers;
+    std::vector<std::pair<uint32, AssemblyRules::Answer>> _answers;
+    std::atomic<bool> _answered{false};
 };
 
 #endif
