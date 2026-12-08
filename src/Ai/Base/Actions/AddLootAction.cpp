@@ -111,7 +111,8 @@ bool AddChestLootAction::Execute(Event /*event*/)
             stack->Add(guid, sight);
             continue;
         }
-        if (!bot->IsWithinLOSInMap(go))
+        // the static world only: the object's own model would hide its centre
+        if (!bot->IsWithinLOSInMap(go, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP))
             continue;
 
         // The loot's own reading: a lock the bot has no key or skill for, a gather node's skill, nothing to loot
