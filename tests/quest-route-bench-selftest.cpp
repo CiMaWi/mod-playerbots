@@ -780,6 +780,18 @@ struct Switches
         return true;
     }
 
+    // questing-3 QT1: each step's search bound in minutes (NodeRoute::Ask::boundMinutes; the bot's is BOUND_MINUTES),
+    // to read what a wider search costs and which stops it adds on the bot's map
+    bool Bound(std::string const& value)
+    {
+        float const minutes = std::strtof(value.c_str(), nullptr);
+        if (!(minutes > 0.0f))
+            return false;
+        depth.boundMinutes = minutes;
+        names.push_back("bound-" + value);
+        return true;
+    }
+
     // The fixture's spawns with a respawn time, scaled (at least a second); returns how many changed
     std::size_t Respawns(BenchFixture::Fixture& fixture) const
     {
@@ -1101,6 +1113,11 @@ int main(int argc, char** argv)
         else if (option == "--switch" && !switches.Add(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: no switch %s\n", argv[i + 1]);
+            return 2;
+        }
+        else if (option == "--bound" && !switches.Bound(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --bound wants minutes above 0\n");
             return 2;
         }
         else if (option == "--tie" && !switches.Tie(argv[i + 1]))
