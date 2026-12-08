@@ -341,13 +341,12 @@ void LogPortalDone(Player* bot, HeldTrip const& data, uint32 index, TravelRoute:
     LOG_DEBUG("playerbots",
               "[Route] {} portal_done {} leg {}/{} object {}: judged at map {} ({:.1f}, {:.1f}, {:.1f}), now at map {} "
               "({:.1f}, {:.1f}, {:.1f}); from node {} map {} ({:.1f}, {:.1f}, {:.1f}) to node {} map {} ({:.1f}, "
-              "{:.1f}, {:.1f}); {:.1f} yd from the arrival, {:.1f} yd from the departure, triggered {}, approached {}",
+              "{:.1f}, {:.1f}); {:.1f} yd from the arrival, {:.1f} yd from the departure",
               bot->GetName(), TravelRoute::LegTypeWord(leg.type), index + 1, data.trip.legs.size(), leg.object,
               at.mapId, at.x, at.y, at.z, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
               bot->GetPositionZ(), fromNode, leg.from.mapId, leg.from.x, leg.from.y, leg.from.z, toNode, leg.to.mapId,
               leg.to.x, leg.to.y, leg.to.z, yards,
-              at.mapId == leg.from.mapId ? TravelRoute::Distance(at, leg.from) : -1.0f, data.trip.triggered,
-              data.trip.approached);
+              at.mapId == leg.from.mapId ? TravelRoute::Distance(at, leg.from) : -1.0f);
 }
 
 constexpr float FLY_SAMPLE_YARDS = 50.0f;  // the real-height check samples the ground ahead this far apart

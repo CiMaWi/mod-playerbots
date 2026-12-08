@@ -38,7 +38,7 @@ constexpr float WAYPOINT_YARDS = 5.0f;         // a walk waypoint is reached thi
 constexpr float GOAL_YARDS = 10.0f;            // the route's last waypoint
 constexpr float LEAVE_YARDS = 150.0f;          // a trip leaves or joins its route by a walk this long (AskLeave)
 constexpr float NOOP_SECONDS = 1.0f;           // a walk leg this short with ends within WAYPOINT_YARDS is no step
-constexpr float PORTAL_EXIT_YARDS = 50.0f;     // a portal within one map has put the bot this close to its exit
+constexpr float PORTAL_EXIT_YARDS = 50.0f;     // a portal within one map lands the bot this close to its exit at most
 constexpr float FLIGHT_MASTER_YARDS = 15.0f;   // the flight leg's node stands at the master: talk from here
 constexpr float LANDING_YARDS = 30.0f;         // a flight has landed at its leg's end
 constexpr float WALK_FLOOR_SPEED = 7.0f;       // yd/s: a walk leg's time is at least its straight line at run speed
@@ -302,6 +302,8 @@ inline char const* FailWord(FailReason reason)
             return "teleport";
         case FailReason::Moved:
             return "moved";
+        case FailReason::NoArrival:
+            return "no_arrival";
     }
     return "?";
 }
@@ -384,6 +386,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:teleport";
         case FailReason::Moved:
             return "leg_failed:moved";
+        case FailReason::NoArrival:
+            return "leg_failed:no_arrival";
     }
     return "leg_failed:?";
 }
@@ -438,6 +442,8 @@ inline char const* AbortSource(FailReason reason)
             return "abort:teleport";
         case FailReason::Moved:
             return "abort:moved";
+        case FailReason::NoArrival:
+            return "abort:no_arrival";
     }
     return "abort:?";
 }
@@ -2410,6 +2416,25 @@ inline std::optional<Point> FreeWalkEnd(Trip& trip)
     return trip.waypoints.back().at;
 }
 
+// A portal or static portal leg has put the bot at its arrival (pathing PA164): on the arrival's map, a map change
+// being the portal's own proof; within one map once the bot has used the portal on this leg (Trip::triggered) and
+// stands within its arrival reach of the arrival node in three dimensions: PORTAL_EXIT_YARDS, at most
+// PORTAL_ARRIVAL_SHARE of the ends' yards. So neither the departure nor the other level of two stops that differ only
+// in height counts before the portal is used, nor the departure while its teleport is still to come, and a leg passed
+// in the same tick as the portal before it waits for its own use. The reach keeps the landings' spread: the island's
+// orb down lands 6.2 yd off its node (ends 16.6 yd apart), Shattrath's portal to the island 26 yd (19,170 yd away)
+constexpr float PORTAL_ARRIVAL_SHARE = 0.5f;  // a one-map portal's arrival reach: this share of its ends' yards
+
+inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
+{
+    if (bot.mapId != leg.to.mapId)
+        return false;
+    if (leg.from.mapId != leg.to.mapId)
+        return true;
+    return used &&
+           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+}
+
 // The current leg's next step. Done, Fail and the others; never Arrived
 inline Decision StepLeg(Trip& trip, Observation const& seen)
 {
@@ -2453,12 +2478,10 @@ inline Decision StepLeg(Trip& trip, Observation const& seen)
         case LegType::Portal:
         case LegType::StaticPortal:
         {
-            bool const exited =
-                leg.from.mapId != leg.to.mapId ? seen.bot.mapId == leg.to.mapId : within(leg.to, PORTAL_EXIT_YARDS);
-            if (exited)
+            if (PortalArrived(leg, seen.bot, trip.triggered))
                 return {Act::Done, leg.to, FailReason::None};
             if (overdue())
-                return fail(FailReason::Portal);
+                return fail(FailReason::NoArrival);
             if (seen.bot.mapId != leg.from.mapId)
                 return fail(FailReason::WrongMap);
             if (trip.triggered)

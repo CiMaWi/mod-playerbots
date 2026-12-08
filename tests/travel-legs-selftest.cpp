@@ -291,7 +291,8 @@ void CheckTimeouts()
     portal.triggered = true;
     Check(Step(portal, At(NODES[2], 19000)).act == Act::Wait, "portal: waits for the trigger");
     Decision const stuckPortal = Step(portal, At(NODES[2], 21000));
-    Check(stuckPortal.act == Act::Fail && stuckPortal.reason == FailReason::Portal, "portal: Fail(portal) after 20 s");
+    Check(stuckPortal.act == Act::Fail && stuckPortal.reason == FailReason::NoArrival,
+          "portal: Fail(no_arrival) after 20 s");
 
     // Flight: path seconds x 2 + 60 s before take-off; none in the air
     Leg const flight = MakeLeg(LegType::Flight, NODES[5], NODES[6], {5, 6}, 200.0f, FARE);
@@ -920,7 +921,8 @@ void CheckFlightFailureAndDeadline()
 }
 
 // A static portal (WT55d), the portal object a player clicks: walk to its node, use the object there, wait for its
-// teleport; done on the exit's map or near the exit within one map, Fail(portal) after the portal's 20 s
+// teleport; done on the exit's map or at the exit within one map (PortalArrived), Fail(no_arrival) after the portal's
+// 20 s
 void CheckStaticPortal()
 {
     Leg const leg = MakeLeg(LegType::StaticPortal, NODES[2], NODES[3], {2, 3}, 3.0f);
@@ -943,11 +945,62 @@ void CheckStaticPortal()
     inside.triggered = true;
     Check(Step(inside, At(NODES[1], 3000)).act == Act::Wait, "static portal within a map: not done at its own node");
     Check(Step(inside, At({0, 230.0f, 0.0f, 0.0f}, 3000)).act == Act::Done,
-          "static portal within a map: done 30 yd from the exit");
+          "static portal within a map: done 30 yd from the exit, 100 yd from the departure");
+    Check(Step(inside, At({0, 145.0f, 0.0f, 0.0f}, 3000)).act == Act::Wait,
+          "static portal within a map: not done 55 yd from the exit, past half its 100 yd");
+    Trip unused = StartedTrip({MakeLeg(LegType::StaticPortal, NODES[1], NODES[2], {1, 2}, 3.0f)});
+    Check(Step(unused, At(NODES[2], 3000)).act != Act::Done,
+          "static portal within a map: not done at the exit before the portal was used");
     Trip stuck = StartedTrip({leg}, 0);
     stuck.triggered = true;
     Decision const late = Step(stuck, At(NODES[2], 21000));
-    Check(late.act == Act::Fail && late.reason == FailReason::Portal, "static portal: Fail(portal) after 20 s");
+    Check(late.act == Act::Fail && late.reason == FailReason::NoArrival, "static portal: Fail(no_arrival) after 20 s");
+    Check(std::string(TravelLegs::LegFailedSource(FailReason::NoArrival)) == "leg_failed:no_arrival" &&
+              std::string(TravelLegs::AbortSource(FailReason::NoArrival)) == "abort:no_arrival",
+          "static portal: its failure's own words");
+
+    // Two stops that differ only in height (PA164: the orbs of map 530's nodes 2652 and 2649, 49.6 yd apart, 49.3 of
+    // it in z): the leg is done at its arrival only, never at its departure nor on the other level at its x and y
+    Point const lower{530, -594.0f, 4079.0f, 94.0f};
+    Point const upper{530, -589.0f, 4079.0f, 143.3f};
+    Leg const up = MakeLeg(LegType::StaticPortal, lower, upper, {}, 3.0f);
+    Trip climb = StartedTrip({up});
+    Check(Step(climb, At(lower, 2000)).act == Act::UseObject, "two levels: at the departure not done, the orb used");
+    climb.triggered = true;
+    Check(Step(climb, At({530, -594.2f, 4079.5f, 94.5f}, 3000)).act == Act::Wait,
+          "two levels: used, still at the departure: not done");
+    Check(Step(climb, At({530, -589.0f, 4079.0f, 94.5f}, 3000)).act == Act::Wait,
+          "two levels: on the other level at the arrival's x and y: not done");
+    Check(Step(climb, At({530, -589.6f, 4079.4f, 143.4f}, 4000)).act == Act::Done, "two levels: at the arrival: done");
+    Trip late2 = StartedTrip({up}, 0);
+    late2.triggered = true;
+    Decision const over = Step(late2, At(lower, 20001));
+    Check(over.act == Act::Fail && over.reason == FailReason::NoArrival,
+          "two levels: the time over at the departure: Fail(no_arrival)");
+    Trip down = StartedTrip({MakeLeg(LegType::StaticPortal, upper, lower, {}, 3.0f)});
+    Check(Step(down, At(lower, 2000)).act != Act::Done, "two levels: at the arrival before the orb was used: not done");
+    Check(Step(down, At(upper, 2000)).act == Act::UseObject, "two levels: down, at the upper stop the orb is used");
+    down.triggered = true;
+    Check(Step(down, At(lower, 3000)).act == Act::Done, "two levels: down, done at the lower stop");
+
+    // A portal that lands off its node within one map (PA164: Shattrath's to the island lands 26 yd from its node)
+    // is done there, and the island's orb after it (its two nodes 16.6 yd apart) is not: the bot walks to the orb
+    Point const shattrath{530, -1842.1f, 5497.2f, -12.4f};
+    Point const orbUp{530, 12789.5f, -6888.6f, 31.6f};
+    Point const orbDown{530, 12780.9f, -6877.5f, 22.8f};
+    Point const landing{530, 12804.0f, -6908.0f, 41.1f};
+    Trip island = StartedTrip({MakeLeg(LegType::StaticPortal, shattrath, orbUp, {}, 3.0f),
+                               MakeLeg(LegType::StaticPortal, orbUp, orbDown, {}, 3.0f)});
+    island.triggered = true;
+    Decision const landed = Go(island, At(landing, 3000), NodeAt);
+    Check(island.legIdx == 1 && landed.act == Act::Walk && landed.target.x == orbUp.x,
+          "island: the portal done 26 yd off its node, the orb leg walks to the orb");
+    Check(Step(island, At(orbUp, 4000)).act == Act::UseObject, "island: at the upper orb not done, the orb used");
+    island.triggered = true;
+    Check(Step(island, At({530, 12781.0f, -6878.0f, 31.6f}, 4500)).act == Act::Wait,
+          "island: on the upper level above the lower orb: not done");
+    Check(Step(island, At({530, 12784.5f, -6882.5f, 23.4f}, 5000)).act == Act::Done,
+          "island: at the orb's landing, 6.2 yd off the lower node: done");
     Trip wrong = StartedTrip({leg});
     Decision const away = Step(wrong, At({530, 0.0f, 0.0f, 0.0f}, 2000));
     Check(away.act == Act::Fail && away.reason == FailReason::WrongMap, "static portal: Fail(wrong_map) elsewhere");
@@ -967,7 +1020,7 @@ void CheckEventSources()
                            std::string("leg_done:") + TravelRoute::LegTypeWord(type);
     Check(legs, "events: leg_done:<leg type> for every leg type");
     bool reasons = true;
-    for (int r = 0; r <= static_cast<int>(FailReason::Teleport); ++r)
+    for (int r = 0; r <= static_cast<int>(FailReason::NoArrival); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         std::string const word = TravelLegs::FailWord(reason);
@@ -1000,8 +1053,10 @@ void CheckEventSources()
         {FailReason::NoCrossing, Outcome::Abandoned},
         {FailReason::CrossingFailed, Outcome::Abandoned},
         {FailReason::Teleport, Outcome::Abandoned},
+        {FailReason::Moved, Outcome::Abandoned},
+        {FailReason::NoArrival, Outcome::Abandoned},
     };
-    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::Teleport) + 1,
+    static_assert(sizeof(outcomes) / sizeof(outcomes[0]) == static_cast<std::size_t>(FailReason::NoArrival) + 1,
                   "every fail reason has its outcome line");
     for (auto const& [reason, outcome] : outcomes)
         Check(TravelLegs::FailOutcome(reason) == outcome, std::string("outcome: ") + TravelLegs::FailWord(reason) +
@@ -3745,7 +3800,7 @@ void CheckNextDeadline()
         Decision const late = TravelLegs::StepLeg(trip, seen);
         Check(
             kept && late.act == Act::Fail &&
-                late.reason == (leg.type == LegType::Portal || leg.type == LegType::StaticPortal ? FailReason::Portal
+                late.reason == (leg.type == LegType::Portal || leg.type == LegType::StaticPortal ? FailReason::NoArrival
                                                                                                  : FailReason::Timeout),
             "next deadline: the follower fails " + type + " one ms past it, not at it");
     }
