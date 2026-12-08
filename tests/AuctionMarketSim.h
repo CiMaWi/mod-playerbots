@@ -224,6 +224,7 @@ struct Market
     std::vector<Shock> shocks;
     double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
+    bool useAtWorth{false};               // AH.35's arm: a use line's need share at least 1 (it pays the worth at most)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
     std::function<void(std::string const&)> trace;
@@ -240,7 +241,8 @@ enum class Fault : std::uint8_t
     KeptIgnored,         // the buy step's purse ignores what the market keeps
     RefusedLineDropped,  // the buy step drops a line the core refused for the visit instead of trying its next offer
     SponsorShutOut,      // the buy step leaves the sponsors' lines unbought (a buyer type shut out)
-    BankFillIgnored      // a holder's rules read an empty bank, so the bank's filling holds nothing back
+    BankFillIgnored,     // a holder's rules read an empty bank, so the bank's filling holds nothing back
+    ResaleDrawn          // the buy step draws a resale line's price limit under demand as any other line's
 };
 
 enum class Invariant : std::uint8_t
@@ -337,6 +339,7 @@ struct ItemTally
     std::optional<AuctionRules::AskResult> first;             // the item's first listing's terms
     std::map<std::uint32_t, std::uint64_t> sizes;             // listings by the lot's units
     std::uint64_t lowestUnitAsk{std::numeric_limits<std::uint64_t>::max()};  // the lowest listing's buyout a unit
+    std::vector<float> saleOverTypical;  // each sale's unit price over the item's typical price then, where it had one
 };
 
 // One kind of the sale chance (class, quality and level band, AuctionIndex::KindOf) in one model hour
@@ -435,6 +438,14 @@ struct Result
     // price limit per unit; with the bidders the bids placed by AuctionRules::BidderKind
     std::uint64_t demandPaid{0};
     std::uint64_t demandOver{0};
+    // The flipper under demand (AH.35): of the lines whose reference value lies under their ceiling, the resale lines
+    // that kept their ceiling, those drawn under it and the other lines drawn under it; the use lines' buyouts and bids
+    // placed and those of them over the worth (with the visit's draw)
+    std::uint64_t resaleKept{0};
+    std::uint64_t resaleDrawn{0};
+    std::uint64_t otherDrawn{0};
+    std::uint64_t usePaid{0};
+    std::uint64_t useOverWorth{0};
     std::array<std::uint64_t, AuctionRules::BIDDER_KIND_COUNT> bidsByKind{};
 
     bool Clean() const
@@ -1391,9 +1402,13 @@ private:
     }
 
     // A setup's use line holds copper at the reserve's share (built with CopperWeight{}): priced again at the bot's
-    // weight now, as PlannerUpkeep.cpp BuyListOf builds it at every visit
-    static AuctionRules::BuyLine AtWeight(AuctionRules::BuyLine const& line, AuctionRules::CopperWeight weight)
+    // weight now, as PlannerUpkeep.cpp BuyListOf builds it at every visit; with use lines at worth (AH.35's arm) a
+    // flush bot's share counts as the reserve's
+    static AuctionRules::BuyLine AtWeight(AuctionRules::BuyLine const& line, AuctionRules::CopperWeight weight,
+                                          bool atWorth)
     {
+        if (atWorth && weight.exchange > 0.0f)
+            weight.factor = std::max(weight.factor, weight.exchange);
         double const vendor = line.ceiling.gettingValue;
         return AuctionRules::UseLine(line.item, line.units, static_cast<std::uint32_t>(line.ceiling.worthValue),
                                      vendor > 0.0 ? static_cast<std::uint32_t>(vendor) : 0,
@@ -1450,7 +1465,8 @@ private:
             if (bot.type == BuyerType::Resale)
                 lines.push_back(ResaleLine(line));
             else
-                lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight) : line);
+                lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight, _market.useAtWorth)
+                                                                           : line);
         }
         AddBagLines(bot, weight, lines);
         if (_market.paths)
@@ -1500,9 +1516,20 @@ private:
             return false;
         AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
         std::uint64_t const reference = DemandReference(line.item);
-        bool const answers = AuctionRules::AnswersPrice(bounded, reference, factor);
+        // The flipper's resale line keeps its ceiling, which follows the price from below (AH.35)
+        bool const resale = bot.type == BuyerType::Resale && _fault != Fault::ResaleDrawn;
+        bool const answers = !resale && AuctionRules::AnswersPrice(bounded, reference, factor);
         std::uint64_t const limit =
-            AuctionRules::DemandLimit(bounded, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
+            resale ? AuctionRules::CeilingOf(bounded)
+                   : AuctionRules::DemandLimit(bounded, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
+        if (AuctionRules::AnswersPrice(bounded, reference, factor))
+        {
+            bool const drawn = limit < AuctionRules::CeilingOf(bounded);
+            if (bot.type == BuyerType::Resale)
+                ++(drawn ? _result.resaleDrawn : _result.resaleKept);
+            else
+                _result.otherDrawn += drawn;
+        }
         AuctionRules::BidderKind const kind =
             AuctionRules::BidderOf(bot.drawId, bot.patience, AuctionRules::MoneySense(bot.thrift, bot.thoroughness));
         for (;;)
@@ -1536,6 +1563,12 @@ private:
             {
                 _result.demandPaid += answers;
                 _result.demandOver += over;
+                if (bot.type != BuyerType::Resale && line.owner == AuctionRules::LineOwner::Use)
+                {
+                    ++_result.usePaid;
+                    _result.useOverWorth +=
+                        OverLimit(line, choice, static_cast<std::uint64_t>(std::llround(line.ceiling.worthValue)));
+                }
                 if (_market.config.Imperfect.Bidders && choice.kind == AuctionRules::BuyKind::Bid)
                     ++_result.bidsByKind[Slot(kind)];
             }
@@ -1636,6 +1669,11 @@ private:
         tally.gold += price;
         ++_result.items[auction.facts.item].sales;
         ++_result.items[auction.facts.item].bandSales[buyer.band];
+        if (AuctionIndex::ItemEntry const* entry = _snapshot.Find(auction.facts.item);
+            entry && entry->typical.unitPrice)
+            _result.items[auction.facts.item].saleOverTypical.push_back(
+                static_cast<float>(static_cast<double>(price) / AuctionRules::Units(auction.facts.count) /
+                                   static_cast<double>(entry->typical.unitPrice)));
         ++HourAt(now).sales[auction.facts.item];
         ++LevelTally(now, auction.facts.item).sales;
         tally.cuts += cut;

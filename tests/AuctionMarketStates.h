@@ -90,7 +90,10 @@ struct Arm
     std::uint32_t drawPercent{0};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
     AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
-    double demandAnchor{1.0};  // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
+    double demandAnchor{1.0};   // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
+    double depositRate{1.0};    // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
+    bool nominalChance{false};  // the starting sale chance in nominal hours: its even odds scaled by the clock rate
+    bool useAtWorth{false};     // AH.35's arm: a use line's need share at least 1, so it pays at most the worth
 };
 
 // The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
@@ -149,11 +152,14 @@ struct Overrides
     std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
     AuctionImperfection imperfect{};        // the switches turned on
     std::optional<double> demandAnchor;     // demand's anchor, a share of the reference value
+    std::optional<double> depositRate;
+    bool nominalChance{false};
+    bool useAtWorth{false};
 
     bool Any() const
     {
         return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
-               flippers || demandAnchor || AnyOn(imperfect);
+               flippers || demandAnchor || depositRate || nominalChance || useAtWorth || AnyOn(imperfect);
     }
 };
 
@@ -274,6 +280,9 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
     params.arm.demandAnchor = overrides.demandAnchor.value_or(params.arm.demandAnchor);
+    params.arm.depositRate = overrides.depositRate.value_or(params.arm.depositRate);
+    params.arm.nominalChance = params.arm.nominalChance || overrides.nominalChance;
+    params.arm.useAtWorth = params.arm.useAtWorth || overrides.useAtWorth;
     for (auto const& [name, on] : IMPERFECTIONS)
         if (overrides.imperfect.*on)
             params.arm.imperfect.*on = true;
@@ -283,6 +292,17 @@ inline Params Applied(Params params, Overrides const& overrides)
         params.buyers = *overrides.flippers ? params.buyers | BUYER_RESALE : params.buyers & ~BUYER_RESALE;
     }
     return params;
+}
+
+// The arm's fee and chance terms at a clock rate: the deposit's rate and, with the starting sale chance in nominal
+// hours, its even odds at the hours a listing runs (StartRate reads running hours: 24 nominal hours run 4 at 1/6)
+inline void ApplyTerms(MarketSim::Market& market, Arm const& arm, double clockRate)
+{
+    market.fees.rates.deposit = static_cast<float>(arm.depositRate);
+    if (arm.nominalChance)
+        market.config.ChanceEvenHours = static_cast<std::uint32_t>(
+            std::max<long long>(std::llround(static_cast<double>(AuctionConfig{}.ChanceEvenHours) * clockRate), 1));
+    market.useAtWorth = arm.useAtWorth;
 }
 
 inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
@@ -299,6 +319,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.config.RunningSeconds = params.arm.runningSeconds;
     market.config.Imperfect = params.arm.imperfect;
     market.demandAnchor = params.arm.demandAnchor;
+    ApplyTerms(market, params.arm, params.clockRate);
     for (Good const& good : GOODS)
         market.goods.push_back(good.goods);
     for (std::size_t band = 0; band < market.bands.size(); ++band)
@@ -448,6 +469,12 @@ inline std::string ImperfectWords(Arm const& arm)
             words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
     if (arm.imperfect.Demand && arm.demandAnchor != 1.0)
         words += " at " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
+    if (arm.useAtWorth)
+        words += ", use lines at their worth at most";
+    if (arm.nominalChance)
+        words += ", the starting sale chance in nominal hours";
+    if (arm.depositRate != 1.0)
+        words += ", deposit rate " + std::to_string(arm.depositRate).substr(0, 6);
     return words;
 }
 
@@ -520,9 +547,10 @@ inline void PrintState(std::ostream& out, Params const& params, MarketSim::Resul
 }
 
 // ---- the properties (PLAN 3.12): each a pure function over one run or two, met or failed with its numbers ----
-constexpr double BAND_WIDTH = 0.5;     // [E] in a band: the second half's highest typical price at most 1.5 x lowest
-constexpr double SPREAD_SHARE = 0.5;   // [E] lots differ: two prices or more in half the hours with two lots or more
-constexpr double RETURN_WIDTH = 0.25;  // [E] returned: the late price within a quarter of the unshocked run's
+constexpr double DRIFT_LIMIT = 1.0;       // [E] no drift: the typical price's trend within 1 % a day either way (AH.33)
+constexpr std::size_t TREND_POINTS = 12;  // a trend is fitted over 12 daily prices or more (AH.33's trend.py)
+constexpr double SPREAD_SHARE = 0.5;      // [E] lots differ: two prices or more in half the hours with two lots or more
+constexpr double RETURN_WIDTH = 0.25;     // [E] returned: the late price within a quarter of the unshocked run's
 // [E] An item decides a price property only where it sold this often in the span judged in each run: a typical price
 // over fewer sales is one of a handful of sale prices, and which one sits in the middle is chance
 constexpr std::uint64_t MIN_SALES = 20;
@@ -662,31 +690,120 @@ inline Verdict Glut(MarketSim::Result const& glut, MarketSim::Result const& bala
     return verdict;
 }
 
-// Constant supply and demand keep the price in a band: over the run's second half every item priced twice or more
-// and sold at least MIN_SALES times has its highest typical price within the band over its lowest. The measure: the
-// widest highest over lowest
-inline Verdict Steady(MarketSim::Result const& result)
+// A tenth, signed or not, for the prints
+inline std::string Tenths(double value, bool sign = false)
 {
-    Verdict verdict{true, "second half's typical price per unit, lowest to highest: "};
+    long long const tenths = std::llround(std::abs(value) * 10.0);
+    std::string const head = value < 0.0 && tenths ? "-" : (sign ? "+" : "");
+    return head + std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+}
+
+// The trend of an item's typical price (AH.33, trend.py's fit): log-linear over its price at every 24th model hour
+// from the run's first third on, the slope in % a day and the scatter around it (the residuals' spread, %)
+struct Trend
+{
+    bool fitted{false};
+    double perDay{0.0};
+    double scatter{0.0};
+    std::size_t points{0};
+};
+
+inline Trend TrendOf(MarketSim::Result const& result, std::uint32_t item)
+{
+    std::vector<std::pair<double, double>> points;
+    for (std::size_t hour = 24; hour <= result.hours.size(); hour += 24)
+    {
+        if (hour * 3 < result.hours.size())
+            continue;
+        auto const found = result.hours[hour - 1].prices.find(item);
+        if (found != result.hours[hour - 1].prices.end() && found->second.unitPrice)
+            points.emplace_back(static_cast<double>(hour) / 24.0,
+                                std::log(static_cast<double>(found->second.unitPrice)));
+    }
+    Trend trend;
+    trend.points = points.size();
+    if (points.size() < TREND_POINTS)
+        return trend;
+    double meanX = 0.0;
+    double meanY = 0.0;
+    for (auto const& [x, y] : points)
+    {
+        meanX += x / static_cast<double>(points.size());
+        meanY += y / static_cast<double>(points.size());
+    }
+    double cross = 0.0;
+    double square = 0.0;
+    for (auto const& [x, y] : points)
+    {
+        cross += (x - meanX) * (y - meanY);
+        square += (x - meanX) * (x - meanX);
+    }
+    double const slope = cross / square;
+    double residuals = 0.0;
+    for (auto const& [x, y] : points)
+    {
+        double const residual = y - (meanY + slope * (x - meanX));
+        residuals += residual * residual / static_cast<double>(points.size());
+    }
+    trend.fitted = true;
+    trend.perDay = (std::exp(slope) - 1.0) * 100.0;
+    trend.scatter = std::sqrt(residuals) * 100.0;
+    return trend;
+}
+
+// Constant supply and demand show no drift (AH.33): every item that sold often enough from the run's first third on
+// trends within the limit; a swing around a level is the scatter, printed and never judged. The measure: the steepest
+// trend, % a day
+inline Verdict Drift(MarketSim::Result const& result)
+{
+    Verdict verdict{true, "trend from the first third on, % a day (scatter around it, %): "};
     std::size_t measured = 0;
     for (std::uint32_t const item : PricedItems(result))
     {
-        std::vector<double> const prices = PricesFrom(result, item, result.hours.size() / 2);
-        std::uint64_t const sales = SalesFrom(result, item, result.hours.size() / 2);
-        if (prices.size() < 2 || sales < MIN_SALES)
+        Trend const trend = TrendOf(result, item);
+        std::uint64_t const sales = SalesFrom(result, item, (result.hours.size() + 2) / 3);
+        if (!trend.fitted || sales < MIN_SALES)
         {
-            verdict.numbers += "item " + std::to_string(item) + " thin, " + std::to_string(sales) + " sales; ";
+            verdict.numbers += "item " + std::to_string(item) + " thin, " + std::to_string(sales) + " sales, " +
+                               std::to_string(trend.points) + " daily prices; ";
             continue;
         }
         ++measured;
-        auto const [low, high] = std::minmax_element(prices.begin(), prices.end());
-        verdict.met = verdict.met && *high <= (1.0 + BAND_WIDTH) * *low;
-        verdict.measure = std::max(verdict.measure, *high / *low);
-        verdict.numbers += "item " + std::to_string(item) + " " + Whole(*low) + " to " + Whole(*high) + " in " +
-                           std::to_string(prices.size()) + " hours; ";
+        verdict.met = verdict.met && std::abs(trend.perDay) <= DRIFT_LIMIT;
+        if (std::abs(trend.perDay) >= std::abs(verdict.measure))
+            verdict.measure = trend.perDay;
+        verdict.numbers +=
+            "item " + std::to_string(item) + " " + Tenths(trend.perDay, true) + " (" + Tenths(trend.scatter) + "); ";
     }
     verdict.met = verdict.met && measured > 0;
     return verdict;
+}
+
+// A dead run (AH10's stops): the material or the consumable listed by nobody in the run's last four days while lots of
+// it went to a vendor there
+constexpr std::size_t DEAD_HOURS = 96;
+
+inline bool Dead(MarketSim::Result const& result, std::vector<MarketSim::Goods> const& goods)
+{
+    std::size_t const from = result.hours.size() > DEAD_HOURS ? result.hours.size() - DEAD_HOURS : 0;
+    for (MarketSim::Goods const& good : goods)
+    {
+        if (good.item != MATERIAL && good.item != USE_ITEM)
+            continue;
+        std::uint64_t listed = 0;
+        std::uint64_t vendored = 0;
+        for (std::size_t hour = from; hour < result.hours.size(); ++hour)
+        {
+            auto const found = result.hours[hour].kinds.find(good.classId);
+            if (found == result.hours[hour].kinds.end())
+                continue;
+            listed += found->second.posts + found->second.relists;
+            vendored += found->second.vendored;
+        }
+        if (!listed && vendored)
+            return true;
+    }
+    return false;
 }
 
 // Every buyer type buys its share: each type whose lines wanted units bought some (units bought over units wanted).
@@ -941,6 +1058,7 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     market.config.RunningSeconds = arm.runningSeconds;
     market.config.Imperfect = arm.imperfect;
     market.demandAnchor = arm.demandAnchor;
+    ApplyTerms(market, arm, market.fees.rates.time);
     market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};
     for (std::size_t band = 0; band < market.bands.size(); ++band)
     {
