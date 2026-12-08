@@ -2637,8 +2637,8 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
                 if (link.to == ends.IndexOfId(other))
                     danger.links[ends.IndexOfLink(link) * DangerRules::SIDE_COUNT + atS.snapshot.team] = value;
     };
-    plant(END_S, END_G, {60, 60, 0, 1000});
-    plant(END_S, END_H, {0, 60, 3, 2000});
+    plant(END_S, END_G, {60, 60, 1000});
+    plant(END_S, END_H, {0, 60, 2000});
     float const safeG = price(ends, atS, END_G);
     float const safeH = price(ends, atS, END_H);
     DangerRules::Known const* const published = DangerRules::Published();
@@ -2647,10 +2647,10 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     float const dangerG = price(ends, atS, END_G);
     float const dangerH = price(ends, atS, END_H);
     DangerRules::Store::published.store(published, std::memory_order_release);
-    check(std::fabs(dangerH - (2000.0f / 7.0f + 3.0f * DangerRules::FIGHT_SECONDS)) < 0.01f && dangerH > safeH &&
+    check(std::fabs(dangerH - 2000.0f / 7.0f) < 0.01f && dangerH > safeH &&
               std::fabs(dangerG - (dangerH + 700.0f / 7.0f)) < 0.01f && dangerG > safeG,
-          "danger: H " + std::to_string(safeH) + " -> " + std::to_string(dangerH) + " s (three fights), G " +
-              std::to_string(safeG) + " -> " + std::to_string(dangerG) + " s (around the deadly link)");
+          "danger: H " + std::to_string(safeH) + " -> " + std::to_string(dangerH) + " s, G " + std::to_string(safeG) +
+              " -> " + std::to_string(dangerG) + " s (around the deadly link)");
 
     // A crossing: the stops are priced and left out, the far shore is priced with transports alone
     TravelRoute::Request const ashore = from(0, 1.0f, 0.0f, 0.0f);

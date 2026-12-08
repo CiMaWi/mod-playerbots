@@ -19,6 +19,7 @@
 #include "MapMgr.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgStatusEnd.h"
+#include "PathGenerator.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
@@ -72,14 +73,40 @@ bool GhostWithoutCorpse(PlayerbotAI* botAI, Player* bot)
            !bot->GetCorpse();
 }
 
+// AW50a: a refused walk's gate as one number, gate * 1000 + the path type (PathGenerator's, from the bot to the
+// walk's target, computed only when a row is written and the gate is no_path; 0 otherwise); 0 for no refusal. `gate`
+// is this tick's (the row the refusal leads to) or (AW50) the death's last (the revive row)
+float GateValue(Player* bot, AwarenessRules::WalkGate gate, Awareness::DeadMemo const& dead)
+{
+    if (gate == AwarenessRules::WalkGate::None)
+        return 0.0f;
+    std::uint32_t pathType = 0;
+    if (gate == AwarenessRules::WalkGate::NoPath)
+    {
+        PathGenerator path(bot);
+        path.CalculatePath(dead.gateX, dead.gateY, dead.gateZ, false);
+        pathType = path.GetPathType();
+    }
+    return static_cast<float>(static_cast<std::uint32_t>(gate) * 1000 + pathType);
+}
+
 // WU33a: the ghost's way back on record. One `death` row when the step or its reason differs from the last row's of
 // this death, and a repeat row every GHOST_ROW_REPEAT_MS; never a row per tick. Only persistent bots. The row's words
 // come from the rule's step (AwarenessRules::DeathRowOf, AW9). `corpse` is null when it lies on another map (value -1
 // then). The alternatives: corpse_yards, grave_yards and login_seconds; for the wait at a grave without a healer
 // (healer_wait/no_healer, AW33b) grave_yards, searched (a search ran near the grave's point) and found (the last
 // search's healer: -1 none yet, 0 none, 1 one).
+// AW50a (INTERFACE.md §3.4, AW50 Rows; the layouts in world-log.md):
+// - a walk-start row (`start` due): corpse_walk with the rule's reason (moving to the corpse, clear, no_clear_point,
+//   reached_one, reached_holds), written whatever the last row; corpse_yards, walk_yards and walked. A repeat row
+//   carries no walk_yards;
+// - the row a refused walk leads to (the memo's gate this tick): gate (GateValue), corpse_yards and grave_yards
+//   (healer_wait/no_healer: grave_yards and found);
+// - a wait row (`ruleGrave`): ref is the rule's grave (Awareness::GraveOf); with a best point found, its reaching, top
+//   level difference and the nearest reaching unit's entry.
 void LogGhostWay(PlayerbotAI* botAI, Player* bot, Corpse const* corpse, Awareness::DeadMemo const& dead,
-                 GraveyardStruct const* grave)
+                 GraveyardStruct const* grave, Awareness::WalkStart const& start = {}, float walkYards = 0.0f,
+                 bool ruleGrave = false)
 {
     WorldTravel::GhostWayResult const now = AwarenessRules::DeathRowOf(dead.last, dead.healerReason);
     if (now.Way == WorldTravel::GhostWay::None || !botAI->KeepsPossessions())
@@ -90,34 +117,70 @@ void LogGhostWay(PlayerbotAI* botAI, Player* bot, Corpse const* corpse, Awarenes
 
     WorldTravel::GhostWayResult const last{static_cast<WorldTravel::GhostWay>(memo.ghostRowWay),
                                            static_cast<WorldTravel::GhostReason>(memo.ghostRowReason)};
-    if (!WorldTravel::GhostRowDue(last, GetMSTimeDiffToNow(memo.ghostRowTs), now))
+    if (!start.due && !WorldTravel::GhostRowDue(last, GetMSTimeDiffToNow(memo.ghostRowTs), now))
         return;
 
     memo.ghostRowWay = static_cast<uint8>(now.Way);
     memo.ghostRowReason = static_cast<uint8>(now.Reason);
     memo.ghostRowTs = getMSTime();
 
+    if (ruleGrave && !grave)
+        grave = Awareness::GraveOf(botAI);
     float const deadSeconds = corpse ? static_cast<float>(DeadSeconds(botAI, corpse)) : -1.0f;
+    float const corpseYards = corpse && corpse->GetMapId() == bot->GetMapId() ? bot->GetDistance(corpse) : -1.0f;
+    float const graveYards = grave && grave->Map == bot->GetMapId() ? bot->GetDistance2d(grave->x, grave->y) : -1.0f;
+    bool const healerWait =
+        now.Way == WorldTravel::GhostWay::HealerWait && now.Reason == WorldTravel::GhostReason::NoHealer;
+    char const* reason = WorldTravel::GhostReasonWord(now.Reason);
     WorldLogFormat::Alternatives weighed;
-    if (WorldLog::Active())
+    if (start.due)
     {
-        bool const healerWait =
-            now.Way == WorldTravel::GhostWay::HealerWait && now.Reason == WorldTravel::GhostReason::NoHealer;
-        if (!healerWait)
-            weighed.Add(
-                {"corpse_yards", corpse && corpse->GetMapId() == bot->GetMapId() ? bot->GetDistance(corpse) : -1.0f});
-        weighed.Add(
-            {"grave_yards", grave && grave->Map == bot->GetMapId() ? bot->GetDistance2d(grave->x, grave->y) : -1.0f});
-        if (healerWait)
+        reason =
+            dead.last.act == AwarenessRules::DeadAct::WalkCorpse ? "moving" : AwarenessRules::Word(dead.last.reason);
+        if (WorldLog::Active())
         {
-            weighed.Add({"searched", dead.healerSearched ? 1.0f : 0.0f});
-            weighed.Add({"found", static_cast<float>(dead.healerFound)});
+            weighed.Add({"corpse_yards", corpseYards});
+            weighed.Add({"walk_yards", walkYards});
+            weighed.Add({"walked", start.walked});
+        }
+    }
+    else if (dead.gate != AwarenessRules::WalkGate::None)
+    {
+        if (WorldLog::Active())
+        {
+            weighed.Add({"gate", GateValue(bot, dead.gate, dead)});
+            weighed.Add(healerWait ? WorldLogFormat::Alternative{"grave_yards", graveYards}
+                                   : WorldLogFormat::Alternative{"corpse_yards", corpseYards});
+            weighed.Add(healerWait ? WorldLogFormat::Alternative{"found", static_cast<float>(dead.healerFound)}
+                                   : WorldLogFormat::Alternative{"grave_yards", graveYards});
+        }
+    }
+    else if (WorldLog::Active())
+    {
+        AwarenessRules::SafePoint const& best = dead.facts.best;
+        if (dead.last.act == AwarenessRules::DeadAct::Wait && best.found)
+        {
+            weighed.Add({"reaching", static_cast<float>(best.answer.reaching)});
+            weighed.Add({"top_level", static_cast<float>(best.answer.topLevelDiff)});
+            weighed.Add({"nearest_entry",
+                         best.answer.nearest ? static_cast<float>(ObjectGuid(best.answer.nearest).GetEntry()) : 0.0f});
         }
         else
-            weighed.Add({"login_seconds", static_cast<float>(GetMSTimeDiffToNow(memo.loginMs) / 1000)});
+        {
+            if (!healerWait)
+                weighed.Add({"corpse_yards", corpseYards});
+            weighed.Add({"grave_yards", graveYards});
+            if (healerWait)
+            {
+                weighed.Add({"searched", dead.healerSearched ? 1.0f : 0.0f});
+                weighed.Add({"found", static_cast<float>(dead.healerFound)});
+            }
+            else
+                weighed.Add({"login_seconds", static_cast<float>(GetMSTimeDiffToNow(memo.loginMs) / 1000)});
+        }
     }
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, WorldTravel::GhostWayWord(now.Way),
-                       WorldTravel::GhostReasonWord(now.Reason), deadSeconds, weighed, grave ? grave->ID : 0);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, WorldTravel::GhostWayWord(now.Way), reason,
+                       deadSeconds, weighed, grave ? grave->ID : 0);
 }
 }  // namespace
 
@@ -225,6 +288,7 @@ bool FindCorpseAction::Execute(Event /*event*/)
         // cannot start (walkStalled), also while it goes on
         // A test's ghoststall stands the ghost and takes the walk as under way
         bool moved = !Awareness::WalkStalled(botAI, AwarenessRules::WalkKind::Corpse, x, y);
+        AwarenessRules::WalkGate gate = moved ? AwarenessRules::WalkGate::None : AwarenessRules::WalkGate::Stalled;
         if (moved && TestConstraints::GhostWalksStand(botAI->testConstraints))
             StopGhost(bot);
         else if (moved && !AwarenessRules::WalkGoesOn(bot->isMoving(), before, dead->last, pointMoved))
@@ -235,15 +299,29 @@ bool FindCorpseAction::Execute(Event /*event*/)
                 moved = false;
             else if (IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL) || IsDuplicateMove(x, y, z))
                 moved = true;
-            else
-                moved = MoveTo(to ? to->GetMapId() : bot->GetMapId(), x, y, z, false, false);
+            else if (!(moved = MoveTo(to ? to->GetMapId() : bot->GetMapId(), x, y, z, false, false)))
+                // AW50a: why the order was refused, read here at awareness's own call (MoveTo's own tests unchanged)
+                gate = bot->IsBeingTeleported() ? AwarenessRules::WalkGate::Teleport
+                       : !IsMovingAllowed()     ? AwarenessRules::WalkGate::CannotMove
+                                                : AwarenessRules::WalkGate::NoPath;
         }
         if (moved)
         {
-            LogGhostWay(botAI, bot, corpse, *dead, nullptr);
+            // AW50a: a walk to the corpse or a point starts a row when its step changed or its target moved
+            Awareness::WalkStart start;
+            float walkYards = 0.0f;
+            if (act == DeadAct::WalkCorpse || toBest)
+            {
+                walkYards = bot->GetExactDist2d(x, y);
+                start = Awareness::NoteWalkOrder(botAI, !(before == dead->last), x, y, walkYards);
+            }
+            LogGhostWay(botAI, bot, corpse, *dead, nullptr, start, walkYards);
             return true;
         }
-        // The walk could not start or stalled: the rule once more, which takes the healer's way (no_path)
+        if (gate != AwarenessRules::WalkGate::None)
+            Awareness::NoteWalkRefused(botAI, gate, x, y, z);
+        // The walk could not start or stalled: the rule once more, which takes the healer's way (no_path); AW50,
+        // Addendum 3: a walk to look from the corpse is the look, and line 8 goes on
         dead = &Awareness::NextOfDeadWalkFailed(botAI);
     }
 
@@ -253,10 +331,10 @@ bool FindCorpseAction::Execute(Event /*event*/)
             return false;
         case DeadAct::WalkCorpse:
         case DeadAct::WalkPoint:
-            return true;  // the second ask names no walk (line 3 comes first); nothing more this tick
+            return true;  // a walk the second ask names (line 8 after the look) starts next tick
         case DeadAct::Wait:
             StopGhost(bot);
-            LogGhostWay(botAI, bot, corpse, *dead, nullptr);
+            LogGhostWay(botAI, bot, corpse, *dead, nullptr, {}, 0.0f, true);
             // AW33b: never past the bound (AwarenessRules::DeadDelayMs)
             botAI->SetNextCheckDelay(AwarenessRules::DeadDelayMs(
                 dead->last.reason == AwarenessRules::DeadReason::Player && dead->holdRecheckMs ? dead->holdRecheckMs
@@ -422,6 +500,13 @@ bool ReviveAtGrave(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, ch
               bot->GetTeamId() == TEAM_ALLIANCE ? "A" : "H", bot->GetLevel(), bot->GetName(), reason);
     PlayerbotChatHandler ch(bot);
     float const graveGround = grave ? static_cast<float>(Awareness::GraveGround(botAI, grave)) : -1.0f;
+    // AW50a: the last refused walk of the death this revive ends (its gate, GateValue; AW50: kept for the death), read
+    // before the resurrection, whose rise clears the dead memo (Awareness::OnRise)
+    Awareness::DeadMemo const* dead = Awareness::LastOfDead(botAI);
+    float const gate =
+        botAI->KeepsPossessions() && WorldLog::Active() && dead && dead->lastGate != AwarenessRules::WalkGate::None
+            ? GateValue(bot, dead->lastGate, *dead)
+            : 0.0f;
     bool const granted = Upkeep::Granted(bot, UpkeepKind::Resurrect);
     bot->ResurrectPlayer(0.5f, !granted);
     if (granted)
@@ -438,7 +523,11 @@ bool ReviveAtGrave(PlayerbotAI* botAI, Player* bot, AiObjectContext* context, ch
     {
         WorldLogFormat::Alternatives weighed;
         if (WorldLog::Active())
+        {
             weighed = {{"dead_seconds", static_cast<float>(deadTime)}, {"grave_ground", graveGround}};
+            if (gate != 0.0f)
+                weighed.Add({"gate", gate});
+        }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Death, "spirit_healer", reason,
                            static_cast<float>(deathsInRow), weighed);
     }
@@ -554,6 +643,14 @@ bool SpiritHealerAction::Execute(Event event)
         facts.seen = sRandomPlayerbotMgr.IsTeleportSeen(bot, gravePos);
         dead = &Awareness::NextOfDeadAtGrave(botAI, facts);
     }
+    // AW50: the bound's teleport taken before the bound where no way is left waits while a real player would see it
+    if (dead->last.act == DeadAct::TeleportGrave && dead->last.reason == AwarenessRules::DeadReason::NoWay && grave &&
+        !facts.seen)
+    {
+        facts.seen = sRandomPlayerbotMgr.IsTeleportSeen(bot, gravePos);
+        if (facts.seen)
+            dead = &Awareness::NextOfDeadAtGrave(botAI, facts);
+    }
 
     LogGhostWay(botAI, bot, corpse, *dead, grave);
     uint32 const row = dead->facts.deathsInRow;
@@ -570,11 +667,15 @@ bool SpiritHealerAction::Execute(Event event)
                                  deadTime, grave);
         case DeadAct::ReviveGrave:
         case DeadAct::ReviveHere:
-            // The bound's revive at the grave without a healer in range, or where the ghost stands without a grave
-            EventLog::Honesty(bot, EventLog::HonestyKind::Resurrect, "wait_ended",
+        {
+            // The bound's revive at the grave without a healer in range, or where the ghost stands without a grave;
+            // its word wait_ended, or (AW50) no_way where it was taken before the bound
+            char const* const why = AwarenessRules::Word(dead->last.reason);
+            EventLog::Honesty(bot, EventLog::HonestyKind::Resurrect, why,
                               dead->last.act == DeadAct::ReviveGrave && grave ? grave->ID : 0);
-            return ReviveAtGrave(botAI, bot, context, "wait_ended", row, deadTime,
+            return ReviveAtGrave(botAI, bot, context, why, row, deadTime,
                                  dead->last.act == DeadAct::ReviveGrave ? grave : nullptr);
+        }
         case DeadAct::TeleportGrave:
         {
             if (!grave)

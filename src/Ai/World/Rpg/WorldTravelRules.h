@@ -105,7 +105,8 @@ enum class GhostReason : uint8_t
     Player,         // an enemy player at the corpse holds the ghost (world PvP's hold; awareness AW33b)
     DeadlyGround,   // a second death in a row at a corpse in deadly ground (awareness AW38a)
     GraveDanger,    // the grave's ground is deadly: the healer's way is closed (awareness AW38a)
-    ReachedHolds    // on a closed healer's way, to a point the bot holds at its rise (awareness AW38a)
+    ReachedHolds,   // on a closed healer's way, to a point the bot holds at its rise (awareness AW38a)
+    NoWay           // the bound's steps before the bound where no way is left (awareness AW50)
 };
 
 constexpr char const* GhostWayWord(GhostWay way)
@@ -159,6 +160,8 @@ constexpr char const* GhostReasonWord(GhostReason reason)
             return "grave_danger";
         case GhostReason::ReachedHolds:
             return "reached_holds";
+        case GhostReason::NoWay:
+            return "no_way";
         default:
             return "none";
     }
