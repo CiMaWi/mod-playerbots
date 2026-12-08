@@ -285,8 +285,11 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
         {
             snapshot = TravelRoute::FillSnapshot(bot, 0);
             snapshot->allowTransport = true;
-            snapshot->hasHearthstone =
-                snapshot->hasHearthstone && TestConstraints::HearthAllowed(botAI->testConstraints);
+            if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+            {
+                snapshot->hasHearthstone = false;
+                snapshot->teleports.clear();
+            }
             if (!TestConstraints::TaxiAllowed(botAI->testConstraints))
                 snapshot->knownTaxi.fill(0);
             if (!TestConstraints::OwnFlyingAllowed(botAI->testConstraints))

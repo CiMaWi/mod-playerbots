@@ -46,28 +46,28 @@ struct SpecShape
 
 uint32 KeyOf(uint32 tab, uint32 row, uint32 col) { return (tab << 16) | (row << 8) | col; }
 
-SpecShape ShapeOf(uint32 cls, uint32 specNo)
+// The one link a bot of the level learns under the server's cap (PlayerbotFactory::CapLink, GP45)
+SpecShape ShapeOf(uint32 cls, uint32 specNo, uint32 level)
 {
     SpecShape shape;
-    for (uint32 level = 0; level < MAX_LEVEL; ++level)
-        for (std::vector<uint32> const& p : sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][level])
-            if (p.size() >= 4 && p[0] < 3)
-            {
-                shape.points[p[0]] += p[3];
-                shape.keys.insert(KeyOf(p[0], p[1], p[2]));
-            }
+    std::vector<std::vector<uint32>> const& link = PlayerbotFactory::CapLink(cls, specNo, level);
+    for (std::vector<uint32> const& p : link)
+        if (p.size() >= 4 && p[0] < 3)
+        {
+            shape.points[p[0]] += p[3];
+            shape.keys.insert(KeyOf(p[0], p[1], p[2]));
+        }
     for (uint32 i = 1; i < 3; ++i)
         if (shape.points[i] > shape.points[shape.tab])
             shape.tab = i;
     uint32 deepest = 0;
-    for (uint32 level = 0; level < MAX_LEVEL; ++level)
-        for (std::vector<uint32> const& p : sPlayerbotAIConfig.ParsedSpecLinkOrder[cls][specNo][level])
-            if (p.size() >= 4 && p[0] == shape.tab && (!shape.hasDefining || p[1] > deepest))
-            {
-                deepest = p[1];
-                shape.definingKey = KeyOf(p[0], p[1], p[2]);
-                shape.hasDefining = true;
-            }
+    for (std::vector<uint32> const& p : link)
+        if (p.size() >= 4 && p[0] == shape.tab && (!shape.hasDefining || p[1] > deepest))
+        {
+            deepest = p[1];
+            shape.definingKey = KeyOf(p[0], p[1], p[2]);
+            shape.hasDefining = true;
+        }
     return shape;
 }
 
@@ -187,7 +187,7 @@ void Spec(ChatHandler* handler, Player* bot, std::string const& name)
     {
         for (uint32 i = 0; i < SpecCount(cls); ++i)
             handler->PSendSysMessage("FIXTURE spec {} list: {} {} tab={}", bot->GetName(), i,
-                                     sPlayerbotAIConfig.PremadeSpecName[cls][i], ShapeOf(cls, i).tab);
+                                     sPlayerbotAIConfig.PremadeSpecName[cls][i], ShapeOf(cls, i, bot->GetLevel()).tab);
         return;
     }
     int const specNo = SpecNoOf(cls, name);
@@ -245,7 +245,7 @@ void Show(ChatHandler* handler, Player* bot)
     for (uint32 i = 0; i < SpecCount(cls); ++i)
     {
         uint32 score = 0;
-        for (uint32 key : ShapeOf(cls, i).keys)
+        for (uint32 key : ShapeOf(cls, i, bot->GetLevel()).keys)
             score += owned.count(key);
         if (score > bestScore)
         {
@@ -278,7 +278,7 @@ void Check(ChatHandler* handler, Player* bot, std::string const& name, bool gear
         errors.push_back("level below 10 has no spec");
     else
     {
-        SpecShape const shape = ShapeOf(cls, specNo);
+        SpecShape const shape = ShapeOf(cls, specNo, level);
         uint32 const tab = AiFactory::GetPlayerSpecTab(bot);
         uint32 const spent = SpentPoints(bot);
         uint32 const free = bot->GetFreeTalentPoints();

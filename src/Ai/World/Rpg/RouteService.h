@@ -308,6 +308,9 @@ private:
 // Server side (RouteService.cpp), map thread: the bot as the search sees it, and the tuning values from the config
 // (WorldTravel.StuckPenalty; worldserver TaxiFlightSpeed)
 Snapshot FillSnapshot(Player const* bot, std::uint32_t requestId);
+// The class teleports of a class (CLASS_TELEPORTS) as the core holds them: where each lands (its teleport effect's
+// spell_target_position) and its cast as listed (no haste); cooldown 0. A spell the core lacks is left out
+std::vector<Teleport> ClassTeleports(std::uint8_t classId);
 Params ConfiguredParams();
 // World thread: starts RouteService::Instance() with WorldTravel.RouteThreads workers and its PerfMonitor rows
 void StartRouteService();

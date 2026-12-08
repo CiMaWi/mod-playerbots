@@ -68,7 +68,8 @@ enum class DecisionKind : uint8_t
                       // skip: a vendor upgrade bought or refused by its worth (BuyAction.cpp, WG5)
     Way,              // awareness (AW37b): a trip's route judged by the known danger (refused, least_deadly)
     Leave,            // awareness (AW38b): a risen bot gives up its goal and leaves (leave; its ways and its end)
-    Population,       // global progression (GP13): the level-1 stream's creations (create) and its waits
+    Population,       // global progression (GP13): the level-1 stream's creations (create) and its waits; GP52: its
+                      // deletes at the ceiling (delete, ceiling) with the share numbers behind the choice
     QuestField        // questing-2: quest places a plan left out for deadly ground (QS16b); the route on nodes (QS24c)
 };
 

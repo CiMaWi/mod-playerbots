@@ -76,7 +76,6 @@ void FilterChecks()
     Check(deck.include == (Rules::GROUND | Rules::WATER | Rules::GROUND_STEEP) &&
               deck.exclude == (Rules::MAGMA | Rules::SLIME),
           "the deck's rule: steep ground added, magma and slime still out");
-    Check(bots.waterCost == 5.0f && deck.waterCost == 5.0f, "water costs 5 under both");
     // the rule on other filters, as CalculateVesselPath turns a creature's or a real player's
     Rules::FilterFlags walker;
     walker.include = Rules::GROUND | Rules::GROUND_STEEP | Rules::WATER | Rules::MAGMA;

@@ -132,6 +132,36 @@ int main(int argc, char** argv)
               "without fly Skettis has no route");
     }
 
+    // druid (PA117g): a druid at the Auberdine flight master to a goal in Moonglade 28 yd from where its teleport
+    // lands. The console reads the landing from the core (ClassTeleports); here it is lab8's spell_target_position.
+    // With the word the route starts with the teleport leg; without it the made-up bot takes no teleport
+    {
+        char const* const args = "6343.2,561.651,16.1047,1 8020,-2678.74,524.53,1 alliance";
+        check(RouteQuery::Parse(std::string(args) + " 20 fly druid", parsed, error) && parsed.classId == 11 &&
+                  parsed.fly && parsed.level == 20 && parsed.teleports.empty(),
+              "druid parsed as the sixth word, no teleport filled by Parse");
+        check(!RouteQuery::Parse(std::string(args) + " 20 fly druid druid", parsed, error), "seven words refused");
+        check(RouteQuery::Parse(std::string(args) + " druid", parsed, error) && parsed.classId == 11, "druid parsed");
+        parsed.teleports.push_back({18960, {1, 7991.88f, -2679.84f, 512.1f}, 10.0f, 0});
+        std::vector<std::string> const lines = RouteQuery::Run(graph, parsed);
+        for (std::string const& line : lines)
+            std::cout << "  " << line << "\n";
+        TravelRoute::Result const route = TravelRoute::Search(graph, RouteQuery::RequestOf(parsed), {}, {});
+        check(route.ok && !route.legs.empty() && route.legs.front().type == TravelRoute::LegType::Teleport &&
+                  route.legs.front().object == 18960,
+              "druid: the route starts with the teleport");
+        check(lines.size() >= 2 && lines.front().find(", druid with 1 class teleport(s)") != std::string::npos &&
+                  lines[1].find("teleport") != std::string::npos && lines[1].find(", spell 18960") != std::string::npos,
+              "druid: the query prints the class and the teleport leg with its spell");
+        RouteQuery::Parse(args, parsed, error);
+        TravelRoute::Result const plain = TravelRoute::Search(graph, RouteQuery::RequestOf(parsed), {}, {});
+        check(parsed.classId == 0 && std::none_of(plain.legs.begin(), plain.legs.end(), [](TravelRoute::Leg const& leg)
+                                                  { return leg.type == TravelRoute::LegType::Teleport; }),
+              "druid: no teleport leg without the class word");
+        for (std::string const& line : RouteQuery::Run(graph, parsed))
+            std::cout << "  " << line << "\n";
+    }
+
     if (!graphDir.empty())
     {
         // Five crossings by their vessels (innkeepers' and Warsong Hold's positions), each one transport leg that runs

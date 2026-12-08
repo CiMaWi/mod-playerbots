@@ -1,0 +1,11 @@
+# Bad premade talent links the check must refuse: <class id> <level> <link> <fault kind it must name>
+# Each row is one fault; the kind is the start of the check's message (TalentLinkRules.h). Class 2 rows are
+# today's 2.1.60 with one change; the class 1 row is a Warrior arms link that skips a prerequisite.
+2 60 -05005135203102311333112321x parse
+2 60 -0-0-0 tabs
+2 60 -0500513520310231133311232111111 extra
+2 60 9-05005135203102311333112321 rank
+2 60 -0500513520310231133311232 points
+2 60 -05005135203102311333112320 points
+2 60 1111111111 row
+1 80 352233212333505523221 prereq

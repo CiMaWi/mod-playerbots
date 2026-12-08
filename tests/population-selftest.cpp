@@ -6,7 +6,8 @@
 
 // Standalone check of the population rules (src/Bot/PopulationPolicy.h): the rotation schedule, the retirement of
 // surplus bots, the roster's count change (".playerbots population resize"), the startup factory's refill, the
-// roster in memory (src/Bot/PopulationRoster.h), the logout rule and the level-1 stream (GP12), each selftest printing
+// roster in memory (src/Bot/PopulationRoster.h), the logout rule, the level-1 stream (GP12) and its replacement at the
+// ceiling (GP13d), each selftest printing
 // its own check count, then the creation fixture's plans 2000 -> 2050 -> 1950 as the console logs them and the
 // stream's share table (GP.30). "--full" runs the longer rotation, retirement and stream simulations; "--seed N"
 // starts the stream's random runs at N (default 1).
@@ -36,7 +37,8 @@ int main(int argc, char** argv)
     uint32_t const roster = PopulationPolicy::RosterSelftest(failures);
     uint32_t const logout = PopulationPolicy::LogoutSelftest(failures);
     uint32_t const stream = PopulationPolicy::StreamSelftest(failures, full, seed);
-    uint32_t const checks = rotation + retire + resize + refill + roster + logout + stream;
+    uint32_t const replace = PopulationPolicy::ReplaceSelftest(failures, full, seed);
+    uint32_t const checks = rotation + retire + resize + refill + roster + logout + stream + replace;
     for (std::string const& failure : failures)
         std::cout << "FAIL " << failure << "\n";
 
@@ -46,6 +48,7 @@ int main(int argc, char** argv)
     std::cout << "refill: " << refill << " checks\n";
     std::cout << "logout: " << logout << " checks\n";
     std::cout << "stream: " << stream << " checks, random runs from seed " << seed << "\n";
+    std::cout << "replace: " << replace << " checks\n";
 
     std::vector<PopulationPolicy::ResizeRange> grow = PopulationPolicy::ResizeCreationFixture();
     PopulationPolicy::ResizePlan(grow, 2050);

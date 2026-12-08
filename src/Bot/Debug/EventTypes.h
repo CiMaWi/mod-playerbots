@@ -63,6 +63,7 @@ enum class EventType : uint8_t
     MeshMiss,
     NeedShort,
     PetTamed,
+    Prelude,  // global progression GP49: the prelude switched
     ProfessionHeld,
     ProfessionVisit,
     PvpDeath,
@@ -197,6 +198,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::MeshMiss, "MeshMiss", ROW_ONLY},
     {EventType::NeedShort, "NeedShort", ROW_ONLY},
     {EventType::PetTamed, "PetTamed", ROW_ONLY},
+    {EventType::Prelude, "prelude", ROW_ONLY},
     {EventType::ProfessionHeld, "ProfessionHeld", ROW_ONLY},
     {EventType::ProfessionVisit, "ProfessionVisit", ROW_ONLY},
     {EventType::PvpDeath, "PvpDeath", ROW_ONLY},

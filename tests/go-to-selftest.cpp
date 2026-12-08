@@ -691,7 +691,7 @@ bool CarriedWithoutReach(std::uint32_t pathType, float lastStep, float, float)
 void Causes(Counts& c)
 {
     using TravelLegs::FailReason;
-    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::CrossingFailed); ++r)
+    for (int r = static_cast<int>(FailReason::Timeout); r <= static_cast<int>(FailReason::Teleport); ++r)
     {
         FailReason const reason = static_cast<FailReason>(r);
         char const* const word = TravelLegs::AbortSource(reason);
@@ -760,6 +760,7 @@ void Causes(Counts& c)
         {"fare", Outcome::Abandoned},
         {"landing", Outcome::Abandoned},
         {"hearth", Outcome::Abandoned},
+        {"teleport", Outcome::Abandoned},
         {"takeoff", Outcome::Abandoned},
         {"transport_lost", Outcome::Abandoned},
         {"no_exit", Outcome::Abandoned},
@@ -833,11 +834,9 @@ void BeginRefused(AfterBeginFn afterBegin, Counts& c)
     c.Check(afterBegin(local, other, false).answer == GoTo::Answer::Going, "begin: only an asked trip can be refused");
     c.Check(GoTo::KnownOutcome(GoTo::BEGIN_REFUSED).has_value(), "begin: the refusal's word is in the cause table");
 }
-// Pathing PA5: which judge asks the wide search, the order point on its path, and the point move's own path
-using WideFn = bool (*)(bool trips, bool instanceable);
+// Pathing PA5: the order point on the judged path (the point move's own path went with the pools, pathing PA115b)
 using Path = std::vector<TravelWalk::ProbePoint>;
 using OrderFn = std::uint32_t (*)(Path const& points, float lookahead);
-using OrderCarriedFn = bool (*)(std::uint32_t, float, bool, float, float, float);
 
 std::uint32_t RealOrder(Path const& points, float lookahead) { return TravelWalk::OrderPoint(points, lookahead); }
 
@@ -850,12 +849,8 @@ Path Line(int points)
     return path;
 }
 
-void ApproachOrders(WideFn wide, OrderFn order, OrderCarriedFn orderCarried, Counts& c)
+void ApproachOrders(OrderFn order, Counts& c)
 {
-    c.Check(wide(false, false), "PA5: an approach on an open map asks the wide search");
-    c.Check(!wide(true, false), "PA5: a local piece (its failure asks a trip) keeps the engine's search");
-    c.Check(!wide(false, true), "PA5: an approach on an instance or battleground map asks no wide search");
-
     constexpr float LOOK = TravelWalk::LOOKAHEAD_YARDS;
     c.Check(order(Line(51), LOOK) == 22,
             "PA5: a path over the lookahead orders its furthest point within 90 yd along it (88 yd)");
@@ -873,27 +868,11 @@ void ApproachOrders(WideFn wide, OrderFn order, OrderCarriedFn orderCarried, Cou
         c.Check(order(path, LOOK) == 25, "PA5: a path that doubles back by the bot orders the first point past it");
     }
 
-    // The point move's own path (1,024 nodes) to the order
-    c.Check(orderCarried(NORMAL, 3.0f, true, 0.0f, 1.0f, REACH), "PA5: the move to the end, carried to the place");
-    c.Check(orderCarried(INCOMPLETE, 3.0f, true, 2.0f, 3.0f, REACH),
-            "PA5: the move to the end, partial but ending within the place's reach (as the judge's rule)");
-    c.Check(!orderCarried(INCOMPLETE, 7.0f, true, 0.0f, 1.0f, REACH), "PA5: the move to the end with a hop is refused");
-    c.Check(!orderCarried(INCOMPLETE, 3.0f, true, 2.0f, 9.0f, REACH),
-            "PA5: the move to the end, ending beyond the place's reach, is refused");
-    c.Check(orderCarried(NORMAL, 3.0f, false, 0.3f, 60.0f, REACH), "PA5: the move to a point on the way, carried");
-    c.Check(!orderCarried(INCOMPLETE, 3.0f, false, 4.2f, 60.0f, REACH),
-            "PA5: a partial move ending 4 yd short of a point on the way is refused (the two-floor ping-pong)");
-    c.Check(!orderCarried(NORMAL | FAR_END, 3.0f, false, 0.3f, 60.0f, REACH),
-            "PA5: a move to a point on the way ending far from a polygon is refused");
-    c.Check(!orderCarried(NORMAL, 3.0f, false, 12.0f, 60.0f, REACH),
-            "PA5: a move ending beyond REACH_YARDS of its point is refused");
-    // The judge's own rule on the wide path is the old one
+    // The judge's own rule on its path
     c.Check(GoTo::Carried(NORMAL, 3.0f, 1.0f, REACH) && !GoTo::Carried(INCOMPLETE, 7.0f, 1.0f, REACH),
             "PA5: the judge's carried rule: a NORMAL end at the place carried, an INCOMPLETE hop refused");
 }
 
-bool WideForPieces(bool, bool instanceable) { return !instanceable; }
-bool WideOnInstances(bool trips, bool) { return !trips; }
 std::uint32_t OrderThePlace(Path const& points, float)
 {
     return points.size() < 2 ? TravelWalk::NO_POINT : static_cast<std::uint32_t>(points.size() - 1);
@@ -952,6 +931,33 @@ void LocalCuts(CutFn cut, Counts& c)
     c.Check(cut(Path(), banker, 20.0f).x == banker.x, "PA47: no path, the place itself");
 }
 
+// PA115e, PA.26 item 2: the approach's bound and a bounded search's walk (an approach, a route's direct walk, a trip's
+// leave and join)
+void Bounds(Counts& c)
+{
+    c.Check(GoTo::ApproachBound(10.0f) == GoTo::APPROACH_FLOOR_YARDS && GoTo::ApproachBound(50.0f) == 200.0f,
+            "bound: the floor near, four times the straight line beyond it");
+    TravelWalk::StepAnswer answer;
+    answer.result = true;
+    answer.type = NORMAL;
+    answer.points = {{0.0f, 0.0f, 0.0f}, {30.0f, 0.0f, 0.0f}, {30.0f, 40.0f, 0.0f}};
+    TravelWalk::ProbePoint const aim{30.0f, 41.0f, 0.0f};
+    std::optional<float> const walked = GoTo::WalkWithin(answer, aim);
+    c.Check(walked && *walked > 69.9f && *walked < 70.1f, "walk within: a way that reaches the aim, its walked yards");
+    TravelWalk::StepAnswer far = answer;
+    far.points = {{0.0f, 0.0f, 0.0f}, {300.0f, 0.0f, 0.0f}};
+    c.Check(GoTo::WalkWithin(far, {300.0f, 0.0f, 0.0f}).has_value(), "walk within: at any length where it reaches");
+    TravelWalk::StepAnswer cut = answer;
+    cut.type = INCOMPLETE;
+    cut.why = TravelWalk::ProbeWhy::TooLong;
+    c.Check(!GoTo::WalkWithin(cut, aim), "walk within: no way within the bound (too_long) is none");
+    TravelWalk::StepAnswer shortOf = answer;
+    shortOf.type = INCOMPLETE;
+    c.Check(!GoTo::WalkWithin(shortOf, {30.0f, 60.0f, 0.0f}), "walk within: a way that stops 20 yd short is none");
+    TravelWalk::StepAnswer none;
+    c.Check(!GoTo::WalkWithin(none, aim), "walk within: no answer is none");
+}
+
 TravelWalk::ProbePoint CutAtEnd(Path const& points, TravelWalk::ProbePoint const& place, float)
 {
     return points.empty() ? place : points.back();
@@ -961,13 +967,6 @@ TravelWalk::ProbePoint CutOnRim(Path const& points, TravelWalk::ProbePoint const
 {
     return TravelWalk::ReachCut(points, place, reach + TravelWalk::CUT_MARGIN_YARDS);
 }
-
-bool OrderCarriedPartial(std::uint32_t type, float last, bool toEnd, float toPoint, float toPlace, float reach)
-{
-    return toEnd ? GoTo::Carried(type, last, toPlace, reach)
-                 : GoTo::Carried(type, last, toPoint, TravelWalk::REACH_YARDS);
-}
-bool OrderTakenUnjudged(std::uint32_t, float, bool, float, float, float) { return true; }
 }  // namespace
 
 int main()
@@ -977,6 +976,7 @@ int main()
     Approaches(Real, GoTo::Carried, counts);
     Roams(GoTo::RoamCarried, counts);
     Legs(GoTo::LegCarried, counts);
+    Bounds(counts);
     Causes(counts);
     BeginRefused(GoTo::AfterBegin, counts);
     {
@@ -1080,7 +1080,7 @@ int main()
         counts.Check(silent.failures > 0, "mutant killed: a quiet order's give-up writes the Stuck row and the avoid");
     }
 
-    ApproachOrders(TravelWalk::ApproachAsksWide, RealOrder, GoTo::OrderCarried, counts);
+    ApproachOrders(RealOrder, counts);
     LocalCuts(RealCut, counts);
     {
         struct CutMutant
@@ -1104,29 +1104,35 @@ int main()
         struct OrderMutant
         {
             char const* name;
-            WideFn wide;
             OrderFn order;
-            OrderCarriedFn orderCarried;
         };
         OrderMutant const orderMutants[] = {
-            {"mutant killed: a local piece asks the wide search", WideForPieces, RealOrder, GoTo::OrderCarried},
-            {"mutant killed: an instance map asks the wide search", WideOnInstances, RealOrder, GoTo::OrderCarried},
-            {"mutant killed: the order is the place (the path's end), not a point within the lookahead",
-             TravelWalk::ApproachAsksWide, OrderThePlace, GoTo::OrderCarried},
-            {"mutant killed: the order kept at a point by the bot (a path that doubles back)",
-             TravelWalk::ApproachAsksWide, OrderWithoutSkip, GoTo::OrderCarried},
-            {"mutant killed: a partial point move short of its point taken (the ping-pong)",
-             TravelWalk::ApproachAsksWide, RealOrder, OrderCarriedPartial},
-            {"mutant killed: the point move's own path not judged", TravelWalk::ApproachAsksWide, RealOrder,
-             OrderTakenUnjudged},
+            {"mutant killed: the order is the place (the path's end), not a point within the lookahead", OrderThePlace},
+            {"mutant killed: the order kept at a point by the bot (a path that doubles back)", OrderWithoutSkip},
         };
         for (OrderMutant const& mutant : orderMutants)
         {
             Counts silent;
             silent.loud = false;
-            ApproachOrders(mutant.wide, mutant.order, mutant.orderCarried, silent);
+            ApproachOrders(mutant.order, silent);
             counts.Check(silent.failures > 0, mutant.name);
         }
+    }
+
+    // Pathing PA129: a place order whose place lies off the joined floor (a vendor's spawn behind its counter: the
+    // search answers no_join, or no_end off every polygon) searches the region round the place and walks to its end;
+    // a carried place, an approach, no floor under the bot, the node limit and a way beyond the bound do not
+    {
+        using Why = TravelWalk::ProbeWhy;
+        counts.Check(GoTo::AsksPlaceRegion(true, false, Why::NoJoin) &&
+                         GoTo::AsksPlaceRegion(true, false, Why::NoEnd) &&
+                         GoTo::AsksPlaceRegion(true, false, Why::None),
+                     "PA129: a place off the joined floor (no_join, no_end, a way short of it) gets a region end");
+        counts.Check(
+            !GoTo::AsksPlaceRegion(true, true, Why::None) && !GoTo::AsksPlaceRegion(false, false, Why::NoJoin) &&
+                !GoTo::AsksPlaceRegion(true, false, Why::NoStart) && !GoTo::AsksPlaceRegion(true, false, Why::Nodes) &&
+                !GoTo::AsksPlaceRegion(true, false, Why::TooLong),
+            "PA129: no region for a carried place, an approach, no start, the node limit or a way too long");
     }
 
     // Pathing PA54, class C (PA53: the link order refused where the mesh joins), decided as today: no arm change

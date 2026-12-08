@@ -137,6 +137,41 @@ inline TravelPortalGate PortalGate(TravelPortalFacts const& facts, std::uint32_t
     return gate;
 }
 
+// playerbots_travelnode.kind (pathing PA117b, PA.26 item 1): what a node is, set by the graph build. `old` is every
+// node the build gives no other kind, and every node of a graph file without the column
+enum class TravelNodeKind : std::uint8_t
+{
+    Old,
+    Quest,
+    Hub,
+    Npc,
+    Natural,
+    Road,
+    Flight,
+    Transport,
+    Lift,
+};
+
+constexpr std::size_t TRAVEL_NODE_KINDS = 9;
+
+// The column's words, by TravelNodeKind value
+inline constexpr char const* TRAVEL_NODE_KIND_WORDS[TRAVEL_NODE_KINDS] = {
+    "old", "quest", "hub", "npc", "natural", "road", "flight", "transport", "lift"};
+
+// The kind the column's word names; false (kind `old`) for a word that names none. The one mapping of the server's
+// loader and the offline SQL reader (TravelGraphBuilder::AddNode)
+inline bool ParseTravelNodeKind(std::string_view word, TravelNodeKind& kind)
+{
+    for (std::size_t index = 0; index < TRAVEL_NODE_KINDS; ++index)
+        if (word == TRAVEL_NODE_KIND_WORDS[index])
+        {
+            kind = static_cast<TravelNodeKind>(index);
+            return true;
+        }
+    kind = TravelNodeKind::Old;
+    return false;
+}
+
 struct TravelGraphNode
 {
     std::uint32_t id{0};  // playerbots_travelnode.id
@@ -152,6 +187,7 @@ struct TravelGraphNode
     // playerbots_travelnode.outdoor (navigation G91): 1 outdoors, 0 indoors (no takeoff there: WT72), -1 = no answer
     // (NULL or the column missing)
     std::int8_t outdoor{-1};
+    TravelNodeKind kind{TravelNodeKind::Old};  // playerbots_travelnode.kind
 };
 
 struct TravelGraphLink
@@ -159,8 +195,6 @@ struct TravelGraphLink
     std::uint32_t from{0};  // node indices
     std::uint32_t to{0};
     TravelLinkType type{TravelLinkType::Walk};
-    // max_creature_0..2 as stored: creature levels near the path (the legacy annoyance data)
-    std::uint8_t maxCreature[3]{};
     // A portal link's gate (PortalGate, filled when the graph loads): the sides and the lowest level the core lets
     // use it; the route search refuses it to other bots (LinkSeconds). Both sides and 0 for every other link
     std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};
@@ -303,8 +337,21 @@ struct TravelGraphStats
     std::uint32_t flightsWithoutTaxi{0};  // flight links whose TaxiPath is unknown: the search never uses them
     std::uint32_t lockedNodes{0};         // nodes in a place the tier keeps closed (ContentLocks): they keep no link
     std::uint32_t lockedLinks{0};         // links left out for a closed end, vessel or trigger
+    std::uint32_t nodesByKind[TRAVEL_NODE_KINDS]{};  // index = TravelNodeKind value; the sum is nodes
+    std::uint32_t unknownNodeKinds{0};               // nodes whose kind word names no kind: loaded as `old`
     TravelCrossingStats crossings;
 };
+
+// The loader's kinds line (the server logs it after the load line; the offline selftest prints it):
+// "travel graph kinds: old N, quest N, ...; round NAME" ("-" for a graph without a round row)
+inline std::string NodeKindsLine(TravelGraphStats const& stats, std::string_view round)
+{
+    std::string line = "travel graph kinds: ";
+    for (std::size_t index = 0; index < TRAVEL_NODE_KINDS; ++index)
+        line += std::string(index ? ", " : "") + TRAVEL_NODE_KIND_WORDS[index] + " " +
+                std::to_string(stats.nodesByKind[index]);
+    return line + "; round " + (round.empty() ? std::string("-") : std::string(round));
+}
 
 class TravelGraphBuilder;
 
@@ -351,6 +398,8 @@ public:
     std::string_view GetName(std::uint32_t index) const { return _names[index]; }
     TravelGraphLink const& GetLink(std::uint32_t index) const { return _links[index]; }
     TravelGraphStats const& Stats() const { return _stats; }
+    // playerbots_travelnode_round.name: the graph build's recipe (e.g. merged-qs22); empty without the row
+    std::string const& RoundName() const { return _round; }
 
     // The vessels' stop records and their crossings (TravelCrossingTypes.h); a ride link and a leg carry indices into
     // it. The rides the loader left out for having no crossing (commands and the load lines only)
@@ -661,6 +710,7 @@ private:
     TravelCrossing::Index _crossings;
     std::vector<TravelRideLeftOut> _ridesLeftOut;
     TravelGraphStats _stats;
+    std::string _round;  // playerbots_travelnode_round.name
 
     std::atomic<State> _state{State::Idle};
     std::atomic<bool> _stop{false};
@@ -685,19 +735,29 @@ public:
         float extraCost{0.0f};
         std::uint32_t periodMs{0};  // a vessel's period and ride (TravelGraphLink)
         float rideSeconds{0.0f};
-        std::uint32_t maxCreature[3]{};
         std::uint8_t useTeams{TRAVEL_BOTH_TEAMS};  // a portal link's gate (TravelGraphLink)
         std::uint8_t useLevel{0};
     };
 
+    // kind: the kind column's word; empty = no column (`old`), a word that names no kind counts in unknownNodeKinds
     void AddNode(std::uint32_t id, std::string_view name, std::uint32_t mapId, float x, float y, float z,
-                 std::int8_t outdoor = -1)
+                 std::int8_t outdoor = -1, std::string_view kind = {})
     {
-        _nodes.push_back({id, mapId, x, y, z, 0, 0, false, outdoor});
+        TravelNodeKind nodeKind = TravelNodeKind::Old;
+        if (!kind.empty() && !ParseTravelNodeKind(kind, nodeKind))
+            ++_stats.unknownNodeKinds;
+        _nodes.push_back({id, mapId, x, y, z, 0, 0, false, outdoor, nodeKind});
         _names.emplace_back(name);
     }
 
+    // playerbots_travelnode_round.name (the last call wins)
+    void SetRound(std::string round) { _round = std::move(round); }
+
     void AddLink(LinkRow const& row) { _linkRows.push_back(row); }
+
+    // A link row the loader leaves out before the build (a portal the core carries no player over, a transport whose
+    // object is no transport or moves on no path): its points go with it, as a closed link's do
+    void LeaveOut(std::uint32_t fromId, std::uint32_t toId) { _leftOutLinks.push_back(LinkKey(fromId, toId)); }
 
     // The tier's closed places (ContentLocks.h, GP8). EndLinks leaves out every link with an end in a closed place and
     // every ride or portal over a closed vessel or trigger, so no route leads into, out of or inside a closed place;
@@ -790,7 +850,7 @@ public:
             {
                 TravelGraphNode const& node = _nodes[index];
                 std::uint32_t const zone = _zoneOf && _locks.HasClosedZones(node.mapId) ? _zoneOf(node) : 0;
-                closed[index] = !_locks.Open(node.mapId, zone);
+                closed[index] = !_locks.PlaceOpen(node.mapId, zone, node.x, node.y);
                 _stats.lockedNodes += closed[index] ? 1 : 0;
             }
         }
@@ -807,7 +867,7 @@ public:
             }
             if (!closed.empty() && (closed[from] || closed[to] || !LinkObjectOpen(row)))
             {
-                _lockedLinks.push_back(LinkKey(row.fromId, row.toId));
+                _leftOutLinks.push_back(LinkKey(row.fromId, row.toId));
                 ++_stats.lockedLinks;
                 continue;
             }
@@ -816,8 +876,6 @@ public:
             link.from = from;
             link.to = to;
             link.type = static_cast<TravelLinkType>(row.type);
-            for (std::size_t i = 0; i < 3; ++i)
-                link.maxCreature[i] = static_cast<std::uint8_t>(std::min<std::uint32_t>(row.maxCreature[i], 255));
             link.useTeams = row.useTeams;
             link.useLevel = row.useLevel;
             link.object = row.object;
@@ -847,7 +905,7 @@ public:
         }
         _linkRows.clear();
         _linkRows.shrink_to_fit();
-        std::sort(_lockedLinks.begin(), _lockedLinks.end());
+        std::sort(_leftOutLinks.begin(), _leftOutLinks.end());
         if (_links.empty())
         {
             error = "no travel node links";
@@ -924,11 +982,11 @@ public:
             // A link's points come as one group: a link that already has points is out of order
             if (_current != NO_LINK && _links[_current].pathCount)
                 _current = DISORDERED;
-            // The points of a ride left out for having no crossing, or of a link the tier closed, go with it: no
-            // orphans
+            // The points of a ride left out for having no crossing, of a link the tier closed or of a link the loader
+            // left out go with it: no orphans
             if (_current == NO_LINK &&
                 (IsLeftOut(fromId, toId) ||
-                 std::binary_search(_lockedLinks.begin(), _lockedLinks.end(), LinkKey(fromId, toId))))
+                 std::binary_search(_leftOutLinks.begin(), _leftOutLinks.end(), LinkKey(fromId, toId))))
                 _current = LEFT_OUT;
         }
 
@@ -991,8 +1049,11 @@ public:
         _stats.nodes = static_cast<std::uint32_t>(_nodes.size());
         _stats.links = static_cast<std::uint32_t>(_links.size());
         _stats.points = static_cast<std::uint32_t>(_points.size());
+        for (TravelGraphNode const& node : _nodes)
+            ++_stats.nodesByKind[static_cast<std::size_t>(node.kind)];
         graph._nodes = std::move(_nodes);
         graph._names = std::move(_names);
+        graph._round = std::move(_round);
         graph._links = std::move(_links);
         graph._points = std::move(_points);
         graph._indexOfId = std::move(_indexOfId);
@@ -1196,13 +1257,15 @@ private:
 
     std::vector<TravelGraphNode> _nodes;
     std::vector<std::string> _names;
+    std::string _round;
     std::vector<LinkRow> _linkRows;
     std::vector<CrossingRow> _crossingRows;
     TravelCrossing::Index _crossings;
     std::vector<TravelRideLeftOut> _ridesLeftOut;
     ContentLocks::LockSet _locks;
     ZoneOf _zoneOf;
-    std::vector<std::uint64_t> _lockedLinks;  // LinkKey of each link the tier closed, sorted: their points go too
+    // LinkKey of each link the tier closed or the loader left out (LeaveOut), sorted: their points go too
+    std::vector<std::uint64_t> _leftOutLinks;
     std::vector<TravelGraphLink> _links;
     std::vector<TravelGraphPoint> _points;
     std::vector<std::uint32_t> _indexOfId;

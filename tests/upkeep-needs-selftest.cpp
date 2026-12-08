@@ -1392,7 +1392,7 @@ void ProfessionNeeds()
     open.money = bot.money;
     AddProfessions(open, index, bot, Rates(5), [](std::uint32_t spell) { return MayLearn(spell); });
     Check(locked.needs.empty() && locked.reserveProfession == 0 && !open.needs.empty(),
-          "a locked spell is no need (MayLearn is the seam, true today)");
+          "a locked spell is no need (MayLearn is the seam, true with the empty lock set)");
 
     Snapshot miner = bot;
     hold(miner, MINING, 20, 75);
@@ -1585,6 +1585,39 @@ UpkeepIndex PetFixture()
     UpkeepIndex index = UpkeepIndex::Build(std::move(input));
     index.version = 7;
     return index;
+}
+
+// GP43: a tame target's spawn in a closed map, zone or area is left out before the spawns are counted
+void TameSpawnLocks()
+{
+    std::cout << "Scenario: tame targets and the tier's closed places\n";
+    std::vector<TameableSpawn> const spawns = {{571, 0.0f, 0.0f, 0.0f, BEAST_WOLF, 1, 11, false},
+                                               {530, -300.0f, 2000.0f, 0.0f, BEAST_WOLF, 1, 11, false},
+                                               {1, -9000.0f, 2000.0f, 0.0f, BEAST_BOAR, 5, 9, false},
+                                               {1, -8000.0f, 1500.0f, 0.0f, BEAST_BOAR, 5, 9, false},
+                                               {530, -1900.0f, 5400.0f, 0.0f, BEAST_BEAR, 4, 30, false}};
+    std::uint32_t asked = 0;
+    auto const zoneOf = [&asked](TameableSpawn const& spawn)
+    {
+        ++asked;
+        return spawn.x > -1000.0f ? 3483u : 3519u;
+    };
+    ContentLocks::LockSet const none;
+    bool allOpen = true;
+    for (TameableSpawn const& spawn : spawns)
+        allOpen = allOpen && TameSpawnOpen(spawn, none, zoneOf);
+    Check(allOpen && asked == 0, "the empty set keeps every tame spawn and asks no zone");
+
+    ContentLocks::LockSet locks;
+    locks.tier = 6;
+    locks.maps.insert(571);
+    locks.CloseZone(530, 3483);
+    locks.areas.push_back({1, -9800.0f, -8130.0f, 1000.0f, 2600.0f});
+    std::vector<bool> open;
+    for (TameableSpawn const& spawn : spawns)
+        open.push_back(TameSpawnOpen(spawn, locks, zoneOf));
+    Check(open == std::vector<bool>{false, false, false, true, true} && asked == 2,
+          "the closed map's, zone's and area's spawns go; a zone is asked only on a map with a closed one");
 }
 
 void PetNeed()
@@ -2524,6 +2557,7 @@ int main(int argc, char** argv)
     TrainingPlaces(index);
     WeaponMasters();
     ProfessionNeeds();
+    TameSpawnLocks();
     PetNeed();
     PetSwap();
     TameSteps();

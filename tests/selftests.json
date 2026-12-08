@@ -1,6 +1,13 @@
 {
     "tests": [
         {
+            "file": "arena-team-rule-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "arena-team-rule: \\d+ passed, 0 failed"
+        },
+        {
             "file": "auction-index-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg"
@@ -64,6 +71,13 @@
                 "src/Bot/Engine"
             ],
             "success": "bot-events selftest: (\\d+)/\\1 checks passed"
+        },
+        {
+            "file": "bot-event-cache-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "bot-event-cache selftest: (\\d+)/\\1 checks passed"
         },
         {
             "file": "bot-kind-selftest.cpp",
@@ -243,6 +257,13 @@
                 "{repo}"
             ],
             "success": "config-table: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "dk-start-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "dk-start: \\d+ passed, 0 failed"
         },
         {
             "file": "enthusiasm-selftest.cpp",
@@ -961,6 +982,21 @@
                 "/O2"
             ],
             "success": "TACTICS standalone: \\d+ suites, 0 failed \\(PASS\\)"
+        },
+        {
+            "file": "talent-link-selftest.cpp",
+            "includes": [
+                "src/Mgr/Talent"
+            ],
+            "args": [
+                "{repo}",
+                "{dbc}"
+            ],
+            "needs": [
+                "{dbc}/Talent.dbc",
+                "{dbc}/TalentTab.dbc"
+            ],
+            "success": "talent-link: \\d+ passed, 0 failed"
         },
         {
             "file": "test-constraints-selftest.cpp",
