@@ -979,6 +979,49 @@ void CheckStandingProceeds()
     Check(sold > 260.0, "standing proceeds: control: the same price with sales is worth listing (caught)");
 }
 
+// AH24 (AH.29): a common weapon or armour piece is never auction stock and has no auction proceeds; shirts, tabards,
+// common trade goods and bags, and green gear are judged as before
+void CheckWhiteGear()
+{
+    struct Kind
+    {
+        char const* name;
+        std::uint32_t itemClass;
+        std::uint32_t quality;
+        std::uint32_t inventoryType;
+        bool stock;
+    };
+    Kind const kinds[] = {{"white weapon", ITEM_CLASS_WEAPON, 1, 17, false},
+                          {"white armour", ITEM_CLASS_ARMOR, 1, 5, false},
+                          {"white trade good", 7, 1, 0, true},
+                          {"white bag", ITEM_CLASS_CONTAINER, 1, 18, true},
+                          {"white shirt", ITEM_CLASS_ARMOR, 1, 4, true},
+                          {"white tabard", ITEM_CLASS_ARMOR, 1, 19, true},
+                          {"green weapon", ITEM_CLASS_WEAPON, 2, 17, true}};
+    auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+    AuctionIndex::ItemEntry& entry = snapshot->items[LINEN];
+    entry.typical.unitPrice = 311;
+    entry.typical.sample = 20;
+    entry.typical.weight = 20.0;
+    entry.record = {20.0, 24.0};
+    for (Kind const& kind : kinds)
+    {
+        bool const white = IsWhiteGear(kind.itemClass, kind.quality, kind.inventoryType);
+        Market::View view;
+        view.snapshot = snapshot;
+        view.fees = FACTION_FEES;
+        view.vendorOnly = [white](std::uint32_t) { return white; };
+        double const sale = view.SaleOf(LINEN, 260.0);
+        Check(MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, 47, 0) == kind.stock &&
+                  (kind.stock ? sale > 260.0 : sale == 260.0 && view.ProceedsOf(LINEN, 260) == 0.0),
+              std::string("white gear: ") + kind.name +
+                  (kind.stock ? " is stock and fetches its listing's proceeds" : " is the vendor's alone"));
+    }
+    Check(!MayBeStock(ITEM_CLASS_WEAPON, 0, 17, 47, 0) && !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 0, 0) &&
+              !MayBeStock(ITEM_CLASS_WEAPON, 2, 17, 47, BONDING_ON_PICKUP),
+          "white gear: control: a poor item, one no vendor pays for and one bound on pickup are no stock as before");
+}
+
 bool Equal(AskResult const& a, AskResult const& b)
 {
     return a.kind == b.kind && a.reason == b.reason && a.ask == b.ask && a.floor == b.floor &&
@@ -3220,6 +3263,7 @@ int main(int argc, char** argv)
     CheckCases();
     CheckStockWorth();
     CheckStandingProceeds();
+    CheckWhiteGear();
     CheckMemory();
     CheckPricingHand();
     CheckRateCases();

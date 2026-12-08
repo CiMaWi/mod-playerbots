@@ -673,6 +673,28 @@ constexpr std::uint32_t ITEM_CLASS_WEAPON = 2;
 constexpr std::uint32_t ITEM_CLASS_ARMOR = 4;
 constexpr std::uint32_t ITEM_CLASS_RECIPE = 9;
 
+constexpr std::uint32_t QUALITY_NORMAL = 1;  // the core's ItemQualities, InventoryType and ItemBondingType
+constexpr std::uint32_t INVENTORY_SHIRT = 4;
+constexpr std::uint32_t INVENTORY_TABARD = 19;
+constexpr std::uint32_t BONDING_ON_PICKUP = 1;
+
+// White gear is vendor goods (AH.29): a common weapon or armour piece, shirts and tabards apart, is never auction stock
+// and fetches nothing listed; the bot wears it if it is an upgrade, else a vendor buys it
+constexpr bool IsWhiteGear(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType)
+{
+    return quality == QUALITY_NORMAL && (itemClass == ITEM_CLASS_WEAPON || itemClass == ITEM_CLASS_ARMOR) &&
+           inventoryType != INVENTORY_SHIRT && inventoryType != INVENTORY_TABARD;
+}
+
+// May an item of this template be auction stock: a vendor pays for it, it is common or better, not bound on pickup and
+// not white gear. Whether this instance is soulbound, and what else a reader excludes, stays with the reader
+constexpr bool MayBeStock(std::uint32_t itemClass, std::uint32_t quality, std::uint32_t inventoryType,
+                          std::uint32_t sellPrice, std::uint32_t bonding)
+{
+    return sellPrice > 0 && quality >= QUALITY_NORMAL && bonding != BONDING_ON_PICKUP &&
+           !IsWhiteGear(itemClass, quality, inventoryType);
+}
+
 static_assert(LISTING_HOURS.size() == std::tuple_size_v<decltype(AuctionConfig::RunningSeconds)>,
               "a running time for every listing length");
 

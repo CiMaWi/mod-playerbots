@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "AiFactory.h"
+#include "AuctionPricing.h"
 #include "BankRulesInput.h"
 #include "ChatHelper.h"
 #include "GuildTaskMgr.h"
@@ -274,7 +275,8 @@ ItemUsage ItemUsageValue::Calculate()
     // Need to add something like free bagspace or item value.
     if (proto->SellPrice > 0)
     {
-        if (proto->Quality >= ITEM_QUALITY_NORMAL && !isSoulbound && proto->Bonding != BIND_WHEN_PICKED_UP)
+        if (!isSoulbound && AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType,
+                                                     proto->SellPrice, proto->Bonding))
             return ITEM_USAGE_AH;
         else
             return ITEM_USAGE_VENDOR;

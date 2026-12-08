@@ -61,6 +61,7 @@ struct Goods
     std::uint64_t reference{0};  // per unit, ItemReference::copper; 0 none
     std::uint32_t requiredLevel{0};
     std::uint32_t itemLevel{0};
+    std::uint32_t inventoryType{0};
 };
 
 // A bag of the ladder (PlannerUpkeep.cpp BagCandidates): its slots, the template's buy price and whether a spawned
@@ -918,9 +919,12 @@ private:
     }
 
     // BankRulesInput.cpp ReadAuction: away from the auctioneer a lot is stock while listing it is worth more than what
-    // a vendor pays; else it is the vendor's
+    // a vendor pays; else it is the vendor's, as white gear always is (AuctionRules::IsWhiteGear)
     bool Stock(Bot const& bot, Lot const& lot, std::int64_t now) const
     {
+        Goods const& goods = GoodsOf(lot.item);
+        if (AuctionRules::IsWhiteGear(goods.classId, goods.quality, goods.inventoryType))
+            return false;
         AuctionRules::AskInput const in = AskOf(bot, lot, false, now);
         return AuctionRules::StockWorth(in, _market.config) > in.vendorPayout;
     }

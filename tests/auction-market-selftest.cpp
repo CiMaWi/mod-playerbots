@@ -1442,6 +1442,7 @@ Goods GoodsRow(std::unordered_map<std::uint32_t, AuctionRules::ItemInput> const&
     goods.sellPrice = found->second.sellPrice;
     goods.requiredLevel = found->second.requiredLevel;
     goods.itemLevel = found->second.itemLevel;
+    goods.inventoryType = found->second.inventoryType;
     return goods;
 }
 
