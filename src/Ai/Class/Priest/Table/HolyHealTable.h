@@ -12,8 +12,10 @@
 #include "Strategy.h"
 
 // The Holy priest healer's combat (combat-foundation CF7), one table at every level. The heal rows are the old
-// list's heals by tier and scope in its order; below Greater Heal the old fall-back chain (Heal, then Lesser Heal)
-// stands as rows that only a bot without the better spell plays. No heal waits for a form: Holy has none
+// list's heals by tier and scope in its order. The old alternatives stand as the next rows, tried when the row above
+// cannot cast (INTERFACE 6, 15.21): Heal, then Lesser Heal below each Greater Heal, and the critical Greater Heal below
+// the critical Flash Heal; the lower Flash Heals' alternatives are the Greater Heal rows above them, live at the same
+// health. No heal waits for a form: Holy has none
 
 namespace priest
 {
@@ -32,20 +34,14 @@ inline constexpr auto HolyHealRows = spec::Rows(
     spec::Heal("circle of healing on party", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("prayer of healing on party", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("prayer of mending on party", HealthTier::Critical),
-    spec::Heal("flash heal on party", HealthTier::Critical),
+    spec::Heal("flash heal on party", HealthTier::Critical), spec::Heal("greater heal on party", HealthTier::Critical),
+    spec::Heal("heal on party", HealthTier::Critical), spec::Heal("lesser heal on party", HealthTier::Critical),
     spec::Heal("prayer of mending on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("circle of healing on party", HealthTier::Medium, HealScope::Group),
-    spec::Heal("greater heal on party", HealthTier::Medium),
-    spec::Heal("heal on party", HealthTier::Medium).Requires(NotKnows("greater heal")),
-    spec::Heal("lesser heal on party", HealthTier::Medium).Requires(NotKnows("heal")),
-    spec::Heal("circle of healing on party", HealthTier::Low),
-    spec::Heal("prayer of mending on party", HealthTier::Low),
-    spec::Heal("greater heal on party", HealthTier::Critical),
-    spec::Heal("heal on party", HealthTier::Critical).Requires(NotKnows("greater heal")),
-    spec::Heal("lesser heal on party", HealthTier::Critical).Requires(NotKnows("heal")),
-    spec::Heal("greater heal on party", HealthTier::Low),
-    spec::Heal("heal on party", HealthTier::Low).Requires(NotKnows("greater heal")),
-    spec::Heal("lesser heal on party", HealthTier::Low).Requires(NotKnows("heal")),
+    spec::Heal("greater heal on party", HealthTier::Medium), spec::Heal("heal on party", HealthTier::Medium),
+    spec::Heal("lesser heal on party", HealthTier::Medium), spec::Heal("circle of healing on party", HealthTier::Low),
+    spec::Heal("prayer of mending on party", HealthTier::Low), spec::Heal("greater heal on party", HealthTier::Low),
+    spec::Heal("heal on party", HealthTier::Low), spec::Heal("lesser heal on party", HealthTier::Low),
     spec::Heal("flash heal on party", HealthTier::Low), spec::Heal("circle of healing on party", HealthTier::Medium),
     spec::Heal("prayer of mending on party", HealthTier::Medium), spec::Heal("flash heal on party", HealthTier::Medium),
     spec::Heal("renew on party", HealthTier::AlmostFull),
