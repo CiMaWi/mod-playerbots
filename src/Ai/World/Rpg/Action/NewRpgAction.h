@@ -235,6 +235,8 @@ private:
     bool StepTravel(HeldTrip* data, TravelProgress::Overdue overdue);
     bool RequestRoute(HeldTrip& data);
     bool TakeRoute(HeldTrip& data);
+    // A route whose start reached no graph node (pathing PA160): the refusal at the bot's spot, the rescue at its repeat
+    bool StartRefused(HeldTrip& data);
     bool UsePortal(HeldTrip& data);
     bool UseStaticPortal(HeldTrip& data);
     bool TalkFlightMaster(HeldTrip& data);

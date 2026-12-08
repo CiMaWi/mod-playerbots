@@ -397,7 +397,8 @@ char const* StuckBookSource(std::string_view word)
 }
 }  // namespace
 
-void BotTravel::NoteFailure(std::string_view word, FailedAttempts::Failure const& failure, uint32 tripId)
+std::optional<FailedAttempts::Noted> BotTravel::NoteFailure(std::string_view word,
+                                                            FailedAttempts::Failure const& failure, uint32 tripId)
 {
     uint32 const baseMs = TestConstraints::ShortAvoid(botAI->testConstraints)
                               ? TestConstraints::SHORT_AVOID_MS
@@ -406,7 +407,7 @@ void BotTravel::NoteFailure(std::string_view word, FailedAttempts::Failure const
         FailedAttempts::NoteFailure(failures, word, failure, getMSTime(), baseMs);
     // The book takes a link once per entry: an end told again while its entry is live adds nothing
     if (!noted || *noted == FailedAttempts::Noted::AlreadyLive || !FailedAttempts::ReachesStuckBook(word, failure))
-        return;
+        return noted;
     TravelRoute::StuckBook::Report report;
     report.bot = {failure.spot.MapId, failure.spot.X, failure.spot.Y, failure.spot.Z};
     report.destination = {failure.goal.MapId, failure.goal.X, failure.goal.Y, failure.goal.Z};
@@ -414,4 +415,5 @@ void BotTravel::NoteFailure(std::string_view word, FailedAttempts::Failure const
     report.toNode = failure.toNode;
     TravelRoute::StuckBook::Instance().Push(report);
     EventLog::Emit(bot, EventLog::EventType::Travel, StuckBookSource(word), tripId, failure.fromNode);
+    return noted;
 }

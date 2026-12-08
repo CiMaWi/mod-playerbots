@@ -72,6 +72,22 @@ void LogRouteDecision(Player* bot, HeldTrip const& data, TravelRoute::Result con
                        data.trip.replans || data.trip.spotFails ? "replan" : "search", route.totalSeconds, alternatives,
                        data.tripId);
 }
+
+// The Travel row of a start's rescue (PA160): the off-mesh recovery it took
+char const* StartRescueSource(WorldTravel::OffMeshRecovery recovery)
+{
+    switch (recovery)
+    {
+        case WorldTravel::OffMeshRecovery::Hearth:
+            return "start_rescue:hearth";
+        case WorldTravel::OffMeshRecovery::Snap:
+            return "start_rescue:snap";
+        case WorldTravel::OffMeshRecovery::Seen:
+            return "start_rescue:seen";
+        default:
+            return "start_rescue:no_poly";
+    }
+}
 }  // namespace
 
 // A route's end nodes by walked yards (pathing PA115b; PA.23 item 4): of each end's scanned nodes (TravelRoute::
@@ -183,6 +199,7 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     data.goalWalks.clear();  // a leave's rest (TakeShortcut)
     for (TravelRoute::EndNode const& node : request.goalEnd.nodes)
         data.goalWalks.emplace_back(node.node, node.yards);
+    data.startJoinsNone = TravelRoute::NodeEnds::JoinsNone(request.startEnd);
     TravelLegs::RouteWait const waiting{snapshot.requestId, snapshot.position.mapId, snapshot.takenMs, true,
                                         snapshot.position};
     auto const submit = [&]
@@ -198,6 +215,29 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
     }
     botAI->GetTravel().TraceTravelInteraction("route_request", "issued");
     return true;
+}
+
+// A start that reaches no graph node (pathing PA160) is the record's entry at the bot's spot, not at its goal: no trip
+// starts within PLACE_YARDS of it while the entry lives (the pickers' Offered, GoTo's step 2), so the bot no longer
+// asks for goal after goal from there. Refused there again once the entry expired, on a floor that joined none of its
+// scanned nodes and not aboard (FailedAttempts::Rules::RescuesStart), the bot gets the off-mesh recovery, its
+// hearthstone first; one that leaves it where it stands waits for the entry's next repeat (10, 20, 40, 80 min). The
+// trip itself ends no_route as before (its leg's reason, GoTo's word)
+bool NewRpgTravelAction::StartRefused(HeldTrip& data)
+{
+    FailedAttempts::Failure failure;
+    failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    failure.goal = {data.dest.GetMapId(), data.dest.GetPositionX(), data.dest.GetPositionY(), data.dest.GetPositionZ()};
+    std::optional<FailedAttempts::Noted> const noted =
+        botAI->GetTravel().NoteFailure(FailedAttempts::NO_START_WORD, failure, data.tripId);
+    // The booked refusals (amount 1: a repeat), not those told again while the entry lives (a replan's)
+    if (noted && *noted != FailedAttempts::Noted::AlreadyLive)
+        EventLog::Emit(bot, EventLog::EventType::Travel, "no_start", data.tripId,
+                       *noted == FailedAttempts::Noted::Repeated ? 1 : 0);
+    bool const rider = bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
+    if (noted && FailedAttempts::Rules::RescuesStart(*noted, data.startJoinsNone, rider))
+        EventLog::Emit(bot, EventLog::EventType::Travel, StartRescueSource(RecoverOffMesh()), data.tripId);
+    return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
 
 bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
@@ -261,6 +301,8 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"goal_nodes", static_cast<float>(counts.goalNodes)},
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
                            data.tripId);
+        if (route.failure == TravelRoute::Failure::NoStartNode)
+            return StartRefused(data);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
     // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)

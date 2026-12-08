@@ -794,6 +794,7 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(WorldPosition startPos
     // Load mmaps and vmaps between the two points.
     loadMapAndVMaps(startPos);
 
+    // Caller other, no search bound (SearchBound.h): the travel nodes' path building (TravelNode::buildPath)
     PathGenerator path(bot);
     path.CalculatePath(startPos.GetPositionX(), startPos.GetPositionY(), startPos.GetPositionZ());
 
