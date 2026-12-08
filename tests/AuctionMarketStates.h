@@ -26,6 +26,7 @@
 #include "MarketRules.h"
 #include "RecipeIndex.h"
 #include "SkillPathRules.h"
+#include "TraitRules.h"
 
 // The invented markets of the auction market simulation (auction house round 2 AH21, PLAN 3.12): a market by its
 // state (the units that come by against the units the lines want: scarce, balanced, glut), by its buyers' wealth
@@ -88,7 +89,19 @@ struct Arm
     bool bidByWorth{false};
     std::uint32_t drawPercent{0};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
+    AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
 };
+
+// The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
+constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 1> IMPERFECTIONS{{
+    {"estimate", &AuctionImperfection::Estimate},
+}};
+
+inline bool AnyOn(AuctionImperfection const& imperfect)
+{
+    return std::any_of(IMPERFECTIONS.begin(), IMPERFECTIONS.end(),
+                       [&imperfect](auto const& row) { return imperfect.*row.second; });
+}
 
 constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
 constexpr Arm PROPOSAL{AuctionListingRule::Queue, AuctionStateBy::Queue, true, PROPOSAL_DRAW, {}};
@@ -118,11 +131,12 @@ struct Overrides
     std::optional<std::uint32_t> drawPercent;
     std::optional<std::array<std::uint32_t, 3>> runningSeconds;
     std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
+    AuctionImperfection imperfect{};        // the switches turned on
 
     bool Any() const
     {
         return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
-               flippers;
+               flippers || AnyOn(imperfect);
     }
 };
 
@@ -242,6 +256,9 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
     params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
+    for (auto const& [name, on] : IMPERFECTIONS)
+        if (overrides.imperfect.*on)
+            params.arm.imperfect.*on = true;
     if (overrides.flippers)
     {
         params.flippers = overrides.flippers;
@@ -262,6 +279,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.config.BidByWorth = params.arm.bidByWorth;
     market.config.DrawPercent = params.arm.drawPercent;
     market.config.RunningSeconds = params.arm.runningSeconds;
+    market.config.Imperfect = params.arm.imperfect;
     for (Good const& good : GOODS)
         market.goods.push_back(good.goods);
     for (std::size_t band = 0; band < market.bands.size(); ++band)
@@ -389,14 +407,33 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
             market.bots[members[at]].greed =
                 members.size() > 1 ? -1.0 + 2.0 * static_cast<double>(at) / static_cast<double>(members.size() - 1)
                                    : 0.0;
+    // The other traits (AH.32) as the server rolls a bot's (TraitRules::Roll), with no race or class shift, from the
+    // bot and the seed
+    for (std::size_t index = 0; index < market.bots.size(); ++index)
+    {
+        TraitRules::BotTraits const traits = TraitRules::Roll(static_cast<std::uint32_t>(index + 1), seed, 0, 0);
+        MarketSim::BotSetup& bot = market.bots[index];
+        bot.patience = TraitRules::Unit(traits, TraitRules::Trait::Patience);
+        bot.thrift = TraitRules::Unit(traits, TraitRules::Trait::Thrift);
+        bot.thoroughness = TraitRules::Unit(traits, TraitRules::Trait::Orderliness);
+    }
     return market;
 }
 
 // The arm in words, for the prints
+inline std::string ImperfectWords(AuctionImperfection const& imperfect)
+{
+    std::string words;
+    for (auto const& [name, on] : IMPERFECTIONS)
+        if (imperfect.*on)
+            words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
+    return words;
+}
+
 inline std::string ArmWords(Arm const& arm)
 {
     if (arm.rule == AuctionListingRule::Today)
-        return "today's listing rule";
+        return "today's listing rule" + ImperfectWords(arm.imperfect);
     std::string words = std::string("the queue rule, state by ") +
                         (arm.stateBy == AuctionStateBy::Queue ? "the queue" : "the item class") + ", bids " +
                         (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
@@ -404,7 +441,7 @@ inline std::string ArmWords(Arm const& arm)
     if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
         words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
                  std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
-    return words;
+    return words + ImperfectWords(arm.imperfect);
 }
 
 // The preset's inputs and assumptions, and each buyer type's purchases
@@ -879,6 +916,7 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed)
     market.config.BidByWorth = arm.bidByWorth;
     market.config.DrawPercent = arm.drawPercent;
     market.config.RunningSeconds = arm.runningSeconds;
+    market.config.Imperfect = arm.imperfect;
     market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};
     for (std::size_t band = 0; band < market.bands.size(); ++band)
     {

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "AuctionBuyList.h"
+#include "AuctionImperfect.h"
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
@@ -3256,6 +3257,113 @@ void CheckQueueRule()
           "resale: control: no margin 14 a unit; no expected price no use (caught)");
 }
 
+// The estimate and the two memories (AH26, AH.32)
+void CheckEstimate()
+{
+    std::uint32_t const item = 2589;
+    std::uint32_t const other = 2592;
+    std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
+    std::uint64_t const bots = 4000;
+    AuctionIndex::Record few;
+    few.sales = 2.0;
+    std::uint64_t stayed = 0;
+    std::uint64_t renewed = 0;
+    std::uint64_t ownPerItem = 0;
+    std::uint64_t visitDrawn = 0;
+    std::uint64_t changedInHour = 0;
+    bool visitSmall = true;
+    double const visitMost = 2.0 * EstimateSize(few) * (1.0 - DRAW_TRAIT_SHARE) * ESTIMATE_VISIT_SHARE + 1e-9;
+    double sum = 0.0;
+    double greedySum = 0.0;
+    for (std::uint64_t bot = 1; bot <= bots; ++bot)
+    {
+        std::int64_t const later = start + 3600;
+        if (EstimatePeriod(bot, item, later) == EstimatePeriod(bot, item, start))
+            stayed += EstimateUnit(bot, item, later) == EstimateUnit(bot, item, start) ? 1 : 0;
+        else
+            ++changedInHour;
+        renewed += EstimatePeriod(bot, item, start + ESTIMATE_PERIOD_SECONDS) == EstimatePeriod(bot, item, start) + 1 &&
+                           EstimateUnit(bot, item, start + ESTIMATE_PERIOD_SECONDS) != EstimateUnit(bot, item, start)
+                       ? 1
+                       : 0;
+        ownPerItem += EstimateUnit(bot, other, start) != EstimateUnit(bot, item, start) ? 1 : 0;
+        double const firstVisit = EstimateFactor(bot, item, start, 11, few, 0.0, DrawSide::Seller);
+        double const nextVisit = EstimateFactor(bot, item, start, 12, few, 0.0, DrawSide::Seller);
+        visitDrawn += firstVisit != nextVisit ? 1 : 0;
+        visitSmall = visitSmall && std::abs(firstVisit - nextVisit) <= visitMost;
+        // greed spread evenly over [-1, 1], as the simulation spreads it
+        double const greed = -1.0 + 2.0 * static_cast<double>(bot - 1) / static_cast<double>(bots - 1);
+        sum += EstimateFactor(bot, item, start, bot, few, greed, DrawSide::Seller);
+        greedySum += EstimateFactor(bot, item, start, bot, few, 1.0, DrawSide::Seller);
+    }
+    Check(stayed + changedInHour == bots && changedInHour > 0 && changedInHour < bots / 20 && renewed == bots &&
+              ownPerItem == bots,
+          "estimate: a bot's error stays within its period, is new in the next and its own per item; periods start "
+          "apart (" +
+              std::to_string(changedInHour) + " of " + std::to_string(bots) + " change within an hour)");
+    Check(visitDrawn == bots && visitSmall,
+          "estimate: control: the visit's part is drawn anew each visit (caught) and stays small");
+    double const mean = sum / static_cast<double>(bots);
+    double const greedyMean = greedySum / static_cast<double>(bots);
+    Check(std::abs(mean - 1.0) < 0.01, "estimate: neutral in the mean over bots (" + std::to_string(mean) + ")");
+    Check(greedyMean > 1.0 + 0.01,
+          "estimate: control: greedy sellers alone lean up (caught, " + std::to_string(greedyMean) + ")");
+
+    // Narrow for many sales, wide for few: the size and the factors' spread
+    auto spread = [&](double sales)
+    {
+        AuctionIndex::Record record;
+        record.sales = sales;
+        double deviation = 0.0;
+        for (std::uint64_t bot = 1; bot <= bots; ++bot)
+            deviation += std::abs(EstimateFactor(bot, item, start, bot, record, 0.0, DrawSide::Buyer) - 1.0);
+        return deviation / static_cast<double>(bots);
+    };
+    AuctionIndex::Record none;
+    AuctionIndex::Record many;
+    many.sales = 48.0;
+    double const wide = spread(0.0);
+    double const middle = spread(4.0);
+    double const narrow = spread(48.0);
+    Check(Near(EstimateSize(none), ESTIMATE_WIDE) && EstimateSize(few) > EstimateSize(many) &&
+              EstimateSize(many) > ESTIMATE_NARROW && wide > middle && middle > narrow,
+          "estimate: the error narrows as the item's sales grow (mean deviation " + std::to_string(wide) + ", " +
+              std::to_string(middle) + ", " + std::to_string(narrow) + " at 0, 4, 48 sales)");
+    Check(spread(4.0) == middle, "estimate: control: the same record, the same spread");
+
+    // The expected price blends the long and the short memory by the bot's weight
+    AuctionIndex::TypicalPrice longMemory;
+    longMemory.unitPrice = 100;
+    longMemory.sample = 20;
+    longMemory.basis = AuctionIndex::PriceBasis::Sales;
+    AuctionIndex::TypicalPrice shortMemory = longMemory;
+    shortMemory.unitPrice = 140;
+    shortMemory.sample = 5;
+    Check(ExpectedPrice(longMemory, shortMemory, 0.0).unitPrice == 100 &&
+              ExpectedPrice(longMemory, shortMemory, 1.0).unitPrice == 140 &&
+              ExpectedPrice(longMemory, shortMemory, 0.5).unitPrice == 120 &&
+              ExpectedPrice(longMemory, shortMemory, 0.5).sample == 20,
+          "memories: the expected price lies between the long and the short memory by the bot's weight, the rest "
+          "the long memory's");
+    AuctionIndex::TypicalPrice nothing;
+    Check(ExpectedPrice(longMemory, longMemory, 0.7).unitPrice == 100 &&
+              ExpectedPrice(nothing, nothing, 0.7).unitPrice == 0,
+          "memories: control: no recent sale (the short memory is the long one), the long memory; none, none");
+    double lowest = 1.0;
+    double highest = 0.0;
+    double weights = 0.0;
+    for (std::uint64_t bot = 1; bot <= bots; ++bot)
+    {
+        double const weight = RecentWeight(bot);
+        lowest = std::min(lowest, weight);
+        highest = std::max(highest, weight);
+        weights += weight;
+    }
+    Check(lowest >= 0.0 && lowest < 0.05 && highest <= 1.0 && highest > 0.95 &&
+              std::abs(weights / static_cast<double>(bots) - 0.5) < 0.02 && RecentWeight(7) == RecentWeight(7),
+          "memories: each bot weighs the short memory by a habit of its own, spread over all weights");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -3268,6 +3376,7 @@ int main(int argc, char** argv)
     CheckPricingHand();
     CheckRateCases();
     CheckQueueRule();
+    CheckEstimate();
     SearchPricing();
     SearchChance();
     SearchBuying();

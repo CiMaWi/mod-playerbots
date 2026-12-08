@@ -2304,6 +2304,22 @@ void CheckProposal()
             ")");
 }
 
+// The estimate (AH26) reaches the market: the proposal's balanced market trades with it, the same seed gives the same
+// run, and it is another run than without it
+void CheckEstimateMarket()
+{
+    using namespace MarketStates;
+    Arm estimated = PROPOSAL;
+    estimated.imperfect.Estimate = true;
+    MarketSim::Market const market = StateOf("balanced-flush", 1, estimated);
+    Result const first = Sim(market).Run();
+    CheckClean(first, "estimate, balanced-flush");
+    Check(first.Total().sales > 0 && Digest(first) == Digest(Sim(market).Run()),
+          "estimate: the market trades and the same seed gives the same run");
+    Check(Digest(first) != Digest(Sim(StateOf("balanced-flush", 1, PROPOSAL)).Run()),
+          "estimate: control: the switch off gives another run");
+}
+
 // ---- the properties (AH21b) ----
 Result Priced(std::vector<std::uint32_t> const& prices, std::uint64_t salesPerHour = MarketStates::MIN_SALES)
 {
@@ -2793,6 +2809,10 @@ int main(int argc, char** argv)
         }
         else if (arg == "--flippers" && valued)
             overrides.flippers = static_cast<std::uint32_t>(std::stoul(argv[++index]));
+        else if (auto const on = std::find_if(MarketStates::IMPERFECTIONS.begin(), MarketStates::IMPERFECTIONS.end(),
+                                              [&arg](auto const& row) { return arg == "--" + std::string(row.first); });
+                 on != MarketStates::IMPERFECTIONS.end())
+            overrides.imperfect.*on->second = true;
         else if (index == 1 && arg.rfind("--", 0) != 0)
             repo = arg;
         else
@@ -2809,6 +2829,7 @@ int main(int argc, char** argv)
         RunPreset(repo, "cold-start", 0.0, 1, false);
         CheckStates();
         CheckProposal();
+        CheckEstimateMarket();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);

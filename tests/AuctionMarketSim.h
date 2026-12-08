@@ -27,6 +27,7 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionConfig.h"
+#include "AuctionImperfect.h"
 #include "AuctionIndexRules.h"
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
@@ -140,6 +141,10 @@ struct BotSetup
     std::vector<Renewal> renewals;                    // taken up at each visit
     std::map<std::uint32_t, std::uint32_t> reagents;  // held for sale crafts (Market::crafts), by item
     double greed{0.0};  // the trait in [-1, 1] the belief draw weighs (AuctionRules::BeliefFactor)
+    // The traits in [-1, 1] the imperfect actors read beside greed (AH.32); thoroughness and thrift the money sense
+    double patience{0.0};
+    double thrift{0.0};
+    double thoroughness{0.0};
 };
 
 // A timed change of the market (an input, not a rule). A flood puts lotsPerBot lots of the item into the bags of every
@@ -468,6 +473,9 @@ public:
             model.renewed.assign(bot.renewals.size(), 0);
             model.reagents = bot.reagents;
             model.greed = bot.greed;
+            model.patience = bot.patience;
+            model.thrift = bot.thrift;
+            model.thoroughness = bot.thoroughness;
             model.drawId = (static_cast<std::uint64_t>(market.seed) << 32) | Guid(_bots.size());
             for (auto const& [item, units] : bot.reagents)
                 _result.unitsStart += units;
@@ -581,6 +589,9 @@ private:
         std::vector<std::uint64_t> renewed;  // units each renewal has added so far, at most its rate's
         std::map<std::uint32_t, std::uint32_t> reagents;
         double greed{0.0};
+        double patience{0.0};
+        double thrift{0.0};
+        double thoroughness{0.0};
         std::uint64_t drawId{0};  // the bot in the belief draw's hash: the seed and the bot
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
@@ -878,8 +889,13 @@ private:
                (static_cast<std::uint64_t>(side) << 32) | item;
     }
 
+    // With the estimate (AH26) the bot's error on the item, kept for a period and sized by the item's record, replaces
+    // the draw per visit
     double Draw(Bot const& bot, std::int64_t now, std::uint32_t item, AuctionRules::DrawSide side) const
     {
+        if (_market.config.Imperfect.Estimate)
+            return AuctionRules::EstimateFactor(bot.drawId, item, now, Decision(now, item, side),
+                                                _snapshot.EvidenceOf(item, LevelKindOf(item)).item, bot.greed, side);
         return AuctionRules::BeliefFactor(_market.config.DrawPercent, bot.drawId, Decision(now, item, side), bot.greed,
                                           side);
     }
@@ -888,7 +904,8 @@ private:
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
     // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
-    // made lot's cost to make and the seller's belief draw
+    // made lot's cost to make and the seller's belief draw. With the estimate (AH26) the typical price is the bot's
+    // blend of the long and the short memory
     AuctionRules::AskInput AskOf(Bot const& bot, Lot const& lot, bool atAuctioneer, std::int64_t now) const
     {
         Goods const& goods = GoodsOf(lot.item);
@@ -898,7 +915,10 @@ private:
         in.vendorPayout = AuctionRules::VendorPayout(goods.sellPrice, in.count, 0, 0, 1.0f);
         in.reference = goods.reference;
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
-        in.typical = evidence.typical;
+        in.typical =
+            _market.config.Imperfect.Estimate
+                ? AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId))
+                : evidence.typical;
         in.itemRecord = evidence.item;
         in.kindRecord = evidence.kind;
         if (atAuctioneer)
