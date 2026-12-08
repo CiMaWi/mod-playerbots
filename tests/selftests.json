@@ -313,6 +313,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "chest-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "chest-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "move-to-loot-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"

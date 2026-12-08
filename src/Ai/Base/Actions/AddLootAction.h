@@ -31,6 +31,14 @@ protected:
     virtual bool AddLoot(ObjectGuid guid);
 };
 
+// The chest rule (questing-3 QT41, ChestRules.h): a chest a bot at work sees and can open is a loot target at once
+class AddChestLootAction : public Action
+{
+public:
+    AddChestLootAction(PlayerbotAI* botAI) : Action(botAI, "add chest loot") {}
+    bool Execute(Event event) override;
+};
+
 class AddGatheringLootAction : public AddAllLootAction
 {
 public:
