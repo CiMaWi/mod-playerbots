@@ -6146,8 +6146,7 @@ std::vector<DangerRules::Row> GenRows(Generator& g, int cxLo, int cxHi, int cyLo
 
 bool SameDanger(DangerRules::LinkDanger const& a, DangerRules::LinkDanger const& b)
 {
-    return a.deadlyBelow == b.deadlyBelow && a.passableBelow == b.passableBelow && a.fights == b.fights &&
-           a.yards == b.yards;
+    return a.deadlyBelow == b.deadlyBelow && a.passableBelow == b.passableBelow && a.yards == b.yards;
 }
 
 bool SameFold(std::array<DangerRules::LinkDanger, DangerRules::SIDE_COUNT> const& a,
@@ -6156,7 +6155,7 @@ bool SameFold(std::array<DangerRules::LinkDanger, DangerRules::SIDE_COUNT> const
     return SameDanger(a[0], b[0]) && SameDanger(a[1], b[1]);
 }
 
-// §4.4's fold at hand-made links: a stretch, a clipped corner, a short link, crowds, guards, height and maps
+// §4.4's fold at hand-made links: a stretch, a clipped corner, a short link, guards, height and maps
 void TestLinkFoldFixed()
 {
     using DangerRules::Place;
@@ -6168,8 +6167,7 @@ void TestLinkFoldFixed()
     DangerRules::Known const one = Planted({PlantedRow(2, 0, 0, 0, -5, 5, facts(Rank::Normal, 30, 1))});
     auto const across = fold(one, {{0, 0.0f, 10.0f, 0.0f}, {0, 100.0f, 10.0f, 0.0f}});
     Check(across[0].deadlyBelow == 25 && across[0].passableBelow == 45 && across[0].yards == 100 &&
-              across[0].fights == 0 && across[1].deadlyBelow == 0 && across[1].passableBelow == 0 &&
-              across[1].yards == 100,
+              across[1].deadlyBelow == 0 && across[1].passableBelow == 0 && across[1].yards == 100,
           "fold: 25 yd beside a creature of 30 are deadly below 25 and not quiet below 45, for its side alone");
     auto const corner = fold(one, {{0, 70.0f, 10.0f, 0.0f}, {0, 170.0f, 10.0f, 0.0f}});
     Check(corner[0].deadlyBelow == 0 && corner[0].passableBelow == 0 && corner[0].yards == 100,
@@ -6188,19 +6186,6 @@ void TestLinkFoldFixed()
     Check(inside[0].deadlyBelow == 25 && inside[0].yards == 4, "fold: a link of 4 yd inside the cell is deadly");
     auto const empty = fold(one, {{0, 55.0f, 10.0f, 0.0f}});
     Check(empty[0].deadlyBelow == 0 && empty[0].yards == 0, "fold: a line of one point folds nothing");
-
-    std::vector<DangerRules::Row> crowdRows;
-    std::vector<DangerRules::Row> loneRows;
-    for (int cx = 0; cx < 8; ++cx)
-    {
-        crowdRows.push_back(PlantedRow(cx, 0, 1, 0, -5, 5, facts(Rank::Normal, 10, 4)));
-        loneRows.push_back(PlantedRow(cx, 0, 1, 0, -5, 5, facts(Rank::Normal, 10, 1)));
-    }
-    std::vector<Place> const road{{0, 0.0f, 10.0f, 0.0f}, {0, 200.0f, 10.0f, 0.0f}};
-    auto const crowded = fold(Planted(crowdRows), road);
-    auto const lone = fold(Planted(loneRows), road);
-    Check(crowded[1].fights == 4 && lone[1].fights == 1 && crowded[0].fights == 0,
-          "fold: four fights in 200 yd of crowded cells, one beside single creatures");
 
     DangerRules::Known const guarded =
         Planted({PlantedRow(2, 0, 1, 0, -5, 5, FactsOf({Member{Rank::Normal, 1, true}}))});
@@ -6351,8 +6336,7 @@ void TestLinkFoldGenerated()
             place.z = 200.0f;
         auto const highFold = DangerRules::FoldLink(&known, high);
         if (!SameFold(folded, DangerRules::FoldLink(&raisedKnown, line)) || highFold[0].deadlyBelow ||
-            highFold[0].passableBelow || highFold[1].deadlyBelow || highFold[1].passableBelow || highFold[0].fights ||
-            highFold[1].fights)
+            highFold[0].passableBelow || highFold[1].deadlyBelow || highFold[1].passableBelow)
             Count(l5, "L5 height", seed, i);
     }
     Check(!l1, "L1: passableBelow >= deadlyBelow, a link deadly for a level is deadly for every lower one");
@@ -6656,7 +6640,8 @@ void PublishForTest(DangerRules::Known const* known)
     DangerRules::Store::published.store(known, std::memory_order_release);
 }
 
-// L4, the fold of a graph, and R1 to R9 over generated graphs with planted cells, the plain Dijkstra as the reference
+// L4, the fold of a graph, and R1 to R9 (R4 in TestPassableGround) over generated graphs with planted cells, the
+// plain Dijkstra as the reference
 void TestWayTerm()
 {
     using DangerRules::Ground;
@@ -6747,7 +6732,7 @@ void TestWayTerm()
     constexpr int CASES = 300;
     constexpr int PAIRS = 4;
     std::printf("AW37a ways: %d generated graphs, %d ways each, seed %u%s\n", CASES, PAIRS, seed, "");
-    int graphs = 0, fold = 0, r1 = 0, r2 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0, r9 = 0, walks = 0;
+    int graphs = 0, fold = 0, r1 = 0, r2 = 0, r3 = 0, r5 = 0, r6 = 0, r7 = 0, r8 = 0, r9 = 0, walks = 0;
     int deadlyAnswers = 0, refused = 0, outOf = 0, clear = 0, deadlyGoals = 0, risen = 0, ways = 0;
     int q1 = 0, quietWays = 0, unquietWays = 0;
     for (int i = 0; i < CASES; ++i)
@@ -6842,19 +6827,6 @@ void TestWayTerm()
             // DEADLY_LINK_SECONDS) only when every way has one
             if (part.deadlyLinks && safe.ok)
                 Count(r3, "R3 a deadly link with a safe way", seed, i);
-            // R4: the way's seconds are its links' own, its fights' and its penalty
-            if (!Near(priced.seconds, BaseSeconds(graph, priced.links) + DangerRules::FIGHT_SECONDS * part.fights +
-                                          part.penaltySeconds))
-                Count(r4, "R4 the reference's seconds", seed, i);
-            if (with.ok)
-            {
-                std::vector<std::uint32_t> const links = DangerRules::WalkLinksOf(graph, with.legs);
-                DangerRules::DangerPart const searched =
-                    DangerRules::WayDanger(folded, links, start, goal, side, level);
-                if (!Near(with.totalSeconds, BaseSeconds(graph, links) + DangerRules::FIGHT_SECONDS * searched.fights +
-                                                 searched.penaltySeconds))
-                    Count(r4, "R4 the search's seconds", seed, i);
-            }
             // R5 to R7 and R9 on the answer
             bool const refuses = DangerRules::Refuses(part);
             if (part.start != Ground::Deadly && part.goal != Ground::Deadly && refuses != (part.deadlyLinks > 0))
@@ -6921,7 +6893,6 @@ void TestWayTerm()
     Check(!r1, "R1: a term is never negative, no way is cheaper with it (and the search answers as the reference)");
     Check(!r2, "R2: with no store and with the term off the search answers as today's; the term closes no way");
     Check(!r3, "R3: on ways shorter than DEADLY_LINK_SECONDS a deadly link only when every way has one");
-    Check(!r4, "R4: a way's seconds are its links' own plus fights x FIGHT_SECONDS plus penaltySeconds");
     Check(!r5, "R5: from and to ground not deadly, refused exactly when the answer has a deadly link");
     Check(!r6, "R6: a way to a goal in deadly ground is refused whatever its links");
     Check(!r7, "R7: a way out of deadly ground is not refused unless its goal is deadly");
@@ -6933,6 +6904,107 @@ void TestWayTerm()
           "ends and every link are quiet for the level");
     Check(deadlyAnswers > 0 && refused > 0 && outOf > 0 && clear > 0 && deadlyGoals > 0 && risen > 0,
           "way cases: deadly answers, refusals, ways out, clear ways, deadly goals and a refusal a level outgrows");
+}
+
+// AW47 (AW.37 revised: the route's price counts no fights), each over WAYS generated ways on grids with planted cells:
+// R12 passable ground changes no answer: the way and its seconds equal those with every cell passable for the level
+// made quiet; R4 a way's seconds are its links' own plus its deadly penalty; R13 the sick bot's measure is unchanged:
+// unquietLinks counts each link not quiet for the level, a passable one too, and QuietWay is quiet ends and none
+void TestPassableGround()
+{
+    using DangerRules::Ground;
+    DangerRules::Known const* const before = DangerRules::Published();
+    Generator g;
+    g.state = SEED + 47;
+    std::uint32_t const seed = g.state;
+    constexpr int WAYS = 10000;
+    std::printf("AW47 passable ground: %d generated ways, seed %u\n", WAYS, seed);
+    int ways = 0, tries = 0, r12 = 0, r4 = 0, r13 = 0, passableWays = 0, quietened = 0, deadlyWays = 0;
+    while (ways < WAYS && tries < 2 * WAYS)
+    {
+        int const i = tries++;
+        TravelGraph graph;
+        float const x0 = 25.0f * static_cast<float>(g.Next() % 20) + g.Range(0.0f, 25.0f);
+        float const y0 = 25.0f * static_cast<float>(g.Next() % 20) + g.Range(0.0f, 25.0f);
+        if (!BuildGrid(graph, g, 5, 4, x0, y0, 80))
+            continue;
+        int const cxLo = static_cast<int>(std::floor(x0 / DangerRules::CELL_YARDS)) - 1;
+        int const cyLo = static_cast<int>(std::floor(y0 / DangerRules::CELL_YARDS)) - 1;
+        std::vector<DangerRules::Row> const rows = GenRows(g, cxLo, cxLo + 8, cyLo, cyLo + 6, 35);
+        std::uint8_t const side = static_cast<std::uint8_t>(g.Next() % 2);
+        std::uint8_t const level = static_cast<std::uint8_t>(1 + g.Next() % 80);
+        // A layer passable for the level keeps its place and heights and counts nothing
+        std::vector<DangerRules::Row> quietRows = rows;
+        bool madeQuiet = false;
+        for (DangerRules::Row& row : quietRows)
+            if (DangerRules::JudgeGround(row.value.facts, level, DangerRules::HEALTHY) == Ground::Passable)
+            {
+                row.value.facts = FactsOf(std::vector<Member>{});
+                madeQuiet = true;
+            }
+        quietened += madeQuiet;
+        DangerRules::Known const facts = Planted(rows);
+        DangerRules::Known const quietFacts = Planted(quietRows);
+        DangerRules::Known folded = facts;
+        DangerRules::FoldGraph(facts, graph, folded.links);
+        folded.graphLinks = graph.LinkCount();
+        DangerRules::Known quiet = quietFacts;
+        DangerRules::FoldGraph(quietFacts, graph, quiet.links);
+        quiet.graphLinks = graph.LinkCount();
+
+        std::uint32_t const nodes = static_cast<std::uint32_t>(graph.NodeCount());
+        std::uint32_t const from = g.Next() % nodes;
+        std::uint32_t const to = (from + 1 + g.Next() % (nodes - 1)) % nodes;
+        TravelGraphNode const& a = graph.GetNode(from);
+        TravelGraphNode const& b = graph.GetNode(to);
+        DangerRules::Place const start{a.mapId, a.x, a.y, a.z};
+        DangerRules::Place const goal{b.mapId, b.x, b.y, b.z};
+        PublishForTest(&folded);
+        TravelRoute::Result const with = SearchWay(graph, from, to, side, level);
+        RefWay const priced = Reference(graph, from, to, side, level, true, false);
+        PublishForTest(&quiet);
+        TravelRoute::Result const calm = SearchWay(graph, from, to, side, level);
+        PublishForTest(before);
+        if (!with.ok || !calm.ok || !priced.ok)
+            continue;
+        ++ways;
+        std::vector<std::uint32_t> const links = DangerRules::WalkLinksOf(graph, with.legs);
+
+        // R12: the same way at the same seconds as with the level's passable cells quiet
+        if (links != DangerRules::WalkLinksOf(graph, calm.legs) || !Near(with.totalSeconds, calm.totalSeconds))
+            Count(r12, "R12 passable ground changed the answer", seed, i);
+        // R4: the links' own seconds and the deadly penalty, for the search and the reference
+        DangerRules::DangerPart const part = DangerRules::WayDanger(folded, links, start, goal, side, level);
+        DangerRules::DangerPart const refPart = DangerRules::WayDanger(folded, priced.links, start, goal, side, level);
+        if (!Near(with.totalSeconds, BaseSeconds(graph, links) + part.penaltySeconds) ||
+            !Near(priced.seconds, BaseSeconds(graph, priced.links) + refPart.penaltySeconds))
+            Count(r4, "R4 a way's seconds", seed, i);
+        // R13: every link not quiet for the level counts, a passable one too
+        int unquiet = 0;
+        bool passable = false;
+        for (std::uint32_t const index : links)
+            if (DangerRules::LinkDanger const* link = folded.LinkOf(index, side); link && level < link->passableBelow)
+            {
+                ++unquiet;
+                passable = passable || level >= link->deadlyBelow;
+            }
+        bool const quietEnds = part.start == Ground::Quiet && part.goal == Ground::Quiet;
+        if (part.unquietLinks != unquiet || DangerRules::QuietWay(part) != (quietEnds && !unquiet) ||
+            (passable && DangerRules::QuietWay(part)))
+            Count(r13, "R13 the sick bot's measure", seed, i);
+        passableWays += passable;
+        deadlyWays += part.deadlyLinks > 0;
+    }
+    PublishForTest(before);
+    std::printf("  %d ways of %d graphs: %d with cells made quiet, %d through passable links, %d with a deadly link\n",
+                ways, tries, quietened, passableWays, deadlyWays);
+    Check(ways == WAYS && !r12, "R12: passable ground changes no answer (the way and its seconds with it made quiet)");
+    Check(ways == WAYS && !r4, "R4: a way's seconds are its links' own plus penaltySeconds");
+    Check(ways == WAYS && !r13,
+          "R13: unquietLinks counts every link not quiet for the level, a passable one too; QuietWay is quiet ends "
+          "and none");
+    Check(quietened > 0 && passableWays > 0 && deadlyWays > 0,
+          "AW47 cases: cells made quiet, ways through passable links and ways with a deadly link");
 }
 
 // R11, the user's case (R2 and R3 in one; batch K2): from S to G on map 0 a long walk through quiet ground, and a
@@ -7503,6 +7575,7 @@ int main(int argc, char** argv)
     TestNoRareGenerated();
     TestWayRules();
     TestWayTerm();
+    TestPassableGround();
     TestShortcutGenerated();
     TestWayTrigger();
     TestLeave();

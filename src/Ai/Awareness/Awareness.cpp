@@ -2282,7 +2282,7 @@ namespace
 {
 constexpr char const* WAY_USAGE =
     "Usage: .playerbots aw way <bot> <map> <x> <y> <z> "
-    "[expect=<clear|least|routed|safe|nosafe|quietwalk|noquietwalk,..>]";
+    "[expect=<clear|least|routed|safe|nosafe|passablegoal|quietwalk|noquietwalk,..>]";
 constexpr char const* WAYS_USAGE = "Usage: .playerbots aw ways <alliance|horde> <level 1..80> | all";
 constexpr char const* TERM_USAGE = "Usage: .playerbots aw term <off|on>";
 // `aw ways`: each band's lines in the reply (Playerbots.log has every line); `all` asks these levels for both sides
@@ -2612,13 +2612,14 @@ BandOutcome WaysBand(Planner::PlannerIndexes const& indexes, std::uint8_t team, 
             if (known)
                 offPart = DangerRules::WayDanger(*known, DangerRules::WalkLinksOf(graph, off[r].legs), start, goal,
                                                  team, level);
-            float const plain = result.totalSeconds - part.penaltySeconds - part.fightSeconds;
-            changedLines.push_back(Acore::StringFormat(
-                "AW ways {} {} changed {} -> hub #{} {} / {}: off {} deadly links {:.0f} yd {} fights {:.0f} s; on {} "
-                "deadly links {:.0f} yd {} fights {:.0f} s plain ({:+.0f} s)",
-                SideWord(team), level, capitals[c].place->name, hubs[h].hub, AreaName(hub.zoneId), AreaName(hub.areaId),
-                offPart.deadlyLinks, offPart.deadlyYards, offPart.fights, off[r].totalSeconds, part.deadlyLinks,
-                part.deadlyYards, part.fights, plain, plain - off[r].totalSeconds));
+            float const plain = result.totalSeconds - part.penaltySeconds;
+            changedLines.push_back(
+                Acore::StringFormat("AW ways {} {} changed {} -> hub #{} {} / {}: off {} deadly links {:.0f} yd {:.0f} "
+                                    "s; on {} deadly links "
+                                    "{:.0f} yd {:.0f} s plain ({:+.0f} s)",
+                                    SideWord(team), level, capitals[c].place->name, hubs[h].hub, AreaName(hub.zoneId),
+                                    AreaName(hub.areaId), offPart.deadlyLinks, offPart.deadlyYards, off[r].totalSeconds,
+                                    part.deadlyLinks, part.deadlyYards, plain, plain - off[r].totalSeconds));
         }
         ZoneTally& zone = zones[hub.zoneId];
         zone.kind = hubs[h].kind;
@@ -2649,12 +2650,12 @@ BandOutcome WaysBand(Planner::PlannerIndexes const& indexes, std::uint8_t team, 
             }
         hubLines.push_back(Acore::StringFormat(
             "AW ways {} {} hub #{} {} (zone {}, {}) / {}: map {} {:.0f} {:.0f} {:.0f}, no safe way from {} of {} (goal "
-            "deadly {}); best from {}: {} deadly links {:.0f} yd [link yd/deadly yd facts: {}], {} fights, start {} "
-            "goal {}, {:.0f} s (penalty {:.0f} s)",
+            "deadly {}); best from {}: {} deadly links {:.0f} yd [link yd/deadly yd facts: {}], start {} goal {}, "
+            "{:.0f} s (penalty {:.0f} s)",
             SideWord(team), level, hubs[h].hub, AreaName(hub.zoneId), hub.zoneId,
             ZONE_KIND_WORDS[static_cast<std::size_t>(hubs[h].kind)], AreaName(hub.areaId), hub.mapId, hub.x, hub.y,
             hub.z, reached, perHub, goalDeadly, capitals[best].place->name, bestPart.deadlyLinks, bestPart.deadlyYards,
-            deadlyLinks, bestPart.fights, GroundWord(bestPart.start), GroundWord(bestPart.goal), way.totalSeconds,
+            deadlyLinks, GroundWord(bestPart.start), GroundWord(bestPart.goal), way.totalSeconds,
             bestPart.penaltySeconds));
     }
 
@@ -2851,12 +2852,9 @@ void JudgeTripWay(PlayerbotAI* botAI)
             }
             case DangerRules::WayEffect::Row:
                 // The value is the goal's ground (0 quiet, 1 passable, 2 deadly)
-                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Way, choice, goalWord,
-                                   static_cast<float>(part.goal),
-                                   {{"deadly_yd", part.deadlyYards},
-                                    {"deadly_links", static_cast<float>(part.deadlyLinks)},
-                                    {"fights", static_cast<float>(part.fights)}},
-                                   tripId);
+                WorldLog::Decision(
+                    bot, WorldLogFormat::DecisionKind::Way, choice, goalWord, static_cast<float>(part.goal),
+                    {{"deadly_yd", part.deadlyYards}, {"deadly_links", static_cast<float>(part.deadlyLinks)}}, tripId);
                 break;
             case DangerRules::WayEffect::End:
                 // Last: the end releases the trip
@@ -2985,7 +2983,7 @@ bool HandleWayCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view
     if (!words.empty() && words.back().substr(0, 7) == "expect=")
     {
         if (!ParseExpect(words.back().substr(7), expect,
-                         {"clear", "least", "routed", "safe", "nosafe", "quietwalk", "noquietwalk"}))
+                         {"clear", "least", "routed", "safe", "nosafe", "passablegoal", "quietwalk", "noquietwalk"}))
         {
             handler->SendErrorMessage(WAY_USAGE);
             return false;
@@ -3075,14 +3073,14 @@ bool HandleWayCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view
     }
     std::string const line = Acore::StringFormat(
         "AW way {}: {} level {} map {} {:.0f} {:.0f} {:.0f} -> map {} {:.0f} {:.0f} {:.0f}: {}, {} legs, {:.0f} s "
-        "(penalty {:.0f} s), {} walk links | deadly {} links {:.0f} yd, fights {}, unquiet {}, start {} goal {} | "
+        "(penalty {:.0f} s), {} walk links | deadly {} links {:.0f} yd, unquiet {}, start {} goal {} | "
         "safe {}, own {}, order {} | walk {} | term {} | search {} us",
         bot->GetName(), SideWord(SideIndex(side)), level, snapshot.position.mapId, snapshot.position.x,
         snapshot.position.y, snapshot.position.z, *map, *gx, *gy, *gz,
         result.ok ? "ok" : TravelRoute::FailureWord(result.failure), result.legs.size(), result.totalSeconds,
-        part.penaltySeconds, walks, part.deadlyLinks, part.deadlyYards, part.fights, part.unquietLinks,
-        GroundWord(part.start), GroundWord(part.goal), refuses ? "no" : "yes", VerdictWord(own), VerdictWord(order),
-        FootWord(foot), DangerRules::TermOn() ? "on" : "off", micros);
+        part.penaltySeconds, walks, part.deadlyLinks, part.deadlyYards, part.unquietLinks, GroundWord(part.start),
+        GroundWord(part.goal), refuses ? "no" : "yes", VerdictWord(own), VerdictWord(order), FootWord(foot),
+        DangerRules::TermOn() ? "on" : "off", micros);
     LOG_INFO("playerbots", "{}", line);
     if (expect.empty())
     {
@@ -3092,14 +3090,15 @@ bool HandleWayCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view
     std::string missed;
     for (std::string_view const word : expect)
     {
-        bool const holds = word == "quietwalk"     ? foot == FootWay::Quiet
-                           : word == "noquietwalk" ? foot != FootWay::Quiet
-                           : !result.ok            ? false
-                           : word == "clear"       ? own == DangerRules::WayVerdict::Clear
-                           : word == "least"       ? own == DangerRules::WayVerdict::LeastDeadly
-                           : word == "safe"        ? !refuses
-                           : word == "nosafe"      ? refuses
-                                                   : true;  // routed
+        bool const holds = word == "quietwalk"      ? foot == FootWay::Quiet
+                           : word == "noquietwalk"  ? foot != FootWay::Quiet
+                           : !result.ok             ? false
+                           : word == "clear"        ? own == DangerRules::WayVerdict::Clear
+                           : word == "least"        ? own == DangerRules::WayVerdict::LeastDeadly
+                           : word == "safe"         ? !refuses
+                           : word == "nosafe"       ? refuses
+                           : word == "passablegoal" ? part.goal == DangerRules::Ground::Passable
+                                                    : true;  // routed
         if (!holds)
             missed += Acore::StringFormat("{}{}", missed.empty() ? "" : ",", word);
     }
