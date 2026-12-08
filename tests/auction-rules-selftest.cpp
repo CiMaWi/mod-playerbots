@@ -4057,55 +4057,99 @@ void BuyerShown(bool ok, std::string const& what)
     Check(ok, what);
 }
 
-// ---- AH29: the buyer and the bidders (AuctionImperfect.h) ----
-// The buyer that waits on planted offers, each with its control (ChooseLine, today's choice): a line that can wait
-// takes no buyout above its estimate and bids within it or waits; an urgent line, and one without an estimate, buys
-// up to its ceiling. The bidders by their direction: impatience bids the worth at once, money sense the least raise,
-// the rest near the end; each kind's bid and patience; with the bidders a led lot is on its way
+// ---- AH29b, AH29: demand and the bidders (AuctionImperfect.h) ----
+// Demand on planted offers over the visits of many bots, each with its control (ChooseLine, the switch off): at or
+// under the reference value every visit buys; above it the share of visits that buy falls as the lot's price rises to
+// the ceiling, where off every visit buys; none above the ceiling; both bounds carry the worth's factor; the purse
+// decides as off; the bag for full bags and an item without a reference value keep the ceiling; a worth bidder bids
+// the visit's limit less the margin; a draw per bot, visit and item. The bidders by their direction: impatience bids
+// the worth at once, money sense the least raise, the rest near the end; each kind's bid and patience; with the
+// bidders a led lot is on its way
 void CheckBuyer()
 {
     AuctionConfig config;
     config.ListingRule = AuctionListingRule::Queue;
     AuctionConfig byWorth = config;
     byWorth.BidByWorth = true;
+    constexpr std::uint64_t REFERENCE = 400;
+    constexpr std::uint64_t VISIT = 7200;
     BuyLine const gear = LineOf(LineOwner::Gear, 2589, 1, 600.0, -1.0, 1.0f, 0);
-    BuyLine const use = LineOf(LineOwner::Use, 2589, 1, 600.0, -1.0, 1.0f, 0);
-    AuctionIndex::OfferLine lot = StandingLot(60, 1, 500);
-    lot.startBid = 300;
-    lot.endTime = 30 * 3600;
-    AuctionIndex::CurrentOffers const shelf = ShelfOf({lot});
+    BuyLine const use = LineOf(LineOwner::Use, 2589, 1, 1200.0, -1.0, 1.0f, 0);
     BuyInput const purse = Wallet(0, 5000);
-    BuyInput const waiting = RuleBuyer(purse, LineOwner::Gear, FACTION_FEES, byWorth);
-    auto const choose = [&](BuyLine const& line, AuctionIndex::CurrentOffers const& offers, BuyInput const& buyer,
-                            std::uint64_t estimate)
-    { return ChooseWaiting(offers, line, HOUSE_NEUTRAL, {}, buyer, estimate); };
-    BuyChoice const today = ChooseLine(shelf, gear, HOUSE_NEUTRAL, {}, waiting);
-    BuyChoice const worthBid = choose(gear, shelf, waiting, 400);
-    BuyChoice const leastBid =
-        choose(gear, shelf, BidderBuyer(purse, BidderKind::LeastRaise, LineOwner::Gear, FACTION_FEES, config), 400);
-    BuyerShown(today.kind == BuyKind::Buyout && today.price == 500 && worthBid.kind == BuyKind::Bid &&
-                   worthBid.price == 380 && leastBid.kind == BuyKind::Bid && leastBid.price == 300,
-               "waits: gear estimated at 400 takes no buyout of 500 and bids its estimate less 5 % (" +
-                   std::to_string(worthBid.price) + ") or the least raise (" + std::to_string(leastBid.price) +
-                   "); control: ChooseLine buys it out");
-    BuyerShown(choose(gear, shelf, purse, 400).kind == BuyKind::Skip,
-               "waits: with today's two hours of patience a listing ending in 30 h is waited for");
-    BuyerShown(choose(use, shelf, waiting, 400).kind == BuyKind::Buyout &&
-                   choose(gear, shelf, waiting, 0).kind == BuyKind::Buyout &&
-                   choose(gear, shelf, waiting, 500).kind == BuyKind::Buyout,
-               "waits: an urgent line, a line without an estimate and one estimated at the buyout buy out at 500");
-    AuctionIndex::OfferLine raised = lot;
-    raised.bid = 390;
-    raised.bidder = 8;
-    raised.buyout = 0;
-    AuctionIndex::CurrentOffers const bidOn = ShelfOf({raised});
+    // The share of the bots whose visit buys out a lot of one unit at a price, with demand or off
+    auto const bought = [&](BuyLine const& line, std::uint32_t price, BuyInput const& buyer, double factor, bool demand)
+    {
+        AuctionIndex::CurrentOffers const shelf = ShelfOf({StandingLot(60, 1, price)});
+        return ShareOfBots(
+            [&](std::uint64_t bot)
+            {
+                BuyChoice const choice = demand ? ChooseDemand(shelf, line, HOUSE_NEUTRAL, {}, buyer,
+                                                               DemandLimit(line, REFERENCE, factor, bot, VISIT))
+                                                : ChooseLine(shelf, line, HOUSE_NEUTRAL, {}, buyer);
+                return choice.kind == BuyKind::Buyout;
+            });
+    };
+    static constexpr std::array<std::uint32_t, 7> PRICES = {300, 400, 600, 800, 1000, 1200, 1201};
+    std::array<double, PRICES.size()> on{};
+    std::array<double, PRICES.size()> off{};
+    std::string shares;
+    for (std::size_t at = 0; at < PRICES.size(); ++at)
+    {
+        on[at] = bought(use, PRICES[at], purse, 1.0, true);
+        off[at] = bought(use, PRICES[at], purse, 1.0, false);
+        shares += (at ? ", " : "") + std::to_string(PRICES[at]) + " " + Percent(on[at]);
+    }
+    bool falling = true;
+    for (std::size_t at = 2; at + 1 < PRICES.size(); ++at)
+        falling = falling && on[at] < on[at - 1];
+    BuyerShown(on[0] == 1.0 && on[1] == 1.0 && falling && on[PRICES.size() - 1] == 0.0 &&
+                   std::all_of(off.begin(), off.end() - 1, [](double share) { return share == 1.0; }) &&
+                   off.back() == 0.0,
+               "demand: reference 400, ceiling 1200, the visits that buy at " + shares +
+                   "; control: off, every visit buys within the ceiling and none above it");
+    double const drawnUp = bought(DrawnLine(use, 1.2), 480, purse, 1.2, true);
+    double const undrawn = bought(use, 480, purse, 1.0, true);
+    BuyerShown(drawnUp == 1.0 && undrawn < 1.0,
+               "demand: both bounds carry the worth's factor: at 1.2 a lot at 480 sells to every visit, at 1 to " +
+                   Percent(undrawn));
+    BuyInput const short350 = Wallet(0, 350);
+    BuyerShown(bought(use, 300, short350, 1.0, true) == 1.0 && bought(use, 300, short350, 1.0, false) == 1.0 &&
+                   bought(use, 400, short350, 1.0, true) == 0.0 && bought(use, 400, short350, 1.0, false) == 0.0,
+               "demand: 350 spendable over the reserve buys a lot of 300 and not one of 400, as off");
+    BuyLine const bag = BagLine(2590, 1200, 0, {});
+    std::uint32_t kept = 0;
+    std::uint32_t redrawn = 0;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
+        kept += DemandLimit(bag, REFERENCE, 1.0, bot, VISIT) == CeilingOf(bag) &&
+                DemandLimit(use, 0, 1.0, bot, VISIT) == CeilingOf(use) &&
+                limit == DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
+        BuyLine other = use;
+        other.item = 2591;
+        redrawn += limit != DemandLimit(use, REFERENCE, 1.0, bot, VISIT + 3600) &&
+                   limit != DemandLimit(other, REFERENCE, 1.0, bot, VISIT);
+    }
+    BuyerShown(kept == 200 && redrawn > 190,
+               "demand: the bag and an item without a reference value keep the ceiling, a visit's draw repeats; " +
+                   std::to_string(redrawn) + " of 200 bots draw anew at the next visit and for another item");
+    AuctionIndex::OfferLine unbought = StandingLot(62, 1, 0);
+    unbought.startBid = 100;
+    unbought.endTime = 3600;
+    AuctionIndex::CurrentOffers const bidShelf = ShelfOf({unbought});
+    BuyInput const worthBuyer = RuleBuyer(purse, LineOwner::Use, FACTION_FEES, byWorth);
+    std::uint32_t atLimit = 0;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
+        BuyChoice const bid = ChooseDemand(bidShelf, use, HOUSE_NEUTRAL, {}, worthBuyer, limit);
+        atLimit += bid.kind == BuyKind::Bid && bid.price == limit * (100 - BID_MARGIN_PERCENT) / 100;
+    }
+    BuyChoice const bidOff = ChooseLine(bidShelf, use, HOUSE_NEUTRAL, {}, worthBuyer);
+    BuyerShown(atLimit == 200 && bidOff.kind == BuyKind::Bid && bidOff.price == 1140,
+               "demand: a worth bidder bids the visit's limit less 5 %; control: off, the ceiling's (" +
+                   std::to_string(bidOff.price) + ")");
     BuyInput const least = BidderBuyer(purse, BidderKind::LeastRaise, LineOwner::Gear, FACTION_FEES, config);
-    BuyChoice const over = choose(gear, bidOn, least, 400);
-    BuyChoice const raisedToday = ChooseLine(bidOn, gear, HOUSE_NEUTRAL, {}, least);
-    BuyerShown(over.kind == BuyKind::Skip && raisedToday.kind == BuyKind::Bid && raisedToday.price > 400,
-               "waits: without a buyout, a bid of 390 raised past the estimate of 400 is left; control: ChooseLine "
-               "raises to " +
-                   std::to_string(raisedToday.price));
 
     auto const kindShare = [](double patience, double moneySense, BidderKind kind)
     { return ShareOfBots([&](std::uint64_t bot) { return BidderOf(bot, patience, moneySense) == kind; }); };

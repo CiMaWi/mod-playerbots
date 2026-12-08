@@ -90,6 +90,7 @@ struct Arm
     std::uint32_t drawPercent{0};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
     AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
+    double demandAnchor{1.0};  // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
 };
 
 // The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
@@ -108,7 +109,7 @@ constexpr std::array<std::pair<std::string_view, bool AuctionImperfection::*>, 1
     {"holders", &AuctionImperfection::Holders},
     {"lot-sizes", &AuctionImperfection::LotSizes},
     {"mark-up", &AuctionImperfection::MarkUp},
-    {"buyer-waits", &AuctionImperfection::BuyerWaits},
+    {"demand", &AuctionImperfection::Demand},
     {"bidders", &AuctionImperfection::Bidders},
 }};
 
@@ -147,11 +148,12 @@ struct Overrides
     std::optional<std::array<std::uint32_t, 3>> runningSeconds;
     std::optional<std::uint32_t> flippers;  // resale buyers in every market; 0 none
     AuctionImperfection imperfect{};        // the switches turned on
+    std::optional<double> demandAnchor;     // demand's anchor, a share of the reference value
 
     bool Any() const
     {
         return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
-               flippers || AnyOn(imperfect);
+               flippers || demandAnchor || AnyOn(imperfect);
     }
 };
 
@@ -271,6 +273,7 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
     params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
+    params.arm.demandAnchor = overrides.demandAnchor.value_or(params.arm.demandAnchor);
     for (auto const& [name, on] : IMPERFECTIONS)
         if (overrides.imperfect.*on)
             params.arm.imperfect.*on = true;
@@ -295,6 +298,7 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.config.DrawPercent = params.arm.drawPercent;
     market.config.RunningSeconds = params.arm.runningSeconds;
     market.config.Imperfect = params.arm.imperfect;
+    market.demandAnchor = params.arm.demandAnchor;
     for (Good const& good : GOODS)
         market.goods.push_back(good.goods);
     for (std::size_t band = 0; band < market.bands.size(); ++band)
@@ -436,19 +440,21 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
 }
 
 // The arm in words, for the prints
-inline std::string ImperfectWords(AuctionImperfection const& imperfect)
+inline std::string ImperfectWords(Arm const& arm)
 {
     std::string words;
     for (auto const& [name, on] : IMPERFECTIONS)
-        if (imperfect.*on)
+        if (arm.imperfect.*on)
             words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
+    if (arm.imperfect.Demand && arm.demandAnchor != 1.0)
+        words += " at " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
     return words;
 }
 
 inline std::string ArmWords(Arm const& arm)
 {
     if (arm.rule == AuctionListingRule::Today)
-        return "today's listing rule" + ImperfectWords(arm.imperfect);
+        return "today's listing rule" + ImperfectWords(arm);
     std::string words = std::string("the queue rule, state by ") +
                         (arm.stateBy == AuctionStateBy::Queue ? "the queue" : "the item class") + ", bids " +
                         (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
@@ -456,7 +462,7 @@ inline std::string ArmWords(Arm const& arm)
     if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
         words += ", a 12/24/48 h listing runs " + std::to_string(arm.runningSeconds[0]) + "/" +
                  std::to_string(arm.runningSeconds[1]) + "/" + std::to_string(arm.runningSeconds[2]) + " s";
-    return words + ImperfectWords(arm.imperfect);
+    return words + ImperfectWords(arm);
 }
 
 // The preset's inputs and assumptions, and each buyer type's purchases
@@ -934,6 +940,7 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     market.config.DrawPercent = arm.drawPercent;
     market.config.RunningSeconds = arm.runningSeconds;
     market.config.Imperfect = arm.imperfect;
+    market.demandAnchor = arm.demandAnchor;
     market.goods = {{PRODUCT, 7, 1, 30, 0, 0, 15}};
     for (std::size_t band = 0; band < market.bands.size(); ++band)
     {

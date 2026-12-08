@@ -2462,17 +2462,17 @@ void CheckSellerStock()
             (underItem != underCost.items.end() ? std::to_string(underItem->second.lowestUnitAsk) : "none") + ")");
 }
 
-// The buyer (AH29), each element with its control, over the proposal's balanced-flush and buyer-types markets (gear
-// lines wait in both, path lines in the second)
-// - the buyer that waits: lines that can wait buy, none pays more than the bot's estimate per unit, and urgent lines
-//   still do (they pay up to their ceilings); off, lines that can wait pay over their estimates too
+// The buyer (AH29b, AH29), each element with its control, over the proposal's balanced-flush and buyer-types markets
+// (use and gear lines in both, path lines in the second)
+// - demand: lines that answer price buy and none pays more than its visit's price limit per unit, within the ceiling
+//   and the reserve (CheckClean); off, some pay more than the limit the visit would have drawn
 // - bidders: each kind of bidder places bids; off, none is counted
 void CheckBuyer()
 {
     using namespace MarketStates;
     static constexpr std::array<std::string_view, 2> MARKETS = {"balanced-flush", "buyer-types"};
-    Arm waits = PROPOSAL;
-    waits.imperfect.BuyerWaits = true;
+    Arm demand = PROPOSAL;
+    demand.imperfect.Demand = true;
     Arm bidders = PROPOSAL;
     bidders.imperfect.Bidders = true;
     Result sum;
@@ -2483,14 +2483,13 @@ void CheckBuyer()
         for (std::uint32_t const seed : SEEDS)
         {
             std::string const where = std::string(state) + " seed " + std::to_string(seed);
-            Result const waited = Sim(StateOf(state, seed, waits)).Run();
-            CheckClean(waited, "buyer waits, " + where);
+            Result const limited = Sim(StateOf(state, seed, demand)).Run();
+            CheckClean(limited, "demand, " + where);
             Result const paid = Sim(StateOf(state, seed, PROPOSAL)).Run();
-            sum.waitingPaid += waited.waitingPaid;
-            sum.waitingOver += waited.waitingOver;
-            sum.urgentOver += waited.urgentOver;
-            off.waitingPaid += paid.waitingPaid;
-            off.waitingOver += paid.waitingOver;
+            sum.demandPaid += limited.demandPaid;
+            sum.demandOver += limited.demandOver;
+            off.demandPaid += paid.demandPaid;
+            off.demandOver += paid.demandOver;
             if (state != MARKETS.front())
                 continue;
             Result const bid = Sim(StateOf(state, seed, bidders)).Run();
@@ -2501,11 +2500,11 @@ void CheckBuyer()
                 plain.bidsByKind[kind] += paid.bidsByKind[kind];
             }
         }
-    std::cout << "buyer: waits: " << sum.waitingPaid << " purchases and bids of lines that can wait, "
-              << sum.waitingOver << " over the estimate, urgent lines " << sum.urgentOver << " over it; control: off, "
-              << off.waitingOver << " of " << off.waitingPaid << " over it\n";
-    Check(sum.waitingPaid > 0 && sum.waitingOver == 0 && sum.urgentOver > 0 && off.waitingOver > 0,
-          "buyer waits: no line that can wait pays over its estimate, urgent lines still do; control: off, some do");
+    std::cout << "buyer: demand: " << sum.demandPaid << " purchases and bids of lines that answer price, "
+              << sum.demandOver << " over the visit's limit; control: off, " << off.demandOver << " of "
+              << off.demandPaid << " over it\n";
+    Check(sum.demandPaid > 0 && sum.demandOver == 0 && off.demandOver > 0,
+          "demand: no line pays over its visit's price limit; control: off, some do");
     std::cout << "buyer: bidders: bids by kind (least raise, worth, near the end) " << kinds.bidsByKind[0] << ", "
               << kinds.bidsByKind[1] << ", " << kinds.bidsByKind[2] << "; control: off, "
               << plain.bidsByKind[0] + plain.bidsByKind[1] + plain.bidsByKind[2] << "\n";
@@ -3046,6 +3045,8 @@ int main(int argc, char** argv)
         }
         else if (arg == "--flippers" && valued)
             overrides.flippers = static_cast<std::uint32_t>(std::stoul(argv[++index]));
+        else if (arg == "--anchor" && valued)
+            overrides.demandAnchor = std::stod(argv[++index]);
         else if (auto const on = std::find_if(MarketStates::IMPERFECTIONS.begin(), MarketStates::IMPERFECTIONS.end(),
                                               [&arg](auto const& row) { return arg == "--" + std::string(row.first); });
                  on != MarketStates::IMPERFECTIONS.end())

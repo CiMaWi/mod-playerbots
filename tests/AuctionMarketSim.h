@@ -223,6 +223,7 @@ struct Market
     std::uint32_t seed{1};
     std::vector<Shock> shocks;
     double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
+    double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
     std::function<void(std::string const&)> trace;
@@ -430,11 +431,10 @@ struct Result
     std::uint64_t unbanked{0};
     std::uint64_t bankMost{0};
     std::uint64_t bankRefused{0};
-    // The buyer (AH29): the buyouts and bids placed for lines that can wait, those of them over the bot's estimate per
-    // unit and those of urgent lines over it; with the bidders the bids placed by AuctionRules::BidderKind
-    std::uint64_t waitingPaid{0};
-    std::uint64_t waitingOver{0};
-    std::uint64_t urgentOver{0};
+    // The buyer (AH29b): the buyouts and bids placed for lines that answer price and those of them over the visit's
+    // price limit per unit; with the bidders the bids placed by AuctionRules::BidderKind
+    std::uint64_t demandPaid{0};
+    std::uint64_t demandOver{0};
     std::array<std::uint64_t, AuctionRules::BIDDER_KIND_COUNT> bidsByKind{};
 
     bool Clean() const
@@ -970,16 +970,21 @@ private:
         return AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId));
     }
 
-    // Whether a choice pays the line more than the bot's estimate per unit of its need (AH29's tally); never without
-    // an estimate
-    bool OverEstimate(AuctionRules::BuyLine const& line, AuctionRules::BuyChoice const& choice,
-                      std::uint64_t estimate) const
+    // Whether a choice pays the line more than the visit's price limit per unit of its need (AH29b's tally)
+    bool OverLimit(AuctionRules::BuyLine const& line, AuctionRules::BuyChoice const& choice, std::uint64_t limit) const
     {
         auto const found = _house.find(choice.auctionId);
-        if (!estimate || found == _house.end())
+        if (found == _house.end())
             return false;
         AuctionRules::OfferInput const offer{found->second.facts, line.units, line.excessUnitWorth};
-        return !AuctionRules::WithinCeiling(offer, estimate, choice.price);
+        return !AuctionRules::WithinCeiling(offer, limit, choice.price);
+    }
+
+    // The item's reference value as demand reads it: the goods', times the arm's anchor
+    std::uint64_t DemandReference(std::uint32_t item) const
+    {
+        return static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(GoodsOf(item).reference) * std::max(_market.demandAnchor, 0.0)));
     }
 
     // The ask's input as the server builds it (AuctionVisit.cpp AskFor at the auctioneer; BankRulesInput.cpp
@@ -1487,14 +1492,17 @@ private:
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(wanted.item);
         AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : _noOffers;
         // The queue rule's buyer (AH10): the units its led bids bring are on their way, and its worth carries its draw;
-        // its estimate (AH29) is the expected price with the same draw
+        // with demand (AH29b) the visit's price limit, drawn once per visit, carries the same draw
         double const factor = Draw(bot, now, wanted.item, AuctionRules::DrawSide::Buyer);
         AuctionRules::BuyLine const line = AuctionRules::DrawnLine(
             AuctionRules::BidderLineAfterBids(wanted, offers, Guid(index), _market.config), factor);
         if (!line.units)
             return false;
-        std::uint64_t const estimate = AuctionRules::BuyerEstimate(
-            ExpectedOf(bot, _snapshot.EvidenceOf(wanted.item, LevelKindOf(wanted.item))).unitPrice, factor);
+        AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
+        std::uint64_t const reference = DemandReference(line.item);
+        bool const answers = AuctionRules::AnswersPrice(bounded, reference, factor);
+        std::uint64_t const limit =
+            AuctionRules::DemandLimit(bounded, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
         AuctionRules::BidderKind const kind =
             AuctionRules::BidderOf(bot.drawId, bot.patience, AuctionRules::MoneySense(bot.thrift, bot.thoroughness));
         for (;;)
@@ -1508,10 +1516,9 @@ private:
             buyer = AuctionRules::RuleBuyer(buyer, line.owner, _market.fees, _market.config);
             if (_market.config.Imperfect.Bidders)
                 buyer = AuctionRules::BidderBuyer(buyer, kind, line.owner, _market.fees, _market.config);
-            AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
             AuctionRules::BuyChoice const choice =
-                _market.config.Imperfect.BuyerWaits
-                    ? AuctionRules::ChooseWaiting(offers, bounded, _market.houseId, refused, buyer, estimate)
+                _market.config.Imperfect.Demand
+                    ? AuctionRules::ChooseDemand(offers, bounded, _market.houseId, refused, buyer, limit)
                     : AuctionRules::ChooseLine(offers, bounded, _market.houseId, refused, buyer);
             if (choice.kind == AuctionRules::BuyKind::Skip)
             {
@@ -1523,13 +1530,12 @@ private:
                     ++_result.items[line.item].bagSkips[bot.band][Slot(choice.reason)];
                 return false;
             }
-            bool const over = OverEstimate(line, choice, estimate);
+            bool const over = answers && OverLimit(line, choice, limit);
             bool const placed = Place(index, line, choice, now);
             if (placed)
             {
-                bool const waits = AuctionRules::CanWait(line.owner);
-                _result.waitingPaid += waits;
-                (waits ? _result.waitingOver : _result.urgentOver) += over;
+                _result.demandPaid += answers;
+                _result.demandOver += over;
                 if (_market.config.Imperfect.Bidders && choice.kind == AuctionRules::BuyKind::Bid)
                     ++_result.bidsByKind[Slot(kind)];
             }

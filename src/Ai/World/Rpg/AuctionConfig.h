@@ -47,7 +47,7 @@ struct AuctionImperfection
     bool Holders = false;      // holders whose bank stock sells above the long memory
     bool LotSizes = false;     // lots in varied sizes
     bool MarkUp = false;       // a crafter's mark-up over the materials' cost
-    bool BuyerWaits = false;   // a line that can wait takes no buyout above the bot's estimate
+    bool Demand = false;       // a visit's price limit per line drawn between the reference value and the ceiling
     bool Bidders = false;      // three kinds of bidder by bot
     bool NominalStart = false;  // the starting sale chance in nominal hours
 };

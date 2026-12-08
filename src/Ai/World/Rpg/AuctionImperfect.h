@@ -606,31 +606,42 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
     return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
 }
 
-// ---- the buyer and the bidders (AH29, AH.31, AH.32) ----
+// ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----
 constexpr double WORTH_BIDDER_SHARE = 1.0 / 3.0;  // [E] the bots that bid their worth at once, at neutral patience
 
 constexpr std::uint64_t SALT_BIDDER = 0x2C7F000000000000ull;
+constexpr std::uint64_t SALT_DEMAND = 0x93D1000000000000ull;
 
-// A line that can wait for a price it accepts: a skill's later material (path) and gear, the lines that wait for any
-// listing to end (LinePatienceSeconds). An item for use now and a bag for full bags are urgent
-inline bool CanWait(LineOwner owner) { return owner == LineOwner::Path || owner == LineOwner::Gear; }
-
-// A buyer's estimate of an item's unit price (R10): the expected price it reads of the house (the typical price, with
-// the memories its own blend) times the factor its worth carries (DrawnLine); 0 where the house shows no price
-inline std::uint64_t BuyerEstimate(std::uint32_t expectedUnit, double factor)
+// Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
+// ceiling (AH.5), where the item's reference value lies under the line's ceiling, both as the bot estimates them
+// (factor: the draw its worth carries, DrawnLine)
+inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
-    return static_cast<std::uint64_t>(std::llround(static_cast<double>(expectedUnit) * std::max(factor, 0.0)));
+    return line.owner != LineOwner::Bag && reference &&
+           static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
-// One line at the auctioneer for the buyer that waits (AH.31): a line that can wait pays no more than its estimate per
-// unit, by buyout or bid, so above it it bids lower or waits; an urgent line, and a line with no estimate, pays up to
-// its ceiling as ChooseLine. The line's own ceiling does not change
-inline BuyChoice ChooseWaiting(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
-                               std::vector<std::uint32_t> const& excluded, BuyInput buyer, std::uint64_t estimate)
+// A line's price limit per unit at one visit (AH.34), drawn evenly between the item's reference value and the line's
+// ceiling, both as the bot estimates them: a lot at or under the reference value is bought as without a limit, above
+// it the dearer the lot the less likely at this visit, never above the ceiling. A draw per bot, visit and item, no
+// stored state; a line that does not answer price keeps its ceiling
+inline std::uint64_t DemandLimit(BuyLine const& line, std::uint64_t reference, double factor, std::uint64_t bot,
+                                 std::uint64_t visit)
 {
-    if (!CanWait(line.owner) || !estimate)
-        return ChooseLine(offers, line, houseId, excluded, buyer);
-    buyer.ceilingPerUnit = std::min(CeilingOf(line), estimate);
+    std::uint64_t const ceiling = CeilingOf(line);
+    if (!AnswersPrice(line, reference, factor))
+        return ceiling;
+    double const low = static_cast<double>(reference) * std::max(factor, 0.0);
+    double const draw = DrawShare(bot, SALT_DEMAND ^ (visit << 32) ^ line.item);
+    return static_cast<std::uint64_t>(std::llround(low + (static_cast<double>(ceiling) - low) * (1.0 - draw)));
+}
+
+// One line at the auctioneer with demand: ChooseLine at the visit's limit in place of the ceiling, so a worth bidder
+// bids the limit less the margin. The line's ceiling, the purse and the reserve are not drawn (R11)
+inline BuyChoice ChooseDemand(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
+                              std::vector<std::uint32_t> const& excluded, BuyInput buyer, std::uint64_t limit)
+{
+    buyer.ceilingPerUnit = std::min(CeilingOf(line), limit);
     return ChooseBuy(OffersFor(offers, line, houseId, excluded), buyer);
 }
 
