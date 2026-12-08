@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <vector>
 
 // Where a bot stands to use a creature or an object (a talk, a trade, a turn-in, a loot, a mailbox, a flight master):
 // one rule for the approach, the trip's end and the offline target check. Pure: no core headers, so
@@ -26,7 +27,10 @@
 // 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
 //    to the next free point;
 // 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
-//    object has none. Sight is not asked (the core's interaction check asks none);
+//    object has none. A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
+//    an approach's end needs sight of the target (AskInSight, pathing PA161): a blind end is kept free as an occupant
+//    (BLIND_APART_YARDS) and the region asked again, at most MAX_SIGHT_ASKS ends in all; with none in sight the first
+//    (the cheapest) is taken and its row says so (out_of_sight), since a refusal would lose a target a player uses;
 // 5. what the search answers is read by AfterRegion, one ladder (pathing PA148): an end is taken only where the target
 //    can be used from it (Usable: by the height the bot will stand at, within the core's reach and on the floor the
 //    search chose); none on the
@@ -77,9 +81,23 @@ constexpr float OFF_FLOOR_YARDS = 1.0f;
 // The ring drawn for one walk is this wide: the search ends on its near side, so bots of one target end at their own
 // distances
 constexpr float RING_WIDTH_YARDS = 1.0f;
-// The front's prices (PA.16 item 3, PA.40 item 4): yards a creature's end beside or behind it adds to the way
-constexpr float BESIDE_PRICE_YARDS = 3.0f;
-constexpr float BEHIND_PRICE_YARDS = 10.0f;
+// The front's prices (PA.16 item 3, PA.40 item 4): yards a creature's end beside or behind it adds to the way. Pathing
+// PA161: beside more than the way round a visit's ring (TALK_YARDS) from the flank to the front, behind more than the
+// way from the back to the front, so a bot from any side walks round to the front where it is floor
+constexpr float BESIDE_PRICE_YARDS = 6.0f;
+constexpr float BEHIND_PRICE_YARDS = 15.0f;
+// A visit's ring (pathing PA161, VisitDraw): its middle lies between the least and this, centre to centre, as near as a
+// player stands to talk or trade; the whole region is still asked where the ring holds no end
+constexpr float TALK_YARDS = 3.5f;
+// Sight of the target (pathing PA161, AskInSight): ends asked in all for one approach (the first and the asks again),
+// and the room a blind end keeps free, so the next ask ends elsewhere (wider than APART_YARDS: a wall's blind side is
+// a stretch, not a point)
+constexpr std::size_t MAX_SIGHT_ASKS = 4;
+constexpr float BLIND_APART_YARDS = 3.0f;
+// An object's point of sight over its base (pathing PA161): an object has no hit sphere, its middle a yard up
+constexpr float OBJECT_SIGHT_YARDS = 1.0f;
+// The visit's end turns the bot to its target (pathing PA161) when the target lies outside this arc of its facing
+constexpr float FACE_DEGREES = 30.0f;
 // The search's sectors (Acore::CornerPath::Region): in front within 45 degrees of the facing, behind beyond 135
 constexpr float FRONT_DEGREES = 45.0f;
 constexpr float BEHIND_DEGREES = 135.0f;
@@ -418,6 +436,21 @@ inline Ring DrawRing(Target const& target, float draw)
     return ring;
 }
 
+// A visit's draw (pathing PA161): `draw` in [0, 1] scaled so the ring's middle lies between the least and TALK_YARDS
+// (DrawRing); a target whose least is TALK_YARDS or more draws its least
+inline float VisitDraw(Target const& target, float draw)
+{
+    float const share = draw < 0.0f ? 0.0f : (draw > 1.0f ? 1.0f : draw);
+    float const least = LeastAcross(target);
+    float const span = GreatestAcross(target) - least;
+    if (span <= 0.0f)
+        return share;
+    float const talk = TALK_YARDS - least;
+    if (talk <= 0.0f)
+        return 0.0f;
+    return talk >= span ? share : share * talk / span;
+}
+
 // The whole region (pathing PA148): every radius between the least and the greatest, asked when the drawn ring has no
 // end the target can be used from
 inline Ring WholeRing(Target const& target) { return {LeastAcross(target), GreatestAcross(target)}; }
@@ -493,6 +526,63 @@ inline RegionStep AfterRegion(bool onRing, bool found, bool shortOf, bool crowde
 inline bool TakesWhole(RegionStep whole, float wholeCost, float ringCost)
 {
     return whole == RegionStep::Take && wholeCost <= ringCost;
+}
+
+// What an end's sight leads to (pathing PA161), one ladder: Take an end that sees the target; AskAgain with the blind
+// end kept free while fewer than MAX_SIGHT_ASKS ends were asked; TakeBest, the first end asked (the search's cheapest),
+// out of sight, when the asks are spent or no other end is found (found: the last ask answered Take)
+enum class SightStep : std::uint8_t
+{
+    Take,
+    AskAgain,
+    TakeBest
+};
+
+inline SightStep AfterSight(bool found, bool seen, std::size_t asks)
+{
+    if (!found)
+        return SightStep::TakeBest;
+    if (seen)
+        return SightStep::Take;
+    return asks < MAX_SIGHT_ASKS ? SightStep::AskAgain : SightStep::TakeBest;
+}
+
+// An approach's sight (AskInSight): the ends asked whose sight was tested, and whether the end taken sees the target
+struct Sight
+{
+    std::size_t asks{0};
+    bool seen{false};
+};
+
+// The region asked for an end in sight (pathing PA161): ask(blind) answers a region search with the blind ends kept
+// free (an answer with `step` and `end`), sees(end) whether the target is in sight from an end. A first answer that is
+// no end returns as it is (sight asks 0); else the ladder of AfterSight. Bounded: MAX_SIGHT_ASKS asks and sight tests
+template <class Answer, class AskFn, class SeesFn>
+Answer AskInSight(AskFn&& ask, SeesFn&& sees, Sight& sight)
+{
+    std::vector<std::array<float, 3>> blind;
+    Answer answer = ask(blind);
+    if (answer.step != RegionStep::Take)
+        return answer;
+    Answer const best = answer;
+    for (;;)
+    {
+        bool const found = answer.step == RegionStep::Take;
+        if (found)
+            ++sight.asks;
+        bool const seen = found && sees(answer.end);
+        switch (AfterSight(found, seen, sight.asks))
+        {
+            case SightStep::Take:
+                sight.seen = true;
+                return answer;
+            case SightStep::TakeBest:
+                return best;
+            default:
+                blind.push_back(answer.end);
+                answer = ask(blind);
+        }
+    }
 }
 
 // How far a bot stands from its end as the approach's arrival measures it (pathing PA47, G350): across the
