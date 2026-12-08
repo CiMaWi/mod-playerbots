@@ -53,13 +53,14 @@ void Moves()
         for (State const to : all)
             legal += IsLegalMove(from, to);
 
-    // forward one state (2), to Ended from each live state (3), nothing from Ended
-    Check(legal == 5, "five legal moves");
+    // forward one state (2), Gathering back to Assembling (1), to Ended from each live state (3), nothing from Ended
+    Check(legal == 6, "six legal moves");
     Check(IsLegalMove(State::Assembling, State::Gathering) && IsLegalMove(State::Gathering, State::Ready),
           "forward moves");
     Check(!IsLegalMove(State::Assembling, State::Ready), "no skip to Ready");
-    Check(!IsLegalMove(State::Gathering, State::Assembling) && !IsLegalMove(State::Ready, State::Gathering),
-          "no move back");
+    Check(IsLegalMove(State::Gathering, State::Assembling), "a lost member: Gathering back to Assembling");
+    Check(!IsLegalMove(State::Ready, State::Gathering) && !IsLegalMove(State::Ready, State::Assembling),
+          "no move back from Ready");
     for (State const to : all)
         Check(!IsLegalMove(State::Ended, to), "Ended has no outgoing move");
 
@@ -100,8 +101,12 @@ void BookRules()
     Check(book.Admit(Make(6, 12, now - 10)) == Book::Result::Ok, "a stored overdue row is admitted");
     Check(book.Holds(), "invariant after the sets");
 
-    Check(!book.Move(1, State::Assembling) && !book.Move(1, State::Ended), "no move back, no end by move");
+    Check(!book.Move(1, State::Ended), "no end by move");
+    Check(
+        book.Move(1, State::Assembling) && book.Move(1, State::Gathering) && book.ByAsker(1)->state == State::Gathering,
+        "a lost member: back to assembling, then gathering again");
     Check(book.Move(1, State::Ready) && book.ByAsker(1)->state == State::Ready, "gathering to ready");
+    Check(!book.Move(1, State::Assembling) && !book.Move(1, State::Gathering), "no move back from ready");
     Check(!book.Move(9, State::Gathering), "no move of a missing purpose");
 
     Check(book.AttachGroup(3, 20) && book.ByGroup(20)->asker == 3, "assembly attaches a group");

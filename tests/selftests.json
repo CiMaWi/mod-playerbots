@@ -398,6 +398,14 @@
             "success": "group-purpose: \\d+ passed, 0 failed"
         },
         {
+            "file": "assembly-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot"
+            ],
+            "success": "assembly-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "friend-rules-selftest.cpp",
             "includes": [
                 "src/Bot"

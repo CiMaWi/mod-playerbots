@@ -99,7 +99,8 @@ inline std::optional<Kind> ParseKind(std::string_view word) { return ParseWord<K
 inline std::optional<State> ParseState(std::string_view word) { return ParseWord<State>(STATE_WORDS, word); }
 inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size(); }
 
-// The legal moves: forward one state, or to Ended from any live state; Ended has none
+// The legal moves: forward one state, Gathering back to Assembling (a member cannot come, its slot is sought again),
+// or to Ended from any live state; Ended has none
 inline bool IsLegalMove(State from, State to)
 {
     switch (from)
@@ -107,7 +108,7 @@ inline bool IsLegalMove(State from, State to)
         case State::Assembling:
             return to == State::Gathering || to == State::Ended;
         case State::Gathering:
-            return to == State::Ready || to == State::Ended;
+            return to == State::Ready || to == State::Assembling || to == State::Ended;
         case State::Ready:
             return to == State::Ended;
         case State::Ended:
