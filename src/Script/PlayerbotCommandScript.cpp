@@ -50,6 +50,7 @@
 #include "GearSweep.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemFightCommands.h"
 #include "ItemUseCommands.h"
@@ -410,6 +411,19 @@ public:
             {"", BotWatch::HandleCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
+        // Groups and guilds WS10: the bot-led groups and their purposes. list and check read; a purpose's set and end
+        // change the world
+        static ChatCommandTable playerbotsGroupPurposeCommandTable = {
+            {"end", GroupPurposeMgr::HandlePurposeEndCommand, SEC_GAMEMASTER, Console::Yes},
+            {"", GroupPurposeMgr::HandlePurposeCommand, SEC_GAMEMASTER, Console::Yes},
+        };
+
+        static ChatCommandTable playerbotsGroupCommandTable = {
+            {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
+            {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"purpose", playerbotsGroupPurposeCommandTable},
+        };
+
         static ChatCommandTable playerbotsCommandTable = {
             {"bot", HandlePlayerbotCommand, SEC_PLAYER, Console::No},
             {"exec", HandleExecCommand, SEC_GAMEMASTER, Console::Yes},
@@ -454,6 +468,7 @@ public:
             {"bridge", playerbotsBridgeCommandTable},
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
+            {"group", playerbotsGroupCommandTable},
         };
 
         static ChatCommandTable wlogCommandTable = {

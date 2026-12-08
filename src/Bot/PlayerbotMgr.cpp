@@ -640,7 +640,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
 
         if (!groupValid)
         {
-            botAI->LeaveOrDisbandGroup();
+            botAI->LeaveOrDisbandGroup("login");
         }
     }
 

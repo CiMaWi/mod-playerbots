@@ -43,6 +43,7 @@
 #include "DBCStores.h"
 #include "EmoteAction.h"
 #include "Engine.h"
+#include "EventLog.h"
 #include "EventProcessor.h"
 #include "ExternalEventHelper.h"
 #include "FightEnthusiasm.h"
@@ -1393,11 +1394,12 @@ void PlayerbotAI::Reset(bool full, bool farTeleport)
     }
 }
 
-void PlayerbotAI::LeaveOrDisbandGroup()
+void PlayerbotAI::LeaveOrDisbandGroup(char const* cause)
 {
     if (!bot || !bot->GetGroup() || IsSelfBot(bot))
         return;
 
+    EventLog::Emit(bot, EventLog::EventType::GroupLeave, cause, bot->GetGroup()->GetGUID().GetCounter());
     WorldPacket* packet = new WorldPacket(CMSG_GROUP_DISBAND);
     bot->GetSession()->QueuePacket(packet);
 }

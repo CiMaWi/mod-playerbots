@@ -14,7 +14,7 @@ bool LeaveGroupAction::Execute(Event event)
 {
     Player* player = event.getOwner();
     if (player == botAI->GetMaster())
-        return Leave();
+        return Leave("ordered");
 
     return false;
 }
@@ -43,7 +43,7 @@ bool PartyCommandAction::Execute(Event event)
                 return false;
             }
         }
-        return Leave();
+        return Leave("master_left");
     }
     return false;
 }
@@ -64,7 +64,7 @@ bool UninviteAction::Execute(Event event)
         }
 
         if (bot->GetName() == memberName)
-            return Leave();
+            return Leave("uninvited");
     }
 
     if (p.GetOpcode() == CMSG_GROUP_UNINVITE_GUID)
@@ -74,13 +74,13 @@ bool UninviteAction::Execute(Event event)
         p >> guid;
 
         if (bot->GetGUID() == guid)
-            return Leave();
+            return Leave("uninvited");
     }
 
     return false;
 }
 
-bool LeaveGroupAction::Leave()
+bool LeaveGroupAction::Leave(char const* cause)
 {
     if (!botAI)
         return false;
@@ -91,14 +91,14 @@ bool LeaveGroupAction::Leave()
             PlayerbotTextMgr::instance().GetBotTextOrDefault("goodbye", "Goodbye!", {}),
             PLAYERBOT_SECURITY_TALK);
 
-    botAI->LeaveOrDisbandGroup();
+    botAI->LeaveOrDisbandGroup(cause);
     return true;
 }
 
 bool LeaveFarAwayAction::Execute(Event /*event*/)
 {
     // allow bot to leave party when they want
-    return Leave();
+    return Leave("far_away");
 }
 
 bool LeaveFarAwayAction::isUseful()

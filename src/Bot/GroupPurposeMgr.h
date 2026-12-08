@@ -1,0 +1,128 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_GROUPPURPOSEMGR_H
+#define _PLAYERBOT_GROUPPURPOSEMGR_H
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+#include "Define.h"
+#include "GroupPurposeRules.h"
+
+class ChatHandler;
+class Player;
+
+// The purposes of bot-led groups (groups and guilds WS10, plan section 3.2): why a group exists and when it ends. The
+// world thread owns the book (GroupPurposeRules::Book): it loads the table playerbots_group_purpose at startup, sets,
+// moves and ends purposes, ends those whose deadline has come, and writes every change asynchronously (a live row per
+// asker, deleted at the end). Map threads and the planner's workers read the published view. At a purpose's end its
+// bot members leave the group (`GroupLeave purpose_end`). The group hooks run on any thread and only queue; the world
+// thread drains the queue in Update, and before each entry of its own.
+class GroupPurposeMgr
+{
+public:
+    // What the map threads and the planner's workers read: one immutable copy per change
+    struct ViewEntry
+    {
+        uint32 asker = 0;
+        uint32 group = 0;
+        GroupPurposeRules::Kind kind = GroupPurposeRules::Kind::Meet;
+        GroupPurposeRules::State state = GroupPurposeRules::State::Assembling;
+        uint32 deadline = 0;
+    };
+    struct View
+    {
+        std::unordered_map<uint32, ViewEntry> byGroup;  // grouped purposes
+        std::unordered_map<uint32, ViewEntry> byAsker;  // every live purpose
+    };
+
+    static GroupPurposeMgr& Instance()
+    {
+        static GroupPurposeMgr instance;
+        return instance;
+    }
+
+    // Startup (OnBeforeWorldInitialized, before the world thread is known to the thread checks and before any bot
+    // logs in): one synchronous query for all rows
+    void Load();
+    // World thread, every world tick: drains the hook events; once a second ends the purposes whose deadline has come
+    // (and, at the first pass, those whose group did not survive the restart)
+    void Update(uint32 diff);
+
+    // World thread, the manager's one entry for a new purpose (the console now; assembly and the bridge later): the
+    // asker's party (or the asker alone, group 0) gets the purpose. Empty on success, else why it was refused
+    std::string Set(Player* asker, GroupPurposeRules::SetOrder const& order);
+    // World thread: a legal move of the asker's purpose; at Ready a Meet is done
+    bool Move(uint32 asker, GroupPurposeRules::State to);
+    // World thread: ends the asker's purpose and releases its bot members; false when it has none
+    bool End(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step = 0);
+    // World thread, a deleted bot (BotStores::Delete): its own purpose ends cancelled; its row goes with the delete
+    void ForgetBot(uint32 guid);
+
+    // World thread: the live purpose of a group id (0: none) or of an asker
+    GroupPurposeRules::Purpose const* ByGroup(uint32 group) const { return _book.ByGroup(group); }
+    GroupPurposeRules::Purpose const* ByAsker(uint32 asker) const { return _book.ByAsker(asker); }
+
+    // Any thread: the published view (never null after Load)
+    std::shared_ptr<View const> CurrentView() const;
+    // Any thread: the group has a live purpose
+    bool HasLivePurpose(uint32 group) const;
+
+    // Any thread (the group hooks): queue only
+    void QueueJoin(uint32 group, uint32 member, bool leader);
+    void QueueKick(uint32 group, uint32 member);
+    void QueueDisband(uint32 group);
+
+    // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
+    static bool HandleListCommand(ChatHandler* handler, char const* args);
+    static bool HandlePurposeCommand(ChatHandler* handler, char const* args);
+    static bool HandlePurposeEndCommand(ChatHandler* handler, char const* args);
+    static bool HandleCheckCommand(ChatHandler* handler, char const* args);
+
+private:
+    enum class HookKind : uint8
+    {
+        Join,
+        JoinLeader,
+        Kick,
+        Disband
+    };
+    struct HookEvent
+    {
+        HookKind kind;
+        uint32 group;
+        uint32 member;
+    };
+
+    GroupPurposeMgr() = default;
+
+    void Push(HookEvent const& event);
+    void Drain();
+    void Save(GroupPurposeRules::Purpose const& purpose) const;
+    void Publish();
+    void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
+    bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    static void Release(uint32 group);
+
+    // Shared with the hooks
+    std::mutex _queueMutex;
+    std::vector<HookEvent> _queue;
+    std::atomic<bool> _queued{false};
+
+    // World thread only
+    GroupPurposeRules::Book _book;
+    std::vector<HookEvent> _draining;
+    uint32 _passElapsed = 0;
+    bool _checkGroups = true;
+};
+
+void AddSC_group_purpose();
+
+#endif

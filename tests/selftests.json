@@ -389,6 +389,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "group-purpose-selftest.cpp",
+            "includes": [
+                "src/Bot"
+            ],
+            "success": "group-purpose: \\d+ passed, 0 failed"
+        },
+        {
             "file": "goal-apply-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

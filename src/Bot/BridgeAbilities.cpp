@@ -540,7 +540,7 @@ Result ReadyOnce(ActFacts const& act)
 // client's leave: a leader's group passes on), so the bot is out of the group at its next session update.
 Result LeaveOnce(ActFacts const& act)
 {
-    act.Ai->LeaveOrDisbandGroup();
+    act.Ai->LeaveOrDisbandGroup("bridge");
     return Result::Applied;
 }
 
