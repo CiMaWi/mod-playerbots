@@ -77,6 +77,12 @@ public:
     // Any thread (a candidate's map thread, groups and guilds WS12c): its answer to the asker's offer (a take or a
     // decline, naming the step's serial), queued for the world thread's next pass
     void PushAnswer(uint32 asker, AssemblyRules::Answer const& answer);
+    // Any thread (a member's map thread, WS12d): its trip to the meeting place was refused or given up. The world
+    // thread's next pass takes it out of the group (`GroupLeave cannot_come`) and seeks its slot again
+    void PushCannotCome(uint32 asker, uint32 guid);
+    // World thread (GroupPurposeMgr's drain): a bot left the group of the asker's purpose some other way; a member is
+    // lost the same way (no row, no removal), the asker's leave ends the request cancelled while the group lives
+    void PushLeft(uint32 asker, uint32 guid);
 
     // Any thread: the published inbox (never null) and its number (a reader keeps what it read with the number)
     std::shared_ptr<Inbox const> CurrentInbox() const;
@@ -102,6 +108,15 @@ private:
     void TakeAnswers(uint32 now);
     // The step's new members join the asker's group (made with the first of them); a failed join loses the bot
     void Join(uint32 asker, std::vector<uint32> const& taken, uint32 now, AssemblyRules::Tuning const& tuning);
+    // The queued members that cannot come or left (PushCannotCome, PushLeft)
+    void TakeGone(uint32 now, AssemblyRules::Tuning const& tuning);
+    // A member lost: out of the request (Lose), out of the group when it cannot come, then a new round at once; false
+    // when the bot is no member (a leave that follows its cannot_come)
+    bool LoseMember(uint32 asker, uint32 guid, bool cannotCome, uint32 now, AssemblyRules::Tuning const& tuning);
+    // The look's Present: the asker and members within the meeting radius now (alive, on the place's map)
+    std::vector<uint32> AtMeetingPlace(AssemblyRules::Request const& request);
+    // The look's Ready: every one stood there; the purpose moves to Ready (a meet ends done there)
+    void Ready(uint32 asker);
     void PublishInbox();
     void Emit(AssemblyRules::Request const& request, char const* source, uint32 id, int64 amount) const;
     // Every live assembly purpose has its request and every request its purpose (the console's list)
@@ -125,6 +140,10 @@ private:
     uint64 _answersIgnored = 0;  // an old step's, an ended request's, a second or a late one
     uint64 _joins = 0;
     uint64 _joinsFailed = 0;
+    uint64 _cannotCome = 0;  // members out with cannot_come (WS12d)
+    uint64 _left = 0;        // members lost by a leave of their own
+    uint64 _readies = 0;
+    std::string _gatherYards;  // the last look's party with its yards from the meeting place: the Ready log line's
     uint32 _lastPassMicroseconds = 0;
     uint32 _lastPassDue = 0;
 
@@ -134,6 +153,16 @@ private:
     std::mutex _answersLock;
     std::vector<std::pair<uint32, AssemblyRules::Answer>> _answers;
     std::atomic<bool> _answered{false};
+    // The members that cannot come or left (asker, member, cannot come), under _answersLock too
+    struct Gone
+    {
+        uint32 asker = 0;
+        uint32 guid = 0;
+        bool cannotCome = false;
+    };
+    std::vector<Gone> _gone;
+    std::vector<Gone> _takingGone;
+    std::atomic<bool> _goneQueued{false};
 };
 
 #endif

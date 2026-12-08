@@ -38,6 +38,11 @@ public:
         GroupPurposeRules::Kind kind = GroupPurposeRules::Kind::Meet;
         GroupPurposeRules::State state = GroupPurposeRules::State::Assembling;
         uint32 deadline = 0;
+        // The meeting place (WS12d: a Gathering purpose's bots walk there)
+        uint32 map = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
     };
     struct View
     {
@@ -80,6 +85,9 @@ public:
     // members; saved in one write, published, `Purpose grouped`. False when the asker has no purpose, the purpose a
     // group, or the group a purpose
     bool AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step);
+    // World thread (WS12d): assembly takes a group of two apart (its member cannot come, so the core disbands the
+    // group): the purpose goes on alone, group 0, saved and published. False when it has no group
+    bool DetachGroup(uint32 asker);
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
@@ -101,6 +109,7 @@ public:
     // Any thread (the group hooks): queue only
     void QueueJoin(uint32 group, uint32 member, bool leader);
     void QueueKick(uint32 group, uint32 member);
+    void QueueLeave(uint32 group, uint32 member);
     void QueueDisband(uint32 group);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
@@ -115,6 +124,7 @@ private:
         Join,
         JoinLeader,
         Kick,
+        Leave,  // any other removal (WS12d: assembly loses the member)
         Disband
     };
     struct HookEvent
@@ -144,6 +154,7 @@ private:
     // World thread only
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
+    bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;
 };

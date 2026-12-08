@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <string_view>
 #include <utility>
 
@@ -194,6 +195,8 @@ void AssemblyMgr::Update(uint32 diff)
     // Before the due heap: a counted answer schedules its asker now, so a step every offer answered ends in this pass
     if (_answered.load(std::memory_order_relaxed))
         TakeAnswers(Now());
+    if (_goneQueued.load(std::memory_order_relaxed))
+        TakeGone(Now(), TuningNow());
 
     std::vector<uint32> const due = _desk.Entries() ? _desk.Due(Now()) : std::vector<uint32>();
     if (due.empty())
@@ -313,6 +316,8 @@ void AssemblyMgr::Process(uint32 asker, uint32 now, Tuning const& tuning)
         void Withdraw(uint32 who) { mgr.Withdraw(who); }
         void StepStarted(Request const& started) { mgr.SaveStep(started); }
         void Close(uint32 who, EndReason reason, Step step) { mgr.Close(who, reason, step); }
+        std::vector<uint32> Present(Request const& gathering) { return mgr.AtMeetingPlace(gathering); }
+        void Ready(uint32 who) { mgr.Ready(who); }
     } hooks{*this, now, tuning};
     LookAt(_desk, asker, now, tuning, HOLD_SECONDS, hooks);
 }
@@ -562,7 +567,157 @@ void AssemblyMgr::Join(uint32 askerGuid, std::vector<uint32> const& taken, uint3
         Emit(*request, "filled", static_cast<uint32>(request->step), static_cast<int64>(request->slots.size()));
         LOG_INFO("playerbots", "Assembly: the request of {} is filled at step {} ({} members)", NameOf(askerGuid),
                  StepWord(request->step), request->slots.size());
+        // The members' goal is now the way there; the look comes every GATHER_LOOK_SECONDS (LookAt schedules it)
+        purposes.Move(askerGuid, State::Gathering);
     }
+}
+
+void AssemblyMgr::PushCannotCome(uint32 asker, uint32 guid)
+{
+    std::lock_guard<std::mutex> const lock(_answersLock);
+    _gone.push_back({asker, guid, true});
+    _goneQueued.store(true, std::memory_order_relaxed);
+}
+
+void AssemblyMgr::PushLeft(uint32 asker, uint32 guid)
+{
+    std::lock_guard<std::mutex> const lock(_answersLock);
+    _gone.push_back({asker, guid, false});
+    _goneQueued.store(true, std::memory_order_relaxed);
+}
+
+void AssemblyMgr::TakeGone(uint32 now, Tuning const& tuning)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::TakeGone");
+    {
+        std::lock_guard<std::mutex> const lock(_answersLock);
+        _takingGone.swap(_gone);
+        _goneQueued.store(false, std::memory_order_relaxed);
+    }
+
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    for (Gone const& gone : _takingGone)
+    {
+        if (!_desk.Find(gone.asker))
+            continue;
+        if (gone.guid != gone.asker)
+        {
+            LoseMember(gone.asker, gone.guid, gone.cannotCome, now, tuning);
+            continue;
+        }
+
+        // The asker: its own way there refused, or it left its purpose's group while the group lives (a group that
+        // is gone ended the purpose already; a detached one is no longer the purpose's)
+        GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(gone.asker);
+        Group const* group = purpose && purpose->group ? sGroupMgr->GetGroupByGUID(purpose->group) : nullptr;
+        if (gone.cannotCome || (group && !group->IsMember(PlayerGuid(gone.asker))))
+        {
+            LOG_INFO("playerbots", "Assembly: {} {}: its request ends", NameOf(gone.asker),
+                     gone.cannotCome ? "cannot come to its own meeting place" : "left its party");
+            Close(gone.asker, EndReason::Cancelled, Step::None);
+        }
+    }
+    _takingGone.clear();
+}
+
+bool AssemblyMgr::LoseMember(uint32 askerGuid, uint32 guid, bool cannotCome, uint32 now, Tuning const& tuning)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::LoseMember");
+    Request* request = _desk.Find(askerGuid);
+    if (!request || !Lose(*request, guid, now, tuning))
+        return false;
+
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(askerGuid);
+    uint32 const groupId = purpose ? purpose->group : 0;
+    if (cannotCome)
+    {
+        ++_cannotCome;
+        ObjectGuid const member = PlayerGuid(guid);
+        // The row while the bot still has its group, on its map when online
+        if (Player* bot = ObjectAccessor::FindConnectedPlayer(member))
+            EventLog::Emit(bot, EventLog::EventType::GroupLeave, "cannot_come", groupId);
+        else
+            EventLog::EmitAt(guid, WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, "cannot_come", groupId);
+        Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+        if (group && group->IsMember(member))
+        {
+            // The core disbands a group of two with its member, which would end the purpose: it goes on alone first,
+            // and its next take makes a new group. The removal's hooks only queue
+            if (group->GetMembersCount() <= 2)
+                purposes.DetachGroup(askerGuid);
+            group->RemoveMember(member);
+        }
+    }
+    else
+        ++_left;
+    LOG_INFO("playerbots", "Assembly: {} {} the party of {}, its slot is sought again", NameOf(guid),
+             cannotCome ? "cannot come to" : "left", NameOf(askerGuid));
+
+    request = _desk.Find(askerGuid);
+    if (!request)
+        return true;
+    if (!Live(*request))
+    {
+        Close(askerGuid, request->reason, request->step);
+        return true;
+    }
+    // A new round from the first step, its offers in this look (an old step's still out go first)
+    Withdraw(askerGuid);
+    purposes.Move(askerGuid, State::Assembling);
+    SaveStep(*request);
+    Process(askerGuid, now, tuning);
+    return true;
+}
+
+std::vector<uint32> AssemblyMgr::AtMeetingPlace(Request const& request)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::AtMeetingPlace");
+    std::vector<uint32> present;
+    GroupPurposeMgr& purposes = GroupPurposeMgr::Instance();
+    GroupPurposeRules::Purpose const* purpose = purposes.ByAsker(request.asker);
+    if (!purpose)
+        return present;
+    // The purpose follows the request: a loaded one that filled its slots in its resumed step moves here
+    if (purpose->state == State::Assembling)
+    {
+        purposes.Move(request.asker, State::Gathering);
+        purpose = purposes.ByAsker(request.asker);
+        if (!purpose)
+            return present;
+    }
+
+    std::vector<uint32> party = {request.asker};
+    for (AssemblyRules::Slot const& slot : request.slots)
+        if (slot.member)
+            party.push_back(slot.member);
+    _gatherYards.clear();
+    for (uint32 const guid : party)
+    {
+        Player* bot = ObjectAccessor::FindConnectedPlayer(PlayerGuid(guid));
+        if (!bot || !bot->IsInWorld() || !bot->IsAlive() || bot->GetMapId() != purpose->map)
+            continue;
+
+        float const dx = bot->GetPositionX() - purpose->x;
+        float const dy = bot->GetPositionY() - purpose->y;
+        float const dz = bot->GetPositionZ() - purpose->z;
+        if (!AtMeeting(dx, dy, dz))
+            continue;
+        present.push_back(guid);
+        _gatherYards += Acore::StringFormat("{}{} {:.1f} yd", _gatherYards.empty() ? "" : ", ", bot->GetName(),
+                                            std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    return present;
+}
+
+void AssemblyMgr::Ready(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AssemblyMgr::Ready");
+    ++_readies;
+    // The exit's evidence: every member's yards from the meeting place, all within MEET_YARDS
+    LOG_INFO("playerbots", "Assembly: the party of {} is at the meeting place (within {:.0f} yd): {}", NameOf(asker),
+             MEET_YARDS, _gatherYards);
+    GroupPurposeMgr::Instance().Move(asker, State::Ready);
 }
 
 void AssemblyMgr::PublishInbox()
@@ -675,9 +830,10 @@ bool AssemblyMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
     std::shared_ptr<Inbox const> const inbox = mgr.CurrentInbox();
     handler->PSendSysMessage(
         "ASSEMBLY list: {} requests, {} bots with offers (inbox #{}), memory {}, passes {} (last {} "
-        "due, {} us), steps {}, offers {}, answers {} ({} ignored), joins {} ({} failed), heap {}, invariant {}",
+        "due, {} us), steps {}, offers {}, answers {} ({} ignored), joins {} ({} failed), cannot_come {}, left {}, "
+        "ready {}, heap {}, invariant {}",
         mgr._desk.Size(), inbox->byBot.size(), inbox->sequence, mgr._memory.Size(), mgr._passes, mgr._lastPassDue,
         mgr._lastPassMicroseconds, mgr._steps, mgr._offers, mgr._answersCounted, mgr._answersIgnored, mgr._joins,
-        mgr._joinsFailed, mgr._desk.Entries(), mgr.Holds() ? "ok" : "broken");
+        mgr._joinsFailed, mgr._cannotCome, mgr._left, mgr._readies, mgr._desk.Entries(), mgr.Holds() ? "ok" : "broken");
     return true;
 }

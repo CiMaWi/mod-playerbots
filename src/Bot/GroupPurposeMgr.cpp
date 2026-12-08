@@ -103,13 +103,19 @@ public:
                                                   group->GetLeaderGUID() == guid);
     }
 
-    // A player's kick is a leave that passes no bot code: its row comes from here. Other removals pass the bots'
-    // own leave (LeaveOrDisbandGroup) or the core's own paths (tests, PvP instances), which write none
+    // Every removal is queued: assembly loses a member that left its request's group (WS12d). A player's kick is a
+    // leave that passes no bot code: its row comes from here. Other removals pass the bots' own leave
+    // (LeaveOrDisbandGroup) or the core's own paths (tests, PvP instances, assembly's cannot_come), which write
+    // their own row or none
     void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod method, ObjectGuid /*kicker*/,
                         char const* /*reason*/) override
     {
-        if (group && method == GROUP_REMOVEMETHOD_KICK)
+        if (!group)
+            return;
+        if (method == GROUP_REMOVEMETHOD_KICK)
             GroupPurposeMgr::Instance().QueueKick(group->GetGUID().GetCounter(), guid.GetCounter());
+        else
+            GroupPurposeMgr::Instance().QueueLeave(group->GetGUID().GetCounter(), guid.GetCounter());
     }
 
     // A disbanded group's id is handed out again (GroupMgr): its purpose ends at once (cancelled)
@@ -296,6 +302,21 @@ bool GroupPurposeMgr::AttachGroup(uint32 asker, uint32 group, std::string const&
     return true;
 }
 
+bool GroupPurposeMgr::DetachGroup(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::DetachGroup");
+    Purpose const* held = _book.ByAsker(asker);
+    uint32 const group = held ? held->group : 0;
+    if (!_book.DetachGroup(asker))
+        return false;
+
+    Save(*_book.ByAsker(asker));
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: {} of {} lets group {} go and goes on alone",
+             KindWord(_book.ByAsker(asker)->kind), NameOf(asker), group);
+    return true;
+}
+
 bool GroupPurposeMgr::End(uint32 asker, EndReason reason, uint8 step)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::End");
@@ -364,6 +385,8 @@ void GroupPurposeMgr::QueueJoin(uint32 group, uint32 member, bool leader)
 
 void GroupPurposeMgr::QueueKick(uint32 group, uint32 member) { Push({HookKind::Kick, group, member}); }
 
+void GroupPurposeMgr::QueueLeave(uint32 group, uint32 member) { Push({HookKind::Leave, group, member}); }
+
 void GroupPurposeMgr::QueueDisband(uint32 group) { Push({HookKind::Disband, group, 0}); }
 
 void GroupPurposeMgr::Push(HookEvent const& event)
@@ -375,8 +398,10 @@ void GroupPurposeMgr::Push(HookEvent const& event)
 
 void GroupPurposeMgr::Drain()
 {
-    if (!_queued.load(std::memory_order_relaxed))
+    // Never into itself: an entry an event reaches drains nothing until this pass is done
+    if (_inDrain || !_queued.load(std::memory_order_relaxed))
         return;
+    _inDrain = true;
 
     {
         std::lock_guard<std::mutex> lock(_queueMutex);
@@ -399,10 +424,17 @@ void GroupPurposeMgr::Drain()
                 break;
             }
             case HookKind::Kick:
+            case HookKind::Leave:
             {
-                Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
-                if (IsBot(member))
-                    EventLog::Emit(member, EventLog::EventType::GroupLeave, "kick", event.group);
+                if (event.kind == HookKind::Kick)
+                {
+                    Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
+                    if (IsBot(member))
+                        EventLog::Emit(member, EventLog::EventType::GroupLeave, "kick", event.group);
+                }
+                // Assembly's next pass: a member is lost (its slot sought again), the asker's leave ends the request
+                if (Purpose const* purpose = _book.ByGroup(event.group))
+                    AssemblyMgr::Instance().PushLeft(purpose->asker, event.member);
                 break;
             }
             case HookKind::Disband:
@@ -414,6 +446,7 @@ void GroupPurposeMgr::Drain()
     }
 
     _draining.clear();
+    _inDrain = false;
 }
 
 void GroupPurposeMgr::Save(Purpose const& purpose) const
@@ -439,7 +472,8 @@ void GroupPurposeMgr::Publish()
     auto view = std::make_shared<View>();
     for (Purpose const* purpose : _book.All())
     {
-        ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline};
+        ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline,
+                              purpose->map,   purpose->x,     purpose->y,    purpose->z};
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);
