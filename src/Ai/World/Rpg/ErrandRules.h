@@ -671,6 +671,18 @@ inline void ProvideAuction(ErrandSnapshot const& snapshot, std::vector<ErrandOff
     offers.push_back(offer);
 }
 
+// noauction (AH20): the auction offers and the banked stock's withdrawal (which PlanTrip counts only with its
+// auctioneer) leave the plan; the other errands stay
+inline void DropAuctionOffers(std::vector<ErrandOffer>& offers)
+{
+    std::erase_if(offers,
+                  [](ErrandOffer const& offer)
+                  {
+                      return offer.Kind == ErrandKind::Auction ||
+                             (offer.Kind == ErrandKind::BankWithdraw && offer.Id == STOCK_WITHDRAW_ID);
+                  });
+}
+
 // A mailbox or banker near a stop is done at that stop (STOP_JOIN_YARDS): its service bit goes onto the nearest stop
 // within that distance, else it stands as a stop of its own. PlanTrip joins an unplaced errand only to a stop whose
 // Services carry the bit, so the snapshot's stops come through here (WB8)

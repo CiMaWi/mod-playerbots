@@ -150,6 +150,9 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     snapshot.AuctionWantedWorth = WantedWorthOf(botAI, bot);
     // NR12b: the banked sale stock's gain draws an auctioneer and the banker before it, only together (PlanTrip)
     snapshot.BankStockWorth = known.bank.stockGain;
+    // noauction (AH20): no auctioneer stop joins the plan, nor the banker the banked stock would draw
+    if (!TestConstraints::AuctionStopsOffered(botAI->testConstraints))
+        snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.BankStockWorth = 0;
 
     bool const mail = snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper;
     bool const bank = snapshot.BankDueCount || snapshot.BankDepositSlots || snapshot.BankStockWorth;
@@ -652,6 +655,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                                  (offer.Kind == WorldTravel::ErrandKind::Shop &&
                                   offer.Id == Planner::StockBit(Planner::UpkeepStock::Tool));
                       });
+    if (!TestConstraints::AuctionStopsOffered(botAI->testConstraints))
+        WorldTravel::DropAuctionOffers(offers);
     // A sick bot's trip (NR3, NR.4) starts no fight and keeps to the safe area it stands in: the tame and the stable's
     // swap are left out, and so is every stop its walk would leave that area for
     if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))

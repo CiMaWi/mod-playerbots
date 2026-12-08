@@ -164,11 +164,12 @@ WornSlots SlotsFor(Player const* bot, ItemTemplate const* proto, uint32 level)
     }
 }
 
-// Auction house WA3a: what the item usage may sell at the auction house (its ITEM_USAGE_AH precondition but the
-// soulbound test), demand's consumables apart: the bag items auction stock (AuctionStock) may hold
+// Auction house WA3a: what the item usage may sell at the auction house (AuctionRules::MayBeStock, the soulbound test
+// apart), demand's consumables apart: the bag items auction stock (AuctionStock) may hold
 bool MaybeAuctionStock(ItemTemplate const* proto)
 {
-    return proto->SellPrice > 0 && proto->Quality >= ITEM_QUALITY_NORMAL && proto->Bonding != BIND_WHEN_PICKED_UP &&
+    return AuctionRules::MayBeStock(proto->Class, proto->Quality, proto->InventoryType, proto->SellPrice,
+                                    proto->Bonding) &&
            proto->Class != ITEM_CLASS_CONSUMABLE;
 }
 

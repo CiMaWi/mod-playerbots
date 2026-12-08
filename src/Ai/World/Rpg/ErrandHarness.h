@@ -972,6 +972,19 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     Add(checks, "auction: no stock, or a bot the bank rule does not govern, makes no auction offer", !offered,
         offered ? "an auction offer" : "none");
 
+    // noauction (AH20): the same stock and auctioneer, the auction offers dropped as the errand start does for a bot
+    // carrying the constraint: no stop with an auction; without it the stop is there
+    std::vector<ErrandOffer> held = CollectOffers(stock, TripProviders());
+    DropAuctionOffers(held);
+    TripPlan const heldPlan = PlanTrip(Request(stock), stock.Stops, held);
+    bool heldAuction = false;
+    for (TripStop const& stop : heldPlan.Stops)
+        heldAuction = heldAuction || HasErrand(stop, ErrandKind::Auction);
+    Add(checks, "auction: a bot with noauction plans no auctioneer stop where one is otherwise planned",
+        !heldAuction && heldPlan.Stops.empty() && heldPlan.Refused.empty() &&
+            HasErrand(stockPlan.Stops[0], ErrandKind::Auction),
+        Describe(heldPlan));
+
     // Buying (WA4b): wanted lines alone earn the trip, and a stop's worth is what it sells and buys together
     ErrandSnapshot wanted = stock;
     wanted.AuctionStockWorth = 0;

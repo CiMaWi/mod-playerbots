@@ -188,10 +188,16 @@ void RecordMicros(char const* name, uint64 micros)
 Market::View MarketView()
 {
     return {AuctionIndex::Current(), AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL),
-            sPlayerbotAIConfig.Auction, [](std::uint32_t item)
+            sPlayerbotAIConfig.Auction,
+            [](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto ? proto->GetMaxStackSize() : 1u;
+            },
+            [](std::uint32_t item)
+            {
+                ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+                return proto && AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType);
             }};
 }
 
