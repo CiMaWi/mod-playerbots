@@ -86,6 +86,7 @@
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
 #include "TestConstraints.h"
+#include "TestOrders.h"
 #include "Timer.h"
 #include "Trainer.h"
 #include "Transport.h"
@@ -939,6 +940,12 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         if (trip.legs[i].type == TravelRoute::LegType::Portal ||
             trip.legs[i].type == TravelRoute::LegType::StaticPortal)
             LogPortalDone(bot, *data, i, seen.bot);
+        // `route transport` (PA166b): the trip ends here, as arrived, at the vessel's arrival
+        if (trip.legs[i].type == TravelRoute::LegType::Transport && TravelOrders::EndsAtArrival(bot, data->tripId))
+        {
+            RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+            return true;
+        }
         if (i == legBefore &&
             (trip.legs[i].type == TravelRoute::LegType::Walk || trip.legs[i].type == TravelRoute::LegType::Fly))
             NoteTravelShares(botAI, bot, trip.legs[i].type, seen.nowMs - legStartBefore, seen.nowMs);
