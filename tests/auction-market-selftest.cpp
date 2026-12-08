@@ -2304,6 +2304,37 @@ void CheckProposal()
             ")");
 }
 
+// The way back (AH28): AH10's stopped run (balanced-flush, seed 1, a listing's time a sixth, few visits) lists the
+// material again in its last four days with the way back; control: without it nothing is listed there
+void CheckWayBack()
+{
+    using namespace MarketStates;
+    static constexpr std::uint32_t TRADE_GOODS = 7;  // the item class of the market's material
+    static constexpr std::size_t LAST_FROM = 408;    // AH10's window of a stopped run: hours 408 to 503
+    auto const lastListings = [](bool wayBack)
+    {
+        auto const state = std::find_if(STATE_PRESETS.begin(), STATE_PRESETS.end(),
+                                        [](StatePreset const& row) { return row.name == "balanced-flush"; });
+        Params params = state->params;
+        params.clockRate = 0.1667;
+        params.visitsPerHour = 0.1;
+        params.arm = PROPOSAL;
+        params.arm.imperfect.WayBack = wayBack;
+        Result const result = Sim(StateMarket(params, 1)).Run();
+        CheckClean(result, std::string("way back ") + (wayBack ? "on" : "off"));
+        std::uint64_t listings = 0;
+        for (std::size_t hour = LAST_FROM; hour < result.hours.size(); ++hour)
+            if (auto const kind = result.hours[hour].kinds.find(TRADE_GOODS); kind != result.hours[hour].kinds.end())
+                listings += kind->second.posts + kind->second.relists;
+        return listings;
+    };
+    std::uint64_t const with = lastListings(true);
+    std::uint64_t const without = lastListings(false);
+    Check(with > 0 && without == 0, "way back: the stopped run lists its material in hours 408-503 (" +
+                                        std::to_string(with) + " listings; control: without it " +
+                                        std::to_string(without) + ")");
+}
+
 // Each imperfect actors' switch (AH26 on) reaches the market alone: the proposal's balanced market trades with the
 // switch on, the same seed gives the same run, and in one of the seeds it is another run than without it (a habit of
 // a minority can miss all ten sellers of a seed)
@@ -2700,7 +2731,8 @@ void CheckCrafter(std::string const& repo)
 }
 
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
-               MarketStates::Overrides const& overrides = {}, MarketStates::Arm const& arm = {})
+               MarketStates::Overrides const& overrides = {}, MarketStates::Arm const& arm = {},
+               std::int64_t traceHour = -1)
 {
     auto const preset =
         std::find_if(PRESETS.begin(), PRESETS.end(), [&name](Preset const& row) { return row.name == name; });
@@ -2734,6 +2766,11 @@ void RunPreset(std::string const& repo, std::string const& name, double hours, s
     MarketSim::Market& market = built.market;
     if (hours > 0.0)
         market.hours = hours;
+    if (traceHour >= 0)
+    {
+        market.traceHour = traceHour;
+        market.trace = [](std::string const& line) { std::cout << line << '\n'; };
+    }
     auto const start = std::chrono::steady_clock::now();
     Result const result = Sim(market).Run();
     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -2758,6 +2795,7 @@ int main(int argc, char** argv)
     double hours = 0.0;
     std::uint32_t seed = 1;
     bool print = false;
+    std::int64_t traceHour = -1;
     MarketStates::Overrides overrides;
     MarketStates::Arm arm;
     for (int index = 1; index < argc; ++index)
@@ -2770,6 +2808,8 @@ int main(int argc, char** argv)
             hours = std::stod(argv[++index]);
         else if (arg == "--seed" && valued)
             seed = static_cast<std::uint32_t>(std::stoul(argv[++index]));
+        else if (arg == "--trace-hour" && valued)
+            traceHour = std::stoll(argv[++index]);
         else if (arg == "--print")
             print = true;
         else if (arg == "--rate" && valued)
@@ -2845,6 +2885,7 @@ int main(int argc, char** argv)
         CheckStates();
         CheckProposal();
         CheckImperfectMarket();
+        CheckWayBack();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);
@@ -2863,7 +2904,7 @@ int main(int argc, char** argv)
         RulesReport(MarketStates::PROPOSAL, overrides);
     }
     else
-        RunPreset(repo, preset, hours, seed, print, overrides, arm);
+        RunPreset(repo, preset, hours, seed, print, overrides, arm, traceHour);
     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::cout << "time: " << static_cast<long>(ms) << " ms\n";
     std::cout << "auction-market: " << passed << " passed, " << failed << " failed\n";

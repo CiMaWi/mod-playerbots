@@ -224,6 +224,9 @@ struct Market
     std::vector<Shock> shocks;
     double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
+    // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
+    std::function<void(std::string const&)> trace;
+    std::int64_t traceHour{0};
 };
 
 // A broken model for a negative control: the fault sits in the glue, never in a rule
@@ -592,7 +595,8 @@ private:
         double patience{0.0};
         double thrift{0.0};
         double thoroughness{0.0};
-        std::uint64_t drawId{0};  // the bot in the belief draw's hash: the seed and the bot
+        std::uint64_t drawId{0};                         // the bot in the belief draw's hash: the seed and the bot
+        std::map<std::uint32_t, std::int64_t> lastStep;  // the way back (AH28): by item, its last unsold step
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
         bool Resells() const { return type == BuyerType::Resale || type == BuyerType::Scripted; }
@@ -738,6 +742,7 @@ private:
     {
         ++_result.lotsCome;
         _result.unitsCome += lot.units;
+        Trace(bot, lot, now, "come");
         if (Stock(bot, lot, now))
             bot.stock.push_back(lot);
         else
@@ -928,7 +933,7 @@ private:
             in.shelf = entry ? &entry->offers : &_noOffers;
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
-        in.expiredSteps = memory.expiredSteps;
+        in.expiredSteps = StepsOf(bot, lot.item, now);
         in.quickSale = memory.quickSale;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
@@ -936,6 +941,28 @@ private:
         in.costToMake = lot.costToMake;
         in.beliefFactor = Draw(bot, now, lot.item, AuctionRules::DrawSide::Seller);
         return in;
+    }
+
+    // The unsold steps a bot counts on an item: its memory's, with the way back (AH28) none once they are forgotten
+    std::uint32_t StepsOf(Bot const& bot, std::uint32_t item, std::int64_t now) const
+    {
+        std::uint32_t const steps = bot.memory.Of(item).expiredSteps;
+        if (!_market.config.Imperfect.WayBack || !steps)
+            return steps;
+        auto const last = bot.lastStep.find(item);
+        return last == bot.lastStep.end() ? steps
+                                          : AuctionRules::RememberedSteps(steps, now - last->second, bot.drawId);
+    }
+
+    // Before an unsold step (a hold or an expiry), with the way back: a forgotten item starts again at the first
+    void Step(Bot& bot, std::uint32_t item, std::int64_t now)
+    {
+        if (!_market.config.Imperfect.WayBack)
+            return;
+        if (bot.memory.Of(item).expiredSteps && !StepsOf(bot, item, now))
+            std::erase_if(bot.memory.items,
+                          [item](AuctionMemory::ItemMemory const& kept) { return kept.entry == item; });
+        bot.lastStep[item] = now;
     }
 
     // What the seller's chances (AH27) read of the bot: its traits, its need of gold now and its two memories of the
@@ -975,6 +1002,40 @@ private:
         return AuctionRules::StockWorth(in, _market.config) > in.vendorPayout;
     }
 
+    // AH28's trace line of a lot's decision: the seller's memory, the evidence, the queue rule's view away, what
+    // stock is worth, the terms away and at the auctioneer (kind 0 lists; reason AuctionWords::Reason's order)
+    void Trace(Bot const& bot, Lot const& lot, std::int64_t now, std::string_view where) const
+    {
+        if (!_market.trace || now / HOUR_SECONDS != _market.traceHour)
+            return;
+        auto const terms = [](AuctionRules::AskResult const& ask)
+        {
+            return "kind " + std::to_string(static_cast<int>(ask.kind)) + " reason " +
+                   std::to_string(static_cast<int>(ask.reason)) + " ask " + std::to_string(ask.ask) + " floor " +
+                   std::to_string(ask.floor) + " p " + std::to_string(ask.p) + " hours " + std::to_string(ask.hours) +
+                   " deposit " + std::to_string(ask.deposit) + " start " + std::to_string(ask.startBid) + " expected " +
+                   std::to_string(ask.expected);
+        };
+        AuctionRules::AskInput const away = AskOf(bot, lot, false, now);
+        AuctionRules::QueueView const view = AuctionRules::ViewQueue(away, _market.config);
+        AuctionIndex::ItemEntry const* entry = _snapshot.Find(lot.item);
+        std::string line =
+            "trace | " + std::to_string(static_cast<double>(now) / HOUR_SECONDS) + " | " + std::string(where) +
+            " | bot " + std::to_string(&bot - _bots.data()) + " item " + std::to_string(lot.item) + " class " +
+            std::to_string(away.itemClass) + " units " + std::to_string(lot.units) + " listed " +
+            std::to_string(lot.listed) + " | expired " + std::to_string(away.expiredSteps) + " quick " +
+            std::to_string(away.quickSale) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
+            std::to_string(away.typical.unitPrice) + " reference " + std::to_string(away.reference) + " item " +
+            std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " kind " +
+            std::to_string(away.kindRecord.sales) + "/" + std::to_string(away.kindRecord.hours) + " | rate " +
+            std::to_string(view.rate) + " state " + std::to_string(static_cast<int>(view.state)) + " belief " +
+            std::to_string(view.belief) + " draw " + std::to_string(away.beliefFactor) + " worth " +
+            std::to_string(AuctionRules::StockWorth(away, _market.config)) + " | away " +
+            terms(AuctionRules::Ask(away, _market.config)) + " | there (shelf " +
+            std::to_string(entry ? entry->offers.auctions : 0) + ") " + terms(AskAt(bot, lot, now));
+        _market.trace(line);
+    }
+
     void Vendor(Bot& bot, Lot const& lot, std::int64_t now)
     {
         std::uint32_t const payout =
@@ -999,7 +1060,10 @@ private:
             if (Stock(bot, lot, now))
                 remaining.push_back(lot);
             else
+            {
+                Trace(bot, lot, now, "away");
                 Vendor(bot, lot, now);
+            }
         }
         bot.stock = std::move(remaining);
     }
@@ -1027,6 +1091,8 @@ private:
             if (!lists || bot.money < ask.deposit)
             {
                 ++Tally(now, lot.item).holds[Slot(lists ? AuctionWords::Reason::Budget : ask.reason)];
+                Trace(bot, lot, now, "held");
+                Step(bot, lot.item, now);
                 bot.memory.Held(lot.item);
                 heldEntries.push_back(lot.item);
                 remaining.push_back(lot);
@@ -1099,7 +1165,7 @@ private:
         _result.longestListing = std::max<std::uint64_t>(_result.longestListing, facts.endTime - now);
         facts.houseId = _market.houseId;
         facts.added = now;
-        bool const relist = bot.memory.Of(lot.item).expiredSteps != 0;
+        bool const relist = StepsOf(bot, lot.item, now) != 0;
         bot.money -= ask.deposit;
         if (lot.listed)
             ++_result.secondDeposits;
@@ -1373,6 +1439,7 @@ private:
         _book.Expire(auction.facts, now);
         _book.Remove(id);
         Bot& seller = _bots[auction.seller];
+        Step(seller, auction.facts.item, now);
         seller.memory.Expired(id, auction.facts.item);
         seller.stock.push_back({auction.facts.item, auction.facts.count, auction.listed, auction.costToMake});
         KindTally& tally = Tally(now, auction.facts.item);

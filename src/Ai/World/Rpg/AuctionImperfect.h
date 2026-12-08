@@ -424,6 +424,28 @@ inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConf
         result.startBid = MarginBid(lowest, view.belief, buyout, MarginShare(seller, config));
     return result;
 }
+
+// ---- the way back (AH28, AH.32) ----
+constexpr std::int64_t FORGET_SECONDS_LEAST = 24 * 3600;  // [E] a bot lists an item it gave up on again after a day,
+constexpr std::int64_t FORGET_SECONDS_MOST = 72 * 3600;   // [E] or as late as three, by bot
+
+constexpr std::uint64_t SALT_FORGET = 0x8F51000000000000ull;
+
+// A bot's habit: how long its unsold steps on an item last without a new one
+inline std::int64_t ForgetSeconds(std::uint64_t bot)
+{
+    return FORGET_SECONDS_LEAST +
+           static_cast<std::int64_t>(DrawShare(bot, SALT_FORGET) *
+                                     static_cast<double>(FORGET_SECONDS_MOST - FORGET_SECONDS_LEAST));
+}
+
+// The steps a bot still counts on an item. Past the relist limit it gives every new lot of the item to a vendor, and
+// only its own sale of the item resets the steps, so without forgetting an item all bots gave up on never returns
+// (AH28's trace). The steps are forgotten once the bot's habit's time passed since the last one
+inline std::uint32_t RememberedSteps(std::uint32_t steps, std::int64_t sinceLastStep, std::uint64_t bot)
+{
+    return sinceLastStep >= ForgetSeconds(bot) ? 0 : steps;
+}
 }  // namespace AuctionRules
 
 #endif

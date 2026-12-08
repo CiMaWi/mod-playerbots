@@ -3902,6 +3902,30 @@ void SearchSellerFloor()
           "lengths off the state's are drawn (caught)");
 }
 
+// The way back (AH28): a bot keeps its unsold steps on an item for its habit's time since the last one, between the
+// least and the most, and forgets them after; bots differ in that time. Control: none forgets before the least
+void CheckWayBack()
+{
+    constexpr std::uint64_t BOTS = 200;
+    std::uint64_t kept = 0;
+    std::uint64_t forgotten = 0;
+    std::int64_t shortest = FORGET_SECONDS_MOST;
+    std::int64_t longest = FORGET_SECONDS_LEAST;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        std::int64_t const seconds = ForgetSeconds(bot);
+        shortest = std::min(shortest, seconds);
+        longest = std::max(longest, seconds);
+        kept += RememberedSteps(5, seconds - 1, bot) == 5 && RememberedSteps(5, FORGET_SECONDS_LEAST - 1, bot) == 5;
+        forgotten += RememberedSteps(5, seconds, bot) == 0 && RememberedSteps(5, FORGET_SECONDS_MOST, bot) == 0;
+    }
+    Check(kept == BOTS && forgotten == BOTS,
+          "way back: every bot keeps its steps until its time and forgets them after (control: none before the least)");
+    Check(shortest >= FORGET_SECONDS_LEAST && longest <= FORGET_SECONDS_MOST && shortest < longest,
+          "way back: the time is a habit by bot within its bounds (" + std::to_string(shortest / 3600) + " to " +
+              std::to_string(longest / 3600) + " h)");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -3919,6 +3943,7 @@ int main(int argc, char** argv)
     CheckSellerChances();
     CheckSellerTerms();
     SearchSellerFloor();
+    CheckWayBack();
     SearchPricing();
     SearchChance();
     SearchBuying();
