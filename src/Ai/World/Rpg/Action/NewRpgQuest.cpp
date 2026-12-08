@@ -1363,6 +1363,26 @@ void NewRpgInternal::MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const
                        static_cast<float>(run.order.node), {}, doing->questId);
 }
 
+void NewRpgInternal::MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder const& order)
+{
+    auto* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    if (!doing || !doing->order || !Planner::SameOrder(doing->order->order, order))
+        return;
+    Planner::QuestOrderRun& run = *doing->order;
+    run.order.expected = order.expected;
+    // Only the takes are added: the count already holds every need of the log, and a recount here would take a
+    // quest turned ready since the last tick before NoteOrderCredits names it
+    Player* const bot = botAI->GetBot();
+    std::shared_ptr<Planner::QuestLog::Record const> const record = NewRpgHelpers::OrderRecord(bot, run);
+    std::size_t const counted = run.open.size();
+    Planner::QuestFieldExec::OpenTakes(run.open, run.order,
+                                       [&](uint32 questId) { return Takeable(bot, *record, questId); });
+    // A take new to the order is walked to now: with the log already counted, no count may come to aim at its giver.
+    // Once per take and count, so an order's walks still end; an aim that does not move keeps the arrival
+    if (run.open.size() != counted)
+        AimOrder(bot, *doing);
+}
+
 bool NewRpgInternal::OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order)
 {
     auto const* const doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);

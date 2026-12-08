@@ -957,7 +957,9 @@ struct OrderAtPlan
 
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
 // first order is it (SameOrder: its node, or its cell, and its word), and the walk goes on behind it: a refreshed route
-// never starts the running order again, which would begin its stay anew with every plan. Otherwise the bot's next
+// never starts the running order again, which would begin its stay anew with every plan. It does take that first
+// order's needs (QT46: what has opened at its node since it started, so it does not end done before it; the
+// executor's copy follows, NewRpgInternal::MarkOrderNeeds). Otherwise the bot's next
 // order is the new route's first, and the running order is replaced (the executor ends it by that word), unless it is
 // a working field order (QT29): that one goes on to its own end, which every order has, and the new route waits behind
 // it. The first plan after a quest turned complete is not kept waiting (QT.15: its hand-in at hand is weighed at
@@ -968,6 +970,8 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
     bool const waits = at.working && !at.readyAsked;
+    if (same)
+        goal.running->expected = fresh->orders.front().expected;
     goal.next = same ? 1 : 0;
     goal.replaced = goal.running.has_value() && !same && !waits;
 }

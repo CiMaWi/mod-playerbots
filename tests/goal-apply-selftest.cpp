@@ -669,6 +669,23 @@ void RouteRules()
         TakePlan(goals, RouteOf({refreshed, z}), 2000);
         bool const kept = !goals.route.replaced && goals.route.running && SameOrder(*goals.route.running, x) &&
                           goals.route.running->minutes == x.minutes;
+        auto const carries = [](BotGoals const& held, QuestOrder const& of)
+        {
+            auto const same = [](QuestOrderNeed const& a, QuestOrderNeed const& b)
+            { return a == b && a.credits == b.credits; };
+            return held.route.running &&
+                   std::equal(held.route.running->expected.begin(), held.route.running->expected.end(),
+                              of.expected.begin(), of.expected.end(), same);
+        };
+        BotGoals working;
+        TakePlan(working, RouteOf({x, y}), 1000);
+        BeginRun(working, routeKey, LOG0);
+        AdvanceRoute(working, anyOpen, {});
+        TakePlan(working, RouteOf({z}), 2000, {.working = true});
+        Check(kept && carries(goals, refreshed) && goals.route.running->walkMinutes == x.walkMinutes &&
+                  KeptBy(goals) == OrderKept::First && KeptBy(working) == OrderKept::Working && carries(working, x),
+              "kept: a running order the new route begins with takes that plan's needs, its stay as it was; one kept "
+              "only because it is working keeps its own (mutant: the needs of the plan that started it stay)");
         EndOrder(goals, QuestOrderEnd::Time, LOG0, 3000, BLOCK_MS);
         bool const walksOn = sameAs(AdvanceRoute(goals, anyOpen, {}), z);
         Check(runs && kept && walksOn,
