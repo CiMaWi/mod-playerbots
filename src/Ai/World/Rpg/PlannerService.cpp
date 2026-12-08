@@ -1040,6 +1040,18 @@ struct FirstRefusal
 };
 
 // The plan's best option that can start; a plan starts at most one new goal
+// Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
+// or for a ranked Join that did not start with Goals::UntakenWord's. A ranked Join waits while the plan is still to be
+// applied (waitForApply: the idle step applies it after TakeGoals; answered there it could not start)
+void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked, bool waitForApply)
+{
+    for (Goals::OfferAnswer const& offer : ranked.offerAnswers)
+        if (!(waitForApply && offer.reason.empty()) && !Answered(botAI->planner, offer.asker, offer.serial))
+            SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
+                       offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
+                       offer.worth);
+}
+
 bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                char const* word = WorldLog::STATUS_REASON_OTHER, FirstRefusal* first = nullptr)
 {
@@ -1057,7 +1069,10 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         GoalApply::StartResult const result =
             StartOption(botAI, bot, goals, ranked.options[i], i, now, log, tests, word);
         if (result == GoalApply::StartResult::Started)
+        {
+            DeclineOffers(botAI, bot, ranked, false);
             return true;
+        }
         if (!first)
             continue;
         if (!i)
@@ -1067,6 +1082,7 @@ bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint
         }
         first->stalled = first->stalled || result == GoalApply::StartResult::Stalled;
     }
+    DeclineOffers(botAI, bot, ranked, false);
     return false;
 }
 
@@ -1235,13 +1251,10 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     }
     ConsiderSwitch(botAI, bot, goals, now, TestsOf(bot, workable));
     // Assembly's offers (groups and guilds WS12c): a take started its Join goal above; every other offer the plan
-    // answered is declined now, with the plan's reason, or for a ranked Join it did not start Goals::UntakenWord's. A
-    // bot in a status the plan does not break answers so too: late is declined
-    for (Goals::OfferAnswer const& offer : ranked.offerAnswers)
-        if (!Answered(botAI->planner, offer.asker, offer.serial))
-            SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
-                       offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
-                       offer.worth);
+    // answered is declined now (DeclineOffers). A bot in a status the plan does not break answers so too: late is
+    // declined. An idle bot's unused plan is applied by the idle step next (ApplyPlan), which takes or declines its
+    // ranked Joins then (lab11 run 2: declined here, each Join's start was refused there as already answered)
+    DeclineOffers(botAI, bot, ranked, !goals.planUsed && botAI->rpgInfo.GetStatus() == RPG_IDLE);
     Publish(bot, goals);
 }
 
