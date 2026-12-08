@@ -63,6 +63,7 @@
 #include "UpkeepRules.h"
 #include "Util.h"
 #include "WaypointMgr.h"
+#include "WaypointMovementGenerator.h"
 #include "World.h"
 #include "WorldLog.h"
 #include "WorldSession.h"
@@ -156,6 +157,35 @@ Motion MotionOf(Unit const* unit, bool byGenerator, MovementGeneratorType genera
         default:
             return Motion::Other;
     }
+}
+
+// AW50 (INTERFACE.md §3.2): a creature on a waypoint path counts along its route ahead. The engine's route (the
+// path of its waypoint generator, read as known danger reads it, AW.17): the node it walks to now and the ones after
+// it in order, up to PATH_AHEAD_SECONDS at the spline's speed, or its walk speed while it waits at a node. No route for
+// a path the waypoint store does not hold or whose last reached node names another path (a script's own path)
+void RouteAhead(Creature* creature, Movement::MoveSpline const* spline, AwarenessRules::Seen& seen)
+{
+    auto* generator = dynamic_cast<WaypointMovementGenerator<Creature>*>(creature->GetMotionMaster()->top());
+    WaypointPath const* path = generator ? sWaypointMgr->GetPath(creature->GetWaypointPath()) : nullptr;
+    if (!path || path->Nodes.empty() || generator->GetCurrentNode() >= path->Nodes.size())
+        return;
+    std::uint32_t const reachedPath = creature->GetCurrentWaypointInfo().second;
+    if (reachedPath && reachedPath != path->Id)
+        return;
+    bool const moving = spline && spline->Initialized() && !spline->Finalized();
+    float const speed = moving ? spline->Velocity() : creature->GetSpeed(MOVE_WALK);
+    // One node more than the points kept: the node walked to may be the creature's place
+    constexpr std::size_t NODES = AwarenessRules::PATH_AHEAD_POINTS + 1;
+    float xs[NODES];
+    float ys[NODES];
+    std::size_t const count = std::min(NODES, path->Nodes.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        WaypointNode const& node = path->Nodes[(generator->GetCurrentNode() + i) % path->Nodes.size()];
+        xs[i] = node.X;
+        ys[i] = node.Y;
+    }
+    AwarenessRules::SetRouteAhead(seen, xs, ys, count, AwarenessRules::PATH_AHEAD_SECONDS * speed);
 }
 
 // The one grid visit: creatures, pets and players in one pass, both sides
@@ -297,6 +327,7 @@ struct Worker
                     seen.moveY = dy / yards * spline->Velocity();
                 }
             }
+            RouteAhead(creature, spline, seen);
         }
         seen.fightsGuid = victim ? victim->GetGUID().GetRawValue() : 0;
         seen.taggedByOther = creature && creature->hasLootRecipient() && !creature->isTappedBy(bot);
@@ -410,15 +441,35 @@ std::vector<std::string> Listing(Player* bot, Store const& store)
     {
         Seen const& unit = picture.units[i];
         ++sides[SideIndex(unit.side)];
+        // AW50a: a creature on a path, as the engine moves it now: its motion, spline and waypoint node (paused at
+        // a node or turning; the listing only, not the picture)
+        std::string motion;
+        if (unit.busy == AwarenessRules::Busy::OnPath)
+            if (Creature const* creature = ObjectAccessor::GetCreature(*bot, ObjectGuid(unit.guid)))
+            {
+                Movement::MoveSpline const& spline = *creature->movespline;
+                motion = Acore::StringFormat(
+                    " | motion {} node {} spline {}",
+                    int(creature->GetMotionMaster()->GetCurrentMovementGeneratorType()),
+                    creature->GetCurrentWaypointID(),
+                    spline.Finalized()
+                        ? std::string("done")
+                        : Acore::StringFormat("to {:.1f} {:.1f} left {} ms", spline.FinalDestination().x,
+                                              spline.FinalDestination().y, spline.Duration() - spline.timePassed()));
+            }
         lines.push_back(Acore::StringFormat(
-            "AW unit {} {} | {} {} | {} | d{:+} {} | hp {:.0f}% | {:.1f} yd | reach {:.1f} | {} -> {} | {}{}", i,
+            "AW unit {} {} | {} {} | {} | d{:+} {} | hp {:.0f}% | {:.1f} yd | reach {:.1f} | {} -> {} | {}{}{}{}", i,
             NameOf(bot, unit), AwarenessRules::Word(unit.side), AwarenessRules::Word(unit.kind),
             AwarenessRules::Word(unit.type), int(unit.levelDiff), AwarenessRules::Word(unit.rank), unit.healthPct,
             AwarenessRules::DistanceToDisc(unit, self.x, self.y), unit.reachYards, AwarenessRules::Word(unit.busy),
             Whom(unit), unit.inSight ? "sight" : "no sight",
             unit.moveX != 0.0f || unit.moveY != 0.0f
                 ? Acore::StringFormat(" | move {:.2f} {:.2f} at {:.1f} {:.1f}", unit.moveX, unit.moveY, unit.x, unit.y)
-                : std::string()));
+                : std::string(),
+            unit.aheadCount ? Acore::StringFormat(" | ahead {} to {:.1f} {:.1f}", unit.aheadCount,
+                                                  unit.aheadX[unit.aheadCount - 1], unit.aheadY[unit.aheadCount - 1])
+                            : std::string(),
+            motion));
     }
     lines.push_back(Acore::StringFormat("AW look done: {} units {} enemies {} allies {} neither {}", name,
                                         picture.count, sides[SideIndex(Side::Enemy)], sides[SideIndex(Side::Ally)],
@@ -929,8 +980,9 @@ AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& cent
 }
 
 // A test's point taken from a unit's place at the command (AW7b: a walking creature moves on between two console
-// lines): `here`, a creature's `home`, or yards `ahead` or `behind` (the unit's facing), `toward` or `away` (from the
-// bot); the unit is `self` or a creature of the picture (PickTarget's words). The point's z is the ground there
+// lines): `here`, a creature's `home`, or yards `ahead` or `behind` (the unit's facing; `ahead` along a path creature's
+// route), `toward` or `away` (from the bot); the unit is `self` or a creature of the picture (PickTarget's words).
+// The point's z is the ground there
 static Optional<Position> PointFrom(PlayerbotAI* botAI, Player* bot, std::vector<std::string_view> const& words,
                                     std::string& said)
 {
@@ -969,8 +1021,37 @@ static Optional<Position> PointFrom(PlayerbotAI* botAI, Player* bot, std::vector
             angle = unit->GetAbsoluteAngle(bot->GetPositionX(), bot->GetPositionY());
         else if (how == "away")
             angle = unit->GetAbsoluteAngle(bot->GetPositionX(), bot->GetPositionY()) + static_cast<float>(M_PI);
-        x += *yards * std::cos(angle);
-        y += *yards * std::sin(angle);
+        // AW50: `ahead` of a creature on its waypoint path follows its route ahead (RouteAhead) and past the route's
+        // end along its last leg: its facing leaves the path where the path turns (a patrol that walks back)
+        AwarenessRules::Seen route;
+        route.x = x;
+        route.y = y;
+        Creature* creature = unit->ToCreature();
+        if (how == "ahead" && creature &&
+            creature->GetMotionMaster()->GetCurrentMovementGeneratorType() == WAYPOINT_MOTION_TYPE)
+            RouteAhead(creature, creature->movespline, route);
+        float left = *yards;
+        float fromX = x;
+        float fromY = y;
+        for (std::size_t i = 0; i < route.aheadCount && left > 0.0f; ++i)
+        {
+            float const step = AwarenessRules::PlanarDistance(fromX, fromY, route.aheadX[i], route.aheadY[i]);
+            float const part = step > 0.0f ? std::min(1.0f, left / step) : 1.0f;
+            angle = std::atan2(route.aheadY[i] - fromY, route.aheadX[i] - fromX);
+            x = fromX + part * (route.aheadX[i] - fromX);
+            y = fromY + part * (route.aheadY[i] - fromY);
+            left -= step;
+            fromX = route.aheadX[i];
+            fromY = route.aheadY[i];
+        }
+        if (left > 0.0f)
+        {
+            x += left * std::cos(angle);
+            y += left * std::sin(angle);
+        }
+        if (route.aheadCount)
+            said = Acore::StringFormat(" along its route, {:.1f} yd straight",
+                                       AwarenessRules::PlanarDistance(route.x, route.y, x, y));
         float const ground = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, z + AwarenessRules::WALK_Z_YARDS, true,
                                                       2.0f * AwarenessRules::WALK_Z_YARDS);
         if (ground > INVALID_HEIGHT)
@@ -978,8 +1059,8 @@ static Optional<Position> PointFrom(PlayerbotAI* botAI, Player* bot, std::vector
     }
     else
         return {};
-    said = Acore::StringFormat("from {} guid {} {}{} ({}), ", unit->GetName(), unit->GetGUID().GetCounter(), how,
-                               yards ? Acore::StringFormat(" {:.1f}", *yards) : std::string(),
+    said = Acore::StringFormat("from {} guid {} {}{}{} ({}), ", unit->GetName(), unit->GetGUID().GetCounter(), how,
+                               yards ? Acore::StringFormat(" {:.1f}", *yards) : std::string(), said,
                                unit->isMoving() ? "moving" : "still");
     return Position(x, y, z);
 }
@@ -1890,12 +1971,19 @@ constexpr std::size_t LEAVE_NODES = 256;
 DeadMemo const& AskAndKeep(DeadMemo& memo)
 {
     memo.last = AwarenessRules::NextOfDead(memo.facts);
-    if (AwarenessRules::ChoosesHealer(memo.last) && !memo.healerChosen)
+    // AW50: the bound's steps taken where no way was left stay the death's (a teleport moves the ghost to a grave
+    // whose ground no longer closes the way)
+    memo.boundTaken = memo.boundTaken || memo.last.reason == AwarenessRules::DeadReason::NoWay ||
+                      AwarenessRules::NoWayLeft(memo.facts);
+    memo.facts.boundTaken = memo.boundTaken;
+    if (AwarenessRules::ChoosesHealer(memo.last) && !memo.healerChosen && !memo.boundTaken)
     {
         memo.healerChosen = true;
         memo.healerReason = memo.last.reason;
     }
     memo.lastMs = std::max<std::uint32_t>(getMSTime(), 1);
+    // AW50a: the walked yards count from the first wait (the step's row is written in the same tick)
+    memo.waited = memo.waited || memo.last.act == AwarenessRules::DeadAct::Wait;
     // AW33b: a step that does not walk ends the walk's window, unless the walk stalled
     if (!AwarenessRules::WalkOfDead(memo.last.act))
         memo.walk = AwarenessRules::WatchPause(memo.walk, memo.lastMs);
@@ -1920,11 +2008,14 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     }
     AwarenessRules::DeadFacts& facts = memo.facts;
     facts = AwarenessRules::DeadFacts{};
+    memo.gate = AwarenessRules::WalkGate::None;
     facts.inBattleground = bot->InBattleground();
     facts.released = bot->HasPlayerFlag(PLAYER_FLAGS_GHOST);
     facts.ownedByPlayer = botAI->HasGameClientMaster();
     facts.corpseHere = corpse != nullptr;
     facts.healerChosen = memo.healerChosen;
+    facts.boundTaken = memo.boundTaken;
+    facts.lookedAround = memo.lookedAround;
     facts.graveWithoutHealer = memo.graveWithoutHealer;
     facts.deathsInRow = std::max<std::uint32_t>(1, store.row);
     // The grave's facts stay at their defaults here (known, not at it): they decide only which step of the healer's
@@ -1976,10 +2067,25 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
     if (facts.released && facts.corpseYards <= AwarenessRules::GHOST_LOOK_YARDS)
     {
         facts.own = JudgePoint(botAI, *bot);
-        facts.best = FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
-        facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
-        memo.unclearStartMs = AwarenessRules::UnclearStart(memo.unclearStartMs, facts.best, nowMs);
+        AwarenessRules::SafePoint const searched =
+            FindSafePoint(botAI, *corpse, AwarenessRules::RISE_YARDS - AwarenessRules::ARRIVE_YARDS);
+        // AW50, Addendum 3: the wait as the clock stands before this look
+        bool const afterWait = memo.unclearStartMs &&
+                               getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 >= AwarenessRules::UNCLEAR_WAIT_SECONDS;
+        bool const closedRise = AwarenessRules::ClosedRise(facts);
+        // AW50: line 8 looks from the corpse once a death; the bot keeps that it looked, not what it saw
+        memo.lookedAround = AwarenessRules::LooksAround(memo.lookedAround, searched, facts.corpseYards);
+        facts.lookedAround = memo.lookedAround;
+        // AW50: the point the ghost waits at is kept for the death and judged again at each look; the search's winner
+        // replaces it only as MovesOn allows. Addendum 3: the clock reads that point, the one lines 7 and 8 read
+        if (memo.point.found)
+            memo.point.answer = JudgePoint(botAI, Position(memo.point.x, memo.point.y, memo.point.z));
+        memo.point = AwarenessRules::KeepPoint(memo.point, memo.pointMs, searched, nowMs, afterWait, closedRise);
+        memo.unclearStartMs = AwarenessRules::UnclearStart(memo.unclearStartMs, memo.point, nowMs);
         facts.unclearSeconds = memo.unclearStartMs ? getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 : 0;
+        facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, closedRise);
+        facts.best = memo.point;
+        facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
     }
     return AskAndKeep(memo);
 }
@@ -1987,10 +2093,37 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
 DeadMemo const& NextOfDeadWalkFailed(PlayerbotAI* botAI)
 {
     DeadMemo& memo = OwnStore(botAI).dead;
-    memo.facts.corpseWalkFailed = true;
+    // AW50, Addendum 3: line 8's walk to look from the corpse that cannot go on is the look; any other walk has failed
+    memo.facts = AwarenessRules::AfterWalkFailed(memo.facts, memo.last);
+    memo.lookedAround = memo.lookedAround || memo.facts.lookedAround;
     memo.facts.healerChosen = memo.healerChosen;
     memo.facts.graveWithoutHealer = memo.graveWithoutHealer;
     return AskAndKeep(memo);
+}
+
+WalkStart NoteWalkOrder(PlayerbotAI* botAI, bool stepChanged, float x, float y, float yards)
+{
+    DeadMemo& memo = OwnStore(botAI).dead;
+    if (!AwarenessRules::WalkStartDue(stepChanged || !(memo.walkStep == memo.last), memo.walkStarted, memo.walkX,
+                                      memo.walkY, x, y))
+        return {false, memo.walked};
+    memo.walkStep = memo.last;
+    memo.walkStarted = true;
+    memo.walkX = x;
+    memo.walkY = y;
+    if (memo.waited)
+        memo.walked += yards;
+    return {true, memo.walked};
+}
+
+void NoteWalkRefused(PlayerbotAI* botAI, AwarenessRules::WalkGate gate, float x, float y, float z)
+{
+    DeadMemo& memo = OwnStore(botAI).dead;
+    memo.gate = gate;
+    memo.lastGate = gate;
+    memo.gateX = x;
+    memo.gateY = y;
+    memo.gateZ = z;
 }
 
 bool WalkStalled(PlayerbotAI* botAI, AwarenessRules::WalkKind kind, float x, float y)
@@ -2073,7 +2206,8 @@ GraveyardStruct const* GraveOf(PlayerbotAI* botAI)
     Player* bot = botAI->GetBot();
     GraveyardStruct const* game = sGraveyard->GetClosestGraveyard(bot, bot->GetTeamId());
     DeadMemo& memo = OwnStore(botAI).dead;
-    if (memo.facts.ghostSeconds < AwarenessRules::GHOST_BOUND_SECONDS)
+    // AW50: the bound's grave also for the bound's steps taken before it where no way was left
+    if (memo.facts.ghostSeconds < AwarenessRules::GHOST_BOUND_SECONDS && !memo.boundTaken)
         return game;
     if (!memo.boundGraveChosen)
     {

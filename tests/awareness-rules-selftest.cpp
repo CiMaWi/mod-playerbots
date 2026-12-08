@@ -1507,6 +1507,23 @@ std::uint32_t CreatureStrength(Rank rank, int levelDiff, float healthPct = 100.0
 
 constexpr std::size_t ENEMY = static_cast<std::size_t>(Side::Enemy);
 
+// AW50: a route ahead of `count` points, legs of 1 to 15 yd in any direction from the unit's place
+void RandomRoute(Generator& generator, Seen& unit, std::size_t count)
+{
+    float x = unit.x;
+    float y = unit.y;
+    unit.aheadCount = static_cast<std::uint8_t>(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        float const angle = generator.Range(0.0f, 6.2831853f);
+        float const yards = generator.Range(1.0f, 15.0f);
+        x += yards * std::cos(angle);
+        y += yards * std::sin(angle);
+        unit.aheadX[i] = x;
+        unit.aheadY[i] = y;
+    }
+}
+
 // A unit of a generated picture: an enemy creature in any busy state, 5 levels below to 8 above, any rank, reach 0
 // (one in eight) or 5 to 45, an estimate radius of 0 to 20 (half of them 0), a home up to 30 yd from its place, and
 // on a path half of them with a velocity of up to 4 yd/s per axis
@@ -1530,6 +1547,9 @@ Seen RandomEnemy(Generator& generator, std::uint64_t guid)
         unit.moveX = generator.Range(-4.0f, 4.0f);
         unit.moveY = generator.Range(-4.0f, 4.0f);
     }
+    // AW50: a route ahead for a third of the creatures on a path
+    if (unit.busy == Busy::OnPath && generator.Next() % 3 == 0)
+        RandomRoute(generator, unit, 1 + generator.Next() % PATH_AHEAD_POINTS);
     return unit;
 }
 
@@ -1576,6 +1596,24 @@ double ReferenceOver(Seen const& unit, double x, double y)
     {
         gx = unit.homeX;
         gy = unit.homeY;
+    }
+    else if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
+    {
+        // AW50: the nearest point of the route ahead, leg by leg
+        double best = 1e30;
+        double ax = unit.x;
+        double ay = unit.y;
+        for (std::size_t i = 0; i < unit.aheadCount; ++i)
+        {
+            double const dx = double(unit.aheadX[i]) - ax;
+            double const dy = double(unit.aheadY[i]) - ay;
+            double const lengthSq = dx * dx + dy * dy;
+            double const t = lengthSq > 0.0 ? std::clamp(((x - ax) * dx + (y - ay) * dy) / lengthSq, 0.0, 1.0) : 0.0;
+            best = std::min(best, std::hypot(x - (ax + t * dx), y - (ay + t * dy)));
+            ax = unit.aheadX[i];
+            ay = unit.aheadY[i];
+        }
+        return std::max(0.0, best - unit.estimateRadius) - unit.reachYards;
     }
     else if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
     {
@@ -1629,6 +1667,26 @@ void TestPointFixed()
           "point: the same place beside an idle creature is clear");
     Check(JudgePoint(Pictured({path}), -14.0f, 30.0f).clear, "point: 14 yd behind a path creature is clear");
     Check(!JudgePoint(Pictured({path}), -5.0f, 30.0f).clear, "point: 5 yd behind it, inside its reach, is reached");
+
+    // AW50: a patroller waiting at a node at 0 30 (velocity 0) whose route turns to 0 50, then 20 50: counted along it
+    Seen paused = WithBusy(Hostile(303, 0.0f, 30.0f), Busy::OnPath);
+    paused.reachYards = 10.0f;
+    float const nodeX[] = {0.0f, 0.0f, 20.0f, 20.0f};
+    float const nodeY[] = {30.0f, 50.0f, 50.0f, 90.0f};
+    SetRouteAhead(paused, nodeX, nodeY, 4, 30.0f);
+    Check(paused.aheadCount == 2 && paused.aheadX[0] == 0.0f && paused.aheadY[0] == 50.0f &&
+              paused.aheadX[1] == 10.0f && paused.aheadY[1] == 50.0f,
+          "route: the node at its place skipped, cut at 30 yd halfway along the second leg");
+    Check(!JudgePoint(Pictured({paused}), 15.0f, 58.0f).clear,
+          "point: beside a paused patroller's route ahead is reached (AW46 cause E)");
+    Check(JudgePoint(Pictured({WithBusy(paused, Busy::Idle)}), 15.0f, 58.0f).clear,
+          "point: the same place beside it idle is clear");
+    Check(JudgePoint(Pictured({paused}), 22.0f, 62.0f).clear, "point: past the cut of its route is clear");
+    SetRouteAhead(paused, nodeX, nodeY, 4, 200.0f);
+    Check(paused.aheadCount == PATH_AHEAD_POINTS && paused.aheadY[2] == 90.0f,
+          "route: at most PATH_AHEAD_POINTS points");
+    SetRouteAhead(paused, nodeX, nodeY, 4, 0.0f);
+    Check(paused.aheadCount == 0, "route: no yards, no route");
 
     // Not counted: an ally, a player, a pet, the side neither, a dead creature
     Seen ally = idle;
@@ -1906,6 +1964,7 @@ void TestPointGenerated()
         unit.busy = Busy::OnPath;
         unit.moveX = 0.0f;
         unit.moveY = 0.0f;
+        unit.aheadCount = 0;  // AW50: with no route ahead and velocity 0 it answers as idle
         PointAnswer const onPath = c.Judge();
         unit.busy = Busy::Idle;
         bad += !(c.Judge() == onPath);
@@ -1918,6 +1977,7 @@ void TestPointGenerated()
     {
         Seen unit = RandomEnemy(generator, guid++);
         unit.busy = Busy::OnPath;
+        unit.aheadCount = 0;
         unit.reachYards = generator.Range(5.0f, 45.0f);
         float const angle = generator.Range(0.0f, 6.2831853f);
         float const speed = generator.Range(0.1f, 10.0f);
@@ -1931,6 +1991,55 @@ void TestPointGenerated()
         bad += OverOf(unit, x, y) <= POINT_MARGIN_YARDS || !JudgePoint(Pictured({unit}), x, y).clear;
     }
     Report("point-path-passed", INVARIANT_CASES, bad, seed);
+
+    // AW50 (§3.2 restated): one more point on the same route ahead never turns reached into clear, never raises the
+    // clearance and never lowers the count
+    cases = 0;
+    bad = 0;
+    while (cases < INVARIANT_CASES)
+    {
+        PointCase c = RandomPointCase(generator, guid);
+        if (c.units.empty())
+            continue;
+        ++cases;
+        Seen& unit = c.units[generator.Next() % c.units.size()];
+        unit.busy = Busy::OnPath;
+        RandomRoute(generator, unit, PATH_AHEAD_POINTS);
+        unit.aheadCount = static_cast<std::uint8_t>(1 + generator.Next() % (PATH_AHEAD_POINTS - 1));
+        PointAnswer const before = c.Judge();
+        ++unit.aheadCount;
+        bad += !NoSafer(before, c.Judge());
+    }
+    Report("point-longer-route", cases, bad, seed);
+
+    // AW50: a point the creature has passed is not reached by it: a route whose every leg goes forward (within 80
+    // degrees of its first), a point more than its estimate, reach and margin behind its place along that first leg
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Seen unit = RandomEnemy(generator, guid++);
+        unit.busy = Busy::OnPath;
+        unit.reachYards = generator.Range(5.0f, 45.0f);
+        float const heading = generator.Range(0.0f, 6.2831853f);
+        unit.aheadCount = static_cast<std::uint8_t>(1 + generator.Next() % PATH_AHEAD_POINTS);
+        float px = unit.x;
+        float py = unit.y;
+        for (std::size_t k = 0; k < unit.aheadCount; ++k)
+        {
+            float const turn = k == 0 ? 0.0f : generator.Range(-1.396f, 1.396f);
+            float const yards = generator.Range(1.0f, 15.0f);
+            px += yards * std::cos(heading + turn);
+            py += yards * std::sin(heading + turn);
+            unit.aheadX[k] = px;
+            unit.aheadY[k] = py;
+        }
+        float const back = unit.estimateRadius + unit.reachYards + POINT_MARGIN_YARDS + generator.Range(0.01f, 30.0f);
+        float const side = generator.Range(-60.0f, 60.0f);
+        float const x = unit.x - back * std::cos(heading) - side * std::sin(heading);
+        float const y = unit.y - back * std::sin(heading) + side * std::cos(heading);
+        bad += OverOf(unit, x, y) <= POINT_MARGIN_YARDS || !JudgePoint(Pictured({unit}), x, y).clear;
+    }
+    Report("point-route-passed", INVARIANT_CASES, bad, seed);
 
     // The answer's fields agree with each other and with the test's own reckoning of every unit
     bad = 0;
@@ -2091,11 +2200,11 @@ SearchCase RandomSearch(Generator& generator, std::uint64_t& guid)
     return c;
 }
 
-// The test's own ordering of the candidates: clear by the capped clearance, else the least reached; then nearer,
-// then the lower index. -1 when no candidate is in view and walkable
+// The test's own ordering of the candidates: clear by the capped clearance, else the least reached (AW50, Addendum 3:
+// the lower weight first); then nearer, then the lower index. -1 when no candidate is in view and walkable
 int ReferenceWinner(SearchCase const& c)
 {
-    using Key = std::tuple<int, float, int, float, float, std::size_t>;
+    using Key = std::tuple<int, float, float, int, float, float, std::size_t>;
     Picture const picture = Pictured(c.units, c.leftOut);
     int best = -1;
     Key bestKey{};
@@ -2105,10 +2214,14 @@ int ReferenceWinner(SearchCase const& c)
         if (!answer.inView || !c.truth[i])
             continue;
         float const yards = PlanarDistance(c.fromX, c.fromY, c.spots[i].x, c.spots[i].y);
-        Key const key =
-            answer.clear
-                ? Key{0, -std::min(answer.clearance, COMFORT_YARDS), 0, 0.0f, yards, i}
-                : Key{1, static_cast<float>(answer.reaching), answer.topLevelDiff, -answer.clearance, yards, i};
+        Key const key = answer.clear ? Key{0, -std::min(answer.clearance, COMFORT_YARDS), 0.0f, 0, 0.0f, yards, i}
+                                     : Key{1,
+                                           static_cast<float>(answer.weight),
+                                           static_cast<float>(answer.reaching),
+                                           answer.topLevelDiff,
+                                           -answer.clearance,
+                                           yards,
+                                           i};
         if (best < 0 || key < bestKey)
         {
             best = static_cast<int>(i);
@@ -2486,7 +2599,12 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::Leader), "dead 5: not yet beside it: walk to the leader");
     facts.atLeader = true;
     facts.reclaimHere = false;
+    facts.atBest = false;
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::Leader), "dead 5: beside it out of the reclaim's reach: walk");
+    facts.atBest = true;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoPath),
+          "dead 5: at its kept point out of the reclaim's reach: a failed walk first (AW50e)");
+    facts.atBest = false;
     facts.reclaimHere = true;
     facts.leaderDown = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::LeaderDown), "dead 5: the real leader lies dead near: wait");
@@ -2507,14 +2625,23 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: little room, not at the best: walk on");
     facts.atBest = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 7: little room at the best: rise");
+    // AW50 (after AW50e): at the point the point's answer, not the own place's
     facts.own.inView = false;
-    Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: its place not in view: walk");
-    facts.own.inView = true;
+    Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 7: at the point its own place not in view: rise");
     facts.own = OneTakeable();
-    Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: its place reached: walk to the clear point");
+    Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 7: at the point its own place reached: rise");
+    facts.atBest = false;
+    Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: its place reached off the point: walk to it");
     facts = QuietGhost();
     facts.reclaimHere = false;
+    facts.atBest = false;
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: out of the reclaim's reach: walk");
+    facts.atBest = true;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoPath),
+          "dead 7: at the point out of the reclaim's reach: a failed walk, the healer (AW50e)");
+    facts.graveWithoutHealer = true;
+    Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay),
+          "dead 7: at the point out of the reclaim's reach, closed: the bound's step (Addendum 3; AW50e waited)");
     facts = QuietGhost();
     facts.leaderDown = true;
     Check(Is(facts, DeadAct::Wait, DeadReason::LeaderDown), "dead 7: the real leader lies dead near: wait");
@@ -2530,6 +2657,15 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::WalkCorpse, DeadReason::NoClearPoint), "dead 8: candidates unseen: walk to the corpse");
     facts.corpseYards = ARRIVE_YARDS;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8: unseen from the corpse: they count as reached");
+    facts.corpseYards = ARRIVE_YARDS + 1.0f;
+    facts.lookedAround = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint),
+          "dead 8: unseen after the look around: they count as reached, no walk to the corpse (AW50)");
+    Check(!LooksAround(false, facts.best, ARRIVE_YARDS + 1.0f) && LooksAround(false, facts.best, ARRIVE_YARDS) &&
+              LooksAround(true, facts.best, ARRIVE_YARDS + 1.0f),
+          "dead 8: the look around: made at the corpse, kept once made");
+    facts.best.unseen = 0;
+    Check(LooksAround(false, facts.best, ARRIVE_YARDS + 1.0f), "dead 8: the look around: every candidate in view");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS - 1;
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 8: during the wait at the best: wait");
@@ -2544,15 +2680,19 @@ void TestDeadFixed()
     facts.own.inView = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::ReachedOne), "dead 8: after the wait at a clear place: rise");
     facts.own.inView = false;
-    Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedOne), "dead 8: its place not in view: walk to the best");
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedOne), "dead 8: at the point its place not in view: rise (AW50e)");
+    facts.best.answer.inView = false;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoClearPoint),
+          "dead 8: at a point out of view: no hold, the healer");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.atBest = false;
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedOne), "dead 8: after the wait, not at the best: walk");
-    facts = none;
-    facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.reclaimHere = false;
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedOne), "dead 8: out of the reclaim's reach: walk");
+    facts.atBest = true;
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoPath),
+          "dead 8: at the point out of the reclaim's reach: a failed walk, the healer (AW50e)");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.leaderDown = true;
@@ -2577,6 +2717,7 @@ void TestDeadFixed()
     // defaults say; the classes of the steps the caller's memo and P4 read
     facts = QuietGhost();
     facts.best = SafePoint{};
+    facts.own = OneTakeable();  // Addendum 3: a clear own place with room rises first
     Check(Is(facts, DeadAct::Wait, DeadReason::NoClearPoint), "dead 7: a search that found nothing has no clear point");
     Check(CorpseWay(DeadAct::WalkCorpse) && CorpseWay(DeadAct::WalkPoint) && CorpseWay(DeadAct::Wait) &&
               CorpseWay(DeadAct::Rise) && !CorpseWay(DeadAct::None) && !CorpseWay(DeadAct::WaitGrave) &&
@@ -2620,6 +2761,7 @@ void TestDeadFixed()
     facts = QuietGhost();
     facts.leaderDown = true;
     facts.reclaimHere = false;
+    facts.atBest = false;
     Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: under a dead leader the ghost still walks");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
@@ -2654,6 +2796,40 @@ void TestDeadFixed()
     Check(Is(facts, DeadAct::Wait, DeadReason::NoPath), "dead 3 danger: a walk that cannot start waits where it is");
     facts.graveWithoutHealer = true;
     Check(Is(facts, DeadAct::WaitGrave, DeadReason::NoHealer), "dead 3 both closures: AW30b's wait at the grave");
+    // AW50: no way left. The same walk that cannot start beyond GHOST_LOOK_YARDS takes the bound's steps (no_way), and
+    // keeps them for the death; a player's bot and an enemy player's hold for the healer wait as built. Addendum 3: out
+    // of the reclaim's reach, so also within GHOST_LOOK_YARDS; within the reach the wait as built
+    facts.graveWithoutHealer = false;
+    facts.corpseYards = GHOST_LOOK_YARDS + 1.0f;
+    facts.reclaimHere = false;
+    Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay), "dead 2 no way: the bound's teleport before the bound");
+    facts.teleportSeen = true;
+    Check(Is(facts, DeadAct::WaitGrave, DeadReason::Seen), "dead 2 no way: a teleport a player would see waits");
+    facts.teleportSeen = false;
+    facts.atGravePoint = true;
+    Check(Is(facts, DeadAct::ReviveGrave, DeadReason::NoWay), "dead 2 no way: at the grave without a healer, revived");
+    facts.healerInRange = true;
+    Check(Is(facts, DeadAct::HealerRevive, DeadReason::NoWay), "dead 2 no way: at the grave the healer's revive");
+    facts.atGravePoint = false;
+    facts.healerInRange = false;
+    facts.ownedByPlayer = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::NoPath), "dead 2 no way: a player's bot waits as built");
+    facts.ownedByPlayer = false;
+    facts.playerHold = PlayerHold::Healer;
+    Check(Is(facts, DeadAct::Wait, DeadReason::Player), "dead 2 no way: world PvP's hold for the healer waits");
+    facts.playerHold = PlayerHold::None;
+    facts.corpseYards = 50.0f;
+    Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay),
+          "dead 2 no way: within GHOST_LOOK_YARDS out of the reclaim's reach (Addendum 3)");
+    facts.corpseYards = 30.0f;
+    facts.reclaimHere = true;
+    Check(Is(facts, DeadAct::Wait, DeadReason::NoPath), "dead 2 no way: within the reclaim's reach the wait as built");
+    facts.corpseWalkFailed = false;
+    facts.graveGround = Ground::Quiet;
+    facts.boundTaken = true;
+    Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay), "dead 2 no way: kept for the death (boundTaken)");
+    facts.ghostSeconds = GHOST_BOUND_SECONDS;
+    Check(Is(facts, DeadAct::TeleportGrave, DeadReason::WaitEnded), "dead 2 no way: the bound's own word at the bound");
     facts = QuietGhost();
     facts.corpseHere = false;
     facts.graveGround = Ground::Deadly;
@@ -2881,6 +3057,8 @@ DeadFacts RandomDeadFacts(Generator& generator)
     facts.graveWalkFailed = generator.Next() % 4 == 0;
     facts.teleportSeen = generator.Next() % 2;
     facts.graveWithoutHealer = generator.Next() % 4 == 0;
+    facts.lookedAround = generator.Next() % 4 == 0;  // AW50
+    facts.winnerRises = generator.Next() % 4 == 0;   // AW50, Addendum 3
     // AW38a: the two grounds, any of the nine pairs
     facts.corpseGround = static_cast<Ground>(generator.Next() % 3);
     facts.graveGround = static_cast<Ground>(generator.Next() % 3);
@@ -2900,11 +3078,13 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
         return {};
     if (facts.ghostSeconds >= GHOST_BOUND_SECONDS)
         return BoundStep(facts);
+    // AW50 (P15 restated, after AW50e): a walk that ended at the point out of the reclaim's reach has failed
+    bool const walkFailed = facts.corpseWalkFailed || (facts.atBest && !facts.reclaimHere);
     if (facts.graveWithoutHealer && facts.corpseHere)
     {
         if (facts.playerHold == PlayerHold::Healer)
             return {DeadAct::Wait, DeadReason::Player};
-        if (facts.corpseWalkFailed)
+        if (walkFailed)
             return {DeadAct::WaitGrave, DeadReason::NoHealer};
     }
     else
@@ -2916,7 +3096,7 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
             healer = DeadReason::CorpseRunsExhausted;
         else if (facts.playerHold == PlayerHold::Healer)
             healer = DeadReason::CorpseCamped;
-        else if (facts.corpseWalkFailed)
+        else if (walkFailed)
             healer = DeadReason::NoPath;
         if (facts.healerChosen || healer != DeadReason::None)
             return HealerWayStep(facts, healer);
@@ -2928,23 +3108,35 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
                                                    : DeadStep{DeadAct::WalkPoint, DeadReason::Leader};
     if (facts.corpseYards > GHOST_LOOK_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::None};
+    // AW50 (P15 restated, after AW50e): at the point the point's answer (an open way's test), never a walk to it
+    bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
+    bool const atPoint = facts.atBest && facts.best.found;
+    bool const risesAtPoint = atPoint && facts.reclaimHere && facts.best.answer.inView &&
+                              (facts.best.answer.clear || (afterWait && Takeable(facts.best.answer)));
+    // AW50 (P15 restated, Addendum 3): off its point the ghost first rises where it stands, with room
+    if (!atPoint && facts.reclaimHere && facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS)
+        return RiseUnlessLeaderDown(facts, DeadReason::Clear);
     if (facts.best.found && facts.best.clear)
     {
-        bool const rises = facts.reclaimHere && facts.own.clear && facts.own.inView &&
-                           (facts.own.clearance >= COMFORT_YARDS || facts.atBest);
-        return rises ? RiseUnlessLeaderDown(facts, DeadReason::Clear) : DeadStep{DeadAct::WalkPoint, DeadReason::Clear};
+        if (risesAtPoint)
+            return RiseUnlessLeaderDown(facts, DeadReason::Clear);
+        if (!atPoint)
+            return {DeadAct::WalkPoint, DeadReason::Clear};
     }
-    if (facts.best.unseen > 0 && facts.corpseYards > ARRIVE_YARDS)
+    // AW50 (P15 restated): line 8 looks from the corpse once a death
+    if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
-    if (facts.unclearSeconds < UNCLEAR_WAIT_SECONDS)
-        return facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
-                                                 : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+    DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
+                                                                : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+    if (!afterWait)
+        return waitStep;
+    if (risesAtPoint)
+        return RiseUnlessLeaderDown(facts, DeadReason::ReachedOne);
     if (facts.best.found && Takeable(facts.best.answer))
-    {
-        bool const ownTaken = (facts.own.clear && facts.own.inView) || Takeable(facts.own);
-        return facts.atBest && facts.reclaimHere && ownTaken ? RiseUnlessLeaderDown(facts, DeadReason::ReachedOne)
-                                                             : DeadStep{DeadAct::WalkPoint, DeadReason::ReachedOne};
-    }
+        return {DeadAct::WalkPoint, DeadReason::ReachedOne};
+    // AW50 (P15 restated, Addendum 3): while the search's winner lets the ghost rise, the wait's step
+    if (facts.winnerRises)
+        return waitStep;
     if (facts.ownedByPlayer)
         return {DeadAct::Wait, DeadReason::NoClearPoint};
     if (facts.graveWithoutHealer)
@@ -3010,6 +3202,7 @@ void TestDeadGenerated()
         DeadFacts facts = RandomDeadFacts(generator);
         PastLineOne(facts);
         facts.ghostSeconds = GHOST_BOUND_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 3600);
+        facts.boundTaken = generator.Next() % 4 == 0;  // AW50 (P1 restated): the bound's steps also for boundTaken
         DeadStep const step = NextOfDead(facts);
         bool const bound = step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
                            step.act == DeadAct::ReviveHere || step.act == DeadAct::TeleportGrave;
@@ -3028,6 +3221,7 @@ void TestDeadGenerated()
     int held = 0;
     std::array<int, 9> pairRuns{};  // AW38a P14: the runs per pair of grounds (corpse x 3 + grave), those not ended
     std::array<int, 9> pairUnended{};
+    int noWayRuns = 0;  // AW50 (P18): runs that took the bound's steps before the bound
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         // A hard run: the core refuses every Rise and no healer is in range, so only the bound ends it
@@ -3037,6 +3231,8 @@ void TestDeadGenerated()
         bool chosen = false;
         bool withoutHealer = generator.Next() % 8 == 0;
         bool teleported = false;
+        bool boundTaken = false;
+        int noWayUnseen = 0;  // the steps asked with no way left or the bound taken, a teleport nobody would see
         std::int64_t unclearStart = -1;
         bool ended = false;
         // AW38a: the two grounds are drawn once per run (a ground does not change during a death), any of the nine
@@ -3058,9 +3254,8 @@ void TestDeadGenerated()
             facts.healerChosen = chosen;
             facts.corpseGround = facts.corpseHere ? corpseGround : Ground::Quiet;
             facts.graveGround = graveGround;
-            if (facts.best.found && facts.best.clear)
-                unclearStart = -1;
-            else if (unclearStart < 0)
+            // AW50: the clock does not go back
+            if (unclearStart < 0 && !(facts.best.found && facts.best.clear))
                 unclearStart = seconds;
             facts.unclearSeconds = unclearStart < 0 ? 0 : seconds - static_cast<std::uint32_t>(unclearStart);
             if (hard)
@@ -3078,10 +3273,16 @@ void TestDeadGenerated()
                 !withoutHealer && facts.atGravePoint && !facts.healerInRange && generator.Next() % 4 == 0;
             withoutHealer = GraveWithoutHealer(withoutHealer, facts.atGravePoint, searched, facts.healerInRange);
             facts.graveWithoutHealer = withoutHealer;
+            facts.boundTaken = boundTaken;
             DeadStep const step = NextOfDead(facts);
-            chosen = chosen || ChoosesHealer(step);
+            bool const noWay = seconds < GHOST_BOUND_SECONDS && (boundTaken || NoWayLeft(facts));
+            noWayRuns += noWay && !boundTaken;
+            boundTaken = boundTaken || step.reason == DeadReason::NoWay || NoWayLeft(facts);
+            chosen = chosen || (ChoosesHealer(step) && !boundTaken);
             teleported = teleported || step.act == DeadAct::TeleportGrave;
             ended = Revives(step.act) || (step.act == DeadAct::Rise && accept && generator.Next() % accept == 0);
+            noWayUnseen += noWay && !facts.teleportSeen;
+            counterexamples += !ended && noWay && !facts.teleportSeen && noWayUnseen == 2;
             bool const hold = generator.Next() % 4 == 0;
             std::uint32_t const delayMs = hold ? 1000 + generator.Next() % (3600 * 1000) : 1000;
             held += hold && delayMs > (GHOST_BOUND_SECONDS - std::min(seconds, GHOST_BOUND_SECONDS)) * 1000;
@@ -3095,9 +3296,12 @@ void TestDeadGenerated()
                 static_cast<unsigned long long>(steps), bounded, held);
     Check(held > INVARIANT_CASES / 10, "P2: holds longer than the time left to the bound");
     Check(bounded > INVARIANT_CASES / 10, "P2: runs that only the bound ends");
+    Check(noWayRuns > INVARIANT_CASES / 1000, "P2 (P18): runs where no way is left");
+    std::printf("AW50 reading: P2 %d runs took the bound's steps where no way was left\n", noWayRuns);
     ReportDead("P2 every-run-ends", INVARIANT_CASES, counterexamples, SEED);
 
-    // P3 The wait ends: no clear point, not a player's bot, the wait over: never Wait (no_clear_point)
+    // P3 The wait ends: no clear point, not a player's bot, the wait over: never Wait (no_clear_point). AW50 (P3
+    // restated, Addendum 3): but while the search's winner lets the ghost rise (winnerRises; P21 bounds that wait)
     counterexamples = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
@@ -3110,7 +3314,7 @@ void TestDeadGenerated()
         }
         facts.ownedByPlayer = false;
         facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 600);
-        counterexamples += NextOfDead(facts) == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+        counterexamples += NextOfDead(facts) == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint} && !facts.winnerRises;
     }
     ReportDead("P3 wait-ends", INVARIANT_CASES, counterexamples, SEED);
 
@@ -3149,16 +3353,20 @@ void TestDeadGenerated()
         ++rises;
         bool const closed = ClosedWay(facts);
         bool reason = false;
+        // AW50 (after AW50e): clear with the own place clear, in view and with room, or at the point and the point
+        // clear; reached_one and reached_holds after the wait at the point by the way's test on its answer, with no
+        // own-place term
+        bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
         if (step.reason == DeadReason::Clear)
-            reason = facts.own.clear && facts.own.inView;
+            reason = (facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS) ||
+                     (facts.atBest && facts.best.found && facts.best.clear);
         else if (step.reason == DeadReason::ReachedOne)
-            reason = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS && facts.atBest &&
-                     ((facts.own.clear && facts.own.inView) || Takeable(facts.own)) && (!closed || facts.ownedByPlayer);
+            reason = afterWait && facts.atBest && facts.best.found && RisesAt(facts.best.answer, true, false) &&
+                     (!closed || facts.ownedByPlayer);
         else if (step.reason == DeadReason::ReachedHolds)
         {
-            reason = closed && !facts.ownedByPlayer && facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS && facts.atBest &&
-                     facts.best.found && HoldsAtRise(facts.best.answer) &&
-                     ((facts.own.clear && facts.own.inView) || HoldsAtRise(facts.own));
+            reason = closed && !facts.ownedByPlayer && afterWait && facts.atBest && facts.best.found &&
+                     RisesAt(facts.best.answer, true, true);
             ++holdsRises;
         }
         else if (step.reason == DeadReason::Leader)
@@ -3178,15 +3386,13 @@ void TestDeadGenerated()
     Check(holdsRises > 0, "P5: rises where the bot holds on a closed way to judge");
     ReportDead("P5 rise-allowed", INVARIANT_CASES, counterexamples, SEED);
 
-    // P6 Facts only: the same facts give the same step; over facts as the caller fills them (no unclear clock while
-    // the best is clear) a worse own place or best point never turns another step into Rise
+    // P6 Facts only: the same facts give the same step; at the same unclear clock (AW50: no precondition on the best,
+    // the clock does not go back) a worse own place or best point never turns another step into Rise
     counterexamples = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         DeadFacts facts = RandomDeadFacts(generator);
         TowardRise(facts, generator);
-        if (facts.best.found && facts.best.clear)
-            facts.unclearSeconds = 0;
         DeadStep const step = NextOfDead(facts);
         counterexamples += !(NextOfDead(facts) == step);
         DeadFacts worse = facts;
@@ -3226,10 +3432,19 @@ void TestDeadGenerated()
         facts.graveWithoutHealer = closure != 1;
         facts.graveGround = closure != 0 ? Ground::Deadly : static_cast<Ground>(generator.Next() % 2);
         DeadStep const step = NextOfDead(facts);
-        bool const graveWait = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && facts.corpseWalkFailed &&
-                               facts.playerHold != PlayerHold::Healer && facts.graveWithoutHealer;
+        // AW50 (P10 restated): where no way is left the bound's steps (P18)
+        if (NoWayLeft(facts))
+        {
+            counterexamples +=
+                step.reason != DeadReason::NoWay && !(step == DeadStep{DeadAct::WaitGrave, DeadReason::Seen});
+            continue;
+        }
+        // AW50 (P10 restated, Addendum 3): the wait at the grave only within the reclaim's reach, but a player's bot's
+        bool const graveWait = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && WalkFailed(facts) &&
+                               facts.playerHold != PlayerHold::Healer && facts.graveWithoutHealer &&
+                               (facts.reclaimHere || facts.ownedByPlayer);
         counterexamples += (HealerWay(step.act) || Revives(step.act)) && !graveWait;
-        counterexamples += closure == 1 && facts.corpseWalkFailed && facts.playerHold != PlayerHold::Healer &&
+        counterexamples += closure == 1 && WalkFailed(facts) && facts.playerHold != PlayerHold::Healer &&
                            !(step == DeadStep{DeadAct::Wait, DeadReason::NoPath});
         DeadFacts other = facts;
         other.healerChosen = !facts.healerChosen;
@@ -3241,7 +3456,7 @@ void TestDeadGenerated()
         bool const closedWait = step == DeadStep{DeadAct::Wait, waitWord};
         counterexamples += step == DeadStep{DeadAct::Wait, otherWord};
         closedWaits += closedWait;
-        if (facts.playerHold == PlayerHold::Healer || facts.corpseWalkFailed)
+        if (facts.playerHold == PlayerHold::Healer || WalkFailed(facts))
         {
             counterexamples += closedWait;
             continue;
@@ -3416,8 +3631,12 @@ void TestDeadGenerated()
         facts.corpseHere = true;
         facts.graveGround = Ground::Deadly;
         DeadStep const step = NextOfDead(facts);
+        // AW50 (P13 restated, Addendum 3): AW30b's wait only within the reclaim's reach, but a player's bot's
         bool const aw30b = step == DeadStep{DeadAct::WaitGrave, DeadReason::NoHealer} && facts.graveWithoutHealer &&
-                           facts.corpseWalkFailed;
+                           WalkFailed(facts) && (facts.reclaimHere || facts.ownedByPlayer);
+        // AW50 (P13 restated): no way left takes the bound's steps, to the bound's grave the caller chooses
+        if (NoWayLeft(facts))
+            continue;
         counterexamples += step.act == DeadAct::WalkGrave || step.act == DeadAct::TeleportGrave ||
                            step.act == DeadAct::HealerRevive || step.act == DeadAct::ReviveGrave ||
                            (step.act == DeadAct::WaitGrave && !aw30b);
@@ -3447,7 +3666,8 @@ void TestDeadGenerated()
         }
         waited.ownedByPlayer = false;
         waited.unclearSeconds = UNCLEAR_WAIT_SECONDS + (generator.Next() % 4 == 0 ? 0 : generator.Next() % 600);
-        counterexamples += NextOfDead(waited) == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+        counterexamples +=
+            NextOfDead(waited) == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint} && !waited.winnerRises;
     }
     for (std::size_t pair = 0; pair < pairRuns.size(); ++pair)
         counterexamples += pairRuns[pair] < INVARIANT_CASES / 20 || pairUnended[pair] > 0;
@@ -3472,9 +3692,11 @@ void TestDeadGenerated()
         counterexamples += !(NextOfDead(quiet) == NextOfDeadBefore38a(quiet));
         DeadStep const now = NextOfDead(facts);
         DeadStep const before = NextOfDeadBefore38a(facts);
-        bool const wider = !facts.ownedByPlayer && facts.best.found && HoldsAtRise(facts.best.answer);
+        // AW50 (after AW50e): the point's answer by the closed way's test, at the point and off it
+        bool const wider =
+            !facts.ownedByPlayer && facts.best.found && (facts.best.clear || HoldsAtRise(facts.best.answer));
         widened += !(now == before);
-        counterexamples += !(now == before) && !(ClosedWay(facts) && wider);
+        counterexamples += !(now == before) && !(ClosedWay(facts) && wider) && !NoWayLeft(facts);
     }
     std::printf("AW38a reading: P15 the closed way's wider rise changed %d steps of a grave without a healer\n",
                 widened);
@@ -3503,6 +3725,345 @@ void TestDeadGenerated()
     std::printf("AW38a reading: P16 a worse corpse ground chose the healer in %d cases\n", chosenByGround);
     Check(chosenByGround > INVARIANT_CASES / 100, "P16: the generated facts give steps the corpse's ground changes");
     ReportDead("P16 corpse-ground-only-healer", INVARIANT_CASES, counterexamples, SEED);
+
+    // AW50 (INTERFACE.md §3.4, AW50; R-AW50-design.md, Proof obligations).
+    // P17 The ghost keeps its point: runs of one-second looks by the corpse (at 0 0, within GHOST_LOOK_YARDS), the
+    // search's winner (a candidate within the search's radius, some candidates unseen), the kept point's answer, the
+    // own place and the arrival drawn anew each look, the clock, the kept point and the look around applied as the
+    // caller applies them (Addendum 3: the clock as it stands before the look, LooksAround, KeepPoint, UnclearStart on
+    // the kept point, WinnerRises). Each change of the point is one MovesOn's three conditions allow (kept
+    // POINT_HOLD_SECONDS, no rise at the kept point now, a rise at the winner; Addendum 3: no room term) and a kept
+    // point is never lost. Line 8 walks to the corpse only while the death has not looked around,
+    // never after its first step other than that walk. From that step on (its own walk not counted) every walk start
+    // counts, to the corpse or to a point (a walk step whose target lies more than ARRIVE_YARDS from the last walk
+    // step's): at most 1 + seconds / POINT_HOLD_SECONDS, each at most 2 (RISE_YARDS - ARRIVE_YARDS) from the last
+    // target. P1 to P16 above judge any best, the kept point included
+    counterexamples = 0;
+    int pointChanges = 0;
+    int walksAfterStart = 0;
+    int lookWalks = 0;
+    float const searchYards = RISE_YARDS - ARRIVE_YARDS;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        bool const closedGrave = generator.Next() % 3 == 0;
+        bool const owned = generator.Next() % 8 == 0;
+        std::uint32_t const baseMs = 1 + generator.Next() % 100000;
+        SafePoint kept;
+        std::uint32_t keptMs = 0;
+        std::uint32_t unclearStartMs = 0;
+        bool lookedAround = false;
+        bool started = false;  // line 8 gave its first step other than its walk to the corpse
+        std::uint32_t startMs = 0;
+        bool targetKnown = false;  // the last walk step's target
+        float targetX = 0.0f;
+        float targetY = 0.0f;
+        int walks = 0;
+        for (std::uint32_t look = 0; look < 120; ++look)
+        {
+            std::uint32_t const nowMs = baseMs + look * 1000;
+            SafePoint searched = RandomBest(generator);
+            if (searched.found)
+            {
+                float const r = generator.Range(0.0f, searchYards);
+                float const a = generator.Range(0.0f, 6.2831853f);
+                searched.x = r * std::cos(a);
+                searched.y = r * std::sin(a);
+            }
+            bool const afterWait =
+                unclearStartMs && (nowMs - unclearStartMs) / 1000 >= UNCLEAR_WAIT_SECONDS;  // before this look
+            DeadFacts facts = RandomDeadFacts(generator);
+            PastLineOne(facts);
+            facts.ghostSeconds = look;
+            facts.corpseHere = true;
+            facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
+            facts.reclaimHere = generator.Next() % 4 != 0;
+            facts.deathsInRow = 1;
+            facts.ownedByPlayer = owned;
+            facts.playerHold = PlayerHold::None;
+            facts.leaderAtCorpse = false;
+            facts.healerChosen = false;
+            facts.corpseWalkFailed = false;
+            facts.graveWithoutHealer = closedGrave;
+            facts.graveGround = Ground::Quiet;
+            facts.corpseGround = Ground::Quiet;
+            lookedAround = LooksAround(lookedAround, searched, facts.corpseYards);
+            facts.lookedAround = lookedAround;
+            bool const closedRise = ClosedRise(facts);
+            if (kept.found)
+                kept.answer = RandomAnswer(generator);
+            SafePoint const before = kept;
+            std::uint32_t const beforeMs = keptMs;
+            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, afterWait, closedRise);
+            bool const changed = best.found && (!before.found || best.x != before.x || best.y != before.y);
+            counterexamples += before.found && !best.found;
+            if (changed && before.found)
+            {
+                ++pointChanges;
+                auto const rises = [&](PointAnswer const& answer)
+                {
+                    return answer.inView &&
+                           (answer.clear || (afterWait && (closedRise ? HoldsAtRise(answer) : Takeable(answer))));
+                };
+                bool const held = (nowMs - beforeMs) / 1000 >= POINT_HOLD_SECONDS;
+                counterexamples += !held || rises(before.answer) || !rises(searched.answer);
+            }
+            kept = best;
+            unclearStartMs = UnclearStart(unclearStartMs, best, nowMs);
+            facts.unclearSeconds = unclearStartMs ? (nowMs - unclearStartMs) / 1000 : 0;
+            facts.winnerRises = WinnerRises(searched, afterWait, closedRise);
+            facts.best = best;
+            facts.atBest = best.found && generator.Next() % 2;
+            // After AW50e a ghost at its point out of the reclaim's reach has a failed walk (line 3), which these runs
+            // leave out as they leave out corpseWalkFailed: every candidate lies within the reclaim's reach
+            if (facts.atBest)
+                facts.reclaimHere = true;
+            DeadStep const step = NextOfDead(facts);
+            // In these runs lines 1 to 6 give nothing: line 7 takes a clear best and (Addendum 3) off the point an own
+            // place with room (Rise, or Wait leader_down under a dead leader), line 8 every other look
+            bool const ownFirst = !facts.atBest && facts.reclaimHere && facts.own.clear && facts.own.inView &&
+                                  facts.own.clearance >= COMFORT_YARDS;
+            bool const lineEight = !(best.found && best.clear) && !ownFirst;
+            bool const lookWalk = step.act == DeadAct::WalkCorpse && step.reason == DeadReason::NoClearPoint;
+            lookWalks += lookWalk;
+            counterexamples += lookWalk && (lookedAround || started);
+            if (step.act == DeadAct::WalkPoint || step.act == DeadAct::WalkCorpse)
+            {
+                float const toX = step.act == DeadAct::WalkCorpse ? 0.0f : best.x;
+                float const toY = step.act == DeadAct::WalkCorpse ? 0.0f : best.y;
+                if (started && (!targetKnown || PlanarDistance(targetX, targetY, toX, toY) > ARRIVE_YARDS))
+                {
+                    ++walks;
+                    ++walksAfterStart;
+                    counterexamples += targetKnown && PlanarDistance(targetX, targetY, toX, toY) > 2.0f * searchYards;
+                    counterexamples += walks > static_cast<int>(1 + (nowMs - startMs) / 1000 / POINT_HOLD_SECONDS);
+                }
+                targetKnown = true;
+                targetX = toX;
+                targetY = toY;
+            }
+            else if (step.act == DeadAct::Wait && facts.atBest)
+            {
+                // The ghost waits at the best point: it stands there, as after a walk to it
+                targetKnown = true;
+                targetX = best.x;
+                targetY = best.y;
+            }
+            if (!started && lineEight && !lookWalk)
+            {
+                started = true;
+                startMs = nowMs;
+            }
+        }
+    }
+    std::printf(
+        "AW50 reading: P17 %d point changes, %d walks to the corpse to look around, %d walk starts after line "
+        "8's first other step\n",
+        pointChanges, lookWalks, walksAfterStart);
+    Check(pointChanges > INVARIANT_CASES / 10, "P17: the generated looks change the kept point");
+    Check(lookWalks > INVARIANT_CASES / 10, "P17: the generated looks walk to the corpse to look around");
+    Check(walksAfterStart > INVARIANT_CASES / 10, "P17: the generated looks walk after line 8's first step");
+    ReportDead("P17 keeps-its-point", INVARIANT_CASES, counterexamples, SEED);
+
+    // P20 At the point, no walk to it (AW50, after AW50e): generated facts that reach line 7 or 8 (a released ghost
+    // before the bound, its corpse here within GHOST_LOOK_YARDS, no hold, no leader at the corpse, no healer chosen, no
+    // bound taken, no walk failed, a first death; the open way or a closed one), at the kept point (atBest), its best
+    // filled as the caller fills it (clear only while clear and in view). The step is never WalkPoint. With the reclaim
+    // and RisesAt(best.answer) it is Rise (Wait leader_down under a dead leader) unless line 8 first looks from the
+    // corpse; without the reclaim it is line 3's step for a failed walk (the same facts with corpseWalkFailed)
+    counterexamples = 0;
+    int atPointRises = 0;
+    int atPointFailed = 0;
+    int atPointLooks = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        facts.corpseHere = true;
+        facts.corpseYards = generator.Range(0.0f, GHOST_LOOK_YARDS);
+        facts.deathsInRow = 1;
+        facts.playerHold = PlayerHold::None;
+        facts.leaderAtCorpse = false;
+        facts.healerChosen = false;
+        facts.boundTaken = false;
+        facts.corpseWalkFailed = false;
+        facts.corpseGround = Ground::Quiet;
+        facts.best.found = true;
+        facts.best.clear = facts.best.answer.clear && facts.best.answer.inView;
+        facts.atBest = true;
+        bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
+        DeadStep const step = NextOfDead(facts);
+        counterexamples += step.act == DeadAct::WalkPoint;
+        if (!facts.reclaimHere)
+        {
+            DeadFacts failed = facts;
+            failed.corpseWalkFailed = true;
+            failed.atBest = false;
+            counterexamples += !(step == NextOfDead(failed));
+            ++atPointFailed;
+            continue;
+        }
+        if (!RisesAt(facts.best.answer, afterWait, ClosedRise(facts)))
+            continue;
+        bool const look = step.act == DeadAct::WalkCorpse && step.reason == DeadReason::NoClearPoint &&
+                          !facts.best.clear && facts.best.unseen > 0 && !facts.lookedAround;
+        atPointLooks += look;
+        atPointRises += !look;
+        counterexamples += !look && step.act != (facts.leaderDown ? DeadAct::Wait : DeadAct::Rise);
+    }
+    std::printf("AW50 reading: P20 %d rises at the point, %d looks from the corpse first, %d failed walks there\n",
+                atPointRises, atPointLooks, atPointFailed);
+    Check(atPointRises > INVARIANT_CASES / 10, "P20: the generated facts give rises at the point to judge");
+    Check(atPointFailed > INVARIANT_CASES / 10, "P20: the generated facts stand at the point out of the reclaim");
+    ReportDead("P20 at-the-point-no-walk", INVARIANT_CASES, counterexamples, SEED);
+
+    // P18 No way, no wait: before the bound, with no way left (a closure, a corpse walk that cannot start beyond
+    // GHOST_LOOK_YARDS, not a player's bot, no enemy player's hold for the healer; judged here from the facts) or the
+    // bound taken, the step is BoundStep's with no_way, or WaitGrave (seen) for a teleport a player would see; without
+    // either no step names no_way. P2's runs ended such deaths within 2 unseen steps (above)
+    counterexamples = 0;
+    int noWaySteps = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        DeadFacts facts = RandomDeadFacts(generator);
+        PastLineOne(facts);
+        facts.ghostSeconds %= GHOST_BOUND_SECONDS;
+        if (generator.Next() % 2)
+        {
+            facts.corpseHere = true;
+            facts.graveWithoutHealer = generator.Next() % 2;
+            facts.graveGround = facts.graveWithoutHealer ? static_cast<Ground>(generator.Next() % 3) : Ground::Deadly;
+            facts.corpseWalkFailed = generator.Next() % 8 != 0;
+            facts.corpseYards = generator.Range(GHOST_LOOK_YARDS - 5.0f, 200.0f);
+            facts.ownedByPlayer = generator.Next() % 8 == 0;
+        }
+        else
+            facts.boundTaken = generator.Next() % 2;
+        // AW50 (Addendum 3): out of the reclaim's reach, no longer beyond GHOST_LOOK_YARDS
+        bool const noWay = facts.corpseHere && (facts.graveWithoutHealer || facts.graveGround == Ground::Deadly) &&
+                           WalkFailed(facts) && !facts.reclaimHere && !facts.ownedByPlayer &&
+                           facts.playerHold != PlayerHold::Healer;
+        DeadStep const step = NextOfDead(facts);
+        if (noWay || facts.boundTaken)
+        {
+            ++noWaySteps;
+            DeadStep bound = BoundStep(facts, DeadReason::NoWay);
+            if (bound.act == DeadAct::TeleportGrave && facts.teleportSeen)
+                bound = {DeadAct::WaitGrave, DeadReason::Seen};
+            counterexamples += !(step == bound);
+        }
+        else
+            counterexamples += step.reason == DeadReason::NoWay;
+    }
+    Check(noWaySteps > INVARIANT_CASES / 4, "P18: the generated facts leave no way");
+    ReportDead("P18 no-way-no-wait", INVARIANT_CASES, counterexamples, SEED);
+
+    // P19 The clock does not go back: over runs of looks (a clear winner, a winner that is not clear, nothing found, a
+    // search out of tests, drawn anew each look) the unclear seconds as the caller computes them are 0 until the first
+    // look without a clear point and the time since that look afterwards. AW50 (P19 restated, Addendum 3): the drawn
+    // point is the kept point as the caller fills it (found and clear as kept, the search's outOfTests)
+    counterexamples = 0;
+    int clearAfterStart = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const baseMs = 1 + generator.Next() % 100000;
+        std::uint32_t startMs = 0;
+        std::int64_t firstMs = -1;
+        for (std::uint32_t look = 0; look < 60; ++look)
+        {
+            std::uint32_t const nowMs = baseMs + look * 1000 + generator.Next() % 1000;
+            SafePoint best;
+            best.found = generator.Next() % 4 != 0;
+            best.clear = best.found && generator.Next() % 2;
+            best.outOfTests = generator.Next() % 3 == 0;
+            startMs = UnclearStart(startMs, best, nowMs);
+            bool const unclearLook = (best.found && !best.clear) || (!best.found && !best.outOfTests);
+            if (firstMs < 0 && unclearLook)
+                firstMs = nowMs;
+            clearAfterStart += firstMs >= 0 && best.found && best.clear;
+            std::uint32_t const unclear = startMs ? (nowMs - startMs) / 1000 : 0;
+            std::uint32_t const expected = firstMs < 0 ? 0 : (nowMs - static_cast<std::uint32_t>(firstMs)) / 1000;
+            counterexamples += unclear != expected;
+        }
+    }
+    Check(clearAfterStart > INVARIANT_CASES, "P19: clear looks after the clock started");
+    ReportDead("P19 clock-does-not-go-back", INVARIANT_CASES, counterexamples, SEED);
+
+    // AW50: the kept point's fixed cases
+    {
+        SafePoint none;
+        SafePoint keptPoint;
+        keptPoint.found = true;
+        keptPoint.answer.clear = false;
+        keptPoint.answer.reaching = 2;
+        keptPoint.answer.weight = STRENGTH.takeable + 1;
+        keptPoint.answer.clearance = -3.0f;
+        keptPoint.answer.inView = true;
+        SafePoint roomy;
+        roomy.found = true;
+        roomy.clear = true;
+        roomy.x = 20.0f;
+        roomy.answer.clearance = COMFORT_YARDS;
+        roomy.answer.inView = true;
+        SafePoint tight = roomy;
+        tight.answer.clearance = COMFORT_YARDS - 0.5f;
+        SafePoint one = roomy;
+        one.clear = false;
+        one.answer = OneTakeable();
+        Check(MovesOn(none, roomy, 0, false, false) && !MovesOn(keptPoint, none, 99, true, false),
+              "kept point: the first winner is taken; nothing found keeps it");
+        Check(!MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS - 1, false, false) &&
+                  MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS, false, false),
+              "kept point: a clear point with room replaces it only after the hold");
+        Check(MovesOn(keptPoint, tight, 99, false, false) &&
+                  !MovesOn(keptPoint, tight, POINT_HOLD_SECONDS - 1, false, false),
+              "kept point: a clear point without room replaces it after the hold too (Addendum 3)");
+        Check(!MovesOn(roomy, keptPoint, 99, true, false) && !MovesOn(tight, roomy, 99, false, false),
+              "kept point: a point it can rise at now is kept");
+        Check(!MovesOn(keptPoint, one, 99, false, false) && MovesOn(keptPoint, one, 99, true, false),
+              "kept point: after the wait a point beside one takeable creature replaces it");
+        Check(RisesAt(one.answer, true, false) && !RisesAt(one.answer, false, false) &&
+                  RisesAt(one.answer, true, true) && !RisesAt(keptPoint.answer, true, false),
+              "kept point: RisesAt by the way's test after the wait");
+        std::uint32_t keptMs = 5000;
+        SafePoint searched = roomy;
+        searched.unseen = 3;
+        SafePoint const best = KeepPoint(keptPoint, keptMs, searched, 6000, false, false);
+        Check(best.x == keptPoint.x && keptMs == 5000 && best.unseen == 3 && !best.clear,
+              "kept point: kept within the hold, with this look's unseen count");
+        SafePoint const moved = KeepPoint(keptPoint, keptMs, searched, 5000 + POINT_HOLD_SECONDS * 1000, false, false);
+        Check(moved.x == roomy.x && keptMs == 5000 + POINT_HOLD_SECONDS * 1000 && moved.clear,
+              "kept point: replaced after the hold, the hold restarts");
+        // P20's named cases (after AW50e): at the point the point's answer. A clear point with the own place not clear
+        // rises (clear) before the wait; off the point the ghost walks to it
+        DeadFacts facts = QuietGhost();
+        facts.own = OneTakeable();
+        Check(Is(facts, DeadAct::Rise, DeadReason::Clear), "dead 7: at a clear point, its own place reached: rise");
+        facts.atBest = false;
+        Check(Is(facts, DeadAct::WalkPoint, DeadReason::Clear), "dead 7: off the clear point: walk to it");
+        // AW50e's facts: a closed way after the wait, the point held at (one creature two levels below), the own place
+        // one creature more and not held, the reclaim here: rise there (reached_holds), no walk to where it stands
+        facts = QuietGhost();
+        facts.graveGround = Ground::Deadly;
+        facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + 390;
+        facts.best.clear = false;
+        facts.best.answer = OneTakeable();
+        facts.best.answer.weight = CreatureStrength(Rank::Normal, -1);
+        facts.own = facts.best.answer;
+        facts.own.reaching = 2;
+        facts.own.weight = CreatureStrength(Rank::Normal, -1) + CreatureStrength(Rank::Normal, 2);
+        facts.own.topLevelDiff = 2;
+        Check(HoldsAtRise(facts.best.answer) && !HoldsAtRise(facts.own),
+              "dead 8, AW50e's facts: the point holds, the own place does not");
+        Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8, AW50e's facts: rise at the point it holds");
+    }
+
+    // AW50a: the walk-start row is due at the first start, after a change of step, or when the target moved more than
+    // ARRIVE_YARDS from the last start's; not for the same walk to the same target
+    Check(WalkStartDue(false, false, 0.0f, 0.0f, 5.0f, 5.0f), "walk start: the first of the death");
+    Check(WalkStartDue(true, true, 5.0f, 5.0f, 5.0f, 5.0f), "walk start: a change of step");
+    Check(WalkStartDue(false, true, 0.0f, 0.0f, ARRIVE_YARDS + 0.01f, 0.0f), "walk start: the target moved");
+    Check(!WalkStartDue(false, true, 0.0f, 0.0f, ARRIVE_YARDS, 0.0f), "walk start: the same walk goes on");
 
     // SR1 Every self-rise run ends (AW33b): a body's steps at drawn delays (most a tick, some up to 5 s), its place
     // drawn once and anew now and then: the run ends by Rise or Release, and the first step asked at or past
@@ -3545,6 +4106,436 @@ void TestDeadGenerated()
           "SR1: the generated bodies both rise and release");
     ReportDead("SR1 self-rise-ends", INVARIANT_CASES, counterexamples, SEED);
     ReportDead("SR2 self-rise-allowed", INVARIANT_CASES, allowedFails, SEED);
+}
+
+// AW50, Addendum 3 (INTERFACE.md §3.4, AW50, *Every way out stays open*; R-AW50-design.md, Addendum 3, its probe's
+// RunVariant): P21 A ghost that can rise, rises, and P22 No way out while a rise is in reach, over runs of one-second
+// looks around a corpse at 0 0, the caller's order applied as Awareness::NextOfDead applies it
+constexpr std::uint32_t LIVE_SECONDS = 45;  // P21's only (tuning): the hold, a look walk, a walk to the point, 2 looks
+constexpr float LIVE_GHOST_SPEED = 10.5f;
+constexpr float LIVE_RECLAIM_YARDS = 39.0f;
+
+struct LiveWorld
+{
+    std::vector<Seen> units;
+    float view = 69.0f;  // a point is in view within it of the ghost: it stands for the picture's limit
+    std::array<Walk, CANDIDATES_MAX> walkable{};
+    std::array<float, CANDIDATES_MAX + 1> offX{};  // the arrival's offset per target (the corpse last)
+    std::array<float, CANDIDATES_MAX + 1> offY{};
+};
+
+void PlaceLive(Generator& generator, Seen& unit, bool crowded)
+{
+    float const r = crowded || generator.Next() % 2 ? generator.Range(0.0f, 25.0f) : generator.Range(0.0f, 40.0f);
+    float const a = generator.Range(0.0f, 6.2831853f);
+    unit.x = r * std::cos(a);
+    unit.y = r * std::sin(a);
+}
+
+PointAnswer LiveAnswer(Picture const& picture, LiveWorld const& world, float x, float y)
+{
+    PointAnswer answer = JudgePoint(picture, x, y);
+    answer.inView = PlanarDistance(picture.self.x, picture.self.y, x, y) <= world.view;
+    return answer;
+}
+
+// The search as FindSafePoint makes it (the rule's order, Safer; at most WALK_TESTS_MAX new walkable tests a call,
+// each candidate's answer kept for the run as the game side keeps it per centre) over answers with the world's view
+SafePoint LiveSearch(std::array<PointAnswer, CANDIDATES_MAX> const& answers, Spot const* spots, std::size_t count,
+                     float fromX, float fromY, std::array<Walk, CANDIDATES_MAX>& known, LiveWorld const& world)
+{
+    SafePoint safe;
+    std::vector<std::size_t> order;
+    std::array<float, CANDIDATES_MAX> yards{};
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (!answers[i].inView)
+        {
+            ++safe.unseen;
+            continue;
+        }
+        yards[i] = PlanarDistance(fromX, fromY, spots[i].x, spots[i].y);
+        order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(), [&answers, &yards](std::size_t a, std::size_t b)
+              { return Safer(answers[a], yards[a], a, answers[b], yards[b], b); });
+    for (std::size_t i : order)
+    {
+        if (known[i] == Walk::Unknown)
+        {
+            if (safe.tests >= WALK_TESTS_MAX)
+            {
+                safe.outOfTests = true;
+                break;
+            }
+            known[i] = world.walkable[i];
+            ++safe.tests;
+        }
+        if (known[i] == Walk::No)
+            continue;
+        safe.found = true;
+        safe.clear = answers[i].clear;
+        safe.x = spots[i].x;
+        safe.y = spots[i].y;
+        safe.index = static_cast<std::int16_t>(i);
+        safe.answer = answers[i];
+        break;
+    }
+    return safe;
+}
+
+void TestDeadLive()
+{
+    // P21 A ghost that can rise, rises: 10,000 runs, one look a second; enemy creatures, idle, at full health, reach 8
+    // to 25 yd, level -8 to +3, one in four elite: in half the worlds 6 to 12 within 25 yd of the corpse, in the others
+    // 0 to 8 within 25 or 40 yd; a view radius per world (69 yd or 31 to 69 yd); walkable per candidate 85 % (the
+    // centre always), none in one world of ten, learnt with the search's real budget; a player's bot in one world of
+    // eight, else a closed way (a grave without a healer) in one of three. The world moves for 0 to 90 s, then stands.
+    // The ghost starts 35 to 59 yd from the corpse and walks straight at 10.5 yd/s to its target's arrival place (the
+    // target plus a fixed offset under ARRIVE_YARDS); an order to a target within ARRIVE_YARDS does not move it. A
+    // rise in reach at a look: a walkable candidate in view that RisesAt at that look's clock, or off its point its own
+    // place in the reclaim's reach, clear, in view, with COMFORT_YARDS of room. No run has LIVE_SECONDS consecutive
+    // looks after the world stood, each with a rise in reach, none of them Rise.
+    // P22 No way out while a rise is in reach: at no look (moving or standing) a step that ChoosesHealer or a line 8
+    // Wait (no_healer, grave_danger) while a rise is in reach
+    Generator generator;
+    generator.state = SEED + 50;
+    std::array<Spot, CANDIDATES_MAX> spots{};
+    std::size_t const count = RingSpots(0.0f, 0.0f, RISE_YARDS - ARRIVE_YARDS, spots.data(), spots.size());
+    int p21 = 0;
+    int p22 = 0;
+    int rises = 0;
+    int healers = 0;
+    int bounded = 0;
+    std::uint32_t longest = 0;  // the longest run of looks with a rise in reach before a rise
+    int tightWinner = 0;        // a kept point that does not let it rise, the winner clear with too little room
+    int unseenAtPoint = 0;      // the ghost at its point with candidates unseen
+    int ownDiffers = 0;         // at the point the own place reached by another number of units than the point
+    int ownWithoutPoint = 0;    // no point found and the own place with room
+    int standingRise = 0;       // a rise in reach after the world stood
+    for (int run = 0; run < INVARIANT_CASES; ++run)
+    {
+        LiveWorld world;
+        bool const owned = generator.Next() % 8 == 0;
+        bool const closed = !owned && generator.Next() % 3 == 0;
+        bool const crowded = generator.Next() % 2;
+        int const units = crowded ? 6 + static_cast<int>(generator.Next() % 7) : static_cast<int>(generator.Next() % 9);
+        for (int u = 0; u < units; ++u)
+        {
+            Seen unit;
+            unit.guid = 100 + static_cast<std::uint64_t>(u);
+            unit.side = Side::Enemy;
+            unit.type = UnitType::Creature;
+            unit.busy = Busy::Idle;
+            unit.reachYards = generator.Range(8.0f, 25.0f);
+            unit.levelDiff = static_cast<std::int16_t>(static_cast<int>(generator.Next() % 12) - 8);
+            unit.rank = generator.Next() % 4 == 0 ? Rank::Elite : Rank::Normal;
+            PlaceLive(generator, unit, crowded);
+            world.units.push_back(unit);
+        }
+        world.view = generator.Next() % 2 ? 69.0f : generator.Range(31.0f, 69.0f);
+        bool const noneWalkable = generator.Next() % 10 == 0;
+        for (std::size_t i = 0; i < count; ++i)
+            world.walkable[i] = !noneWalkable && (i == 0 || generator.Next() % 100 < 85) ? Walk::Yes : Walk::No;
+        for (std::size_t i = 0; i <= count; ++i)
+        {
+            float const r = generator.Range(0.0f, ARRIVE_YARDS - 0.1f);
+            float const a = generator.Range(0.0f, 6.2831853f);
+            world.offX[i] = r * std::cos(a);
+            world.offY[i] = r * std::sin(a);
+        }
+        std::uint32_t const moving = generator.Next() % 91;
+        float const startYards = generator.Range(35.0f, 59.0f);
+        float const startAngle = generator.Range(0.0f, 6.2831853f);
+        float gx = startYards * std::cos(startAngle);
+        float gy = startYards * std::sin(startAngle);
+        std::uint32_t const baseMs = 1 + generator.Next() % 100000;
+        SafePoint kept;
+        std::uint32_t keptMs = 0;
+        std::uint32_t clockMs = 0;
+        bool looked = false;
+        std::array<Walk, CANDIDATES_MAX> known{};
+        std::uint32_t window = 0;
+        bool seenTight = false;
+        bool seenUnseen = false;
+        bool seenDiffers = false;
+        bool seenOwn = false;
+        bool seenStanding = false;
+        bool ended = false;
+        for (std::uint32_t t = 0; t < GHOST_BOUND_SECONDS && !ended; ++t)
+        {
+            std::uint32_t const nowMs = baseMs + t * 1000;
+            if (t > 0 && t < moving)
+                for (Seen& unit : world.units)
+                    PlaceLive(generator, unit, crowded);
+            Picture picture;
+            picture.self.guid = 1;
+            picture.self.x = gx;
+            picture.self.y = gy;
+            for (Seen const& unit : world.units)
+                Admit(picture, unit);
+            LinkUp(picture);
+            std::array<PointAnswer, CANDIDATES_MAX> answers{};
+            for (std::size_t i = 0; i < count; ++i)
+                answers[i] = LiveAnswer(picture, world, spots[i].x, spots[i].y);
+            DeadFacts facts;
+            facts.ghostSeconds = t;
+            facts.corpseHere = true;
+            facts.corpseYards = PlanarDistance(gx, gy, 0.0f, 0.0f);
+            facts.reclaimHere = facts.corpseYards <= LIVE_RECLAIM_YARDS;
+            facts.ownedByPlayer = owned;
+            facts.graveWithoutHealer = closed;
+            facts.own = LiveAnswer(picture, world, gx, gy);
+            // The caller's order: own, searched, afterWait from the clock before this look, LooksAround, the kept
+            // point judged again, KeepPoint, UnclearStart on the kept point, winnerRises, atBest
+            SafePoint const searched = LiveSearch(answers, spots.data(), count, gx, gy, known, world);
+            bool const closedRise = ClosedRise(facts);
+            bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
+            looked = LooksAround(looked, searched, facts.corpseYards);
+            if (kept.found)
+                kept.answer = LiveAnswer(picture, world, kept.x, kept.y);
+            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, closedRise);
+            clockMs = UnclearStart(clockMs, kept, nowMs);
+            facts.unclearSeconds = clockMs ? (nowMs - clockMs) / 1000 : 0;
+            facts.winnerRises = WinnerRises(searched, afterWait, closedRise);
+            facts.lookedAround = looked;
+            facts.best = kept;
+            facts.atBest = AtBest(kept, gx, gy);
+            DeadStep const step = NextOfDead(facts);
+            bool const waitOver = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
+            bool rising = facts.reclaimHere && facts.own.clear && facts.own.inView &&
+                          facts.own.clearance >= COMFORT_YARDS && !facts.atBest;
+            for (std::size_t i = 0; i < count && !rising; ++i)
+                rising = world.walkable[i] == Walk::Yes && RisesAt(answers[i], waitOver, closedRise);
+            seenTight = seenTight || (kept.found && !RisesAt(kept.answer, waitOver, closedRise) && searched.found &&
+                                      searched.clear && searched.answer.clearance < COMFORT_YARDS);
+            seenUnseen = seenUnseen || (facts.atBest && searched.unseen > 0);
+            seenDiffers = seenDiffers || (facts.atBest && facts.own.reaching != kept.answer.reaching);
+            seenOwn = seenOwn || (!searched.found && !searched.outOfTests && facts.reclaimHere && facts.own.clear &&
+                                  facts.own.clearance >= COMFORT_YARDS);
+            bool const exit = ChoosesHealer(step) ||
+                              (step.act == DeadAct::Wait &&
+                               (step.reason == DeadReason::NoHealer || step.reason == DeadReason::GraveDanger));
+            p22 += exit && rising;
+            if (step.act == DeadAct::Rise)
+            {
+                ++rises;
+                longest = std::max(longest, window);
+                ended = true;
+                break;
+            }
+            if (ChoosesHealer(step))
+            {
+                ++healers;
+                ended = true;
+                break;
+            }
+            if (t >= moving && rising)
+            {
+                seenStanding = true;
+                if (++window >= LIVE_SECONDS)
+                {
+                    ++p21;
+                    ended = true;
+                    break;
+                }
+            }
+            else
+                window = 0;
+            if (step.act == DeadAct::WalkPoint || step.act == DeadAct::WalkCorpse)
+            {
+                bool const toCorpse = step.act == DeadAct::WalkCorpse;
+                float const toX = toCorpse ? 0.0f : kept.x;
+                float const toY = toCorpse ? 0.0f : kept.y;
+                if (PlanarDistance(gx, gy, toX, toY) > ARRIVE_YARDS)
+                {
+                    std::size_t const slot = toCorpse ? count : static_cast<std::size_t>(kept.index);
+                    float const ax = toX + world.offX[slot];
+                    float const ay = toY + world.offY[slot];
+                    float const d = PlanarDistance(gx, gy, ax, ay);
+                    gx = d <= LIVE_GHOST_SPEED ? ax : gx + (ax - gx) / d * LIVE_GHOST_SPEED;
+                    gy = d <= LIVE_GHOST_SPEED ? ay : gy + (ay - gy) / d * LIVE_GHOST_SPEED;
+                }
+            }
+        }
+        bounded += !ended;
+        tightWinner += seenTight;
+        unseenAtPoint += seenUnseen;
+        ownDiffers += seenDiffers;
+        ownWithoutPoint += seenOwn;
+        standingRise += seenStanding;
+    }
+    std::printf(
+        "AW50 reading: P21 %d rises, %d healers, %d bound; longest %u s with a rise in reach before a rise; "
+        "coverage %d %d %d %d %d\n",
+        rises, healers, bounded, longest, tightWinner, unseenAtPoint, ownDiffers, ownWithoutPoint, standingRise);
+    int const often = INVARIANT_CASES / 100;
+    Check(tightWinner > often, "P21: a kept point that does not let it rise, the winner clear without room");
+    Check(unseenAtPoint > often, "P21: the ghost at its point with candidates unseen");
+    Check(ownDiffers > often, "P21: at the point the own place reached otherwise than the point");
+    Check(ownWithoutPoint > often, "P21: no point found and the own place with room");
+    Check(standingRise > often, "P21: a rise in reach after the world stood");
+    ReportDead("P21 a-ghost-that-can-rise-rises", INVARIANT_CASES, p21, SEED + 50);
+    ReportDead("P22 no-way-out-while-a-rise-is-in-reach", INVARIANT_CASES, p22, SEED + 50);
+
+    // The named cases (P21 and P22 meet them rarely). The review's: a kept point reached 3 s after its choice, every
+    // winner clear with 5 yd of room: Rise (clear) at the first look after POINT_HOLD_SECONDS and the walk
+    {
+        SafePoint first;
+        first.found = true;
+        first.clear = true;
+        first.x = 10.0f;
+        first.index = 1;
+        first.answer.inView = true;
+        first.answer.clearance = COMFORT_YARDS;
+        SafePoint tight = first;
+        tight.x = -10.0f;
+        tight.index = 2;
+        tight.answer.clearance = 5.0f;
+        SafePoint kept;
+        std::uint32_t keptMs = 0;
+        std::uint32_t clockMs = 0;
+        std::uint32_t const baseMs = 1000;
+        float gx = 25.0f;
+        int walkAt = -1;
+        int riseAt = -1;
+        DeadReason riseWhy = DeadReason::None;
+        int waits = 0;
+        for (std::uint32_t t = 0; t <= 60 && riseAt < 0; ++t)
+        {
+            std::uint32_t const nowMs = baseMs + t * 1000;
+            if (t == 3)
+                gx = first.x;  // it arrives as a creature comes to the point
+            SafePoint const searched = t == 0 ? first : tight;
+            bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
+            if (kept.found)
+                kept.answer = kept.x == first.x ? (t < 3 ? first.answer : OneTakeable()) : tight.answer;
+            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, false);
+            clockMs = UnclearStart(clockMs, kept, nowMs);
+            DeadFacts facts = QuietGhost();
+            facts.ghostSeconds = 40 + t;
+            facts.corpseYards = 10.0f;
+            facts.lookedAround = true;
+            facts.own = gx == tight.x ? tight.answer : OneTakeable();
+            facts.unclearSeconds = clockMs ? (nowMs - clockMs) / 1000 : 0;
+            facts.winnerRises = WinnerRises(searched, afterWait, false);
+            facts.best = kept;
+            facts.atBest = AtBest(kept, gx, 0.0f);
+            DeadStep const step = NextOfDead(facts);
+            if (step.act == DeadAct::Rise)
+            {
+                riseAt = static_cast<int>(t);
+                riseWhy = step.reason;
+            }
+            else if (step.act == DeadAct::WalkPoint && t >= 3)
+            {
+                walkAt = walkAt < 0 ? static_cast<int>(t) : walkAt;
+                gx = kept.x;  // arrives at the next look
+            }
+            waits += step == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
+        }
+        Check(walkAt == static_cast<int>(POINT_HOLD_SECONDS) && riseAt == walkAt + 1 && riseWhy == DeadReason::Clear &&
+                  waits == static_cast<int>(POINT_HOLD_SECONDS) - 3,
+              "dead named (Addendum 3): a reached kept point gives way after the hold to a clear point without room");
+    }
+    // The order: after the wait on an open way, one candidate with one elite 3 levels below, one with one ordinary
+    // creature of the bot's level: the winner is the second, the ghost walks there
+    {
+        PointAnswer elite = OneTakeable();
+        elite.topLevelDiff = -3;
+        elite.topRank = Rank::Elite;
+        elite.weight = CreatureStrength(Rank::Elite, -3);
+        PointAnswer const ordinary = OneTakeable();
+        Check(elite.weight > ordinary.weight && !Takeable(elite) && Takeable(ordinary),
+              "dead named (Addendum 3): the elite three below outweighs the ordinary creature of the bot's level");
+        Check(Safer(ordinary, 20.0f, 2, elite, 10.0f, 1) && !Safer(elite, 10.0f, 1, ordinary, 20.0f, 2),
+              "dead named (Addendum 3): the search puts the lower weight first among points that are not clear");
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 10.0f;
+        facts.lookedAround = true;
+        facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + 5;
+        facts.own = elite;
+        facts.best.clear = false;
+        facts.best.x = 20.0f;
+        facts.best.answer = ordinary;
+        facts.atBest = false;
+        Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedOne),
+              "dead named (Addendum 3): after the wait the ghost walks to the point beside the ordinary creature");
+    }
+    // The hold after the wait: a point chosen 5 s ago that now has two creatures, a takeable winner: Wait
+    // (no_clear_point), not the healer; at POINT_HOLD_SECONDS WalkPoint (reached_one)
+    {
+        PointAnswer two = OneTakeable();
+        two.reaching = 2;
+        two.weight = 2 * CreatureStrength(Rank::Normal, 0);
+        SafePoint kept;
+        kept.found = true;
+        kept.x = 10.0f;
+        kept.index = 1;
+        kept.answer = two;
+        SafePoint searched = kept;
+        searched.x = -10.0f;
+        searched.index = 2;
+        searched.answer = OneTakeable();
+        std::uint32_t keptMs = 1000;
+        std::array<DeadStep, 2> steps{};
+        for (std::uint32_t k = 0; k < 2; ++k)
+        {
+            std::uint32_t const nowMs = keptMs + (k ? POINT_HOLD_SECONDS : 5) * 1000;
+            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, true, false);
+            DeadFacts facts = QuietGhost();
+            facts.corpseYards = 10.0f;
+            facts.lookedAround = true;
+            facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + 60;
+            facts.own = two;
+            facts.winnerRises = WinnerRises(searched, true, false);
+            facts.best = best;
+            facts.atBest = AtBest(best, kept.x, 0.0f);
+            steps[k] = NextOfDead(facts);
+        }
+        Check(steps[0] == DeadStep{DeadAct::Wait, DeadReason::NoClearPoint} &&
+                  steps[1] == DeadStep{DeadAct::WalkPoint, DeadReason::ReachedOne},
+              "dead named (Addendum 3): in the hold after the wait the ghost waits, then walks to the winner");
+    }
+    // The own place: no point found, the own place clear with 12 yd of room, the reclaim here: Rise (clear)
+    {
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 10.0f;
+        facts.best = SafePoint{};
+        facts.atBest = false;
+        facts.own.clear = true;
+        facts.own.clearance = 12.0f;
+        Check(Is(facts, DeadAct::Rise, DeadReason::Clear),
+              "dead named (Addendum 3): no point found, a clear own place with room: rise");
+    }
+    // The floor: a closed way, at its point out of the reclaim's reach: the bound's step (no_way)
+    {
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 30.0f;
+        facts.reclaimHere = false;
+        facts.graveWithoutHealer = true;
+        Check(Is(facts, DeadAct::TeleportGrave, DeadReason::NoWay),
+              "dead named (Addendum 3): a closed way at the point out of the reclaim's reach: no_way");
+    }
+    // The look walk: a failed WalkCorpse (no_clear_point) is the look; the step after it is line 8's
+    {
+        DeadFacts facts = QuietGhost();
+        facts.corpseYards = 20.0f;
+        facts.atBest = false;
+        facts.own = OneTakeable();
+        facts.best.clear = false;
+        facts.best.x = 20.0f;
+        facts.best.answer = OneTakeable();
+        facts.best.unseen = 3;
+        DeadStep const look = NextOfDead(facts);
+        DeadFacts const after = AfterWalkFailed(facts, look);
+        DeadFacts const walkFailed = AfterWalkFailed(facts, DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint});
+        Check(look == DeadStep{DeadAct::WalkCorpse, DeadReason::NoClearPoint} && after.lookedAround &&
+                  !after.corpseWalkFailed && Is(after, DeadAct::WalkPoint, DeadReason::NoClearPoint),
+              "dead named (Addendum 3): a failed walk to look from the corpse is the look; line 8 goes on");
+        Check(walkFailed.corpseWalkFailed && !walkFailed.lookedAround,
+              "dead named (Addendum 3): any other failed walk has failed");
+    }
 }
 
 // AW9: the row of deaths (§3.5, P7), the recovery (§3.6, P8), the return's memo and the `death` rows. Each generated
@@ -3632,7 +4623,8 @@ void TestAw9Fixed()
     SafePoint best;
     best.found = true;
     best.clear = true;
-    Check(UnclearStart(77, best, 900) == 0, "unclear: a look with a clear point clears the clock");
+    Check(UnclearStart(77, best, 900) == 77 && UnclearStart(0, best, 900) == 0,
+          "unclear: a clear look leaves the clock as it is (AW50: it does not go back)");
     best.clear = false;
     Check(UnclearStart(0, best, 900) == 900 && UnclearStart(0, best, 0) == 1, "unclear: the first look starts it");
     Check(UnclearStart(77, best, 900) == 77, "unclear: a later look keeps it");
@@ -3675,6 +4667,12 @@ void TestAw9Fixed()
           "cause: the memo's cause of the healer's way");
     Check(HealerCause({DeadAct::TeleportGrave, DeadReason::WaitEnded}, DeadReason::CorpseAway) == DeadReason::WaitEnded,
           "cause: the bound names itself");
+    Check(HealerCause({DeadAct::TeleportGrave, DeadReason::NoWay}, DeadReason::NoPath) == DeadReason::NoWay &&
+              !ChoosesHealer(DeadStep{DeadAct::TeleportGrave, DeadReason::NoWay}) &&
+              !std::strcmp(RiseWord(DeadStep{DeadAct::HealerRevive, DeadReason::NoWay}, true, false), "bound") &&
+              RowIs("teleport", "no_way", DeadAct::TeleportGrave, DeadReason::NoWay, DeadReason::None) &&
+              !std::strcmp(Word(DeadReason::NoWay), "no_way"),
+          "cause: AW50's no_way names itself, chooses no healer, rises as the bound");
     Check(HealerCause({DeadAct::HealerRevive, DeadReason::NoClearPoint}, DeadReason::None) == DeadReason::NoClearPoint,
           "cause: without a kept cause the step's reason");
     Check(RowIs("corpse_walk", "moving", DeadAct::WalkCorpse, DeadReason::None, DeadReason::None) &&
@@ -3888,8 +4886,8 @@ void TestAw9Generated()
     }
     ReportAw9("memo death-key-stable", INVARIANT_CASES, counterexamples, SEED);
 
-    // The unclear clock is 0 whenever the look found a clear point (P6's condition); a look without one leaves it
-    // running or starts it, never at 0; a search out of tests that found nothing changes nothing
+    // The unclear clock, once started, keeps its start (AW50); before it a look with a clear point leaves 0, a look
+    // without one starts it, never at 0; a search out of tests that found nothing changes nothing
     counterexamples = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
@@ -3901,10 +4899,10 @@ void TestAw9Generated()
         best.outOfTests = generator.Next() % 3 == 0;
         std::uint32_t const next = UnclearStart(start, best, now);
         bool const look = best.found || !best.outOfTests;
-        if (best.found && best.clear)
-            counterexamples += next != 0;
-        else if (start)
+        if (start)
             counterexamples += next != start;
+        else if (best.found && best.clear)
+            counterexamples += next != 0;
         else if (look)
             counterexamples += next != (now ? now : 1u);
         else
@@ -3948,13 +4946,12 @@ void TestAw9Generated()
             {
                 DeadStep const step{static_cast<DeadAct>(a), static_cast<DeadReason>(r)};
                 DeadReason const kept = static_cast<DeadReason>(h);
-                DeadReason const cause = step.reason == DeadReason::WaitEnded ? DeadReason::WaitEnded
-                                         : kept != DeadReason::None           ? kept
-                                                                              : step.reason;
+                bool const bound = step.reason == DeadReason::WaitEnded || step.reason == DeadReason::NoWay;
+                DeadReason const cause = bound ? step.reason : kept != DeadReason::None ? kept : step.reason;
                 std::string causeWord = "none";
-                for (DeadReason const c :
-                     {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted, DeadReason::CorpseCamped,
-                      DeadReason::NoPath, DeadReason::NoClearPoint, DeadReason::WaitEnded, DeadReason::DeadlyGround})
+                for (DeadReason const c : {DeadReason::CorpseAway, DeadReason::CorpseRunsExhausted,
+                                           DeadReason::CorpseCamped, DeadReason::NoPath, DeadReason::NoClearPoint,
+                                           DeadReason::WaitEnded, DeadReason::DeadlyGround, DeadReason::NoWay})
                 {
                     if (cause == c)
                         causeWord = Word(c);
@@ -7555,6 +8552,7 @@ int main(int argc, char** argv)
     TestRiseCases(argc > 1 ? argv[1] : "tests/data/aw-rise-cases.tsv");
     TestDeadFixed();
     TestDeadGenerated();
+    TestDeadLive();
     TestAw9Fixed();
     TestAw9Generated();
     TestDeathEdgeFixed();
