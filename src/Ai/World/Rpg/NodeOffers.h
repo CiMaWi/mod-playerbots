@@ -76,11 +76,14 @@ enum class TieWord : std::uint8_t
     AtHand,  // work at hand
     Yellow,  // more yellow hand-ins
     Walk,    // the shorter walk to the first stop
+    // Questing-3 QT36b: the stop under way (QT.25's key), a test input's word (NodeRoute::Ask::underWay); no bot gives
+    // it yet (QT37)
+    UnderWay,
     COUNT
 };
 
 constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand", "yellow",
-                                                                                      "walk"};
+                                                                                      "walk", "under_way"};
 
 // The parts' times and the loop counts of one route build
 struct Meter

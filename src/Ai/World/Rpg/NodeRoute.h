@@ -47,6 +47,14 @@ constexpr float AT_PLACE_YARDS = 150.0f;  // QS.23: the reach (100 walked yd) an
 // choices are that close; the tie changed 71 first stops, nearly all to a nearer one, for 1.3 % of the forecast worth
 constexpr float TIE_MARGIN = 0.2f;
 
+// Questing-3 QT36b: the stop the bot is walking to, word and node (node 0: none). A test input of the bench's prototype
+// of QT.25's key; no planner job sets it (QT37 builds the rule)
+struct UnderWay
+{
+    QuestOrderWord word{QuestOrderWord::Field};
+    std::uint32_t node{0};
+};
+
 // What a route is asked for: the bot at its point and height, the route's tuning values, and what the plan needs to
 // see the log as it will be
 struct Ask
@@ -76,6 +84,8 @@ struct Ask
     bool rememberSearches{true};
     // A test input: the tie's margin (TIE_MARGIN); 0: the larger figure wins by any margin
     float tieMargin{TIE_MARGIN};
+    // A test input (questing-3 QT36b): the stop under way, put after work at hand in the tie's order (TieKey)
+    UnderWay underWay{};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -230,6 +240,7 @@ inline Choice const* AtHand(std::span<Choice const> choices, std::span<Need cons
 struct TieKey
 {
     bool atHand{false};
+    bool underWay{false};  // questing-3 QT36b: the ask's stop under way (a test input)
     std::uint32_t yellowHandIns{0};
     float walkSeconds{0.0f};
 };
@@ -238,6 +249,8 @@ inline bool TieBefore(TieKey const& a, TieKey const& b)
 {
     if (a.atHand != b.atHand)
         return a.atHand;
+    if (a.underWay != b.underWay)
+        return a.underWay;
     if (a.yellowHandIns != b.yellowHandIns)
         return a.yellowHandIns > b.yellowHandIns;
     return a.walkSeconds < b.walkSeconds;
@@ -248,6 +261,8 @@ inline TieWord TieWordOf(TieKey const& taken, TieKey const& other)
 {
     if (taken.atHand != other.atHand)
         return TieWord::AtHand;
+    if (taken.underWay != other.underWay)
+        return TieWord::UnderWay;
     return taken.yellowHandIns != other.yellowHandIns ? TieWord::Yellow : TieWord::Walk;
 }
 
@@ -257,12 +272,20 @@ inline bool Yellow(std::uint32_t quest, QuestIndex const& index, std::uint8_t le
     return record && Take::ColourOf(*record, level) == Take::Colour::Yellow;
 }
 
+// Questing-3 QT36b: the choice is the ask's stop under way, the same word and node
+inline bool IsUnderWay(Choice const& choice, Ask const& ask)
+{
+    QuestOrderWord const word = choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field;
+    return ask.underWay.node && choice.candidate.node == ask.underWay.node && word == ask.underWay.word;
+}
+
 inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
 {
     float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
     bool const inReach = choice.candidate.seconds <= AT_PLACE_YARDS / speed;
     TieKey key;
     key.walkSeconds = choice.candidate.seconds;
+    key.underWay = IsUnderWay(choice, ask);
     for (NeedCredits const& one : choice.candidate.offer->needs)
     {
         Need const& need = needs[one.need];
@@ -364,6 +387,10 @@ inline std::vector<ListedChoice> ListChoices(std::span<Choice const> choices, Ch
         listed.push_back(ListedOf(choices[i], needs, index, ask, &choices[i] == &taken));
     if (static_cast<std::size_t>(&taken - choices.data()) >= shown)
         listed.push_back(ListedOf(taken, needs, index, ask, true));
+    // Questing-3 QT36b: and the stop under way, so the prototype's print reads its value
+    for (std::size_t i = shown; i < choices.size(); ++i)
+        if (&choices[i] != &taken && IsUnderWay(choices[i], ask))
+            listed.push_back(ListedOf(choices[i], needs, index, ask, false));
     return listed;
 }
 

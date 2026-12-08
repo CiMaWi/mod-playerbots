@@ -66,6 +66,7 @@ struct Depth
     std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
     QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
     float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
+    NodeRoute::UnderWay underWay{};                // questing-3 QT36b: a test input (NodeRoute::Ask::underWay)
 };
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
@@ -140,6 +141,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.boundMinutes = depth.boundMinutes;
     ask.firstStops = depth.firstStops;
     ask.tieMargin = depth.tieMargin;
+    ask.underWay = depth.underWay;
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,

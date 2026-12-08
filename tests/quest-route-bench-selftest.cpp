@@ -19,15 +19,20 @@
 // (this bench's own clock around the call) within a tenth; on round 4's states (states-round4.tsv) the plan finishes
 // quest 15 and hands it in first, and no level 4 state goes to Goldshire first. --fixture is
 // `playerbots planner benchfixture`'s file; --states a TSV:
-//   bot level race class map x y z quests rewarded [money [upgrades]]
+//   bot level race class map x y z quests rewarded [money [upgrades [under_way]]]
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
 // c1-c4 its mobcount1-4); rewarded: ids joined by ','; '-' for none. Lines starting with '#' and the header are
 // skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:copper joined by ','
-// (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. --per-state writes one
-// TSV line per state: its route at the default depth (stops, worth, minutes, the orders) and its build time (mean and
-// worst of the repeats). questing-3 QT33: then at_hand (1: a hand-in at hand was the first stop, no comparison) and
+// (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. questing-3 QT36b:
+// under_way the stop the bot is walking to as word:node (field or hand_in; '-' or a missing column for none): a state
+// with one is built once more with QT.25's key (NodeRoute::Ask::underWay, a test input no bot sets), printed per state
+// with the stop under way's value as a share of the best choice and the verdict (UnderWayVerdict). --per-state writes
+// one TSV line per state: its route at the default depth (stops, worth, minutes, the orders) and its build time (mean
+// and worst of the repeats). questing-3 QT33: then at_hand (1: a hand-in at hand was the first stop, no comparison) and
 // compared, the whole routes compared for the first stop (NodeRoute::ComparedRoutes) as their worth at the common
-// time joined by ',', the taken one marked '*' ('-' for none). --switch varies one rough figure of the route's price
+// time joined by ',', the taken one marked '*' ('-' for none). questing-3 QT36b: then tie (the route's tie word), and
+// for a state with a stop under way under_way, uw_share, key_first (word:node), key_per_min, key_tie and key_verdict
+// ('-' for a state without). --switch varies one rough figure of the route's price
 // over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
 // --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
 // any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
@@ -102,6 +107,21 @@ constexpr std::uint32_t ROUND4_QUEST = 15;
 constexpr float GOLDSHIRE_X = -9465.0f;
 constexpr float GOLDSHIRE_Y = 62.0f;
 constexpr float GOLDSHIRE_YARDS = 300.0f;
+// questing-3 QT36b: the prototype's print; the verdicts say why the key kept the stop under way or not
+constexpr std::size_t UNDER_WAY_LAST_WORD = static_cast<std::size_t>(NodeRoute::TieWord::COUNT) - 1;
+enum class UnderWayVerdict : std::uint8_t
+{
+    Already,      // the route without the key begins with it
+    Kept,         // the key keeps it
+    AtHand,       // work at hand comes first (the tie is not asked)
+    NoOffer,      // it is no choice: nothing of the log is there now, or it lies beyond the search's bound
+    BelowMargin,  // its value is below the best choice's by more than the margin
+    RouteBeyond,  // its whole route earned less than the best route by more than the margin
+    COUNT
+};
+constexpr std::size_t UNDER_WAY_VERDICTS = static_cast<std::size_t>(UnderWayVerdict::COUNT);
+constexpr std::array<char const*, UNDER_WAY_VERDICTS> UNDER_WAY_VERDICT_NAMES{
+    "already", "kept", "at_hand", "no_offer", "below_margin", "route_beyond"};
 
 // --- The serializer's completeness: a struct's members counted by aggregate initialisation, its list's by a visitor
 
@@ -470,7 +490,8 @@ void Roundtrip(BenchFixture::Fixture const& fixture)
 struct State
 {
     Snapshot bot;
-    std::size_t size{0};  // into SIZES
+    std::size_t size{0};             // into SIZES
+    NodeRoute::UnderWay underWay{};  // questing-3 QT36b: node 0 for none
 };
 
 std::uint8_t TeamOf(std::uint8_t race)
@@ -561,9 +582,9 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
         if (line.empty() || line[0] == '#' || line.rfind("bot\t", 0) == 0)
             continue;
         std::vector<std::string> const cols = Split(line, '\t');
-        if (cols.size() < 10 || cols.size() > 12)
+        if (cols.size() < 10 || cols.size() > 13)
         {
-            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10 to 12";
+            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10 to 13";
             return false;
         }
         Place const at{static_cast<std::uint32_t>(std::stoul(cols[4])), std::stof(cols[5]), std::stof(cols[6]),
@@ -609,8 +630,22 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
                                           static_cast<std::uint32_t>(std::stoul(f[1])));
             }
         std::sort(bot.upgrades.begin(), bot.upgrades.end());
+        NodeRoute::UnderWay underWay;
+        if (cols.size() > 12 && cols[12] != "-")
+        {
+            std::vector<std::string> const f = Split(cols[12], ':');
+            bool const word = f.size() == 2 && (f[0] == "field" || f[0] == "hand_in");
+            underWay.node = word ? static_cast<std::uint32_t>(std::strtoul(f[1].c_str(), nullptr, 10)) : 0;
+            if (!underWay.node)
+            {
+                error = "line " + std::to_string(number) + ": under_way '" + cols[12] +
+                        "' is not field:node or hand_in:node";
+                return false;
+            }
+            underWay.word = f[0] == "field" ? QuestOrderWord::Field : QuestOrderWord::HandIn;
+        }
         std::size_t const held = bot.quests.size();
-        states.push_back({std::move(bot), SizeOf(held)});
+        states.push_back({std::move(bot), SizeOf(held), underWay});
     }
     if (states.empty())
         error = "no states in " + path.string();
@@ -845,10 +880,15 @@ struct Bench
     std::size_t round4Kobolds{0};
     std::size_t round4Finished{0};
     Switches switches{};
+    std::vector<std::string> underWayLines{};  // questing-3 QT36b: one per state with a stop under way
+    std::array<std::size_t, UNDER_WAY_VERDICTS> underWayCounts{};
+    std::size_t underWayMarginZeroDiffer{0};  // the key at margin 0 changed the route
+    std::size_t underWayNoOfferDiffer{0};     // a stop under way that is no candidate changed the route
 
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
-    Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter) const
+    Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
+              GoalRoute::Depth const* depth = nullptr) const
     {
         NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
         if (switches.walk != 1.0f)
@@ -876,8 +916,8 @@ struct Bench
         };
         Timed timed;
         auto const started = std::chrono::steady_clock::now();
-        timed.plan =
-            GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter, switches.depth);
+        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter,
+                                      depth ? *depth : switches.depth);
         auto const ended = std::chrono::steady_clock::now();
         timed.outerNanos =
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
@@ -984,8 +1024,102 @@ struct Bench
         std::snprintf(head, sizeof(head), "%llu\t%u\t%zu\t%u\t%.1f\t%.1f\t", static_cast<unsigned long long>(bot.bot),
                       static_cast<unsigned>(bot.level), bot.quests.size(), SIZES[state.size], stateMicros / repeats,
                       stateWorst);
-        perState.push_back(head + PlanColumns(plainPlan) + "\t" + ComparedColumns(compared));
+        std::string const tie = NodeRoute::TIE_WORDS[std::min<std::size_t>(plainPlan.tie, UNDER_WAY_LAST_WORD)];
+        perState.push_back(head + PlanColumns(plainPlan) + "\t" + ComparedColumns(compared) + "\t" + tie + "\t" +
+                           (state.underWay.node ? UnderWayColumns(bot, state.underWay, plainPlan, plain)
+                                                : std::string("-\t-\t-\t-\t-\t-")));
         Round4(bot, plainPlan);
+    }
+
+    // questing-3 QT36b: the state built again with the stop under way as the tie's key (QT.25): the first stop and its
+    // tie word, the stop under way's value as a share of the best choice's, and why the key did or did not keep it.
+    // Two invariants are counted: at margin 0 the key changes nothing, nor does a stop under way that is no candidate
+    std::string UnderWayColumns(Snapshot const& bot, NodeRoute::UnderWay const& underWay,
+                                Goals::RoutePlan const& plainPlan, std::string const& plain)
+    {
+        GoalRoute::Depth keyDepth = switches.depth;
+        keyDepth.underWay = underWay;
+        Meter keyMeter;
+        NodeRoute::ComparedRoutes keyCompared;
+        keyMeter.compared = &keyCompared;
+        Goals::RoutePlan const keyed = Run(bot, {}, &keyMeter, &keyDepth).plan;
+
+        // At margin 0 the tie moves nothing: the choices are listed by value, the best first, the stop under way among
+        // them (ListChoices); and the key changes no route there
+        GoalRoute::Depth zero = switches.depth;
+        zero.tieMargin = 0.0f;
+        std::string const zeroPlain = Canon(Run(bot, {}, nullptr, &zero).plan);
+        zero.underWay = underWay;
+        Meter zeroMeter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        zeroMeter.choices = &listed;
+        underWayMarginZeroDiffer += Canon(Run(bot, {}, &zeroMeter, &zero).plan) == zeroPlain ? 0 : 1;
+        bool const handIn = underWay.word == QuestOrderWord::HandIn;
+        auto const isUnderWay = [&underWay, handIn](NodeRoute::ListedChoice const& choice)
+        { return choice.node == underWay.node && (choice.kind != NodeRoute::ChoiceKind::Field) == handIn; };
+        auto const found = std::find_if(listed.begin(), listed.end(), isUnderWay);
+        float const best = listed.empty() ? 0.0f : listed.front().value;
+        float const share = found != listed.end() && best > 0.0f ? found->value / best : -1.0f;
+
+        auto const startsWith = [&underWay](Goals::RoutePlan const& plan)
+        {
+            return !plan.orders.empty() && plan.orders.front().node == underWay.node &&
+                   plan.orders.front().word == underWay.word;
+        };
+        UnderWayVerdict verdict = UnderWayVerdict::RouteBeyond;
+        if (startsWith(plainPlan))
+            verdict = UnderWayVerdict::Already;
+        else if (startsWith(keyed))
+            verdict = UnderWayVerdict::Kept;
+        else if (keyCompared.atHand)
+            verdict = UnderWayVerdict::AtHand;
+        else if (found == listed.end())
+            verdict = UnderWayVerdict::NoOffer;
+        else if (share < 1.0f - keyDepth.tieMargin)
+            verdict = UnderWayVerdict::BelowMargin;
+        ++underWayCounts[static_cast<std::size_t>(verdict)];
+        underWayNoOfferDiffer += verdict == UnderWayVerdict::NoOffer && Canon(keyed) != plain ? 1 : 0;
+
+        auto const first = [](Goals::RoutePlan const& plan)
+        {
+            return plan.orders.empty() ? std::string("-")
+                                       : std::string(QuestOrderWordName(plan.orders.front().word)) + ":" +
+                                             std::to_string(plan.orders.front().node);
+        };
+        std::string const uw = std::string(QuestOrderWordName(underWay.word)) + ":" + std::to_string(underWay.node);
+        char number[64];
+        std::snprintf(number, sizeof(number), "%.3f", share);
+        std::string const shareText = share < 0.0f ? "-" : number;
+        std::string const keyTie = NodeRoute::TIE_WORDS[std::min<std::size_t>(keyed.tie, UNDER_WAY_LAST_WORD)];
+        std::string const plainTie = NodeRoute::TIE_WORDS[std::min<std::size_t>(plainPlan.tie, UNDER_WAY_LAST_WORD)];
+        char line[320];
+        std::snprintf(line, sizeof(line),
+                      "under way %llu: %s (%s of the best choice); without the key %s at %.3f/min, tie %s; with it %s "
+                      "at %.3f/min, tie %s: %s\n",
+                      static_cast<unsigned long long>(bot.bot), uw.c_str(), shareText.c_str(), first(plainPlan).c_str(),
+                      FirstRate(plainPlan), plainTie.c_str(), first(keyed).c_str(), FirstRate(keyed), keyTie.c_str(),
+                      UNDER_WAY_VERDICT_NAMES[static_cast<std::size_t>(verdict)]);
+        underWayLines.emplace_back(line);
+        std::snprintf(number, sizeof(number), "%.3f", FirstRate(keyed));
+        return uw + "\t" + shareText + "\t" + first(keyed) + "\t" + number + "\t" + keyTie + "\t" +
+               UNDER_WAY_VERDICT_NAMES[static_cast<std::size_t>(verdict)];
+    }
+
+    void PrintUnderWay() const
+    {
+        if (underWayLines.empty())
+            return;
+        for (std::string const& line : underWayLines)
+            std::printf("%s", line.c_str());
+        std::printf("under way: %zu states;", underWayLines.size());
+        for (std::size_t v = 0; v < UNDER_WAY_VERDICTS; ++v)
+            std::printf("%s %s %zu", v ? "," : "", UNDER_WAY_VERDICT_NAMES[v], underWayCounts[v]);
+        std::printf("\n");
+        Check(underWayMarginZeroDiffer == 0, "under way: at margin 0 the key changes no route (" +
+                                                 std::to_string(underWayMarginZeroDiffer) + " of " +
+                                                 std::to_string(underWayLines.size()) + " differ)");
+        Check(underWayNoOfferDiffer == 0, "under way: a stop under way that is no candidate changes no route (" +
+                                              std::to_string(underWayNoOfferDiffer) + " differ)");
     }
 
     void Print() const
@@ -1235,12 +1369,14 @@ int main(int argc, char** argv)
         bench.Measure(state);
     bench.Print();
     bench.PrintRound4();
+    bench.PrintUnderWay();
     bench.Checks();
     if (!perStatePath.empty())
     {
         std::ofstream out(perStatePath, std::ios::binary);
         out << "bot\tlevel\theld\tsize\tus_mean\tus_worst\tstops\tworth\tminutes\troute_per_min\tfirst_per_min\tfirst_"
-               "node\torders\tat_hand\tcompared\n";
+               "node\torders\tat_hand\tcompared\ttie\tunder_way\tuw_share\t"
+               "key_first\tkey_per_min\tkey_tie\tkey_verdict\n";
         for (std::string const& line : bench.perState)
             out << line << '\n';
         Check(static_cast<bool>(out), "the per-state lines are written to " + perStatePath.string());
