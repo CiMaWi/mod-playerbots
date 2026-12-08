@@ -4774,6 +4774,168 @@ void CheckShortcuts()
               TravelLegs::AskJoin(joinRefused, beside, linkYards).empty(),
           "join: not asked from a node, past the first waypoint, or after a failed join");
 
+    // PA163 (pathing PA.51): a link's stored points count as route points. The three trips' shapes: a long first link
+    // whose node lies behind the bot (PA162 a11 432 yd, a15 354 yd), the route passing its goal on a long link (a22)
+    auto const longLink = [](float length, std::uint32_t segments)
+    {
+        std::vector<Point> points;
+        for (std::uint32_t index = 0; index <= segments; ++index)
+            points.push_back({0, length * static_cast<float>(index) / static_cast<float>(segments), 0.0f, 0.0f});
+        return points;
+    };
+    auto const longJoin = [&](float length, std::uint32_t segments, Point const& bot)
+    {
+        std::vector<Point> const points = longLink(length, segments);
+        std::vector<Point> const nodePoints = {points.front(), points.back(), {0, length + 80.0f, 0.0f, 0.0f}};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [length](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? length : -1.0f; };
+        auto const linkOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+                link.points = points;
+            return link;
+        };
+        Trip trip;
+        trip.legs = {MakeLeg(LegType::Walk, bot, {0, length + 80.0f, 40.0f, 0.0f}, {0, 1, 2}, 60.0f)};
+        TravelLegs::StartLeg(trip, 0, 1000, at);
+        std::vector<JoinCandidate> const candidates = TravelLegs::AskJoinOn(trip, bot, yards, linkOf);
+        return std::pair{trip, candidates};
+    };
+    // a11: 14 yd beside a 432 yd first link whose node 0 lies behind: the join is a stored point ahead of the foot
+    {
+        Point const bot{0, 20.0f, 14.0f, 0.0f};
+        auto [trip, candidates] = longJoin(432.0f, 12, bot);
+        Check(candidates.size() == 1 && candidates[0].ask.point == 4 && candidates[0].node == 1 &&
+                  candidates[0].ask.linkFrom == 0 && candidates[0].ask.linkTo == 1 && candidates[0].index == 2 &&
+                  within(candidates[0].ask.to.x, 144.0f) && within(candidates[0].ask.boundYards, 129.26f),
+              "join on a 432 yd first link: the farthest stored point ahead of the foot within LEAVE_YARDS, not the "
+              "node");
+        std::vector<Point> const before = {trip.waypoints[1].at};
+        Check(
+            TravelLegs::TakeJoin(trip, candidates, {100.0f}) && trip.next == 1 && trip.waypoints.size() == 5 &&
+                trip.waypoints[1].node == 0 && within(trip.waypoints[1].at.x, 144.0f) &&
+                trip.shortcut == Shortcut::Join && trip.shortcutNode == 1 && trip.shortcutSkipped == 0 &&
+                before[0].x < 1.0f,
+            "join on a stored point: the walk heads for the point, never the node behind the bot; the link's far node "
+            "follows");
+        Trip walkOn = trip;
+        Decision const toPoint = Step(walkOn, At(bot, 2000));
+        Check(toPoint.act == Act::Walk && within(toPoint.target.x, 144.0f),
+              "join on a stored point: the follower walks to it");
+    }
+    // a15: 354 yd, the bot 44 yd beside the link
+    {
+        Point const bot{0, 40.0f, 44.0f, 0.0f};
+        auto const [trip, candidates] = longJoin(354.0f, 12, bot);
+        Check(candidates.size() == 1 && candidates[0].ask.point != TravelWalk::NO_POINT &&
+                  candidates[0].ask.to.x > bot.x && candidates[0].ask.boundYards < TravelLegs::LEAVE_YARDS &&
+                  candidates[0].ask.linkFrom == 0,
+              "join on a 354 yd first link: a stored point ahead of the foot, never the node");
+        Trip way = trip;
+        Check(!TravelLegs::TakeJoin(way, candidates, {candidates[0].ask.boundYards + 1.0f}) &&
+                  way.waypoints.size() == 5 && way.shortcut == Shortcut::None && within(way.waypoints[1].at.x, 0.0f),
+              "join on a stored point: a mesh way over its bound keeps the route");
+    }
+    // a22: the route passes its goal on a long link and goes on: the leave is asked at the link's point nearest the
+    // goal
+    {
+        std::vector<Point> const points = longLink(432.0f, 12);
+        std::vector<Point> const nodePoints = {points.front(), points.back(), {0, 900.0f, 0.0f, 0.0f}};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        {
+            if (from.node == 0 && to.node == 1)
+                return 432.0f;
+            return from.node != NO_NODE && to.node != NO_NODE ? 468.0f : -1.0f;
+        };
+        auto const piece = [&points, &nodePoints](Waypoint const& from, Waypoint const& to, Point const& bot)
+        {
+            return from.node == 0 && to.node == 1 ? TravelLegs::StoredYardsLeft(points, false, bot, nodePoints[1])
+                                                  : -1.0f;
+        };
+        bool roads = false;
+        auto const linkOf = [&points, &roads](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+            {
+                link.points = points;
+                link.road = roads;
+            }
+            return link;
+        };
+        Point const goalAt{0, 300.0f, 20.0f, 0.0f};
+        auto const route = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, {0, -50.0f, 0.0f, 0.0f}, goalAt, {0, 1, 2}, 60.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            trip.next = 2;  // heading for node 1 on the long link
+            return trip;
+        };
+        Point const bot{0, 200.0f, 5.0f, 0.0f};
+        Trip plain = route();
+        Check(!TravelLegs::AskLeave(plain, bot, at, yards, piece) && plain.leaveAsked == 0,
+              "leave: the route's rest past the goal and back is over LEAVE_YARDS without the link's points");
+        std::optional<TravelLegs::ShortcutAsk> const leave =
+            TravelLegs::AskLeaveOn(plain, bot, at, yards, piece, linkOf);
+        Check(leave && leave->point == 6 && leave->linkFrom == 0 && leave->linkTo == 1 &&
+                  std::fabs(leave->boundYards - 103.11f) < 0.1f && plain.leaveAsked == plain.next,
+              "leave: asked at the long link's stored point nearest the goal, that rest its bound");
+        // roads (PA.51): the link's yards count 3 times: not asked where it is off the road, asked further along
+        roads = true;
+        Point const earlier{0, 170.0f, 5.0f, 0.0f};
+        roads = false;
+        Trip offAt = route();
+        bool const offAsked = TravelLegs::AskLeaveOn(offAt, earlier, at, yards, piece, linkOf).has_value();
+        roads = true;
+        Trip onRoad = route();
+        Check(offAsked && !TravelLegs::AskLeaveOn(onRoad, earlier, at, yards, piece, linkOf) && onRoad.leaveAsked == 0,
+              "leave: off the road the place is asked, on a road link it is not asked yet");
+        Trip later = route();
+        Point const further{0, 260.0f, 5.0f, 0.0f};
+        Check(TravelLegs::AskLeaveOn(later, further, at, yards, piece, linkOf).has_value(),
+              "leave: on a road the leave is asked later along the link");
+    }
+    // roads (PA.51): a road's yards count 5 times in a join: it is joined sooner than the same way off the road
+    {
+        Point const bot{0, 0.0f, 0.0f, 0.0f};
+        std::vector<Point> const nodePoints = {{0, 30.0f, 0.0f, 0.0f}, {0, 130.0f, 0.0f, 0.0f}};
+        std::vector<Point> points;
+        for (int index = 0; index <= 5; ++index)
+            points.push_back({0, 30.0f + 20.0f * static_cast<float>(index), 0.0f, 0.0f});
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        { return from.node != NO_NODE && to.node != NO_NODE ? 100.0f : -1.0f; };
+        bool roads = true;
+        auto const linkOf = [&points, &roads](Waypoint const&, Waypoint const&)
+        {
+            TravelLegs::StoredLink link;
+            link.points = points;
+            link.road = roads;
+            return link;
+        };
+        auto const joinTrip = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, bot, {0, 500.0f, 0.0f, 0.0f}, {0, 1}, 60.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            return trip;
+        };
+        Trip road = joinTrip();
+        std::vector<JoinCandidate> const onRoad = TravelLegs::AskJoinOn(road, bot, yards, linkOf);
+        roads = false;
+        Trip off = joinTrip();
+        std::vector<JoinCandidate> const offRoad = TravelLegs::AskJoinOn(off, bot, yards, linkOf);
+        Check(onRoad.size() == 1 && onRoad[0].ask.point == 1 && within(onRoad[0].ask.to.x, 50.0f),
+              "join: a road past an off-road node is joined on the road, 20 yd along it (5 times the yards)");
+        Check(offRoad.size() == 2 && offRoad[0].ask.point == TravelWalk::NO_POINT && offRoad[1].ask.point == 4 &&
+                  within(offRoad[1].ask.to.x, 110.0f),
+              "join: the same way off the road is joined at its node, farther along");
+    }
+
     // A failed leave: one replan outside MAX_REPLANS, no refused end; the replan's route takes no leave
     Trip failedLeave = overdue;
     failedLeave.replans = TravelLegs::MAX_REPLANS;

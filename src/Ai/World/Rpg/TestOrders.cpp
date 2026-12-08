@@ -72,6 +72,7 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     {
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
+        TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
         return constrained;
     }
     if (order.aboard)
@@ -148,6 +149,8 @@ bool TakeOrder(PlayerbotAI* botAI, ObjectGuid bot, bool inCombat, TravelOrder& o
         }
         LOG_INFO("playerbots", "[Route] order '{}' for bot {} dropped: not taken within {} s", it->second.place,
                  it->first.GetCounter(), TRAVEL_ORDER_TTL_MS / IN_MILLISECONDS);
+        TakeArrivalFlag(
+            it->first);  // lock order: travelOrdersLock, then arrivalLock (nothing takes them the other way)
         it = travelOrders.erase(it);
     }
     auto const found = travelOrders.find(bot);
