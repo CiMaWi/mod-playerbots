@@ -441,7 +441,12 @@ public:
     void ResetStrategies(bool load = false);
     void ReInitCurrentEngine();
     void Reset(bool full = false, bool farTeleport = false);
-    void LeaveOrDisbandGroup();
+    // Queues the bot's leave (a leader's group passes on) and writes its `GroupLeave` row with the cause (a short
+    // word, a string literal): every leave of a bot has a cause (groups and guilds WS10). A self bot or a bot in no
+    // group: nothing, no row
+    void LeaveOrDisbandGroup(char const* cause);
+    // mod-ale's Lua binding (an upstream module we do not edit) calls this; module code passes its cause
+    void LeaveOrDisbandGroup() { LeaveOrDisbandGroup("lua"); }
     static bool IsTank(Player* player, bool bySpec = false);
     static bool IsHeal(Player* player, bool bySpec = false);
     static bool IsDps(Player* player, bool bySpec = false);

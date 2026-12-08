@@ -6,6 +6,7 @@
 
 #include "AcceptInvitationAction.h"
 #include "Event.h"
+#include "GroupPurposeMgr.h"
 #include "ObjectAccessor.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSecurity.h"
@@ -41,6 +42,15 @@ bool AcceptInvitationAction::Execute(Event /*event*/)
 
     if (!bot->GetGroup() || !bot->GetGroup()->IsMember(inviter->GetGUID()))
         return false;
+
+    // A bot's invite to a group with a live purpose (groups and guilds WS1a): no master from a bot, no follow, no
+    // summon; the member keeps its own engines and planner and travels by itself
+    if (GET_PLAYERBOT_AI(inviter) && !IsSelfBot(inviter) && GroupPurposeMgr::Instance().ServesPurpose(bot->GetGroup()))
+    {
+        botAI->ResetStrategies();
+        botAI->Reset();
+        return true;
+    }
 
     if (sRandomPlayerbotMgr.IsRandomBot(bot))
         botAI->SetMaster(inviter);

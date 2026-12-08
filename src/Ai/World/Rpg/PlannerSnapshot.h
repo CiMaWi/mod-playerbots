@@ -145,7 +145,13 @@ struct Snapshot
     std::optional<TraitRules::BotTraits> traits;
     float runSpeed{0.0f};
     bool mounted{false};
-    std::uint8_t groupSize{0};      // 0 = no group
+    std::uint8_t groupSize{0};  // 0 = no group
+    // The live group purpose the bot serves (groups and guilds WS1a: its group's, or its own as an asker alone): kind
+    // and state as GroupPurposeRules' numbers; asked: the bot asked for it
+    bool purpose{false};
+    std::uint8_t purposeKind{0};
+    std::uint8_t purposeState{0};
+    bool purposeAsked{false};
     std::uint32_t sickMs{0};        // resurrection sickness left at takenMs (upkeep WU16); 0 = not sick
     bool sickErrandOpen{false};     // sick, and recover handed the bot over: restored on a clear point (NR3)
     std::optional<Place> sickRest;  // NR3: where a sick bot rests: a clear point (its own, or recover's FindSafePoint)

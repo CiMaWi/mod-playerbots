@@ -2259,6 +2259,53 @@ inline void CheckForAuction(Checker& checker)
                       " fetches (at most the gain over the drop a hold takes, 9 / 4), then the lot stays carried and "
                       "the next hold ends its keep");
 }
+// AH24 (AH.29): a stack is a stock candidate as the reader decides it (AuctionRules::MayBeStock). A white weapon and a
+// white armour piece are none: a vendor stop sells the bags' one, none is kept for auction, and a banked one is not
+// fetched for an auction stop but released. A white trade good, bag, shirt and tabard and a green weapon are stock
+inline void CheckWhiteGear(Checker& checker)
+{
+    struct Kind
+    {
+        char const* name;
+        uint32_t itemClass;
+        uint32_t quality;
+        uint32_t inventoryType;
+        bool stock;
+    };
+    Kind const kinds[] = {{"white weapon", 2, 1, 17, false},   {"white armour", 4, 1, 5, false},
+                          {"white trade good", 7, 1, 0, true}, {"white bag", 1, 1, 18, true},
+                          {"white shirt", 4, 1, 4, true},      {"white tabard", 4, 1, 19, true},
+                          {"green weapon", 2, 2, 17, true}};
+    CaseMarket market;
+    market.worthEach = LINEN_PAYOUT + 9;
+    auto const run = [&checker, &market](std::string const& name, bool candidate, bool stock)
+    {
+        KeepItemIn item = SaleLot(1, LINEN, 1, 1, LINEN_PAYOUT);
+        item.stockCandidate = candidate;
+        BankIn banked = MakeIn(20, {}, {item}, 10, 10);
+        BankIn carried = MakeIn(20, {item}, {}, 10, 10);
+        banked.bot.auctionNext = true;
+        carried.bot.auctionNext = true;
+        BankPlan const fetched = PlanBankVisit(ReadLots(banked, market));
+        BankPlan const kept = PlanBankVisit(ReadLots(carried, market));
+        CarriedKeeps const keeps = KeptInBags(ReadLots(carried, market));
+        bool const asStock = GuidIs(fetched, 1, BankChoice::Withdraw, BankReason::ForAuction) &&
+                             GuidIs(kept, 1, BankChoice::Keep, BankReason::ForAuction) && ListsStack(keeps, 1);
+        bool const asVendors = GuidIs(fetched, 1, BankChoice::Withdraw, BankReason::Released) &&
+                               !VerdictOfGuid(kept, 1) && !ListsStack(keeps, 1) && !KeptWorthEach(keeps, LINEN, 20);
+        checker.Check(stock ? asStock : asVendors, "AH24: " + name +
+                                                       (stock ? ": auction stock, kept and fetched for_auction"
+                                                              : ": the vendor's: no for_auction keep or withdrawal"));
+        return asStock;
+    };
+    for (Kind const& kind : kinds)
+        run(kind.name, AuctionRules::MayBeStock(kind.itemClass, kind.quality, kind.inventoryType, LINEN_PAYOUT, 0),
+            kind.stock);
+    BankIn blind = MakeIn(20, {}, {SaleLot(1, LINEN, 1, 1, LINEN_PAYOUT)}, 10, 10);
+    blind.bot.auctionNext = true;
+    checker.Check(GuidIs(PlanBankVisit(ReadLots(blind, market)), 1, BankChoice::Withdraw, BankReason::ForAuction),
+                  "AH24: control: a reader blind to white gear fetches it for the auction (caught)");
+}
 }  // namespace BankSelftestDetail
 
 // Runs every scenario; returns the checks run and failed
@@ -2301,6 +2348,7 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckMaterialKeepAcrossRecompute(checker);
     CheckMargin(checker);
     CheckForAuction(checker);
+    CheckWhiteGear(checker);
     lines.push_back("BANK selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));
     return result;

@@ -45,6 +45,7 @@
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
+#include "GroupPurposeMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUseIndex.h"
 #include "LabCopies.h"
@@ -113,9 +114,14 @@ void RecordCalculatePath(uint32 microseconds)
 // its start or its end as no place on the floor "CornerPath::FindPath refused <kind>" (samples = refusals; the core
 // tells only the first 20 in full, pathing G503). A region search (PathGenerator::CalculateRegionPath, pathing PA.40)
 // counts in these rows and again in "CornerPath::FindRegion <kind>" and "CornerPath::FindRegion nodes <kind>".
+// By the caller (PathGenerator::SetCaller; pathing PA158, the words of SearchBound.h): "CornerPath::FindPath cut
+// <caller>" (a search cut at the node limit), "CornerPath::FindPath bound <caller>" (a bounded caller's search that
+// found no way within the search bound) and "CornerPath::FindPath range <caller>" (a bounded caller over the range:
+// no search ran, and it counts in no other row).
 void RecordCornerSearch(PathGenerator::CornerSearch const& search)
 {
-    if (search.bot)
+    namespace CP = Acore::CornerPath;
+    if (search.bot && !search.refused)
     {
         CornerSearchTally::Tally& tally = CornerSearchTally::OfThread();
         ++tally.searches;
@@ -177,12 +183,42 @@ void RecordCornerSearch(PathGenerator::CornerSearch const& search)
         }
         return data;
     };
+    // a caller's row of a family; its name is made once, at the row's first sample
+    auto const callerRow = [](std::atomic<PerformanceData*>& kept, char const* family, CP::Caller caller)
+    {
+        PerformanceData* data = kept.load(std::memory_order_acquire);
+        if (!data)
+        {
+            data = PerfMonitor::instance().acquire(
+                PERF_MON_TOTAL, std::string("CornerPath::FindPath ") + family + " " + CP::CallerWord(caller));
+            kept.store(data, std::memory_order_release);
+        }
+        return data;
+    };
+    static std::atomic<PerformanceData*> rangeRows[CP::CALLER_COUNT]{};
+    static std::atomic<PerformanceData*> cutRows[CP::CALLER_COUNT]{};
+    static std::atomic<PerformanceData*> boundRows[CP::CALLER_COUNT]{};
+    std::size_t const caller = std::size_t(search.caller);
+    if (search.refused)
+    {
+        if (PerformanceData* data = callerRow(rangeRows[caller], "range", search.caller))
+            data->Record(0);
+
+        return;
+    }
+
     if (PerformanceData* data = row(timeRows[kind], TIME_ROWS[kind]))
         data->Record(search.microseconds);
     if (PerformanceData* data = row(nodeRows[kind], NODE_ROWS[kind]))
         data->Record(search.nodes);
     if (search.status == CORNER_BAD_INPUT)
         if (PerformanceData* data = row(refusedRows[kind], REFUSED_ROWS[kind]))
+            data->Record(search.microseconds);
+    if (search.status == uint8(CP::Status::LIMIT))
+        if (PerformanceData* data = callerRow(cutRows[caller], "cut", search.caller))
+            data->Record(search.microseconds);
+    if (search.status == uint8(CP::Status::TOO_LONG) && CP::TakesRange(search.caller))
+        if (PerformanceData* data = callerRow(boundRows[caller], "bound", search.caller))
             data->Record(search.microseconds);
     if (search.region)
     {
@@ -816,6 +852,8 @@ public:
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
+        GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
+        BotStores::RegisterForget("group purpose", [](uint32 guid) { GroupPurposeMgr::Instance().ForgetBot(guid); });
         PvpGearMgr::Instance().Load();  // Catalogue from the PvP vendors, one query for all loadouts
         BotStores::RegisterForget("pvp gear", [](uint32 guid) { PvpGearMgr::Instance().ForgetBot(guid); });
         Awareness::LoadGraveSides();  // AW38a: which side may use each grave, one query before any bot dies
@@ -873,6 +911,8 @@ public:
             TimeHookCall("WorldHook QuestFailRecord", [diff] { QuestFailRecord::Update(diff); });
             // Opt-in; drains the hook events, writes in batches
             TimeHookCall("WorldHook Acquaintance", [diff] { AcquaintanceMgr::Instance().Update(diff); });
+            // The groups' purposes: drains the group hooks; once a second the deadlines of the live purposes
+            TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
             // Opt-in; bot arena team rosters, every UpdateSeconds
             TimeHookCall("WorldHook ArenaTeamFormation", [diff] { ArenaTeamFormation::Instance().Update(diff); });
             // Opt-in PvP test jobs; returns at once when none runs
@@ -1064,6 +1104,7 @@ void AddPlayerbotsScripts()
     AddSC_world_log();
     AddSC_bot_watch();
     AddSC_acquaintance();
+    AddSC_group_purpose();
     AddSC_match_log();
     AddSC_match_trace();
     AddSC_combat_record();

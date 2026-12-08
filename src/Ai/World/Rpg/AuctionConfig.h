@@ -15,6 +15,20 @@
 template <typename Struct>
 struct ConfigFamily;
 
+// The listing rule a market simulation runs beside today's (auction house plan AH10, the user's gate AH.7)
+enum class AuctionListingRule : std::uint8_t
+{
+    Today,  // AuctionRules::Ask: the typical price, under the cheapest buyout, the start bid a share of the buyout
+    Queue   // AuctionRules::QueueAsk: the highest price at which the lots ahead sell before the listing ends
+};
+
+// How the queue rule reads the market's state, which sets the listing's length
+enum class AuctionStateBy : std::uint8_t
+{
+    Queue,     // from the lots ahead and the house's sales (AuctionRules::QueueState)
+    ItemClass  // a fixed table by item class (AuctionRules::ClassState), AH.24's alternative
+};
+
 // The numbers of persistent bots' auction house trade (Playerbots.Auction.*), read once at config load
 // (PlayerbotAIConfig::Auction) through the rows in AuctionConfig.cpp; the initial values are the defaults. Kept apart
 // from PlayerbotAIConfig.h so that later members do not rebuild every user of that header. Std only, so the selftests
@@ -53,6 +67,16 @@ struct AuctionConfig
     std::uint32_t ChanceKindPriorHours = 48;
     // Chance.ItemPriorHours (1-1000): listing hours of an item its kind's rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
+
+    // Not rows (AH10): only the market simulation sets these, so the server keeps today's rule. The listing rule and
+    // how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
+    // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
+    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time)
+    AuctionListingRule ListingRule = AuctionListingRule::Today;
+    AuctionStateBy StateBy = AuctionStateBy::Queue;
+    bool BidByWorth = false;
+    std::uint32_t DrawPercent = 0;
+    std::array<std::uint32_t, 3> RunningSeconds{};
 };
 
 extern ConfigFamily<AuctionConfig> const AuctionFamily;
@@ -78,11 +102,12 @@ enum class Choice : std::uint8_t
     Bid,
     Skip,
     Chance,  // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
-    Factor   // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Factor,  // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Refused  // a buyout or bid the core did not take (AH19): the reason is the core's answer
 };
-constexpr std::size_t CHOICE_COUNT = 8;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold", "relist", "buy",
-                                                                     "bid",  "skip", "chance", "factor"};
+constexpr std::size_t CHOICE_COUNT = 9;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",    "bid",
+                                                                     "skip", "chance", "factor", "refused"};
 
 enum class Reason : std::uint8_t
 {
@@ -94,12 +119,19 @@ enum class Reason : std::uint8_t
     Budget,
     BidCap,
     DetourTooLong,
-    UnderCeiling  // a buyout's row (WA4b): the line cost within the ceiling and in hand
+    UnderCeiling,  // a buyout's row (WA4b): the line cost within the ceiling and in hand
+    // A refused row's (AH19): the auction is gone, it is the bot's own (or its account's), the account may not bid,
+    // the purse lacks the price, or the core gave no answer (a price under the next bid, an auctioneer out of reach)
+    Gone,
+    Own,
+    Restricted,
+    Purse,
+    Unanswered
 };
-constexpr std::size_t REASON_COUNT = 9;
+constexpr std::size_t REASON_COUNT = 14;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor", "below_floor", "expired",         "no_offer",     "over_ceiling",
-    "budget",       "bid_cap",     "detour_too_long", "under_ceiling"};
+    "above_vendor",    "below_floor",   "expired", "no_offer", "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -113,8 +145,8 @@ constexpr std::string_view ReasonWord(Reason reason)
     return index < REASON_COUNT ? REASON_WORDS[index] : std::string_view("other");
 }
 
-static_assert(static_cast<std::size_t>(Choice::Factor) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::UnderCeiling) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Choice::Refused) + 1 == CHOICE_COUNT, "a word for every auction choice");
+static_assert(static_cast<std::size_t>(Reason::Unanswered) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif
