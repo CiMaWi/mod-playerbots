@@ -5,11 +5,11 @@
  */
 
 #include "MageAiObjectContext.h"
-#include "ArcaneMageStrategy.h"
 #include "FireMageStrategy.h"
 #include "FrostFireMageStrategy.h"
 #include "GenericMageNonCombatStrategy.h"
 #include "MageActions.h"
+#include "MageArcaneTable.h"
 #include "MageFrostTable.h"
 #include "MageTriggers.h"
 #include "NamedObjectContext.h"
@@ -59,7 +59,7 @@ private:
     static Strategy* frost(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::FrostTable.View()); }
     static Strategy* fire(PlayerbotAI* botAI) { return new FireMageStrategy(botAI); }
     static Strategy* frostfire(PlayerbotAI* botAI) { return new FrostFireMageStrategy(botAI); }
-    static Strategy* arcane(PlayerbotAI* botAI) { return new ArcaneMageStrategy(botAI); }
+    static Strategy* arcane(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::ArcaneTable.View()); }
 };
 
 class MageBuffStrategyFactoryInternal : public NamedObjectContext<Strategy>

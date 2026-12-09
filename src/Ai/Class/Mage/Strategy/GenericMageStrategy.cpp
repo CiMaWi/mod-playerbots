@@ -21,7 +21,11 @@ constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
 constexpr uint32 SPELL_ICE_SHARDS = 15047;
 }
 
-bool mage::PlaysFromTable(PlayerbotAI* botAI) { return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == MAGE_TAB_FROST; }
+bool mage::PlaysFromTable(PlayerbotAI* botAI)
+{
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == MAGE_TAB_FROST || tab == MAGE_TAB_ARCANE;
+}
 
 class GenericMageStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
