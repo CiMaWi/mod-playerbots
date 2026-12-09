@@ -19,12 +19,12 @@ constexpr uint32 SPELL_WRATH_OF_AIR_TOTEM = 3738;
 constexpr uint32 SPELL_GROUNDING_TOTEM = 8177;
 constexpr uint32 SPELL_WINDFURY_TOTEM = 8512;
 
-// Elemental and Enhancement play their totems from their tables (rows with the totem strategy's name as option): the
+// Every shaman tab plays its totems from its table (rows with the totem strategy's name as option): the
 // strategy stays on the engine, registered in its sibling group, and carries no nodes
 bool PlaysFromTable(PlayerbotAI* botAI)
 {
     int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    return tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT;
+    return tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT || tab == SHAMAN_TAB_RESTORATION;
 }
 }  // namespace
 

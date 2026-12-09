@@ -125,9 +125,10 @@ void GenericShamanStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void ShamanCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    // Elemental and Enhancement play these from their tables (rows with the option "cure")
+    // Every shaman tab plays these from its table (rows with the option "cure"); out of combat the class's non-combat
+    // strategy cures
     int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT)
+    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT || tab == SHAMAN_TAB_RESTORATION)
         return;
 
     triggers.push_back(new TriggerNode("cleanse spirit poison", { NextAction("cleanse spirit", 24.0f), }));
@@ -143,8 +144,8 @@ void ShamanBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
-    // Elemental and Enhancement play these from their tables (rows with the option "boost")
-    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT)
+    // Every shaman tab plays these from its table (rows with the option "boost")
+    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT || tab == SHAMAN_TAB_RESTORATION)
         return;
 
     triggers.push_back(new TriggerNode("heroism", { NextAction("heroism", 30.0f), }));
@@ -153,6 +154,6 @@ void ShamanBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void ShamanAoeStrategy::InitTriggers(std::vector<TriggerNode*>& /*triggers*/)
 {
-    // Elemental and Enhancement play these from their tables (rows with the option "aoe"); Restoration's AoE is the
-    // "healer dps" strategy's
+    // Elemental and Enhancement play these from their tables (rows with the option "aoe"); Restoration's AoE is its
+    // table's "healer dps" rows
 }

@@ -5,6 +5,8 @@
  */
 
 #include "RestoShamanStrategy.h"
+
+#include "AiFactory.h"
 #include "Playerbots.h"
 
 RestoShamanStrategy::RestoShamanStrategy(PlayerbotAI* botAI) : GenericShamanStrategy(botAI)
@@ -56,6 +58,12 @@ void RestoShamanStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void ShamanHealerDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // Every shaman tab plays these from its table (Restoration's rows with the option "healer dps"; the other tabs'
+    // tables have none, so a hand-set "healer dps" does nothing there)
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT || tab == SHAMAN_TAB_RESTORATION)
+        return;
+
     triggers.push_back(new TriggerNode("healer should attack", { NextAction("flame shock", ACTION_DEFAULT + 0.2f),
                                                                  NextAction("lava burst", ACTION_DEFAULT + 0.1f),
                                                                  NextAction("lightning bolt", ACTION_DEFAULT) }));

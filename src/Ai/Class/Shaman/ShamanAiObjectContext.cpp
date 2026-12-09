@@ -11,6 +11,7 @@
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "RestoShamanStrategy.h"
+#include "RestoTable.h"
 #include "ShamanActions.h"
 #include "ShamanNonCombatStrategy.h"
 #include "ShamanTriggers.h"
@@ -53,7 +54,7 @@ public:
     }
 
 private:
-    static Strategy* resto(PlayerbotAI* botAI) { return new RestoShamanStrategy(botAI); }
+    static Strategy* resto(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::RestoTable.View()); }
     static Strategy* enh(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::EnhancementTable.View()); }
     static Strategy* ele(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::ElementalTable.View()); }
 };
