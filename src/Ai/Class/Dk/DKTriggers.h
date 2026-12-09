@@ -97,18 +97,6 @@ public:
     virtual bool IsActive() override;
 };
 
-class BloodStrikeTrigger : public DebuffTrigger
-{
-public:
-    BloodStrikeTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "blood strike", 1, true) {}
-};
-
-class HowlingBlastTrigger : public DebuffTrigger
-{
-public:
-    HowlingBlastTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "howling blast", 1, true) {}
-};
-
 class MindFreezeInterruptSpellTrigger : public InterruptSpellTrigger
 {
 public:

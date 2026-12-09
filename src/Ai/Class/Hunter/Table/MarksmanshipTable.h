@@ -1,0 +1,43 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_MARKSMANSHIPTABLE_H
+#define PLAYERBOTS_MARKSMANSHIPTABLE_H
+
+#include "HunterRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Marksmanship hunter's combat (combat-foundation CFK6), one table at every level: rows in band order, the
+// rotation in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays
+
+namespace hunter
+{
+inline constexpr auto MarksmanshipRows = spec::Rows(
+    // Survive, Dispel
+    DefenceRows,
+    // Interrupt: Silencing Shot on the target's cast
+    spec::Interrupt("silencing shot"),
+    // Move
+    EscapeRows,
+    // Rotation
+    PetRows, UpkeepRows, UtilityRows, spec::Cooldown("kill command").When(spec::Lacks("kill command")),
+    spec::Spender("kill shot").When(spec::Trigger("target critical health")),
+    spec::Recover("viper sting", spec::ManaTier::Low),
+    spec::Renewal("serpent sting", Subject::TargetMine).Instead("no stings"),
+    spec::Renewal("serpent sting on attacker", Subject::Target).Instead("serpent sting on attacker"),
+    // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
+    spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
+    spec::Spender("chimera shot"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
+    spec::Spender("steady shot"),
+    // Filler
+    spec::Filler("auto shot"));
+
+inline constexpr spec::Table MarksmanshipTable{
+    "mm", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED, MarksmanshipRows, TrapWeave, FleeTrigger};
+}  // namespace hunter
+
+#endif

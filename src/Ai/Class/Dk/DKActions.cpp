@@ -31,28 +31,10 @@ bool CastStrangulateOnEnemyHealerAction::isUseful()
     return StrangulateIsWorthIt(botAI, GetTarget()) && CastSpellOnEnemyHealerAction::isUseful();
 }
 
-std::vector<NextAction> CastDeathchillAction::getPrerequisites()
+// Unbreakable Armor taps a blood rune first (the old Frost list's prerequisite, INTERFACE 15.22)
+std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
 {
-    return NextAction::merge({ NextAction("frost presence") },
-                             CastSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastUnholyMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("unholy presence") },
-                             CastMeleeSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastFrostMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("frost presence") },
-                             CastMeleeSpellAction::getPrerequisites());
-}
-
-std::vector<NextAction> CastBloodMeleeSpellAction::getPrerequisites()
-{
-    return NextAction::merge({ NextAction("blood presence") },
-                             CastMeleeSpellAction::getPrerequisites());
+    return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
 }
 
 bool CastRaiseDeadAction::Execute(Event event)

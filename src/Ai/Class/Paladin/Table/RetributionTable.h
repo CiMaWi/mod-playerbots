@@ -1,0 +1,42 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_RETRIBUTIONTABLE_H
+#define PLAYERBOTS_RETRIBUTIONTABLE_H
+
+#include "PaladinRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Retribution paladin's combat (combat-foundation CFK7), one table at every level, also played by a solo Holy
+// paladin (INTERFACE 15.2): rows in band order, the rotation in the old list's order at level 80; a spell not learned
+// yet stands unknown and the next row plays
+
+namespace paladin
+{
+inline constexpr auto RetributionRows = spec::Rows(
+    // Survive, Dispel, Interrupt
+    SurviveRows, CureRows, FreedomRows, InterruptRows,
+    // Heal
+    ProtectRows,
+    // Rotation
+    SnareRows, ThreatRows, WisdomSwapRows, spec::Aoe("divine storm", spec::Centre::Self, 3),
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Cooldown("avenging wrath").Instead("avenging wrath"),
+    UtilityRows, SealRows, AuraRows,
+    // the old defaults, each "healer dps" row right above the default of its old number; Judgement of Light stands
+    // in for Judgement of Wisdom
+    HealerDpsHammerOfWrath, spec::Spender("hammer of wrath"), HealerDpsHolyShock, spec::Spender("judgement of wisdom"),
+    spec::Spender("judgement of light"), HealerDpsShieldOfRighteousness, spec::Spender("crusader strike"),
+    HealerDpsJudgementOfLight, spec::Spender("divine storm"), HealerDpsConsecration,
+    spec::Proc("exorcism", "the art of war"), HealerDpsExorcism, spec::Spender("consecration"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table RetributionTable{"ret", spec::Role::Melee, STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE,
+                                              RetributionRows};
+}  // namespace paladin
+
+#endif

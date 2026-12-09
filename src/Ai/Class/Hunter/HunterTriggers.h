@@ -104,24 +104,6 @@ public:
     IntimidationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "intimidation") {}
 };
 
-class KillCommandTrigger : public BuffTrigger
-{
-public:
-    KillCommandTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "kill command") {}
-    bool IsActive() override;
-};
-
-class LockAndLoadTrigger : public BuffTrigger
-{
-public:
-    LockAndLoadTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "lock and load") {}
-
-    bool IsActive() override
-    {
-        return botAI->HasAura("lock and load", botAI->GetBot());
-    }
-};
-
 // CC Triggers
 
 class FreezingTrapTrigger : public HasCcTargetTrigger
@@ -154,13 +136,6 @@ class HuntersMarkTrigger : public DebuffTrigger
 {
 public:
     HuntersMarkTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "hunter's mark", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class ExplosiveShotTrigger : public DebuffTrigger
-{
-public:
-    ExplosiveShotTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "explosive shot", 1, true) {}
     bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 

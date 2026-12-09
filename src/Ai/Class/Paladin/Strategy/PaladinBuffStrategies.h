@@ -38,51 +38,6 @@ public:
     std::string const getName() override { return "bmight"; }
 };
 
-class PaladinBuffArmorStrategy : public Strategy
-{
-public:
-    PaladinBuffArmorStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "barmor"; }
-};
-
-class PaladinBuffAoeStrategy : public Strategy
-{
-public:
-    PaladinBuffAoeStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "baoe"; }
-};
-
-class PaladinBuffCastStrategy : public Strategy
-{
-public:
-    PaladinBuffCastStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "bcast"; }
-};
-
-class PaladinBuffSpeedStrategy : public Strategy
-{
-public:
-    PaladinBuffSpeedStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "bspeed"; }
-};
-
-class PaladinBuffThreatStrategy : public Strategy
-{
-public:
-    PaladinBuffThreatStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "bthreat"; }
-};
-
 class PaladinBuffStatsStrategy : public Strategy
 {
 public:
@@ -90,33 +45,6 @@ public:
 
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "bkings"; }
-};
-
-class PaladinShadowResistanceStrategy : public Strategy
-{
-public:
-    PaladinShadowResistanceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "rshadow"; }
-};
-
-class PaladinFrostResistanceStrategy : public Strategy
-{
-public:
-    PaladinFrostResistanceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "rfrost"; }
-};
-
-class PaladinFireResistanceStrategy : public Strategy
-{
-public:
-    PaladinFireResistanceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
-
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
-    std::string const getName() override { return "rfire"; }
 };
 
 #endif

@@ -1,0 +1,49 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_PALADINPROTECTIONTABLE_H
+#define PLAYERBOTS_PALADINPROTECTIONTABLE_H
+
+#include "PaladinRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Protection paladin's combat (combat-foundation CFK7), one table at every level: rows in band order, the
+// rotation in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays. The
+// file name differs from the warrior's ProtectionTable.h: headers are included by bare name
+
+namespace paladin
+{
+inline constexpr auto ProtectionRows = spec::Rows(
+    // Survive, Dispel
+    SurviveRows, CureRows, FreedomRows,
+    // Interrupt: the interrupts, then Hand of Reckoning and the old chain behind it
+    InterruptRows, spec::Taunt("hand of reckoning"), spec::Taunt("righteous defense"), spec::Taunt("avenger's shield"),
+    spec::Taunt("judgement of wisdom"), spec::Taunt("judgement of light"),
+    // Heal: Divine Sacrifice for the group, cancelled right after it is up
+    ProtectRows, spec::Heal("divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard),
+    spec::Heal("cancel divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard)
+        .When(spec::Has("divine sacrifice")),
+    // Rotation; Holy Shield's trigger renews it early: it keeps the rule
+    SnareRows, spec::Renewal("holy shield", Subject::Self).Instead("holy shield"),
+    spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtWisdomSwapRows, ThreatRows,
+    spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
+    spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),
+    spec::Aoe("avenger's shield", spec::Centre::Target, 2), spec::Aoe("judgement of wisdom", spec::Centre::Target, 2),
+    spec::Aoe("judgement of light", spec::Centre::Target, 2),
+    spec::Spender("consecration").When(spec::Trigger("enough mana")),
+    spec::Cooldown("avenging wrath").Instead("avenging wrath"), UtilityRows, ProtSealRows, AuraRows,
+    // the old defaults; Judgement of Light stands in for Judgement of Wisdom
+    spec::Spender("shield of righteousness"), spec::Spender("hammer of the righteous"),
+    spec::Spender("judgement of wisdom"), spec::Spender("judgement of light"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table ProtectionTable{"prot", spec::Role::Tank, STRATEGY_TYPE_TANK | STRATEGY_TYPE_MELEE,
+                                             ProtectionRows};
+}  // namespace paladin
+
+#endif
