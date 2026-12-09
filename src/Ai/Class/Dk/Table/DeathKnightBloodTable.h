@@ -1,0 +1,43 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_DEATHKNIGHTBLOODTABLE_H
+#define PLAYERBOTS_DEATHKNIGHTBLOODTABLE_H
+
+#include "DeathKnightRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Blood death knight's combat (combat-foundation CFK8), one table at every level: rows in band order, the rotation
+// in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays. The file name
+// carries the class: headers are included by bare name
+
+namespace deathknight
+{
+inline constexpr auto BloodRows = spec::Rows(
+    // Survive
+    SurviveHeadRows, spec::Defensive("vampiric blood", HealthTier::Critical), RuneTapRow,
+    spec::Defensive("army of the dead", HealthTier::Low), spec::Defensive("death strike", HealthTier::Low),
+    // Interrupt: Dark Command and the old chain behind it, then the interrupt
+    spec::Taunt("dark command"), spec::Taunt("death grip"), spec::Taunt("icy touch"), InterruptRows,
+    // Move: Frost Presence
+    spec::Form("frost presence"),
+    // Rotation
+    AoeHeadRows, spec::Recover("blood tap").Instead("blood tap"), DiseaseRows, EmpowerRow,
+    spec::Builder("death strike").When(spec::Trigger("high unholy rune")), PestilenceAoeRow,
+    spec::Cooldown("hysteria").Instead("hysteria no cd"), BloodBoilAoeRow,
+    // Rune Strike whenever it can be cast: only after a dodge or parry
+    spec::Spender("rune strike"), HornRows,
+    // the old defaults; Blood Strike where Heart Strike is not known
+    spec::Builder("icy touch"), spec::Builder("heart strike"), spec::Builder("blood strike"),
+    spec::Cooldown("dancing rune weapon"), spec::Spender("death coil"), spec::Builder("horn of winter"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table BloodTable{"blood", spec::Role::Tank, STRATEGY_TYPE_TANK | STRATEGY_TYPE_MELEE, BloodRows};
+}  // namespace deathknight
+
+#endif

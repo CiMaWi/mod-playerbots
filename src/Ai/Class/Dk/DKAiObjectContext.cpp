@@ -5,14 +5,15 @@
  */
 
 #include "DKAiObjectContext.h"
-#include "BloodDKStrategy.h"
 #include "DKActions.h"
 #include "DKTriggers.h"
+#include "DeathKnightBloodTable.h"
 #include "DeathKnightPullStrategy.h"
 #include "FrostDKStrategy.h"
 #include "GenericDKNonCombatStrategy.h"
 #include "GenericTriggers.h"
 #include "Playerbots.h"
+#include "SpecTableStrategy.h"
 #include "TacticInterruptTrigger.h"
 #include "UnholyDKStrategy.h"
 
@@ -46,8 +47,8 @@ public:
     }
 
 private:
-    static Strategy* tank(PlayerbotAI* botAI) { return new BloodDKStrategy(botAI); }
-    static Strategy* blood(PlayerbotAI* botAI) { return new BloodDKStrategy(botAI); }
+    static Strategy* tank(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
+    static Strategy* blood(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
     static Strategy* frost_dps(PlayerbotAI* botAI) { return new FrostDKStrategy(botAI); }
     static Strategy* unholy_dps(PlayerbotAI* botAI) { return new UnholyDKStrategy(botAI); }
 };
@@ -215,6 +216,7 @@ public:
         creators["hysteria"] = &DeathKnightAiObjectContextInternal::hysteria;
         creators["dancing rune weapon"] = &DeathKnightAiObjectContextInternal::dancing_rune_weapon;
         creators["dark command"] = &DeathKnightAiObjectContextInternal::dark_command;
+        creators["taunt spell"] = &DeathKnightAiObjectContextInternal::dark_command;
     }
 
 private:
