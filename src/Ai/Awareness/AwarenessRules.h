@@ -335,7 +335,13 @@ struct Seen
     float aheadX[PATH_AHEAD_POINTS] = {};
     float aheadY[PATH_AHEAD_POINTS] = {};
     Motion motion = Motion::Standing;  // its kind of movement at the fill (AW32b)
+    // AW53: a creature that wanders about its home, how far (the engine's wander distance); 0 for every other unit
+    float wanderYards = 0.0f;
 };
+
+// AW53 (INTERFACE.md §3.9 part 1): the bot's worth at login, before it has learned from a fight of its own; the
+// estimate's other numbers stand by STRENGTH
+constexpr double WORTH_START = 2.0;
 
 // The bot itself; it is not in the array, so a link to it is THE_BOT
 struct Self
@@ -352,6 +358,7 @@ struct Self
     float avgItemLevel = 0.0f;  // of what it wears
     std::uint64_t fightsGuid = 0;
     std::int16_t fightsIndex = NOT_IN_PICTURE;
+    double worth = WORTH_START;  // AW53: its strength at full health, learned from its own fights (WorthOf)
 };
 
 struct Picture
@@ -859,7 +866,9 @@ constexpr char const* Word(Helper const& helper)
 // The one table of the rule: no other place holds a number of it, so a later fit changes the table and no logic
 struct StrengthTable
 {
-    double player = 2.5;          // a player's base, so what a bot at full health is worth (AW.18)
+    // Another player's base (AW.18): a group member, an enemy player, known danger's typical bot. The bot's own is its
+    // learned worth (Self::worth, AW53)
+    double otherPlayer = 2.5;
     double levelStep = 1.2;       // times this for every level a unit stands above the bot, divided for every one below
     std::int16_t levelSpan = 20;  // the level difference is read between -levelSpan and +levelSpan
     std::array<double, static_cast<std::size_t>(Rank::Count)> rank{1.0, 2.0, 2.0, 20.0};  // a creature's base
@@ -873,32 +882,61 @@ struct StrengthTable
 };
 constexpr StrengthTable STRENGTH{};
 
-// A unit's strength: its base, times levelStep for every level it stands above the bot (divided for every one
-// below), times its health share to healthExponent; rounded once
-inline std::uint32_t Strength(double base, int levelDiff, float healthPct)
+// AW53 (INTERFACE.md §3.9 parts 1 and 2): the bot's worth W is the strength whose fight costs it all its health from
+// full, a fight of strength F costing (F / W)^2 of it. Learned from its own fights as two decayed sums (Worth), within
+// [WORTH_FLOOR, WORTH_TOP]; at login (WORTH_START, above Self) as if one fight had cost WORTH_PRIOR of its health.
+// Tuning values: the prior's weight and the decay (about ten fights of memory). The floor keeps one ordinary creature
+// of its level takeable with the reserve (1 / sqrt(1 - RESERVE) = 1.22, rounded up); the top is AW.43's
+constexpr double WORTH_PRIOR = 0.5;
+constexpr double WORTH_DECAY = 0.9;
+constexpr double WORTH_FLOOR = 1.25;
+constexpr double WORTH_TOP = 4.0;
+// The health a take keeps back (AW.34, AW.39): `target` weighs the unit that would attack at its health less this
+// share, so it takes a fight it expects to end with a third of its health. Inside the careful stretch after a death
+// the larger CARE_RESERVE (AW.36, tuning)
+constexpr double RESERVE = 1.0 / 3.0;
+constexpr double CARE_RESERVE = 0.5;
+
+// A unit's strength by its health as a share of 1: its base, times levelStep for every level it stands above the bot
+// (divided for every one below), times the share (held within 0 and 1) to healthExponent; rounded once
+inline std::uint32_t StrengthByShare(double base, int levelDiff, double share)
 {
     int const span = STRENGTH.levelSpan;
-    double const share = std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0;
     double const value = 1000.0 * base * std::pow(STRENGTH.levelStep, std::clamp(levelDiff, -span, span)) *
-                         std::pow(share, STRENGTH.healthExponent);
+                         std::pow(std::clamp(share, 0.0, 1.0), STRENGTH.healthExponent);
     return static_cast<std::uint32_t>(std::lround(value));
+}
+
+// A unit's strength: the same by its health in percent
+inline std::uint32_t Strength(double base, int levelDiff, float healthPct)
+{
+    return StrengthByShare(base, levelDiff, std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0);
+}
+
+// What a take weighs of the unit that would attack: its base at its health less `reserve` (a share of full health)
+inline std::uint32_t StrengthKept(double base, int levelDiff, float healthPct, double reserve)
+{
+    return StrengthByShare(base, levelDiff, std::clamp(static_cast<double>(healthPct), 0.0, 100.0) / 100.0 - reserve);
+}
+
+// A unit's base: a creature by its rank, a pet's, another player's
+inline double BaseOf(Seen const& unit)
+{
+    if (unit.type == UnitType::Pet)
+        return STRENGTH.pet;
+    if (unit.type == UnitType::Creature)
+        return STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+    return STRENGTH.otherPlayer;
 }
 
 // The same rule for every unit, whichever side it is on: a creature by its rank, a player, a pet; a dead unit is 0
 inline std::uint32_t StrengthOf(Seen const& unit)
 {
-    if (unit.busy == Busy::Dead)
-        return 0;
-    double base = STRENGTH.player;
-    if (unit.type == UnitType::Pet)
-        base = STRENGTH.pet;
-    else if (unit.type == UnitType::Creature)
-        base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
-    return Strength(base, unit.levelDiff, unit.healthPct);
+    return unit.busy == Busy::Dead ? 0 : Strength(BaseOf(unit), unit.levelDiff, unit.healthPct);
 }
 
-// The bot is a unit like the others: a player's base, level difference 0, its own health
-inline std::uint32_t StrengthOf(Self const& self) { return Strength(STRENGTH.player, 0, self.healthPct); }
+// The bot is a unit like the others: its learned worth as its base, level difference 0, its own health
+inline std::uint32_t StrengthOf(Self const& self) { return Strength(self.worth, 0, self.healthPct); }
 
 // The strength of a slot or THE_BOT; 0 for a ref that names no unit
 inline std::uint32_t StrengthAt(Picture const& picture, std::int16_t ref)
@@ -906,6 +944,74 @@ inline std::uint32_t StrengthAt(Picture const& picture, std::int16_t ref)
     if (ref == THE_BOT)
         return StrengthOf(picture.self);
     return ref >= 0 && ref < picture.count ? StrengthOf(picture.units[ref]) : 0;
+}
+
+// The same less `reserve` (StrengthKept): the bot at its worth, a slot at its own base; 0 for a dead unit or no unit
+inline std::uint32_t StrengthKeptAt(Picture const& picture, std::int16_t ref, double reserve)
+{
+    if (ref == THE_BOT)
+        return StrengthKept(picture.self.worth, 0, picture.self.healthPct, reserve);
+    if (ref < 0 || ref >= picture.count || picture.units[ref].busy == Busy::Dead)
+        return 0;
+    Seen const& unit = picture.units[ref];
+    return StrengthKept(BaseOf(unit), unit.levelDiff, unit.healthPct, reserve);
+}
+
+// The worth's two decayed sums (kept by Awareness::Store from the login on, AW.40): the strength beaten, squared, and
+// the health it cost, as shares. At login they hold the prior alone, so the worth is WORTH_START
+struct Worth
+{
+    double beaten = WORTH_START * WORTH_START * WORTH_PRIOR;
+    double spent = WORTH_PRIOR;
+};
+
+// W: the root of the two sums' ratio, held within [WORTH_FLOOR, WORTH_TOP]
+inline double WorthOf(Worth const& worth)
+{
+    double const ratio = worth.spent > 0.0 ? worth.beaten / worth.spent : WORTH_TOP * WORTH_TOP;
+    return std::clamp(std::sqrt(ratio), WORTH_FLOOR, WORTH_TOP);
+}
+
+// A fight as it closed, what the worth reads of it (Awareness::OnFightClose fills it)
+struct FightLesson
+{
+    bool closed = false;         // it ended alive or died: not split by running or a logout
+    bool died = false;           // it ended in the bot's death
+    float startPct = 100.0f;     // the bot's health as the fight began
+    float lowestPct = -1.0f;     // its lowest health in the fight; below 0 when not known
+    bool beside = false;         // a group of more than one, or a group member or an ally in the scene
+    std::uint8_t enemies = 0;    // the fight's enemies
+    bool creaturesOnly = true;   // every enemy a creature (no player, no pet)
+    std::uint32_t strength = 0;  // F: the enemies' strengths by the table as each entered, summed (thousandths)
+};
+
+// What the worth learns from (§3.9 part 1): a fight closed alive or died, begun at 90 % health or more, with nobody
+// beside the bot and only creatures among its enemies; a fight it lived through also needs its lowest health
+constexpr float LEARN_FROM_PCT = 90.0f;
+
+constexpr bool LearnsFrom(FightLesson const& fight)
+{
+    return fight.closed && fight.startPct >= LEARN_FROM_PCT && !fight.beside && fight.enemies > 0 &&
+           fight.creaturesOnly && (fight.died || fight.lowestPct >= 0.0f);
+}
+
+// The sums after a fight: unchanged for a fight it does not learn from; else both decay, the health it cost is added
+// (a lost fight costs its start health) and F^2 to the strength beaten, for a lost fight no more than W^2 times that
+// cost with W as it stood, so a lost fight never raises the worth
+inline Worth Learned(Worth const& worth, FightLesson const& fight)
+{
+    if (!LearnsFrom(fight))
+        return worth;
+    double const w = WorthOf(worth);
+    double const f = static_cast<double>(fight.strength) / 1000.0;
+    double const start = std::clamp(static_cast<double>(fight.startPct), 0.0, 100.0) / 100.0;
+    double const lowest = std::clamp(static_cast<double>(fight.lowestPct), 0.0, 100.0) / 100.0;
+    double const cost = fight.died ? start : std::max(0.0, start - lowest);
+    double const beaten = fight.died ? std::min(f * f, w * w * cost) : f * f;
+    Worth next;
+    next.beaten = WORTH_DECAY * worth.beaten + beaten;
+    next.spent = WORTH_DECAY * worth.spent + cost;
+    return next;
 }
 
 // A side's strength: the sum of its units'
@@ -1171,24 +1277,138 @@ constexpr bool RowDue(std::int64_t lastWrite, std::int64_t now)
     return lastWrite == 0 || now - lastWrite >= TARGET_ROW_SECONDS;
 }
 
-// `target` step 2 by reach: a unit that counts for a point (§3.2) whose reach plus POINT_MARGIN_YARDS covers this
-// place, from its ground (an evading creature from its home, a creature on a path along its next stretch), measured
-// as the engine measures a reach: straight in three dimensions, the planar part against the disc of its estimate
-inline bool ReachesInSpace(Seen const& unit, float x, float y, float z)
+// AW53 (§3.9 part 3): the approach, the segment from the place of the unit that would attack to the place it fights
+// from (the target's, until phase D's pull place replaces that end); its height runs linear from one end's to the
+// other's
+struct Approach
 {
-    if (!CountsForPoint(unit))
+    float fromX = 0.0f;
+    float fromY = 0.0f;
+    float fromZ = 0.0f;
+    float toX = 0.0f;
+    float toY = 0.0f;
+    float toZ = 0.0f;
+};
+
+// The planar distance between the segments a-b and c-d (either may be one point): 0 where they cross, else the least
+// of each end's distance to the other segment
+inline float SegmentsDistance(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy)
+{
+    auto cross = [](double ox, double oy, double px, double py, double qx, double qy)
+    { return (px - ox) * (qy - oy) - (py - oy) * (qx - ox); };
+    double const c1 = cross(ax, ay, bx, by, cx, cy);
+    double const c2 = cross(ax, ay, bx, by, dx, dy);
+    double const c3 = cross(cx, cy, dx, dy, ax, ay);
+    double const c4 = cross(cx, cy, dx, dy, bx, by);
+    if (((c1 < 0.0 && c2 > 0.0) || (c1 > 0.0 && c2 < 0.0)) && ((c3 < 0.0 && c4 > 0.0) || (c3 > 0.0 && c4 < 0.0)))
+        return 0.0f;
+    return std::min(std::min(SegmentDistance(ax, ay, bx, by, cx, cy), SegmentDistance(ax, ay, bx, by, dx, dy)),
+                    std::min(SegmentDistance(cx, cy, dx, dy, ax, ay), SegmentDistance(cx, cy, dx, dy, bx, by)));
+}
+
+// The steps of the search along the approach: the bracket shrinks to 0.618^steps of the approach's length
+constexpr int APPROACH_STEPS = 40;
+
+// Whether a ground piece reaches the approach: the planar segment a-b (a creature's route ahead, or one point) at the
+// height `z`, widened on the map by `radius`, comes within `reach` plus POINT_MARGIN_YARDS of a point of the approach,
+// straight in three dimensions. That distance is a point's distance to a flat set, convex along the approach, so a
+// golden-section search finds its least; a piece farther on the map than that is not searched
+inline bool PieceReaches(Approach const& approach, float ax, float ay, float bx, float by, float z, float radius,
+                         float reach)
+{
+    float const limit = reach + POINT_MARGIN_YARDS;
+    float const planar = SegmentsDistance(ax, ay, bx, by, approach.fromX, approach.fromY, approach.toX, approach.toY);
+    if (planar - radius > limit + 0.01f)
         return false;
+    auto over = [&](double t)
+    {
+        float const x = static_cast<float>(approach.fromX + t * (double(approach.toX) - approach.fromX));
+        float const y = static_cast<float>(approach.fromY + t * (double(approach.toY) - approach.fromY));
+        double const height = approach.fromZ + t * (double(approach.toZ) - approach.fromZ);
+        double const flat = std::max(0.0f, SegmentDistance(ax, ay, bx, by, x, y) - radius);
+        return std::hypot(flat, double(z) - height) - limit;
+    };
+    constexpr double GOLDEN = 0.6180339887498949;
+    double low = 0.0;
+    double high = 1.0;
+    double c = high - GOLDEN * (high - low);
+    double d = low + GOLDEN * (high - low);
+    double overC = over(c);
+    double overD = over(d);
+    for (int step = 0; step < APPROACH_STEPS && overC > 0.0 && overD > 0.0; ++step)
+    {
+        if (overC <= overD)
+        {
+            high = d;
+            d = c;
+            overD = overC;
+            c = high - GOLDEN * (high - low);
+            overC = over(c);
+        }
+        else
+        {
+            low = c;
+            c = d;
+            overC = overD;
+            d = low + GOLDEN * (high - low);
+            overD = over(d);
+        }
+    }
+    return std::min(overC, overD) <= 0.0;
+}
+
+// The unit's ground at the approach's ends, as §3.8's join by reach measured it (GroundDistance, its estimate's disc)
+inline bool ReachesEnd(Seen const& unit, float x, float y, float z)
+{
     float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
     float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
     return std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
 }
 
-// `target` steps 1 to 3 (§3.8): the picture as it would be if `self` (THE_BOT or a slot) attacked `target`, a living
-// unit of the picture other than `self`. Slots stay as they are; `joined` receives the units given `self` in step 2.
+// `target` step 2 by place (§3.9 part 3): a unit that counts for a point (§3.2) joins when
+// - reach: from its ground as §3.2 gives it (an evading creature's home at its home's height, a creature on a path
+//   along its route ahead, else its place; the planar part against its estimate's disc) its reach plus
+//   POINT_MARGIN_YARDS covers a point of the approach, its ends included;
+// - wander: it wanders (wanderYards above 0) and its wander disc about its home, at its home's height, grown by its
+//   reach plus the margin, meets the approach.
+// A creature on a path has no clause of its own (AW.44): its stored route ahead is its ground. No speed enters
+inline bool JoinsOnApproach(Seen const& unit, Approach const& approach)
+{
+    if (!CountsForPoint(unit))
+        return false;
+    if (ReachesEnd(unit, approach.fromX, approach.fromY, approach.fromZ) ||
+        ReachesEnd(unit, approach.toX, approach.toY, approach.toZ))
+        return true;
+    if (unit.wanderYards > 0.0f && PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ,
+                                                unit.wanderYards, unit.reachYards))
+        return true;
+    float const radius = unit.estimateRadius;
+    float const reach = unit.reachYards;
+    if (unit.busy == Busy::Evading)
+        return PieceReaches(approach, unit.homeX, unit.homeY, unit.homeX, unit.homeY, unit.homeZ, radius, reach);
+    if (unit.busy == Busy::OnPath && unit.aheadCount > 0)
+    {
+        if (PieceReaches(approach, unit.x, unit.y, unit.aheadX[0], unit.aheadY[0], unit.z, radius, reach))
+            return true;
+        for (std::size_t i = 1; i < unit.aheadCount && i < PATH_AHEAD_POINTS; ++i)
+            if (PieceReaches(approach, unit.aheadX[i - 1], unit.aheadY[i - 1], unit.aheadX[i], unit.aheadY[i], unit.z,
+                             radius, reach))
+                return true;
+        return false;
+    }
+    if (unit.busy == Busy::OnPath && (unit.moveX != 0.0f || unit.moveY != 0.0f))
+        return PieceReaches(approach, unit.x, unit.y, unit.x + unit.moveX * PATH_AHEAD_SECONDS,
+                            unit.y + unit.moveY * PATH_AHEAD_SECONDS, unit.z, radius, reach);
+    return PieceReaches(approach, unit.x, unit.y, unit.x, unit.y, unit.z, radius, reach);
+}
+
+// `target` steps 1 to 3 (§3.8, step 2 as §3.9 part 3 has it): the picture as it would be if `self` (THE_BOT or a slot)
+// attacked `target`, a living unit of the picture other than `self`. Slots stay as they are; `joined` receives the
+// units given `self` in step 2.
 // 1. `self` fights the target; the target, when it fights nobody, fights `self`.
 // 2. Unless the target is a player or a pet (what comes to a player's help is not read), each unit that fights nobody
 //    is given `self`, once however often it is named: the units of `joins` (the engine's call at the pull,
-//    Awareness::JoinersOf) and every unit whose reach covers the target's place or `self`'s (ReachesInSpace).
+//    Awareness::JoinersOf) and every unit that joins on the approach from `self` to the target (JoinsOnApproach).
 // 3. Each ally that stands by `self` (StandsBy) and fights nobody is given the target
 inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
                        UnitList& joined)
@@ -1234,12 +1454,10 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
         for (std::uint8_t i = 0; i < joins.size; ++i)
             if (joins.refs[i] >= 0 && joins.refs[i] < picture.count)
                 join(static_cast<std::size_t>(joins.refs[i]));
+        Approach const approach{selfX, selfY, selfZ, aim.x, aim.y, aim.z};
         for (std::size_t i = 0; i < picture.count; ++i)
-        {
-            Seen const& unit = picture.units[i];
-            if (ReachesInSpace(unit, aim.x, aim.y, aim.z) || ReachesInSpace(unit, selfX, selfY, selfZ))
+            if (!given[i] && !Fights(picture.units[i]) && JoinsOnApproach(picture.units[i], approach))
                 join(i);
-        }
     }
     for (std::size_t i = 0; i < picture.count; ++i)
     {
@@ -1253,10 +1471,14 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
     return taken;
 }
 
-// `target` (§3.8): `sides` around `self` on the picture as it would be (AsTaken); there is no second way of weighing.
-// `reason` is Strong when the target's own strength is above `ours`, else Many; Unknown (leave) when the target is
-// not a living unit of the picture other than `self`. `joins` are slots of this picture
-inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins)
+// `target` (§3.8, §3.9 part 2): the sides around `self` on the picture as it would be (AsTaken), with `self` weighed at
+// its health less RESERVE (StrengthKeptAt; whoever stands beside it whole): it takes when `ours` holds the fight's
+// `weight`. `careful` (the stretch after a death, set by the caller) keeps CARE_RESERVE instead and takes only a fight
+// with the target alone: one enemy on the picture as it would be. `reason` is Strong when the target's own strength is
+// above `ours`, else Many; Unknown (leave) when the target is not a living unit of the picture other than `self`.
+// `joins` are slots of this picture
+inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::int16_t target, UnitList const& joins,
+                                bool careful = false)
 {
     TargetAnswer answer;
     bool const selfLiving =
@@ -1264,12 +1486,14 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     if (!selfLiving || target < 0 || target >= picture.count || target == self ||
         picture.units[target].busy == Busy::Dead)
         return answer;
-    SidesAnswer const sides = JudgeSides(AsTaken(picture, self, target, joins, answer.joins), self);
-    answer.take = sides.holds;
-    answer.ours = sides.ours;
-    answer.weight = sides.theirs;
+    Picture const taken = AsTaken(picture, self, target, joins, answer.joins);
+    Sides const sides = SidesAround(taken, self);
+    bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
+    answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
+    answer.weight = StrengthOf(taken, sides.against);
+    answer.take = answer.ours >= answer.weight && (!careful || alone);
     if (!answer.take)
-        answer.reason = StrengthAt(picture, target) > sides.ours ? TargetReason::Strong : TargetReason::Many;
+        answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;
     else
         answer.reason = TargetReason::None;
     return answer;
@@ -1628,7 +1852,7 @@ constexpr char const* Word(DeadReason reason)
 // level. The closed healer's way's rise after the wait (INTERFACE.md §3.4, line 8)
 inline bool HoldsAtRise(PointAnswer const& answer)
 {
-    return answer.inView && answer.reaching > 0 && answer.weight <= Strength(STRENGTH.player, 0, RISE_HEALTH_PCT);
+    return answer.inView && answer.reaching > 0 && answer.weight <= Strength(STRENGTH.otherPlayer, 0, RISE_HEALTH_PCT);
 }
 
 // A step of the corpse's way; of the healer's way (a step of the bound has the reason wait_ended); a revive
@@ -2396,6 +2620,158 @@ constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
     if (facts.waitSeconds >= LEAVE_WAIT_SECONDS)
         return {LeaveAct::Done, LeaveEnd::WaitEnded};
     return {LeaveAct::Wait, LeaveEnd::None};
+}
+
+// AW53 (INTERFACE.md §3.9 part 5): the careful stretch after a death, where and when a next death would count in the
+// row: risen since the login, within ROW_SECONDS of that rise, on the death's map and within ROW_YARDS of the death's
+// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode
+struct CareFacts
+{
+    bool rose = false;
+    std::uint32_t sinceRiseSeconds = 0;
+    bool sameMap = false;
+    float deathYards = 0.0f;  // planar, from the last death's place
+};
+
+constexpr bool InCareStretch(CareFacts const& facts)
+{
+    return facts.rose && facts.sinceRiseSeconds < ROW_SECONDS && facts.sameMap && facts.deathYards <= ROW_YARDS;
+}
+
+// AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it
+// waits at a clear point for up to TARGET_WAIT_SECONDS when none is takeable. Tuning values: the few a player looks
+// over, a wanderer's turn about its home, farther than the clear point's search around where the wait began
+// (RISE_YARDS), so the wait's own walk never clears the clock
+constexpr std::size_t PICK_CANDIDATES = 8;
+constexpr std::int64_t TARGET_WAIT_SECONDS = 30;
+constexpr float WAIT_AWAY_YARDS = 40.0f;
+
+// A candidate: a slot of the picture, the caller's class for it (0 best) and the units the engine's call at the pull
+// would bring (Awareness::JoinersOf)
+struct PickCandidate
+{
+    std::int16_t slot = -1;
+    std::uint8_t tier = 0;
+    UnitList joins;
+};
+
+enum class PickAct : std::uint8_t
+{
+    Take,     // the candidate `index`
+    Wait,     // at the clear point x y z
+    Crowded,  // none takeable otherwise: the caller ends its status or takes another objective
+    Count
+};
+
+constexpr char const* Word(PickAct act)
+{
+    switch (act)
+    {
+        case PickAct::Take:
+            return "take";
+        case PickAct::Wait:
+            return "wait";
+        case PickAct::Crowded:
+            return "crowded";
+        default:
+            return "?";
+    }
+}
+
+// The wait's clock (the store's): set at the first `wait` with the bot's place then; cleared at a take, a fight's open,
+// a death, a map change (ClockAfter) and when the bot stands more than WAIT_AWAY_YARDS from that place (ClockAt);
+// nothing else clears it, `crowded` neither
+struct WaitClock
+{
+    bool set = false;
+    std::int64_t since = 0;  // seconds
+    float x = 0.0f;          // where the wait began
+    float y = 0.0f;
+};
+
+enum class ClockEvent : std::uint8_t
+{
+    Take,
+    FightOpen,
+    Death,
+    MapChange,
+    Count
+};
+
+constexpr WaitClock ClockAfter(WaitClock const&, ClockEvent) { return WaitClock{}; }
+
+inline WaitClock ClockAt(WaitClock const& clock, float x, float y)
+{
+    return clock.set && PlanarDistance(clock.x, clock.y, x, y) > WAIT_AWAY_YARDS ? WaitClock{} : clock;
+}
+
+// Whether the wait's clock is under its bound at `now`
+constexpr bool WaitOpen(WaitClock const& clock, std::int64_t now)
+{
+    return !clock.set || now - clock.since < TARGET_WAIT_SECONDS;
+}
+
+struct PickAnswer
+{
+    PickAct act = PickAct::Crowded;
+    std::int16_t index = -1;  // the candidate taken
+    float x = 0.0f;           // the wait's point
+    float y = 0.0f;
+    float z = 0.0f;
+    WaitClock clock;  // the clock after this pick, for the store
+    std::uint8_t judged = 0;
+    std::array<TargetAnswer, PICK_CANDIDATES> answers{};  // each candidate's, for the caller's rows
+};
+
+// The pick (§3.9 part 4): each of the first PICK_CANDIDATES candidates judged by `target` (careful as the caller sets
+// it). `take`: of the best class (lowest tier) that holds a takeable candidate, the one whose fight is smallest, ties
+// in the caller's order; the clock clears. Else `wait` when the clock (after ClockAt) is under its bound and
+// `clearPoint(x, y)` (Awareness: FindSafePoint around where the wait began, the bot's place at the first wait) finds a
+// clear point within RISE_YARDS of it; the clock is set at the first wait. Else `crowded`, the clock as it was
+template <typename ClearPoint>
+PickAnswer PickTarget(Picture const& picture, PickCandidate const* candidates, std::size_t count, bool careful,
+                      WaitClock const& clock, std::int64_t now, ClearPoint&& clearPoint)
+{
+    PickAnswer answer;
+    answer.clock = ClockAt(clock, picture.self.x, picture.self.y);
+    count = std::min(count, PICK_CANDIDATES);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        TargetAnswer const& judged = answer.answers[i] =
+            JudgeTarget(picture, THE_BOT, candidates[i].slot, candidates[i].joins, careful);
+        ++answer.judged;
+        if (!judged.take)
+            continue;
+        if (answer.index < 0)
+        {
+            answer.index = static_cast<std::int16_t>(i);
+            continue;
+        }
+        PickCandidate const& best = candidates[answer.index];
+        TargetAnswer const& bestAnswer = answer.answers[answer.index];
+        if (candidates[i].tier < best.tier || (candidates[i].tier == best.tier && judged.weight < bestAnswer.weight))
+            answer.index = static_cast<std::int16_t>(i);
+    }
+    if (answer.index >= 0)
+    {
+        answer.act = PickAct::Take;
+        answer.clock = ClockAfter(answer.clock, ClockEvent::Take);
+        return answer;
+    }
+    if (!WaitOpen(answer.clock, now))
+        return answer;
+    float const centreX = answer.clock.set ? answer.clock.x : picture.self.x;
+    float const centreY = answer.clock.set ? answer.clock.y : picture.self.y;
+    SafePoint const point = clearPoint(centreX, centreY);
+    if (!point.found || !point.clear || PlanarDistance(centreX, centreY, point.x, point.y) > RISE_YARDS)
+        return answer;
+    answer.act = PickAct::Wait;
+    answer.x = point.x;
+    answer.y = point.y;
+    answer.z = point.z;
+    if (!answer.clock.set)
+        answer.clock = WaitClock{true, now, centreX, centreY};
+    return answer;
 }
 }  // namespace AwarenessRules
 

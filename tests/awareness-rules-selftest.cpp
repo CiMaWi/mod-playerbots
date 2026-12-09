@@ -5282,6 +5282,54 @@ void ReportAw12(char const* name, int cases, int counterexamples, std::uint32_t 
     Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
 }
 
+// AW53's oracle of the join on the approach (§3.9 part 3), by samples: 1 when a sampled point of the approach lies
+// within the unit's reach plus the margin of its ground (§3.2: its route ahead, its home when evading, its place,
+// against its estimate's disc) or of its wander disc; -1 when every sample lies farther by more than the sampling's
+// error (a distance to a set changes by at most the step between two samples) or the unit does not count; 0 between
+int SampledJoin(Seen const& unit, Approach const& approach)
+{
+    if (!CountsForPoint(unit) || Fights(unit))
+        return -1;
+    constexpr int SAMPLES = 2000;
+    double const dx = double(approach.toX) - approach.fromX;
+    double const dy = double(approach.toY) - approach.fromY;
+    double const dz = double(approach.toZ) - approach.fromZ;
+    float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
+    float least = 1.0e9f;
+    for (int k = 0; k <= SAMPLES; ++k)
+    {
+        double const t = static_cast<double>(k) / SAMPLES;
+        float const x = static_cast<float>(approach.fromX + t * dx);
+        float const y = static_cast<float>(approach.fromY + t * dy);
+        float const z = static_cast<float>(approach.fromZ + t * dz);
+        float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
+        least = std::min(least, std::hypot(planar, groundZ - z) - unit.reachYards);
+        if (unit.wanderYards > 0.0f)
+        {
+            float const disc = std::max(0.0f, PlanarDistance(unit.homeX, unit.homeY, x, y) - unit.wanderYards);
+            least = std::min(least, std::hypot(disc, unit.homeZ - z) - unit.reachYards);
+        }
+    }
+    float const error = static_cast<float>(std::sqrt(dx * dx + dy * dy + dz * dz) / SAMPLES / 2.0) + 0.01f;
+    if (least <= POINT_MARGIN_YARDS - 0.01f)
+        return 1;
+    return least > POINT_MARGIN_YARDS + error ? -1 : 0;
+}
+
+// §3.8's join by reach as it stood: the target's place or the bot's, from the unit's ground
+bool OldJoin(Seen const& unit, Approach const& approach)
+{
+    auto reaches = [&unit](float x, float y, float z)
+    {
+        float const planar = std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius);
+        float const groundZ = unit.busy == Busy::Evading ? unit.homeZ : unit.z;
+        return std::hypot(planar, groundZ - z) - unit.reachYards <= POINT_MARGIN_YARDS;
+    };
+    return CountsForPoint(unit) && !Fights(unit) &&
+           (reaches(approach.toX, approach.toY, approach.toZ) ||
+            reaches(approach.fromX, approach.fromY, approach.fromZ));
+}
+
 // An enemy creature of this level difference and rank at the bot's place and full health, no reach, fighting the
 // unit of the guid `fights` (0: idle)
 Seen Foe(std::uint64_t guid, int levelDiff = 0, std::uint64_t fights = 0, Rank rank = Rank::Normal)
@@ -5313,6 +5361,8 @@ Picture Linked(std::vector<Seen> const& units, float botHealth = 100.0f, std::ui
     picture.self.level = 40;
     picture.self.healthPct = botHealth;
     picture.self.fightsGuid = botFights;
+    // §3.8's examples weigh a bot at 2.5; the worth's start 2.0 is tested by name (AW53)
+    picture.self.worth = 2.5;
     for (Seen const& unit : units)
         if (picture.count < PICTURE_SIZE)
             picture.units[picture.count++] = unit;
@@ -5349,6 +5399,13 @@ TargetAnswer TargetAt(Picture const& picture, std::uint64_t target, std::vector<
     return JudgeTarget(picture, THE_BOT, SlotOf(picture, target), ListOf(picture, joins));
 }
 
+// AW53: the part of the bot a take weighs, by the rule's own words: W x sqrt(max(0, health - reserve)), thousandths
+std::uint32_t KeptBot(double worth, float health, double reserve)
+{
+    double const share = std::clamp(static_cast<double>(health), 0.0, 100.0) / 100.0 - reserve;
+    return static_cast<std::uint32_t>(std::lround(1000.0 * worth * std::sqrt(std::max(0.0, share))));
+}
+
 bool Answered(TargetAnswer const& answer, bool take, TargetReason reason, std::uint32_t ours, std::uint32_t weight)
 {
     return answer.take == take && answer.reason == reason && answer.ours == ours && answer.weight == weight;
@@ -5376,7 +5433,10 @@ void TestStrengthFixed()
           "strength: the level difference is read between -20 and +20");
     Check(CreatureStrength(Rank::Normal, 0, 25.0f) == 500 && CreatureStrength(Rank::Normal, 0, 0.0f) == 0,
           "strength: the health share enters by its square root");
+    Check(Self{}.worth == WORTH_START && WORTH_START == 2.0 && StrengthOf(Self{}) == 2000,
+          "strength: a bot at login is worth the start, 2.0");
     Self self;
+    self.worth = 2.5;
     bool bot = StrengthOf(self) == 2500;
     self.healthPct = 50.0f;
     bot = bot && StrengthOf(self) == 1768;
@@ -5386,37 +5446,36 @@ void TestStrengthFixed()
     bot = bot && StrengthOf(self) == 1000;
     self.healthPct = 15.9f;
     bot = bot && StrengthOf(self) < 1000;
-    Check(bot, "strength: a bot is worth 2.5 at full health, 1.77 at half, 1.37 at 30 %, under 1 under 16 %");
+    Check(bot, "strength: a bot worth 2.5 is 2.5 at full health, 1.77 at half, 1.37 at 30 %, under 1 under 16 %");
     Seen player = Foe(2);
     player.type = UnitType::Player;
     Seen pet = Foe(3, 0, 0, Rank::Boss);
     pet.type = UnitType::Pet;
     Check(StrengthOf(player) == 2500 && StrengthOf(pet) == 0 && StrengthOf(WithBusy(Foe(4), Busy::Dead)) == 0,
-          "strength: a player is worth what a bot is, a pet nothing, a dead unit nothing");
+          "strength: another player is worth otherPlayer's 2.5, a pet nothing, a dead unit nothing");
 
-    // A bot alone at full health
-    Check(Answered(TargetAt(Linked({Foe(101), Foe(102, 0, BOT)}), 101), true, TargetReason::None, 2500, 2000),
+    // A bot worth 2.5 alone at full health, weighed at its health less the reserve (AW53): 2.041
+    Check(Answered(TargetAt(Linked({Foe(101), Foe(102, 0, BOT)}), 101), true, TargetReason::None, 2041, 2000),
           "target: two creatures of the bot's level are taken");
     Check(Answered(TargetAt(Linked({Foe(101), Foe(102, 0, BOT), Foe(103, 0, BOT)}), 101), false, TargetReason::Many,
-                   2500, 3000),
+                   2041, 3000),
           "target: three are left, many");
-    Check(Answered(TargetAt(Linked({Foe(101, -1), Foe(102, -1, BOT), Foe(103, -1, BOT)}), 101), true,
-                   TargetReason::None, 2500, 3 * CreatureStrength(Rank::Normal, -1)),
-          "target: three one level below are taken");
-    Check(Answered(TargetAt(Linked({Foe(101, 5)}), 101), true, TargetReason::None, 2500, 2488) &&
-              Answered(TargetAt(Linked({Foe(101, 6)}), 101), false, TargetReason::Strong, 2500, 2986),
-          "target: one creature five levels above is taken, six above is left, strong");
-    Check(TargetAt(Linked({Foe(101, 0, 0, Rank::Elite)}, 64.0f), 101).take &&
-              TargetAt(Linked({Foe(101, 0, 0, Rank::Elite)}, 65.0f), 101).take &&
-              Answered(TargetAt(Linked({Foe(101, 0, 0, Rank::Elite)}, 63.0f), 101), false, TargetReason::Strong,
-                       Strength(STRENGTH.player, 0, 63.0f), 2000),
-          "target: an elite of the bot's level is taken from 64 % health on");
-    Check(Answered(TargetAt(Linked({Foe(101, 2, 0, Rank::Elite)}), 101), false, TargetReason::Strong, 2500, 2880),
+    Check(Answered(TargetAt(Linked({Foe(101, -1), Foe(102, -1, BOT), Foe(103, -1, BOT)}), 101), false,
+                   TargetReason::Many, 2041, 3 * CreatureStrength(Rank::Normal, -1)),
+          "target: three one level below are left, many");
+    Check(Answered(TargetAt(Linked({Foe(101, 3)}), 101), true, TargetReason::None, 2041, 1728) &&
+              Answered(TargetAt(Linked({Foe(101, 4)}), 101), false, TargetReason::Strong, 2041, 2074),
+          "target: one creature three levels above is taken, four above is left, strong");
+    Check(TargetAt(Linked({Foe(101, 0, 0, Rank::Elite)}, 98.0f), 101).take &&
+              Answered(TargetAt(Linked({Foe(101, 0, 0, Rank::Elite)}, 97.0f), 101), false, TargetReason::Strong,
+                       KeptBot(2.5, 97.0f, RESERVE), 2000),
+          "target: an elite of the bot's level is taken from 98 % health on");
+    Check(Answered(TargetAt(Linked({Foe(101, 2, 0, Rank::Elite)}), 101), false, TargetReason::Strong, 2041, 2880),
           "target: an elite two levels above is left, strong");
-    Check(TargetAt(Linked({Foe(101)}, 16.0f), 101).take &&
-              Answered(TargetAt(Linked({Foe(101)}, 15.0f), 101), false, TargetReason::Strong,
-                       Strength(STRENGTH.player, 0, 15.0f), 1000),
-          "target: one creature of the bot's level is taken down to 16 % health, left under it");
+    Check(TargetAt(Linked({Foe(101)}, 50.0f), 101).take &&
+              Answered(TargetAt(Linked({Foe(101)}, 49.0f), 101), false, TargetReason::Strong,
+                       KeptBot(2.5, 49.0f, RESERVE), 1000),
+          "target: one creature of the bot's level is taken down to 50 % health, left at 49 %");
     std::vector<Seen> seven{Foe(101)};
     for (std::uint64_t guid = 102; guid < 108; ++guid)
         seven.push_back(Foe(guid, 0, BOT));
@@ -5429,17 +5488,17 @@ void TestStrengthFixed()
         units->push_back(Friend(201, Kind::Group, 10.0f, 0.0f));
         units->push_back(Friend(202, Kind::Group, 0.0f, 25.0f));
     }
-    Check(Answered(TargetAt(Linked(sevenHelped), 101), true, TargetReason::None, 7500, 7000) &&
-              Answered(TargetAt(Linked(eightHelped), 101), false, TargetReason::Many, 7500, 8000) &&
+    Check(Answered(TargetAt(Linked(sevenHelped), 101), true, TargetReason::None, 7041, 7000) &&
+              Answered(TargetAt(Linked(eightHelped), 101), false, TargetReason::Many, 7041, 8000) &&
               !TargetAt(Linked(seven), 101).take,
-          "target: with two members of its group within 30 yd a bot takes up to 7.5, alone it leaves 7");
+          "target: with two members of its group within 30 yd a bot takes up to 7.04, alone it leaves 7");
     std::vector<Seen> const guarded{Foe(101),
                                     Foe(102, 0, BOT),
                                     Foe(103, 0, BOT),
                                     Friend(201, Kind::Guard, 5.0f, 0.0f),
                                     Friend(202, Kind::Player, 0.0f, 5.0f),
                                     Friend(203, Kind::Creature, 5.0f, 5.0f)};
-    Check(Answered(TargetAt(Linked(guarded), 101), false, TargetReason::Many, 2500, 3000),
+    Check(Answered(TargetAt(Linked(guarded), 101), false, TargetReason::Many, 2041, 3000),
           "target: a guard, a player or a creature that only stands near gives no help");
     Seen far = Friend(201, Kind::Group, 25.0f, 0.0f);
     far.estimateRadius = 6.0f;
@@ -5454,9 +5513,9 @@ void TestStrengthFixed()
     Check(!missing.take && missing.reason == TargetReason::Unknown && !dead.take &&
               dead.reason == TargetReason::Unknown && !itself.take && itself.reason == TargetReason::Unknown,
           "target: a unit not in the picture, a dead one or the asking unit itself is unknown: leave");
-    Check(Answered(JudgeTarget(one, SlotOf(one, 201), SlotOf(one, 101), UnitList{}), true, TargetReason::None, 2500,
+    Check(Answered(JudgeTarget(one, SlotOf(one, 201), SlotOf(one, 101), UnitList{}), true, TargetReason::None, 2041,
                    1000),
-          "target: asked for a member of the group, the member is the unit that would attack");
+          "target: asked for a member of the group, the member is the unit that would attack, less the reserve");
 
     // The joins: named by the call and in reach once; a unit that fights does not join; none for a player or a pet
     Seen caller = Foe(102);
@@ -5464,7 +5523,7 @@ void TestStrengthFixed()
     caller.reachYards = 20.0f;
     Picture const call = Linked({Foe(101), caller, Foe(103, 0, 201), Friend(201, Kind::Player, 40.0f, 0.0f, 103)});
     TargetAnswer const once = TargetAt(call, 101, {102, 102, 103, 101});
-    Check(Answered(once, true, TargetReason::None, 2500, 2000) && once.joins.size == 1 &&
+    Check(Answered(once, true, TargetReason::None, 2041, 2000) && once.joins.size == 1 &&
               once.joins.refs[0] == SlotOf(call, 102),
           "target: a joiner named twice and in reach joins once; a unit that fights someone does not join");
     Seen enemyPlayer = Foe(101);
@@ -5473,14 +5532,14 @@ void TestStrengthFixed()
     enemyPet.type = UnitType::Pet;
     TargetAnswer const atPlayer = TargetAt(Linked({enemyPlayer, caller}), 101, {102});
     TargetAnswer const atPet = TargetAt(Linked({enemyPet, caller}), 101, {102});
-    Check(Answered(atPlayer, true, TargetReason::None, 2500, 2500) && !atPlayer.joins.size &&
-              Answered(atPet, true, TargetReason::None, 2500, 0) && !atPet.joins.size,
+    Check(Answered(atPlayer, false, TargetReason::Strong, 2041, 2500) && !atPlayer.joins.size &&
+              Answered(atPet, true, TargetReason::None, 2041, 0) && !atPet.joins.size,
           "target: asked about a player or a pet, nobody joins (nothing learned is read)");
 
     // Named by the call alone (no reach), a unit joins; a dead one named does not
     Picture const called = Linked({Foe(101), Foe(102), WithBusy(Foe(103), Busy::Dead)});
     TargetAnswer const byCall = TargetAt(called, 101, {102, 103});
-    Check(Answered(byCall, true, TargetReason::None, 2500, 2000) && byCall.joins.size == 1 &&
+    Check(Answered(byCall, true, TargetReason::None, 2041, 2000) && byCall.joins.size == 1 &&
               byCall.joins.refs[0] == SlotOf(called, 102) && !TargetAt(called, 101).joins.size,
           "target: a unit named by the call joins without a reach; a dead one named does not");
     // By reach at the target's place and at the bot's own; through the disc of an estimate; an evading creature from
@@ -5507,7 +5566,7 @@ void TestStrengthFixed()
     TargetAnswer const byReach = TargetAt(Linked({aimed, byTarget, byBot}), 101);
     TargetAnswer const byDisc = TargetAt(Linked({aimed, vague}), 101);
     TargetAnswer const byHome = TargetAt(Linked({aimed, evading}), 101);
-    Check(Answered(byReach, false, TargetReason::Many, 2500, 3000) && byReach.joins.size == 2 &&
+    Check(Answered(byReach, false, TargetReason::Many, 2041, 3000) && byReach.joins.size == 2 &&
               byDisc.joins.size == 1 && byDisc.weight == 2000 && byHome.joins.size == 1 && byHome.weight == 2000,
           "target: by reach at the target's place or the bot's, through an estimate's disc, an evading creature from "
           "its home");
@@ -5693,14 +5752,21 @@ struct FightCase
     std::uint64_t botFights = 0;
     std::vector<Seen> units;
     std::uint64_t target = 0;
+    double worth = 2.5;    // AW53: the bot's worth
+    bool careful = false;  // AW53: target's careful mode
 
-    Picture Built() const { return Linked(units, botHealth, botFights); }
+    Picture Built() const
+    {
+        Picture picture = Linked(units, botHealth, botFights);
+        picture.self.worth = worth;
+        return picture;
+    }
 
     TargetAnswer Target() const
     {
         Picture const picture = Built();
         std::int16_t const slot = SlotOf(picture, target);
-        return JudgeTarget(picture, THE_BOT, slot, CallOf(picture, slot));
+        return JudgeTarget(picture, THE_BOT, slot, CallOf(picture, slot), careful);
     }
 
     SidesAnswer Sides() const { return JudgeSides(Built(), THE_BOT); }
@@ -5994,7 +6060,9 @@ void TestAw12Generated()
                 total += StrengthAt(picture, RefOfNode(picture, u));
         TargetAnswer const answer = c.Target();
         ++asks;
-        differ += answer.ours + answer.weight != total;
+        // AW53: target weighs the bot at its health less the reserve
+        differ += answer.ours + answer.weight + StrengthAt(picture, THE_BOT) !=
+                  total + KeptBot(c.worth, c.botHealth, RESERVE);
     }
     ReportAw12("sides swaps between a unit and the one it fights", pairs, swaps, seed);
     ReportAw12("a unit's strength is the same in every answer", asks, differ, seed);
@@ -6019,7 +6087,9 @@ void TestAw12Generated()
         c.botFights = generator.Next() % 2 ? c.target : 0;
         TargetAnswer const answer = c.Target();
         SidesAnswer const sides = c.Sides();
-        bad += answer.joins.size != 0 || answer.ours != sides.ours || answer.weight != sides.theirs;
+        // AW53: ours is sides' with the bot's part at its health less the reserve
+        bad += answer.joins.size != 0 || answer.weight != sides.theirs ||
+               answer.ours + StrengthAt(c.Built(), THE_BOT) != sides.ours + KeptBot(c.worth, c.botHealth, RESERVE);
     }
     ReportAw12("target of a target in the fight is sides", INVARIANT_CASES, bad, seed);
 
@@ -6193,9 +6263,13 @@ void TestAw12Generated()
         Picture const level = Linked({target, flat});
         TargetAnswer const fromSlope = JudgeTarget(sloped, THE_BOT, 0, CallOf(sloped, 0));
         TargetAnswer const fromLevel = JudgeTarget(level, THE_BOT, 0, CallOf(level, 0));
-        bool ok = !WouldAssistByPlace(neighbour, target, ASSIST_YARDS) && !fromSlope.joins.size &&
-                  fromSlope.weight == StrengthOf(target) && WouldAssistByPlace(flat, target, ASSIST_YARDS) &&
-                  fromLevel.joins.size == 1 && fromLevel.weight == StrengthOf(target) + StrengthOf(flat);
+        // AW53: no joiner only when it is out of the radius and of its reach at every point of the approach
+        int const onWay = SampledJoin(neighbour, Approach{0.0f, 0.0f, 0.0f, target.x, target.y, target.z});
+        bool ok = !WouldAssistByPlace(neighbour, target, ASSIST_YARDS) &&
+                  (onWay == 0 || (fromSlope.joins.size == 1) == (onWay > 0)) &&
+                  fromSlope.weight == StrengthOf(target) + (fromSlope.joins.size ? StrengthOf(neighbour) : 0) &&
+                  WouldAssistByPlace(flat, target, ASSIST_YARDS) && fromLevel.joins.size == 1 &&
+                  fromLevel.weight == StrengthOf(target) + StrengthOf(flat);
         // The place test against the planar one
         Seen centre = Hostile(1, generator.Range(-30.0f, 30.0f), generator.Range(-30.0f, 30.0f));
         Seen other =
@@ -6378,6 +6452,876 @@ void TestReplay(char const* file)
     Check(rows > 0 && answered == rows, "replay: every fight of the fixture is answered");
 }
 
+// AW53 (INTERFACE.md §3.9): taking a fight. The worth, the reserve, who joins on the approach, the pick, its wait and
+// the careful stretch; invariants over INVARIANT_CASES generated cases each, on seeds of their own
+void ReportAw53(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AW53 invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+void CheckAw53(bool ok, char const* what)
+{
+    std::printf("AW53 %s: %s\n", what, ok ? "passed" : "FAILED");
+    Check(ok, what);
+}
+
+// A creature fight as it closed, alone
+FightLesson Lesson(std::uint32_t strength, float startPct, float lowestPct, bool died = false)
+{
+    FightLesson fight;
+    fight.closed = true;
+    fight.died = died;
+    fight.startPct = startPct;
+    fight.lowestPct = lowestPct;
+    fight.enemies = 1;
+    fight.strength = strength;
+    return fight;
+}
+
+// The bot at 0 0 0, worth `worth`, health `health`; the units linked
+Picture Worthy(std::vector<Seen> const& units, double worth, float health = 100.0f, std::uint64_t botFights = 0)
+{
+    Picture picture = Linked(units, health, botFights);
+    picture.self.worth = worth;
+    return picture;
+}
+
+void TestAw53Named()
+{
+    // The worth: the start, what it learns from
+    Worth const login;
+    CheckAw53(WorthOf(login) == WORTH_START && WORTH_START == 2.0 && WORTH_PRIOR == 0.5 && WORTH_DECAY == 0.9 &&
+                  WORTH_FLOOR == 1.25 && WORTH_TOP == 4.0 && RESERVE == 1.0 / 3.0 && CARE_RESERVE == 0.5 &&
+                  STRENGTH.otherPlayer == 2.5,
+              "named, the worth at login is the start 2.0; the numbers are §3.9's");
+    // Two creatures of its level (F 2) for 25 % of its health, where (2 / 2)^2 = 100 % was expected: it learns upward
+    Worth const cheap = Learned(login, Lesson(2000, 100.0f, 75.0f));
+    Worth const dear = Learned(login, Lesson(1000, 100.0f, 20.0f));
+    Worth const lost = Learned(login, Lesson(3000, 100.0f, 0.0f, true));
+    CheckAw53(WorthOf(cheap) > 2.0 && WorthOf(dear) < 2.0 && WorthOf(lost) <= 2.0 + 1e-12 &&
+                  std::fabs(WorthOf(cheap) - std::sqrt((0.9 * 2.0 + 4.0) / (0.9 * 0.5 + 0.25))) < 1e-12,
+              "named, the worth: a fight cheaper than (F / W)^2 raises it, a dearer one lowers it, a lost one does not "
+              "raise it");
+    FightLesson hurt = Lesson(2000, 89.0f, 75.0f);
+    FightLesson split = Lesson(2000, 100.0f, 75.0f);
+    split.closed = false;
+    FightLesson helped = Lesson(2000, 100.0f, 75.0f);
+    helped.beside = true;
+    FightLesson player = Lesson(2000, 100.0f, 75.0f);
+    player.creaturesOnly = false;
+    FightLesson unknownLow = Lesson(2000, 100.0f, -1.0f);
+    FightLesson none = Lesson(0, 100.0f, 100.0f);
+    none.enemies = 0;
+    bool unchanged = true;
+    for (FightLesson const& fight : {hurt, split, helped, player, unknownLow, none})
+    {
+        Worth const after = Learned(login, fight);
+        unchanged = unchanged && !LearnsFrom(fight) && after.beaten == login.beaten && after.spent == login.spent;
+    }
+    CheckAw53(unchanged && LearnsFrom(Lesson(2000, 90.0f, 75.0f)) && LearnsFrom(Lesson(2000, 100.0f, -1.0f, true)),
+              "named, the worth learns not from a fight begun under 90 %, split, helped, with a player, without its "
+              "lowest health or without enemies; a death needs no lowest health");
+
+    // The reserve on a lone creature of the bot's level: the true edges
+    auto lone = [](double worth, float health, bool careful)
+    {
+        Picture const picture = Worthy({Foe(101)}, worth, health);
+        return JudgeTarget(picture, THE_BOT, 0, UnitList{}, careful);
+    };
+    CheckAw53(lone(2.5, 50.0f, false).take && !lone(2.5, 49.0f, false).take && lone(2.0, 59.0f, false).take &&
+                  !lone(2.0, 58.0f, false).take && lone(2.5, 66.0f, true).take && !lone(2.5, 65.0f, true).take &&
+                  lone(2.5, 65.0f, true).reason == TargetReason::Strong,
+              "named, a lone creature of its level: taken at 50 % and left at 49 % at worth 2.5 (was 16 %), 59 and "
+              "58 % at 2.0, careful at 2.5 66 and 65 %");
+    std::vector<Seen> sevenHelped{Foe(101)};
+    for (std::uint64_t guid = 102; guid < 108; ++guid)
+        sevenHelped.push_back(Foe(guid, 0, BOT));
+    sevenHelped.push_back(Friend(201, Kind::Group, 10.0f, 0.0f));
+    sevenHelped.push_back(Friend(202, Kind::Group, 0.0f, 25.0f));
+    Picture const at25 = Worthy(sevenHelped, 2.5);
+    Picture const at20 = Worthy(sevenHelped, 2.0);
+    CheckAw53(JudgeTarget(at25, THE_BOT, 0, UnitList{}).ours == 7041 &&
+                  JudgeTarget(at20, THE_BOT, 0, UnitList{}).ours == 6633 &&
+                  JudgeTarget(at25, THE_BOT, 0, UnitList{}).take && !JudgeTarget(at20, THE_BOT, 0, UnitList{}).take,
+              "named, two members within 30 yd: ours 7.041 at worth 2.5 (was 7.5), 6.633 at 2.0");
+    CheckAw53(lone(WORTH_FLOOR, 100.0f, false).take && lone(WORTH_FLOOR, 100.0f, false).ours == 1021,
+              "named, at the floor a full bot alone takes one creature of its level (1.021)");
+
+    // Who joins: beside the middle of the approach; a wanderer's disc; a route ahead across the approach
+    Seen aim = Foe(1);
+    aim.x = 60.0f;
+    Seen middle = Foe(2);
+    middle.x = 30.0f;
+    middle.y = 12.0f;
+    middle.reachYards = 10.0f;
+    Seen wanderer = Foe(3);
+    wanderer.x = 30.0f;
+    wanderer.y = 45.0f;
+    wanderer.homeX = 30.0f;
+    wanderer.homeY = 30.0f;
+    wanderer.reachYards = 10.0f;
+    wanderer.wanderYards = 20.0f;
+    Seen homebody = wanderer;
+    homebody.wanderYards = 15.0f;
+    Seen walker = Foe(4);
+    walker.x = 30.0f;
+    walker.y = 40.0f;
+    walker.reachYards = 5.0f;
+    walker.busy = Busy::OnPath;
+    walker.aheadCount = 1;
+    walker.aheadX[0] = 30.0f;
+    walker.aheadY[0] = -40.0f;
+    Seen standing = walker;
+    standing.busy = Busy::Idle;
+    standing.aheadCount = 0;
+    auto joins = [&aim](Seen const& unit)
+    {
+        Picture const picture = Worthy({aim, unit}, 2.5);
+        return JudgeTarget(picture, THE_BOT, 0, UnitList{}).joins.size;
+    };
+    CheckAw53(joins(middle) == 1 && !OldJoin(middle, Approach{0.0f, 0.0f, 0.0f, 60.0f, 0.0f, 0.0f}),
+              "named, a creature beside the middle of the approach joins (the two ends alone missed it)");
+    CheckAw53(joins(wanderer) == 1 && joins(homebody) == 0,
+              "named, a wanderer joins when its disc grown by its reach meets the approach, not with a smaller disc");
+    CheckAw53(joins(walker) == 1 && joins(standing) == 0,
+              "named, a creature whose route ahead crosses the approach joins; standing at its place it does not");
+    Seen high = middle;
+    high.z = 15.0f;
+    CheckAw53(joins(high) == 0, "named, a slope: beside the middle of the approach but 15 yd above, it does not join");
+
+    // Target already fighting the bot, nobody else: weight is sides' theirs, ours sides' with the bot's part kept
+    Picture const fighting = Worthy({Foe(101, 0, BOT), Foe(102, 0, BOT)}, 2.5, 80.0f, 101);
+    TargetAnswer const onIt = JudgeTarget(fighting, THE_BOT, 0, UnitList{});
+    SidesAnswer const itsSides = JudgeSides(fighting, THE_BOT);
+    CheckAw53(onIt.weight == itsSides.theirs && onIt.weight == 2000 &&
+                  onIt.ours == itsSides.ours - StrengthOf(fighting.self) + KeptBot(2.5, 80.0f, RESERVE) &&
+                  onIt.ours == 1708 && !onIt.take,
+              "named, a target that already fights the bot: sides' theirs, sides' ours with the bot less the reserve");
+
+    // Careful: the target alone with the larger reserve; a second enemy, by the call or already on the bot, breaks it
+    Picture const weakPair = Worthy({Foe(101, -5), Foe(102, -5, BOT)}, 2.5);
+    TargetAnswer const pairCareful = JudgeTarget(weakPair, THE_BOT, 0, UnitList{}, true);
+    Picture const called = Worthy({Foe(101), Foe(102)}, 2.5);
+    TargetAnswer const calledCareful = JudgeTarget(called, THE_BOT, 0, ListOf(called, {102}), true);
+    CheckAw53(JudgeTarget(weakPair, THE_BOT, 0, UnitList{}).take && !pairCareful.take &&
+                  pairCareful.reason == TargetReason::Many && pairCareful.ours == 1768 && !calledCareful.take &&
+                  calledCareful.reason == TargetReason::Many && JudgeTarget(called, THE_BOT, 0, UnitList{}, true).take,
+              "named, careful: a second enemy on the bot or named by the call leaves the fight, many; the target alone "
+              "is taken");
+
+    // The pick: the best class first, the smallest fight in it
+    Picture const field = Worthy({Foe(101, 1), Foe(102, -3), Foe(103, 0, 0, Rank::Boss)}, 2.5);
+    std::array<PickCandidate, 3> candidates{};
+    candidates[0].slot = 0;
+    candidates[0].tier = 0;
+    candidates[1].slot = 1;
+    candidates[1].tier = 1;
+    candidates[2].slot = 2;
+    candidates[2].tier = 0;
+    auto noPoint = [](float, float) { return SafePoint{}; };
+    PickAnswer const best = PickTarget(field, candidates.data(), candidates.size(), false, WaitClock{}, 100, noPoint);
+    candidates[0].tier = 1;
+    PickAnswer const smaller =
+        PickTarget(field, candidates.data(), candidates.size(), false, WaitClock{}, 100, noPoint);
+    CheckAw53(best.act == PickAct::Take && best.index == 0 && smaller.act == PickAct::Take && smaller.index == 1 &&
+                  !std::strcmp(Word(PickAct::Take), "take") && !std::strcmp(Word(PickAct::Wait), "wait") &&
+                  !std::strcmp(Word(PickAct::Crowded), "crowded") && AllWordsDistinct<PickAct>(),
+              "named, the pick: a takeable candidate of the best class, the smallest fight among one class; the words");
+    // Nothing takeable: wait at a clear point, then crowded at the bound
+    Picture const bosses = Worthy({Foe(101, 0, 0, Rank::Boss)}, 2.5);
+    PickCandidate boss;
+    boss.slot = 0;
+    auto clearAt = [](float x, float y)
+    {
+        SafePoint point;
+        point.found = true;
+        point.clear = true;
+        point.x = x + 20.0f;
+        point.y = y;
+        return point;
+    };
+    PickAnswer const first = PickTarget(bosses, &boss, 1, false, WaitClock{}, 1000, clearAt);
+    PickAnswer const later = PickTarget(bosses, &boss, 1, false, first.clock, 1029, clearAt);
+    PickAnswer const bound = PickTarget(bosses, &boss, 1, false, first.clock, 1030, clearAt);
+    CheckAw53(first.act == PickAct::Wait && first.clock.set && first.clock.since == 1000 && first.x == 20.0f &&
+                  later.act == PickAct::Wait && later.clock.since == 1000 && bound.act == PickAct::Crowded &&
+                  bound.clock.set && bound.clock.since == 1000,
+              "named, nothing takeable: wait at the clear point from the first wait on, crowded at 30 s, the clock "
+              "kept");
+    CareFacts care;
+    care.rose = true;
+    care.sameMap = true;
+    care.sinceRiseSeconds = ROW_SECONDS - 1;
+    care.deathYards = ROW_YARDS;
+    CareFacts late = care;
+    late.sinceRiseSeconds = ROW_SECONDS;
+    CareFacts far = care;
+    far.deathYards = ROW_YARDS + 0.01f;
+    CheckAw53(InCareStretch(care) && !InCareStretch(late) && !InCareStretch(far) && !InCareStretch(CareFacts{}),
+              "named, the careful stretch: within 300 s of the rise and 40 yd of the death's place");
+}
+
+FightLesson RandomLesson(Generator& generator)
+{
+    FightLesson fight;
+    fight.closed = generator.Next() % 8 != 0;
+    fight.died = generator.Next() % 6 == 0;
+    fight.startPct = generator.Next() % 4 ? generator.Range(90.0f, 100.0f) : generator.Range(1.0f, 100.0f);
+    fight.lowestPct = generator.Next() % 10 == 0 ? -1.0f : generator.Range(0.0f, fight.startPct);
+    fight.beside = generator.Next() % 8 == 0;
+    fight.enemies = static_cast<std::uint8_t>(generator.Next() % 10 == 0 ? 0 : 1 + generator.Next() % 5);
+    fight.creaturesOnly = generator.Next() % 8 != 0;
+    fight.strength = generator.Next() % 7000;
+    return fight;
+}
+
+// Invariant 1: the worth
+void TestAw53Worth()
+{
+    constexpr std::uint32_t seed = SEED + 53;
+    Generator generator;
+    generator.state = seed;
+    int bounds = 0;
+    int direction = 0;
+    int still = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Worth worth;
+        bool inBounds = WorthOf(worth) == WORTH_START;
+        bool rightWay = true;
+        bool nothing = true;
+        int const fights = static_cast<int>(generator.Next() % 40);
+        for (int k = 0; k < fights; ++k)
+        {
+            FightLesson const fight = RandomLesson(generator);
+            double const before = WorthOf(worth);
+            Worth const after = Learned(worth, fight);
+            double const now = WorthOf(after);
+            inBounds = inBounds && now >= WORTH_FLOOR && now <= WORTH_TOP;
+            if (!LearnsFrom(fight))
+                nothing = nothing && after.beaten == worth.beaten && after.spent == worth.spent;
+            else
+            {
+                double const f = fight.strength / 1000.0;
+                double const start = fight.startPct / 100.0;
+                double const cost = fight.died ? start : std::max(0.0, start - std::max(0.0f, fight.lowestPct) / 100.0);
+                double const expected = (f / before) * (f / before);
+                if (fight.died)
+                    rightWay = rightWay && now <= before + 1e-12;
+                else if (cost < expected * (1.0 - 1e-9))
+                    rightWay = rightWay && now >= before - 1e-12;
+                else if (cost > expected * (1.0 + 1e-9))
+                    rightWay = rightWay && now <= before + 1e-12;
+            }
+            worth = after;
+        }
+        // The decay alone, and a fight that beat nothing and cost nothing
+        Worth decayed = worth;
+        decayed.beaten *= WORTH_DECAY;
+        decayed.spent *= WORTH_DECAY;
+        nothing = nothing && std::fabs(WorthOf(decayed) - WorthOf(worth)) < 1e-12 &&
+                  std::fabs(WorthOf(Learned(worth, Lesson(0, 100.0f, 100.0f))) - WorthOf(worth)) < 1e-12;
+        bounds += !inBounds;
+        direction += !rightWay;
+        still += !nothing;
+    }
+    ReportAw53("worth within the floor and the top after any fights, the start at login", INVARIANT_CASES, bounds,
+               seed);
+    ReportAw53("worth: cheaper than (F / W)^2 never lowers, dearer never raises, lost never raises", INVARIANT_CASES,
+               direction, seed);
+    ReportAw53("worth: the decay alone and a fight not learned from change nothing", INVARIANT_CASES, still, seed);
+}
+
+// Invariants 2 and 3, and care: the take
+void TestAw53Take()
+{
+    constexpr std::uint32_t seed = SEED + 54;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 100000;
+    Generator asking;
+    asking.state = seed + 1000;
+    int askedBySlot = 0;
+    int exact = 0;
+    int bolder = 0;
+    int holds = 0;
+    int careful = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightCase c = RandomFight(generator, guid);
+        c.worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        Picture const picture = c.Built();
+        std::int16_t const slot = SlotOf(picture, c.target);
+        UnitList const call = CallOf(picture, slot);
+        UnitList joined;
+        Picture const taken = AsTaken(picture, THE_BOT, slot, call, joined);
+        SidesAnswer const around = JudgeSides(taken, THE_BOT);
+        std::uint32_t const helpers = around.ours - StrengthAt(taken, THE_BOT);
+        TargetAnswer const answer = JudgeTarget(picture, THE_BOT, slot, call);
+        TargetAnswer const care = JudgeTarget(picture, THE_BOT, slot, call, true);
+        std::uint32_t const kept = KeptBot(c.worth, c.botHealth, RESERVE);
+        std::uint32_t const careKept = KeptBot(c.worth, c.botHealth, CARE_RESERVE);
+        bool const alone = around.enemies.size == 1 && around.enemies.refs[0] == slot;
+        exact += answer.take != (kept + helpers >= around.theirs) || answer.ours != kept + helpers ||
+                 answer.weight != around.theirs || care.take != (careKept + helpers >= around.theirs && alone);
+        // A slot asking: the same reserve on that unit's own part, at its own base (a player's otherPlayer, a
+        // creature's rank, a pet's); drawn by a generator of its own so the other cases stay as they were
+        std::int16_t const asker = static_cast<std::int16_t>(asking.Next() % picture.count);
+        Seen const& by = picture.units[asker];
+        if (asker != slot && by.busy != Busy::Dead)
+        {
+            double const base =
+                by.type == UnitType::Player ? STRENGTH.otherPlayer
+                : by.type == UnitType::Pet
+                    ? STRENGTH.pet
+                    : STRENGTH.rank[std::min(static_cast<std::size_t>(by.rank), STRENGTH.rank.size() - 1)];
+            int const diff = std::clamp(static_cast<int>(by.levelDiff), -STRENGTH.levelSpan, +STRENGTH.levelSpan);
+            auto keptOf = [&](double reserve)
+            {
+                double const share = std::clamp(static_cast<double>(by.healthPct), 0.0, 100.0) / 100.0 - reserve;
+                return static_cast<std::uint32_t>(
+                    std::lround(1000.0 * base * std::pow(STRENGTH.levelStep, diff) * std::sqrt(std::max(0.0, share))));
+            };
+            UnitList byJoined;
+            Picture const byTaken = AsTaken(picture, asker, slot, call, byJoined);
+            SidesAnswer const byAround = JudgeSides(byTaken, asker);
+            std::uint32_t const byHelpers = byAround.ours - StrengthAt(byTaken, asker);
+            bool const byAlone = byAround.enemies.size == 1 && byAround.enemies.refs[0] == slot;
+            TargetAnswer const byAnswer = JudgeTarget(picture, asker, slot, call);
+            TargetAnswer const byCare = JudgeTarget(picture, asker, slot, call, true);
+            exact += byAnswer.take != (keptOf(RESERVE) + byHelpers >= byAround.theirs) ||
+                     byAnswer.ours != keptOf(RESERVE) + byHelpers || byAnswer.weight != byAround.theirs ||
+                     byCare.take != (keptOf(CARE_RESERVE) + byHelpers >= byAround.theirs && byAlone);
+            ++askedBySlot;
+        }
+        holds += answer.take && !around.holds;
+        careful += care.take && !answer.take;
+        FightCase more = c;
+        if (generator.Next() % 2)
+            more.worth = generator.Range(static_cast<float>(c.worth), static_cast<float>(WORTH_TOP));
+        else
+            more.botHealth = generator.Range(c.botHealth, 100.0f);
+        more.careful = c.careful = generator.Next() % 2 == 0;
+        bolder += c.Target().take && !more.Target().take;
+    }
+    std::printf("AW53 take: %d of the cases also asked by a slot\n", askedBySlot);
+    ReportAw53("take exactly when W sqrt(max(0, h - r)) + helpers holds the weight; careful also alone",
+               INVARIANT_CASES, exact, seed);
+    ReportAw53("more worth or more health never turns take into leave", INVARIANT_CASES, bolder, seed);
+    ReportAw53("where target takes, sides around the bot on the same picture holds", INVARIANT_CASES, holds, seed);
+    ReportAw53("care: nothing taken inside the stretch that is not taken outside", INVARIANT_CASES, careful, seed);
+
+    // Invariant 3: the floor
+    int floor = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Seen creature = RandomFighter(generator, guid++, Side::Enemy);
+        creature.type = UnitType::Creature;
+        creature.rank = Rank::Normal;
+        creature.healthPct = 100.0f;
+        creature.levelDiff = static_cast<std::int16_t>(-static_cast<int>(generator.Next() % 21));
+        if (creature.busy == Busy::Dead)
+            creature.busy = Busy::Idle;
+        if (generator.Next() % 4 == 0)
+            Engage(creature, BOT);
+        FightCase c;
+        c.units = {creature};
+        c.target = creature.guid;
+        c.botFights = generator.Next() % 2 ? creature.guid : 0;
+        c.worth = generator.Next() % 4 == 0
+                      ? WORTH_FLOOR
+                      : generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+        floor += !c.Target().take;
+    }
+    ReportAw53("floor: a full bot alone takes one ordinary creature at or below its level at any worth",
+               INVARIANT_CASES, floor, seed);
+
+    // Care: the stretch ends by time and by yards
+    int stretch = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        CareFacts facts;
+        facts.rose = generator.Next() % 8 != 0;
+        facts.sameMap = generator.Next() % 8 != 0;
+        facts.sinceRiseSeconds = generator.Next() % (2 * ROW_SECONDS);
+        facts.deathYards = generator.Range(0.0f, 2.0f * ROW_YARDS);
+        bool const outside =
+            !facts.rose || !facts.sameMap || facts.sinceRiseSeconds >= ROW_SECONDS || facts.deathYards > ROW_YARDS;
+        stretch += InCareStretch(facts) == outside;
+    }
+    ReportAw53("care: past ROW_SECONDS or beyond ROW_YARDS from the death's place is outside", INVARIANT_CASES, stretch,
+               seed);
+}
+
+// A unit near the approach from the bot to the target: every ground the picture knows (a place, a home when evading,
+// a route ahead, a velocity, a wander disc), every busy state
+Seen RandomNeighbour(Generator& generator, std::uint64_t guid, Seen const& target)
+{
+    Seen unit = Foe(guid);
+    float const along = generator.Range(-0.2f, 1.2f);
+    unit.x = along * target.x + generator.Range(-30.0f, 30.0f);
+    unit.y = along * target.y + generator.Range(-30.0f, 30.0f);
+    unit.z = generator.Range(-15.0f, 15.0f);
+    unit.homeX = unit.x + generator.Range(-15.0f, 15.0f);
+    unit.homeY = unit.y + generator.Range(-15.0f, 15.0f);
+    unit.homeZ = unit.z + generator.Range(-5.0f, 5.0f);
+    unit.reachYards = generator.Next() % 8 ? generator.Range(3.0f, 25.0f) : 0.0f;
+    unit.estimateRadius = generator.Next() % 2 ? 0.0f : generator.Range(0.0f, 8.0f);
+    unit.known = unit.estimateRadius > 0.0f ? Known::Remembered : Known::Seen;
+    unit.wanderYards = generator.Next() % 3 == 0 ? generator.Range(3.0f, 25.0f) : 0.0f;
+    unit.type = generator.Next() % 12 == 0 ? UnitType::Player : UnitType::Creature;
+    std::uint32_t const roll = generator.Next() % 6;
+    if (roll == 1)
+    {
+        unit.busy = Busy::OnPath;
+        unit.aheadCount = static_cast<std::uint8_t>(1 + generator.Next() % PATH_AHEAD_POINTS);
+        float x = unit.x;
+        float y = unit.y;
+        for (std::size_t k = 0; k < unit.aheadCount; ++k)
+        {
+            x += generator.Range(-15.0f, 15.0f);
+            y += generator.Range(-15.0f, 15.0f);
+            unit.aheadX[k] = x;
+            unit.aheadY[k] = y;
+        }
+    }
+    else if (roll == 2)
+    {
+        unit.busy = Busy::OnPath;
+        unit.moveX = generator.Range(-3.0f, 3.0f);
+        unit.moveY = generator.Range(-3.0f, 3.0f);
+    }
+    else if (roll == 3)
+        unit.busy = Busy::Evading;
+    else if (roll == 4)
+        Engage(unit, generator.Next() % 2 ? BOT : 999);
+    else if (roll == 5)
+        unit.busy = generator.Next() % 2 ? Busy::Dead : Busy::Idle;
+    return unit;
+}
+
+// Invariant 4: who joins
+void TestAw53Joins()
+{
+    constexpr std::uint32_t seed = SEED + 55;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 200000;
+    int sampled = 0;
+    int undecided = 0;
+    int twoEnds = 0;
+    int fighting = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        Seen target = Foe(1);
+        target.x = generator.Range(-80.0f, 80.0f);
+        target.y = generator.Range(-80.0f, 80.0f);
+        target.z = generator.Range(-15.0f, 15.0f);
+        Seen const unit = RandomNeighbour(generator, 2, target);
+        Picture picture = Worthy({target, unit}, 2.5);
+        picture.self.z = generator.Range(-15.0f, 15.0f);
+        Approach const approach{0.0f, 0.0f, picture.self.z, target.x, target.y, target.z};
+        bool const joins = JudgeTarget(picture, THE_BOT, 0, UnitList{}).joins.size == 1;
+        int const oracle = SampledJoin(picture.units[1], approach);
+        undecided += oracle == 0;
+        sampled += oracle != 0 && joins != (oracle > 0);
+        twoEnds += OldJoin(picture.units[1], approach) && !joins;
+        fighting += Fights(picture.units[1]) && joins;
+    }
+    std::printf("AW53 join oracle: %d of %d cases within the sampling's error, not decided\n", undecided,
+                INVARIANT_CASES);
+    ReportAw53("joins: reach anywhere on the approach, the wander disc grown by reach, the route ahead; nothing else",
+               INVARIANT_CASES, sampled, seed);
+    ReportAw53("joins: every joiner of the two-end rule still joins", INVARIANT_CASES, twoEnds, seed);
+    ReportAw53("joins: a unit that fights someone never joins", INVARIANT_CASES, fighting, seed);
+
+    int added = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightCase c = RandomFight(generator, guid);
+        c.careful = generator.Next() % 3 == 0;
+        Seen target;
+        for (Seen const& unit : c.units)
+            if (unit.guid == c.target)
+                target = unit;
+        FightCase more = c;
+        more.units.push_back(RandomNeighbour(generator, guid++, target));
+        if (more.units.back().busy == Busy::Fighting)
+            more.units.back().fightsGuid = BOT;
+        added += !c.Target().take && more.Target().take;
+    }
+    ReportAw53("joins: an enemy added never turns leave into take", INVARIANT_CASES, added, seed);
+}
+
+// A pick's case: a generated fight's picture, 1 to PICK_CANDIDATES candidates of classes 0 to 2
+struct PickCase
+{
+    Picture picture;
+    std::vector<PickCandidate> candidates;
+};
+
+PickCase RandomPick(Generator& generator, std::uint64_t& guid)
+{
+    FightCase c = RandomFight(generator, guid);
+    c.worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+    PickCase pick;
+    pick.picture = c.Built();
+    std::size_t const count = 1 + generator.Next() % PICK_CANDIDATES;
+    for (std::size_t k = 0; k < count && pick.picture.count; ++k)
+    {
+        PickCandidate candidate;
+        candidate.slot = static_cast<std::int16_t>(generator.Next() % pick.picture.count);
+        candidate.tier = static_cast<std::uint8_t>(generator.Next() % 3);
+        candidate.joins = CallOf(pick.picture, candidate.slot);
+        pick.candidates.push_back(candidate);
+    }
+    return pick;
+}
+
+// Invariants 5, 6 and 8: the pick, its wait and its liveness
+void TestAw53Pick()
+{
+    constexpr std::uint32_t seed = SEED + 56;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 300000;
+    int order = 0;
+    int best = 0;
+    int exactly = 0;
+    int waits = 0;
+    int clock = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        PickCase const c = RandomPick(generator, guid);
+        bool const careful = generator.Next() % 4 == 0;
+        // The clear point the caller's search finds, if any, somewhere around the centre
+        bool const found = generator.Next() % 4 != 0;
+        bool const clear = generator.Next() % 4 != 0;
+        float const yards = generator.Range(0.0f, 45.0f);
+        auto point = [found, clear, yards](float x, float y)
+        {
+            SafePoint safe;
+            safe.found = found;
+            safe.clear = found && clear;
+            safe.x = x + yards;
+            safe.y = y;
+            return safe;
+        };
+        WaitClock before;
+        if (generator.Next() % 2)
+            before = WaitClock{true, 1000 - static_cast<std::int64_t>(generator.Next() % 60),
+                               generator.Range(-50.0f, 50.0f), generator.Range(-50.0f, 50.0f)};
+        std::int64_t const now = 1000;
+        PickAnswer const answer =
+            PickTarget(c.picture, c.candidates.data(), c.candidates.size(), careful, before, now, point);
+        std::vector<PickCandidate> shuffled = c.candidates;
+        Shuffle(shuffled, generator);
+        PickAnswer const other = PickTarget(c.picture, shuffled.data(), shuffled.size(), careful, before, now, point);
+        order += answer.act != other.act ||
+                 (answer.act == PickAct::Take && answer.answers[static_cast<std::size_t>(answer.index)].weight !=
+                                                     other.answers[static_cast<std::size_t>(other.index)].weight);
+        // Each candidate on its own
+        bool any = false;
+        int tier = 256;
+        for (PickCandidate const& candidate : c.candidates)
+            if (JudgeTarget(c.picture, THE_BOT, candidate.slot, candidate.joins, careful).take)
+            {
+                any = true;
+                tier = std::min(tier, static_cast<int>(candidate.tier));
+            }
+        exactly += (answer.act == PickAct::Take) != any;
+        if (answer.act == PickAct::Take)
+        {
+            std::size_t const index = static_cast<std::size_t>(answer.index);
+            TargetAnswer const& got = answer.answers[index];
+            bool ok = got.take && c.candidates[index].tier == tier;
+            for (std::size_t k = 0; k < c.candidates.size(); ++k)
+                if (c.candidates[k].tier == tier && answer.answers[k].take)
+                    ok = ok && answer.answers[k].weight >= got.weight;
+            best += !ok;
+        }
+        // The wait and its clock
+        WaitClock const moved = ClockAt(before, c.picture.self.x, c.picture.self.y);
+        bool const away =
+            before.set && PlanarDistance(before.x, before.y, c.picture.self.x, c.picture.self.y) > WAIT_AWAY_YARDS;
+        bool const open = !moved.set || now - moved.since < TARGET_WAIT_SECONDS;
+        bool const pointOk = found && clear && yards <= RISE_YARDS;
+        bool okWait = (answer.act == PickAct::Wait) == (!any && open && pointOk);
+        if (answer.act == PickAct::Wait)
+        {
+            float const centreX = moved.set ? moved.x : c.picture.self.x;
+            float const centreY = moved.set ? moved.y : c.picture.self.y;
+            okWait = okWait && PlanarDistance(answer.clock.x, answer.clock.y, answer.x, answer.y) <= RISE_YARDS &&
+                     answer.clock.set && answer.clock.x == centreX && answer.clock.y == centreY &&
+                     answer.clock.since == (moved.set ? moved.since : now) &&
+                     ClockAt(answer.clock, answer.x, answer.y).set;
+        }
+        waits += !okWait;
+        bool okClock = away ? !moved.set : (moved.set == before.set && moved.since == before.since);
+        if (answer.act == PickAct::Take)
+            okClock = okClock && !answer.clock.set;
+        if (answer.act == PickAct::Crowded)
+            okClock = okClock && answer.clock.set == moved.set && answer.clock.since == moved.since;
+        for (ClockEvent event : {ClockEvent::Take, ClockEvent::FightOpen, ClockEvent::Death, ClockEvent::MapChange})
+            okClock = okClock && !ClockAfter(before, event).set;
+        clock += !okClock;
+    }
+    ReportAw53("pick: weight and answer independent of the candidates' order", INVARIANT_CASES, order, seed);
+    ReportAw53("pick: take names a takeable candidate of the best class holding one, none smaller in it",
+               INVARIANT_CASES, best, seed);
+    ReportAw53("pick: take exactly when some candidate is takeable", INVARIANT_CASES, exactly, seed);
+    ReportAw53("wait: only when none takeable, a clear point within RISE_YARDS, the clock under the bound",
+               INVARIANT_CASES, waits, seed);
+    ReportAw53("wait: the clock clears at take, open, death, map change, beyond WAIT_AWAY_YARDS, nothing else",
+               INVARIANT_CASES, clock, seed);
+
+    // Liveness: a run of picks with nothing takeable, the bot walking to each wait's point: wait under
+    // TARGET_WAIT_SECONDS from the first, then crowded on every pick
+    int live = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::vector<Seen> units;
+        int const count = 1 + static_cast<int>(generator.Next() % 4);
+        for (int k = 0; k < count; ++k)
+        {
+            Seen boss = Foe(static_cast<std::uint64_t>(10 + k), static_cast<int>(generator.Next() % 3), 0, Rank::Boss);
+            boss.x = generator.Range(-40.0f, 40.0f);
+            boss.y = generator.Range(-40.0f, 40.0f);
+            units.push_back(boss);
+        }
+        Picture picture =
+            Worthy(units, generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)));
+        std::vector<PickCandidate> candidates;
+        for (int k = 0; k < count; ++k)
+        {
+            PickCandidate candidate;
+            candidate.slot = static_cast<std::int16_t>(k);
+            candidates.push_back(candidate);
+        }
+        auto point = [&generator](float x, float y)
+        {
+            SafePoint safe;
+            safe.found = true;
+            safe.clear = true;
+            float const angle = generator.Range(0.0f, 6.28f);
+            float const yards = generator.Range(0.0f, RISE_YARDS - 0.01f);
+            safe.x = x + yards * std::cos(angle);
+            safe.y = y + yards * std::sin(angle);
+            return safe;
+        };
+        WaitClock state;
+        std::int64_t now = 5000;
+        std::int64_t firstWait = -1;
+        bool ok = true;
+        bool crowded = false;
+        for (int step = 0; step < 40; ++step)
+        {
+            PickAnswer const answer =
+                PickTarget(picture, candidates.data(), candidates.size(), false, state, now, point);
+            if (answer.act == PickAct::Wait)
+            {
+                if (firstWait < 0)
+                    firstWait = now;
+                ok = ok && !crowded && now - firstWait < TARGET_WAIT_SECONDS;
+                picture.self.x = answer.x;
+                picture.self.y = answer.y;
+            }
+            else
+            {
+                ok = ok && answer.act == PickAct::Crowded && firstWait >= 0 && now - firstWait >= TARGET_WAIT_SECONDS;
+                crowded = true;
+            }
+            state = answer.clock;
+            now += 1 + static_cast<std::int64_t>(generator.Next() % 5);
+        }
+        live += !ok || !crowded;
+    }
+    ReportAw53("liveness: nothing takeable gives wait for at most TARGET_WAIT_SECONDS, then crowded", INVARIANT_CASES,
+               live, seed);
+}
+
+// Mann-Whitney's AUC (ties half): the share of (lost, won) pairs a score orders right, a lost fight scoring higher
+double Auc(std::vector<std::pair<double, int>> scored)
+{
+    std::sort(scored.begin(), scored.end());
+    double lost = 0.0;
+    for (auto const& entry : scored)
+        lost += entry.second;
+    double const won = static_cast<double>(scored.size()) - lost;
+    double rankSum = 0.0;
+    for (std::size_t i = 0; i < scored.size();)
+    {
+        std::size_t j = i;
+        double group = 0.0;
+        while (j < scored.size() && scored[j].first == scored[i].first)
+            group += scored[j++].second;
+        rankSum += (static_cast<double>(i + 1 + j) / 2.0) * group;
+        i = j;
+    }
+    return lost > 0.0 && won > 0.0 ? (rankSum - lost * (lost + 1.0) / 2.0) / (lost * won) : 0.0;
+}
+
+// A fight of the staged record as the replay of §3.9 reads it
+struct WorthRow
+{
+    long long bot = 0;
+    long long t = 0;
+    bool chosen = false;
+    bool closed = false;
+    bool died = false;
+    float hp = 0.0f;
+    int groupSize = 0;
+    int members = 0;
+    int nearby = 0;
+    float lowest = 0.0f;
+    std::vector<ReplayEnemy> enemies;
+};
+
+// The replay of §3.9 (worth.py's row "learned, health less a third"): each bot's fights of the staged record in time
+// order, its worth from the fights it learns from (the header's Learned) read before each fight it is judged on
+// (chosen, closed alive or died, creatures only); whole and at the pull, ours the bot at its health less RESERVE plus
+// the scene's members at otherPlayer
+void TestAw53Replay(char const* file)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        Check(false, "AW53 replay: tests/data/aw-fights.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    std::array<char const*, 10> const names{"bot",        "t",           "began",  "outcome",   "hp",
+                                            "group_size", "scene_group", "nearby", "lowest_hp", "enemy_list"};
+    std::array<std::size_t, 10> col{};
+    for (std::size_t k = 0; k < names.size(); ++k)
+    {
+        int const at = ColumnOf(head, names[k]);
+        if (at < 0)
+        {
+            Check(false, "AW53 replay: the fixture names the columns the replay reads");
+            return;
+        }
+        col[k] = static_cast<std::size_t>(at);
+    }
+    std::vector<WorthRow> rows;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cells = Cells(line, '\t');
+        if (cells.size() != head.size())
+            continue;
+        WorthRow row;
+        row.bot = std::atoll(cells[col[0]].c_str());
+        row.t = std::atoll(cells[col[1]].c_str());
+        row.chosen = cells[col[2]].rfind("chosen", 0) == 0;
+        row.closed = cells[col[3]] == "alive" || cells[col[3]] == "died";
+        row.died = cells[col[3]] == "died";
+        row.hp = static_cast<float>(std::atof(cells[col[4]].c_str()));
+        row.groupSize = std::atoi(cells[col[5]].c_str());
+        row.members = std::atoi(cells[col[6]].c_str());
+        row.nearby = std::atoi(cells[col[7]].c_str());
+        row.lowest = static_cast<float>(std::atof(cells[col[8]].c_str()));
+        for (std::string const& cell : Cells(cells[col[9]], ';'))
+        {
+            std::vector<std::string> const field = Cells(cell, ':');
+            if (field.size() != 7)
+                continue;
+            ReplayEnemy enemy;
+            enemy.diff = std::atoi(field[0].c_str());
+            enemy.rank = static_cast<Rank>(std::clamp(std::atoi(field[1].c_str()), 0, 3));
+            enemy.type = static_cast<UnitType>(std::clamp(std::atoi(field[4].c_str()), 0, 2));
+            enemy.target = field[5] == "target";
+            enemy.secs = static_cast<float>(std::atof(field[6].c_str()));
+            row.enemies.push_back(enemy);
+        }
+        rows.push_back(row);
+    }
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](WorthRow const& a, WorthRow const& b) { return a.bot != b.bot ? a.bot < b.bot : a.t < b.t; });
+    auto weigh = [](ReplayEnemy const& enemy)
+    { return Strength(STRENGTH.rank[static_cast<std::size_t>(enemy.rank)], enemy.diff, 100.0f); };
+    // [whole, pull][lost left, won refused]
+    int counts[2][2] = {};
+    int lostFights = 0;
+    int wonFights = 0;
+    std::vector<std::pair<double, int>> scores[2];
+    Worth worth;
+    long long bot = -1;
+    for (WorthRow const& row : rows)
+    {
+        if (row.bot != bot)
+        {
+            worth = Worth{};
+            bot = row.bot;
+        }
+        bool creatures = !row.enemies.empty();
+        std::uint32_t whole = 0;
+        for (ReplayEnemy const& enemy : row.enemies)
+        {
+            creatures = creatures && enemy.type == UnitType::Creature;
+            whole += weigh(enemy);
+        }
+        if (row.chosen && row.closed && creatures)
+        {
+            // The pull: the enemies in by 3.5 s and the target as often as 1 + nearby exceeds them; the target is the
+            // first `target` of the whole list, else the first
+            std::uint32_t pull = 0;
+            int early = 0;
+            for (ReplayEnemy const& enemy : row.enemies)
+                if (enemy.secs <= PULL_SECONDS)
+                {
+                    pull += weigh(enemy);
+                    ++early;
+                }
+            ReplayEnemy target = row.enemies[0];
+            for (ReplayEnemy const& enemy : row.enemies)
+                if (enemy.target)
+                {
+                    target = enemy;
+                    break;
+                }
+            pull += static_cast<std::uint32_t>(std::max(0, 1 + row.nearby - early)) * weigh(target);
+            double const w = WorthOf(worth);
+            std::uint32_t const ours =
+                StrengthKept(w, 0, row.hp, RESERVE) +
+                static_cast<std::uint32_t>(row.members) * Strength(STRENGTH.otherPlayer, 0, 100.0f);
+            std::uint32_t const sums[2] = {whole, pull};
+            double const own = w * std::sqrt(std::max(0.01, row.hp / 100.0));
+            for (int form = 0; form < 2; ++form)
+            {
+                if (ours < sums[form])
+                    ++counts[form][row.died ? 0 : 1];
+                scores[form].emplace_back(sums[form] / 1000.0 / own, row.died ? 1 : 0);
+            }
+            ++(row.died ? lostFights : wonFights);
+        }
+        FightLesson fight;
+        fight.closed = row.closed;
+        fight.died = row.died;
+        fight.startPct = row.hp;
+        fight.lowestPct = row.lowest;
+        fight.beside = row.members > 0 || row.groupSize > 1;
+        fight.enemies = static_cast<std::uint8_t>(std::min<std::size_t>(255, row.enemies.size()));
+        fight.creaturesOnly = creatures;
+        fight.strength = whole;
+        worth = Learned(worth, fight);
+    }
+    double const aucWhole = Auc(scores[0]);
+    double const aucPull = Auc(scores[1]);
+    std::printf(
+        "AW53 replay: %d lost, %d won; whole fight %d lost left, %d won refused; at the pull %d, %d; AUC "
+        "%.3f, %.3f (worth.py: 247, 10452; 229, 895; 189, 1132; 0.967, 0.916)\n",
+        lostFights, wonFights, counts[0][0], counts[0][1], counts[1][0], counts[1][1], aucWhole, aucPull);
+    constexpr int FEW = 5;
+    CheckAw53(lostFights == 247 && wonFights == 10452 && std::abs(counts[0][0] - 229) <= FEW &&
+                  std::abs(counts[0][1] - 895) <= FEW && std::abs(counts[1][0] - 189) <= FEW &&
+                  std::abs(counts[1][1] - 1132) <= FEW && std::fabs(aucWhole - 0.967) < 0.002 &&
+                  std::fabs(aucPull - 0.916) < 0.002,
+              "replay: the staged record's counts equal worth.py's row learned, health less a third within a few "
+              "fights");
+}
+
 // AW36b, known danger (DangerRules.h; INTERFACE.md §4.2, §4.3 and the invariants G1 to G10, H1 to H3 of §4.6)
 
 // A creature that counts for a place
@@ -6491,7 +7435,7 @@ void TestGroundFixed()
               JudgeGround(one(Rank::Normal, 25), 40, SICK) == Ground::Quiet,
           "ground: a sick bot finds every ground deadly down to 14 levels below it, 15 below is quiet");
     Check(AwarenessRules::Strength(STRENGTH.rank[static_cast<std::size_t>(Rank::Boss)], -15, 100.0f) >
-                  AwarenessRules::Strength(STRENGTH.player, 0, 25.0f) &&
+                  AwarenessRules::Strength(STRENGTH.otherPlayer, 0, 25.0f) &&
               JudgeGround(one(Rank::Boss, 25), 40, quarter) == Ground::Quiet,
           "ground: the quiet line comes first, a boss 15 below outweighs a bot at a quarter and its ground is quiet");
     Check(JudgeGround(FactsOf({Member{Rank::Normal, 1, true}}), 80, HEALTHY) == Ground::Deadly &&
@@ -8562,6 +9506,12 @@ int main(int argc, char** argv)
     TestAw12Named();
     TestAw12Generated();
     TestReplay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    TestAw53Named();
+    TestAw53Worth();
+    TestAw53Take();
+    TestAw53Joins();
+    TestAw53Pick();
+    TestAw53Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestRowDue();
     TestGroundFixed();
     TestGroundGenerated();
