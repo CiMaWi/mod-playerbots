@@ -684,7 +684,10 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (!urand(0, 3))
             nonCombatEngine->addStrategy("start duel", false);
 
-        if (sPlayerbotAIConfig.RandomBotJoinLfg)
+        // A bot a purpose holds (an asker, its group's members) queues for no dungeon or battleground: the purpose
+        // owns its group (groups and guilds WS12c; assembly builds the leader and every member again at its join)
+        bool const purposeHeld = GroupPurposeMgr::Instance().PurposeOf(player).has_value();
+        if (sPlayerbotAIConfig.RandomBotJoinLfg && !purposeHeld)
             nonCombatEngine->addStrategy("lfg", false);
 
         // A member of a group with a live purpose is built as an ungrouped bot: its own engines and planner (groups
@@ -712,7 +715,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             else
                 nonCombatEngine->addStrategy("move random", false);
 
-            if (sPlayerbotAIConfig.RandomBotJoinBG)
+            if (sPlayerbotAIConfig.RandomBotJoinBG && !purposeHeld)
                 nonCombatEngine->addStrategy("bg", false);
 
             // if (!master || GET_PLAYERBOT_AI(master))

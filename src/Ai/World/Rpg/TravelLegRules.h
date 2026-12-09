@@ -33,12 +33,15 @@ namespace TravelLegs
 using TravelRoute::Distance;
 
 static_assert(TravelGraph::NO_NODE == NO_NODE, "TravelLegs and TravelWalk share the graph's NO_NODE");
-constexpr float SAME_POINT_YARDS = 0.5f;       // a leg end this close to a graph node is that node
-constexpr float WAYPOINT_YARDS = 5.0f;         // a walk waypoint is reached this close
-constexpr float GOAL_YARDS = 10.0f;            // the route's last waypoint
-constexpr float LEAVE_YARDS = 150.0f;          // a trip leaves or joins its route by a walk this long (AskLeave)
+constexpr float SAME_POINT_YARDS = 0.5f;  // a leg end this close to a graph node is that node
+constexpr float WAYPOINT_YARDS = 5.0f;    // a walk waypoint is reached this close
+constexpr float GOAL_YARDS = 10.0f;       // the route's last waypoint
+constexpr float LEAVE_YARDS = 150.0f;     // a trip leaves or joins its route by a walk this long (AskLeave)
+constexpr float ROAD_JOIN_FACTOR =
+    5.0f;  // PA.51: a road link's yards count so many times in a join against LEAVE_YARDS
+constexpr float ROAD_LEAVE_FACTOR = 3.0f;      // ... and in a leave (tuning values: read from the nights)
 constexpr float NOOP_SECONDS = 1.0f;           // a walk leg this short with ends within WAYPOINT_YARDS is no step
-constexpr float PORTAL_EXIT_YARDS = 50.0f;     // a portal within one map has put the bot this close to its exit
+constexpr float PORTAL_EXIT_YARDS = 50.0f;     // a portal within one map lands the bot this close to its exit at most
 constexpr float FLIGHT_MASTER_YARDS = 15.0f;   // the flight leg's node stands at the master: talk from here
 constexpr float LANDING_YARDS = 30.0f;         // a flight has landed at its leg's end
 constexpr float WALK_FLOOR_SPEED = 7.0f;       // yd/s: a walk leg's time is at least its straight line at run speed
@@ -302,6 +305,8 @@ inline char const* FailWord(FailReason reason)
             return "teleport";
         case FailReason::Moved:
             return "moved";
+        case FailReason::NoArrival:
+            return "no_arrival";
     }
     return "?";
 }
@@ -384,6 +389,8 @@ inline char const* LegFailedSource(FailReason reason)
             return "leg_failed:teleport";
         case FailReason::Moved:
             return "leg_failed:moved";
+        case FailReason::NoArrival:
+            return "leg_failed:no_arrival";
     }
     return "leg_failed:?";
 }
@@ -438,6 +445,8 @@ inline char const* AbortSource(FailReason reason)
             return "abort:teleport";
         case FailReason::Moved:
             return "abort:moved";
+        case FailReason::NoArrival:
+            return "abort:no_arrival";
     }
     return "abort:?";
 }
@@ -2078,8 +2087,21 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
 // yards are these rules' inputs. Near is the route's length, never the straight line (PA.26 item 2, the user
 // 2026-12-07): across a cliff the line is short while the way is long, and the mesh's search would run to its node
 // limit. The invariant (travel-legs selftest CheckShortcuts):
-// - a leave is asked once the route's rest (RouteRestYards) is below LEAVE_YARDS, a join of a node ahead whose route
-//   up to it (RouteYardsTo) is below LEAVE_YARDS; that length bounds the mesh's search (NewRpgInternal::BoundedWalk);
+// - a leave is asked once the route's rest is below LEAVE_YARDS, a join of a point ahead whose route up to it is below
+//   LEAVE_YARDS; that length bounds the mesh's search (NewRpgInternal::BoundedWalk). Points are the route's nodes
+//   and, since PA163, the stored points of its links (long links are normal, PA.41 item 3). A join's route yards to
+//   a node are RouteYardsTo's; to a stored point: for the first link after the bot's start, the straight line to the
+//   first stored point past the bot's foot on the link's points (FirstAhead: a point never behind the foot, so the bot
+//   is never sent back to the link's node) plus the yards along the points after it; for later links the route
+//   yards to the link's node plus the yards along its points. Per link the farthest such point is asked. Whether a
+//   leave is asked: the least of the route's rest (RouteRestYards, through the goal) and, per stored point p ahead,
+//   the route yards to p (the held link's from the foot, the line to the first point ahead counted too as the link's)
+//   plus p's straight line to the goal, below LEAVE_YARDS. That straight line only decides the ask: a goal up stairs
+//   lies near a point and far by any way (PA167), so a leave's bound is the route's real rest through the goal (the
+//   part a leave replaces), at most LEAVE_YARDS. Roads (PA.51): a road
+//   link is one whose two nodes are both road nodes; its yards count ROAD_JOIN_FACTOR times in a join's and
+//   ROAD_LEAVE_FACTOR times in a leave's comparison against LEAVE_YARDS, never in the bound (the mesh's search
+//   and the route part a way must beat are real yards);
 // - a leave or a join is taken only when the mesh found a way of at most LEAVE_YARDS walked and of at most the yards
 //   of the route's part it replaces (RouteRestYards, RouteYardsTo: a lower bound, straight where no walked yards are
 //   known, so doubt stays on the route; the held link's piece in hand by its stored points from the bot onward,
@@ -2151,6 +2173,99 @@ float StoredYardsLeft(Points const& points, bool reversed, Point const& bot, Far
     return std::max(straight, left);
 }
 
+// A walk link's stored points in walking order and whether it is a road link (both nodes road nodes, PA.51)
+// (PA163b: the points are a view where the caller can (the follower's span of the graph's points, in place, no copy per
+// ask), `reversed` says they are stored against the walking order; the selftest's vector is in walking order)
+template <class Points>
+struct StoredLinkOf
+{
+    Points points{};
+    bool reversed{false};
+    bool road{false};
+};
+using StoredLink = StoredLinkOf<std::vector<Point>>;
+
+// A stored point as a route Point (the graph's points have their own type)
+template <class Stored>
+Point PointOfStored(Stored const& at)
+{
+    return Point{at.mapId, at.x, at.y, at.z};
+}
+
+// No stored points known: the rules count nodes only, as before PA163
+struct NoLinks
+{
+    StoredLink operator()(Waypoint const&, Waypoint const&) const { return {}; }
+};
+
+// The index of the first stored point a bot at `bot` has not passed: the point after the segment whose foot is
+// nearest the bot, 0 for a bot at or behind the first point. O(points)
+template <class Points>
+std::uint32_t FirstAhead(Points const& points, bool reversed, Point const& bot)
+{
+    std::uint32_t const count = static_cast<std::uint32_t>(points.size());
+    std::uint32_t segment = 0;
+    float share = 0.0f;
+    float best = std::numeric_limits<float>::max();
+    for (std::uint32_t index = 0; index + 1 < count; ++index)
+    {
+        auto const& a = TravelWalk::PointAt(points, reversed, index);
+        auto const& b = TravelWalk::PointAt(points, reversed, index + 1);
+        float const sx = b.x - a.x;
+        float const sy = b.y - a.y;
+        float const sz = b.z - a.z;
+        float const length = sx * sx + sy * sy + sz * sz;
+        float const at =
+            length > 0.0f
+                ? std::clamp(((bot.x - a.x) * sx + (bot.y - a.y) * sy + (bot.z - a.z) * sz) / length, 0.0f, 1.0f)
+                : 0.0f;
+        float const fx = a.x + sx * at - bot.x;
+        float const fy = a.y + sy * at - bot.y;
+        float const fz = a.z + sz * at - bot.z;
+        float const away = fx * fx + fy * fy + fz * fz;
+        if (away < best)
+        {
+            best = away;
+            segment = index;
+            share = at;
+        }
+    }
+    return segment > 0 || share > 0.0f ? segment + 1 : 0;
+}
+
+// Visits a link's stored points from the first one ahead (fromFoot: FirstAhead of the bot, its route yards the straight
+// line to it, counted footFactor times in the weighted yards; else the first, its route yards the given bases) on,
+// with the route yards to each, real and weighted (the yards along the points count `factor` times).
+// visit(index, real, weighted) -> whether to go on
+template <class Points, class Visit>
+void ForStoredAhead(Points const& points, bool reversed, Point const& bot, bool fromFoot, float realBase,
+                    float weightedBase, float factor, float footFactor, Visit const& visit)
+{
+    std::uint32_t const count = static_cast<std::uint32_t>(points.size());
+    std::uint32_t const first = fromFoot ? FirstAhead(points, reversed, bot) : 0;
+    float real = realBase;
+    float weighted = weightedBase;
+    if (first >= count)
+        return;
+    if (fromFoot)
+    {
+        real = TravelWalk::Distance(bot, TravelWalk::PointAt(points, reversed, first));
+        weighted = real * footFactor;
+    }
+    for (std::uint32_t index = first; index < count; ++index)
+    {
+        if (index > first)
+        {
+            float const step = TravelWalk::Distance(TravelWalk::PointAt(points, reversed, index - 1),
+                                                    TravelWalk::PointAt(points, reversed, index));
+            real += step;
+            weighted += step * factor;
+        }
+        if (!visit(index, real, weighted))
+            return;
+    }
+}
+
 // The route's yards from the bot to the leg in hand's waypoint `to` (trip.next at least): the piece in hand (the
 // straight line to the next waypoint, or the held link's yards left where pieceYards knows them), then each waypoint
 // pair's (PairYards). pieceYards(Waypoint const& from, Waypoint const& to, Point const& bot) -> float: the walked yards
@@ -2188,17 +2303,24 @@ struct ShortcutAsk
 {
     Point to;
     float boundYards{0.0f};
+    // PA163: the stored point the ask counts as a route point (a join's end, a leave's least rest): its link's
+    // nodes and its index in walking order; none (TravelWalk::NO_POINT) for a node
+    std::uint32_t linkFrom{NO_NODE};
+    std::uint32_t linkTo{NO_NODE};
+    std::uint32_t point{TravelWalk::NO_POINT};
 };
 
 // Whether the follower asks the mesh for a leave now: the route's rest (RouteRestYards) to the goal (the last leg's
 // end, on the bot's map) is below LEAVE_YARDS, the leave was not asked at this waypoint, none failed on the trip, the
-// leg in hand and every leg after it are walks and a graph node is left to walk onto. The ask's bound is the rest;
-// asking marks the waypoint (Trip::leaveAsked), and so do legs that rule a leave out. O(1) while the goal lies farther
-// than LEAVE_YARDS straight (the rest is never shorter than the line), then O(the route's rest and the held link's
-// points) per call until it is asked
-template <class NodeAt, class KnownYards, class PieceYards>
-std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards,
-                                    PieceYards const& pieceYards)
+// leg in hand and every leg after it are walks and a graph node is left to walk onto. The ask's bound is the route's
+// real rest through the goal, at most LEAVE_YARDS; asking marks the waypoint (Trip::leaveAsked), and so do legs that
+// rule a leave out. Whether to ask counts the stored points of the links ahead as route points with their straight
+// line to the goal (PA163; see the invariant above; linkOf(from, to) -> StoredLink), roads weighted. O(1) while the
+// goal lies farther than LEAVE_YARDS straight (the rest is never shorter than the line), then O(the route's points)
+// per call until it is asked
+template <class NodeAt, class KnownYards, class PieceYards, class LinkOf>
+std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards,
+                                      PieceYards const& pieceYards, LinkOf const& linkOf)
 {
     if (trip.leaveFailed || trip.legIdx >= trip.legs.size() || trip.next >= trip.waypoints.size() ||
         trip.leaveAsked == trip.next || trip.shortcut == Shortcut::Leave)
@@ -2224,12 +2346,86 @@ std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& 
         trip.leaveAsked = trip.next;
         return std::nullopt;
     }
-    float const rest = RouteRestYards(trip, bot, nodeAt, knownYards, pieceYards);
-    if (rest >= LEAVE_YARDS)
+    // The route's rest through the goal, real and weighted (roads, PA.51): RouteRestYards' sum. One pass over the
+    // waypoint pairs ahead with running yards, no container: the least weighted sum of a stored point's route yards
+    // and its straight line to the goal is kept beside it, for the ask only
+    auto const roadOf = [&linkOf](Waypoint const& from, Waypoint const& to)
+    { return from.node != NO_NODE && to.node != NO_NODE && linkOf(from, to).road; };
+    float piece = Distance(bot, trip.waypoints[trip.next].at);
+    float pieceFactor = 1.0f;
+    if (trip.next > 0)
+    {
+        piece = std::max(piece, pieceYards(trip.waypoints[trip.next - 1], trip.waypoints[trip.next], bot));
+        pieceFactor = roadOf(trip.waypoints[trip.next - 1], trip.waypoints[trip.next]) ? ROAD_LEAVE_FACTOR : 1.0f;
+    }
+    float real = piece;  // the route yards to waypoints[index] as the loop below reaches index
+    float weighted = piece * pieceFactor;
+    float bestWeighted = std::numeric_limits<float>::max();
+    ShortcutAsk ask{goal, 0.0f};
+    for (std::uint32_t index = trip.next > 0 ? trip.next - 1 : 0; index + 1 < trip.waypoints.size(); ++index)
+    {
+        Waypoint const& from = trip.waypoints[index];
+        Waypoint const& to = trip.waypoints[index + 1];
+        bool const held = index + 1 == trip.next;
+        float pairFactor = 1.0f;
+        if (from.node != NO_NODE && to.node != NO_NODE)
+        {
+            auto const link = linkOf(from, to);  // a view: no copy of the points
+            float const factor = link.road ? ROAD_LEAVE_FACTOR : 1.0f;
+            pairFactor = factor;
+            // The held link: the bot stands on it, so its straight line to the first point ahead is the link's yards
+            // too
+            ForStoredAhead(link.points, link.reversed, bot, held, held ? 0.0f : real, held ? 0.0f : weighted, factor,
+                           factor,
+                           [&](std::uint32_t point, float, float pointWeighted)
+                           {
+                               float const rest =
+                                   TravelWalk::Distance(TravelWalk::PointAt(link.points, link.reversed, point), goal);
+                               if (pointWeighted + rest < bestWeighted)
+                               {
+                                   bestWeighted = pointWeighted + rest;
+                                   ask.linkFrom = from.node;
+                                   ask.linkTo = to.node;
+                                   ask.point = point;
+                               }
+                               return true;
+                           });
+        }
+        if (!held)
+        {
+            float const pair = PairYards(from, to, knownYards);
+            real += pair;
+            weighted += pair * pairFactor;
+        }
+    }
+    for (std::size_t index = trip.legIdx + 1; index < trip.legs.size(); ++index)
+    {
+        std::vector<Waypoint> const points = Waypoints(trip.legs[index], nodeAt);
+        for (std::size_t at = 1; at < points.size(); ++at)
+        {
+            float const pair = PairYards(points[at - 1], points[at], knownYards);
+            real += pair;
+            weighted += pair * (roadOf(points[at - 1], points[at]) ? ROAD_LEAVE_FACTOR : 1.0f);
+        }
+    }
+    if (bestWeighted < weighted)
+        weighted = bestWeighted;
+    else
+        ask = ShortcutAsk{goal, 0.0f};  // the route's own end is the least: no stored point
+    if (weighted >= LEAVE_YARDS)
         return std::nullopt;
 
     trip.leaveAsked = trip.next;
-    return ShortcutAsk{goal, rest};
+    // PA167: the stored point's straight line decided the ask; a way must beat the route's part it replaces
+    ask.boundYards = std::min(real, LEAVE_YARDS);
+    return ask;
+}
+
+template <class NodeAt, class KnownYards, class PieceYards>
+std::optional<ShortcutAsk> AskLeave(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards,
+                                    PieceYards const& pieceYards)
+{
+    return AskLeaveOn(trip, bot, nodeAt, knownYards, pieceYards, NoLinks{});
 }
 
 // The graph nodes of a walk leg's waypoints, in order: the leg's nodes as Waypoints reads them
@@ -2297,17 +2493,18 @@ inline bool IsGoalWaypoint(Trip const& trip, std::uint32_t index)
 struct JoinCandidate
 {
     std::uint32_t index{0};
-    std::uint32_t node{NO_NODE};
-    ShortcutAsk ask;
+    std::uint32_t node{NO_NODE};  // the node of waypoints[index]: a stored point's link ends there
+    ShortcutAsk ask;  // a stored point: ask.point is its index, ask.to the point, ask.linkFrom its link's start
 };
 
 // The nodes ahead the follower asks the mesh about for a join, farthest first. Asked when the bot heads from the walk
 // leg's start off the graph (waypoints[0], no node) for its first waypoint, the join was not asked on this leg, none
 // failed on the trip and no change is in hand: each graph node after the first waypoint on this leg whose route up to
-// it (RouteYardsTo) is below LEAVE_YARDS, that length its bound. Asking marks the waypoint (Trip::joinAsked), so an
-// empty answer is not asked again. O(the leg's waypoints), once per leg
-template <class KnownYards>
-std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards const& knownYards)
+// it (RouteYardsTo) is below LEAVE_YARDS, that length its bound, and per link the farthest stored point ahead of the
+// bot's foot below it (PA163; the invariant above; linkOf(from, to) -> StoredLink). Asking marks the waypoint
+// (Trip::joinAsked), so an empty answer is not asked again. O(the leg's waypoints and stored points), once per leg
+template <class KnownYards, class LinkOf>
+std::vector<JoinCandidate> AskJoinOn(Trip& trip, Point const& bot, KnownYards const& knownYards, LinkOf const& linkOf)
 {
     std::vector<JoinCandidate> candidates;
     if (trip.joinFailed || trip.legIdx >= trip.legs.size() || trip.legs[trip.legIdx].type != LegType::Walk ||
@@ -2315,21 +2512,52 @@ std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards cons
         trip.joinAsked == trip.next || trip.shortcut != Shortcut::None)
         return candidates;
     trip.joinAsked = trip.next;
-    float yards = Distance(bot, trip.waypoints[1].at);
+    float real = Distance(bot, trip.waypoints[1].at);
+    float weighted = real;
     for (std::uint32_t index = 2; index < trip.waypoints.size(); ++index)
     {
+        Waypoint const& from = trip.waypoints[index - 1];
         Waypoint const& point = trip.waypoints[index];
-        yards += PairYards(trip.waypoints[index - 1], point, knownYards);
-        if (yards >= LEAVE_YARDS)
+        bool const onGraph = from.node != NO_NODE && point.node != NO_NODE && point.at.mapId == bot.mapId;
+        using Link = std::decay_t<decltype(linkOf(from, point))>;
+        Link const link = onGraph ? linkOf(from, point) : Link{};
+        float const factor = link.road ? ROAD_JOIN_FACTOR : 1.0f;
+        // The link's farthest stored point whose route yards are below LEAVE_YARDS, a point before its node; the first
+        // link after the bot's start (waypoints[1] is where it heads) counts from the bot's foot on it
+        std::optional<JoinCandidate> stored;
+        ForStoredAhead(link.points, link.reversed, bot, index == 2, real, weighted, factor, 1.0f,
+                       [&](std::uint32_t at, float pointReal, float pointWeighted)
+                       {
+                           if (pointWeighted >= LEAVE_YARDS)
+                               return false;
+                           Point const p = PointOfStored(TravelWalk::PointAt(link.points, link.reversed, at));
+                           if (TravelWalk::Distance(p, point.at) > WAYPOINT_YARDS)
+                           {
+                               stored = JoinCandidate{index, point.node, {p, pointReal, from.node, point.node, at}};
+                           }
+                           return true;
+                       });
+        if (stored)
+            candidates.push_back(*stored);
+        float const pair = PairYards(from, point, knownYards);
+        real += pair;
+        weighted += pair * factor;
+        if (weighted >= LEAVE_YARDS)
             break;  // the nodes after it lie farther along the route
 
         if (point.node == NO_NODE || point.at.mapId != bot.mapId)
             continue;  // the goal is a leave's
 
-        candidates.push_back({index, point.node, {point.at, yards}});
+        candidates.push_back({index, point.node, {point.at, real}});
     }
     std::reverse(candidates.begin(), candidates.end());
     return candidates;
+}
+
+template <class KnownYards>
+std::vector<JoinCandidate> AskJoin(Trip& trip, Point const& bot, KnownYards const& knownYards)
+{
+    return AskJoinOn(trip, bot, knownYards, NoLinks{});
 }
 
 // A join onto the goal's node (the trip's last waypoint) makes its walk the goal walk, whose region search takes no way
@@ -2358,10 +2586,18 @@ inline bool TakeJoin(Trip& trip, std::vector<JoinCandidate> const& candidates,
         if (!walked || *walked > candidate.ask.boundYards || candidate.index <= trip.next ||
             candidate.index >= trip.waypoints.size() || trip.waypoints[candidate.index].node != candidate.node)
             continue;
+        // A stored point of the link into the candidate's node: the link's own node stays as a waypoint at the point
+        // (its walk then starts there, NewRpgRoute WalkLinkTarget); the nodes before it are dropped
+        bool const stored = candidate.ask.point != TravelWalk::NO_POINT;
+        std::uint32_t const end = stored ? candidate.index - 1 : candidate.index;
+        if (stored && trip.waypoints[end].node != candidate.ask.linkFrom)
+            continue;
         std::uint32_t skipped = 0;
-        for (std::uint32_t index = trip.next; index < candidate.index; ++index)
+        for (std::uint32_t index = trip.next; index < end; ++index)
             skipped += trip.waypoints[index].node != NO_NODE ? 1 : 0;
-        trip.waypoints.erase(trip.waypoints.begin() + trip.next, trip.waypoints.begin() + candidate.index);
+        trip.waypoints.erase(trip.waypoints.begin() + trip.next, trip.waypoints.begin() + end);
+        if (stored)
+            trip.waypoints[trip.next].at = candidate.ask.to;
         trip.legs[trip.legIdx].nodes = WaypointNodes(trip.waypoints);
         trip.walk = {};
         trip.piece = {};
@@ -2410,6 +2646,25 @@ inline std::optional<Point> FreeWalkEnd(Trip& trip)
     return trip.waypoints.back().at;
 }
 
+// A portal or static portal leg has put the bot at its arrival (pathing PA164): on the arrival's map, a map change
+// being the portal's own proof; within one map once the bot has used the portal on this leg (Trip::triggered) and
+// stands within its arrival reach of the arrival node in three dimensions: PORTAL_EXIT_YARDS, at most
+// PORTAL_ARRIVAL_SHARE of the ends' yards. So neither the departure nor the other level of two stops that differ only
+// in height counts before the portal is used, nor the departure while its teleport is still to come, and a leg passed
+// in the same tick as the portal before it waits for its own use. The reach keeps the landings' spread: the island's
+// orb down lands 6.2 yd off its node (ends 16.6 yd apart), Shattrath's portal to the island 26 yd (19,170 yd away)
+constexpr float PORTAL_ARRIVAL_SHARE = 0.5f;  // a one-map portal's arrival reach: this share of its ends' yards
+
+inline bool PortalArrived(Leg const& leg, Point const& bot, bool used)
+{
+    if (bot.mapId != leg.to.mapId)
+        return false;
+    if (leg.from.mapId != leg.to.mapId)
+        return true;
+    return used &&
+           Distance(bot, leg.to) <= std::min(PORTAL_EXIT_YARDS, Distance(leg.from, leg.to) * PORTAL_ARRIVAL_SHARE);
+}
+
 // The current leg's next step. Done, Fail and the others; never Arrived
 inline Decision StepLeg(Trip& trip, Observation const& seen)
 {
@@ -2453,12 +2708,10 @@ inline Decision StepLeg(Trip& trip, Observation const& seen)
         case LegType::Portal:
         case LegType::StaticPortal:
         {
-            bool const exited =
-                leg.from.mapId != leg.to.mapId ? seen.bot.mapId == leg.to.mapId : within(leg.to, PORTAL_EXIT_YARDS);
-            if (exited)
+            if (PortalArrived(leg, seen.bot, trip.triggered))
                 return {Act::Done, leg.to, FailReason::None};
             if (overdue())
-                return fail(FailReason::Portal);
+                return fail(FailReason::NoArrival);
             if (seen.bot.mapId != leg.from.mapId)
                 return fail(FailReason::WrongMap);
             if (trip.triggered)

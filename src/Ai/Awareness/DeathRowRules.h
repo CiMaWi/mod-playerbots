@@ -31,6 +31,8 @@ constexpr WorldTravel::GhostReason RowCause(DeadReason cause)
             return WorldTravel::GhostReason::NoClearPoint;
         case DeadReason::WaitEnded:
             return WorldTravel::GhostReason::WaitEnded;
+        case DeadReason::NoWay:
+            return WorldTravel::GhostReason::NoWay;
         case DeadReason::DeadlyGround:
             return WorldTravel::GhostReason::DeadlyGround;
         default:

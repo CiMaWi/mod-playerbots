@@ -38,6 +38,12 @@ public:
         GroupPurposeRules::Kind kind = GroupPurposeRules::Kind::Meet;
         GroupPurposeRules::State state = GroupPurposeRules::State::Assembling;
         uint32 deadline = 0;
+        // The meeting place (WS12d: a Gathering purpose's bots walk there)
+        uint32 map = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        uint8 step = 0;  // assembly's current step (WS12e: city sends the asker to a capital)
     };
     struct View
     {
@@ -71,6 +77,18 @@ public:
     // World thread: the live purpose of a group id (0: none) or of an asker
     GroupPurposeRules::Purpose const* ByGroup(uint32 group) const { return _book.ByGroup(group); }
     GroupPurposeRules::Purpose const* ByAsker(uint32 asker) const { return _book.ByAsker(asker); }
+    // World thread (and AssemblyMgr::Load at startup): every live purpose, in asker order
+    std::vector<GroupPurposeRules::Purpose const*> All() const { return _book.All(); }
+    // World thread (WS12b): assembly's needs and current step of a live purpose, saved asynchronously; not in the
+    // published view (no publish). False when the asker has none
+    bool SetNeeds(uint32 asker, std::string const& needs, uint8 step);
+    // World thread (WS12c): the group assembly made at a lone asker's first take, with the needs that hold its first
+    // members; saved in one write, published, `Purpose grouped`. False when the asker has no purpose, the purpose a
+    // group, or the group a purpose
+    bool AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step);
+    // World thread (WS12d): assembly takes a group of two apart (its member cannot come, so the core disbands the
+    // group): the purpose goes on alone, group 0, saved and published. False when it has no group
+    bool DetachGroup(uint32 asker);
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
@@ -82,6 +100,9 @@ public:
     bool ServesPurpose(Group const* group) const;
     // Any thread (WS1a): the live purpose the bot serves (its group's, else its own as a lone asker), or none
     std::optional<ViewEntry> PurposeOf(Player const* bot) const;
+    // The same rule on a view the caller holds (WS11b: the crowding pass takes the view once for every bot). The bot's
+    // group is read: the bot's own thread, or the world thread while no map update runs
+    static std::optional<ViewEntry> PurposeIn(View const& view, Player const* bot);
     // Any thread, O(1): counts the published views; a reader that keeps what it read with this number reads again
     // only when it changed
     uint32 Generation() const { return _generation.load(std::memory_order_acquire); }
@@ -89,6 +110,7 @@ public:
     // Any thread (the group hooks): queue only
     void QueueJoin(uint32 group, uint32 member, bool leader);
     void QueueKick(uint32 group, uint32 member);
+    void QueueLeave(uint32 group, uint32 member);
     void QueueDisband(uint32 group);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
@@ -103,6 +125,7 @@ private:
         Join,
         JoinLeader,
         Kick,
+        Leave,  // any other removal (WS12d: assembly loses the member)
         Disband
     };
     struct HookEvent
@@ -132,6 +155,7 @@ private:
     // World thread only
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
+    bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;
 };

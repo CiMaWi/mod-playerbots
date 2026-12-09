@@ -211,28 +211,24 @@ inline std::uint64_t CellKey(int mapIndex, int cx, int cy, std::uint8_t side)
 }
 
 // The danger of a walk link for one side (AW37a, §4.4), folded from the cells its line crosses once the travel graph
-// is ready: deadly for a healthy bot below deadlyBelow, not quiet below passableBelow, its expected fights and yards
+// is ready: deadly for a healthy bot below deadlyBelow, not quiet below passableBelow, and its yards
 struct LinkDanger
 {
     std::uint8_t deadlyBelow = 0;
     std::uint8_t passableBelow = 0;
-    std::uint8_t fights = 0;
     std::uint16_t yards = 0;  // the link's folded yards, for the penalty per yard
 };
 
-// The fold's tuning (§4.4): a step's length, the deadly yards that make a stretch, a fight per yards and crowd.
+// The fold's tuning (§4.4): a step's length and the deadly yards that make a stretch.
 // DEADLY_MIN_YARDS is one cell's edge: a path with fewer deadly yards than a cell is wide clipped a corner that may lie
 // up to 35 yd outside the creature's reach, a path through one creature's reach has 50 yd and more
 constexpr double FOLD_STEP_YARDS = 5.0;
 constexpr double DEADLY_MIN_YARDS = 25.0;
-constexpr double FIGHT_EVERY_YARDS = 50.0;
-constexpr int FIGHT_CROWD = 4;
 // A segment of more steps than this is broken data and folds nothing (20 km)
 constexpr double FOLD_MAX_STEPS = 4000.0;
-// The term's tuning (§4.5): a deadly link costs an hour and 10 s per yard, a fight half a minute
+// The term's tuning (§4.5): a deadly link costs an hour and 10 s per yard; passable ground costs its walk (AW.37)
 constexpr float DEADLY_LINK_SECONDS = 3600.0f;
 constexpr float DEADLY_SECONDS_PER_YARD = 10.0f;
-constexpr float FIGHT_SECONDS = 30.0f;
 
 // A place: a point of a link's line, a way's start or goal
 struct Place
@@ -577,25 +573,19 @@ inline std::array<LinkDanger, SIDE_COUNT> FoldLink(Known const* known, std::span
     using Histogram = std::array<std::uint64_t, 256>;  // thousandths of a yard by a threshold of the place read
     std::array<Histogram, SIDE_COUNT> deadly{};
     std::array<Histogram, SIDE_COUNT> unquiet{};
-    std::array<std::uint64_t, SIDE_COUNT> crowd{};  // thousandths x min(creatures, FIGHT_CROWD)
-    std::uint64_t const total =
-        ForEachStep(line,
-                    [&](std::uint32_t mapId, float x, float y, float z, std::uint64_t stepMilli)
-                    {
-                        for (std::uint8_t side = 0; side < SIDE_COUNT; ++side)
-                        {
-                            PlaceReading const place = ReadPlace(known, mapId, x, y, z, side);
-                            if (!place.read.readCount)
-                                continue;
-                            CellFacts const& facts = place.read.facts;
-                            deadly[side][DeadlyBelow(facts)] += stepMilli;
-                            unquiet[side][PassableBelow(facts)] += stepMilli;
-                            int creatures = 0;
-                            for (std::size_t r = 0; r < RANK_COUNT; ++r)
-                                creatures += facts.count[r];
-                            crowd[side] += stepMilli * static_cast<std::uint64_t>(std::min(creatures, FIGHT_CROWD));
-                        }
-                    });
+    std::uint64_t const total = ForEachStep(line,
+                                            [&](std::uint32_t mapId, float x, float y, float z, std::uint64_t stepMilli)
+                                            {
+                                                for (std::uint8_t side = 0; side < SIDE_COUNT; ++side)
+                                                {
+                                                    PlaceReading const place = ReadPlace(known, mapId, x, y, z, side);
+                                                    if (!place.read.readCount)
+                                                        continue;
+                                                    CellFacts const& facts = place.read.facts;
+                                                    deadly[side][DeadlyBelow(facts)] += stepMilli;
+                                                    unquiet[side][PassableBelow(facts)] += stepMilli;
+                                                }
+                                            });
 
     std::array<LinkDanger, SIDE_COUNT> out{};
     if (!total)
@@ -614,13 +604,10 @@ inline std::array<LinkDanger, SIDE_COUNT> FoldLink(Known const* known, std::span
         }
         return std::uint8_t{0};
     };
-    std::uint64_t const fightUnits = static_cast<std::uint64_t>(FIGHT_EVERY_YARDS * 1000.0) * FIGHT_CROWD;
     for (std::uint8_t side = 0; side < SIDE_COUNT; ++side)
     {
         out[side].deadlyBelow = below(deadly[side]);
         out[side].passableBelow = below(unquiet[side]);
-        out[side].fights =
-            static_cast<std::uint8_t>(std::min<std::uint64_t>(255, (crowd[side] + fightUnits / 2) / fightUnits));
         out[side].yards = static_cast<std::uint16_t>(std::min<std::uint64_t>(65535, (total + 500) / 1000));
     }
     return out;
@@ -663,12 +650,12 @@ inline CellFacts DecidingFactsOf(Known const* known, std::span<Place const> line
     return deciding;
 }
 
-// What one walk link adds to a bot's way (§4.5): a deadly link an hour and its yards, a passable one its fights
+// What one walk link adds to a bot's way (§4.5): a deadly link an hour and its yards; any other link nothing, passable
+// ground costs its walk (AW.37: the route's price counts no fights)
 struct Term
 {
     float seconds = 0.0f;
     bool deadly = false;
-    std::uint8_t fights = 0;
 };
 
 inline Term TermOf(LinkDanger const& link, std::uint8_t level)
@@ -678,11 +665,6 @@ inline Term TermOf(LinkDanger const& link, std::uint8_t level)
     {
         term.deadly = true;
         term.seconds = DEADLY_LINK_SECONDS + DEADLY_SECONDS_PER_YARD * static_cast<float>(link.yards);
-    }
-    else if (level < link.passableBelow)
-    {
-        term.fights = link.fights;
-        term.seconds = FIGHT_SECONDS * static_cast<float>(link.fights);
     }
     return term;
 }
@@ -712,10 +694,11 @@ struct DangerPart
 {
     std::uint16_t deadlyLinks = 0;
     float deadlyYards = 0.0f;
-    std::uint16_t fights = 0;
     std::uint16_t unquietLinks = 0;  // links that are not quiet for the level: a sick bot's measure (§3.6)
     float penaltySeconds = 0.0f;     // what the deadly links added to the way's seconds
-    float fightSeconds = 0.0f;       // what the passable links' fights added to them (FIGHT_SECONDS each)
+    // 0 since AW47 (passable ground costs its walk). Kept only for the errand's vendor check, which subtracts it
+    // (Action/NewRpgErrandStart.cpp, not this plan's file); it goes with that reader (ToDo 2026-12-08)
+    float fightSeconds = 0.0f;
     Ground goal = Ground::Quiet;
     Ground start = Ground::Quiet;
 };
@@ -736,11 +719,6 @@ inline DangerPart WayDanger(Known const& known, std::span<std::uint32_t const> w
             part.deadlyLinks = static_cast<std::uint16_t>(std::min(65535, part.deadlyLinks + 1));
             part.deadlyYards += static_cast<float>(link->yards);
             part.penaltySeconds += term.seconds;
-        }
-        else
-        {
-            part.fights = static_cast<std::uint16_t>(std::min(65535, part.fights + term.fights));
-            part.fightSeconds += term.seconds;
         }
         if (level < link->passableBelow)
             part.unquietLinks = static_cast<std::uint16_t>(std::min(65535, part.unquietLinks + 1));
