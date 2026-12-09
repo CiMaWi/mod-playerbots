@@ -26,6 +26,14 @@ namespace
 {
 // Within this of the pick's wait point the bot stands and waits (AW54)
 constexpr float WAIT_ARRIVED_YARDS = 2.0f;
+
+// The grind's wait, which never holds a bot on a quest order (AW.42: the executor's own clocks stand for it; AW54c:
+// a wait begun before the order held the bot up to 30 s into it)
+bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
+{
+    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+}
 }  // namespace
 
 bool AttackEnemyPlayerAction::isUseful()
@@ -149,7 +157,7 @@ bool AttackAnythingAction::Execute(Event event)
     if (!GetTarget())
     {
         Position point;
-        if (!Awareness::WaitPoint(botAI, point))
+        if (!GrindWaitPoint(botAI, point))
             return false;
         if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > WAIT_ARRIVED_YARDS)
             MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
@@ -197,7 +205,7 @@ bool AttackAnythingAction::isUseful()
     if (!target)
     {
         Position point;
-        return Awareness::WaitPoint(botAI, point);
+        return GrindWaitPoint(botAI, point);
     }
     if (!target->IsInWorld())
         return false;
@@ -218,7 +226,7 @@ bool AttackAnythingAction::isUseful()
 bool AttackAnythingAction::isPossible()
 {
     Position point;
-    return GetTarget() ? AttackAction::isPossible() : Awareness::WaitPoint(botAI, point);
+    return GetTarget() ? AttackAction::isPossible() : GrindWaitPoint(botAI, point);
 }
 
 bool DpsAssistAction::isUseful()
