@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include "ProfessionRules.h"
 #include "TraitRules.h"
@@ -40,14 +41,18 @@ struct Numbers
     // QT45c (QT.40): a zone tied to the bot's race counts this share more, by the tie's tier 1 / 2 / 3 (RaceBias) ...
     std::array<float, 3> raceBias{0.5f, 0.35f, 0.2f};
     float raceFadeLevels{10.0f};  // ... in full up to the zone's level band, none from these levels above its top
+    // QT45d (QT.41): the factor on the strength a table row carries of its own (ZoneTie::strength); the half and
+    // double arms scale it with raceBias, no bias sets it 0
+    float raceZoneScale{1.0f};
 };
 
 constexpr Numbers FIRST_NUMBERS{};
 
 // The same numbers without the race bias (QT.40): every zone's race factor 1
-constexpr Numbers NoRaceBias(Numbers numbers)
+constexpr Numbers NoZoneBias(Numbers numbers)
 {
     numbers.raceBias = {0.0f, 0.0f, 0.0f};
+    numbers.raceZoneScale = 0.0f;
     return numbers;
 }
 
@@ -55,7 +60,7 @@ constexpr Numbers NoRaceBias(Numbers numbers)
 constexpr Numbers Flat(Numbers numbers)
 {
     numbers.spread = 0.0f;
-    return NoRaceBias(numbers);
+    return NoZoneBias(numbers);
 }
 
 // Another salt than the traits' (TraitRules::SEED_SALT), so a bot's taste is no echo of its traits
@@ -140,17 +145,23 @@ inline float ExplorerFactor(float tripMinutes, Bot const& bot, Numbers const& nu
     return 1.0f + numbers.explorerBonus * share;
 }
 
-// QT45c (QT.40): a zone tied to races, by how strong the tie is (tier 1 to 3), with the zone's level band. Zone ids
-// are AreaTable.dbc's; the bands are the game's level ranges of the zones (the area data carries none). Zones of
-// Eastern Kingdoms and Kalimdor only; a zone without a row has no tie
-struct RaceTie
+// QT45c (QT.40), QT45d (QT.41): the zone bias table. A row gives a zone a bias on its worth, for the races in `races`
+// or, with no races, for every race (a plain zone bias, e.g. against crowding: a negative strength). The strength is
+// the tier's (1 to 3) unless the row carries its own; the zone's level band fades it with the bot's level, a race-free
+// row too. Zone ids are AreaTable.dbc's; the bands are the game's level ranges of the zones (the area data carries
+// none). Eastern Kingdoms and Kalimdor only; a zone without a row has no bias
+struct ZoneTie
 {
     std::uint32_t zone{0};
-    std::uint32_t races{0};  // bit race - 1 (RaceBit)
-    std::uint8_t tier{0};
+    std::uint32_t races{0};  // bit race - 1 (RaceBit); 0: every race
+    std::uint8_t tier{0};    // 1-3: the strength Numbers::raceBias gives; 0: none, the row carries its own
     std::uint8_t bandLow{0};
     std::uint8_t bandHigh{0};
+    float strength{0.0f};  // QT45d (QT.41): the row's own bias (3.0: +300 %, -0.4: 40 % less); 0: the tier's
 };
+
+// A zone's factor never falls below this share, so no bias closes a zone
+constexpr float ZONE_BIAS_FLOOR = 0.25f;
 
 constexpr std::uint32_t RaceBit(std::uint8_t race) { return race >= 1 && race <= 32 ? 1u << (race - 1) : 0u; }
 
@@ -168,9 +179,9 @@ constexpr std::uint32_t BLOOD_ELF = RaceBit(10);
 constexpr std::uint32_t DRAENEI = RaceBit(11);
 }  // namespace Races
 
-inline constexpr std::array<RaceTie, 25> RACE_TIES{{
+inline constexpr std::array<ZoneTie, 25> ZONE_TIES{{
     // Tier 1: the race's next zone
-    {38, Races::DWARF | Races::GNOME, 1, 10, 20},                // Loch Modan
+    {38, Races::DWARF | Races::GNOME, 1, 10, 20, 3.0f},          // Loch Modan, +300 % (QT.41)
     {40, Races::HUMAN, 1, 10, 20},                               // Westfall
     {148, Races::NIGHT_ELF | Races::DRAENEI, 1, 10, 20},         // Darkshore
     {3525, Races::DRAENEI, 1, 10, 20},                           // Bloodmyst Isle
@@ -199,19 +210,19 @@ inline constexpr std::array<RaceTie, 25> RACE_TIES{{
     {46, Races::DWARF, 3, 50, 58},       // Burning Steppes
 }};
 
-// The zone's tie to the race; none: null
-inline RaceTie const* TieOf(std::uint32_t zone, std::uint8_t race)
+// The zone's first row that applies to the race (a row without races applies to every race); none: null
+inline ZoneTie const* TieOf(std::uint32_t zone, std::uint8_t race)
 {
     std::uint32_t const bit = RaceBit(race);
-    for (RaceTie const& tie : RACE_TIES)
-        if (tie.zone == zone)
-            return bit && (tie.races & bit) ? &tie : nullptr;
+    for (ZoneTie const& tie : ZONE_TIES)
+        if (tie.zone == zone && (!tie.races || (bit && (tie.races & bit))))
+            return &tie;
     return nullptr;
 }
 
 // The bias' share by the bot's level: 1 up to the band's start, then down in a line to 0 at raceFadeLevels above the
 // band's top. Level 0 (unknown): 1
-inline float RaceFade(RaceTie const& tie, std::uint8_t level, Numbers const& numbers)
+inline float ZoneFade(ZoneTie const& tie, std::uint8_t level, Numbers const& numbers)
 {
     float const end = static_cast<float>(tie.bandHigh) + std::max(0.0f, numbers.raceFadeLevels);
     float const span = end - static_cast<float>(tie.bandLow);
@@ -220,20 +231,40 @@ inline float RaceFade(RaceTie const& tie, std::uint8_t level, Numbers const& num
     return std::clamp((end - static_cast<float>(level)) / span, 0.0f, 1.0f);
 }
 
-// QT45c (QT.40): the race's factor on a zone: 1 + the tier's bias times the fade for a zone tied to the race, else 1
-inline float RaceBias(std::uint32_t zone, std::uint8_t race, std::uint8_t level, Numbers const& numbers)
+// The row's strength: its own (times raceZoneScale) or its tier's; 0 for a row with neither
+inline float StrengthOf(ZoneTie const& tie, Numbers const& numbers)
 {
-    RaceTie const* const tie = TieOf(zone, race);
-    if (!tie || tie->tier < 1 || tie->tier > numbers.raceBias.size())
+    if (tie.strength != 0.0f)
+        return tie.strength * numbers.raceZoneScale;
+    return tie.tier >= 1 && tie.tier <= numbers.raceBias.size() ? numbers.raceBias[tie.tier - 1] : 0.0f;
+}
+
+// QT45c (QT.40), QT45d (QT.41): the zone's bias for the bot: 1 + each row's strength times its fade, over the zone's
+// rows that apply to the bot's race, never below ZONE_BIAS_FLOOR; a zone without a row, a bot without a race for a race
+// row, no zone: 1
+inline float ZoneBiasIn(std::span<ZoneTie const> ties, std::uint32_t zone, std::uint8_t race, std::uint8_t level,
+                        Numbers const& numbers)
+{
+    if (!zone)
         return 1.0f;
-    return 1.0f + std::max(0.0f, numbers.raceBias[tie->tier - 1]) * RaceFade(*tie, level, numbers);
+    std::uint32_t const bit = RaceBit(race);
+    float factor = 1.0f;
+    for (ZoneTie const& tie : ties)
+        if (tie.zone == zone && (!tie.races || (bit && (tie.races & bit))))
+            factor *= 1.0f + StrengthOf(tie, numbers) * ZoneFade(tie, level, numbers);
+    return factor == 1.0f ? 1.0f : std::max(ZONE_BIAS_FLOOR, factor);
+}
+
+inline float ZoneBias(std::uint32_t zone, std::uint8_t race, std::uint8_t level, Numbers const& numbers)
+{
+    return ZoneBiasIn(ZONE_TIES, zone, race, level, numbers);
 }
 
 // The zone's factor on a move there: the unseen zone's, the explorer's and the race's together
 inline float ZoneFactor(std::uint32_t zone, float tripMinutes, bool unseen, Bot const& bot, Numbers const& numbers)
 {
     return UnseenFactor(unseen, bot, numbers) * ExplorerFactor(tripMinutes, bot, numbers) *
-           RaceBias(zone, bot.race, bot.level, numbers);
+           ZoneBias(zone, bot.race, bot.level, numbers);
 }
 
 // The rate a far route earns from arrival: its worth over its minutes after the trip; 0 without a stay

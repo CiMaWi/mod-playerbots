@@ -97,10 +97,11 @@ struct Arm
 
 std::vector<Arm> Arms()
 {
-    FarTaste::Numbers const first = FarTaste::NoRaceBias(FarTaste::FIRST_NUMBERS);
+    FarTaste::Numbers const first = FarTaste::NoZoneBias(FarTaste::FIRST_NUMBERS);
     FarTaste::Numbers const biased = FarTaste::FIRST_NUMBERS;
     FarTaste::Numbers flatBiased = FarTaste::Flat(biased);
     flatBiased.raceBias = biased.raceBias;
+    flatBiased.raceZoneScale = biased.raceZoneScale;
     std::vector<Arm> arms{{"first numbers", first, true, true},
                           {"every taste at 1", FarTaste::Flat(first), true, true}};
     auto const add = [&arms](FarTaste::Numbers const& base, std::string const& name, auto change, bool rebuild = true)
@@ -132,6 +133,7 @@ std::vector<Arm> Arms()
         {
             for (float& bias : n.raceBias)
                 bias *= by;
+            n.raceZoneScale *= by;
         });
     add(biased, "race fade", [](FarTaste::Numbers& n, float by) { n.raceFadeLevels *= by; });
     return arms;
@@ -425,6 +427,8 @@ void MadeWorld()
               named("every taste at 1, race bias").spread == 0.0f &&
               named("every taste at 1, race bias").raceBias[1] == 0.35f &&
               named("race bias half").raceBias[0] == 0.25f && named("race bias double").raceBias[2] == 0.4f &&
+              named("race bias half").raceZoneScale == 0.5f && named("race bias double").raceZoneScale == 2.0f &&
+              named("race bias").raceZoneScale == 1.0f && arms[0].numbers.raceZoneScale == 0.0f &&
               named("race fade half").raceFadeLevels == 5.0f && named("race fade double").raceBias[0] == 0.5f,
           "arms: QT45b's arms without the race bias; the race bias' arms at its first values, half and double");
     bool reuse = true;
@@ -1129,8 +1133,8 @@ int FixtureRun(int argc, char** argv)
         }
     }
 
-    // QT45c: each race-tied zone's level band (FarTaste::RACE_TIES) beside the levels of the quests given there
-    for (FarTaste::RaceTie const& tie : FarTaste::RACE_TIES)
+    // QT45c: each race-tied zone's level band (FarTaste::ZONE_TIES) beside the levels of the quests given there
+    for (FarTaste::ZoneTie const& tie : FarTaste::ZONE_TIES)
     {
         std::vector<std::int32_t> levels;
         for (QuestRecord const& quest : world.index.quests)
@@ -1193,7 +1197,7 @@ int FixtureRun(int argc, char** argv)
                 {
                     zoneTally.Add(outcomes[i][a]);
                     byRace[rows[i].bot.race].Add(outcomes[i][a]);
-                    FarTaste::RaceTie const* const tie = FarTaste::TieOf(outcomes[i][a].destZone, rows[i].bot.race);
+                    FarTaste::ZoneTie const* const tie = FarTaste::TieOf(outcomes[i][a].destZone, rows[i].bot.race);
                     tied += tie ? 1 : 0;
                     tiedTier1 += tie && tie->tier == 1 ? 1 : 0;
                 }
