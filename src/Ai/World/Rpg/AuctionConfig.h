@@ -29,8 +29,8 @@ enum class AuctionStateBy : std::uint8_t
     ItemClass  // a fixed table by item class (AuctionRules::ClassState), AH.24's alternative
 };
 
-// The imperfect actors (AH26 to AH30, AH.32): each element a switch of the market simulation, all off by default;
-// the server reads none until AH11
+// The imperfect actors (AH26 to AH30, AH.32): each element a switch, all off in the struct's defaults (the market
+// simulation sets them per arm); the server's switches are LiveAuctionConfig's, each on from the step that wires it
 struct AuctionImperfection
 {
     bool Estimate = false;     // a bot's error on an item's price, kept for a slow period
@@ -91,8 +91,8 @@ struct AuctionConfig
     // Chance.ItemPriorHours (1-1000): listing hours of an item its kind's rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
 
-    // Not rows (AH10): only the market simulation sets these, so the server keeps today's rule. The listing rule and
-    // how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
+    // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. The listing rule
+    // and how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
     // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
     // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time); the imperfect actors
     AuctionListingRule ListingRule = AuctionListingRule::Today;
@@ -102,6 +102,27 @@ struct AuctionConfig
     std::array<std::uint32_t, 3> RunningSeconds{};
     AuctionImperfection Imperfect;
 };
+
+// The server's rule (AH11c, AH.7): the queue rule with the seller's chances; the rows keep their defaults until the
+// config walk. Bidders, the way back, the unsold reaction, holders, the mark-up and demand come on with their steps
+inline AuctionConfig LiveAuctionConfig()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    AuctionImperfection& on = config.Imperfect;
+    on.Estimate = true;
+    on.Memories = true;
+    on.Undercut = true;
+    on.Habits = true;
+    on.NonReaders = true;
+    on.Speculation = true;
+    on.Reserve = true;
+    on.Margin = true;
+    on.Length = true;
+    on.LotSizes = true;
+    on.NominalStart = true;
+    return config;
+}
 
 extern ConfigFamily<AuctionConfig> const AuctionFamily;
 
@@ -125,13 +146,14 @@ enum class Choice : std::uint8_t
     Buy,
     Bid,
     Skip,
-    Chance,  // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
-    Factor,  // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
-    Refused  // a buyout or bid the core did not take (AH19): the reason is the core's answer
+    Chance,   // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
+    Factor,   // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Refused,  // a buyout or bid the core did not take (AH19): the reason is the core's answer
+    Terms     // the third row of a post or relist (AH11c): the price's choice, the running seconds the core announced
 };
-constexpr std::size_t CHOICE_COUNT = 9;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",    "bid",
-                                                                     "skip", "chance", "factor", "refused"};
+constexpr std::size_t CHOICE_COUNT = 10;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",     "bid",
+                                                                     "skip", "chance", "factor", "refused", "terms"};
 
 enum class Reason : std::uint8_t
 {
@@ -150,12 +172,23 @@ enum class Reason : std::uint8_t
     Own,
     Restricted,
     Purse,
-    Unanswered
+    Unanswered,
+    // A terms row's (AH11c), the seller's price: under the lowest standing price, the tendency, its belief over lots
+    // that do not sell in time, its estimate without reading the shelf, above the lowest by a rise it noticed, over an
+    // empty shelf, or the rule's terms where the drawn ones do not list
+    Undercut,
+    Join,
+    Above,
+    Unread,
+    Speculate,
+    Empty,
+    Rule
 };
-constexpr std::size_t REASON_COUNT = 14;
+constexpr std::size_t REASON_COUNT = 21;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
     "above_vendor",    "below_floor",   "expired", "no_offer", "over_ceiling", "budget", "bid_cap",
-    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered"};
+    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered",
+    "undercut",        "join",          "above",   "unread",   "speculate",    "empty",  "rule"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -169,8 +202,8 @@ constexpr std::string_view ReasonWord(Reason reason)
     return index < REASON_COUNT ? REASON_WORDS[index] : std::string_view("other");
 }
 
-static_assert(static_cast<std::size_t>(Choice::Refused) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::Unanswered) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Choice::Terms) + 1 == CHOICE_COUNT, "a word for every auction choice");
+static_assert(static_cast<std::size_t>(Reason::Rule) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

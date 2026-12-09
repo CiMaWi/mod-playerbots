@@ -231,6 +231,21 @@ inline double SaleChance(AuctionIndex::Record const& item, AuctionIndex::Record 
     return 1.0 - std::exp(-ItemRate(item, kind, config) * hours);
 }
 
+// The starting sale chance in nominal hours (AH30, AH.7): the even odds' hours scaled by the time rate, as the hours a
+// listing of that nominal length runs (24 nominal hours run 4 at 1/6)
+inline std::uint32_t NominalEvenHours(std::uint32_t evenHours, double timeRate)
+{
+    return static_cast<std::uint32_t>(std::max<long long>(std::llround(static_cast<double>(evenHours) * timeRate), 1));
+}
+
+// The config a house's sale chances read: with the nominal start, its even odds at the house's time rate
+inline AuctionConfig AtClock(AuctionConfig config, Fees const& fees)
+{
+    if (config.Imperfect.NominalStart)
+        config.ChanceEvenHours = NominalEvenHours(config.ChanceEvenHours, fees.rates.time);
+    return config;
+}
+
 struct AskInput
 {
     std::uint32_t count{1};
@@ -283,6 +298,9 @@ struct AskResult
     double p{0.0};
     double expected{0.0};  // ListingValue at the buyout
     ListingState state{ListingState::None};
+    // The seller's (AuctionRules::SellerAsk): the price's choice and the belief it read; the rule's and 0 elsewhere
+    AuctionWords::Reason way{AuctionWords::Reason::Rule};
+    std::uint64_t belief{0};
 };
 
 inline std::uint32_t Units(std::uint32_t count) { return std::max<std::uint32_t>(count, 1); }

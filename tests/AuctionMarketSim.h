@@ -31,6 +31,7 @@
 #include "AuctionIndexRules.h"
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
+#include "AuctionSeller.h"
 #include "GoalModel.h"
 #include "ItemWorthRules.h"
 #include "PlannerSnapshot.h"
@@ -952,32 +953,23 @@ private:
         return line;
     }
 
-    // The belief draw's decision: one per bot, model second, item and side, so a listing and a visit's buy step draw
-    // once each and the next visit anew
+    // The belief draw's decision and factor, the expected price: the server's (AuctionSeller.h)
     static std::uint64_t Decision(std::int64_t now, std::uint32_t item, AuctionRules::DrawSide side)
     {
-        return (static_cast<std::uint64_t>(std::max<std::int64_t>(now, 0)) << 33) |
-               (static_cast<std::uint64_t>(side) << 32) | item;
+        return AuctionRules::ChoiceKey(now, item, side);
     }
 
-    // With the estimate (AH26) the bot's error on the item, kept for a period and sized by the item's record, replaces
-    // the draw per visit
     double Draw(Bot const& bot, std::int64_t now, std::uint32_t item, AuctionRules::DrawSide side) const
     {
-        if (_market.config.Imperfect.Estimate)
-            return AuctionRules::EstimateFactor(bot.drawId, item, now, Decision(now, item, side),
-                                                _snapshot.EvidenceOf(item, LevelKindOf(item)).item, bot.greed, side);
-        return AuctionRules::BeliefFactor(_market.config.DrawPercent, bot.drawId, Decision(now, item, side), bot.greed,
-                                          side);
+        AuctionIndex::Record const record = _market.config.Imperfect.Estimate
+                                                ? _snapshot.EvidenceOf(item, LevelKindOf(item)).item
+                                                : AuctionIndex::Record{};
+        return AuctionRules::BeliefDraw(bot.drawId, bot.greed, now, item, record, side, _market.config);
     }
 
-    // The expected price a bot reads of the house: the typical price, with the memories (AH26) its blend of the long
-    // and the short memory
     AuctionIndex::TypicalPrice ExpectedOf(Bot const& bot, AuctionIndex::Evidence const& evidence) const
     {
-        if (!_market.config.Imperfect.Memories)
-            return evidence.typical;
-        return AuctionRules::ExpectedPrice(evidence.typical, evidence.recent, AuctionRules::RecentWeight(bot.drawId));
+        return AuctionRules::ExpectedOf(bot.drawId, evidence, _market.config);
     }
 
     // Whether a choice pays the line more than the visit's price limit per unit of its need (AH29b's tally)
@@ -1074,23 +1066,31 @@ private:
         return found == bot.kept.end() ? 0 : found->second;
     }
 
-    // What the seller's chances (AH27) read of the bot: its traits, its need of gold now and its two memories of the
-    // item; the listing's choice drawn once per bot, model second and item
-    AuctionRules::Seller SellerOf(Bot const& bot, std::uint32_t item, std::int64_t now) const
+    // What the seller's chances (AH27) read of the bot: the plain facts the server fills too (AuctionSeller.cpp)
+    static AuctionRules::SellerFacts FactsOf(Bot const& bot)
     {
-        AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(item, LevelKindOf(item));
-        AuctionRules::Seller seller;
-        seller.bot = bot.drawId;
-        seller.listing = Decision(now, item, AuctionRules::DrawSide::Seller);
-        seller.patience = bot.patience;
-        seller.thrift = bot.thrift;
-        seller.thoroughness = bot.thoroughness;
-        seller.weight = WeightOf(bot);
-        seller.longPrice = evidence.typical.unitPrice;
-        seller.shortPrice = evidence.recent.unitPrice;
-        return seller;
+        return {bot.drawId, bot.greed, bot.patience, bot.thrift, bot.thoroughness, WeightOf(bot)};
     }
 
+    AuctionRules::Seller SellerOf(Bot const& bot, std::uint32_t item, std::int64_t now) const
+    {
+        return AuctionRules::SellerOf(FactsOf(bot), _snapshot.EvidenceOf(item, LevelKindOf(item)), item, now);
+    }
+
+public:
+    // The selftest's view of a bot's seller (AH11c): its plain facts, the evidence it reads and the Seller built of
+    // them
+    AuctionRules::SellerFacts SellerFactsAt(std::size_t bot) const { return FactsOf(_bots.at(bot)); }
+    AuctionIndex::Evidence EvidenceAt(std::uint32_t item) const
+    {
+        return _snapshot.EvidenceOf(item, LevelKindOf(item));
+    }
+    AuctionRules::Seller SellerAt(std::size_t bot, std::uint32_t item, std::int64_t now) const
+    {
+        return SellerOf(_bots.at(bot), item, now);
+    }
+
+private:
     // What a bot asks at the auctioneer: the rule's ask, with the seller's chances on (AH27) its own
     AuctionRules::AskResult AskAt(Bot const& bot, Lot const& lot, std::int64_t now) const
     {

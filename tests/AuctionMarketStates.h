@@ -297,8 +297,7 @@ inline void ApplyTerms(MarketSim::Market& market, Arm const& arm, double clockRa
 {
     market.fees.rates.deposit = static_cast<float>(arm.depositRate);
     if (arm.nominalChance)
-        market.config.ChanceEvenHours = static_cast<std::uint32_t>(
-            std::max<long long>(std::llround(static_cast<double>(AuctionConfig{}.ChanceEvenHours) * clockRate), 1));
+        market.config.ChanceEvenHours = AuctionRules::NominalEvenHours(AuctionConfig{}.ChanceEvenHours, clockRate);
 }
 
 inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)

@@ -26,6 +26,7 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "AuctionSeller.h"
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -109,6 +110,8 @@ void Listed(AuctionEntry const* auction)
         Taken& taken = takenByBot[auction->owner.GetCounter()];
         ++taken.listings;
         taken.listed = auction->item_template;
+        std::int64_t const ends = static_cast<std::int64_t>(auction->expire_time) - GameNow();
+        taken.seconds = static_cast<uint32>(std::clamp<std::int64_t>(ends, 0, std::numeric_limits<uint32>::max()));
     }
     EventLog::Emit(seller, EventLog::EventType::AuctionPost, steps ? "relist" : "post", auction->item_template,
                    auction->buyout);
@@ -315,32 +318,48 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
     return 0;
 }
 
-// The ask for the stack's listed units at this house (PLAN 3.4): its fees, the index's evidence (the cheapest competing
-// buyout it saw, the item's and its kind's records), the seller's expiry memory
-AuctionRules::AskResult AskFor(Player* bot, Item const* item, uint32 units, uint8 houseId)
+// The ask for the stack's listed units at this house (PLAN 3.4, 3.13): its fees, the index's evidence (the cheapest
+// competing buyout it saw, the item's and its kind's records), the seller's expiry memory; the shelf the bot stands at
+// (R1), its estimate and its two memories, and the seller's chances (AuctionRules::SellerAsk, AH11c) as the market
+// simulation builds them (tests/AuctionMarketSim.h AskOf, AskAt). Without a snapshot there is no shelf: the rule's
+AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 units, uint8 houseId)
 {
+    Player* bot = botAI->GetBot();
     ItemTemplate const* proto = item->GetTemplate();
     AuctionRules::AskInput in;
     in.count = std::max<uint32>(units, 1);
     in.sellPrice = proto->SellPrice;
     in.vendorPayout = AuctionVendorPayout(item, in.count);
+    in.fees = AuctionReference::HouseFees(houseId);
+    in.houseId = houseId;
+    in.itemClass = proto->Class;
+    AuctionConfig const config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, in.fees);
     if (std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current())
         if (AuctionRules::ItemReference const* row = reference->Find(proto->ItemId))
             in.reference = row->copper;
-    if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
-    {
-        AuctionIndex::Evidence const evidence = index->EvidenceOf(
-            proto->ItemId, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
-        in.typical = evidence.typical;
-        in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
-        in.itemRecord = evidence.item;
-        in.kindRecord = evidence.kind;
-    }
     AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), proto->ItemId);
     in.expiredSteps = memory.expiredSteps;
     in.quickSale = memory.quickSale;
-    in.fees = AuctionReference::HouseFees(houseId);
-    return AuctionRules::Ask(in, sPlayerbotAIConfig.Auction);
+    AuctionRules::SellerFacts const facts = AuctionSeller::FactsOf(botAI);
+    std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+    static AuctionIndex::CurrentOffers const noOffers;
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    AuctionIndex::Evidence evidence;
+    if (index)
+    {
+        evidence = index->EvidenceOf(
+            proto->ItemId, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+        in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
+        AuctionIndex::ItemEntry const* entry = index->Find(proto->ItemId);
+        in.shelf = entry ? &entry->offers : &noOffers;
+    }
+    in.typical = AuctionRules::ExpectedOf(facts.drawId, evidence, config);
+    in.itemRecord = evidence.item;
+    in.kindRecord = evidence.kind;
+    in.beliefFactor = AuctionRules::BeliefDraw(facts.drawId, facts.greed, now, proto->ItemId, evidence.item,
+                                               AuctionRules::DrawSide::Seller, config);
+    // `index` holds the shelf while the rule reads it
+    return AuctionRules::SellerAsk(in, AuctionRules::SellerOf(facts, evidence, proto->ItemId, now), config);
 }
 
 // The `auction` decision row of a stack: value = its ask, the floor and the deposit beside it, and for a stack posted
@@ -369,6 +388,21 @@ void WriteChanceRow(Player* bot, AuctionWords::Reason reason, uint32 permille, u
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
                        AuctionWords::ChoiceWord(AuctionWords::Choice::Chance), AuctionWords::ReasonWord(reason),
                        static_cast<float>(permille), amounts, entry);
+}
+
+// The third `auction` row of a post or relist (AH11c): reason = the price's choice, value = the seconds the listing
+// runs as the core set its end; the start bid, the belief (copper, the lot) and the state's nominal hours beside it
+void WriteTermsRow(Player* bot, AuctionVisitData const& visit, uint32 seconds)
+{
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives const amounts{{"start", static_cast<float>(visit.startBid)},
+                                               {"belief", static_cast<float>(visit.belief)},
+                                               {"state", static_cast<float>(visit.stateHours)}};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
+                       AuctionWords::ChoiceWord(AuctionWords::Choice::Terms),
+                       AuctionWords::ReasonWord(static_cast<AuctionWords::Reason>(visit.way)),
+                       static_cast<float>(seconds), amounts, visit.awaitingEntry);
 }
 
 uint32 Permille(double p) { return static_cast<uint32>(std::lround(std::clamp(p, 0.0, 1.0) * 1000.0)); }
@@ -567,6 +601,7 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
         WriteRow(bot, visit.relist ? AuctionWords::Choice::Relist : AuctionWords::Choice::Post, reason, visit.ask,
                  visit.floor, deposit, visit.awaitingEntry, left ? ListUnits(botAI, left, visit.tried) : 0);
         WriteChanceRow(bot, reason, visit.chance, visit.hours, visit.awaitingEntry);
+        WriteTermsRow(bot, visit, taken.seconds);
     }
     else
     {
@@ -749,9 +784,21 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
 
     while (Item* item = NextStock(botAI, bot, visit.tried))
     {
-        uint32 const units = ListUnits(botAI, item, visit.tried);
-        visit.tried.push_back(item->GetGUID().GetCounter());
-        AuctionRules::AskResult const ask = AskFor(bot, item, units, static_cast<uint8>(house->houseId));
+        // A stack goes in lots of the bot's size for the item (AH.32 idea 9), one a turn, the last the rest; it stays
+        // untried until its last lot is asked
+        uint32 const listable = ListUnits(botAI, item, visit.tried);
+        uint32 const stack = item->GetGUID().GetCounter();
+        if (visit.lotStack != stack)
+        {
+            visit.lotStack = stack;
+            visit.lotUnits = sPlayerbotAIConfig.Auction.Imperfect.LotSizes
+                                 ? AuctionRules::LotUnits(AuctionSeller::DrawIdOf(bot), item->GetEntry(), listable)
+                                 : listable;
+        }
+        uint32 const units = std::min(visit.lotUnits, listable);
+        if (units >= listable)
+            visit.tried.push_back(stack);
+        AuctionRules::AskResult const ask = AskFor(botAI, item, units, static_cast<uint8>(house->houseId));
         bool const lists = units && ask.kind == AuctionRules::AskResult::Kind::List;
         uint32 const minutes = ask.hours * MINUTES_PER_HOUR;
         uint32 const deposit = lists ? AuctionHouseMgr::GetAuctionDeposit(house, minutes * MINUTE, item, units) : 0;
@@ -783,6 +830,10 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         visit.chance = Permille(ask.p);
         visit.hours = ask.hours;
         visit.relist = ask.reason == AuctionWords::Reason::Expired;
+        visit.way = static_cast<uint8>(ask.way);
+        visit.startBid = Clamped(ask.startBid);
+        visit.belief = Clamped(ask.belief);
+        visit.stateHours = AuctionRules::StateHours(ask.state);
         visit.moneyBefore = bot->GetMoney();
         visit.stepTick = GameTick();
         return VisitTurn{VisitNext::Await};

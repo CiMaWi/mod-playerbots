@@ -54,6 +54,7 @@ struct Taken
     uint32 listings{0};   // its listings the add hook saw
     uint32 listed{0};     // the item entry of the last of them
     uint32 boughtOut{0};  // the auction id of its last won buyout
+    uint32 seconds{0};    // the running seconds of the last listing, as the core set its end (AH11c)
 };
 // Any thread
 Taken TakenOf(uint32 botLow);

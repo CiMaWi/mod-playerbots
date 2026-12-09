@@ -18,8 +18,8 @@
 #include "AuctionPricing.h"
 
 // The imperfect actors of the market (AH.32): every choice a chance by state and bot, every estimate a bot's own,
-// each behind a switch of AuctionImperfection. Only the market simulation and the selftests include this header; the
-// server keeps today's rule until AH11. Draws come from AuctionRules::DrawUnit with a salt per purpose, so no two
+// each behind a switch of AuctionImperfection. The market simulation and the server (AuctionSeller.h, from AH11c) read
+// the same functions. Draws come from AuctionRules::DrawUnit with a salt per purpose, so no two
 // chances of one bot are the same draw: keyed by bot, item and slow period an estimate, by bot and listing or visit a
 // choice, by bot alone a habit
 namespace AuctionRules
@@ -335,20 +335,27 @@ inline std::uint32_t DrawnHours(Seller const& seller, std::uint32_t stateHours, 
 // asks its belief; on an empty shelf the rule's step above it, or with the margin drawn that margin; else the tendency,
 // a depth under the first price level past the lots that sell in time and at most the belief. From the tendency a
 // speculator lists above the lowest standing price by the rise it noticed, or the listing's choice goes under the
-// lowest or waits at the belief. The habits set the depth and the look
-inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
-                              QueueView const& view)
+// lowest or waits at the belief. The habits set the depth and the look. The way names the choice (AuctionWords)
+struct DrawnPrice
 {
+    std::uint64_t ask{0};
+    AuctionWords::Reason way{AuctionWords::Reason::Join};
+};
+
+inline DrawnPrice DrawPrice(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                            QueueView const& view)
+{
+    using AuctionWords::Reason;
     AuctionImperfection const& on = config.Imperfect;
     bool const round = on.Habits && RoundSums(seller.bot);
     std::uint64_t const belief = view.belief;
     std::uint64_t const standing = view.queue.Standing();
     if (on.NonReaders && NonReader(seller))
-        return round ? RoundSum(belief, false) : belief;
+        return {round ? RoundSum(belief, false) : belief, Reason::Unread};
     if (!standing)
     {
         std::uint64_t const top = on.Margin ? RaisedBy(belief, MarginShare(seller, config)) : TopAsk(belief, config);
-        return round ? RoundSum(top, false) : top;
+        return {round ? RoundSum(top, false) : top, Reason::Empty};
     }
     std::uint64_t const units = Units(in.count);
     double const percent = on.Habits ? DepthPercent(seller.bot) : 0.0;
@@ -366,21 +373,35 @@ inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionC
     double const stock =
         atBelief > cleared ? static_cast<double>(atBelief - cleared) / static_cast<double>(atBelief) : 0.0;
     std::uint64_t const lowest = std::min(view.queue.levels.front().first, MAX_LOT_PRICE);
+    Reason way = Reason::Join;
     if (on.Speculation && Speculates(seller, view.state))
     {
         double const raised = std::ceil(static_cast<double>(lowest * units) * NoticedRise(seller));
         ask = std::max(
             ask, raised >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(raised));
+        way = Reason::Speculate;
     }
     else if (on.Undercut)
     {
         PriceChoice const choice = ChoosePrice(stock, sells, seller);
         if (choice == PriceChoice::Under)
+        {
             ask = std::min(ask, UnderPrice(lowest, percent) * units);
+            way = Reason::Undercut;
+        }
         else if (choice == PriceChoice::Above)
+        {
             ask = std::max(ask, belief);
+            way = Reason::Above;
+        }
     }
-    return round ? RoundSum(ask, ask < belief) : ask;
+    return {round ? RoundSum(ask, ask < belief) : ask, way};
+}
+
+inline std::uint64_t DrawnAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config,
+                              QueueView const& view)
+{
+    return DrawPrice(in, seller, config, view).ask;
 }
 
 inline bool AtOrOverFloor(AskResult const& result) { return result.floor != NEVER_LISTS && result.ask >= result.floor; }
@@ -391,7 +412,10 @@ inline bool AtOrOverFloor(AskResult const& result) { return result.floor != NEVE
 inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionConfig const& config,
                             QueueView const& view)
 {
-    return QueueTerms(in, config, view, DrawnAsk(in, seller, config, view), view.hours);
+    DrawnPrice const drawn = DrawPrice(in, seller, config, view);
+    AskResult result = QueueTerms(in, config, view, drawn.ask, view.hours);
+    result.way = drawn.way;
+    return result;
 }
 
 // The seller's ask: the queue rule's terms at the drawn length and price, the chance and floor at both. Where that
@@ -400,7 +424,8 @@ inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionCon
 // holds a lot the state's length lists. The start bid then: the reserve, else
 // the drawn margin under the buyout, else the rule's. Away from the auctioneer there is no shelf to read (R1) and with
 // the switches off nothing is drawn: Ask's, so a lot is judged stock and listed by one rule; the start bid and the
-// margin do not change what a listing is worth (the deposit does not read the start bid)
+// margin do not change what a listing is worth (the deposit does not read the start bid). The result names the price's
+// choice (`way`, the rule's where neither drawn length lists) and the belief
 inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config)
 {
     AuctionImperfection const& on = config.Imperfect;
@@ -418,6 +443,7 @@ inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConf
     }
     if (!AtOrOverFloor(result))
         result = QueueAsk(in, config);
+    result.belief = view.belief;
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
     std::uint64_t const buyout = std::max<std::uint64_t>(result.ask, 1);
     if (on.Reserve)

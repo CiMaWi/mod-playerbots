@@ -36,6 +36,7 @@
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
+#include "AuctionSeller.h"
 #include "GearWorthRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
@@ -4479,6 +4480,147 @@ void CheckBuyer()
                "bidders: two units of a led lot are on their way; control: without bidders or bids by worth none");
 }
 
+// AH11c: the server's rule and the seller's builder. The live config is the queue rule with AH11c's switches; the
+// builder maps the plain facts the server and the simulation fill; every listing names its price's choice with a price
+// that fits it (the rule's where no drawn terms list); the starting chance in nominal hours; a stack in lots
+void CheckLiveSeller()
+{
+    using AuctionWords::Reason;
+    AuctionConfig const live = LiveAuctionConfig();
+    AuctionImperfection const& on = live.Imperfect;
+    Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
+              on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
+              on.Length && on.LotSizes && on.NominalStart && !on.WayBack && !on.Unsold && !on.Holders && !on.MarkUp &&
+              !on.Demand && !on.Bidders && !live.BidByWorth &&
+              AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect),
+          "live config: the queue rule with AH11c's eleven switches, the others off; control: the struct's defaults "
+          "are today's rule");
+
+    AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
+    AuctionIndex::Evidence evidence;
+    evidence.typical.unitPrice = 120;
+    evidence.recent.unitPrice = 150;
+    Seller const built = AuctionRules::SellerOf(facts, evidence, 2589, 3600);
+    bool const mapped = built.bot == 77 && built.listing == ChoiceKey(3600, 2589, DrawSide::Seller) &&
+                        built.patience == -0.3 && built.thrift == 0.5 && built.thoroughness == 0.2 &&
+                        built.weight.exchange == 1.0f && built.weight.factor == 2.0f && built.longPrice == 120 &&
+                        built.shortPrice == 150;
+    AuctionRules::SellerFacts flush = facts;
+    flush.weight.factor = 0.1f;
+    Check(mapped && GoldNeed(AuctionRules::SellerOf(flush, evidence, 2589, 3600).weight) < GoldNeed(built.weight) &&
+              AuctionRules::SellerOf(facts, evidence, 2589, 3601).listing != built.listing &&
+              ChoiceKey(3600, 2589, DrawSide::Buyer) != built.listing,
+          "seller builder: the facts field by field, the listing keyed by second, item and side; control: a flush "
+          "purse needs gold less, another second or the buyer's side another key");
+    AuctionConfig const plain;
+    Check(AuctionRules::ExpectedOf(77, evidence, plain).unitPrice == 120 &&
+              AuctionRules::ExpectedOf(77, evidence, live).unitPrice ==
+                  ExpectedPrice(evidence.typical, evidence.recent, RecentWeight(77)).unitPrice &&
+              Near(BeliefDraw(77, 0.4, 3600, 2589, evidence.item, DrawSide::Seller, live),
+                   EstimateFactor(77, 2589, 3600, ChoiceKey(3600, 2589, DrawSide::Seller), evidence.item, 0.4,
+                                  DrawSide::Seller)) &&
+              Near(BeliefDraw(77, 0.4, 3600, 2589, evidence.item, DrawSide::Seller, plain), 1.0),
+          "seller input: the memories' blend and the estimate's factor on; control: off, the typical price and no "
+          "draw");
+
+    // Linen believed at 400 for 20; three lots at 200, three at 300, one at 400 (CheckSellerChances' shelf)
+    AskInput linen = Lot(20, 5);
+    linen.typical.unitPrice = 20;
+    linen.typical.sample = 5;
+    linen.kindRecord = KindAtRate(7.0 / 24.0, live);
+    std::vector<AuctionIndex::OfferLine> lots;
+    for (std::uint32_t id = 1; id <= 7; ++id)
+        lots.push_back(StandingLot(id, 20, id <= 3 ? 200 : id <= 6 ? 300 : 400));
+    AuctionIndex::CurrentOffers const shelf = ShelfOf(lots);
+    linen.shelf = &shelf;
+    AuctionIndex::Evidence flat;
+    flat.typical.unitPrice = 20;
+    AuctionIndex::Evidence rising = flat;
+    rising.recent.unitPrice = 25;
+    std::map<Reason, std::uint32_t> seen;
+    std::uint32_t astray = 0;
+    std::uint32_t inverted = 0;
+    auto const tally = [&](AskInput const& in, AuctionRules::SellerFacts traits, AuctionIndex::Evidence const& memory)
+    {
+        std::map<Reason, std::uint32_t> ways;
+        for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
+        {
+            traits.drawId = bot;
+            AskResult const ask =
+                SellerAsk(in, AuctionRules::SellerOf(traits, memory, 2589, static_cast<std::int64_t>(bot) * 60), live);
+            ++ways[ask.way];
+            ++seen[ask.way];
+            if (ask.kind != AskResult::Kind::List)
+                continue;
+            inverted += ask.startBid > ask.ask ? 1 : 0;
+            bool fits = true;
+            if (ask.way == Reason::Undercut)
+                fits = ask.ask < 200;
+            else if (ask.way == Reason::Join)
+                fits = ask.ask <= ask.belief;
+            else if (ask.way == Reason::Above || ask.way == Reason::Empty)
+                fits = ask.ask >= ask.belief;
+            else if (ask.way == Reason::Speculate)
+                fits = ask.ask > 200;
+            astray += fits ? 0 : 1;
+        }
+        return ways;
+    };
+    tally(linen, {}, flat);
+    tally(linen, {0, 0.0, 0.0, 0.8, 0.8, {}}, rising);
+    AuctionIndex::CurrentOffers const none;
+    AskInput bare = linen;
+    bare.shelf = &none;
+    tally(bare, {}, flat);
+    AskInput kept = linen;
+    kept.keepWorth = 1000000;
+    std::map<Reason, std::uint32_t> const held = tally(kept, {}, flat);
+    std::string counts;
+    for (auto const& [way, count] : seen)
+        counts += " " + std::string(AuctionWords::ReasonWord(way)) + " " + std::to_string(count);
+    Check(seen[Reason::Undercut] && seen[Reason::Join] && seen[Reason::Above] && seen[Reason::Unread] &&
+              seen[Reason::Speculate] && seen[Reason::Empty] && astray == 0 && inverted == 0 && held.size() == 1 &&
+              held.begin()->first == Reason::Rule,
+          "seller's choice: every word with a price that fits it, no buyout under its start bid (" + counts + ", " +
+              std::to_string(astray) + " astray, " + std::to_string(inverted) +
+              " inverted); a lot no drawn terms list is the rule's");
+
+    Fees clock = FACTION_FEES;
+    clock.rates.time = 1.0f / 6.0f;
+    AuctionConfig const nominal = AtClock(live, clock);
+    AuctionConfig off = live;
+    off.Imperfect.NominalStart = false;
+    double const hours = RunningHours(clock, nominal, 24);
+    Check(NominalEvenHours(24, 1.0 / 6.0) == 4 && nominal.ChanceEvenHours == 4 && Near(hours, 4.0) &&
+              Near(SaleChance({}, {}, hours, nominal), 0.5) && AtClock(off, clock).ChanceEvenHours == 24 &&
+              !Near(SaleChance({}, {}, hours, AtClock(off, clock)), 0.5) &&
+              AtClock(live, FACTION_FEES).ChanceEvenHours == 24,
+          "nominal start: at rate 1/6 a 24 h listing runs 4 h and sells at even odds with no record; control: off, or "
+          "at rate 1, the even odds stay at 24 h");
+
+    std::map<std::uint32_t, std::uint32_t> sizes;
+    std::uint32_t wrong = 0;
+    for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
+    {
+        std::uint32_t const size = LotUnits(bot, 2589, 20);
+        ++sizes[size];
+        std::uint32_t left = 20;
+        std::uint32_t parts = 0;
+        while (left && size)
+        {
+            std::uint32_t const units = std::min(size, left);
+            left -= units;
+            ++parts;
+        }
+        std::uint32_t const lot = std::min<std::uint32_t>(size, 20);
+        wrong += lot && parts == (20 + lot - 1) / lot ? 0 : 1;
+    }
+    Check(wrong == 0 && sizes.size() > 1 && LotUnits(5, 2589, 1) == 1,
+          "lot sizes: a stack of 20 goes in lots of the bot's size (at most the stack), the last the rest (" +
+              std::to_string(sizes.size()) + " sizes over the bots, " + std::to_string(wrong) +
+              " wrong); a single unit stays one");
+}
+
 int main(int argc, char** argv)
 {
     CheckHand();
@@ -4494,6 +4636,7 @@ int main(int argc, char** argv)
     CheckEstimate();
     CheckMemories();
     CheckSellerChances();
+    CheckLiveSeller();
     CheckSellerTerms();
     CheckDrawnNotRaised();
     SearchSellerFloor();

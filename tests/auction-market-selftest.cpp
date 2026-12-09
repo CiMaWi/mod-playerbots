@@ -2573,6 +2573,52 @@ void CheckFlipper()
 
 // The short clock's terms (AH30): the deposit's rate lowers what listings pay, in the invented markets and the
 // product's; the starting sale chance in nominal hours runs its even odds at 4 hours at rate 1/6 and gives another run
+// The seller's builder (AH11c): fed a simulation bot's plain facts it gives the Seller the simulation reads, field by
+// field; the facts are the bot's setup; control: other traits or another purse give another Seller
+bool SameSeller(AuctionRules::Seller const& a, AuctionRules::Seller const& b)
+{
+    return a.bot == b.bot && a.listing == b.listing && a.patience == b.patience && a.thrift == b.thrift &&
+           a.thoroughness == b.thoroughness && a.weight.exchange == b.weight.exchange &&
+           a.weight.factor == b.weight.factor && a.longPrice == b.longPrice && a.shortPrice == b.shortPrice;
+}
+
+void CheckSellerBuilder()
+{
+    MarketSim::Market const market = MarketStates::StateMarket(MarketStates::STATE_PRESETS[2].params, 1);
+    Sim const sim(market);
+    std::uint32_t const item = market.goods.front().item;
+    std::int64_t const now = 7200;
+    std::size_t matched = 0;
+    std::size_t setups = 0;
+    std::size_t other = 0;
+    std::size_t purse = 0;
+    for (std::size_t bot = 0; bot < market.bots.size(); ++bot)
+    {
+        AuctionRules::SellerFacts const facts = sim.SellerFactsAt(bot);
+        AuctionRules::Seller const built = AuctionRules::SellerOf(facts, sim.EvidenceAt(item), item, now);
+        matched += SameSeller(built, sim.SellerAt(bot, item, now)) ? 1 : 0;
+        BotSetup const& setup = market.bots[bot];
+        setups += facts.greed == setup.greed && facts.patience == setup.patience && facts.thrift == setup.thrift &&
+                          facts.thoroughness == setup.thoroughness &&
+                          built.listing == AuctionRules::ChoiceKey(now, item, AuctionRules::DrawSide::Seller)
+                      ? 1
+                      : 0;
+        AuctionRules::SellerFacts changed = facts;
+        changed.patience = facts.patience > 0.0 ? -0.9 : 0.9;
+        other += SameSeller(AuctionRules::SellerOf(changed, sim.EvidenceAt(item), item, now), built) ? 0 : 1;
+        AuctionRules::SellerFacts poorer = facts;
+        poorer.weight.factor = facts.weight.factor * 2.0f + 1.0f;
+        purse += SameSeller(AuctionRules::SellerOf(poorer, sim.EvidenceAt(item), item, now), built) ? 0 : 1;
+    }
+    Check(!market.bots.empty() && matched == market.bots.size() && setups == market.bots.size() &&
+              other == market.bots.size() && purse == market.bots.size(),
+          "seller builder: fed each of " + std::to_string(market.bots.size()) +
+              " simulation bots' facts, the simulation's Seller field by field (" + std::to_string(matched) +
+              "), the facts the setup's traits and the listing's key (" + std::to_string(setups) +
+              "); control: other patience (" + std::to_string(other) + ") or another need of gold (" +
+              std::to_string(purse) + ") gives another");
+}
+
 void CheckShortClock()
 {
     using namespace MarketStates;
@@ -3312,6 +3358,7 @@ int main(int argc, char** argv)
         CheckBuyer();
         CheckFlipper();
         CheckShortClock();
+        CheckSellerBuilder();
         PropertyControls();
         ModelControls();
         CheckCrafter(repo);

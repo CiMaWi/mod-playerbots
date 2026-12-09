@@ -125,12 +125,22 @@ struct AuctionVisitData
     uint32 awaitingEntry{0};
     uint32 ask{0};  // its buyout, copper
     uint32 floor{0};
-    uint32 chance{0};           // its sale chance at its duration, permille (the chance row, AH6)
-    uint32 hours{0};            // its duration
-    uint32 listingsBefore{0};   // the add hook's count of the bot's listings when it was queued (AuctionMemory::Taken)
-    uint32 moneyBefore{0};      // the bot's copper when it was queued
-    bool relist{false};         // listed again after an expiry
-    std::vector<uint32> tried;  // item low guids listed, held or refused on this visit
+    uint32 chance{0};          // its sale chance at its duration, permille (the chance row, AH6)
+    uint32 hours{0};           // its duration
+    uint32 listingsBefore{0};  // the add hook's count of the bot's listings when it was queued (AuctionMemory::Taken)
+    uint32 moneyBefore{0};     // the bot's copper when it was queued
+    bool relist{false};        // listed again after an expiry
+    // Its terms (AH11c, the terms row): the price's choice (AuctionWords::Reason), the start bid, the belief (copper,
+    // the lot) and the state's nominal hours
+    uint8 way{0};
+    uint32 startBid{0};
+    uint32 belief{0};
+    uint32 stateHours{0};
+    // The stack listed in lots of the bot's size (AuctionRules::LotUnits): its low guid and the lot's units
+    uint32 lotStack{0};
+    uint32 lotUnits{0};
+    std::vector<uint32> tried;  // item low guids listed, held or refused on this visit; a stack listed in lots once
+                                // its last lot is asked
     uint32 posted{0};
     uint32 held{0};
     uint32 refused{0};   // listings the core did not take (a refused purchase writes a `refused` row, AH19)

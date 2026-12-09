@@ -362,7 +362,7 @@ public:
             AuctionMemory::Of(_botAI->GetBot()->GetGUID().GetCounter(), proto->ItemId);
         in.expiredSteps = memory.expiredSteps + extraSteps;
         in.quickSale = memory.quickSale && !extraSteps;
-        return AuctionRules::StockWorth(in, sPlayerbotAIConfig.Auction);
+        return AuctionRules::StockWorth(in, AuctionRules::AtClock(sPlayerbotAIConfig.Auction, in.fees));
     }
 
     // The item usage's AH label with the bank's units counted, so the visit's own moves never flip it (NR11 A), and
