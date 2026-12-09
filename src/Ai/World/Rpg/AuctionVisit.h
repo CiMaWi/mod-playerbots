@@ -15,8 +15,21 @@
 
 struct AuctionEntry;
 class ChatHandler;
+class Item;
+struct ItemTemplate;
 class Player;
 class PlayerbotAI;
+
+namespace AuctionIndex
+{
+struct Snapshot;
+}
+
+namespace AuctionRules
+{
+struct Fees;
+struct Table;
+}  // namespace AuctionRules
 
 // The auctioneer visit (auction house WA3b): a selling trip's stop at an auctioneer. Once in reach the bot lists its
 // bag stock (the carried keeps of AuctionStock) one stack per step through the core's sell packet, at the price
@@ -40,6 +53,12 @@ bool HandleAuctionVisitCommand(ChatHandler* handler, char const* args);
 // World thread, the fixture's `grow` verb (a test seam, AH3): a bot under a test constraint whose next listing of the
 // item goes out finds its stack grown by the units right after the sell packet is queued
 void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);
+// The bot's map thread: what listing the units is worth as stock away from the auctioneer (AH.37, AH11d), the seller's
+// own terms at its belief with the shelf unread, after extraSteps more unsold steps (NR.8's margin): a lot is stock
+// exactly when the visit would list it on an empty shelf (AuctionRules::StockWorthWithin)
+uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout, uint32 extraSteps,
+                 AuctionRules::Fees const& fees, AuctionRules::Table const* reference,
+                 AuctionIndex::Snapshot const* index);
 }  // namespace BankMail
 
 // The sellers' expiry memories (AuctionMemory.h), one per character that listed since the server start
@@ -54,6 +73,7 @@ struct Taken
     uint32 listings{0};   // its listings the add hook saw
     uint32 listed{0};     // the item entry of the last of them
     uint32 boughtOut{0};  // the auction id of its last won buyout
+    uint32 seconds{0};    // the running seconds of the last listing, as the core set its end (AH11c)
 };
 // Any thread
 Taken TakenOf(uint32 botLow);
@@ -70,6 +90,12 @@ void Won(AuctionEntry const* auction, Player* buyer);
 void Outbid(AuctionEntry const* auction, Player* bidder, uint32 newPrice);
 // The bot's map thread: its auctioneer visit held a stack of the item (AuctionMemory.h, SellerMemory::Held)
 void Held(uint32 sellerLow, uint32 entry);
+// World thread, the fixture's `forget` verb (AH11d): the item's last unsold step taken that many seconds earlier; the
+// steps the seller remembers now, none without a step
+std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seconds);
+// The bot's map thread (a stack read for the auction): first draws the reactions to its unsold listings (AH11d), then
+// whether this stack is a lot it chose to sell to a vendor, which is no auction stock
+bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item);
 }  // namespace AuctionMemory
 
 #endif

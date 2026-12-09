@@ -35,6 +35,6 @@ ConfigFamily<AuctionConfig> const AuctionFamily{"Playerbots.Auction.", AuctionRo
 
 AuctionConfig& AuctionConfigStorage()
 {
-    static AuctionConfig values;
+    static AuctionConfig values = LiveAuctionConfig();
     return values;
 }

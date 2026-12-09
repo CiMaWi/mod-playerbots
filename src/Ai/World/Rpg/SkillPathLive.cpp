@@ -187,8 +187,8 @@ void RecordMicros(char const* name, uint64 micros)
 
 Market::View MarketView()
 {
-    return {AuctionIndex::Current(), AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL),
-            sPlayerbotAIConfig.Auction,
+    AuctionRules::Fees const fees = AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL);
+    return {AuctionIndex::Current(), fees, AuctionRules::AtClock(sPlayerbotAIConfig.Auction, fees),
             [](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);

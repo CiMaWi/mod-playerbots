@@ -30,6 +30,8 @@ class ChatHandler;
 //   from its template), then publishes, so a case need not wait hours (AH6); needs no auctioneer near.
 // - stood <bot> <item> <seconds>: the index takes the item's listed offers that many seconds earlier, then publishes,
 //   so a case need not wait out Market.StandingSeconds for a standing price (AH8); needs no auctioneer near.
+// - forget <bot> <item> <seconds>: the bot's last unsold step of the item (a hold or an expiry) taken that many
+//   seconds earlier, so a case need not wait out the way back's time (AH11d); needs no auctioneer near.
 // Each answers one line `AUCTION fixture <verb> <bot> <item>: ok, ..` or `.. error, <why>`.
 namespace AuctionFixture
 {

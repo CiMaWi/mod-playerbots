@@ -23,6 +23,8 @@ struct ItemMemory
     std::uint32_t entry{0};
     std::uint32_t expiredSteps{0};
     bool quickSale{false};
+    std::int64_t lastStepAt{0};  // game time of its last unsold step (a hold or an expiry): the way back's clock (AH28)
+    std::uint32_t kept{0};       // the unsold steps after which the bot listed it the same again (AH28b)
 };
 
 struct Listing
@@ -96,9 +98,26 @@ struct SellerMemory
                        listings.end());
     }
 
+    // The bot listed the item the same again after its last unsold step (the unsold reaction, AH28b)
+    void ListedSame(std::uint32_t entry)
+    {
+        auto found =
+            std::find_if(items.begin(), items.end(), [entry](ItemMemory const& item) { return item.entry == entry; });
+        if (found != items.end())
+            ++found->kept;
+    }
+
+    // The item's memory is forgotten (the way back): its next step is the first again
+    void Forget(std::uint32_t entry)
+    {
+        items.erase(
+            std::remove_if(items.begin(), items.end(), [entry](ItemMemory const& item) { return item.entry == entry; }),
+            items.end());
+    }
+
     bool Empty() const { return items.empty() && listings.empty(); }
 
-private:
+    // The item's memory, made when new
     ItemMemory& Item(std::uint32_t entry)
     {
         auto found =

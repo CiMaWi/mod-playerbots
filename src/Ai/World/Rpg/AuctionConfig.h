@@ -29,6 +29,29 @@ enum class AuctionStateBy : std::uint8_t
     ItemClass  // a fixed table by item class (AuctionRules::ClassState), AH.24's alternative
 };
 
+// The imperfect actors (AH26 to AH30, AH.32): each element a switch, all off in the struct's defaults (the market
+// simulation sets them per arm); the server's switches are LiveAuctionConfig's, each on from the step that wires it
+struct AuctionImperfection
+{
+    bool Estimate = false;     // a bot's error on an item's price, kept for a slow period
+    bool Memories = false;     // a bot's own blend of the short and the long memory of the price
+    bool Undercut = false;     // undercut, join or list above by chance: the stock ahead, patience, money sense, gold
+    bool Habits = false;       // the depth and look of a price as the bot's habits
+    bool NonReaders = false;   // a minority prices from its estimate without reading the shelf
+    bool Speculation = false;  // a bot with money sense lists a rising, fast-selling good above the lowest
+    bool Reserve = false;      // the start bid drawn between the lot's floor and the expected price
+    bool Margin = false;       // the margin up to the buyout drawn
+    bool Length = false;       // the listing's length drawn around the state's
+    bool WayBack = false;      // an item a bot stopped listing returns (AH28's trace decides how)
+    bool Unsold = false;       // after an unsold listing: lower, the same, to the bank or a vendor, by chance and trait
+    bool Holders = false;      // holders whose bank stock sells above the long memory
+    bool LotSizes = false;     // lots in varied sizes
+    bool MarkUp = false;       // a crafter's mark-up over the materials' cost
+    bool Demand = false;       // a visit's price limit per line drawn between the reference value and the ceiling
+    bool Bidders = false;      // three kinds of bidder by bot
+    bool NominalStart = false;  // the starting sale chance in nominal hours
+};
+
 // The numbers of persistent bots' auction house trade (Playerbots.Auction.*), read once at config load
 // (PlayerbotAIConfig::Auction) through the rows in AuctionConfig.cpp; the initial values are the defaults. Kept apart
 // from PlayerbotAIConfig.h so that later members do not rebuild every user of that header. Std only, so the selftests
@@ -68,16 +91,42 @@ struct AuctionConfig
     // Chance.ItemPriorHours (1-1000): listing hours of an item its kind's rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
 
-    // Not rows (AH10): only the market simulation sets these, so the server keeps today's rule. The listing rule and
-    // how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
+    // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. The listing rule
+    // and how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
     // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
-    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time)
+    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time); the imperfect actors
     AuctionListingRule ListingRule = AuctionListingRule::Today;
     AuctionStateBy StateBy = AuctionStateBy::Queue;
     bool BidByWorth = false;
     std::uint32_t DrawPercent = 0;
     std::array<std::uint32_t, 3> RunningSeconds{};
+    AuctionImperfection Imperfect;
 };
+
+// The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back, the unsold reaction (AH11d)
+// and the buyer's demand (AH11e); the rows keep their defaults until the config walk. Bidders, holders and the mark-up
+// come on with their steps
+inline AuctionConfig LiveAuctionConfig()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    AuctionImperfection& on = config.Imperfect;
+    on.Estimate = true;
+    on.Memories = true;
+    on.Undercut = true;
+    on.Habits = true;
+    on.NonReaders = true;
+    on.Speculation = true;
+    on.Reserve = true;
+    on.Margin = true;
+    on.Length = true;
+    on.WayBack = true;
+    on.Unsold = true;
+    on.LotSizes = true;
+    on.NominalStart = true;
+    on.Demand = true;
+    return config;
+}
 
 extern ConfigFamily<AuctionConfig> const AuctionFamily;
 
@@ -101,13 +150,15 @@ enum class Choice : std::uint8_t
     Buy,
     Bid,
     Skip,
-    Chance,  // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
-    Factor,  // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
-    Refused  // a buyout or bid the core did not take (AH19): the reason is the core's answer
+    Chance,   // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
+    Factor,   // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
+    Refused,  // a buyout or bid the core did not take (AH19): the reason is the core's answer
+    Terms,    // the third row of a post or relist (AH11c): the price's choice, the running seconds the core announced
+    Unsold    // the reaction to an unsold listing (AH11d): the reason is the choice, the value the auction's id
 };
-constexpr std::size_t CHOICE_COUNT = 9;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",    "bid",
-                                                                     "skip", "chance", "factor", "refused"};
+constexpr std::size_t CHOICE_COUNT = 11;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
+    "post", "hold", "relist", "buy", "bid", "skip", "chance", "factor", "refused", "terms", "unsold"};
 
 enum class Reason : std::uint8_t
 {
@@ -126,12 +177,29 @@ enum class Reason : std::uint8_t
     Own,
     Restricted,
     Purse,
-    Unanswered
+    Unanswered,
+    // A terms row's (AH11c), the seller's price: under the lowest standing price, the tendency, its belief over lots
+    // that do not sell in time, its estimate without reading the shelf, above the lowest by a rise it noticed, over an
+    // empty shelf, or the rule's terms where the drawn ones do not list
+    Undercut,
+    Join,
+    Above,
+    Unread,
+    Speculate,
+    Empty,
+    Rule,
+    // An unsold row's (AH11d): listed again a step lower, listed the same again, or sold to a vendor
+    Lower,
+    Same,
+    Vendor,
+    OverLimit  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
 };
-constexpr std::size_t REASON_COUNT = 14;
+constexpr std::size_t REASON_COUNT = 25;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor",    "below_floor",   "expired", "no_offer", "over_ceiling", "budget", "bid_cap",
-    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered"};
+    "above_vendor",    "below_floor",   "expired", "no_offer",  "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",       "restricted",   "purse",  "unanswered",
+    "undercut",        "join",          "above",   "unread",    "speculate",    "empty",  "rule",
+    "lower",           "same",          "vendor",  "over_limit"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -145,8 +213,8 @@ constexpr std::string_view ReasonWord(Reason reason)
     return index < REASON_COUNT ? REASON_WORDS[index] : std::string_view("other");
 }
 
-static_assert(static_cast<std::size_t>(Choice::Refused) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::Unanswered) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
+static_assert(static_cast<std::size_t>(Reason::OverLimit) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif
