@@ -700,8 +700,8 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         }
         LOG_DEBUG("playerbots",
                   "[Route] {} stays on its route {:.0f} yd from its goal: the mesh's way {:.0f} yd, the route's rest "
-                  "{:.0f} yd",
-                  bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest);
+                  "{:.0f} yd, the search's bound {:.0f} yd",
+                  bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest, bound);
     }
     std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoinOn(trip, at, knownYards, linkOf);
     if (candidates.empty())

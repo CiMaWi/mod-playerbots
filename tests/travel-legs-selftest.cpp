@@ -4882,8 +4882,9 @@ void CheckShortcuts()
         std::optional<TravelLegs::ShortcutAsk> const leave =
             TravelLegs::AskLeaveOn(plain, bot, at, yards, piece, linkOf);
         Check(leave && leave->point == 6 && leave->linkFrom == 0 && leave->linkTo == 1 &&
-                  std::fabs(leave->boundYards - 103.11f) < 0.1f && plain.leaveAsked == plain.next,
-              "leave: asked at the long link's stored point nearest the goal, that rest its bound");
+                  leave->boundYards == TravelLegs::LEAVE_YARDS && plain.leaveAsked == plain.next,
+              "leave: asked at the long link's stored point nearest the goal (103 yd by its straight line); the bound "
+              "is the route's real rest through the goal, at most LEAVE_YARDS (PA167)");
         // roads (PA.51): the link's yards count 3 times: not asked where it is off the road, asked further along
         roads = true;
         Point const earlier{0, 170.0f, 5.0f, 0.0f};
@@ -4912,8 +4913,55 @@ void CheckShortcuts()
         Trip backwards = route();
         std::optional<TravelLegs::ShortcutAsk> const same =
             TravelLegs::AskLeaveOn(backwards, bot, at, yards, piece, reversedOf);
-        Check(same && same->point == 6 && std::fabs(same->boundYards - 103.11f) < 0.1f,
+        Check(same && same->point == 6 && same->boundYards == TravelLegs::LEAVE_YARDS,
               "leave: a link stored against the walking order is read in walking order");
+    }
+    // PA167 (pa117c-ends/upstairs-inn): a goal up stairs beside a link's end. The stored points' least route yards
+    // plus straight line to the goal is the bot's own, about 62 yd: that decides only that the leave is asked. The way
+    // up is longer than any such line; the bound is the route's real rest through the goal, 80 + 25.4 = 105.4: a way
+    // of 95 is taken, one of 110 is not
+    {
+        std::vector<Point> points;
+        for (int index = 0; index <= 6; ++index)
+            points.push_back({0, 20.0f * static_cast<float>(index), 0.0f, 0.0f});
+        std::vector<Point> const nodePoints = {points.front(), points.back()};
+        auto const at = [&nodePoints](std::uint32_t index) { return nodePoints[index]; };
+        auto const yards = [](Waypoint const& from, Waypoint const& to)
+        { return from.node == 0 && to.node == 1 ? 120.0f : -1.0f; };
+        auto const piece = [&points, &nodePoints](Waypoint const& from, Waypoint const& to, Point const& bot)
+        {
+            return from.node == 0 && to.node == 1 ? TravelLegs::StoredYardsLeft(points, false, bot, nodePoints[1])
+                                                  : -1.0f;
+        };
+        auto const linkOf = [&points](Waypoint const& from, Waypoint const& to)
+        {
+            TravelLegs::StoredLink link;
+            if (from.node == 0 && to.node == 1)
+                link.points = points;
+            return link;
+        };
+        Point const upstairs{0, 100.0f, 10.0f, 12.0f};
+        auto const route = [&]()
+        {
+            Trip trip;
+            trip.legs = {MakeLeg(LegType::Walk, {0, -20.0f, 0.0f, 0.0f}, upstairs, {0, 1}, 30.0f)};
+            TravelLegs::StartLeg(trip, 0, 1000, at);
+            trip.next = 2;  // heading for node 1
+            return trip;
+        };
+        Point const bot{0, 40.0f, 0.0f, 0.0f};
+        Trip taken = route();
+        std::optional<TravelLegs::ShortcutAsk> const ask = TravelLegs::AskLeaveOn(taken, bot, at, yards, piece, linkOf);
+        Check(ask && ask->point != TravelWalk::NO_POINT && std::fabs(ask->boundYards - 105.38f) < 0.1f &&
+                  TravelLegs::TakeLeave(taken, *ask, 95.0f) && taken.shortcut == Shortcut::Leave,
+              "leave up stairs: asked by a stored point's 62 yd; the way of 95 within the route's real rest of 105.4 "
+              "is taken");
+        Trip kept = route();
+        std::optional<TravelLegs::ShortcutAsk> const askKept =
+            TravelLegs::AskLeaveOn(kept, bot, at, yards, piece, linkOf);
+        Check(askKept && !TravelLegs::TakeLeave(kept, *askKept, 110.0f) && kept.shortcut == Shortcut::None &&
+                  kept.leaveAsked == kept.next && !TravelLegs::AskLeaveOn(kept, bot, at, yards, piece, linkOf),
+              "leave up stairs: a way of 110, over the route's real rest, stays; asked once at the waypoint");
     }
     // roads (PA.51): a road's yards count 5 times in a join: it is joined sooner than the same way off the road
     {

@@ -2093,10 +2093,12 @@ inline FailReason OverdueWalkReason(Trip const& trip, bool attempted, bool offMe
 //   a node are RouteYardsTo's; to a stored point: for the first link after the bot's start, the straight line to the
 //   first stored point past the bot's foot on the link's points (FirstAhead: a point never behind the foot, so the bot
 //   is never sent back to the link's node) plus the yards along the points after it; for later links the route
-//   yards to the link's node plus the yards along its points. Per link the farthest such point is asked. A leave's
-//   rest is the least of the route's rest (RouteRestYards, through the goal) and, per stored point p ahead, the route
-//   yards to p (the held link's from the foot, the line to the first point ahead counted too as the link's) plus p's
-//   straight line to the goal. Roads (PA.51): a road
+//   yards to the link's node plus the yards along its points. Per link the farthest such point is asked. Whether a
+//   leave is asked: the least of the route's rest (RouteRestYards, through the goal) and, per stored point p ahead,
+//   the route yards to p (the held link's from the foot, the line to the first point ahead counted too as the link's)
+//   plus p's straight line to the goal, below LEAVE_YARDS. That straight line only decides the ask: a goal up stairs
+//   lies near a point and far by any way (PA167), so a leave's bound is the route's real rest through the goal (the
+//   part a leave replaces), at most LEAVE_YARDS. Roads (PA.51): a road
 //   link is one whose two nodes are both road nodes; its yards count ROAD_JOIN_FACTOR times in a join's and
 //   ROAD_LEAVE_FACTOR times in a leave's comparison against LEAVE_YARDS, never in the bound (the mesh's search
 //   and the route part a way must beat are real yards);
@@ -2310,11 +2312,12 @@ struct ShortcutAsk
 
 // Whether the follower asks the mesh for a leave now: the route's rest (RouteRestYards) to the goal (the last leg's
 // end, on the bot's map) is below LEAVE_YARDS, the leave was not asked at this waypoint, none failed on the trip, the
-// leg in hand and every leg after it are walks and a graph node is left to walk onto. The ask's bound is the rest;
-// asking marks the waypoint (Trip::leaveAsked), and so do legs that rule a leave out. The rest counts the stored
-// points of the links ahead as route points (PA163; see the invariant above; linkOf(from, to) -> StoredLink), roads
-// weighted. O(1) while the goal lies farther than LEAVE_YARDS straight (the rest is never shorter than the line),
-// then O(the route's points) per call until it is asked
+// leg in hand and every leg after it are walks and a graph node is left to walk onto. The ask's bound is the route's
+// real rest through the goal, at most LEAVE_YARDS; asking marks the waypoint (Trip::leaveAsked), and so do legs that
+// rule a leave out. Whether to ask counts the stored points of the links ahead as route points with their straight
+// line to the goal (PA163; see the invariant above; linkOf(from, to) -> StoredLink), roads weighted. O(1) while the
+// goal lies farther than LEAVE_YARDS straight (the rest is never shorter than the line), then O(the route's points)
+// per call until it is asked
 template <class NodeAt, class KnownYards, class PieceYards, class LinkOf>
 std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const& nodeAt, KnownYards const& knownYards,
                                       PieceYards const& pieceYards, LinkOf const& linkOf)
@@ -2344,8 +2347,8 @@ std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const
         return std::nullopt;
     }
     // The route's rest through the goal, real and weighted (roads, PA.51): RouteRestYards' sum. One pass over the
-    // waypoint pairs ahead with running yards, no container: the least of each stored point's route yards plus its
-    // straight line to the goal is kept beside it and compared with the route's rest at the end
+    // waypoint pairs ahead with running yards, no container: the least weighted sum of a stored point's route yards
+    // and its straight line to the goal is kept beside it, for the ask only
     auto const roadOf = [&linkOf](Waypoint const& from, Waypoint const& to)
     { return from.node != NO_NODE && to.node != NO_NODE && linkOf(from, to).road; };
     float piece = Distance(bot, trip.waypoints[trip.next].at);
@@ -2357,7 +2360,6 @@ std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const
     }
     float real = piece;  // the route yards to waypoints[index] as the loop below reaches index
     float weighted = piece * pieceFactor;
-    float bestReal = 0.0f;
     float bestWeighted = std::numeric_limits<float>::max();
     ShortcutAsk ask{goal, 0.0f};
     for (std::uint32_t index = trip.next > 0 ? trip.next - 1 : 0; index + 1 < trip.waypoints.size(); ++index)
@@ -2375,14 +2377,13 @@ std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const
             // too
             ForStoredAhead(link.points, link.reversed, bot, held, held ? 0.0f : real, held ? 0.0f : weighted, factor,
                            factor,
-                           [&](std::uint32_t point, float pointReal, float pointWeighted)
+                           [&](std::uint32_t point, float, float pointWeighted)
                            {
                                float const rest =
                                    TravelWalk::Distance(TravelWalk::PointAt(link.points, link.reversed, point), goal);
                                if (pointWeighted + rest < bestWeighted)
                                {
                                    bestWeighted = pointWeighted + rest;
-                                   bestReal = pointReal + rest;
                                    ask.linkFrom = from.node;
                                    ask.linkTo = to.node;
                                    ask.point = point;
@@ -2408,17 +2409,15 @@ std::optional<ShortcutAsk> AskLeaveOn(Trip& trip, Point const& bot, NodeAt const
         }
     }
     if (bestWeighted < weighted)
-    {
         weighted = bestWeighted;
-        real = bestReal;
-    }
     else
         ask = ShortcutAsk{goal, 0.0f};  // the route's own end is the least: no stored point
     if (weighted >= LEAVE_YARDS)
         return std::nullopt;
 
     trip.leaveAsked = trip.next;
-    ask.boundYards = real;
+    // PA167: the stored point's straight line decided the ask; a way must beat the route's part it replaces
+    ask.boundYards = std::min(real, LEAVE_YARDS);
     return ask;
 }
 
