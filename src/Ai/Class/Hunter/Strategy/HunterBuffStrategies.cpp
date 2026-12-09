@@ -5,7 +5,19 @@
  */
 
 #include "HunterBuffStrategies.h"
+
+#include "AiFactory.h"
 #include "Playerbots.h"
+
+namespace
+{
+// The aspects are rows of the hunter tables in combat (INTERFACE 15.17, 15.25): a tab on its table keeps these
+// strategies' nodes for the non-combat engine only
+bool TableHoldsCombatNodes(PlayerbotAI* botAI, BotState builtFor)
+{
+    return builtFor == BOT_STATE_COMBAT && AiFactory::GetPlayerSpecTab(botAI->GetBot()) == HUNTER_TAB_BEAST_MASTERY;
+}
+}  // namespace
 
 class BuffHunterStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -48,6 +60,9 @@ HunterBuffDpsStrategy::HunterBuffDpsStrategy(PlayerbotAI* botAI) : Strategy(botA
 
 void HunterBuffDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (TableHoldsCombatNodes(botAI, builtFor))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "aspect of the dragonhawk",
@@ -60,6 +75,9 @@ void HunterBuffDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void HunterNatureResistanceStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (TableHoldsCombatNodes(botAI, builtFor))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "aspect of the wild",
@@ -72,6 +90,9 @@ void HunterNatureResistanceStrategy::InitTriggers(std::vector<TriggerNode*>& tri
 
 void HunterBuffSpeedStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (TableHoldsCombatNodes(botAI, builtFor))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "aspect of the pack",

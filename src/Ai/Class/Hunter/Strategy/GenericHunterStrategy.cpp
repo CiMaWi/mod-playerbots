@@ -6,6 +6,19 @@
 
 #include "GenericHunterStrategy.h"
 
+#include "AiFactory.h"
+#include "Playerbots.h"
+
+namespace
+{
+// A hunter tab that plays from its table (rows with these option strategies' names as option): the strategies stay
+// on the engine, registered as before, and carry no nodes
+bool PlaysFromTable(PlayerbotAI* botAI)
+{
+    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == HUNTER_TAB_BEAST_MASTERY;
+}
+}  // namespace
+
 class GenericHunterStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
 public:
@@ -90,6 +103,9 @@ AoEHunterStrategy::AoEHunterStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)
 
 void AoEHunterStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("volley channel check", { NextAction("cancel channel", 23.0f) }));
     triggers.push_back(new TriggerNode("medium aoe", { NextAction("volley", 22.0f) }));
     triggers.push_back(new TriggerNode("light aoe", { NextAction("multi-shot", 21.0f) }));
@@ -97,11 +113,17 @@ void AoEHunterStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void HunterCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("scare beast", { NextAction("scare beast on cc", 23.0f) }));
     triggers.push_back(new TriggerNode("freezing trap", { NextAction("freezing trap on cc", 23.0f) }));
 }
 
 void HunterTrapWeaveStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("immolation trap no cd", { NextAction("reach melee", 23.0f) }));
 }

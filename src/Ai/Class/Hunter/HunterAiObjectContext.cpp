@@ -5,7 +5,7 @@
  */
 
 #include "HunterAiObjectContext.h"
-#include "BeastMasteryHunterStrategy.h"
+#include "BeastMasteryTable.h"
 #include "GenericHunterNonCombatStrategy.h"
 #include "GenericHunterStrategy.h"
 #include "HunterActions.h"
@@ -14,6 +14,7 @@
 #include "MarksmanshipHunterStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
+#include "SpecTableStrategy.h"
 #include "SurvivalHunterStrategy.h"
 #include "TacticInterruptTrigger.h"
 
@@ -37,7 +38,10 @@ private:
     static Strategy* pet(PlayerbotAI* botAI) { return new HunterPetStrategy(botAI); }
     static Strategy* cc(PlayerbotAI* botAI) { return new HunterCcStrategy(botAI); }
     static Strategy* trap_weave(PlayerbotAI* botAI) { return new HunterTrapWeaveStrategy(botAI); }
-    static Strategy* beast_mastery(PlayerbotAI* botAI) { return new BeastMasteryHunterStrategy(botAI); }
+    static Strategy* beast_mastery(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, hunter::BeastMasteryTable.View());
+    }
     static Strategy* marksmanship(PlayerbotAI* botAI) { return new MarksmanshipHunterStrategy(botAI); }
     static Strategy* survival(PlayerbotAI* botAI) { return new SurvivalHunterStrategy(botAI); }
     static Strategy* aoe(PlayerbotAI* botAI) { return new AoEHunterStrategy(botAI); }
