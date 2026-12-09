@@ -15,7 +15,11 @@ namespace
 // keeps these strategies' nodes for the non-combat engine only
 bool TableHoldsCombatNodes(PlayerbotAI* botAI, BotState builtFor)
 {
-    return builtFor == BOT_STATE_COMBAT && AiFactory::GetPlayerSpecTab(botAI->GetBot()) == PALADIN_TAB_RETRIBUTION;
+    if (builtFor != BOT_STATE_COMBAT)
+        return false;
+
+    uint8 const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == PALADIN_TAB_RETRIBUTION || tab == PALADIN_TAB_PROTECTION;
 }
 }  // namespace
 

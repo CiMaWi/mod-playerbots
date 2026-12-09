@@ -80,6 +80,18 @@ inline constexpr auto WisdomSwapRows =
                spec::Renewal("seal of command", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
                spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
 
+// Protection's seal while none is up, in its own order: Corruption, Vengeance, Righteousness
+inline constexpr auto ProtSealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
+                                                spec::Renewal("seal of vengeance", Subject::Self).Instead("seal"),
+                                                spec::Renewal("seal of righteousness", Subject::Self).Instead("seal"));
+
+// Protection's low mana: Seal of Wisdom, then its own seal chain while no seal of any kind is up (as WisdomSwapRows)
+inline constexpr auto ProtWisdomSwapRows =
+    spec::Rows(spec::Renewal("seal of wisdom", Subject::Self).Instead("low mana"),
+               spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
+               spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
+               spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
+
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
 // Retribution Aura while that is not learned; Crusader Aura only while mounted
 inline constexpr auto AuraRows =

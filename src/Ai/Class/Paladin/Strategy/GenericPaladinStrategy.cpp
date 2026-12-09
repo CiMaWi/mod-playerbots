@@ -16,7 +16,8 @@ namespace
 // on the engine, registered as before, and carry no combat nodes
 bool PlaysFromTable(PlayerbotAI* botAI)
 {
-    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == PALADIN_TAB_RETRIBUTION;
+    uint8 const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == PALADIN_TAB_RETRIBUTION || tab == PALADIN_TAB_PROTECTION;
 }
 }  // namespace
 
