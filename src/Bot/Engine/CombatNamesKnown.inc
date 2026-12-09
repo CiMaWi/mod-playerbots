@@ -5,8 +5,6 @@ static char const* const COMBAT_NAMES_KNOWN = R"KNOWN(
 # Maintenance: written from the server's output (playerbots combat names, the ' <- referrer' part stripped), never by
 # hand. Lines only leave (the selftest and the in-server check fail on a stale one); only an upstream sync adds a line,
 # for a class file or an instance script, never for a base file.
-deathknight action:mind freeze on enemy healer
-deathknight trigger:rune strike
 mage trigger:high threat
 warlock trigger:chaos bolt
 warlock trigger:conflagrate

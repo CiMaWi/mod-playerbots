@@ -2259,7 +2259,7 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
                 add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
             break;
         case CLASS_DEATH_KNIGHT:
-            // Mind freeze (melee range) is wired in GenericDKStrategy: strangulate (30 yards) takes the rest
+            // Mind freeze (melee range) is a table row of the death knight: strangulate (30 yards) takes the rest
             if (knows("strangulate"))
             {
                 add("tactic interrupt strangulate", "strangulate", ACTION_INTERRUPT);
