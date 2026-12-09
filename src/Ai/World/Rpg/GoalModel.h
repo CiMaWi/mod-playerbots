@@ -521,7 +521,6 @@ struct ClassTrip
 
 struct RoutePlan;
 
-// The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 // Assembly's roles as AssemblyRules numbers them (any 0, tank 1, healer 2, damage 3); a role mask holds bit 1 << role
 // per role its spec fills. The model keeps this copy to stay free of the manager's headers (goal-model-selftest checks
 // that both agree)
@@ -574,6 +573,7 @@ inline std::array<OfferWorth, OFFER_KINDS>& OfferWorths()
     return providers;
 }
 
+// The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 struct Situation
 {
     CircuitPlan const* circuit{nullptr};  // the questing circuit at the bot's hub (PlanCircuit)
@@ -2227,9 +2227,6 @@ inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker)
     return best && best->kind == GoalKind::Join && best->target == asker ? "busy" : "outranked";
 }
 
-// The planner job: the circuit with the bot's own weights, then every goal beside it. The ways are asked near before
-// far, so the job's search cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the circuit's
-// moves, the turn-ins, the way back from the bind, then the next zones' hubs
 // The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
 // yards at the run speed on its map; none reachable leaves it empty
 inline void FillCityWay(Snapshot const& bot, CircuitContext const& context, float runSpeed, Situation& situation)
@@ -2250,6 +2247,9 @@ inline void FillCityWay(Snapshot const& bot, CircuitContext const& context, floa
         situation.city = bot.cities[*nearest];
 }
 
+// The planner job: the circuit with the bot's own weights, then every goal beside it. The ways are asked near before
+// far, so the job's search cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the circuit's
+// moves, the turn-ins, the way back from the bind, then the next zones' hubs
 inline GoalPlan PlanGoals(Snapshot const& bot, CircuitContext context, Situation situation,
                           RouteBuild const& buildRoute = {})
 {

@@ -1059,7 +1059,6 @@ struct FirstRefusal
     bool stalled{false};     // an option met its stalled key
 };
 
-// The plan's best option that can start; a plan starts at most one new goal
 // Assembly's offers the plan answered and the bot has not (groups and guilds WS12c): declined with the plan's reason,
 // or for a ranked Join that did not start with Goals::UntakenWord's. A ranked Join waits while the plan is still to be
 // applied (waitForApply: the idle step applies it after TakeGoals; answered there it could not start)
@@ -1072,6 +1071,7 @@ void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked,
                        offer.worth);
 }
 
+// The plan's best option that can start; a plan starts at most one new goal
 bool ApplyPlan(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests,
                char const* word = WorldLog::STATUS_REASON_OTHER, FirstRefusal* first = nullptr)
 {
