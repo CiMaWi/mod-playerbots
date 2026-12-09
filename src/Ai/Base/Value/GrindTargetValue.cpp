@@ -27,6 +27,12 @@ namespace
 {
 // How often grind asks whether the bot's log changed since its kill values were built (questing-2 QS25b)
 constexpr uint32 VALUES_CHECK_MS = 5000;
+
+// AW55: a `target` row judged in the careful stretch after a death carries the alternative `careful` 1; others none
+WorldLogFormat::Alternatives CarefulMark(bool careful)
+{
+    return careful ? WorldLogFormat::Alternatives{{"careful", 1.0f}} : WorldLogFormat::Alternatives{};
+}
 }  // namespace
 
 Unit* GrindTargetValue::Calculate()
@@ -191,13 +197,13 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
     Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), count, !onOrder);
     std::uint32_t const worth = Awareness::WorthHundredths(botAI);
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
-        NoteLeft(offers[i].guid, pick.answer.answers[i], worth);
+        NoteLeft(offers[i].guid, pick.answer.answers[i], worth, pick.careful);
     if (pick.answer.act == AwarenessRules::PickAct::Take)
         return found[pick.answer.index].unit;
     if (pick.rowDue)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, AwarenessRules::Word(pick.answer.act),
-                           AwarenessRules::Word(pick.smallestReason), static_cast<float>(pick.smallest) / 1000.0f, {},
-                           worth);
+                           AwarenessRules::Word(pick.smallestReason), static_cast<float>(pick.smallest) / 1000.0f,
+                           CarefulMark(pick.careful), worth);
     return nullptr;
 }
 
@@ -213,9 +219,11 @@ void GrindTargetValue::KeepValues()
 }
 
 // A candidate the pick left (INTERFACE.md §3.8): `decision target left <strong|many>`, the fight's strength as its
-// value and the worth in hundredths as its ref, at most once per candidate and minute. A candidate the picture does not
-// hold writes no row (AW.4: what is unknown never makes an answer bolder)
-void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth)
+// value and the worth in hundredths as its ref, at most once per candidate and minute; in the careful stretch the
+// alternative `careful` 1 (AW55). A candidate the picture does not hold writes no row (AW.4: what is unknown never
+// makes an answer bolder)
+void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth,
+                                bool careful)
 {
     if (answer.take || answer.reason == AwarenessRules::TargetReason::Unknown)
         return;
@@ -228,7 +236,7 @@ void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const&
     std::erase_if(_leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
     _leftRows[guid] = now;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                       static_cast<float>(answer.weight) / 1000.0f, {}, worth);
+                       static_cast<float>(answer.weight) / 1000.0f, CarefulMark(careful), worth);
 }
 
 uint32 GrindTargetValue::GetTargetingPlayerCount(Unit* unit)

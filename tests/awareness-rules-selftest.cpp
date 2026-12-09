@@ -1744,19 +1744,22 @@ void TestPointFixed()
               CountScene(Build({WithBusy(home, Busy::Evading)}), 999).nearby == 0,
           "scene: an evading creature in reach is not nearby");
 
-    // Takeable: one ordinary creature of the bot's level or below
-    Check(Takeable(JudgePoint(Pictured({idle}), 30.0f, 0.0f)), "point: one ordinary creature is takeable");
+    // AW55 (AW.41): the rise's one line. One ordinary creature of the bot's level is within it at 2.5 (1.02), not at
+    // the start worth 2.0 (0.82)
+    Check(TakeableAtRise(JudgePoint(Pictured({idle}), 30.0f, 0.0f), STRENGTH.otherPlayer) &&
+              !TakeableAtRise(JudgePoint(Pictured({idle}), 30.0f, 0.0f), WORTH_START),
+          "point: one ordinary creature of its level is takeable at 2.5, not at the start worth");
     Seen above = idle;
     above.levelDiff = 1;
     Seen elite = idle;
     elite.rank = Rank::Elite;
     Seen second = Hostile(305, 32.0f, 0.0f);
     second.reachYards = 10.0f;
-    Check(!Takeable(JudgePoint(Pictured({above}), 30.0f, 0.0f)) &&
-              !Takeable(JudgePoint(Pictured({elite}), 30.0f, 0.0f)) &&
-              !Takeable(JudgePoint(Pictured({idle, second}), 30.0f, 0.0f)) &&
-              !Takeable(JudgePoint(Pictured({}), 30.0f, 0.0f)),
-          "point: a level above, an elite, two units or none is not takeable");
+    Check(!TakeableAtRise(JudgePoint(Pictured({above}), 30.0f, 0.0f), STRENGTH.otherPlayer) &&
+              !TakeableAtRise(JudgePoint(Pictured({elite}), 30.0f, 0.0f), STRENGTH.otherPlayer) &&
+              !TakeableAtRise(JudgePoint(Pictured({idle, second}), 30.0f, 0.0f), STRENGTH.otherPlayer) &&
+              !TakeableAtRise(JudgePoint(Pictured({}), 30.0f, 0.0f), STRENGTH.otherPlayer),
+          "point: at 2.5 a level above, an elite, two units or none is not takeable");
 
     // The rings: the death return's radius 31 holds the centre and 4 rings, 61 points
     std::array<Spot, CANDIDATES_MAX> spots{};
@@ -1816,7 +1819,8 @@ void TestPointFixed()
     Seen beyond = Hostile(406, 80.0f, 0.0f);
     beyond.reachYards = 10.0f;
     answer = JudgePoint(Pictured({beyond}), 80.0f, 0.0f);
-    Check(answer.reaching == 1 && !answer.inView && !Takeable(answer), "point: one unit out of view is not takeable");
+    Check(answer.reaching == 1 && !answer.inView && !TakeableAtRise(answer, WORTH_START),
+          "point: one unit out of view is not takeable");
     std::size_t const lastSpot = n - 1;
     auto keptLast = [lastSpot](std::size_t index, bool)
     { return index == lastSpot ? WalkAnswer{Walk::Yes, false, 1.0f} : WalkAnswer{}; };
@@ -2107,9 +2111,9 @@ void TestPointGenerated()
     }
     Report("point-in-view", INVARIANT_CASES, bad, seed);
 
-    // Takeable: one ordinary creature of the bot's level or below at a point in view, the others outside reach; then
-    // a level above makes it not takeable, and one more reaching unit or a rank above normal exactly when the weight
-    // passes the one creature of the bot's level (AW12: two creatures or an elite four or five levels below are taken)
+    // AW55 (AW.41): one ordinary creature of the bot's level or below at a point in view, the others outside reach, at
+    // a worth drawn between the floor and the top: takeable exactly within the rise's line; so with one more reaching
+    // unit, a level above or a rank above normal (AW12: the weight decides)
     cases = 0;
     bad = 0;
     while (cases < INVARIANT_CASES)
@@ -2130,18 +2134,20 @@ void TestPointGenerated()
         one.rank = Rank::Normal;
         std::size_t const at = generator.Next() % (c.units.size() + 1);
         c.units.insert(c.units.begin() + at, one);
-        bool ok = Takeable(c.Judge());
+        double const worth =
+            static_cast<double>(generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)));
+        bool ok = TakeableAtRise(c.Judge(), worth) == (StrengthOf(one) <= RiseLine(worth));
         PointCase more = c;
         Seen two = one;
         two.guid = guid++;
         more.units.push_back(two);
-        ok = ok && Takeable(more.Judge()) == (2 * StrengthOf(one) <= STRENGTH.takeable);
+        ok = ok && TakeableAtRise(more.Judge(), worth) == (2 * StrengthOf(one) <= RiseLine(worth));
         PointCase higher = c;
         higher.units[at].levelDiff = static_cast<std::int16_t>(1 + generator.Next() % 8);
-        ok = ok && !Takeable(higher.Judge());
+        ok = ok && TakeableAtRise(higher.Judge(), worth) == (StrengthOf(higher.units[at]) <= RiseLine(worth));
         PointCase ranked = c;
         ranked.units[at].rank = static_cast<Rank>(1 + generator.Next() % 3);
-        ok = ok && Takeable(ranked.Judge()) == (StrengthOf(ranked.units[at]) <= STRENGTH.takeable);
+        ok = ok && TakeableAtRise(ranked.Judge(), worth) == (StrengthOf(ranked.units[at]) <= RiseLine(worth));
         cases += 3;
         bad += !ok;
     }
@@ -2488,7 +2494,8 @@ DeadFacts QuietGhost()
     return facts;
 }
 
-// One ordinary creature of the bot's level reaches the answer, in view
+// One ordinary creature two levels below the bot reaches the answer, in view: within the rise's line at the start
+// worth (AW55, AW.41: 0.69 <= 0.82; one of the bot's level, 1.0, is no longer)
 PointAnswer OneTakeable()
 {
     PointAnswer answer;
@@ -2497,7 +2504,8 @@ PointAnswer OneTakeable()
     answer.nearest = 7;
     answer.clearance = -2.0f;
     answer.inView = true;
-    answer.weight = CreatureStrength(Rank::Normal, 0);
+    answer.topLevelDiff = -2;
+    answer.weight = CreatureStrength(Rank::Normal, -2);
     return answer;
 }
 
@@ -2876,19 +2884,20 @@ void TestDeadFixed()
     facts.deathsInRow = ROW_HEALER_AT;
     facts.graveGround = Ground::Quiet;
     Check(Is(facts, DeadAct::WalkGrave, DeadReason::CorpseRunsExhausted), "dead 3: the row's word before the ground's");
-    // Line 8 on a closed way: the rise where the bot holds at half health; else the wait (grave_danger or no_healer)
+    // Line 8 on a closed way: the rise within the rise's line (AW55: the bot's worth at half health less the reserve,
+    // 0.82 at the start worth); else the wait (grave_danger or no_healer)
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.graveGround = Ground::Deadly;
-    facts.best.answer.weight = 2 * CreatureStrength(Rank::Normal, -2);
+    facts.best.answer.weight = 2 * CreatureStrength(Rank::Normal, -6);
     facts.best.answer.reaching = 2;
     facts.own = facts.best.answer;
-    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8 closed: two two levels below: it holds");
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8 closed: two six levels below: within the line");
     facts.atBest = false;
-    Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedHolds), "dead 8 closed: the walk to the point it holds");
+    Check(Is(facts, DeadAct::WalkPoint, DeadReason::ReachedHolds), "dead 8 closed: the walk to the point within it");
     facts.atBest = true;
     facts.graveWithoutHealer = true;
-    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8 closed: either closure: it holds");
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8 closed: either closure: within the line");
     facts.graveWithoutHealer = false;
     facts.best.answer.reaching = 1;
     facts.best.answer.weight = CreatureStrength(Rank::Elite, 0);
@@ -2905,9 +2914,19 @@ void TestDeadFixed()
     facts.best.answer.weight = 2 * CreatureStrength(Rank::Normal, -2);
     facts.best.answer.reaching = 2;
     facts.own = facts.best.answer;
-    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoClearPoint), "dead 8 open: what it holds is no rise there");
-    Check(HoldsAtRise(OneTakeable()) && !Takeable(facts.best.answer) && HoldsAtRise(facts.best.answer),
-          "dead 8: what a risen bot takes it holds; it holds more at half health than it takes");
+    Check(Is(facts, DeadAct::WalkGrave, DeadReason::NoClearPoint), "dead 8 open: beyond the line no rise there");
+    Check(!TakeableAtRise(facts.best.answer, WORTH_START) && TakeableAtRise(facts.best.answer, WORTH_TOP),
+          "dead 8 (AW55): the line is the bot's worth: what the start worth leaves, the top worth rises beside");
+    facts.worth = WORTH_TOP;
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedOne), "dead 8 open (AW55): at the top worth it rises there");
+    facts.worth = WORTH_START;
+    facts.best.answer.weight = 2 * CreatureStrength(Rank::Normal, -6);
+    facts.own = facts.best.answer;
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedOne),
+          "dead 8 open (AW55): within the line it rises, reached_one");
+    facts.graveGround = Ground::Deadly;
+    Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds),
+          "dead 8 closed (AW55): the same line on a closed way, named reached_holds");
     facts = none;
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.best.answer.reaching = 2;
@@ -2922,7 +2941,7 @@ void TestDeadFixed()
     facts.unclearSeconds = UNCLEAR_WAIT_SECONDS;
     facts.graveWithoutHealer = true;
     Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds),
-          "dead 8 closed: beside one creature it still rises (AW38a: by the closed way's wider test)");
+          "dead 8 closed: beside one creature within the line it still rises (AW55: one line for both ways)");
     facts = QuietGhost();
     facts.graveWithoutHealer = true;
     facts.playerHold = PlayerHold::Healer;
@@ -3131,8 +3150,9 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
     // AW50 (P15 restated, after AW50e): at the point the point's answer (an open way's test), never a walk to it
     bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
     bool const atPoint = facts.atBest && facts.best.found;
-    bool const risesAtPoint = atPoint && facts.reclaimHere && facts.best.answer.inView &&
-                              (facts.best.answer.clear || (afterWait && Takeable(facts.best.answer)));
+    bool const risesAtPoint =
+        atPoint && facts.reclaimHere && facts.best.answer.inView &&
+        (facts.best.answer.clear || (afterWait && TakeableAtRise(facts.best.answer, facts.worth)));
     // AW50 (P15 restated, Addendum 3): off its point the ghost first rises where it stands, with room
     if (!atPoint && facts.reclaimHere && facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS)
         return RiseUnlessLeaderDown(facts, DeadReason::Clear);
@@ -3152,7 +3172,7 @@ DeadStep NextOfDeadBefore38a(DeadFacts const& facts)
         return waitStep;
     if (risesAtPoint)
         return RiseUnlessLeaderDown(facts, DeadReason::ReachedOne);
-    if (facts.best.found && Takeable(facts.best.answer))
+    if (facts.best.found && TakeableAtRise(facts.best.answer, facts.worth))
         return {DeadAct::WalkPoint, DeadReason::ReachedOne};
     // AW50 (P15 restated, Addendum 3): while the search's winner lets the ghost rise, the wait's step
     if (facts.winnerRises)
@@ -3381,12 +3401,12 @@ void TestDeadGenerated()
             reason = (facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS) ||
                      (facts.atBest && facts.best.found && facts.best.clear);
         else if (step.reason == DeadReason::ReachedOne)
-            reason = afterWait && facts.atBest && facts.best.found && RisesAt(facts.best.answer, true, false) &&
+            reason = afterWait && facts.atBest && facts.best.found && RisesAt(facts.best.answer, true, facts.worth) &&
                      (!closed || facts.ownedByPlayer);
         else if (step.reason == DeadReason::ReachedHolds)
         {
             reason = closed && !facts.ownedByPlayer && afterWait && facts.atBest && facts.best.found &&
-                     RisesAt(facts.best.answer, true, true);
+                     RisesAt(facts.best.answer, true, facts.worth);
             ++holdsRises;
         }
         else if (step.reason == DeadReason::Leader)
@@ -3486,7 +3506,7 @@ void TestDeadGenerated()
         open.graveGround = Ground::Quiet;
         open.healerChosen = false;
         open.deathsInRow = 1;
-        bool const holds = !facts.ownedByPlayer && facts.best.found && HoldsAtRise(facts.best.answer);
+        bool const holds = !facts.ownedByPlayer && facts.best.found && TakeableAtRise(facts.best.answer, facts.worth);
         counterexamples += closedWait != (HealerWay(NextOfDead(open).act) && !holds);
     }
     // Without a corpse on this map neither closure nor the corpse's ground changes a step, whatever the other facts
@@ -3713,8 +3733,8 @@ void TestDeadGenerated()
         DeadStep const now = NextOfDead(facts);
         DeadStep const before = NextOfDeadBefore38a(facts);
         // AW50 (after AW50e): the point's answer by the closed way's test, at the point and off it
-        bool const wider =
-            !facts.ownedByPlayer && facts.best.found && (facts.best.clear || HoldsAtRise(facts.best.answer));
+        bool const wider = !facts.ownedByPlayer && facts.best.found &&
+                           (facts.best.clear || TakeableAtRise(facts.best.answer, facts.worth));
         widened += !(now == before);
         counterexamples += !(now == before) && !(ClosedWay(facts) && wider) && !NoWayLeft(facts);
     }
@@ -3808,29 +3828,25 @@ void TestDeadGenerated()
             facts.corpseGround = Ground::Quiet;
             lookedAround = LooksAround(lookedAround, searched, facts.corpseYards);
             facts.lookedAround = lookedAround;
-            bool const closedRise = ClosedRise(facts);
             if (kept.found)
                 kept.answer = RandomAnswer(generator);
             SafePoint const before = kept;
             std::uint32_t const beforeMs = keptMs;
-            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, afterWait, closedRise);
+            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, afterWait, facts.worth);
             bool const changed = best.found && (!before.found || best.x != before.x || best.y != before.y);
             counterexamples += before.found && !best.found;
             if (changed && before.found)
             {
                 ++pointChanges;
                 auto const rises = [&](PointAnswer const& answer)
-                {
-                    return answer.inView &&
-                           (answer.clear || (afterWait && (closedRise ? HoldsAtRise(answer) : Takeable(answer))));
-                };
+                { return answer.inView && (answer.clear || (afterWait && TakeableAtRise(answer, facts.worth))); };
                 bool const held = (nowMs - beforeMs) / 1000 >= POINT_HOLD_SECONDS;
                 counterexamples += !held || rises(before.answer) || !rises(searched.answer);
             }
             kept = best;
             unclearStartMs = UnclearStart(unclearStartMs, best, nowMs);
             facts.unclearSeconds = unclearStartMs ? (nowMs - unclearStartMs) / 1000 : 0;
-            facts.winnerRises = WinnerRises(searched, afterWait, closedRise);
+            facts.winnerRises = WinnerRises(searched, afterWait, facts.worth);
             facts.best = best;
             facts.atBest = best.found && generator.Next() % 2;
             // After AW50e a ghost at its point out of the reclaim's reach has a failed walk (line 3), which these runs
@@ -3923,7 +3939,7 @@ void TestDeadGenerated()
             ++atPointFailed;
             continue;
         }
-        if (!RisesAt(facts.best.answer, afterWait, ClosedRise(facts)))
+        if (!RisesAt(facts.best.answer, afterWait, facts.worth))
             continue;
         bool const look = step.act == DeadAct::WalkCorpse && step.reason == DeadReason::NoClearPoint &&
                           !facts.best.clear && facts.best.unseen > 0 && !facts.lookedAround;
@@ -4016,7 +4032,7 @@ void TestDeadGenerated()
         keptPoint.found = true;
         keptPoint.answer.clear = false;
         keptPoint.answer.reaching = 2;
-        keptPoint.answer.weight = STRENGTH.takeable + 1;
+        keptPoint.answer.weight = RiseLine(WORTH_START) + 1;
         keptPoint.answer.clearance = -3.0f;
         keptPoint.answer.inView = true;
         SafePoint roomy;
@@ -4030,28 +4046,29 @@ void TestDeadGenerated()
         SafePoint one = roomy;
         one.clear = false;
         one.answer = OneTakeable();
-        Check(MovesOn(none, roomy, 0, false, false) && !MovesOn(keptPoint, none, 99, true, false),
+        Check(MovesOn(none, roomy, 0, false, WORTH_START) && !MovesOn(keptPoint, none, 99, true, WORTH_START),
               "kept point: the first winner is taken; nothing found keeps it");
-        Check(!MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS - 1, false, false) &&
-                  MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS, false, false),
+        Check(!MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS - 1, false, WORTH_START) &&
+                  MovesOn(keptPoint, roomy, POINT_HOLD_SECONDS, false, WORTH_START),
               "kept point: a clear point with room replaces it only after the hold");
-        Check(MovesOn(keptPoint, tight, 99, false, false) &&
-                  !MovesOn(keptPoint, tight, POINT_HOLD_SECONDS - 1, false, false),
+        Check(MovesOn(keptPoint, tight, 99, false, WORTH_START) &&
+                  !MovesOn(keptPoint, tight, POINT_HOLD_SECONDS - 1, false, WORTH_START),
               "kept point: a clear point without room replaces it after the hold too (Addendum 3)");
-        Check(!MovesOn(roomy, keptPoint, 99, true, false) && !MovesOn(tight, roomy, 99, false, false),
+        Check(!MovesOn(roomy, keptPoint, 99, true, WORTH_START) && !MovesOn(tight, roomy, 99, false, WORTH_START),
               "kept point: a point it can rise at now is kept");
-        Check(!MovesOn(keptPoint, one, 99, false, false) && MovesOn(keptPoint, one, 99, true, false),
+        Check(!MovesOn(keptPoint, one, 99, false, WORTH_START) && MovesOn(keptPoint, one, 99, true, WORTH_START),
               "kept point: after the wait a point beside one takeable creature replaces it");
-        Check(RisesAt(one.answer, true, false) && !RisesAt(one.answer, false, false) &&
-                  RisesAt(one.answer, true, true) && !RisesAt(keptPoint.answer, true, false),
-              "kept point: RisesAt by the way's test after the wait");
+        Check(RisesAt(one.answer, true, WORTH_START) && !RisesAt(one.answer, false, WORTH_START) &&
+                  !RisesAt(keptPoint.answer, true, WORTH_START),
+              "kept point: RisesAt by the rise's line after the wait (AW55: one line for both ways)");
         std::uint32_t keptMs = 5000;
         SafePoint searched = roomy;
         searched.unseen = 3;
-        SafePoint const best = KeepPoint(keptPoint, keptMs, searched, 6000, false, false);
+        SafePoint const best = KeepPoint(keptPoint, keptMs, searched, 6000, false, WORTH_START);
         Check(best.x == keptPoint.x && keptMs == 5000 && best.unseen == 3 && !best.clear,
               "kept point: kept within the hold, with this look's unseen count");
-        SafePoint const moved = KeepPoint(keptPoint, keptMs, searched, 5000 + POINT_HOLD_SECONDS * 1000, false, false);
+        SafePoint const moved =
+            KeepPoint(keptPoint, keptMs, searched, 5000 + POINT_HOLD_SECONDS * 1000, false, WORTH_START);
         Check(moved.x == roomy.x && keptMs == 5000 + POINT_HOLD_SECONDS * 1000 && moved.clear,
               "kept point: replaced after the hold, the hold restarts");
         // P20's named cases (after AW50e): at the point the point's answer. A clear point with the own place not clear
@@ -4068,13 +4085,12 @@ void TestDeadGenerated()
         facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + 390;
         facts.best.clear = false;
         facts.best.answer = OneTakeable();
-        facts.best.answer.weight = CreatureStrength(Rank::Normal, -1);
         facts.own = facts.best.answer;
         facts.own.reaching = 2;
-        facts.own.weight = CreatureStrength(Rank::Normal, -1) + CreatureStrength(Rank::Normal, 2);
+        facts.own.weight = CreatureStrength(Rank::Normal, -2) + CreatureStrength(Rank::Normal, 2);
         facts.own.topLevelDiff = 2;
-        Check(HoldsAtRise(facts.best.answer) && !HoldsAtRise(facts.own),
-              "dead 8, AW50e's facts: the point holds, the own place does not");
+        Check(TakeableAtRise(facts.best.answer, facts.worth) && !TakeableAtRise(facts.own, facts.worth),
+              "dead 8, AW50e's facts: the point is within the line, the own place is not (AW55: two levels below)");
         Check(Is(facts, DeadAct::Rise, DeadReason::ReachedHolds), "dead 8, AW50e's facts: rise at the point it holds");
     }
 
@@ -4309,15 +4325,14 @@ void TestDeadLive()
             // The caller's order: own, searched, afterWait from the clock before this look, LooksAround, the kept
             // point judged again, KeepPoint, UnclearStart on the kept point, winnerRises, atBest
             SafePoint const searched = LiveSearch(answers, spots.data(), count, gx, gy, known, world);
-            bool const closedRise = ClosedRise(facts);
             bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
             looked = LooksAround(looked, searched, facts.corpseYards);
             if (kept.found)
                 kept.answer = LiveAnswer(picture, world, kept.x, kept.y);
-            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, closedRise);
+            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, facts.worth);
             clockMs = UnclearStart(clockMs, kept, nowMs);
             facts.unclearSeconds = clockMs ? (nowMs - clockMs) / 1000 : 0;
-            facts.winnerRises = WinnerRises(searched, afterWait, closedRise);
+            facts.winnerRises = WinnerRises(searched, afterWait, facts.worth);
             facts.lookedAround = looked;
             facts.best = kept;
             facts.atBest = AtBest(kept, gx, gy);
@@ -4326,8 +4341,8 @@ void TestDeadLive()
             bool rising = facts.reclaimHere && facts.own.clear && facts.own.inView &&
                           facts.own.clearance >= COMFORT_YARDS && !facts.atBest;
             for (std::size_t i = 0; i < count && !rising; ++i)
-                rising = world.walkable[i] == Walk::Yes && RisesAt(answers[i], waitOver, closedRise);
-            seenTight = seenTight || (kept.found && !RisesAt(kept.answer, waitOver, closedRise) && searched.found &&
+                rising = world.walkable[i] == Walk::Yes && RisesAt(answers[i], waitOver, facts.worth);
+            seenTight = seenTight || (kept.found && !RisesAt(kept.answer, waitOver, facts.worth) && searched.found &&
                                       searched.clear && searched.answer.clearance < COMFORT_YARDS);
             seenUnseen = seenUnseen || (facts.atBest && searched.unseen > 0);
             seenDiffers = seenDiffers || (facts.atBest && facts.own.reaching != kept.answer.reaching);
@@ -4430,7 +4445,7 @@ void TestDeadLive()
             bool const afterWait = clockMs && (nowMs - clockMs) / 1000 >= UNCLEAR_WAIT_SECONDS;
             if (kept.found)
                 kept.answer = kept.x == first.x ? (t < 3 ? first.answer : OneTakeable()) : tight.answer;
-            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, false);
+            kept = KeepPoint(kept, keptMs, searched, nowMs, afterWait, WORTH_START);
             clockMs = UnclearStart(clockMs, kept, nowMs);
             DeadFacts facts = QuietGhost();
             facts.ghostSeconds = 40 + t;
@@ -4438,7 +4453,7 @@ void TestDeadLive()
             facts.lookedAround = true;
             facts.own = gx == tight.x ? tight.answer : OneTakeable();
             facts.unclearSeconds = clockMs ? (nowMs - clockMs) / 1000 : 0;
-            facts.winnerRises = WinnerRises(searched, afterWait, false);
+            facts.winnerRises = WinnerRises(searched, afterWait, WORTH_START);
             facts.best = kept;
             facts.atBest = AtBest(kept, gx, 0.0f);
             DeadStep const step = NextOfDead(facts);
@@ -4466,7 +4481,8 @@ void TestDeadLive()
         elite.topRank = Rank::Elite;
         elite.weight = CreatureStrength(Rank::Elite, -3);
         PointAnswer const ordinary = OneTakeable();
-        Check(elite.weight > ordinary.weight && !Takeable(elite) && Takeable(ordinary),
+        Check(elite.weight > ordinary.weight && !TakeableAtRise(elite, WORTH_START) &&
+                  TakeableAtRise(ordinary, WORTH_START),
               "dead named (Addendum 3): the elite three below outweighs the ordinary creature of the bot's level");
         Check(Safer(ordinary, 20.0f, 2, elite, 10.0f, 1) && !Safer(elite, 10.0f, 1, ordinary, 20.0f, 2),
               "dead named (Addendum 3): the search puts the lower weight first among points that are not clear");
@@ -4502,13 +4518,13 @@ void TestDeadLive()
         for (std::uint32_t k = 0; k < 2; ++k)
         {
             std::uint32_t const nowMs = keptMs + (k ? POINT_HOLD_SECONDS : 5) * 1000;
-            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, true, false);
+            SafePoint const best = KeepPoint(kept, keptMs, searched, nowMs, true, WORTH_START);
             DeadFacts facts = QuietGhost();
             facts.corpseYards = 10.0f;
             facts.lookedAround = true;
             facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + 60;
             facts.own = two;
-            facts.winnerRises = WinnerRises(searched, true, false);
+            facts.winnerRises = WinnerRises(searched, true, WORTH_START);
             facts.best = best;
             facts.atBest = AtBest(best, kept.x, 0.0f);
             steps[k] = NextOfDead(facts);
@@ -4572,7 +4588,7 @@ RowDeath InRow()
     death.rose = true;
     death.sinceRiseSeconds = 60;
     death.sameMap = true;
-    death.riseYards = 10.0f;
+    death.deathYards = 10.0f;
     return death;
 }
 
@@ -4594,9 +4610,9 @@ void TestAw9Fixed()
     death.sinceRiseSeconds = ROW_SECONDS;
     Check(RowAfterDeath(2, death) == 1, "row: 300 s after the rise starts a new row");
     death = InRow();
-    death.riseYards = ROW_YARDS;
-    Check(RowAfterDeath(2, death) == 3, "row: 40 yd from the rise is in the row");
-    death.riseYards = ROW_YARDS + 0.01f;
+    death.deathYards = ROW_YARDS;
+    Check(RowAfterDeath(2, death) == 3, "row: 40 yd from the last death's place is in the row");
+    death.deathYards = ROW_YARDS + 0.01f;
     Check(RowAfterDeath(2, death) == 1, "row: beyond 40 yd starts a new row");
     death = InRow();
     death.sameMap = false;
@@ -4806,10 +4822,10 @@ void TestAw9Generated()
         death.sinceRiseSeconds =
             edge == 0 ? ROW_SECONDS - 1 + generator.Next() % 2 : generator.Next() % (3 * ROW_SECONDS);
         death.sameMap = generator.Next() % 6 != 0;
-        death.riseYards =
+        death.deathYards =
             edge == 1 ? ROW_YARDS + (generator.Next() % 2 ? 0.0f : 0.01f) : generator.Range(0.0f, 3 * ROW_YARDS);
         bool const inside =
-            death.rose && death.sinceRiseSeconds + 1 <= ROW_SECONDS && death.sameMap && !(death.riseYards > ROW_YARDS);
+            death.rose && death.sinceRiseSeconds + 1 <= ROW_SECONDS && death.sameMap && !(death.deathYards > ROW_YARDS);
         counterexamples += RowAfterDeath(row, death) != (inside ? row + 1 : 1u);
     }
     ReportAw9("P7 row", INVARIANT_CASES, counterexamples, SEED);
@@ -4824,8 +4840,9 @@ void TestAw9Generated()
         std::uint32_t row = 0;
         bool rose = false;
         std::uint32_t roseAt = 0;
-        std::uint32_t roseMap = 0;
-        float roseX = 0.0f;
+        bool placed = false;  // AW55: the last death's place, none before the first death since the login
+        std::uint32_t deathMap = 0;
+        float deathX = 0.0f;
         std::uint32_t oracle = 0;
         std::uint32_t now = 0;
         bool dead = generator.Next() % 4 == 0;  // dead at login: no death edge
@@ -4842,20 +4859,21 @@ void TestAw9Generated()
                 oracle = oracle ? oracle : 1;
                 rose = true;
                 roseAt = now;
-                roseMap = map;
-                roseX = x;
                 dead = false;
                 continue;
             }
             RowDeath death;
             death.rose = rose;
             death.sinceRiseSeconds = now - roseAt;
-            death.sameMap = roseMap == map;
-            death.riseYards = std::fabs(x - roseX);
+            death.sameMap = placed && deathMap == map;
+            death.deathYards = std::fabs(x - deathX);
             row = RowAfterDeath(row, death);
             bool const inside =
-                rose && now - roseAt < ROW_SECONDS && roseMap == map && std::fabs(x - roseX) <= ROW_YARDS;
+                rose && now - roseAt < ROW_SECONDS && placed && deathMap == map && std::fabs(x - deathX) <= ROW_YARDS;
             oracle = inside ? oracle + 1 : 1;
+            placed = true;
+            deathMap = map;
+            deathX = x;
             counterexamples += row != oracle;
             ++deaths;
             dead = true;
@@ -5621,9 +5639,12 @@ void TestStrengthFixed()
         return JudgePoint(Pictured(units), 30.0f, 0.0f);
     };
     PointAnswer const twoBelow = pointWith({Foe(301, -5), Foe(302, -5)});
-    Check(Takeable(twoBelow) && twoBelow.weight == 2 * CreatureStrength(Rank::Normal, -5) &&
-              Takeable(pointWith({Foe(301, -5, 0, Rank::Elite)})) && Takeable(pointWith({Foe(301)})) &&
-              !Takeable(pointWith({Foe(301, 0, 0, Rank::Elite)})) && !Takeable(pointWith({})),
+    // AW55: at 2.5, whose rise line (1.02) keeps AW7's one creature of the bot's level
+    double const at25 = STRENGTH.otherPlayer;
+    Check(TakeableAtRise(twoBelow, at25) && twoBelow.weight == 2 * CreatureStrength(Rank::Normal, -5) &&
+              TakeableAtRise(pointWith({Foe(301, -5, 0, Rank::Elite)}), at25) &&
+              TakeableAtRise(pointWith({Foe(301)}), at25) &&
+              !TakeableAtRise(pointWith({Foe(301, 0, 0, Rank::Elite)}), at25) && !TakeableAtRise(pointWith({}), at25),
           "point: two creatures or an elite five levels below are takeable, one of the bot's level too, an elite of "
           "its level or nobody not");
     PointAnswer heavier;
@@ -6246,7 +6267,8 @@ void TestAw12Generated()
         PointAnswer got = helped.Judge();
         bool ok = got.support == expected;
         got.support = plain.support;
-        ok = ok && got == plain && (!plain.clear || plain.weight == 0) && (!OldTakeable(plain) || Takeable(plain));
+        ok = ok && got == plain && (!plain.clear || plain.weight == 0) &&
+             (!OldTakeable(plain) || TakeableAtRise(plain, STRENGTH.otherPlayer));
         PointAnswer const empty = JudgePoint(Pictured({}), c.x, c.y);
         ok = ok && empty.clear && !empty.reaching && !empty.weight && !empty.support;
         bad += !ok;
@@ -9475,7 +9497,13 @@ void TestLeave()
     Named const NAMED[] = {
         {{Ground::Deadly, 1, false, false, false}, LeaveCause::Ground, "V1: deadly ground at the first death leaves"},
         {{Ground::Deadly, 1, true, false, false}, LeaveCause::Ground, "V1: a sick bot in deadly ground leaves too"},
-        {{Ground::Quiet, 2, false, false, false}, LeaveCause::Row, "V1: the second death in a row leaves"},
+        {{Ground::Quiet, 2, false, false, false},
+         LeaveCause::Stay,
+         "V1: the second death in a row stays (AW55, AW.36: careful first)"},
+        {{Ground::Quiet, 3, false, false, false}, LeaveCause::Row, "V1: the third death in a row leaves"},
+        {{Ground::Deadly, 2, false, false, false},
+         LeaveCause::Ground,
+         "V1: AW.24 rule 1: deadly ground leaves at once"},
         {{Ground::Passable, 4, false, false, false}, LeaveCause::Row, "V1: a longer row leaves"},
         {{Ground::Passable, 1, false, false, false}, LeaveCause::Stay, "V1: passable ground at the first death stays"},
         {{Ground::Quiet, 1, true, false, false}, LeaveCause::Stay, "V1: quiet ground at the first death stays"},
@@ -9490,7 +9518,7 @@ void TestLeave()
     int v1 = 0;
     int why = 0;
     int left = 0;
-    constexpr int CASES = 4000;
+    constexpr int CASES = INVARIANT_CASES;
     for (int i = 0; i < CASES; ++i)
     {
         LeaveFacts facts;
@@ -9507,7 +9535,8 @@ void TestLeave()
         why += cause == LeaveCause::Row && facts.ground == Ground::Deadly;
         left += leaves;
     }
-    Check(!v1, "V1: Leave exactly for a bot no player's, in no battleground, in deadly ground or in a row");
+    std::printf("AW55 invariant V1 leave-at-third: %d cases, %d counterexamples\n", CASES, v1 + why);
+    Check(!v1, "V1: Leave exactly for a bot no player's, in no battleground, in deadly ground or at the third death");
     Check(!why, "V1: the reason is the ground where it is deadly, else the row");
     Check(left > CASES / 4 && left < CASES - CASES / 4, "V1: the draws leave and stay both");
 
@@ -9592,6 +9621,19 @@ void TestLeaveStep()
     taken.taken = true;
     LeaveStepFacts otherMap = facts(Ground::Passable, 0, false, 0, false, true, false, 0, 30);
     otherMap.otherMap = true;
+    // AW55, AW46's cause A: the walk arrived at its place (within LEAVE_ARRIVED_YARDS) 149 yd from the rise (Loboothe:
+    // node 151.1 yd off, arrived at 149.3; Calen: 152.6, 147.7)
+    LeaveStepFacts arrived = facts(Ground::Passable, 149.0f, false, 0, false, true, true, 0, 90);
+    arrived.walkArrived = true;
+    LeaveStepFacts arrivedDeadly = arrived;
+    arrivedDeadly.ground = Ground::Deadly;
+    LeaveStepFacts shortOfIt = arrived;
+    shortOfIt.walkArrived = false;
+    // AW55, AW46's cause B: the stone due under the global cooldown (a druid's Rejuvenation just cast) or another cast
+    LeaveStepFacts blocked = facts(Ground::Deadly, 0, true, 0, false, true, false, 0, 8);
+    blocked.castBlocked = true;
+    LeaveStepFacts blockedSpent = blocked;
+    blockedSpent.hearthCasts = LEAVE_HEARTH_TRIES;
     Named const NAMED[] = {
         {facts(Ground::Quiet, 0, true, 0, true, true, false, 0, 5), LeaveAct::Done, LeaveEnd::Quiet,
          "V4: quiet ground lets go at once, by the rise too"},
@@ -9619,6 +9661,11 @@ void TestLeaveStep()
         {facts(Ground::Deadly, 0, false, 0, false, false, false, LEAVE_WAIT_SECONDS, 400), LeaveAct::Done,
          LeaveEnd::WaitEnded, "line 6: the wait's end says so"},
         {taken, LeaveAct::Done, LeaveEnd::Taken, "a player who takes the bot ends the leaving"},
+        {arrived, LeaveAct::Done, LeaveEnd::Away, "AW55 A: a walk arrived at its place 149 yd from the rise is away"},
+        {arrivedDeadly, LeaveAct::Wait, LeaveEnd::None, "AW55 A: arrived in deadly ground it stays a failed walk"},
+        {shortOfIt, LeaveAct::Wait, LeaveEnd::None, "AW55 A: a walk that ended short of its place is a failed walk"},
+        {blocked, LeaveAct::Hold, LeaveEnd::None, "AW55 B: the stone under the cooldown or a cast: the tick is held"},
+        {blockedSpent, LeaveAct::Walk, LeaveEnd::None, "AW55 B: no hold once the tries are spent: the walk"},
     };
     for (Named const& n : NAMED)
     {
@@ -9632,9 +9679,11 @@ void TestLeaveStep()
     int v3 = 0;
     int v4 = 0;
     int v6 = 0;
+    int arrivals = 0;
+    int holds = 0;
     int ends[6] = {};
-    int acts[5] = {};
-    constexpr int RUNS = 3000;
+    int acts[6] = {};
+    constexpr int RUNS = INVARIANT_CASES;
     for (int run = 0; run < RUNS; ++run)
     {
         // A run's world: how often the ground is each kind, how often the bot is taken, whether a place is known
@@ -9645,6 +9694,7 @@ void TestLeaveStep()
         std::uint32_t casts = 0;
         std::uint32_t wait = 0;
         bool failed = false;
+        bool arrived = false;
         bool done = false;
         std::uint32_t steps = 0;
         for (std::uint32_t since = startSeconds; since <= LEAVE_BOUND_SECONDS + 1; ++since)
@@ -9663,12 +9713,22 @@ void TestLeaveStep()
             f.recovering = since < 60 && g.Next() % 2 != 0;
             f.placeKnown = place;
             f.walkFailed = failed;
+            f.walkArrived = arrived;
+            f.castBlocked = g.Next() % 4 == 0;
             f.waitSeconds = wait;
             f.taken = g.Next() % 20000 == 0;
             LeaveAnswer const answer = LeaveStep(f);
             ++acts[static_cast<int>(answer.act)];
             v4 += f.ground == Ground::Quiet && answer.act != LeaveAct::Done;
-            v6 += answer.act == LeaveAct::Hearth && !(f.hearthReady && f.ground == Ground::Deadly);
+            v6 += answer.act == LeaveAct::Hearth && !(f.hearthReady && f.ground == Ground::Deadly && !f.castBlocked);
+            // AW55 B: a hold only where the stone is due and a try would be refused; it counts no try (below)
+            v6 += answer.act == LeaveAct::Hold &&
+                  !(f.hearthReady && f.ground == Ground::Deadly && f.castBlocked && f.hearthCasts < LEAVE_HEARTH_TRIES);
+            // AW55 A: an arrived walk in ground the bot survives lets go as away (unless taken or quiet first)
+            bool const arrivedAway = f.walkFailed && f.walkArrived && f.ground == Ground::Passable && !f.taken;
+            v6 += arrivedAway && !(answer.act == LeaveAct::Done && answer.end == LeaveEnd::Away);
+            arrivals += arrivedAway;
+            holds += answer.act == LeaveAct::Hold;
             v6 += answer.act == LeaveAct::Walk && !(f.placeKnown && !f.walkFailed);
             if (answer.act == LeaveAct::Done)
             {
@@ -9686,8 +9746,9 @@ void TestLeaveStep()
                 ++wait;
             else if (answer.act == LeaveAct::Walk)
             {
-                // The trip ends some steps later without letting go (arrived or not: line 1 decides)
+                // The trip ends some steps later without letting go, at its place or short of it (line 1 decides)
                 failed = g.Next() % 400 == 0;
+                arrived = failed && g.Next() % 2 == 0;
             }
             v2 += casts > LEAVE_HEARTH_TRIES;
             v2 += wait > LEAVE_WAIT_SECONDS;
@@ -9698,16 +9759,23 @@ void TestLeaveStep()
     Check(!v2, "V2: every leaving ends within the bound plus one step, at most two casts and the wait's seconds");
     Check(!v3, "V3: let go as quiet or away only out of deadly ground; every other end is bound, wait_ended, taken");
     Check(!v4, "V4: never held in quiet ground");
-    Check(!v6, "V6: Hearth only ready and in deadly ground, Walk only to a known place whose walk has not failed");
+    std::printf("AW55 invariant leave-step (V2 to V6, A, B): %d runs, %d counterexamples, %d arrivals, %d holds\n",
+                RUNS, v2 + v3 + v4 + v6, arrivals, holds);
+    Check(!v6,
+          "V6: Hearth only ready, unblocked and in deadly ground, Hold only blocked, Walk only to a known place "
+          "whose walk has not failed; an arrived walk out of deadly ground is away");
+    Check(arrivals > 0 && holds > 0, "AW55: the draws reach arrived walks and held tries");
     Check(ends[static_cast<int>(LeaveEnd::Quiet)] && ends[static_cast<int>(LeaveEnd::Away)] &&
               ends[static_cast<int>(LeaveEnd::Bound)] && ends[static_cast<int>(LeaveEnd::WaitEnded)],
           "the draws reach quiet, away, the bound and the wait's end");
     Check(acts[static_cast<int>(LeaveAct::Hearth)] && acts[static_cast<int>(LeaveAct::Yield)] &&
-              acts[static_cast<int>(LeaveAct::Walk)] && acts[static_cast<int>(LeaveAct::Wait)],
+              acts[static_cast<int>(LeaveAct::Walk)] && acts[static_cast<int>(LeaveAct::Wait)] &&
+              acts[static_cast<int>(LeaveAct::Hold)],
           "the draws reach every step");
     // V5 holds by construction: LeaveEffectsOf starts no leaving for a sick bot (no End, so no state: TestLeave)
     Check(std::string_view(LeaveEndWord(LeaveEnd::WaitEnded)) == "wait_ended" &&
-              std::string_view(LeaveActWord(LeaveAct::Hearth)) == "hearth",
+              std::string_view(LeaveActWord(LeaveAct::Hearth)) == "hearth" &&
+              std::string_view(LeaveActWord(LeaveAct::Hold)) == "hold",
           "the step rows' words");
 }
 
@@ -9723,6 +9791,252 @@ void TestLeaveWalk()
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 1, -400.0f, 120.0f), "the same spot on another map: the bot's own");
     Check(!IsLeaveWalk(true, 0, -400.0f, 120.0f, 0, -400.0f, 120.0f + 2.0f * LEAVE_TRIP_YARDS),
           "just beyond the reach: the bot's own");
+}
+
+// AW55: care after a death, leaving at the third (INTERFACE.md §3.5, §3.6, §3.9 part 5; AW.36, AW.41). Each unit
+// its own seed; each invariant over INVARIANT_CASES generated cases
+void ReportAw55(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AW55 invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// The rise's one line (AW.41): W x sqrt(RISE_HEALTH_PCT / 100 - RESERVE), the bot's own worth, for every way
+void TestAw55RiseLine()
+{
+    auto near = [](double worth)
+    {
+        double const exact = 1000.0 * worth * std::sqrt(RISE_HEALTH_PCT / 100.0 - RESERVE);
+        return std::fabs(static_cast<double>(RiseLine(worth)) - exact) <= 1.0;
+    };
+    Check(near(STRENGTH.otherPlayer) && near(WORTH_START) && near(WORTH_FLOOR) && near(WORTH_TOP) &&
+              RiseLine(STRENGTH.otherPlayer) / 10 == 102 && RiseLine(WORTH_START) / 10 == 81 &&
+              RiseLine(WORTH_FLOOR) / 10 == 51,
+          "AW55 rise line: 1.02 at 2.5, 0.82 at the start 2.0, 0.51 at the floor");
+    Check(TakeableAtRise(OneTakeable(), WORTH_START) && CreatureStrength(Rank::Normal, 0) > RiseLine(WORTH_START) &&
+              CreatureStrength(Rank::Normal, 0) <= RiseLine(STRENGTH.otherPlayer),
+          "AW55 rise line: one creature two below at the start worth; one of its level only from 2.5");
+
+    std::uint32_t const seed = SEED ^ 0x55a1;
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        double const worth =
+            static_cast<double>(generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)));
+        double const more = worth + static_cast<double>(generator.Range(0.0f, static_cast<float>(WORTH_TOP - worth)));
+        PointAnswer const answer = RandomAnswer(generator);
+        bool const takes = TakeableAtRise(answer, worth);
+        bad += takes != (answer.inView && answer.reaching > 0 && answer.weight <= RiseLine(worth));
+        bad += !near(worth) || RiseLine(more) < RiseLine(worth);
+        bad += takes && !TakeableAtRise(answer, more);
+        // RisesAt: clear in view at once, else within the line after the wait only
+        bad += RisesAt(answer, false, worth) != (answer.inView && answer.clear);
+        bad += RisesAt(answer, true, worth) != (answer.inView && (answer.clear || takes));
+    }
+    ReportAw55("rise-line: takeable exactly within W sqrt(0.5 - RESERVE), growing with W", INVARIANT_CASES, bad, seed);
+
+    // The rule of the dead: a rise after the wait (reached_one, reached_holds) only at the point and within the line
+    // at the facts' worth; the word by ClosedRise alone; the same facts at a higher worth rise too (the worth is the
+    // line's only input; the lines before 7 do not read it)
+    bad = 0;
+    int reached = 0;
+    int holds = 0;
+    int draws = 0;
+    while (reached < INVARIANT_CASES && draws < 400 * INVARIANT_CASES)
+    {
+        ++draws;
+        DeadFacts facts = RandomDeadFacts(generator);
+        TowardRise(facts, generator);
+        facts.worth =
+            static_cast<double>(generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP)));
+        // Half the draws past the wait at the point, where line 8's rise is decided
+        if (generator.Next() % 2)
+        {
+            facts.unclearSeconds = UNCLEAR_WAIT_SECONDS + generator.Next() % UNCLEAR_WAIT_SECONDS;
+            facts.atBest = true;
+        }
+        DeadStep const step = NextOfDead(facts);
+        if (step.act != DeadAct::Rise ||
+            (step.reason != DeadReason::ReachedOne && step.reason != DeadReason::ReachedHolds))
+            continue;
+        ++reached;
+        holds += step.reason == DeadReason::ReachedHolds;
+        bad += !(facts.atBest && facts.best.found && RisesAt(facts.best.answer, true, facts.worth));
+        bad += (step.reason == DeadReason::ReachedHolds) != ClosedRise(facts);
+        DeadFacts higher = facts;
+        higher.worth = WORTH_TOP;
+        bad += NextOfDead(higher).act != DeadAct::Rise;
+    }
+    std::printf("AW55 reading: rise-dead %d draws, %d rises after the wait, %d reached_holds\n", draws, reached, holds);
+    Check(holds > 0 && holds < reached, "AW55 rise-dead: the draws rise on open and closed ways");
+    ReportAw55("rise-dead: a rise after the wait within the line, the word by the way, a higher worth rises too",
+               reached, bad, seed);
+}
+
+// The row at the death's place (§3.5) and the leave at the third (AW.36); AW.24 rule 1 unchanged
+void TestAw55Row()
+{
+    // AW49's reading: the rise lies about 31 yd from the corpse. A next death 10 yd from the last one and 35 yd from
+    // the rise is in the row; one 35 yd from the last death and 10 yd from the rise beyond 40 yd of it is not
+    RowDeath near;
+    near.rose = true;
+    near.sinceRiseSeconds = 60;
+    near.sameMap = true;
+    near.deathYards = 10.0f;
+    RowDeath far = near;
+    far.deathYards = ROW_YARDS + 1.0f;
+    RowDeath unplaced = near;
+    unplaced.sameMap = false;  // a bot risen without a death since the login (dead at login): no place
+    Check(RowAfterDeath(1, near) == 2 && RowAfterDeath(2, near) == 3 && RowAfterDeath(2, far) == 1 &&
+              RowAfterDeath(1, unplaced) == 1,
+          "AW55 row: anchored at the last death's place; no place, no row");
+    LeaveFacts third;
+    third.ground = Ground::Passable;
+    third.deathsInRow = 3;
+    LeaveFacts second = third;
+    second.deathsInRow = 2;
+    LeaveFacts deadly = second;
+    deadly.ground = Ground::Deadly;
+    deadly.deathsInRow = 1;
+    Check(LEAVE_ROW_AT == 3 && LeaveAtRise(third) == LeaveCause::Row && LeaveAtRise(second) == LeaveCause::Stay &&
+              LeaveAtRise(deadly) == LeaveCause::Ground,
+          "AW55 leave: the third death in a row leaves, the second stays; deadly ground leaves at once (rule 1)");
+
+    // Over a bot's deaths at places drawn near each other: the row is the oracle's run of deaths each within the limits
+    // of the death before, and a bot leaves at its rise exactly when its run reaches three (out of deadly ground)
+    std::uint32_t const seed = SEED ^ 0x55a2;
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    int deaths = 0;
+    int thirds = 0;
+    while (deaths < INVARIANT_CASES)
+    {
+        std::uint32_t row = 0;
+        std::uint32_t run = 0;
+        bool rose = false;
+        std::uint32_t roseAt = 0;
+        bool placed = false;
+        float deathX = 0.0f;
+        float deathY = 0.0f;
+        float x = generator.Range(-50.0f, 50.0f);
+        float y = generator.Range(-50.0f, 50.0f);
+        std::uint32_t now = 0;
+        for (int death = 0; death < 8; ++death)
+        {
+            // The rise about 31 yd from the corpse, then a walk; the next death some seconds later, somewhere near
+            now += 1 + generator.Next() % 400;
+            x += generator.Range(-45.0f, 45.0f);
+            y += generator.Range(-45.0f, 45.0f);
+            RowDeath edge;
+            edge.rose = rose;
+            edge.sinceRiseSeconds = now - roseAt;
+            edge.sameMap = placed;
+            edge.deathYards = PlanarDistance(deathX, deathY, x, y);
+            row = RowAfterDeath(row, edge);
+            bool const inRun = rose && now - roseAt < ROW_SECONDS && placed &&
+                               (x - deathX) * (x - deathX) + (y - deathY) * (y - deathY) <= ROW_YARDS * ROW_YARDS;
+            run = inRun ? run + 1 : 1;
+            bad += row != run;
+            placed = true;
+            deathX = x;
+            deathY = y;
+            ++deaths;
+            row = RowAtRise(row);
+            rose = true;
+            now += 1 + generator.Next() % 60;
+            roseAt = now;
+            LeaveFacts leave;
+            leave.ground = generator.Next() % 3 == 0 ? Ground::Quiet : Ground::Passable;
+            leave.deathsInRow = row;
+            bool const leaves = LeaveAtRise(leave) == LeaveCause::Row;
+            bad += leaves != (run >= 3);
+            thirds += leaves;
+        }
+    }
+    std::printf("AW55 reading: row-third %d deaths, %d leaves at the third or later\n", deaths, thirds);
+    Check(thirds > 0, "AW55 row-third: the draws reach a third death in a row");
+    ReportAw55("row-third: the row runs from the last death's place; the leave exactly at the third", deaths, bad,
+               seed);
+}
+
+// The careful stretch (§3.9 part 5) fed from the store as Awareness::CareStretch feeds it: it holds exactly where and
+// when a next death would count in the row, and every state after a rise leaves it by time or by yards
+void TestAw55Care()
+{
+    std::uint32_t const seed = SEED ^ 0x55a3;
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    int asks = 0;
+    int inside = 0;
+    while (asks < INVARIANT_CASES)
+    {
+        // The store's fields: the rise, the row, the last death's place (none while the bot was dead at login)
+        std::uint32_t row = 0;
+        bool rose = false;
+        std::uint32_t roseAt = 0;
+        bool placed = false;
+        std::uint32_t deathMap = 0;
+        float deathX = 0.0f;
+        std::uint32_t now = 0;
+        bool dead = generator.Next() % 4 == 0;
+        for (int step = 0; step < 40; ++step)
+        {
+            now += generator.Next() % 120;
+            std::uint32_t const map = generator.Next() % 10 == 0 ? 1 : 0;
+            float const x = generator.Range(-80.0f, 80.0f);
+            std::uint32_t const draw = generator.Next() % 6;
+            if (dead)
+            {
+                row = RowAtRise(row);
+                rose = true;
+                roseAt = now;
+                dead = false;
+                continue;
+            }
+            if (draw == 0)
+            {
+                RowDeath death;
+                death.rose = rose;
+                death.sinceRiseSeconds = now - roseAt;
+                death.sameMap = placed && deathMap == map;
+                death.deathYards = std::fabs(x - deathX);
+                row = RowAfterDeath(row, death);
+                placed = true;
+                deathMap = map;
+                deathX = x;
+                dead = true;
+                continue;
+            }
+            // A target's choice here and now: careful exactly when a death here would count in the row
+            CareFacts care;
+            care.rose = rose;
+            care.sinceRiseSeconds = rose ? now - roseAt : 0;
+            care.sameMap = placed && deathMap == map;
+            care.deathYards = std::fabs(x - deathX);
+            RowDeath here;
+            here.rose = care.rose;
+            here.sinceRiseSeconds = care.sinceRiseSeconds;
+            here.sameMap = care.sameMap;
+            here.deathYards = care.deathYards;
+            bool const careful = InCareStretch(care);
+            bad += careful != (RowAfterDeath(std::max<std::uint32_t>(row, 1), here) > 1);
+            // The exit: past ROW_SECONDS, or ROW_YARDS from the death's place, or on another map, never careful
+            bad += careful && (care.sinceRiseSeconds >= ROW_SECONDS || care.deathYards > ROW_YARDS || !care.sameMap);
+            CareFacts later = care;
+            later.sinceRiseSeconds = care.sinceRiseSeconds + ROW_SECONDS;
+            bad += InCareStretch(later);
+            inside += careful;
+            ++asks;
+        }
+    }
+    std::printf("AW55 reading: care %d asks, %d inside the stretch\n", asks, inside);
+    Check(inside > 0 && inside < asks, "AW55 care: the draws ask inside and outside the stretch");
+    ReportAw55("care: careful exactly where a next death would count in the row; it ends by time or yards", asks, bad,
+               seed);
 }
 
 int main(int argc, char** argv)
@@ -9785,6 +10099,9 @@ int main(int argc, char** argv)
     TestLeave();
     TestLeaveStep();
     TestLeaveWalk();
+    TestAw55RiseLine();
+    TestAw55Row();
+    TestAw55Care();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

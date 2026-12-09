@@ -150,6 +150,12 @@ struct Store
     float roseY = 0.0f;
     std::uint32_t row = 0;
     std::uint32_t died = 0;
+    // AW55: the last death's place outside a battleground (OnDeath), kept over the rise: the row's anchor and the
+    // careful stretch's (CareStretch). Reset by a new login only, never saved (AW.1: no memory of places)
+    bool deathPlaced = false;
+    std::uint32_t deathMap = 0;
+    float deathX = 0.0f;
+    float deathY = 0.0f;
     // AW7: created by the first FindSafePoint
     std::unique_ptr<WalkCache> walks;
     // AW8: the return from death under way
@@ -221,8 +227,14 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // `target` (AwarenessRules::JudgeTarget, INTERFACE.md §3.8): whether the bot takes the unit of this guid, on a picture
 // at most FRESH_IN_FIGHT_MS old with the engine's joiners on that same picture (JoinersIn: none for a player or a
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
-// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick
+// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
+// AW55: in the careful stretch after a death (CareStretch) the judgement is careful
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
+
+// AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch after a death now (AwarenessRules::InCareStretch
+// of the store's rise and last death's place, at the bot's place): `target`'s careful mode for the pick and the single
+// judgement alike. O(1): store fields and one distance; false without a store or out of the world
+bool CareStretch(PlayerbotAI* botAI);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
@@ -243,6 +255,7 @@ struct TargetOffer
 struct TargetPick
 {
     AwarenessRules::PickAnswer answer;
+    bool careful = false;  // AW55: judged in the careful stretch (CareStretch)
     bool rowDue = false;
     std::uint32_t smallest = 0;
     AwarenessRules::TargetReason smallestReason = AwarenessRules::TargetReason::Unknown;

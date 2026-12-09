@@ -868,7 +868,14 @@ std::vector<std::string_view> Words(std::string_view text)
     return words;
 }
 
-std::string AnswerText(Player* bot, AwarenessRules::PointAnswer const& answer)
+// The bot's learned worth (Self::worth); its start before the store exists
+double WorthNow(PlayerbotAI* botAI)
+{
+    return botAI && botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
+}
+
+// AW55: `takeable` is the rise's one line at the bot's worth (AwarenessRules::TakeableAtRise)
+std::string AnswerText(Player* bot, AwarenessRules::PointAnswer const& answer, double worth)
 {
     std::string name = "none";
     if (answer.nearest)
@@ -881,7 +888,8 @@ std::string AnswerText(Player* bot, AwarenessRules::PointAnswer const& answer)
         "{} reaching {} nearest {} clearance {:.1f} top d{:+} {} {} {} weight {:.3f} support {:.3f}",
         answer.clear ? "clear" : "reached", answer.reaching, name, answer.clearance, int(answer.topLevelDiff),
         AwarenessRules::Word(answer.topRank), answer.inView ? "inview" : "outview",
-        AwarenessRules::Takeable(answer) ? "takeable" : "untakeable", Figure(answer.weight), Figure(answer.support));
+        AwarenessRules::TakeableAtRise(answer, worth) ? "takeable" : "untakeable", Figure(answer.weight),
+        Figure(answer.support));
 }
 
 // The reply of `aw judge` and `aw safe`: the line, and with expect= the test's verdict line
@@ -960,7 +968,8 @@ AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targe
     {
         // The joiners on this same picture: JoinersOf would Look again, and a rebuild between would renumber the slots
         std::int16_t const slot = AwarenessRules::SlotOf(picture, targetGuid);
-        answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, JoinersIn(bot, picture, slot));
+        answer = AwarenessRules::JudgeTarget(picture, AwarenessRules::THE_BOT, slot, JoinersIn(bot, picture, slot),
+                                             CareStretch(botAI));
     }
     if (pmo)
         pmo->finish();
@@ -1001,8 +1010,9 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
                      : AwarenessRules::SafePoint{};
     };
     AwarenessRules::WaitClock const before = waits ? store.waitClock : AwarenessRules::WaitClock{};
-    // AW55 sets the careful mode
-    pick.answer = AwarenessRules::PickTarget(picture, candidates.data(), count, false, before,
+    // AW55: careful in the stretch after a death (CareStretch), for every caller
+    pick.careful = CareStretch(botAI);
+    pick.answer = AwarenessRules::PickTarget(picture, candidates.data(), count, pick.careful, before,
                                              static_cast<std::int64_t>(time(nullptr)), clearPoint);
 
     for (std::size_t i = 0; i < pick.answer.judged; ++i)
@@ -1093,11 +1103,21 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     return hold.act;
 }
 
-std::uint32_t WorthHundredths(PlayerbotAI* botAI)
+std::uint32_t WorthHundredths(PlayerbotAI* botAI) { return static_cast<std::uint32_t>(WorthNow(botAI) * 100.0 + 0.5); }
+
+bool CareStretch(PlayerbotAI* botAI)
 {
-    double const worth =
-        botAI && botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
-    return static_cast<std::uint32_t>(worth * 100.0 + 0.5);
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!store || !bot || !bot->IsInWorld())
+        return false;
+    AwarenessRules::CareFacts facts;
+    facts.rose = store->rose;
+    facts.sinceRiseSeconds = store->rose ? getMSTimeDiff(store->roseMs, getMSTime()) / 1000 : 0;
+    facts.sameMap = store->deathPlaced && store->deathMap == bot->GetMapId();
+    facts.deathYards =
+        AwarenessRules::PlanarDistance(store->deathX, store->deathY, bot->GetPositionX(), bot->GetPositionY());
+    return AwarenessRules::InCareStretch(facts);
 }
 
 AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius)
@@ -1273,11 +1293,12 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
     else
     {
         AwarenessRules::TargetAnswer const answer = JudgeTarget(botAI, guid);
-        text = Acore::StringFormat("{} reason {} ours {:.3f} weight {:.3f} joins {}{} worth {:.2f}",
-                                   AwarenessRules::Word(answer), AwarenessRules::Word(answer.reason),
-                                   Figure(answer.ours), Figure(answer.weight), answer.joins.size,
-                                   SlotsText(answer.joins), WorthHundredths(botAI) / 100.0f);
-        got = {AwarenessRules::Word(answer), AwarenessRules::Word(answer.reason)};
+        bool const careful = CareStretch(botAI);
+        text = Acore::StringFormat(
+            "{} reason {} ours {:.3f} weight {:.3f} joins {}{} worth {:.2f} {}", AwarenessRules::Word(answer),
+            AwarenessRules::Word(answer.reason), Figure(answer.ours), Figure(answer.weight), answer.joins.size,
+            SlotsText(answer.joins), WorthHundredths(botAI) / 100.0f, careful ? "careful" : "plain");
+        got = {AwarenessRules::Word(answer), AwarenessRules::Word(answer.reason), careful ? "careful" : "plain"};
         if (!answer.joins.size)
             got.push_back("joins0");
     }
@@ -1355,14 +1376,15 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     Store const& store = *botAI->awareness;
     for (std::string const& line : Listing(bot, store))
         LOG_INFO("playerbots", "{}", line);
-    std::string const line =
-        Acore::StringFormat("AW judge {}: {}point {:.1f} {:.1f} {:.1f}, {:.1f} yd from the bot: {} | built {} ms ago",
-                            bot->GetName(), said, point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(),
-                            AwarenessRules::PlanarDistance(bot->GetPositionX(), bot->GetPositionY(),
-                                                           point.GetPositionX(), point.GetPositionY()),
-                            AnswerText(bot, answer), getMSTimeDiff(store.picture.builtMs, getMSTime()));
-    std::vector<std::string_view> got = {answer.clear ? "clear" : "reached", answer.inView ? "inview" : "outview",
-                                         AwarenessRules::Takeable(answer) ? "takeable" : "untakeable"};
+    std::string const line = Acore::StringFormat(
+        "AW judge {}: {}point {:.1f} {:.1f} {:.1f}, {:.1f} yd from the bot: {} | built {} ms ago", bot->GetName(), said,
+        point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(),
+        AwarenessRules::PlanarDistance(bot->GetPositionX(), bot->GetPositionY(), point.GetPositionX(),
+                                       point.GetPositionY()),
+        AnswerText(bot, answer, WorthNow(botAI)), getMSTimeDiff(store.picture.builtMs, getMSTime()));
+    std::vector<std::string_view> got = {
+        answer.clear ? "clear" : "reached", answer.inView ? "inview" : "outview",
+        AwarenessRules::TakeableAtRise(answer, WorthNow(botAI)) ? "takeable" : "untakeable"};
     // supported: the allies standing by outweigh the units reaching the point; unsupported: none stands by
     if (answer.support > answer.weight)
         got.push_back("supported");
@@ -1405,7 +1427,7 @@ bool HandleSafeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
         place = Acore::StringFormat(
             "found #{} at {:.1f} {:.1f} {:.1f}, {:.1f} yd from the centre: {}", safe.index, safe.x, safe.y, safe.z,
             AwarenessRules::PlanarDistance(centre.GetPositionX(), centre.GetPositionY(), safe.x, safe.y),
-            AnswerText(bot, safe.answer));
+            AnswerText(bot, safe.answer, WorthNow(botAI)));
     std::string const line =
         Acore::StringFormat("AW safe {}: radius {:.1f} centre {:.1f} {:.1f} {:.1f}: {} | unseen {} tests {} | {} us",
                             bot->GetName(), *radius, centre.GetPositionX(), centre.GetPositionY(),
@@ -2306,7 +2328,8 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         // AW50, Addendum 3: the wait as the clock stands before this look
         bool const afterWait = memo.unclearStartMs &&
                                getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 >= AwarenessRules::UNCLEAR_WAIT_SECONDS;
-        bool const closedRise = AwarenessRules::ClosedRise(facts);
+        // AW55: the rise's one line reads the bot's own worth (AW.41), on every way
+        facts.worth = WorthNow(botAI);
         // AW50: line 8 looks from the corpse once a death; the bot keeps that it looked, not what it saw
         memo.lookedAround = AwarenessRules::LooksAround(memo.lookedAround, searched, facts.corpseYards);
         facts.lookedAround = memo.lookedAround;
@@ -2314,10 +2337,10 @@ DeadMemo const& NextOfDead(PlayerbotAI* botAI, Corpse const* corpse)
         // replaces it only as MovesOn allows. Addendum 3: the clock reads that point, the one lines 7 and 8 read
         if (memo.point.found)
             memo.point.answer = JudgePoint(botAI, Position(memo.point.x, memo.point.y, memo.point.z));
-        memo.point = AwarenessRules::KeepPoint(memo.point, memo.pointMs, searched, nowMs, afterWait, closedRise);
+        memo.point = AwarenessRules::KeepPoint(memo.point, memo.pointMs, searched, nowMs, afterWait, facts.worth);
         memo.unclearStartMs = AwarenessRules::UnclearStart(memo.unclearStartMs, memo.point, nowMs);
         facts.unclearSeconds = memo.unclearStartMs ? getMSTimeDiff(memo.unclearStartMs, nowMs) / 1000 : 0;
-        facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, closedRise);
+        facts.winnerRises = AwarenessRules::WinnerRises(searched, afterWait, facts.worth);
         facts.best = memo.point;
         facts.atBest = AwarenessRules::AtBest(facts.best, bot->GetPositionX(), bot->GetPositionY());
     }
@@ -2592,17 +2615,22 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     Store& store = OwnStore(botAI);
     std::uint32_t const nowMs = getMSTime();
     EndWait(store, AwarenessRules::ClockEvent::Death);
-    // AW9: the row of deaths (INTERFACE.md §3.5) against the last rise, and the death's stamp (the return's key),
-    // whether or not the DeathScene row is wanted. A battleground's death is not of the row
+    // AW9: the row of deaths (INTERFACE.md §3.5) against the last rise and (AW55) the last death's place, and the
+    // death's stamp (the return's key), whether or not the DeathScene row is wanted. A battleground's death is not of
+    // the row and leaves the place as it was
     if (!bot->InBattleground())
     {
         AwarenessRules::RowDeath death;
         death.rose = store.rose;
         death.sinceRiseSeconds = store.rose ? getMSTimeDiff(store.roseMs, nowMs) / 1000 : 0;
-        death.sameMap = store.roseMap == bot->GetMapId();
-        death.riseYards =
-            AwarenessRules::PlanarDistance(store.roseX, store.roseY, bot->GetPositionX(), bot->GetPositionY());
+        death.sameMap = store.deathPlaced && store.deathMap == bot->GetMapId();
+        death.deathYards =
+            AwarenessRules::PlanarDistance(store.deathX, store.deathY, bot->GetPositionX(), bot->GetPositionY());
         store.row = AwarenessRules::RowAfterDeath(store.row, death);
+        store.deathPlaced = true;
+        store.deathMap = bot->GetMapId();
+        store.deathX = bot->GetPositionX();
+        store.deathY = bot->GetPositionY();
     }
     store.died = std::max<std::uint32_t>(static_cast<std::uint32_t>(time(nullptr)), 1);
     store.leaveDue = false;
@@ -3236,7 +3264,9 @@ void JudgeTripWay(PlayerbotAI* botAI)
 bool LeaveDue(PlayerbotAI* botAI)
 {
     Store const* const store = botAI->awareness.get();
-    return store && (store->leaveDue || store->leaving.active) && botAI->GetBot() && botAI->GetBot()->IsAlive();
+    // AW55: a test's `leavehold` row holds the judgement (not a leaving under way) until the fixture has placed the bot
+    bool const judged = store && store->leaveDue && TestConstraints::LeaveJudged(botAI->testConstraints);
+    return store && (judged || store->leaving.active) && botAI->GetBot() && botAI->GetBot()->IsAlive();
 }
 
 bool LeaveWalks(PlayerbotAI* botAI)

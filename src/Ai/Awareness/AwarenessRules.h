@@ -882,7 +882,6 @@ struct StrengthTable
     // far side of its disc
     float helpYards = 30.0f;
     std::array<bool, static_cast<std::size_t>(Kind::Count)> standsBy{false, true, false, false, false};  // group only
-    std::uint32_t takeable = 1000;  // the most a risen bot takes at a point
 };
 constexpr StrengthTable STRENGTH{};
 
@@ -1224,13 +1223,6 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y)
     answer.inView =
         PlanarDistance(picture.self.x, picture.self.y, x, y) + unseenReach + POINT_MARGIN_YARDS <= viewYards;
     return answer;
-}
-
-// In view, at least one unit reaches the point and their weight is at most what a risen bot takes (§3.8): one
-// ordinary creature of the bot's level or below, two five levels below, never an elite of its level
-constexpr bool Takeable(PointAnswer const& answer)
-{
-    return answer.inView && answer.reaching > 0 && answer.weight <= STRENGTH.takeable;
 }
 
 // Why `target` leaves a target
@@ -1722,6 +1714,7 @@ struct DeadFacts
     // facts describe for the bot as that revive leaves it (sick, or at half health where the resurrection is granted)
     Ground corpseGround = Ground::Quiet;
     Ground graveGround = Ground::Quiet;
+    double worth = WORTH_START;  // AW55: the bot's own worth (Self::worth), the rise's line (RiseLine)
 };
 
 // The steps: none; the corpse's way; the healer's way; the bound's
@@ -1851,12 +1844,16 @@ constexpr char const* Word(DeadReason reason)
     }
 }
 
-// AW38a: in view, at least one unit reaches the point and their weight does not outweigh the bot as it rises (half
-// health, RISE_HEALTH_PCT): one creature up to three levels above it or two two levels below; never an elite of its
-// level. The closed healer's way's rise after the wait (INTERFACE.md §3.4, line 8)
-inline bool HoldsAtRise(PointAnswer const& answer)
+// AW55 (AW.41, INTERFACE.md §3.9): the rise's one line, for every way and every bot. The bot's own worth W at the
+// health it rises with (RISE_HEALTH_PCT) less the take's RESERVE: W x sqrt(0.5 - 1/3) = 0.41 W (0.82 at the start
+// worth 2.0, 1.02 at 2.5, 0.51 at the floor)
+inline std::uint32_t RiseLine(double worth) { return StrengthKept(worth, 0, RISE_HEALTH_PCT, RESERVE); }
+
+// In view, at least one unit reaches the point and their weight is within the rise's line: what the ghost rises
+// beside after the wait (line 8), on an open or a closed way, a player's bot alike
+inline bool TakeableAtRise(PointAnswer const& answer, double worth)
 {
-    return answer.inView && answer.reaching > 0 && answer.weight <= Strength(STRENGTH.otherPlayer, 0, RISE_HEALTH_PCT);
+    return answer.inView && answer.reaching > 0 && answer.weight <= RiseLine(worth);
 }
 
 // A step of the corpse's way; of the healer's way (a step of the bound has the reason wait_ended); a revive
@@ -1883,8 +1880,9 @@ constexpr bool ChoosesHealer(DeadStep const& step)
     return HealerWay(step.act) && step.reason != DeadReason::WaitEnded && step.reason != DeadReason::NoWay;
 }
 
-// AW38a: a closed healer's way (the corpse lies here and its grave had no healer or lies in deadly ground) rises where
-// the bot holds what reaches the point, not for a player's bot (rule lines 7 and 8; the kept point's MovesOn)
+// AW38a: a closed healer's way (the corpse lies here and its grave had no healer or lies in deadly ground), not for a
+// player's bot. AW55: it no longer changes the rise's test (one line, TakeableAtRise); it names the rise's reason
+// (reached_holds) and closes the way where a walk failed (NoWayLeft)
 constexpr bool ClosedRise(DeadFacts const& facts)
 {
     return facts.corpseHere && (facts.graveWithoutHealer || facts.graveGround == Ground::Deadly) &&
@@ -1892,22 +1890,22 @@ constexpr bool ClosedRise(DeadFacts const& facts)
 }
 
 // AW50, the kept point (INTERFACE.md §3.4, AW50). The ghost may rise at a point now: in view and clear, or after the
-// wait the way's test (Takeable on an open way or for a player's bot, HoldsAtRise on a closed way; ClosedRise)
-inline bool RisesAt(PointAnswer const& answer, bool afterWait, bool closedRise)
+// wait within the rise's line (AW55: TakeableAtRise at the bot's worth, one test for every way)
+inline bool RisesAt(PointAnswer const& answer, bool afterWait, double worth)
 {
     if (!answer.inView)
         return false;
     if (answer.clear)
         return true;
-    return afterWait && (closedRise ? HoldsAtRise(answer) : Takeable(answer));
+    return afterWait && TakeableAtRise(answer, worth);
 }
 
 // AW50, Addendum 3: the fact winnerRises. This look's search found a point the ghost may rise at now (RisesAt on its
 // winner, at the clock as it stood before this look), or stopped for its walkable tests before it found one (a search
 // that ran out of tests does not say no)
-inline bool WinnerRises(SafePoint const& searched, bool afterWait, bool closedRise)
+inline bool WinnerRises(SafePoint const& searched, bool afterWait, double worth)
 {
-    return searched.found ? RisesAt(searched.answer, afterWait, closedRise) : searched.outOfTests;
+    return searched.found ? RisesAt(searched.answer, afterWait, worth) : searched.outOfTests;
 }
 
 // AW50, at the point the point's answer (after AW50e): within ARRIVE_YARDS of its kept point the ghost rises by the
@@ -2038,11 +2036,9 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     // (atBest) the ghost reads the point's answer, not its own place's, and never walks to the point; the reclaim
     // reaches there (line 3 took a failed walk). A clear point it cannot rise at is none (line 8). Addendum 3: off its
     // point the place with room where the ghost stands comes first, whatever the point is
-    bool const closedRise = ClosedRise(facts);
-    bool (*const holds)(PointAnswer const&) = closedRise ? HoldsAtRise : Takeable;
     bool const afterWait = facts.unclearSeconds >= UNCLEAR_WAIT_SECONDS;
     bool const atPoint = facts.atBest && facts.best.found;
-    bool const risesAtPoint = atPoint && facts.reclaimHere && RisesAt(facts.best.answer, afterWait, closedRise);
+    bool const risesAtPoint = atPoint && facts.reclaimHere && RisesAt(facts.best.answer, afterWait, facts.worth);
     if (!atPoint && facts.reclaimHere && facts.own.clear && facts.own.inView && facts.own.clearance >= COMFORT_YARDS)
         return RiseUnlessLeaderDown(facts, DeadReason::Clear);
     if (facts.best.found && facts.best.clear)
@@ -2054,22 +2050,23 @@ inline DeadStep NextOfDead(DeadFacts const& facts)
     }
     // 8. No clear point: look from the corpse, wait at the best, then beside one ordinary creature or the healer. On a
     // closed healer's way (the corpse lies here past line 3; not a player's bot) there is no healer to prefer: the
-    // rise where the bot holds what reaches the point at the health it rises with (AW38a), else the wait there,
-    // looking again. The look from the corpse once a death (AW50): after a look around an unseen candidate counts as
-    // not clear. At the point the point's answer (after AW50e): a point the bot holds at is in view (Takeable,
-    // HoldsAtRise), so at it the ghost rises; it walks only to a point it does not stand at. Addendum 3: while this
-    // look's search found a point to rise at (winnerRises) the wait's step goes on, as only the kept point's hold keeps
-    // the ghost from it, and the hold ends within POINT_HOLD_SECONDS; only then the exits
+    // rise where what reaches the point is within the rise's line (AW55: one line for both ways, TakeableAtRise; the
+    // reason word still tells the ways apart), else the wait there, looking again. The look from the corpse once a
+    // death (AW50): after a look around an unseen candidate counts as not clear. At the point the point's answer
+    // (after AW50e): a point within the line is in view (TakeableAtRise), so at it the ghost rises; it walks only to a
+    // point it does not stand at. Addendum 3: while this look's search found a point to rise at (winnerRises) the
+    // wait's step goes on, as only the kept point's hold keeps the ghost from it, and the hold ends within
+    // POINT_HOLD_SECONDS; only then the exits
     if (facts.best.unseen > 0 && !facts.lookedAround && facts.corpseYards > ARRIVE_YARDS)
         return {DeadAct::WalkCorpse, DeadReason::NoClearPoint};
     DeadStep const waitStep = facts.best.found && !facts.atBest ? DeadStep{DeadAct::WalkPoint, DeadReason::NoClearPoint}
                                                                 : DeadStep{DeadAct::Wait, DeadReason::NoClearPoint};
     if (!afterWait)
         return waitStep;
-    DeadReason const why = closedRise ? DeadReason::ReachedHolds : DeadReason::ReachedOne;
+    DeadReason const why = ClosedRise(facts) ? DeadReason::ReachedHolds : DeadReason::ReachedOne;
     if (risesAtPoint)
         return RiseUnlessLeaderDown(facts, why);
-    if (facts.best.found && holds(facts.best.answer))
+    if (facts.best.found && TakeableAtRise(facts.best.answer, facts.worth))
         return {DeadAct::WalkPoint, why};
     if (facts.winnerRises)
         return waitStep;
@@ -2274,15 +2271,15 @@ inline bool AtBest(SafePoint const& best, float x, float y)
 // was kept POINT_HOLD_SECONDS, the ghost cannot rise at it now and can at the winner (RisesAt; Addendum 3: no room
 // term, the search's order already puts room first). "Away from the creatures" is the search's order
 inline bool MovesOn(SafePoint const& kept, SafePoint const& searched, std::uint32_t keptSeconds, bool afterWait,
-                    bool closedRise)
+                    double worth)
 {
     if (!searched.found)
         return false;
     if (!kept.found)
         return true;
-    if (keptSeconds < POINT_HOLD_SECONDS || RisesAt(kept.answer, afterWait, closedRise))
+    if (keptSeconds < POINT_HOLD_SECONDS || RisesAt(kept.answer, afterWait, worth))
         return false;
-    return RisesAt(searched.answer, afterWait, closedRise);
+    return RisesAt(searched.answer, afterWait, worth);
 }
 
 // The facts' best as the caller fills it: the kept point (`kept`, its answer judged again at this look) or the
@@ -2290,10 +2287,10 @@ inline bool MovesOn(SafePoint const& kept, SafePoint const& searched, std::uint3
 // state; clear only while in view. The memo keeps the result for the death (cleared at a new death: no memory of a
 // place, AW.1)
 inline SafePoint KeepPoint(SafePoint kept, std::uint32_t& keptMs, SafePoint const& searched, std::uint32_t nowMs,
-                           bool afterWait, bool closedRise)
+                           bool afterWait, double worth)
 {
     std::uint32_t const keptSeconds = kept.found ? (nowMs - keptMs) / 1000 : 0;
-    if (MovesOn(kept, searched, keptSeconds, afterWait, closedRise))
+    if (MovesOn(kept, searched, keptSeconds, afterWait, worth))
     {
         kept = searched;
         keptMs = nowMs;
@@ -2341,19 +2338,20 @@ constexpr bool GraveWithoutHealer(bool already, bool atGrave, bool searched, boo
     return already || (atGrave && searched && !healerInRange);
 }
 
-// AW9: deaths in a row (INTERFACE.md §3.5). A death within ROW_SECONDS of the bot's last rise, on its map and within
-// ROW_YARDS of the rise's place is in a row with the one before it; tuning values
+// AW9: deaths in a row (INTERFACE.md §3.5). A death within ROW_SECONDS of the bot's last rise, on the map and within
+// ROW_YARDS of the last death's place (AW55) is in a row with the one before it; tuning values
 constexpr std::uint32_t ROW_SECONDS = 300;
 constexpr float ROW_YARDS = 40.0f;
 
-// A death against the bot's last rise: whether it rose since the login, the seconds since that rise, the same map,
-// the planar yards from its place
+// A death against the bot's last rise and its last death (AW55: the row is anchored at the death's place, not the
+// rise's, which lies about 31 yd from the corpse): whether it rose since the login, the seconds since that rise, the
+// last death's map (false where no death since the login has a place), the planar yards from that death's place
 struct RowDeath
 {
     bool rose = false;
     std::uint32_t sinceRiseSeconds = 0;
     bool sameMap = false;
-    float riseYards = 0.0f;
+    float deathYards = 0.0f;
 };
 
 // The count after this death: one more inside the three limits, else 1. Nothing else is input: a kill, experience, a
@@ -2361,7 +2359,7 @@ struct RowDeath
 constexpr std::uint32_t RowAfterDeath(std::uint32_t row, RowDeath const& death)
 {
     bool const inRow =
-        death.rose && death.sinceRiseSeconds < ROW_SECONDS && death.sameMap && death.riseYards <= ROW_YARDS;
+        death.rose && death.sinceRiseSeconds < ROW_SECONDS && death.sameMap && death.deathYards <= ROW_YARDS;
     return inRow ? row + 1 : 1;
 }
 
@@ -2420,9 +2418,9 @@ constexpr RecoverAct RecoverStep(RecoverFacts const& facts)
     return facts.own.clear ? RecoverAct::Rest : RecoverAct::Move;
 }
 
-// AW38b: the leaving (INTERFACE.md §3.6, Phase K). A risen bot leaves at LEAVE_ROW_AT deaths in a row (AW.24's number)
-// or where it stands in ground it cannot survive
-constexpr std::uint32_t LEAVE_ROW_AT = 2;
+// AW38b: the leaving (INTERFACE.md §3.6, Phase K). A risen bot leaves at LEAVE_ROW_AT deaths in a row (AW.24's number;
+// AW55, AW.36: the third, the careful stretch after the first two) or where it stands in ground it cannot survive
+constexpr std::uint32_t LEAVE_ROW_AT = 3;
 
 // The facts of the judgement, asked once per rise on the bot's first tick alive (the core casts the sickness after its
 // resurrect hook, so the rise hook cannot read it): the ground where the bot stands judged for it as it is (healthy, or
@@ -2519,10 +2517,16 @@ inline bool IsLeaveWalk(bool walkBegun, std::uint32_t placeMap, float placeX, fl
     return walkBegun && placeMap == tripMap && PlanarDistance(placeX, placeY, tripX, tripY) <= LEAVE_TRIP_YARDS;
 }
 
+// AW55 (AW46's cause A): the walk's place is reached within the follower's reached distance at a route's end
+// (GoTo::ARRIVED_YARDS; ReviveFromCorpseAction.cpp asserts the two agree)
+constexpr float LEAVE_ARRIVED_YARDS = 10.0f;
+
 // The facts of one step, asked each tick of the leaving: the ground where the bot stands (judged for it healthy), the
-// rise's age and distance, the hearthstone (hearthReady: the stone, no cooldown, no fight, no cast, its bind point's
-// ground not deadly for the bot) and its begun casts, the recovery (Recovering), the walk's place and whether the walk
-// ended without letting go, the wait's seconds; a player who takes the bot or a battleground ends the leaving
+// rise's age and distance, the hearthstone (hearthReady: the stone, no cooldown, no fight, its bind point's ground
+// not deadly for the bot) and its begun casts, whether a try now would meet the global cooldown or another cast
+// (castBlocked, AW55: the core would refuse it), the recovery (Recovering), the walk's place, whether the walk ended
+// without letting go and whether it ended at its place (walkArrived, within LEAVE_ARRIVED_YARDS), the wait's seconds;
+// a player who takes the bot or a battleground ends the leaving
 struct LeaveStepFacts
 {
     Ground ground = Ground::Quiet;
@@ -2530,21 +2534,26 @@ struct LeaveStepFacts
     float riseYards = 0.0f;  // planar, from where the bot rose
     bool otherMap = false;
     bool hearthReady = false;
+    bool castBlocked = false;
     std::uint32_t hearthCasts = 0;
     bool recovering = false;
     bool placeKnown = false;
     bool walkFailed = false;
+    bool walkArrived = false;
     std::uint32_t waitSeconds = 0;
     bool taken = false;  // a player's bot now, or in a battleground
 };
 
+// Hold (AW55, AW46's cause B): the stone is due but a try now would only be refused; the tick is held and no try is
+// counted, until the cooldown or the cast ends
 enum class LeaveAct : std::uint8_t
 {
     Done,
     Hearth,
     Yield,
     Walk,
-    Wait
+    Wait,
+    Hold
 };
 
 // Why a leaving lets go (the `done` row's reason): quiet and away in ground it survives, the bound and the wait's end
@@ -2596,27 +2605,31 @@ constexpr char const* LeaveActWord(LeaveAct act)
             return "walk";
         case LeaveAct::Wait:
             return "wait";
+        case LeaveAct::Hold:
+            return "hold";
         default:
             return "done";
     }
 }
 
-// The first line that matches (INTERFACE.md §3.6): let go where the ground is quiet, or away from the rise in ground
-// the bot survives; the bound; the hearthstone out of deadly ground; the recovery first (recover moves the bot to a
-// clear point); the walk to the known place (a trip with the goal word leave; while it is held the caller yields to
-// it, its end comes back here); else the bounded wait at a clear point
+// The first line that matches (INTERFACE.md §3.6): let go where the ground is quiet, or away from the rise (or at the
+// walk's place, AW55) in ground the bot survives; the bound; the hearthstone out of deadly ground, held while a try
+// would only be refused; the recovery first (recover moves the bot to a clear point); the walk to the known place (a
+// trip with the goal word leave; while it is held the caller yields to it, its end comes back here); else the bounded
+// wait at a clear point
 constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
 {
     if (facts.taken)
         return {LeaveAct::Done, LeaveEnd::Taken};
     if (facts.ground == Ground::Quiet)
         return {LeaveAct::Done, LeaveEnd::Quiet};
-    if (facts.ground != Ground::Deadly && (facts.otherMap || facts.riseYards >= LEAVE_AWAY_YARDS))
+    if (facts.ground != Ground::Deadly &&
+        (facts.otherMap || facts.riseYards >= LEAVE_AWAY_YARDS || (facts.walkFailed && facts.walkArrived)))
         return {LeaveAct::Done, LeaveEnd::Away};
     if (facts.sinceRiseSeconds >= LEAVE_BOUND_SECONDS)
         return {LeaveAct::Done, LeaveEnd::Bound};
     if (facts.ground == Ground::Deadly && facts.hearthReady && facts.hearthCasts < LEAVE_HEARTH_TRIES)
-        return {LeaveAct::Hearth, LeaveEnd::None};
+        return {facts.castBlocked ? LeaveAct::Hold : LeaveAct::Hearth, LeaveEnd::None};
     if (facts.recovering)
         return {LeaveAct::Yield, LeaveEnd::None};
     if (facts.placeKnown && !facts.walkFailed)

@@ -7,6 +7,7 @@
 #include "ReviveFromCorpseAction.h"
 
 #include "Awareness.h"
+#include "BotEvents.h"
 #include "CellImpl.h"
 #include "CheckMountStateAction.h"
 #include "Corpse.h"
@@ -14,6 +15,7 @@
 #include "Event.h"
 #include "EventLog.h"
 #include "GameGraveyard.h"
+#include "GoToRules.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "MapMgr.h"
@@ -24,6 +26,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "ServerFacade.h"
+#include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "TestConstraints.h"
 #include "Upkeep.h"
@@ -762,6 +765,39 @@ namespace
 {
 // The hearthstone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
 constexpr uint32 LEAVE_HEARTH_SPELL = 8690;
+static_assert(AwarenessRules::LEAVE_ARRIVED_YARDS == GoTo::ARRIVED_YARDS, "the leave walk's arrival is the follower's");
+
+// AW55 (AW46's cause B): a try of the stone now would only be refused: another cast runs, or the global cooldown the
+// stone's own start category shares (the core's SPELL_FAILED_NOT_READY; a druid's Rejuvenation just cast)
+bool HearthCastBlocked(Player* bot)
+{
+    if (bot->IsNonMeleeSpellCast(false))
+        return true;
+    SpellInfo const* const stone = sSpellMgr->GetSpellInfo(LEAVE_HEARTH_SPELL);
+    return stone && stone->StartRecoveryCategory && bot->GetGlobalCooldownMgr().HasGlobalCooldown(stone);
+}
+
+// AW55 (AW46's cause B, unknown why the step ran twice in one millisecond): one line per try or hold of the stone, with
+// the scheduler's view of this update: a chain pass (the action ran in this same millisecond before) or a wake, the
+// last check's cause and events, the stone's global cooldown left and whether another cast runs
+void LogHearthTry(PlayerbotAI* botAI, Player* bot, Action const* self, char const* what, uint32 tries)
+{
+    uint32 const nowMs = getMSTime();
+    Action* const last = botAI->LastRan();
+    bool const chain = last == self && botAI->LastRanMs() == nowMs;
+    SpellInfo const* const stone = sSpellMgr->GetSpellInfo(LEAVE_HEARTH_SPELL);
+    uint32 const gcdMs =
+        stone && stone->StartRecoveryCategory ? bot->GetGlobalCooldownMgr().GetGlobalCooldown(stone) : 0;
+    LOG_INFO("playerbots",
+             "AW leave stone {}: {} at {} ms, {} (last ran {} at {} ms), check by {}{}, gcd {} ms left {}, casting {}, "
+             "tries {}",
+             bot->GetName(), what, nowMs, chain ? "chain pass" : "wake", last ? last->getName() : std::string("none"),
+             botAI->LastRanMs(), BotEvents::CauseName(botAI->LastCause()),
+             botAI->LastCause() == BotEvents::Cause::Event ? " (" + BotEvents::Names(botAI->LastWokenBy()) + ")"
+                                                           : std::string(),
+             gcdMs, stone && bot->GetGlobalCooldownMgr().HasGlobalCooldown(stone) ? "on" : "off",
+             bot->IsNonMeleeSpellCast(false) ? "yes" : "no", tries);
+}
 }  // namespace
 
 bool LeaveDangerAction::Step()
@@ -781,18 +817,22 @@ bool LeaveDangerAction::Step()
     facts.otherMap = bot->GetMapId() != store->roseMap;
     facts.riseYards =
         AwarenessRules::PlanarDistance(store->roseX, store->roseY, bot->GetPositionX(), bot->GetPositionY());
-    facts.hearthReady =
-        TestConstraints::HearthAllowed(botAI->testConstraints) &&
-        bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) && !bot->HasSpellCooldown(LEAVE_HEARTH_SPELL) &&
-        !bot->IsInCombat() && !bot->IsNonMeleeSpellCast(false) &&
-        Awareness::GroundAt(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ, level, side) !=
-            DangerRules::Ground::Deadly;
+    facts.hearthReady = TestConstraints::HearthAllowed(botAI->testConstraints) &&
+                        bot->HasItemCount(StartingHistory::ITEM_HEARTHSTONE, 1, false) &&
+                        !bot->HasSpellCooldown(LEAVE_HEARTH_SPELL) && !bot->IsInCombat() &&
+                        Awareness::GroundAt(bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ,
+                                            level, side) != DangerRules::Ground::Deadly;
+    facts.castBlocked = HearthCastBlocked(bot);
     facts.hearthCasts = leaving.hearthTries;
     AwarenessRules::RecoverFacts recover;
     bool const known = Awareness::RecoverFactsOf(botAI, recover);
     facts.recovering = known && AwarenessRules::Recovering(recover);
     facts.placeKnown = leaving.placeFound;
     facts.walkFailed = leaving.walkBegun && botAI->rpgInfo.GetStatus() != RPG_TRAVEL;
+    // AW55 (AW46's cause A): the walk ended at its place, which lies LEAVE_AWAY_YARDS or more from the rise
+    facts.walkArrived = facts.walkFailed && bot->GetMapId() == leaving.placeMap &&
+                        AwarenessRules::PlanarDistance(leaving.placeX, leaving.placeY, bot->GetPositionX(),
+                                                       bot->GetPositionY()) <= AwarenessRules::LEAVE_ARRIVED_YARDS;
     facts.waitSeconds = leaving.waitStartMs ? GetMSTimeDiffToNow(leaving.waitStartMs) / IN_MILLISECONDS : 0;
     facts.taken = botAI->HasGameClientMaster() || bot->InBattleground();
     AwarenessRules::LeaveAnswer const answer = AwarenessRules::LeaveStep(facts);
@@ -819,7 +859,9 @@ bool LeaveDangerAction::Step()
     {
         case AwarenessRules::LeaveAct::Hearth:
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Leave, "hearth", "deadly", since, where);
-            // A try is counted whether the core begins the cast or not, so a refused stone cannot hold the bot
+            LogHearthTry(botAI, bot, this, "try", leaving.hearthTries);
+            // A try is counted whether the core begins the cast or not, so a refused stone cannot hold the bot; one
+            // that would meet the cooldown or another cast is not tried (Hold), so only another refusal counts
             ++leaving.hearthTries;
             // As a player's client does: off the mount and out of a form first (the stone's spell is refused in
             // either, a druid's cat form after a fight among them); only on the ground, in the air it would be a fall
@@ -862,6 +904,10 @@ bool LeaveDangerAction::Step()
             }
             return true;
         }
+        case AwarenessRules::LeaveAct::Hold:
+            // AW55: the stone is due but would be refused now; the tick is held, no try counted, no row
+            LogHearthTry(botAI, bot, this, "hold", leaving.hearthTries);
+            return true;
         default:
             return false;  // Yield: `recover` moves the bot to a clear point and feeds it
     }

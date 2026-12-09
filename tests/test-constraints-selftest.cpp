@@ -368,6 +368,12 @@ bool RowWorks(Row const& row)
         return untouched && !ProfessionErrandsOffered(NOPROFESSION) && !ProfessionErrandsOffered(HOLD | NOPROFESSION) &&
                ProfessionErrandsOffered(0) && ProfessionErrandsOffered(STATES & ~NOPROFESSION) &&
                ProfessionErrandsOffered(HOLD) && (NOPROFESSION & HOLD) == 0 && !EndsStatus(0, NOPROFESSION);
+    // Only leavehold holds the leaving's judgement of a rise (awareness AW55); nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "leavehold")
+        return untouched && !LeaveJudged(LEAVEHOLD) && !LeaveJudged(HOLD | LEAVEHOLD) && LeaveJudged(0) &&
+               LeaveJudged(STATES & ~LEAVEHOLD) && LeaveJudged(HOLD) && (LEAVEHOLD & HOLD) == 0 &&
+               !EndsStatus(0, LEAVEHOLD);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -465,7 +471,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, leavehold",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
