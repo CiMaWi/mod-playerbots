@@ -683,6 +683,20 @@ inline constexpr spec::Table RangedOwnFlee{
 inline constexpr spec::Table RangedAlsoMelee{"fire", spec::Role::Ranged, 1u, Unstealth,
                                              spec::Also(spec::SecondRole(spec::Role::Melee))};
 
+inline constexpr spec::Table RangedTrapWeave{
+    "hunt2", spec::Role::Ranged, 1u, Unstealth,
+    spec::Also(spec::OptionRole(spec::Role::Melee, "trap weave", "immolation trap no cd"))};
+inline constexpr spec::Table MeleeTrapWeave{
+    "surv", spec::Role::Melee, 1u, Unstealth,
+    spec::Also(spec::OptionRole(spec::Role::Melee, "trap weave", "immolation trap no cd"))};
+inline constexpr spec::Table BadTriggers{
+    "bad",
+    spec::Role::Ranged,
+    1u,
+    Unstealth,
+    spec::Also(spec::OptionRole(spec::Role::Melee, "offheal", "no such role trigger")),
+    "no such flee trigger"};
+
 std::string RoleNodeText(spec::TableView const& table)
 {
     static char const* const words[] = {"reach melee", "reach heal", "flee"};
@@ -720,6 +734,12 @@ void TestRoleNodes()
               RangedOwnFlee.View().fleeTrigger == "enemy too close for auto shot" &&
               RangedAlsoMelee.View().fleeTrigger.empty() && FireTable.View().fleeTrigger.empty(),
           "a table carries its own flee trigger into the view; without it the field is empty (the role's)");
+    std::vector<spec::RoleNodeEntry> const weave = spec::RoleNodes(RangedTrapWeave.View());
+    Check(weave.size() == 2 && weave[1].option == "trap weave" && weave[1].trigger == "immolation trap no cd" &&
+              weave[0].trigger.empty() && spec::RoleNodes(FireTable.View())[1].trigger.empty(),
+          "an option role carries its own trigger into the node entry; without one it is empty (the role's)");
+    Check(RoleNodeText(MeleeTrapWeave.View()) == "reach melee",
+          "a melee table with a melee option role still has one reach node");
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");
@@ -736,6 +756,15 @@ void TestRoleNodes()
     Check(catFound.empty() && fireFound.size() == 1 && fireFound[0].kind == "row-option" &&
               fireFound[0].name == "firestarter",
           "row checks list an extra role's unknown option");
+    spec::RowResolvers noTriggers = resolve;
+    noTriggers.hasTrigger = [](std::string_view) { return false; };
+    std::vector<spec::RowFinding> const badFound = spec::RowChecks(BadTriggers.View(), noTriggers);
+    size_t triggerFindings = 0;
+    for (spec::RowFinding const& finding : badFound)
+        triggerFindings += finding.kind == "row-trigger" &&
+                           (finding.name == "no such role trigger" || finding.name == "no such flee trigger");
+    Check(triggerFindings == 2,
+          "row checks list an extra role's and a table's flee trigger that no trigger is registered for");
 }
 
 // Executed relevances back to rows: the row's own value and the follow-up pushes inside its step name it

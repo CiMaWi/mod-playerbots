@@ -320,7 +320,7 @@ void SpecRoleTrigger::Resolve()
 
     entry = nodes[index];
     optionOn = !entry.option.empty() && botAI->HasStrategy(std::string(entry.option), BOT_STATE_COMBAT);
-    inner = botAI->GetAiObjectContext()->GetTrigger(RoleNodeTrigger(found->Table(), entry.node));
+    inner = botAI->GetAiObjectContext()->GetTrigger(RoleNodeTrigger(found->Table(), entry.node, entry.trigger));
 }
 
 bool SpecRoleTrigger::IsActive()
