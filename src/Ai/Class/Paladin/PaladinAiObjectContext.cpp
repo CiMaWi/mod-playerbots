@@ -6,9 +6,10 @@
 
 #include "PaladinAiObjectContext.h"
 #include "GenericPaladinNonCombatStrategy.h"
+#include "GenericPaladinStrategy.h"
 #include "HolyTable.h"
 #include "NamedObjectContext.h"
-#include "OffhealRetPaladinStrategy.h"
+#include "OffhealTable.h"
 #include "PaladinActions.h"
 #include "PaladinBlessingAction.h"
 #include "PaladinBuffStrategies.h"
@@ -103,7 +104,7 @@ private:
     static Strategy* prot(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::ProtectionTable.View()); }
     static Strategy* ret(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::RetributionTable.View()); }
     static Strategy* holy(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::HolyTable.View()); }
-    static Strategy* offheal(PlayerbotAI* botAI) { return new OffhealRetPaladinStrategy(botAI); }
+    static Strategy* offheal(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::OffhealTable.View()); }
 };
 
 class PaladinTriggerFactoryInternal : public NamedObjectContext<Trigger>
