@@ -14,6 +14,9 @@
 // not in the answer, and the plan holds no copy of the game's rule: a quest of a higher minimum level, another race or
 // class or a missing previous quest is taken when the game answers it. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel tests/quest-take-selftest.cpp
+// Questing-3 QT26 (QT.9, QT.13): a quest's worth (Take::Worth) at the weights the goal model gives (NeedFor,
+// CircuitWeightsFor) is one for a bot at 0 copper and at 100 gold; an upgrade at most doubles a quest, money lifts it
+// by a quarter at most, and an orange quest with both stays below a yellow quest of its size.
 
 #include <algorithm>
 #include <array>
@@ -25,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "GoalModel.h"
 #include "QuestCircuit.h"
 #include "QuestTakeRules.h"
 
@@ -42,6 +46,7 @@ constexpr std::uint8_t MAGE = 8;
 constexpr std::uint32_t PRINTED_FAILURES = 20;
 constexpr std::uint32_t QUEST = 100;   // the table's quest
 constexpr std::uint32_t TARGET = 200;  // a breadcrumb target the game answers
+constexpr std::uint32_t WORTH_CASES = 4000;
 
 int passed = 0;
 int failed = 0;
@@ -486,6 +491,119 @@ void GeneratedCases(std::uint32_t seed)
 }
 }  // namespace
 
+// QT26: the copper weight and the need factor of a bot of this level and money, as the goal model makes them (NeedFor,
+// CircuitWeightsFor: the weights it sets on the route and the circuit)
+Goals::Model ModelOf(std::uint8_t level, std::uint32_t money)
+{
+    Snapshot bot;
+    bot.level = level;
+    bot.money = money;
+    Goals::Situation situation;
+    situation.reserveCopper = static_cast<std::uint64_t>(level) * level * 15;
+    return Goals::Prepare(bot, situation);
+}
+
+float CopperWeight(std::uint8_t level, std::uint32_t money)
+{
+    return Goals::CircuitWeightsFor(ModelOf(level, money)).copper;
+}
+
+// QT26: a quest's worth without the bot's purse; an upgrade at most doubles it, money lifts it by a quarter at most;
+// an orange quest with an upgrade and money stays below a yellow quest of its size. A table case, then generated
+// quests (with and without a follow-up and a class bonus) at every level
+void Worths(std::uint32_t seed)
+{
+    constexpr std::uint32_t POOR = 0;
+    constexpr std::uint32_t RICH = 1000000;  // 100 gold
+    constexpr std::uint32_t HUGE_UPGRADE = 10000000;
+    auto const none = [](std::uint32_t) { return 0.0f; };
+    auto const worthOf = [](QuestIndex const& index, QuestRecord const& quest, std::uint8_t level, float copper,
+                            std::uint32_t upgrade, auto const& bonusOf)
+    { return Take::Worth(&index, quest, level, HUMAN, MAGE, 1.0f, copper, upgrade, bonusOf); };
+
+    // The table: a level 10 bot, an orange quest of level 14 and a yellow one of level 10 of one size (840 XP at 10)
+    QuestRecord orange;
+    orange.id = 1;
+    orange.level = 14;
+    orange.xpBase = 980;  // LevelXp(14): 840 at level 10
+    orange.copperReward = 1000000;
+    QuestRecord yellow;
+    yellow.id = 2;
+    yellow.level = 10;
+    yellow.xpBase = 840;
+    QuestIndex const table = IndexOf({orange, yellow});
+    float const weight = CopperWeight(10, POOR);
+    Check(weight == CopperWeight(10, RICH) && ModelOf(10, POOR).need.factor > ModelOf(10, RICH).need.factor &&
+              weight > 0.0f,
+          "QT26: a bot at 0 copper and at 100 gold get one copper weight, though their need factors differ");
+    float const orangeTop = worthOf(table, *table.Find(1), 10, weight, HUGE_UPGRADE, none);
+    float const yellowPlain = worthOf(table, *table.Find(2), 10, weight, 0, none);
+    Check(std::abs(yellowPlain - 840.0f) < 0.01f && std::abs(orangeTop - 567.0f) < 0.01f,
+          "QT26: an orange quest with a huge upgrade and money counts 0.3 x (840 + 210) + 0.3 x 840 = 567, below the "
+          "yellow quest of its size (840): " +
+              std::to_string(orangeTop) + " and " + std::to_string(yellowPlain));
+
+    std::mt19937 rng(seed ^ 26u);
+    auto const pick = [&rng](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
+    auto const tolerance = [](float value) { return 1e-4f * std::max(1.0f, std::fabs(value)); };
+    std::uint32_t oranges = 0;
+    for (std::uint32_t n = 0; n < WORTH_CASES; ++n)
+    {
+        std::uint8_t const level = static_cast<std::uint8_t>(pick(1, 80));
+        QuestRecord quest;
+        quest.id = 1;
+        quest.level = std::max(1, static_cast<std::int32_t>(level) + static_cast<std::int32_t>(pick(0, 10)) - 6);
+        quest.xpBase = pick(0, 4) ? pick(1, 40000) : 0;
+        quest.copperReward = static_cast<std::int32_t>(pick(0, 300000));
+        QuestRecord next;
+        next.id = 2;
+        next.level = std::max(1, quest.level + static_cast<std::int32_t>(pick(0, 4)) - 1);
+        next.xpBase = pick(0, 40000);
+        next.copperReward = static_cast<std::int32_t>(pick(0, 300000));
+        if (pick(0, 1))
+            quest.nextInChain = next.id;
+        float const bonus = pick(0, 2) ? 0.0f : static_cast<float>(pick(0, 3000));
+        auto const bonusOf = [bonus](std::uint32_t id) { return id == 1 ? bonus : 0.0f; };
+        std::uint32_t const upgrade = pick(1, HUGE_UPGRADE);
+        QuestIndex const index = IndexOf({quest, next});
+        std::string const who = "seed " + std::to_string(seed) + " worth case " + std::to_string(n);
+
+        float const poor = CopperWeight(level, POOR);
+        float const rich = CopperWeight(level, RICH);
+        float const plain = worthOf(index, quest, level, poor, 0, bonusOf);
+        float const upgraded = worthOf(index, quest, level, poor, upgrade, bonusOf);
+        Check(poor == rich && plain == worthOf(index, quest, level, rich, 0, bonusOf) &&
+                  upgraded == worthOf(index, quest, level, rich, upgrade, bonusOf),
+              who + ": the same quest at 0 copper and at 100 gold has one worth");
+        Check(upgraded >= plain && upgraded <= 2.0f * plain + tolerance(plain),
+              who + ": an upgrade at most doubles the quest (" + std::to_string(upgraded) + " against " +
+                  std::to_string(plain) + ")");
+        QuestRecord moneyless = quest;
+        moneyless.copperReward = 0;
+        QuestRecord nextMoneyless = next;
+        nextMoneyless.copperReward = 0;
+        QuestIndex const without = IndexOf({moneyless, nextMoneyless});
+        float const dry = worthOf(without, moneyless, level, poor, 0, bonusOf);
+        Check(plain >= dry && plain <= 1.25f * dry + tolerance(dry),
+              who + ": money lifts the quest by a quarter at most, its follow-up's too (" + std::to_string(plain) +
+                  " against " + std::to_string(dry) + ")");
+        // An orange quest without bonus or follow-up, with a huge upgrade and its money, against a yellow quest of
+        // its size: the same XP at the bot's level, without money
+        QuestRecord lone = quest;
+        lone.nextInChain = 0;
+        if (Take::ColourOf(lone, level) != Take::Colour::Orange || !lone.xpBase)
+            continue;
+        ++oranges;
+        QuestIndex const alone = IndexOf({lone});
+        float const top = worthOf(alone, lone, level, poor, HUGE_UPGRADE, none);
+        float const size = static_cast<float>(lone.xpBase) * Take::LevelFactor(lone, level);
+        Check(top < size && top <= Take::SIDE_COLOUR_SHARE * 2.25f * size + tolerance(size),
+              who + ": an orange quest with an upgrade and money stays below a yellow quest of its size (" +
+                  std::to_string(top) + " against " + std::to_string(size) + ")");
+    }
+    std::printf("worths=%u oranges=%u\n", WORTH_CASES, oranges);
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -496,6 +614,7 @@ int main(int argc, char** argv)
     GameAnswer();
     Colours();
     GeneratedCases(seed);
+    Worths(seed);
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

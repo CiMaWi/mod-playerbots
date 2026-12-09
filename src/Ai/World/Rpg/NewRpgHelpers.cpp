@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 #include <variant>
 
 #include "Creature.h"
@@ -24,6 +25,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
+#include "QuestExecRules.h"
 #include "QuestFailRecord.h"
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
@@ -321,51 +323,42 @@ bool IsQuestCapableDoing(Player* bot, Quest const* quest)
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit)
 {
     Player* bot = botAI->GetBot();
-    GuidSet const& ignored = botAI->rpgMemos.ignoredQuestGivers;
-    WorldObject* nearestObject = nullptr;
-    float nearest = 0.0f;
-    // A bot on an order takes the nearest giver of both caches; one accept's facts serve the whole search of a bot the
-    // log's rule covers (WQ34)
-    bool const onOrder = OnOrder(botAI);
+    auto& skipped = botAI->rpgMemos.skippedQuestGivers;
+    uint32 const now = getMSTime();
+    // One accept's facts serve the whole search of a bot the log's rule covers (WQ34)
     std::optional<LogAccept> take;
     if (KeepsLogRule(botAI))
         take.emplace(bot);
 
+    // The nearest giver of both caches that offers, on an order and off it
+    std::optional<std::pair<ObjectGuid, float>> nearest;
+    WorldObject* object = nullptr;  // the giver yardsTo measured, for offers
+    auto yardsTo = [&](ObjectGuid const& guid) -> std::optional<float>
+    {
+        if (Planner::QuestExec::GiverSkipped(skipped, guid, now))
+            return std::nullopt;
+
+        object = ObjectAccessor::GetWorldObject(*bot, guid);
+        if (!object || !object->IsInWorld())
+            return std::nullopt;
+
+        if (distanceLimit && bot->GetDistance(object) > distanceLimit)
+            return std::nullopt;
+
+        return bot->GetExactDist(object);
+    };
+    auto offers = [&](ObjectGuid const&)
+    {
+        return CanInteractWithQuestGiver(bot, object) &&
+               HasQuestToAcceptOrReward(bot, object, botAI->testConstraints, take ? &*take : nullptr);
+    };
     for (char const* candidates : {"possible new rpg targets", "possible new rpg game objects"})
     {
         GuidVector const guids = botAI->GetAiObjectContext()->GetValue<GuidVector>(candidates)->Get();
-        for (ObjectGuid const& guid : guids)
-        {
-            if (ignored.count(guid))
-                continue;
-
-            WorldObject* object = ObjectAccessor::GetWorldObject(*bot, guid);
-
-            if (!object || !object->IsInWorld())
-                continue;
-
-            if (distanceLimit && bot->GetDistance(object) > distanceLimit)
-                continue;
-
-            float const distance = bot->GetExactDist(object);
-            if (onOrder && nearestObject && distance >= nearest)
-                continue;
-
-            if (CanInteractWithQuestGiver(bot, object) &&
-                HasQuestToAcceptOrReward(bot, object, botAI->testConstraints, take ? &*take : nullptr))
-            {
-                if (!nearestObject || nearest > distance)
-                {
-                    nearestObject = object;
-                    nearest = distance;
-                }
-                if (!onOrder)
-                    break;
-            }
-        }
+        Planner::QuestExec::TakeNearer<ObjectGuid>(guids, nearest, yardsTo, offers);
     }
 
-    return nearestObject ? nearestObject->GetGUID() : ObjectGuid();
+    return nearest ? nearest->first : ObjectGuid();
 }
 }  // namespace NewRpgHelpers
 

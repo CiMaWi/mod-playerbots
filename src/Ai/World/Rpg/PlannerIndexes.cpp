@@ -94,7 +94,7 @@ constexpr uint32 HORDE_PLAYER_TEMPLATE = 2;
 constexpr uint32 ALLIANCE_RACE_MASK = 1u << (RACE_HUMAN - 1);
 constexpr uint32 HORDE_RACE_MASK = 1u << (RACE_ORC - 1);
 constexpr uint32 ANY_RACE_CLASS_MASK = 1u << (CLASS_WARRIOR - 1);
-constexpr std::size_t BASE_REPUTATIONS = 4;
+static_assert(BASE_REPUTATION_ROWS == sizeof(FactionEntry::BaseRepValue) / sizeof(FactionEntry::BaseRepValue[0]));
 
 std::atomic<IndexState> indexState{IndexState::NotStarted};
 IndexBook indexBook;
@@ -164,17 +164,22 @@ char const* SideName(ZoneSide side)
 // LC18g: how a creature of the faction template stands to a new player of the team, as Unit::GetFactionReactionTo
 // judges a player without standing of its own: a faction with reputation by the team's base standing
 // (ReputationMgr::GetBaseReputation's rule), any other by the two templates
+BaseReputation BaseReputationOf(FactionEntry const& faction)
+{
+    BaseReputation rows;
+    for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+    {
+        rows.raceMask[i] = faction.BaseRepRaceMask[i];
+        rows.classMask[i] = faction.BaseRepClassMask[i];
+        rows.value[i] = faction.BaseRepValue[i];
+    }
+    return rows;
+}
+
 ReputationRank ReactionToTeam(FactionTemplateEntry const& npc, uint32 playerTemplate, uint32 raceMask)
 {
     if (FactionEntry const* faction = sFactionStore.LookupEntry(npc.faction); faction && faction->CanHaveReputation())
-    {
-        for (std::size_t i = 0; i < BASE_REPUTATIONS; ++i)
-            if (((faction->BaseRepRaceMask[i] & raceMask) ||
-                 (!faction->BaseRepRaceMask[i] && faction->BaseRepClassMask[i])) &&
-                ((faction->BaseRepClassMask[i] & ANY_RACE_CLASS_MASK) || !faction->BaseRepClassMask[i]))
-                return ReputationMgr::ReputationToRank(faction->BaseRepValue[i]);
-        return ReputationMgr::ReputationToRank(0);
-    }
+        return ReputationMgr::ReputationToRank(BaseStanding(BaseReputationOf(*faction), raceMask, ANY_RACE_CLASS_MASK));
     return Unit::GetFactionReactionTo(&npc, sFactionTemplateStore.LookupEntry(playerTemplate));
 }
 
@@ -189,6 +194,28 @@ bool ReactionsOf(uint32 factionTemplate, bool& hostileToAlliance, bool& hostileT
     hostileToAlliance = ReactionToTeam(*npc, ALLIANCE_PLAYER_TEMPLATE, ALLIANCE_RACE_MASK) <= REP_UNFRIENDLY;
     hostileToHorde = ReactionToTeam(*npc, HORDE_PLAYER_TEMPLATE, HORDE_RACE_MASK) <= REP_UNFRIENDLY;
     return true;
+}
+
+// WT35h, questing-3 QT45b: a faction without reputation by the two player templates (hostile), one with reputation by
+// the sides' base standings (HostileSidesOf)
+uint8 GiverHostility(uint32 factionTemplate)
+{
+    FactionTemplateEntry const* npc = sFactionTemplateStore.LookupEntry(factionTemplate);
+    if (!npc)
+        return 0;
+    if (FactionEntry const* faction = sFactionStore.LookupEntry(npc->faction); faction && faction->CanHaveReputation())
+    {
+        BaseReputation const rows = BaseReputationOf(*faction);
+        return HostileSidesOf(BaseStanding(rows, ALLIANCE_RACE_MASK, ANY_RACE_CLASS_MASK),
+                              BaseStanding(rows, HORDE_RACE_MASK, ANY_RACE_CLASS_MASK));
+    }
+    uint8 sides = 0;
+    uint32 const players[2] = {ALLIANCE_PLAYER_TEMPLATE, HORDE_PLAYER_TEMPLATE};
+    for (uint32 team = 0; team < 2; ++team)
+        if (FactionTemplateEntry const* player = sFactionTemplateStore.LookupEntry(players[team]);
+            player && npc->IsHostileTo(*player))
+            sides |= static_cast<uint8>(1u << team);
+    return sides;
 }
 
 namespace

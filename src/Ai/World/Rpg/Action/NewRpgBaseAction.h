@@ -117,6 +117,10 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
+    // QT38 review: whether the giver search's approach goes by a trip of its own (a stand only reached far round), and
+    // the skip of that giver as a failed approach's: its walk dropped, the giver value read again
+    bool GiverApproachByTrip() const { return approachWalk && approachWalk->byTrip; }
+    void SkipApproachedGiver();
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
     bool TurnInQuest(Quest const* quest, ObjectGuid guid);
     bool OrganizeQuestLog();

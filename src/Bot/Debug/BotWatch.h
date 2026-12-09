@@ -19,8 +19,9 @@ struct DecisionRow;
 
 // The watch (questing WQ53, decision WQ.54): every real player in the world watches one named bot. Once a second the
 // player's camera is put on the bot and its body kept near it, the player's level, money, items and quest log are made
-// the bot's, and the bot's decision rows are sent to the player as system lines. A test tool for test characters on
-// test servers: it changes the watching character freely and restores nothing. The login watch (global progression
+// the bot's, its health and power bar show the bot's kind and share, and the bot's decision rows are sent to the
+// player as system lines. A test tool for test characters on test servers: it changes the watching character freely and
+// restores nothing. The login watch (global progression
 // GP38, Playerbots.Watch.OnLogin, on only on worlds): without a named bot, each real player entering the world watches
 // an online bot of its own race and class (none: a normal login), the next one on "playerbots watch next".
 namespace BotWatch

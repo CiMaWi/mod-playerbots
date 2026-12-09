@@ -148,14 +148,24 @@ constexpr bool StatusPickable(uint32_t status, bool sick, bool needsRest)
     return StatusAllowed(status, sick) && !(needsRest && StatusFights(status));
 }
 
+// The goals a sick bot may run once recover has handed it over (NR3): an errand, the trip to the inn it binds at, and
+// (questing-3 QT8) an order of a quest route made only of hand-ins and takes in its safe area (Goals::RoutePlan::
+// safeVisits). A trip or an order of any other kind is no such goal
+constexpr bool SickGoal(uint32_t status, bool bindInnTrip, bool safeRouteOrder)
+{
+    return status == RPG_STATUS_ERRANDS || (status == RPG_STATUS_TRAVEL && bindInnTrip) ||
+           (status == RPG_STATUS_DO_QUEST && safeRouteOrder);
+}
+
 // The status update ends every status a sick bot may not stay in, except a flight in the air (the bot lands, goes
 // idle and then rests) and a goal recover handed over after the bot's last rise (SickErrandOpen let it start; it runs
-// to its end, NR3): an errand, or the trip to the inn it binds at (`goalSinceRise`: the caller's, only for those). An
-// errand or a trip from before the death ends as given up, as every other status does (WU8b)
+// to its end, NR3): an errand, the trip to the inn it binds at, or a safe route's order (`goalSinceRise`: the
+// caller's, only for a SickGoal). One from before the death ends as given up, as every other status does (WU8b)
 constexpr bool SickEndsStatus(uint32_t status, bool sick, bool inFlight, bool goalSinceRise)
 {
     return !inFlight && !StatusAllowed(status, sick) &&
-           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL) && goalSinceRise);
+           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL || status == RPG_STATUS_DO_QUEST) &&
+             goalSinceRise);
 }
 
 // Rest ends after its duration (persisted), a sick bot's rest only once the sickness has ended

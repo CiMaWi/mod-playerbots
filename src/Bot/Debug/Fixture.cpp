@@ -214,6 +214,10 @@ void Spells(ChatHandler* handler, Player* bot)
     // the class quests a character of this level did, as at its creation (upkeep WU40); queued until the quest index
     // is ready
     Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Creation);
+    // Questing-3 QT35: the factory's strategies for the spec and the spells the bot now has, as at a login (AiFactory
+    // reads both: a feral druid fights as a cat only with Cat Form), so the case's first fight is the spec's
+    if (PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot))
+        botAI->ResetStrategies();
     handler->PSendSysMessage("FIXTURE spells {}: ok, taught {} (spells {} -> {})", bot->GetName(),
                              bot->GetSpellMap().size() - before, before, bot->GetSpellMap().size());
 }

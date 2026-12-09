@@ -502,6 +502,11 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
+    {
+        pending.rememberNode = incoming.rememberNode;
+        pending.remember = std::move(incoming.remember);
+    }
     pending.postedMs = incoming.postedMs;
 }
 }  // namespace TestConstraints

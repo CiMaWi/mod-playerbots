@@ -190,11 +190,8 @@ BotView ViewOfBot(Player* bot, Record const& record, SpellInfo const* spellInfo,
         view.canUseCause = CauseOfInventory(bot->CanUseItem(item));
         view.canUse = view.canUseCause == Cause::None;
         view.chargesLeft = item->GetSpellCharges(record.spellIndex);
-        if (bot->HasSpellItemCooldown(record.spellId, item->GetEntry()))
-            view.cooldownLeftMs = std::max<std::uint32_t>(1, bot->GetSpellCooldownDelay(record.spellId));
     }
-    view.cooldownLeftMs = std::max(view.cooldownLeftMs, bot->GetSpellCooldownDelay(record.spellId));
-    view.cooldownLeftMs = std::max(view.cooldownLeftMs, OwnCooldownLeft(bot, record.spellId));
+    view.cooldownLeftMs = CooldownLeftMs(bot, record.spellId, item ? item->GetEntry() : 0);
     view.potionDrunk = bot->GetLastPotionId() != 0;
     // the handler queues a packet it cannot cast now (the spell queue), so a cast, a waiting request or the global
     // cooldown is busy; so is a timed use until its row
@@ -846,6 +843,15 @@ Request Worn(Player* bot, std::uint8_t slot, Caller caller)
     request.target.kind = TargetKind::None;
     request.item.slot = slot;
     return request;
+}
+
+std::uint32_t CooldownLeftMs(Player* bot, std::uint32_t spellId, std::uint32_t itemEntry)
+{
+    std::uint32_t left = 0;
+    if (itemEntry && bot->HasSpellItemCooldown(spellId, itemEntry))
+        left = std::max<std::uint32_t>(1, bot->GetSpellCooldownDelay(spellId));
+    left = std::max(left, bot->GetSpellCooldownDelay(spellId));
+    return std::max(left, OwnCooldownLeft(bot, spellId));
 }
 
 bool ReadyNow(Player* bot, Record const& record, Item* item)

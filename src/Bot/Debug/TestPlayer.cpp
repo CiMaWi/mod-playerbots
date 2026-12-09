@@ -438,6 +438,14 @@ void TestPlayerMgr::OnPacketSent(ObjectGuid receiver, WorldPacket const& packet)
     }
 }
 
+void TestPlayerMgr::CountQuestPacket(uint16 opcode)
+{
+    std::atomic<uint32>& count = opcode == SMSG_QUESTUPDATE_ADD_KILL   ? _questKills
+                                 : opcode == SMSG_QUESTUPDATE_ADD_ITEM ? _questItems
+                                                                       : _questCompletes;
+    count.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool TestPlayerMgr::HandleArenaQueueCommand(ChatHandler* handler, char const* args)
 {
     if (!CheckEnabled(handler))
@@ -914,6 +922,9 @@ void TestPlayerMgr::Reset()
     _route = nullptr;
     _waypoint = 0;
     _attempts = 0;
+    _questKills = 0;
+    _questItems = 0;
+    _questCompletes = 0;
 }
 
 void TestPlayerMgr::Status(ChatHandler* handler)
@@ -1015,4 +1026,6 @@ void TestPlayerMgr::Status(ChatHandler* handler)
                                        cap ? Acore::StringFormat("{:.0f}", *cap) : std::string("off"));
     }
     handler->PSendSysMessage("  sight range: player {:.0f}, bot {}", player->GetSightRange(), botSight);
+    handler->PSendSysMessage("  quest notices: kill {}, item {}, complete {}", _questKills.load(), _questItems.load(),
+                             _questCompletes.load());
 }
