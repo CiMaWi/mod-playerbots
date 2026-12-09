@@ -2525,6 +2525,25 @@ std::vector<WorldLocation> TravelMgr::GetCityLocations(Player* bot)
     return fallbackLocations;
 }
 
+std::vector<WorldLocation> TravelMgr::CapitalSpots(TeamId team) const
+{
+    std::vector<WorldLocation> spots;
+    for (Capital const& capital : capitals)
+    {
+        if (capital.team != team)
+            continue;
+        for (uint16 const banker : capital.bankers)
+        {
+            auto const it = bankerEntryToLocation.find(banker);
+            if (it == bankerEntryToLocation.end())
+                continue;
+            spots.push_back(it->second);
+            break;
+        }
+    }
+    return spots;
+}
+
 std::vector<WorldLocation> TravelMgr::GetValidQuestGiverLocations(Player* bot)
 {
     std::vector<WorldLocation> out;

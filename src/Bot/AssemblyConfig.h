@@ -1,0 +1,41 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_ASSEMBLYCONFIG_H
+#define _PLAYERBOT_ASSEMBLYCONFIG_H
+
+#include "Define.h"
+
+// Assembly's clocks (Playerbots.Assembly.*, AssemblyMgr.cpp, rules AssemblyRules.h; PlayerbotAIConfig::Assembly),
+// read at config load. The members are named after their keys without the prefix. The defaults are picked sensibly
+// and read from the nights; a scenario overlay sets them to seconds (the plan's section 3.7).
+
+struct AssemblyConfig
+{
+    // 1..3600: how long a step waits for answers before its open slots go to the next step
+    uint32 FriendsSeconds = 20;
+    uint32 GuildSeconds = 20;
+    uint32 EarshotSeconds = 15;
+    uint32 ZoneSeconds = 20;
+    // 1..7200: the city step's, the asker's walk to its capital included (WS12e)
+    uint32 CitySeconds = 600;
+    // 1..604800: a request's deadline when `assembly want` names none
+    uint32 DeadlineSeconds = 3600;
+    // 1..604800: a request that ended failed or at its deadline is not asked again (asker, kind, target) for so long
+    uint32 MemorySeconds = 1800;
+};
+
+template <typename Struct>
+struct ConfigFamily;
+
+// The config table family (AssemblyConfig.cpp)
+extern ConfigFamily<AssemblyConfig> const AssemblyFamily;
+
+// The one instance (AssemblyConfig.cpp), filled by the config walk. Only PlayerbotAIConfig's constructor calls this:
+// readers use sPlayerbotAIConfig.Assembly.
+AssemblyConfig& AssemblyConfigStorage();
+
+#endif

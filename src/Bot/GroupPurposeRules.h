@@ -54,7 +54,7 @@ enum class EndReason : uint8_t
 };
 constexpr std::array<std::string_view, 6> END_WORDS = {"", "done", "failed", "deadline", "cancelled", "lost_member"};
 
-// A console set without seconds; assembly (WS12) moves the default into its config family
+// A console `group purpose` set without seconds; an assembly's default is Playerbots.Assembly.DeadlineSeconds
 constexpr uint32_t DEFAULT_DEADLINE_SECONDS = 3600;
 constexpr uint32_t MAX_DEADLINE_SECONDS = 7 * 86400;
 
@@ -71,7 +71,7 @@ struct Purpose
     State state = State::Assembling;
     uint32_t deadline = 0;  // absolute unix seconds (game time; lab-clock shifts it); never 0 while live
     EndReason reason = EndReason::None;
-    uint8_t step = 0;   // the failed step (failed:<step>)
+    uint8_t step = 0;   // an assembly's current step while live; at a Failed end the failed one (failed:<step>)
     std::string needs;  // an assembly's needs (section 3.5), empty in WS10
 };
 
@@ -99,7 +99,8 @@ inline std::optional<Kind> ParseKind(std::string_view word) { return ParseWord<K
 inline std::optional<State> ParseState(std::string_view word) { return ParseWord<State>(STATE_WORDS, word); }
 inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size(); }
 
-// The legal moves: forward one state, or to Ended from any live state; Ended has none
+// The legal moves: forward one state, Gathering back to Assembling (a member cannot come, its slot is sought again),
+// or to Ended from any live state; Ended has none
 inline bool IsLegalMove(State from, State to)
 {
     switch (from)
@@ -107,7 +108,7 @@ inline bool IsLegalMove(State from, State to)
         case State::Assembling:
             return to == State::Gathering || to == State::Ended;
         case State::Gathering:
-            return to == State::Ready || to == State::Ended;
+            return to == State::Ready || to == State::Assembling || to == State::Ended;
         case State::Ready:
             return to == State::Ended;
         case State::Ended:
@@ -200,6 +201,31 @@ public:
 
         it->second.group = group;
         _askerOfGroup[group] = asker;
+        return true;
+    }
+
+    // Assembly takes a group of two apart (WS12d: its member cannot come, so the core disbands it): the purpose
+    // goes on alone, group 0, and its next take makes a new group. False when the purpose has no group
+    bool DetachGroup(uint32_t asker)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || !it->second.group)
+            return false;
+
+        _askerOfGroup.erase(it->second.group);
+        it->second.group = 0;
+        return true;
+    }
+
+    // Assembly's needs and current step of a live purpose (WS12b); false when the asker has none
+    bool SetNeeds(uint32_t asker, std::string const& needs, uint8_t step)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end())
+            return false;
+
+        it->second.needs = needs;
+        it->second.step = step;
         return true;
     }
 
@@ -331,6 +357,10 @@ struct SetOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = DEFAULT_DEADLINE_SECONDS;
+    // Assembly's (WS12b), never the console's: the kind's target, the needs text and the first step
+    uint32_t target = 0;
+    std::string needs;
+    uint8_t step = 0;
 };
 
 // Empty on success, else what is wrong
@@ -356,13 +386,50 @@ inline std::string ParseSet(std::string_view text, SetOrder& order)
     return "";
 }
 
-// `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state>, each optional, at least one
+// A group's members by the role their spec fills (PlayerbotAI::IsTank, else IsHeal, by spec; the rest deal damage)
+struct RoleCount
+{
+    uint32_t tanks = 0;
+    uint32_t healers = 0;
+    uint32_t damage = 0;
+};
+
+inline bool operator==(RoleCount const& a, RoleCount const& b)
+{
+    return a.tanks == b.tanks && a.healers == b.healers && a.damage == b.damage;
+}
+
+// tanks/healers/damage, as the check's key reads it
+inline std::string RoleText(RoleCount const& roles)
+{
+    return std::to_string(roles.tanks) + "/" + std::to_string(roles.healers) + "/" + std::to_string(roles.damage);
+}
+
+inline bool ParseRoleCount(std::string_view text, RoleCount& roles)
+{
+    size_t const first = text.find('/');
+    size_t const second = first == std::string_view::npos ? first : text.find('/', first + 1);
+    if (second == std::string_view::npos)
+        return false;
+
+    RoleCount parsed;
+    if (!ParseUint(text.substr(0, first), parsed.tanks) ||
+        !ParseUint(text.substr(first + 1, second - first - 1), parsed.healers) ||
+        !ParseUint(text.substr(second + 1), parsed.damage))
+        return false;
+    roles = parsed;
+    return true;
+}
+
+// `group check <bot> <expr>`: members=N purpose=<kind>|none state=<state> roles=T/H/D (the group's members by spec,
+// the bot alone without a group), each optional, at least one
 struct CheckWants
 {
     std::optional<uint32_t> members;
     bool purposeWanted = false;
     std::optional<Kind> purpose;  // with purposeWanted: none when empty
     std::optional<State> state;
+    std::optional<RoleCount> roles;
 };
 
 inline bool ParseCheck(std::string_view text, CheckWants& wants)
@@ -401,6 +468,13 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
             if (!wants.state)
                 return false;
         }
+        else if (key == "roles")
+        {
+            RoleCount roles;
+            if (!ParseRoleCount(value, roles))
+                return false;
+            wants.roles = roles;
+        }
         else
             return false;
     }
@@ -409,8 +483,8 @@ inline bool ParseCheck(std::string_view text, CheckWants& wants)
 }
 
 // The mismatches of a check ("; " between them), empty when every want holds. purpose: the live purpose of the bot's
-// group (or its own while it has no group), null when none
-inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose)
+// group (or its own while it has no group), null when none; roles: the group's members by spec
+inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose const* purpose, RoleCount const& roles)
 {
     std::string gaps;
     auto const add = [&gaps](std::string const& part) { gaps += gaps.empty() ? part : "; " + part; };
@@ -428,6 +502,8 @@ inline std::string CheckGaps(CheckWants const& wants, uint32_t members, Purpose 
     if (wants.state && (!purpose || purpose->state != *wants.state))
         add("state want " + std::string(StateWord(*wants.state)) + " got " +
             (purpose ? std::string(StateWord(purpose->state)) : "none"));
+    if (wants.roles && !(*wants.roles == roles))
+        add("roles want " + RoleText(*wants.roles) + " got " + RoleText(roles));
 
     return gaps;
 }
