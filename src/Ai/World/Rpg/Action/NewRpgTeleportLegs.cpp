@@ -52,7 +52,9 @@ bool NewRpgTravelAction::UsePortal(HeldTrip& data)
 
 // A static portal leg (WT55d): the portal object a player clicks, which stands at the leg's node. Looked up only on
 // the ticks the bot stands there (StepLeg's UseObject, until the use is sent); used as a player's client does, and
-// the core's own handler checks the use and casts the portal's teleport
+// the core's own handler checks the use and casts the portal's teleport. An object not usable mounted casts its
+// spell untriggered (GameObject::Use), which the core refuses a mounted player (Spell::CheckCast, NOT_MOUNTED, unless
+// the spell allows it: spell 45367 of object 187428 does not, PA167): off the mount first, as a client does
 bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
 {
     constexpr float PORTAL_OBJECT_YARDS = 20.0f;  // the object's spawn this far from its node at most
@@ -71,6 +73,11 @@ bool NewRpgTravelAction::UseStaticPortal(HeldTrip& data)
         return MoveFarTo(
             WorldPosition(portal->GetMapId(), portal->GetPositionX(), portal->GetPositionY(), portal->GetPositionZ()));
 
+    bool const usableMounted = portal->GetGOInfo()->IsUsableMounted();
+    LOG_DEBUG("playerbots", "[Route] {} uses static portal {}: mounted {}, usable mounted {}", bot->GetName(), entry,
+              bot->IsMounted() ? 1 : 0, usableMounted ? 1 : 0);
+    if (bot->IsMounted() && !usableMounted)
+        CheckMountStateAction::Dismount(bot, MountRules::How::Portal);
     if (bot->isMoving())
         bot->StopMoving();
     bot->SetFacingToObject(portal);

@@ -642,7 +642,9 @@ public:
     // `playerbots route transport <bot> <name>|<entry>` (WT19, tests): sends a persistent bot over a transport. The
     // travel graph's transport links of that gameobject entry, or with that part of its name (any case); of them the
     // one starting nearest the bot on its map, else the first. The order's destination is that link's end: the route
-    // search picks the way (its [Route] line shows whether it takes the transport). A Deeprun Tram car starts on map
+    // search picks the way (its [Route] line shows whether it takes the transport); the trip ends as arrived when its
+    // first transport leg is done (PA166b: a zeppelin's end node hangs in the air, no walk reaches it). A Deeprun Tram
+    // car starts on map
     // 369: from Stormwind or Ironforge name the car's entry
     static bool HandleRouteTransportCommand(ChatHandler* handler, PlayerIdentifier target, Tail name)
     {
@@ -706,6 +708,7 @@ public:
             "{:.0f}, {:.0f}, {:.0f}) ordered; see [Route] {} travel to {}",
             target.GetName(), order.place, chosen->object, from.id, from.mapId, from.x, from.y, from.z, to.id, to.mapId,
             to.x, to.y, to.z, target.GetName(), order.place);
+        TravelOrders::EndAtArrival(botAI);
         TravelOrders::Post(botAI, std::move(order));
         return true;
     }

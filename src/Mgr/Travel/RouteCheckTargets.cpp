@@ -205,13 +205,16 @@ void CheckTarget(std::size_t index)
     row.target = target;
     Facts facts;
     std::uint32_t phaseMask = PHASEMASK_NORMAL;
-    StandRules::Target const stand = StandTarget(target, phaseMask);
+    StandRules::Target stand = StandTarget(target, phaseMask);
     row.maxYards = stand.maxYards;
     Map* map = AnswerMap(target.mapId);
     if (map)
     {
         float const outer = StandRules::OuterYards(stand);
         EnsureGrids(map, target.x - outer, target.x + outer, target.y - outer, target.y + outer);
+        // an object's floor, as an approach reads it (pathing PA161d, NavMeshSnap::ObjectLift)
+        if (IsObjectKind(target.kind))
+            stand.lift = NavMeshSnap::ObjectLift(map, stand);
         // The walk arrives from the graph (PA.16 item 2; pathing PA115b, PA.40): the region search starts at the
         // target's nearest graph node, so it reaches only floor joined to that node's; without a graph at the target's
         // own place
