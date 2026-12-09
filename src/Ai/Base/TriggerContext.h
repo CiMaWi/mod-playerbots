@@ -283,6 +283,7 @@ public:
         creators["outdoor pvp status"] = &TriggerContext::outdoor_pvp_status;
         creators["do gather status"] = &TriggerContext::do_gather_status;
         creators["do fish status"] = &TriggerContext::do_fish_status;
+        creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
         creators["inn bind"] = &TriggerContext::inn_bind;
         creators["trip held"] = &TriggerContext::trip_held;
@@ -295,6 +296,7 @@ public:
         creators["new pet"] = &TriggerContext::new_pet;
         creators["wait for attack safe distance"] = &TriggerContext::wait_for_attack_safe_distance;
         creators["spec row"] = &TriggerContext::spec_row;
+        creators["spec role"] = &TriggerContext::spec_role;
     }
 
 private:
@@ -528,6 +530,7 @@ private:
     static Trigger* outdoor_pvp_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_OUTDOOR_PVP); }
     static Trigger* do_gather_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_GATHER); }
     static Trigger* do_fish_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_FISH); }
+    static Trigger* do_join_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_DO_JOIN); }
     static Trigger* errands_status(PlayerbotAI* botAI) { return new NewRpgStatusTrigger(botAI, RPG_ERRANDS); }
     static Trigger* trip_held(PlayerbotAI* botAI) { return new TripHeldTrigger(botAI); }
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
@@ -540,6 +543,7 @@ private:
     static Trigger* new_pet(PlayerbotAI* botAI) { return new NewPetTrigger(botAI); }
     static Trigger* wait_for_attack_safe_distance(PlayerbotAI* botAI) { return new WaitForAttackSafeDistanceTrigger(botAI); }
     static Trigger* spec_row(PlayerbotAI* botAI) { return new SpecRowTrigger(botAI); }
+    static Trigger* spec_role(PlayerbotAI* botAI) { return new SpecRoleTrigger(botAI); }
 };
 
 #endif

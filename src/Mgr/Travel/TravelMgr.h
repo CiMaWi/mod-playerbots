@@ -871,6 +871,9 @@ public:
     // Backed by a startup-built per-(level, team) index; empty when there is no valid giver.
     std::vector<WorldLocation> GetValidQuestGiverLocations(Player* bot);
     std::vector<uint32> GetFlightNodesInZone(uint32 zoneId, TeamId team, uint32 excludeNode = 0) const;
+    // One bank spot (the first banker listed) per capital of the side, neutral cities left out (groups and guilds
+    // WS12e, the assembly step city). From the startup caches, read only
+    std::vector<WorldLocation> CapitalSpots(TeamId team) const;
 
     // Starting history: the startup caches, read only afterwards
     struct InnInfo

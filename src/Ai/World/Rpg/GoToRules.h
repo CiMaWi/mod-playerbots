@@ -220,6 +220,7 @@ inline constexpr CauseRow CAUSES[] = {
     {"death", StatusEnd::Outcome::Abandoned},
     {"trip_deaths", StatusEnd::Outcome::Abandoned},  // a goal whose trip ended on its third death
     {"portal", StatusEnd::Outcome::Abandoned},
+    {"no_arrival", StatusEnd::Outcome::Abandoned},  // a portal leg that did not put the bot at its arrival (PA164)
     {"taxi", StatusEnd::Outcome::Abandoned},
     {"fare", StatusEnd::Outcome::Abandoned},
     {"landing", StatusEnd::Outcome::Abandoned},

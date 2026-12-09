@@ -38,13 +38,6 @@ bool OffHandWeaponNoImbueTrigger::IsActive()
     return true;
 }
 
-bool ShockTrigger::IsActive()
-{
-    return SpellTrigger::IsActive() &&
-        !botAI->HasAura("flame shock", GetTarget(), false, true) &&
-        !botAI->HasAura("frost shock", GetTarget(), false, true);
-}
-
 // Checks if the target's health is above 25%/1500 hp. Returns false if either are true.
 // This logic exists to prevent the use of Earth Shock on bosses as an Elemental Shaman.
 bool EarthShockExecuteTrigger::IsActive()

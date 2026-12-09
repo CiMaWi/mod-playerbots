@@ -587,7 +587,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
 Engine* AiFactory::createCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* engine = new Engine(facade, aiObjectContext);
+    Engine* engine = new Engine(facade, aiObjectContext, BOT_STATE_COMBAT);
     AddDefaultCombatStrategies(player, facade, engine);
     engine->Init();
     return engine;
@@ -684,7 +684,10 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         if (!urand(0, 3))
             nonCombatEngine->addStrategy("start duel", false);
 
-        if (sPlayerbotAIConfig.RandomBotJoinLfg)
+        // A bot a purpose holds (an asker, its group's members) queues for no dungeon or battleground: the purpose
+        // owns its group (groups and guilds WS12c; assembly builds the leader and every member again at its join)
+        bool const purposeHeld = GroupPurposeMgr::Instance().PurposeOf(player).has_value();
+        if (sPlayerbotAIConfig.RandomBotJoinLfg && !purposeHeld)
             nonCombatEngine->addStrategy("lfg", false);
 
         // A member of a group with a live purpose is built as an ungrouped bot: its own engines and planner (groups
@@ -712,7 +715,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
             else
                 nonCombatEngine->addStrategy("move random", false);
 
-            if (sPlayerbotAIConfig.RandomBotJoinBG)
+            if (sPlayerbotAIConfig.RandomBotJoinBG && !purposeHeld)
                 nonCombatEngine->addStrategy("bg", false);
 
             // if (!master || GET_PLAYERBOT_AI(master))
@@ -827,7 +830,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 
 Engine* AiFactory::createNonCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* nonCombatEngine = new Engine(facade, aiObjectContext);
+    Engine* nonCombatEngine = new Engine(facade, aiObjectContext, BOT_STATE_NON_COMBAT);
 
     AddDefaultNonCombatStrategies(player, facade, nonCombatEngine);
     nonCombatEngine->Init();
@@ -854,7 +857,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
 
 Engine* AiFactory::createDeadEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* AiObjectContext)
 {
-    Engine* deadEngine = new Engine(facade, AiObjectContext);
+    Engine* deadEngine = new Engine(facade, AiObjectContext, BOT_STATE_DEAD);
     AddDefaultDeadStrategies(player, facade, deadEngine);
     deadEngine->Init();
     return deadEngine;

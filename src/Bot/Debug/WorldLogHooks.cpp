@@ -255,6 +255,7 @@ public:
                                                 PLAYERHOOK_ON_UPDATE_SKILL,
                                                 PLAYERHOOK_ON_MONEY_CHANGED,
                                                 PLAYERHOOK_ON_LEARN_SPELL,
+                                                PLAYERHOOK_ON_FORGOT_SPELL,
                                                 PLAYERHOOK_ON_BEFORE_TRAIN_SPELL,
                                                 PLAYERHOOK_ON_AFTER_TRAIN_SPELL,
                                                 PLAYERHOOK_ON_LEARN_TAXI_NODE,
@@ -369,6 +370,7 @@ public:
     // record's lesson keeps its cost
     void OnPlayerLearnSpell(Player* player, uint32 spellId) override
     {
+        CombatTrace::KnownChanged(player);
         if (!EventLog::Wanted(EventLog::EventType::SpellLearn) || !player || !player->IsInWorld())
             return;
 
@@ -377,6 +379,8 @@ public:
         EventLog::Emit(player, EventLog::EventType::SpellLearn,
                        EventLog::SpellLearnWord(ScopeWord(), paid, GetTalentSpellCost(spellId) > 0), spellId, cost);
     }
+
+    void OnPlayerForgotSpell(Player* player, uint32 /*spellId*/) override { CombatTrace::KnownChanged(player); }
 
     // Trainer::TeachSpell, right before its debit: the lesson opens with its price
     void OnPlayerBeforeTrainSpell(Player* player, Creature* /*trainer*/, uint32 /*spellId*/, int32 cost) override
@@ -491,6 +495,7 @@ public:
     // their own and are not counted as ItemIn.
     void OnPlayerLevelChanged(Player* player, uint8 oldLevel) override
     {
+        CombatTrace::KnownChanged(player);
         WorldLogWriter::Instance().OnLevelChanged(player, oldLevel);
     }
 

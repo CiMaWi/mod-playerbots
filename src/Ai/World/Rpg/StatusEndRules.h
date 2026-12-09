@@ -34,7 +34,8 @@ constexpr std::uint32_t STATUS_DO_GATHER = 9;
 constexpr std::uint32_t STATUS_TRAVEL = 10;
 constexpr std::uint32_t STATUS_ERRANDS = 11;
 constexpr std::uint32_t STATUS_DO_FISH = 12;
-constexpr std::uint32_t STATUS_COUNT = 13;
+constexpr std::uint32_t STATUS_DO_JOIN = 13;
+constexpr std::uint32_t STATUS_COUNT = 14;
 
 // What an end's rows say beyond the outcome. Literals only (an end allocates nothing); every field is optional.
 struct Note
@@ -116,6 +117,7 @@ inline constexpr StatusRow STATUS_ROWS[] = {
     {TRAVEL_CLEAN_UP, false},   // travel
     {ERRANDS_CLEAN_UP, false},  // errands
     {EVERY_OUTCOME, false},     // do fish: the weapon back and the FishTrip row at every end
+    {NO_OUTCOME, false},        // do join
 };
 static_assert(sizeof(STATUS_ROWS) / sizeof(STATUS_ROWS[0]) == STATUS_COUNT, "every status has a row");
 

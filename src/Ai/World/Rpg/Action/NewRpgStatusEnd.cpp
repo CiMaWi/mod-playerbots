@@ -49,7 +49,8 @@ static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND)
                   uint32(RPG_OUTDOOR_PVP) == StatusEnd::STATUS_OUTDOOR_PVP &&
                   uint32(RPG_DO_GATHER) == StatusEnd::STATUS_DO_GATHER &&
                   uint32(RPG_TRAVEL) == StatusEnd::STATUS_TRAVEL && uint32(RPG_ERRANDS) == StatusEnd::STATUS_ERRANDS &&
-                  uint32(RPG_DO_FISH) == StatusEnd::STATUS_DO_FISH && uint32(RPG_STATUS_END) == StatusEnd::STATUS_COUNT,
+                  uint32(RPG_DO_FISH) == StatusEnd::STATUS_DO_FISH &&
+                  uint32(RPG_DO_JOIN) == StatusEnd::STATUS_DO_JOIN && uint32(RPG_STATUS_END) == StatusEnd::STATUS_COUNT,
               "StatusEndRules.h's status numbers follow NewRpgStatus");
 
 // The status core's way into NewRpgInfo and BotTravel (their friend): only the core replaces a status and begins or

@@ -244,7 +244,8 @@ enum class Executor : std::uint8_t
     Errand,  // the errand entry (an errand or a bag): the trip around the vendor, an interlude
     Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
     Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
-    Route    // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Route,   // the quest route (questing WQ18a): DO_QUEST with the route's next order (AdvanceRoute)
+    Join     // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
 };
 
 // What a quest goal names (GoalModel): the circuit at the bot's own hub, a carried quest's delivery to its ender, a
@@ -313,6 +314,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
             return Executor::Bind;
         case Goals::GoalKind::Fish:
             return Executor::Fish;
+        case Goals::GoalKind::Join:
+            return Executor::Join;
         default:
             return Executor::None;
     }
@@ -413,10 +416,11 @@ constexpr std::array<std::uint32_t, 9> WEIGHTED_STATUSES = {
 
 // The fallback list; past the no-option bound (moving, WN4) without rest, so the bot walks on instead of resting at
 // the same spot again. With the questing test's setting (questing WQ37) a planner bot's fallback is a rest, past the
-// bound too: a wander serves no levelling, and the time it rests counts as the plan's fault
-inline std::vector<std::uint32_t> IdleList(bool fallback, bool moving, bool questingOnly = false)
+// bound too: a wander serves no levelling, and the time it rests counts as the plan's fault. A bot with a live group
+// purpose (groups and guilds WS12d, plan section 3.6) waits for its party: rest alone, in either list
+inline std::vector<std::uint32_t> IdleList(bool fallback, bool moving, bool questingOnly = false, bool purpose = false)
 {
-    if (fallback && questingOnly)
+    if (purpose || (fallback && questingOnly))
         return {StatusEnd::STATUS_REST};
     std::vector<std::uint32_t> list =
         fallback ? std::vector<std::uint32_t>(FALLBACK_STATUSES.begin(), FALLBACK_STATUSES.end())
@@ -638,7 +642,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 // 56 to 63 (below 128: never bit 63), a circuit's key nothing above bit 32
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
-static_assert(static_cast<std::uint64_t>(Executor::Route) < 128);
+static_assert(static_cast<std::uint64_t>(Executor::Join) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 

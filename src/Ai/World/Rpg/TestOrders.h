@@ -50,6 +50,12 @@ namespace TravelOrders
 void Post(PlayerbotAI* botAI, TravelOrder order);
 bool TakeAndApply(PlayerbotAI* botAI, Player* bot);  // on the bot's map thread: the order taken and applied
 
+// `route transport` (PA166b): the trip of the bot's next trip order ends, as arrived, when its first transport leg is
+// done (the vessel's arrival), not by a walk to the link's end node. EndAtArrival is posted with the order;
+// EndsAtArrival asks, at a transport leg's end, whether this trip (by its world log id) is one
+void EndAtArrival(PlayerbotAI* botAI);
+bool EndsAtArrival(Player const* bot, uint32 tripId);
+
 // `playerbots route corner <bot> <x,y,z,map>` (tests, pathing PA115a): one engine point move with a path
 // (MovePoint) from where the bot stands, ordered on the bot's map thread at its next AI update and followed at every
 // update until it ends; meanwhile the bot's AI does nothing else (CornerWalking). The rows, type Travel:

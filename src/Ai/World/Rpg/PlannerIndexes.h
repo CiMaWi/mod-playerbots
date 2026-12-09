@@ -870,7 +870,66 @@ struct CrowdingSnapshot
     }
 };
 
+// One online random bot as the who-list shows it (groups and guilds WS11b): what a bot may use of a stranger (zone,
+// level, class, guild) and of a friend (zone, level, class). The side is added because a shout, a whisper and the
+// who-list reach one side only; the place (map, instance, position: instances share coordinates) serves only "who is
+// in earshot of a shout"
+struct WhoEntry
+{
+    std::uint32_t guid{0};
+    std::uint32_t zoneId{0};
+    std::uint32_t mapId{0};
+    std::uint32_t instanceId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::uint32_t guildId{0};  // 0: none
+    std::uint8_t level{0};
+    std::uint8_t classId{0};
+    std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own). The purpose
+    // view has its own update, so the bit may be one refresh old: a step that acts on it rechecks the purpose
+    bool purpose{false};
+};
+
+// The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with
+// it. Immutable after its publish; every guid listed in byZone resolves in byGuid
+struct WhoSnapshot
+{
+    std::vector<WhoEntry> entries;
+    std::unordered_map<std::uint32_t, std::uint32_t> byGuid;               // guid -> index in entries
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byZone;  // zone -> indexes in entries
+    std::uint32_t takenMs{0};
+    std::uint64_t sequence{0};  // the crowding snapshot's number
+
+    // A guid already listed is not added again
+    void Add(WhoEntry const& entry)
+    {
+        std::uint32_t const index = static_cast<std::uint32_t>(entries.size());
+        if (!byGuid.emplace(entry.guid, index).second)
+            return;
+        entries.push_back(entry);
+        byZone[entry.zoneId].push_back(index);
+    }
+
+    // O(1): the bot's entry, null when it is not an online random bot
+    WhoEntry const* Find(std::uint32_t guid) const
+    {
+        auto const it = byGuid.find(guid);
+        return it == byGuid.end() ? nullptr : &entries[it->second];
+    }
+
+    // The indexes into entries of the zone's bots (empty when none)
+    std::vector<std::uint32_t> const& InZone(std::uint32_t zoneId) const
+    {
+        static std::vector<std::uint32_t> const none;
+        auto const it = byZone.find(zoneId);
+        return it == byZone.end() ? none : it->second;
+    }
+};
+
 using CrowdingBook = SharedSlot<CrowdingSnapshot>;
+using WhoBook = SharedSlot<WhoSnapshot>;
 using IndexBook = SharedSlot<PlannerIndexes>;
 }  // namespace Planner
 

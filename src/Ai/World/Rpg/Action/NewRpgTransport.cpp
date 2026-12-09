@@ -370,7 +370,8 @@ void PlaceAboard(PlayerbotAI* botAI, Player* bot, uint32 entry, TravelCrossing::
     {
         if (!candidate || !candidate->IsInWorld() || candidate->GetEntry() != entry)
             return;
-        float const yards = candidate->GetExactDist2d(bot);
+        // In three dimensions: a shaft's cars of one entry stand at several heights, a ship's height barely differs
+        float const yards = candidate->GetExactDist(bot);
         if (yards < nearest)
         {
             transport = candidate;

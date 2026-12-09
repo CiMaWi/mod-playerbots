@@ -5,16 +5,18 @@
  */
 
 // Offline selftest of where a bot stands to use a creature or an object (StandRules.h; pathing PA46, PA.16, PA.40):
-// the target's reach, the region's ring, band and front, what a region search's answer leads to, the arrival. Each
-// case beside its mutant (one rule broken on purpose), which must fail it. The search itself is the core's
-// (Acore::CornerPath::FindRegion, tests of the core); it is proven live by the stand scenarios and offline by
-// `route check targets`.
+// the target's reach, the region's ring, band and front, what a region search's answer leads to, the arrival, the
+// visit's ring and the sight ladder (pathing PA161). Each case beside its mutant (one rule broken on purpose), which
+// must fail it. The search itself is the core's (Acore::CornerPath::FindRegion, tests of the core); it is proven live
+// by the stand scenarios and offline by `route check targets`; the sight cases model it (ToySearch: the cheapest end
+// of a sampled ring by straight walk and the side's price, clear of the occupants and the blind ends).
 // Usage: stand-selftest
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "StandRules.h"
 
@@ -98,7 +100,7 @@ void Front(Counts& counts)
                      SideOf(vendor, -3.0f, 0.5f) == Side::Behind && SideOf(mailbox, -3.0f, 0.0f) == Side::Front,
                  "front: the sides of a facing east; an object is in front everywhere");
     counts.Check(SideOf(vendor, 2.0f, 2.2f) == Side::Beside && SideOf(vendor, -2.0f, 2.2f) == Side::Beside,
-                 "front: the search's sectors, 45 and 135 degrees (beside at 48 and 132)");
+                 "front: the sides, 45 and 135 degrees (beside at 48 and 132)");
     counts.Check(BEHIND_PRICE_YARDS > BESIDE_PRICE_YARDS && BESIDE_PRICE_YARDS > 0.0f,
                  "front: behind costs more than beside, beside more than in front");
     counts.Check(std::string(Word(Side::Front)) == "front" && std::string(Word(Side::Beside)) == "beside" &&
@@ -301,6 +303,271 @@ void Arrival_(Counts& counts)
     counts.Check(Reaches(mailbox, far, far) && Distance(far[0], far[1], far[2], 0.0f, 0.0f, 0.0f) > mailbox.maxYards,
                  "arrive: a boxed object's reach measured to its box, not centre to centre");
 }
+// PA161: a visit's ring lies near the target (VisitDraw): its middle between the least and TALK_YARDS, never on the
+// target
+void Visit(Counts& counts)
+{
+    Target const banker = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.5f, BOT_SIZE_YARDS, 10.0f);
+    float const least = LeastAcross(banker);
+    bool inside = true;
+    for (int step = 0; step <= 10; ++step)
+    {
+        Ring const ring = DrawRing(banker, VisitDraw(banker, static_cast<float>(step) / 10.0f));
+        float const middle = (ring.least + ring.greatest) * 0.5f;
+        inside = inside && ring.least >= least - 0.001f && middle <= TALK_YARDS + 0.001f &&
+                 ring.greatest <= TALK_YARDS + RING_WIDTH_YARDS * 0.5f + 0.001f;
+    }
+    Ring const farthest = DrawRing(banker, VisitDraw(banker, 1.0f));
+    counts.Check(inside && Near(farthest.greatest, TALK_YARDS + RING_WIDTH_YARDS * 0.5f),
+                 "visit: every drawn ring from the least (never on the target) to TALK_YARDS; the farthest reaches it");
+    counts.Check(DrawRing(banker, 1.0f).greatest > TALK_YARDS + RING_WIDTH_YARDS,
+                 "mutant killed: the whole draw (before PA161) puts a ring beyond the talking distance");
+    Target const anvil = ForFocus(0.0f, 0.0f, 0.0f, 0.0f, 3.0f);
+    counts.Check(GreatestAcross(anvil) < TALK_YARDS && Near(VisitDraw(anvil, 0.7f), 0.7f) &&
+                     Near(VisitDraw(banker, -1.0f), 0.0f),
+                 "visit: a target whose region lies within TALK_YARDS keeps its whole draw");
+}
+
+// The sight cases' model of the core's region search (Acore::CornerPath::FindRegion): ends sampled on a ring round the
+// target at 0 (radius RING_YARDS, every degree, the sectors' bounds among them), the cheapest by straight walk from the
+// bot plus the price of its search sector (a creature's: SEARCH_FRONT_DEGREES, SEARCH_BEHIND_DEGREES; on a bound the
+// cheaper), none within APART_YARDS of an occupant or BLIND_APART_YARDS of a blind end
+struct ToyAnswer
+{
+    RegionStep step{RegionStep::Unreachable};
+    std::array<float, 3> end{};
+    bool shortOf{false};
+};
+
+constexpr float RING_YARDS = 3.0f;
+
+struct ToySearch
+{
+    Target target;
+    std::array<float, 2> from{};
+    std::vector<std::array<float, 3>> occupants;
+    float beside{BESIDE_PRICE_YARDS};
+    float behind{BEHIND_PRICE_YARDS};
+    float frontDegrees{SEARCH_FRONT_DEGREES};  // mutant: the sides' own bounds (FRONT_DEGREES, BEHIND_DEGREES)
+    float behindDegrees{SEARCH_BEHIND_DEGREES};
+    bool priced{true};    // mutant: false charges no side
+    bool nearest{false};  // the search falls short of the region: its answer is the region's nearest point
+
+    ToyAnswer operator()(std::vector<std::array<float, 3>> const& blind) const
+    {
+        ToyAnswer answer;
+        float least = 1e9f;
+        for (int step = 0; step < 360; ++step)
+        {
+            float const angle = static_cast<float>(step) * PI / 180.0f;
+            std::array<float, 3> const end{RING_YARDS * std::cos(angle), RING_YARDS * std::sin(angle), 0.0f};
+            bool free = true;
+            for (std::array<float, 3> const& occupant : occupants)
+                free = free && Distance(end[0], end[1], 0.0f, occupant[0], occupant[1], 0.0f) >= APART_YARDS;
+            for (std::array<float, 3> const& point : blind)
+                free = free && Distance(end[0], end[1], 0.0f, point[0], point[1], 0.0f) >= BLIND_APART_YARDS;
+            if (!free)
+                continue;
+            float cost = Distance(end[0], end[1], 0.0f, from[0], from[1], 0.0f);
+            // the sector by whole degrees, so a bound is one sample and not a float either side of it
+            float const degrees = std::round(OffFacing(target, end[0], end[1]));
+            if (priced && target.faced)
+                cost += degrees <= frontDegrees ? 0.0f : (degrees <= behindDegrees ? beside : behind);
+            if (cost < least)
+            {
+                least = cost;
+                answer.step = RegionStep::Take;
+                answer.end = end;
+            }
+        }
+        answer.shortOf = nearest && answer.step == RegionStep::Take;
+        return answer;
+    }
+};
+
+ToySearch Toy(Target const& target, float x, float y)
+{
+    ToySearch search;
+    search.target = target;
+    search.from = {x, y};
+    return search;
+}
+
+template <class SeesFn>
+ToyAnswer Pick(ToySearch const& search, SeesFn&& sees, Sight& sight)
+{
+    return AskInSight<ToyAnswer>(search, sees, sight);
+}
+
+bool SeesAll(std::array<float, 3> const&) { return true; }
+
+// PA161: the front first, sight asked for a few ends of one visit, two bots on two spots. Each beside its mutant
+void Sight_(Counts& counts)
+{
+    counts.Check(AfterSight(true, true, 1) == SightStep::Take && AfterSight(true, false, 1) == SightStep::AskAgain &&
+                     AfterSight(true, false, MAX_SIGHT_ASKS) == SightStep::TakeBest &&
+                     AfterSight(false, false, 2) == SightStep::TakeBest,
+                 "sight: an end in sight is taken, a blind one asks again until the asks are spent, then the first");
+    Target const vendor = ForCreature(0.0f, 0.0f, 0.0f, 0.0f, 1.0f, BOT_SIZE_YARDS, 5.5f);
+    // 1. the front free: a bot from behind the target walks round to its front
+    ToySearch const fromBehind = Toy(vendor, -10.0f, 0.0f);
+    Sight sight;
+    ToyAnswer const front = Pick(fromBehind, SeesAll, sight);
+    float const frontYards = Distance(front.end[0], front.end[1], 0.0f, 0.0f, 0.0f, 0.0f);
+    counts.Check(front.step == RegionStep::Take && SideOf(vendor, front.end[0], front.end[1]) == Side::Front &&
+                     sight.seen && sight.asks == 1 && frontYards >= LeastAcross(vendor) && frontYards <= TALK_YARDS,
+                 "front free: a bot from behind takes the front, in sight at the first ask, near the target");
+    ToySearch oldPrices = fromBehind;
+    oldPrices.beside = 3.0f;
+    oldPrices.behind = 10.0f;
+    Sight oldSight;
+    ToyAnswer const old = Pick(oldPrices, SeesAll, oldSight);
+    counts.Check(SideOf(vendor, old.end[0], old.end[1]) != Side::Front,
+                 "mutant killed: the prices before PA161 (3 and 10 yd) leave a bot from behind beside the target");
+    // 2. the front behind a wall (every end east of the target blind): the nearest side end in sight, not behind
+    auto const wall = [](std::array<float, 3> const& end) { return end[0] <= 0.0f; };
+    ToySearch const fromFlank = Toy(vendor, 0.0f, 10.0f);
+    Sight walled;
+    ToyAnswer const side = Pick(fromFlank, wall, walled);
+    counts.Check(side.step == RegionStep::Take && wall(side.end) && walled.seen &&
+                     SideOf(vendor, side.end[0], side.end[1]) == Side::Beside && walled.asks <= MAX_SIGHT_ASKS,
+                 "front walled: the nearest end beside the target in sight, within MAX_SIGHT_ASKS asks");
+    Sight unasked;
+    ToyAnswer const blindFront = Pick(fromFlank, SeesAll, unasked);
+    counts.Check(!wall(blindFront.end), "mutant killed: without sight the end behind the wall is taken");
+    // 3. no candidate with sight: the first end (the cheapest) is taken, marked out of sight; the asks bounded
+    int tests = 0;
+    auto const never = [&tests](std::array<float, 3> const&)
+    {
+        ++tests;
+        return false;
+    };
+    Sight none;
+    ToyAnswer const best = Pick(fromFlank, never, none);
+    counts.Check(best.step == RegionStep::Take && Near(best.end[0], blindFront.end[0]) &&
+                     Near(best.end[1], blindFront.end[1]) && !none.seen && none.asks == MAX_SIGHT_ASKS &&
+                     tests == static_cast<int>(MAX_SIGHT_ASKS),
+                 "no sight: the first end is taken out of sight (no refusal), after MAX_SIGHT_ASKS sight tests");
+    counts.Check(AfterSight(true, false, MAX_SIGHT_ASKS * 10) != SightStep::AskAgain,
+                 "mutant killed: an ask without bound (AskAgain past MAX_SIGHT_ASKS)");
+    // 4. two bots: the second's occupants hold the first's end, so it takes another, APART_YARDS off
+    Sight firstSight;
+    ToyAnswer const first = Pick(fromBehind, SeesAll, firstSight);
+    ToySearch second = fromBehind;
+    second.occupants.push_back(first.end);
+    Sight secondSight;
+    ToyAnswer const next = Pick(second, SeesAll, secondSight);
+    float const apart = Distance(first.end[0], first.end[1], 0.0f, next.end[0], next.end[1], 0.0f);
+    counts.Check(next.step == RegionStep::Take && apart >= APART_YARDS, "two bots: two spots, APART_YARDS apart");
+    ToySearch const ignoring = fromBehind;
+    Sight ignoringSight;
+    ToyAnswer const same = Pick(ignoring, SeesAll, ignoringSight);
+    counts.Check(Near(same.end[0], first.end[0]) && Near(same.end[1], first.end[1]),
+                 "mutant killed: occupants ignored, the second bot takes the first's spot");
+    // 5. never on the target: every end taken here lies at or beyond the least (Visit: every ring from the least)
+    counts.Check(frontYards >= LeastAcross(vendor) &&
+                     Distance(side.end[0], side.end[1], 0.0f, 0.0f, 0.0f, 0.0f) >= LeastAcross(vendor) &&
+                     Distance(next.end[0], next.end[1], 0.0f, 0.0f, 0.0f, 0.0f) >= LeastAcross(vendor),
+                 "never on the target: every end at or beyond the least");
+    // 6. an object has no front: no side pays, the nearest end is taken
+    Target const mailbox =
+        ForObject(0.0f, 0.0f, 0.0f, 0.0f, OBJECT_MAILBOX, &MAILBOX_BOX, NO_TURN, 0.4f, BOT_SIZE_YARDS, 20.0f);
+    ToySearch const toMailbox = Toy(mailbox, -10.0f, 0.0f);
+    Sight mailSight;
+    ToyAnswer const mail = Pick(toMailbox, SeesAll, mailSight);
+    counts.Check(mail.end[0] < -2.9f && SideOf(mailbox, mail.end[0], mail.end[1]) == Side::Front,
+                 "object: no front, the end nearest the bot (behind its facing) is taken and counts as in front");
+    Target faced = mailbox;
+    faced.faced = true;
+    ToySearch const facedMailbox = Toy(faced, -10.0f, 0.0f);
+    Sight facedSight;
+    counts.Check(Pick(facedMailbox, SeesAll, facedSight).end[0] > 0.0f,
+                 "mutant killed: an object charged a creature's front walks round it");
+    // 7. the region's nearest point (the search fell short of the region): taken as it is, its sight not asked (blind
+    //    discs cannot bring a region the search does not reach), the row's word nearest, not out_of_sight (PA161d)
+    ToySearch shortOfRegion = fromFlank;
+    shortOfRegion.nearest = true;
+    int nearTests = 0;
+    auto const blindNear = [&nearTests](std::array<float, 3> const&)
+    {
+        ++nearTests;
+        return false;
+    };
+    Sight nearSight;
+    ToyAnswer const near = Pick(shortOfRegion, blindNear, nearSight);
+    counts.Check(near.step == RegionStep::Take && near.shortOf && nearSight.asks == 0 && nearTests == 0 &&
+                     std::string(TakenWord(near.shortOf, nearSight.seen, false, false)) == "nearest",
+                 "nearest: the region's nearest point is taken without a sight ask, its row's word nearest");
+    ToySearch unmarked = shortOfRegion;
+    unmarked.nearest = false;
+    nearTests = 0;
+    Sight unmarkedSight;
+    ToyAnswer const asked = Pick(unmarked, blindNear, unmarkedSight);
+    counts.Check(nearTests == static_cast<int>(MAX_SIGHT_ASKS) &&
+                     std::string(TakenWord(asked.shortOf, unmarkedSight.seen, false, false)) == "out_of_sight",
+                 "mutant killed: a nearest point asked as a ring's end: every sight test spent, out_of_sight");
+    // 8. pathing PA167: a bot from the flank walks round to the front's nearest point, the search sector's bound, which
+    // lies SIDE_MARGIN_DEGREES inside the front SideOf names: the row says front, and so does the place the bot may
+    // reach within ARRIVE_YARDS of the end, turned away from the front
+    Sight flankSight;
+    ToyAnswer const flank = Pick(fromFlank, SeesAll, flankSight);
+    float const flankDegrees = OffFacing(vendor, flank.end[0], flank.end[1]);
+    float const arrival = std::asin(ARRIVE_YARDS / RING_YARDS) * 180.0f / PI;
+    float const reached = (flankDegrees + arrival) * PI / 180.0f;
+    counts.Check(flank.step == RegionStep::Take && std::fabs(flankDegrees - SEARCH_FRONT_DEGREES) < 0.5f &&
+                     SideOf(vendor, flank.end[0], flank.end[1]) == Side::Front &&
+                     SideOf(vendor, RING_YARDS * std::cos(reached), RING_YARDS * std::sin(reached)) == Side::Front &&
+                     FRONT_DEGREES - flankDegrees >= SIDE_MARGIN_DEGREES - 0.5f,
+                 "flank: the end at the search front's bound, inside the front by the margin, the arrival too");
+    ToySearch edged = fromFlank;
+    edged.frontDegrees = FRONT_DEGREES;
+    edged.behindDegrees = BEHIND_DEGREES;
+    Sight edgedSight;
+    ToyAnswer const edge = Pick(edged, SeesAll, edgedSight);
+    counts.Check(std::fabs(OffFacing(vendor, edge.end[0], edge.end[1]) - FRONT_DEGREES) < 0.5f,
+                 "mutant killed: with the sides' own bounds the flank's end lies on the front's edge, where rounding "
+                 "names the side");
+    counts.Check(SEARCH_FRONT_DEGREES < FRONT_DEGREES && SEARCH_BEHIND_DEGREES < BEHIND_DEGREES &&
+                     SEARCH_FRONT_DEGREES > 0.0f && SEARCH_FRONT_DEGREES < 90.0f && SEARCH_BEHIND_DEGREES > 90.0f &&
+                     SEARCH_BEHIND_DEGREES < 180.0f,
+                 "sectors: the search's inside the sides, within the core's bounds (0 < front < 90 < behind < 180)");
+}
+
+// PA161d: an object's floor over its base. A smithy's forge (Goldshire's, 4090): its base on the ground, the building's
+// floor 1.86 yd over it, both layers of the mesh at its place; the smith stands on the building's floor
+void Lift_(Counts& counts)
+{
+    std::vector<float> const twoLayers{56.5f, 58.36f};
+    float const lift = LiftOf(56.5f, twoLayers);
+    counts.Check(Near(lift, 1.86f), "lift: of two layers at an object's place, the floor over its base");
+    counts.Check(Near(LiftOf(56.5f, {56.4f, 56.5f}), 0.0f) && Near(LiftOf(56.5f, {59.5f}), 0.0f) &&
+                     Near(LiftOf(56.5f, {}), 0.0f),
+                 "lift: none for a base on its floor, a storey over it, or no floor at its place");
+    Target forge = ForFocus(-9460.0f, 94.2f, 56.5f, 0.0f, FOCUS_YARDS);
+    forge.lift = lift;
+    counts.Check(
+        Near(FloorZ(forge), 58.36f) && !OffFloor(forge, 58.36f) && OffFloor(forge, 56.5f) &&
+            OnTargetFloor(forge, 58.4f) && Reaches(forge, {-9457.0f, 94.2f, 58.36f}, {-9457.0f, 94.2f, 58.36f}),
+        "lift: an end on the smithy's floor is on the forge's floor and reaches it, the ground under it is off");
+    Target based = forge;
+    based.lift = 0.0f;
+    counts.Check(OffFloor(based, 58.36f),
+                 "mutant killed: the base as the forge's floor puts the smithy's floor off it (PA161b's far ends)");
+    auto const nearestLayer = [](float base, std::vector<float> const& floors)
+    {
+        float best = 1e9f;
+        float pick = base;
+        for (float const floor : floors)
+            if (std::fabs(floor - base) < best)
+            {
+                best = std::fabs(floor - base);
+                pick = floor;
+            }
+        return pick - base;
+    };
+    counts.Check(!Near(nearestLayer(56.5f, twoLayers), lift),
+                 "mutant killed: the layer nearest the base taken (the ground under the smithy's floor)");
+}
 }  // namespace
 
 int main()
@@ -313,6 +580,9 @@ int main()
     After(counts);
     ByPlace(counts);
     Arrival_(counts);
+    Visit(counts);
+    Sight_(counts);
+    Lift_(counts);
     std::cout << "stand: " << counts.passed << " passed, " << counts.failures << " failed\n";
     return counts.failures ? 1 : 0;
 }
