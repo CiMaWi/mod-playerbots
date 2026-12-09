@@ -53,13 +53,14 @@ void Moves()
         for (State const to : all)
             legal += IsLegalMove(from, to);
 
-    // forward one state (2), to Ended from each live state (3), nothing from Ended
-    Check(legal == 5, "five legal moves");
+    // forward one state (2), Gathering back to Assembling (1), to Ended from each live state (3), nothing from Ended
+    Check(legal == 6, "six legal moves");
     Check(IsLegalMove(State::Assembling, State::Gathering) && IsLegalMove(State::Gathering, State::Ready),
           "forward moves");
     Check(!IsLegalMove(State::Assembling, State::Ready), "no skip to Ready");
-    Check(!IsLegalMove(State::Gathering, State::Assembling) && !IsLegalMove(State::Ready, State::Gathering),
-          "no move back");
+    Check(IsLegalMove(State::Gathering, State::Assembling), "a lost member: Gathering back to Assembling");
+    Check(!IsLegalMove(State::Ready, State::Gathering) && !IsLegalMove(State::Ready, State::Assembling),
+          "no move back from Ready");
     for (State const to : all)
         Check(!IsLegalMove(State::Ended, to), "Ended has no outgoing move");
 
@@ -100,14 +101,29 @@ void BookRules()
     Check(book.Admit(Make(6, 12, now - 10)) == Book::Result::Ok, "a stored overdue row is admitted");
     Check(book.Holds(), "invariant after the sets");
 
-    Check(!book.Move(1, State::Assembling) && !book.Move(1, State::Ended), "no move back, no end by move");
+    Check(!book.Move(1, State::Ended), "no end by move");
+    Check(
+        book.Move(1, State::Assembling) && book.Move(1, State::Gathering) && book.ByAsker(1)->state == State::Gathering,
+        "a lost member: back to assembling, then gathering again");
     Check(book.Move(1, State::Ready) && book.ByAsker(1)->state == State::Ready, "gathering to ready");
+    Check(!book.Move(1, State::Assembling) && !book.Move(1, State::Gathering), "no move back from ready");
     Check(!book.Move(9, State::Gathering), "no move of a missing purpose");
 
     Check(book.AttachGroup(3, 20) && book.ByGroup(20)->asker == 3, "assembly attaches a group");
     Check(!book.AttachGroup(4, 20), "an attached group is not attached twice");
     Check(!book.AttachGroup(3, 21), "a grouped purpose keeps its group");
+    // A group of two whose member cannot come (WS12d): detached first, so the core's disband finds no purpose
+    Check(book.DetachGroup(3) && !book.ByGroup(20) && book.ByAsker(3) && book.ByAsker(3)->group == 0 && book.Holds(),
+          "a detached purpose goes on alone, its old group holds none");
+    Check(!book.DetachGroup(3) && !book.DetachGroup(9), "no detach without a group or a purpose");
+    Check(book.AttachGroup(3, 20) && book.ByGroup(20)->asker == 3, "a detached purpose takes a new group");
     Check(book.Holds(), "invariant after the moves");
+
+    // Assembly (WS12b) keeps its needs and current step in the live purpose
+    Check(book.SetNeeds(4, "1234 d60-60", 2) && book.ByAsker(4)->needs == "1234 d60-60" && book.ByAsker(4)->step == 2 &&
+              book.ByAsker(4)->state == State::Assembling,
+          "needs and step of a live purpose");
+    Check(!book.SetNeeds(9, "1 a1-2", 1), "no needs without a live purpose");
 
     // The deadline pass: every record whose deadline has come is due and leaves the book by its end
     std::vector<uint32_t> due = book.Due(now);
@@ -158,12 +174,25 @@ void Grammars()
           "malformed checks refused");
 
     Purpose purpose = Make(1, 10, 2000);
-    Check(CheckGaps(wants, 3, &purpose).empty(), "check holds");
-    Check(CheckGaps(wants, 2, &purpose) == "members want 3 got 2", "member gap");
-    Check(CheckGaps(wants, 3, nullptr) == "purpose want meet got none; state want gathering got none",
+    RoleCount const party{1, 1, 3};
+    Check(CheckGaps(wants, 3, &purpose, party).empty(), "check holds");
+    Check(CheckGaps(wants, 2, &purpose, party) == "members want 3 got 2", "member gap");
+    Check(CheckGaps(wants, 3, nullptr, party) == "purpose want meet got none; state want gathering got none",
           "purpose and state gaps");
-    Check(CheckGaps(none, 0, nullptr).empty(), "a released bot: no members, no purpose");
-    Check(CheckGaps(none, 0, &purpose) == "purpose want none got meet", "none wanted");
+    Check(CheckGaps(none, 0, nullptr, party).empty(), "a released bot: no members, no purpose");
+    Check(CheckGaps(none, 0, &purpose, party) == "purpose want none got meet", "none wanted");
+
+    // The composition by spec (groups and guilds WS12c): tanks/healers/damage
+    CheckWants composed;
+    Check(ParseCheck("members=5 roles=1/1/3", composed) && composed.roles && *composed.roles == party &&
+              RoleText(party) == "1/1/3",
+          "roles key parsed");
+    Check(CheckGaps(composed, 5, nullptr, party).empty(), "roles hold");
+    Check(CheckGaps(composed, 5, nullptr, RoleCount{2, 0, 3}) == "roles want 1/1/3 got 2/0/3", "roles gap");
+    CheckWants badRoles;
+    Check(!ParseCheck("roles=1/1", badRoles) && !ParseCheck("roles=1/1/x", badRoles) &&
+              !ParseCheck("roles=1/1/3/1", badRoles) && !ParseCheck("roles=", badRoles),
+          "malformed roles refused");
     Check(SecondsLeft(purpose, 1990) == 10 && SecondsLeft(purpose, 2010) == 0, "seconds left");
 }
 }  // namespace

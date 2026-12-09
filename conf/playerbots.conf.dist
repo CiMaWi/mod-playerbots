@@ -1601,6 +1601,43 @@ Playerbots.WorldLog.QueueRows = 200000
 #
 Playerbots.Acquaintance.GuildSampleSeconds = 60
 
+# Friendships of random bots (groups and guilds WS11a)
+# Two random bots become friends by spending time in the same group and by finishing a purpose together. One row per
+# pair in the playerbots table playerbots_friendship (the smaller guid first) with its score, grouped seconds and goals;
+# real players' acquaintances are the table above. The group time is sampled every
+# Playerbots.Acquaintance.GroupSampleSeconds; changed pairs are written every FlushSeconds (5..3600) and at shutdown.
+# Score: PointsPerGroupMinute per full minute grouped, PointsPerGoal per purpose ended done, capped at MaxScore. A
+# pair at FriendScore or more are friends; a bot keeps MaxFriends friends at most, and over it the weakest leaves (the
+# pair is erased for both bots). Pairs below FriendScore do not count against the cap. The score fades linearly to 0
+# over FadeSeconds (10..315360000) of running time apart; a pair apart that long is gone.
+# Console: .playerbots friends [<bot>] | check <bot> pairs=N seconds=S goals=G (any player); friends set <bot> <bot>
+# <minutes> (GM; 0 erases the pair).
+# Only FadeSeconds is listed below (a scenario sets it to seconds); the other keys keep their defaults until a line
+# sets them (the defaults and bounds are in src/Bot/FriendsConfig.h; "playerbots config Playerbots.Friends." prints
+# them).
+#
+Playerbots.Friends.FadeSeconds = 1209600
+
+# Assembly: a bot asks for members (groups and guilds WS12b)
+# A request is a purpose in the state assembling (playerbots_group_purpose: its needs and current step). Its steps
+# run in order: friends (online friends), guild (online guild members), earshot (bots within yell range of the
+# asker), zone (the asker's zone), city (the asker walks to its side's nearest capital and offers there as earshot and
+# zone do); each offers the open slots to the random bots of the asker's side that fit and that no purpose holds,
+# waits its seconds for answers, and passes the open slots on. The deadline, or no step left, ends the request
+# failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in memory only). The step
+# seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk),
+# the deadline when the console names none and the memory 1..604800.
+# Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
+# <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
+#
+Playerbots.Assembly.FriendsSeconds = 20
+Playerbots.Assembly.GuildSeconds = 20
+Playerbots.Assembly.EarshotSeconds = 15
+Playerbots.Assembly.ZoneSeconds = 20
+Playerbots.Assembly.CitySeconds = 600
+Playerbots.Assembly.DeadlineSeconds = 3600
+Playerbots.Assembly.MemorySeconds = 1800
+
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move
 # one random bot arena team out of and back into the running server. depart stops the members queueing, waits until

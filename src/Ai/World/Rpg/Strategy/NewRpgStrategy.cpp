@@ -93,6 +93,14 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     );
     triggers.push_back(
         new TriggerNode(
+            "do join status",
+            {
+                NextAction("new rpg do join", 3.0f)
+            }
+        )
+    );
+    triggers.push_back(
+        new TriggerNode(
             "errands status",
             {
                 NextAction("new rpg errands", 3.0f)

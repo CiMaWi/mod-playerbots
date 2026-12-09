@@ -467,7 +467,7 @@ void RouteRules()
                     ++cells;
                     meet += !IsCellBlock(key) || IsRouteKey(key) || CellOfBlock(key) != cell || IsCellBlock(cell);
                 }
-        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Route); ++executor)
+        for (std::uint32_t executor = 0; executor <= static_cast<std::uint32_t>(Executor::Join); ++executor)
             for (std::uint32_t kind = 0; kind < static_cast<std::uint32_t>(Goals::GoalKind::Count); ++kind)
                 for (std::uint32_t type = 0; type < static_cast<std::uint32_t>(Goals::TargetType::Count); ++type)
                     for (std::uint32_t const target : {0u, 1u, 0xFFFFFFFFu})
@@ -1015,9 +1015,9 @@ void GrindRules()
     Active const route = Typed(Goals::GoalKind::Quest, Goals::TargetType::Route, "route", 0);
     Active const delivery = Typed(Goals::GoalKind::Quest, Goals::TargetType::Quest, "deliver");
     std::vector<Active> others = {none, moneyNode, circuit, route, delivery};
-    for (Goals::GoalKind const kind :
-         {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag, Goals::GoalKind::Rest,
-          Goals::GoalKind::Gather, Goals::GoalKind::Hearth, Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish})
+    for (Goals::GoalKind const kind : {Goals::GoalKind::MoveZone, Goals::GoalKind::Errand, Goals::GoalKind::BuyBag,
+                                       Goals::GoalKind::Rest, Goals::GoalKind::Gather, Goals::GoalKind::Hearth,
+                                       Goals::GoalKind::TravelElsewhere, Goals::GoalKind::Fish, Goals::GoalKind::Join})
         others.push_back(GoalOf(kind, 7, Source::Planner));
 
     bool chosen = GrindChosen(grind) && GrindChosen(bridgeGrind) && GrindChosen(moneySpot);
@@ -1568,6 +1568,10 @@ int main()
         Check(IdleList(true, false, true) == restOnly && IdleList(true, true, true) == restOnly &&
                   IdleList(false, true, true).size() == 9 && IdleList(false, false, true).size() == 9,
               "questing only: the fallback list is rest alone, also past the bound; the weighted list is unchanged");
+        // A live group purpose (groups and guilds WS12d): the bot waits for its party, rest alone in either list
+        Check(IdleList(true, false, false, true) == restOnly && IdleList(true, true, false, true) == restOnly &&
+                  IdleList(false, false, false, true) == restOnly && IdleList(false, true, true, true) == restOnly,
+              "a live purpose: the fallback and the weighted list are rest alone, also past the bound");
 
         // One answer from every state: 2^5 inputs x 3 waits x counts 0..bound x 5 outcomes of an applied plan
         std::size_t states = 0;

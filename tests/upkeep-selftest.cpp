@@ -145,7 +145,7 @@ constexpr StatusRow STATUS_ROWS[] = {
     {6, "flight", false, false, false},     {7, "rest", false, true, true},
     {8, "outdoor_pvp", true, false, false}, {9, "do_gather", true, false, true},
     {10, "travel", false, false, false},    {11, "errands", false, false, false},
-    {12, "do_fish", false, false, false},
+    {12, "do_fish", false, false, false},   {13, "do_join", false, false, false},
 };
 
 void CheckSickGate()

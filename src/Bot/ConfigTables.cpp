@@ -21,6 +21,7 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruitConfig.h"
 #include "ArenaTeamConfig.h"
+#include "AssemblyConfig.h"
 #include "AuctionConfig.h"
 #include "BankMailConfig.h"
 #include "BotAttributeTypes.h"
@@ -28,6 +29,7 @@
 #include "Config.h"
 #include "ConfigTable.h"
 #include "FleeConfig.h"
+#include "FriendsConfig.h"
 #include "ItemUseConfig.h"
 #include "LadderConfig.h"
 #include "Log.h"
@@ -363,6 +365,8 @@ std::vector<ConfigTableEntry> BuildRegistry()
         MakeEntry(ArenaRecruitFamily, sPlayerbotAIConfig.ArenaRecruitOptions),
         MakeEntry(PvpGearFamily, sPlayerbotAIConfig.PvpGear),
         MakeEntry(AcquaintanceFamily, sPlayerbotAIConfig.Acquaintance),
+        MakeEntry(FriendsFamily, sPlayerbotAIConfig.Friends),
+        MakeEntry(AssemblyFamily, sPlayerbotAIConfig.Assembly),
         MakeEntry(MatchLogFamily, sPlayerbotAIConfig.MatchLog),
         MakeEntry(PvpTestFamily, sPlayerbotAIConfig.PvpTest),
         MakeEntry(TestPlayerFamily, sPlayerbotAIConfig.TestPlayer),

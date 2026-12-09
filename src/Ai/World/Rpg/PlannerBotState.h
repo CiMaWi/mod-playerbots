@@ -8,6 +8,8 @@
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "Define.h"
 
@@ -65,6 +67,12 @@ struct BotState
     uint32 purposeGeneration{0};
     uint32 purposeGroup{0};
     uint32 purposeBits{0};
+    // Assembly's offers (groups and guilds WS12c): the inbox generation last looked at, the signature of the bot's
+    // offers then (a change plans again), and the offers it answered, (asker, serial): each is answered once and left
+    // out of its next situations; the ones gone from its inbox are dropped
+    uint32 offerGeneration{0};
+    uint64 offerSignature{0};
+    std::vector<std::pair<uint32, uint32>> offersAnswered;
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
