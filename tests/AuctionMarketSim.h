@@ -622,10 +622,8 @@ private:
         double patience{0.0};
         double thrift{0.0};
         double thoroughness{0.0};
-        std::uint64_t drawId{0};                         // the bot in the belief draw's hash: the seed and the bot
-        std::map<std::uint32_t, std::int64_t> lastStep;  // the way back (AH28): by item, its last unsold step
-        std::vector<Lot> bank;                           // a holder's banked stock (AH28b)
-        std::map<std::uint32_t, std::uint32_t> kept;     // by item, the unsold steps it chose to list the same after
+        std::uint64_t drawId{0};  // the bot in the belief draw's hash: the seed and the bot
+        std::vector<Lot> bank;    // a holder's banked stock (AH28b)
 
         // A resale buyer or the scripted player carries what it bought as lots to sell
         bool Resells() const { return type == BuyerType::Resale || type == BuyerType::Scripted; }
@@ -1016,9 +1014,7 @@ private:
             in.shelf = entry ? &entry->offers : &_noOffers;
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
-        std::uint32_t const steps = StepsOf(bot, lot.item, now);
-        in.expiredSteps =
-            _market.config.Imperfect.Unsold ? AuctionRules::PricedSteps(steps, KeptOf(bot, lot.item)) : steps;
+        in.expiredSteps = AuctionRules::StepsOf(memory, now, bot.drawId, _market.config.Imperfect).priced;
         in.quickSale = memory.quickSale;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
@@ -1034,36 +1030,16 @@ private:
         return in;
     }
 
-    // The unsold steps a bot counts on an item: its memory's, with the way back (AH28) none once they are forgotten
+    // The unsold steps a bot counts on an item, all of them (AuctionImperfect.h StepsOf, the server's rule)
     std::uint32_t StepsOf(Bot const& bot, std::uint32_t item, std::int64_t now) const
     {
-        std::uint32_t const steps = bot.memory.Of(item).expiredSteps;
-        if (!_market.config.Imperfect.WayBack || !steps)
-            return steps;
-        auto const last = bot.lastStep.find(item);
-        return last == bot.lastStep.end() ? steps
-                                          : AuctionRules::RememberedSteps(steps, now - last->second, bot.drawId);
+        return AuctionRules::StepsOf(bot.memory.Of(item), now, bot.drawId, _market.config.Imperfect).all;
     }
 
-    // Before an unsold step (a hold or an expiry), with the way back: a forgotten item starts again at the first,
-    // and the steps it chose to list the same after (AH28b) start again with the memory's
+    // Before an unsold step (a hold or an expiry): the server's rule (AuctionImperfect.h BeforeStep)
     void Step(Bot& bot, std::uint32_t item, std::int64_t now)
     {
-        if (_market.config.Imperfect.WayBack)
-        {
-            if (bot.memory.Of(item).expiredSteps && !StepsOf(bot, item, now))
-                std::erase_if(bot.memory.items,
-                              [item](AuctionMemory::ItemMemory const& kept) { return kept.entry == item; });
-            bot.lastStep[item] = now;
-        }
-        if (!bot.memory.Of(item).expiredSteps)
-            bot.kept.erase(item);
-    }
-
-    static std::uint32_t KeptOf(Bot const& bot, std::uint32_t item)
-    {
-        auto const found = bot.kept.find(item);
-        return found == bot.kept.end() ? 0 : found->second;
+        AuctionRules::BeforeStep(bot.memory, item, now, bot.drawId, _market.config.Imperfect);
     }
 
     // What the seller's chances (AH27) read of the bot: the plain facts the server fills too (AuctionSeller.cpp)
@@ -1304,7 +1280,7 @@ private:
         AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, room);
         ++_result.unsold[Slot(choice)];
         if (choice == AuctionRules::UnsoldChoice::Same)
-            ++bot.kept[lot.item];
+            bot.memory.ListedSame(lot.item);
         if (choice == AuctionRules::UnsoldChoice::Bank)
             return ToBank(bot, lot);
         if (choice == AuctionRules::UnsoldChoice::Vendor)

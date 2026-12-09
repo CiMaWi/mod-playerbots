@@ -15,6 +15,7 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionIndexRules.h"
+#include "AuctionMemory.h"
 #include "AuctionPricing.h"
 
 // The imperfect actors of the market (AH.32): every choice a chance by state and bot, every estimate a bot's own,
@@ -531,6 +532,39 @@ inline UnsoldChoice ChooseUnsold(Seller const& seller, double room)
 // The unsold steps a lot's price reads: the bot's steps less those after which it chose to list the same again
 // (`kept`). The relist limit reads all of them (WithinRelistLimit)
 inline std::uint32_t PricedSteps(std::uint32_t steps, std::uint32_t kept) { return steps - std::min(kept, steps); }
+
+// The unsold steps a bot counts on an item (AH28, AH28b): `all` its memory's, none once forgotten with the way back
+// (the relist limit reads them); `priced` those its price reads, less the steps it listed the same after
+struct UnsoldSteps
+{
+    std::uint32_t all{0};
+    std::uint32_t priced{0};
+};
+
+inline UnsoldSteps StepsOf(AuctionMemory::ItemMemory const& item, std::int64_t now, std::uint64_t bot,
+                           AuctionImperfection const& on)
+{
+    UnsoldSteps steps;
+    steps.all = item.expiredSteps;
+    if (on.WayBack && steps.all)
+        steps.all = RememberedSteps(steps.all, now - item.lastStepAt, bot);
+    steps.priced = on.Unsold ? PricedSteps(steps.all, item.kept) : steps.all;
+    return steps;
+}
+
+// Before an unsold step (a hold or an expiry): with the way back a forgotten item's memory starts again at the first
+// step; the step's time is kept, and the steps listed the same go with the steps they counted
+inline void BeforeStep(AuctionMemory::SellerMemory& memory, std::uint32_t entry, std::int64_t now, std::uint64_t bot,
+                       AuctionImperfection const& on)
+{
+    AuctionMemory::ItemMemory const known = memory.Of(entry);
+    if (on.WayBack && known.expiredSteps && !StepsOf(known, now, bot, on).all)
+        memory.Forget(entry);
+    AuctionMemory::ItemMemory& item = memory.Item(entry);
+    item.lastStepAt = now;
+    if (!item.expiredSteps)
+        item.kept = 0;
+}
 
 // The relist limit over all the unsold steps where the price read fewer: past it no lot lists (QueueTerms' hold)
 inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, AuctionConfig const& config)

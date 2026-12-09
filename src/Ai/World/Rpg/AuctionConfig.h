@@ -103,8 +103,9 @@ struct AuctionConfig
     AuctionImperfection Imperfect;
 };
 
-// The server's rule (AH11c, AH.7): the queue rule with the seller's chances; the rows keep their defaults until the
-// config walk. Bidders, the way back, the unsold reaction, holders, the mark-up and demand come on with their steps
+// The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back and the unsold reaction
+// (AH11d); the rows keep their defaults until the config walk. Bidders, holders, the mark-up and demand come on with
+// their steps
 inline AuctionConfig LiveAuctionConfig()
 {
     AuctionConfig config;
@@ -119,6 +120,8 @@ inline AuctionConfig LiveAuctionConfig()
     on.Reserve = true;
     on.Margin = true;
     on.Length = true;
+    on.WayBack = true;
+    on.Unsold = true;
     on.LotSizes = true;
     on.NominalStart = true;
     return config;
@@ -149,11 +152,12 @@ enum class Choice : std::uint8_t
     Chance,   // the second row of a post, relist or hold (AH6): its sale chance in permille, the hours beside it
     Factor,   // the second row of a buy, bid or skip (AH9): the line's need factor against the exchange in percent
     Refused,  // a buyout or bid the core did not take (AH19): the reason is the core's answer
-    Terms     // the third row of a post or relist (AH11c): the price's choice, the running seconds the core announced
+    Terms,    // the third row of a post or relist (AH11c): the price's choice, the running seconds the core announced
+    Unsold    // the reaction to an unsold listing (AH11d): the reason is the choice, the value the auction's id
 };
-constexpr std::size_t CHOICE_COUNT = 10;
-constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {"post", "hold",   "relist", "buy",     "bid",
-                                                                     "skip", "chance", "factor", "refused", "terms"};
+constexpr std::size_t CHOICE_COUNT = 11;
+constexpr std::array<std::string_view, CHOICE_COUNT> CHOICE_WORDS = {
+    "post", "hold", "relist", "buy", "bid", "skip", "chance", "factor", "refused", "terms", "unsold"};
 
 enum class Reason : std::uint8_t
 {
@@ -182,13 +186,18 @@ enum class Reason : std::uint8_t
     Unread,
     Speculate,
     Empty,
-    Rule
+    Rule,
+    // An unsold row's (AH11d): listed again a step lower, listed the same again, or sold to a vendor
+    Lower,
+    Same,
+    Vendor
 };
-constexpr std::size_t REASON_COUNT = 21;
+constexpr std::size_t REASON_COUNT = 24;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor",    "below_floor",   "expired", "no_offer", "over_ceiling", "budget", "bid_cap",
-    "detour_too_long", "under_ceiling", "gone",    "own",      "restricted",   "purse",  "unanswered",
-    "undercut",        "join",          "above",   "unread",   "speculate",    "empty",  "rule"};
+    "above_vendor", "below_floor",     "expired",       "no_offer", "over_ceiling", "budget",
+    "bid_cap",      "detour_too_long", "under_ceiling", "gone",     "own",          "restricted",
+    "purse",        "unanswered",      "undercut",      "join",     "above",        "unread",
+    "speculate",    "empty",           "rule",          "lower",    "same",         "vendor"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -202,8 +211,8 @@ constexpr std::string_view ReasonWord(Reason reason)
     return index < REASON_COUNT ? REASON_WORDS[index] : std::string_view("other");
 }
 
-static_assert(static_cast<std::size_t>(Choice::Terms) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::Rule) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
+static_assert(static_cast<std::size_t>(Reason::Vendor) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

@@ -3992,6 +3992,112 @@ void CheckWayBack()
               std::to_string(longest / 3600) + " h)");
 }
 
+// The unsold steps' memory both the server and the simulation keep (AH11d, AuctionImperfect.h StepsOf, BeforeStep): a
+// bot keeps its steps until its time and forgets them after (control: none before the least); the next step after
+// forgetting is the first, with no step listed the same; the price reads fewer steps after a "same" while the relist
+// limit reads all (control: with the reaction off both read all); past the limit the visit holds and the away worth
+// is 0, and once the steps are forgotten both list
+void CheckUnsoldSteps()
+{
+    AuctionImperfection on;
+    on.WayBack = true;
+    on.Unsold = true;
+    constexpr std::uint32_t ITEM = 11982;
+    constexpr std::int64_t START = 1000000;
+    std::uint64_t remembered = 0;
+    std::uint64_t forgotten = 0;
+    std::uint64_t restarted = 0;
+    constexpr std::uint64_t BOTS = 200;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        AuctionMemory::SellerMemory memory;
+        for (std::int64_t step = 0; step < 3; ++step)
+        {
+            BeforeStep(memory, ITEM, START + step * 3600, bot, on);
+            memory.Held(ITEM);
+        }
+        memory.ListedSame(ITEM);
+        std::int64_t const last = START + 2 * 3600;
+        AuctionMemory::ItemMemory const item = memory.Of(ITEM);
+        remembered += StepsOf(item, last + ForgetSeconds(bot) - 1, bot, on).all == 3 &&
+                              StepsOf(item, last + FORGET_SECONDS_LEAST - 1, bot, on).all == 3
+                          ? 1
+                          : 0;
+        forgotten += StepsOf(item, last + ForgetSeconds(bot), bot, on).all == 0 ? 1 : 0;
+        BeforeStep(memory, ITEM, last + ForgetSeconds(bot), bot, on);
+        memory.Held(ITEM);
+        AuctionMemory::ItemMemory const again = memory.Of(ITEM);
+        restarted +=
+            again.expiredSteps == 1 && again.kept == 0 && again.lastStepAt == last + ForgetSeconds(bot) ? 1 : 0;
+    }
+    Check(remembered == BOTS && forgotten == BOTS,
+          "unsold steps: kept until the bot's time and forgotten after (control: none before the least)");
+    Check(restarted == BOTS, "unsold steps: the next step after forgetting is the first, none listed the same");
+
+    AuctionMemory::SellerMemory memory;
+    for (int step = 0; step < 2; ++step)
+    {
+        BeforeStep(memory, ITEM, START, 7, on);
+        memory.Expired(static_cast<std::uint32_t>(step + 1), ITEM);
+    }
+    memory.ListedSame(ITEM);
+    UnsoldSteps const same = StepsOf(memory.Of(ITEM), START, 7, on);
+    AuctionImperfection plain = on;
+    plain.Unsold = false;
+    UnsoldSteps const off = StepsOf(memory.Of(ITEM), START, 7, plain);
+    Check(same.all == 2 && same.priced == 1 && off.all == 2 && off.priced == 2,
+          "unsold steps: after a \"same\" the price reads 1 of 2 steps, the limit all; control: the reaction off, 2 "
+          "and 2");
+    memory.Sold(9, ITEM, START);
+    Check(memory.Of(ITEM).kept == 0 && memory.Of(ITEM).lastStepAt == 0 && memory.Of(ITEM).expiredSteps == 0,
+          "unsold steps: a sale forgets the steps, the time and the steps listed the same");
+
+    Fees clock = FACTION_FEES;
+    clock.rates.time = 1.0f / 6.0f;
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AskInput lot = Lot(1, 100, clock);
+    lot.typical.unitPrice = 2000;
+    lot.typical.sample = 3;
+    lot.kindRecord = KindAtRate(0.5, live);
+    lot.itemRecord = lot.kindRecord;
+    AuctionIndex::CurrentOffers const empty;
+    std::uint64_t checked = 0;
+    std::uint64_t wrong = 0;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        Seller const seller = SellerOf(bot, {static_cast<double>(bot % 21) / 10.0 - 1.0});
+        AuctionMemory::SellerMemory steps;
+        for (std::uint32_t step = 0; step <= live.RelistLimit; ++step)
+        {
+            BeforeStep(steps, ITEM, START, bot, live.Imperfect);
+            steps.Held(ITEM);
+        }
+        auto const judged = [&](std::int64_t now, bool& visitLists, bool& awayKeeps)
+        {
+            UnsoldSteps const counted = StepsOf(steps.Of(ITEM), now, bot, live.Imperfect);
+            AskInput atVisit = lot;
+            atVisit.shelf = &empty;
+            atVisit.expiredSteps = counted.priced;
+            visitLists =
+                WithinRelistLimit(SellerAsk(atVisit, seller, live), counted.all, live).kind == AskResult::Kind::List;
+            AskInput away = lot;
+            away.expiredSteps = counted.priced;
+            awayKeeps = StockWorthWithin(away, seller, counted.all, live) > lot.vendorPayout;
+        };
+        bool visitLists = false;
+        bool awayKeeps = false;
+        judged(START + ForgetSeconds(bot) + 1, visitLists, awayKeeps);
+        if (!visitLists || !awayKeeps)
+            continue;
+        ++checked;
+        judged(START + 60, visitLists, awayKeeps);
+        wrong += visitLists || awayKeeps ? 1 : 0;
+    }
+    Check(checked > 0 && wrong == 0,
+          "unsold steps: past the relist limit the visit holds and the away worth is 0, once forgotten both list (" +
+              std::to_string(checked) + " bots, " + std::to_string(wrong) + " wrong)");
+}
+
 // A seller stock check with its numbers in the output
 void StockShown(bool ok, std::string const& what)
 {
@@ -4251,6 +4357,88 @@ void CheckStockSeam()
                   " random lots; control: with both on " + std::to_string(lengthened) + " differ");
 }
 
+// AH11d's probe for the live case (c) and (a): a ring as the fixture makes its market (one unit, its vendor price,
+// N sales at P a unit by stand-ins, H hours credited by `listed`, the item's and the kind's records alike, the 1/6
+// clock), judged away by 200 sellers drawn as the server draws them (the estimate's belief, traits by bot): the share
+// kept as stock only by its drawn length (StockWorthWithin over StockWorth at the state's length), the share kept at
+// the state's length too and the share sent to a vendor; then the unsold reaction's shares over the same sellers
+void ProbeUnsoldStock()
+{
+    Fees clock = FACTION_FEES;
+    clock.rates.time = 1.0f / 6.0f;
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    constexpr std::uint32_t ITEM = 11982;  // Viridian Band, uncommon, no template stats, sells to a vendor for 1062
+    constexpr std::uint32_t SELL_PRICE = 1062;
+    constexpr std::int64_t NOW = 1796840915;
+    constexpr std::uint64_t BOTS = 200;
+    auto const facts = [](std::uint64_t bot)
+    {
+        AuctionRules::SellerFacts drawn;
+        drawn.drawId = 1000 + bot;
+        drawn.greed = static_cast<double>((bot * 17) % 21) / 10.0 - 1.0;
+        drawn.patience = static_cast<double>((bot * 37) % 21) / 10.0 - 1.0;
+        drawn.thrift = static_cast<double>((bot * 53) % 21) / 10.0 - 1.0;
+        drawn.thoroughness = static_cast<double>((bot * 71) % 21) / 10.0 - 1.0;
+        drawn.weight = {1.0f, bot % 3 == 0 ? 0.1f : bot % 3 == 1 ? 1.0f : 4.0f};
+        return drawn;
+    };
+    bool both = false;
+    for (std::uint32_t const sales : {1u, 2u, 3u})
+        for (std::uint32_t price = 1200; price <= 4000; price += 200)
+            for (double const hours : {1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0})
+            {
+                AuctionIndex::Evidence evidence;
+                evidence.typical.unitPrice = price;
+                evidence.typical.sample = sales;
+                evidence.recent = evidence.typical;
+                evidence.item = {static_cast<double>(sales), hours};
+                evidence.kind = evidence.item;
+                std::uint32_t drawnOnly = 0;
+                std::uint32_t atState = 0;
+                for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+                {
+                    AuctionRules::SellerFacts const seller = facts(bot);
+                    AskInput in = Lot(1, SELL_PRICE, clock);
+                    in.reference = price;
+                    in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
+                    in.itemRecord = evidence.item;
+                    in.kindRecord = evidence.kind;
+                    in.beliefFactor = AuctionRules::BeliefDraw(seller.drawId, seller.greed, NOW, ITEM, evidence.item,
+                                                               DrawSide::Seller, live);
+                    bool const state = StockWorth(in, live) > in.vendorPayout;
+                    bool const drawn = StockWorthWithin(in, AuctionRules::SellerOf(seller, evidence, ITEM, NOW), 0,
+                                                        live) > in.vendorPayout;
+                    atState += state ? 1 : 0;
+                    drawnOnly += drawn && !state ? 1 : 0;
+                }
+                both = both || (drawnOnly && drawnOnly + atState < BOTS);
+                if (drawnOnly < BOTS / 10)
+                    continue;
+                std::cout << "probe (c): " << ITEM << " sales " << sales << " at " << price << ", listed " << hours
+                          << " h: drawn length only " << drawnOnly << ", state's length " << atState << ", vendor "
+                          << BOTS - drawnOnly - atState << " of " << BOTS << '\n';
+            }
+    Check(both, "probe (c): a ring's market where some sellers keep it only at their drawn length and others not");
+
+    std::array<std::uint32_t, UNSOLD_CHOICE_COUNT> choices{};
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        Seller seller = AuctionRules::SellerOf(facts(bot), AuctionIndex::Evidence{}, ITEM, NOW);
+        seller.listing = 5000 + bot;
+        ++choices[static_cast<std::size_t>(ChooseUnsold(seller, 0.0))];
+    }
+    std::cout << "probe (a): unsold reactions of " << BOTS << " sellers, no bank room: lower "
+              << choices[static_cast<std::size_t>(UnsoldChoice::Lower)] << ", same "
+              << choices[static_cast<std::size_t>(UnsoldChoice::Same)] << ", vendor "
+              << choices[static_cast<std::size_t>(UnsoldChoice::Vendor)] << ", bank "
+              << choices[static_cast<std::size_t>(UnsoldChoice::Bank)] << '\n';
+    Check(!choices[static_cast<std::size_t>(UnsoldChoice::Bank)] &&
+              choices[static_cast<std::size_t>(UnsoldChoice::Lower)] &&
+              choices[static_cast<std::size_t>(UnsoldChoice::Same)] &&
+              choices[static_cast<std::size_t>(UnsoldChoice::Vendor)],
+          "probe (a): with no bank room every reaction but the bank's is drawn");
+}
+
 // AH.35 (b): a use line pays at most its worth, at a flush bot's share as at the reserve's; a poor bot's share lowers
 // it; a bag, gear and a path line keep the bot's share, so a flush bot's bag line pays over the worth (the control)
 void CheckWorthShare()
@@ -4488,13 +4676,14 @@ void CheckLiveSeller()
     using AuctionWords::Reason;
     AuctionConfig const live = LiveAuctionConfig();
     AuctionImperfection const& on = live.Imperfect;
-    Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
-              on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
-              on.Length && on.LotSizes && on.NominalStart && !on.WayBack && !on.Unsold && !on.Holders && !on.MarkUp &&
-              !on.Demand && !on.Bidders && !live.BidByWorth &&
-              AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect),
-          "live config: the queue rule with AH11c's eleven switches, the others off; control: the struct's defaults "
-          "are today's rule");
+    Check(
+        live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
+            on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
+            on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && !on.Holders && !on.MarkUp &&
+            !on.Demand && !on.Bidders && !live.BidByWorth && AuctionConfig{}.ListingRule == AuctionListingRule::Today &&
+            !SellerChances(AuctionConfig{}.Imperfect),
+        "live config: the queue rule with AH11c's eleven switches and AH11d's way back and unsold reaction, the others "
+        "off; control: the struct's defaults are today's rule");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;
@@ -4641,8 +4830,10 @@ int main(int argc, char** argv)
     CheckDrawnNotRaised();
     SearchSellerFloor();
     CheckWayBack();
+    CheckUnsoldSteps();
     CheckSellerStock();
     CheckStockSeam();
+    ProbeUnsoldStock();
     CheckWorthShare();
     CheckMadeLot();
     CheckBuyer();

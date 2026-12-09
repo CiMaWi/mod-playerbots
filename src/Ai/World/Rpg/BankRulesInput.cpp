@@ -341,28 +341,8 @@ public:
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(first.entry);
         if (!_reference || !proto)
             return 0;
-        AuctionRules::AskInput in;
-        in.count = units;
-        in.sellPrice = proto->SellPrice;
-        in.vendorPayout = payout;
-        if (AuctionRules::ItemReference const* row = _reference->Find(proto->ItemId))
-            in.reference = row->copper;
-        if (_index)
-        {
-            AuctionIndex::Evidence const evidence = _index->EvidenceOf(
-                proto->ItemId,
-                AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
-            in.typical = evidence.typical;
-            in.itemRecord = evidence.item;
-            in.kindRecord = evidence.kind;
-        }
-        in.fees = _fees;
-        // WA3b: the seller's expiry memory; an item expired past the relist limit is held, so it is no stock any more
-        AuctionMemory::ItemMemory const memory =
-            AuctionMemory::Of(_botAI->GetBot()->GetGUID().GetCounter(), proto->ItemId);
-        in.expiredSteps = memory.expiredSteps + extraSteps;
-        in.quickSale = memory.quickSale && !extraSteps;
-        return AuctionRules::StockWorth(in, AuctionRules::AtClock(sPlayerbotAIConfig.Auction, in.fees));
+        // AH.37: the seller's own terms with its unsold steps, as the visit would list it (AuctionVisit.cpp)
+        return AwayWorth(_botAI, proto, units, payout, extraSteps, _fees, _reference.get(), _index.get());
     }
 
     // The item usage's AH label with the bank's units counted, so the visit's own moves never flip it (NR11 A), and
@@ -447,7 +427,8 @@ private:
     void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep) const
     {
         uint32 const units = StockUnits(keep);
-        if (!_reference || !units || !MaybeAuctionStock(proto) || item->IsSoulBound())
+        if (!_reference || !units || !MaybeAuctionStock(proto) || item->IsSoulBound() ||
+            AuctionMemory::UnsoldToVendor(_botAI, item))
             return;
         keep.stockCandidate = true;
         keep.vendorPayout = VendorPayoutOf(item, proto, units);
