@@ -24,11 +24,9 @@
 
 namespace
 {
-// Within this of the pick's wait point the bot stands and waits (AW54)
-constexpr float WAIT_ARRIVED_YARDS = 2.0f;
-
-// The grind's wait, which never holds a bot on a quest order (AW.42: the executor's own clocks stand for it; AW54c:
-// a wait begun before the order held the bot up to 30 s into it)
+// The grind's walk to the wait's point, never on a quest order: there the executor walks its own wait (AW54d,
+// NewRpgDoQuestAction::WaitAside) so its looks go on every 2 s, and this walk would hold the bot from them (AW54c: a
+// wait begun before the order held the bot up to 30 s into it)
 bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
 {
     NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
@@ -159,7 +157,7 @@ bool AttackAnythingAction::Execute(Event event)
         Position point;
         if (!GrindWaitPoint(botAI, point))
             return false;
-        if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > WAIT_ARRIVED_YARDS)
+        if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > AwarenessRules::WAIT_ARRIVED_YARDS)
             MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
         return true;
     }

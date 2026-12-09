@@ -7161,6 +7161,197 @@ void TestAw53Pick()
                live, seed);
 }
 
+void ReportAw54d(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AW54d invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// A clear point a caller's search finds (or not) somewhere around the centre, for the hold's invariants
+struct HoldPoint
+{
+    bool found = true;
+    bool clear = true;
+    float yards = 0.0f;
+    float angle = 0.0f;
+    int* calls = nullptr;
+
+    SafePoint operator()(float x, float y) const
+    {
+        if (calls)
+            ++*calls;
+        SafePoint safe;
+        safe.found = found;
+        safe.clear = found && clear;
+        safe.x = x + yards * std::cos(angle);
+        safe.y = y + yards * std::sin(angle);
+        safe.z = 7.0f;
+        return safe;
+    }
+};
+
+HoldPoint RandomHoldPoint(Generator& generator)
+{
+    HoldPoint point;
+    point.found = generator.Next() % 4 != 0;
+    point.clear = generator.Next() % 4 != 0;
+    point.yards = generator.Range(0.0f, 45.0f);
+    point.angle = generator.Range(0.0f, 6.28f);
+    return point;
+}
+
+WaitClock RandomHoldClock(Generator& generator, std::int64_t now)
+{
+    if (generator.Next() % 3 == 0)
+        return WaitClock{};
+    return WaitClock{true, now - static_cast<std::int64_t>(generator.Next() % 60), generator.Range(-60.0f, 60.0f),
+                     generator.Range(-60.0f, 60.0f)};
+}
+
+// AW54d (AW.42 (b)): the quest executor's hold, invariants 1 to 5 of the design (scratchpad AW54d-design.md section 4)
+void TestAw54dHold()
+{
+    constexpr std::uint32_t seed = SEED + 57;
+    Generator generator;
+    generator.state = seed;
+
+    // 1. Nothing left: none; the clock as it was when not waiting, cleared when waiting; no search
+    int none = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::int64_t const now = 1000 + static_cast<std::int64_t>(generator.Next() % 1000);
+        WaitClock const clock = RandomHoldClock(generator, now);
+        bool const waiting = clock.set && generator.Next() % 2;
+        int calls = 0;
+        HoldPoint point = RandomHoldPoint(generator);
+        point.calls = &calls;
+        HoldStep const hold = HoldAnswer(false, waiting, clock, now, generator.Range(-90.0f, 90.0f),
+                                         generator.Range(-90.0f, 90.0f), point);
+        bool ok = hold.act == HoldAct::None && calls == 0;
+        ok = ok && (waiting ? !hold.clock.set
+                            : hold.clock.set == clock.set && hold.clock.since == clock.since &&
+                                  hold.clock.x == clock.x && hold.clock.y == clock.y);
+        none += !ok;
+    }
+    ReportAw54d("hold: nothing left is none, a running wait ends, else the clock as it was", INVARIANT_CASES, none,
+                seed);
+
+    // 2 and 3. Something left: wait at a point within RISE_YARDS of the clock's place (so within WAIT_AWAY_YARDS, and
+    // walking there keeps the clock); crowded exactly when the clock (after ClockAt) is at its bound or no clear point
+    int point = 0;
+    int crowded = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::int64_t const now = 1000 + static_cast<std::int64_t>(generator.Next() % 1000);
+        WaitClock const clock = RandomHoldClock(generator, now);
+        float const selfX = generator.Range(-90.0f, 90.0f);
+        float const selfY = generator.Range(-90.0f, 90.0f);
+        HoldPoint const search = RandomHoldPoint(generator);
+        HoldStep const hold = HoldAnswer(true, generator.Next() % 2, clock, now, selfX, selfY, search);
+        WaitStep const tail = WaitAnswer(clock, now, selfX, selfY, search);
+        if (hold.act == HoldAct::Wait)
+        {
+            float const yards = PlanarDistance(hold.clock.x, hold.clock.y, hold.x, hold.y);
+            WaitClock const there = ClockAt(hold.clock, hold.x, hold.y);
+            point += !(hold.clock.set && yards <= RISE_YARDS && yards <= WAIT_AWAY_YARDS && there.set &&
+                       there.since == hold.clock.since && tail.wait && tail.x == hold.x && tail.y == hold.y);
+        }
+        WaitClock const moved = ClockAt(clock, selfX, selfY);
+        bool const bound = moved.set && now - moved.since >= TARGET_WAIT_SECONDS;
+        bool const noPoint = !search.found || !search.clear || search.yards > RISE_YARDS;
+        bool ok = hold.act != HoldAct::None && (hold.act == HoldAct::Crowded) == (bound || noPoint);
+        if (hold.act == HoldAct::Crowded)
+            ok = ok && hold.clock.set == moved.set && hold.clock.since == moved.since && !tail.wait;
+        crowded += !ok;
+    }
+    ReportAw54d("hold: a wait's point lies within RISE_YARDS of the clock's place, walking there keeps the clock",
+                INVARIANT_CASES, point, seed);
+    ReportAw54d("hold: crowded exactly when the clock is at TARGET_WAIT_SECONDS or no clear point is found",
+                INVARIANT_CASES, crowded, seed);
+
+    // 4. Liveness: calls with something left, the bot walking to each wait's point or standing anywhere within
+    // WAIT_AWAY_YARDS of the wait's place, reach crowded within TARGET_WAIT_SECONDS of the first wait plus one call
+    int live = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        WaitClock clock = generator.Next() % 2 ? WaitClock{} : RandomHoldClock(generator, 5000);
+        bool waiting = false;
+        std::int64_t now = 5000;
+        float selfX = generator.Range(-30.0f, 30.0f);
+        float selfY = generator.Range(-30.0f, 30.0f);
+        std::int64_t since = -1;
+        bool ok = true;
+        bool reached = false;
+        for (int step = 0; step < 80 && !reached; ++step)
+        {
+            HoldPoint search;
+            search.found = generator.Next() % 20 != 0;
+            search.yards = generator.Range(0.0f, RISE_YARDS);
+            search.angle = generator.Range(0.0f, 6.28f);
+            HoldStep const hold = HoldAnswer(true, waiting, clock, now, selfX, selfY, search);
+            if (hold.act == HoldAct::Wait)
+            {
+                if (since < 0)
+                    since = hold.clock.since;
+                ok = ok && hold.clock.since == since && now - since < TARGET_WAIT_SECONDS;
+                if (generator.Next() % 2)
+                {
+                    selfX = hold.x;
+                    selfY = hold.y;
+                }
+                else
+                {
+                    float const angle = generator.Range(0.0f, 6.28f);
+                    float const yards = generator.Range(0.0f, WAIT_AWAY_YARDS - 0.01f);
+                    selfX = hold.clock.x + yards * std::cos(angle);
+                    selfY = hold.clock.y + yards * std::sin(angle);
+                }
+            }
+            else
+            {
+                ok = ok && hold.act == HoldAct::Crowded;
+                // A crowded at the bound, or none since the first wait could find no point: the executor ends here
+                reached = true;
+                if (since >= 0 && now - since >= TARGET_WAIT_SECONDS)
+                {
+                    HoldStep const again = HoldAnswer(true, false, hold.clock, now + 1, selfX, selfY, search);
+                    ok = ok && again.act == HoldAct::Crowded;
+                }
+            }
+            if (since >= 0 && !reached)
+                ok = ok && now - since < TARGET_WAIT_SECONDS;
+            clock = hold.clock;
+            waiting = hold.act == HoldAct::Wait;
+            now += static_cast<std::int64_t>(generator.Next() % 6);
+        }
+        live += !ok || !reached;
+    }
+    ReportAw54d("liveness: something left reaches crowded within TARGET_WAIT_SECONDS of the first wait plus one call",
+                INVARIANT_CASES, live, seed);
+
+    // 5. Not arrived: no hold whatever the stamps; arrived: a leave at or after the look's start, across the ms clock's
+    // wrap, and never with a stamp of 0
+    int way = 0;
+    int latest = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        std::uint32_t const scan = generator.Next() % 3 == 0 ? 0xFFFFFFFFu - generator.Next() % 4000 : generator.Next();
+        std::int32_t const offset = static_cast<std::int32_t>(generator.Next() % 8001) - 4000;
+        std::uint32_t const leftAt = generator.Next() % 10 == 0 ? 0 : scan + static_cast<std::uint32_t>(offset);
+        way += LeftInLatestLook(0, leftAt, scan) || LeftInLatestLook(0, generator.Next(), generator.Next());
+        bool const expected = leftAt != 0 && scan != 0 && offset >= 0;
+        std::uint32_t const arrived = 1 + generator.Next() % 0xFFFFFFFEu;
+        latest += LeftInLatestLook(arrived, leftAt, scan) != expected;
+    }
+    ReportAw54d("hold: not arrived, never a hold whatever the stamps", INVARIANT_CASES, way, seed);
+    ReportAw54d("hold: arrived, a leave at or after the latest look's start, across the ms clock's wrap",
+                INVARIANT_CASES, latest, seed);
+    CheckAw53(std::strcmp(Word(HoldAct::None), Word(HoldAct::Wait)) != 0 &&
+                  !std::strcmp(Word(HoldAct::Wait), Word(PickAct::Wait)) &&
+                  !std::strcmp(Word(HoldAct::Crowded), Word(PickAct::Crowded)),
+              "hold: its words are the pick's (the rows `decision target wait|crowded`)");
+}
+
 // Mann-Whitney's AUC (ties half): the share of (lost, won) pairs a score orders right, a lost fight scoring higher
 double Auc(std::vector<std::pair<double, int>> scored)
 {
@@ -9531,6 +9722,7 @@ int main(int argc, char** argv)
     TestAw53Take();
     TestAw53Joins();
     TestAw53Pick();
+    TestAw54dHold();
     TestAw53Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestRowDue();
     TestGroundFixed();

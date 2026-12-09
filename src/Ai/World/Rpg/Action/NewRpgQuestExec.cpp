@@ -495,6 +495,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             return true;
         }
     }
+    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
+    // NewRpgQuestWait.cpp); else nothing was left
+    if (WaitAside(data))
+        return true;
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28), and the order's dry end gives the choice back to the planner
     if (Planner::QuestFieldExec::StepOf(false, yards) == OrderStep::ToAim)

@@ -538,6 +538,38 @@ void EndWait(Store& store, AwarenessRules::ClockEvent event)
     store.waiting = false;
     store.waitRowed = false;
     store.crowdedRowed = false;
+    store.holdLook = 0;
+}
+
+// The store after a wait's answer (the pick's, the hold's): a new clock (set, cleared, or begun again) is a new wait,
+// its rows due again. True when this answer's `wait` or `crowded` row is due (the first of its kind on this clock)
+bool KeepWait(Store& store, Player const* bot, AwarenessRules::WaitClock const& clock, bool wait, bool crowded, float x,
+              float y, float z)
+{
+    if (store.waitClock.set != clock.set || store.waitClock.since != clock.since)
+    {
+        store.waitRowed = false;
+        store.crowdedRowed = false;
+    }
+    store.waitClock = clock;
+    store.waitMapId = bot->GetMapId();
+    store.waitInstanceId = bot->GetInstanceId();
+    store.waiting = wait;
+    bool due = false;
+    if (wait)
+    {
+        store.waitX = x;
+        store.waitY = y;
+        store.waitZ = z;
+        due = !store.waitRowed;
+        store.waitRowed = true;
+    }
+    else if (crowded)
+    {
+        due = !store.crowdedRowed;
+        store.crowdedRowed = true;
+    }
+    return due;
 }
 
 // The creature a test names: `<entry>` (the nearest of that entry), `guid:<counter>`, or a name (`_` for a space,
@@ -1002,31 +1034,11 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (waits)
-    {
-        // A new clock (set, cleared, or begun again) is a new wait: its rows are due again
-        if (before.set != pick.answer.clock.set || before.since != pick.answer.clock.since)
-        {
-            store.waitRowed = false;
-            store.crowdedRowed = false;
-        }
-        store.waitClock = pick.answer.clock;
-        store.waitMapId = bot->GetMapId();
-        store.waitInstanceId = bot->GetInstanceId();
-        store.waiting = pick.answer.act == AwarenessRules::PickAct::Wait;
-        if (store.waiting)
-        {
-            store.waitX = pick.answer.x;
-            store.waitY = pick.answer.y;
-            store.waitZ = pick.answer.z;
-            pick.rowDue = !store.waitRowed;
-            store.waitRowed = true;
-        }
-        else if (pick.answer.act == AwarenessRules::PickAct::Crowded)
-        {
-            pick.rowDue = !store.crowdedRowed;
-            store.crowdedRowed = true;
-        }
-    }
+        pick.rowDue =
+            KeepWait(store, bot, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
+                     pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
+    else if (pick.answer.act == AwarenessRules::PickAct::Take && store.waitClock.set)
+        EndWait(store, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
     if (pmo)
         pmo->finish();
     return pick;
@@ -1042,6 +1054,46 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point)
         return false;
     point.Relocate(store->waitX, store->waitY, store->waitZ);
     return true;
+}
+
+AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, Position& point)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !bot->IsInWorld() || !botAI->awareness)
+        return AwarenessRules::HoldAct::None;
+    Store& store = *botAI->awareness;
+    // Nothing left and no wait: the rule changes nothing (every executor tick without a leave stops here)
+    if (!left && !store.waiting)
+        return AwarenessRules::HoldAct::None;
+    std::int64_t const now = static_cast<std::int64_t>(time(nullptr));
+    bool const sameMap = store.waitMapId == bot->GetMapId() && store.waitInstanceId == bot->GetInstanceId();
+    // The look already answered, its wait open: the same point, the walk there goes on (the next look asks again)
+    if (left && store.waiting && store.holdLook == look && sameMap && AwarenessRules::WaitOpen(store.waitClock, now))
+    {
+        point.Relocate(store.waitX, store.waitY, store.waitZ);
+        return AwarenessRules::HoldAct::Wait;
+    }
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness hold", nullptr) : nullptr;
+    if (store.waitClock.set && !sameMap)
+        EndWait(store, AwarenessRules::ClockEvent::MapChange);
+    float const z = bot->GetPositionZ();
+    auto const clearPoint = [botAI, z](float x, float y)
+    { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
+    AwarenessRules::HoldStep const hold = AwarenessRules::HoldAnswer(
+        left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(), clearPoint);
+    bool const due = KeepWait(store, bot, hold.clock, hold.act == AwarenessRules::HoldAct::Wait,
+                              hold.act == AwarenessRules::HoldAct::Crowded, hold.x, hold.y, hold.z);
+    store.holdLook = look;
+    if (hold.act == AwarenessRules::HoldAct::Wait)
+        point.Relocate(hold.x, hold.y, hold.z);
+    if (due)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, AwarenessRules::Word(hold.act), "order",
+                           hold.clock.set ? static_cast<float>(now - hold.clock.since) : 0.0f, {},
+                           WorthHundredths(botAI));
+    if (pmo)
+        pmo->finish();
+    return hold.act;
 }
 
 std::uint32_t WorthHundredths(PlayerbotAI* botAI)

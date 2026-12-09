@@ -179,8 +179,9 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         return found.front().unit;
 
     // AW54 (§3.9 part 4): the pick over grind's first, kinds with a value the better class; `wait` walks to its point
-    // (AttackAnythingAction, Awareness::WaitPoint), `crowded` leaves the bot's status to go on. On a quest order
-    // nothing waits (AW.42): the executor's own clocks stand for `wait` (AW54c: a 30 s hold mid-order)
+    // (AttackAnythingAction, Awareness::WaitPoint), `crowded` leaves the bot's status to go on. On a quest order the
+    // grind does not wait: the executor holds off itself after its look (AW54d, Awareness::HoldOff on the same clock),
+    // and a grind wait there would start or move that clock between the executor's looks (AW54c: a 30 s hold)
     std::array<Awareness::TargetOffer, AwarenessRules::PICK_CANDIDATES> offers{};
     std::size_t const count = std::min(found.size(), offers.size());
     for (std::size_t i = 0; i < count; ++i)
