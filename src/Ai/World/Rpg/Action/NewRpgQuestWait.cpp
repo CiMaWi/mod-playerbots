@@ -22,15 +22,16 @@
 #include "QuestOrderTypes.h"
 
 // An arrived order whose latest look left a creature and holds none waits at awareness's clear point on the grind's
-// wait clock (Awareness::HoldOff): it walks there and looks on every QUEST_SCAN_MS, the first takeable one held ends
-// the wait (PickTarget's take); at `crowded` the order ends `danger` with DoOrder's end lines. False: nothing was left,
-// the order goes on to its aim or sits out at its point as before
+// wait clock (Awareness::HoldOff; the wait is this order's, the grind never walks to it): it walks there and looks on
+// every QUEST_SCAN_MS, the first takeable one held ends the wait (PickTarget's take); at `crowded` the order ends
+// `danger` with DoOrder's end lines. False: nothing was left, the order goes on to its aim or sits out at its point as
+// before
 bool NewRpgDoQuestAction::WaitAside(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun const& run = *data.order;
     bool const left = AwarenessRules::LeftInLatestLook(run.arrivedAt, run.lastLeft, data.lastScan);
     Position point;
-    switch (Awareness::HoldOff(botAI, left, data.lastScan, point))
+    switch (Awareness::HoldOff(botAI, left, data.lastScan, run.startedAt, point))
     {
         case AwarenessRules::HoldAct::Wait:
             NewRpgHelpers::StandFromOrderWait(botAI, "wait");

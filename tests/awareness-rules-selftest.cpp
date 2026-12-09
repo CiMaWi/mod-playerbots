@@ -7352,6 +7352,49 @@ void TestAw54dHold()
               "hold: its words are the pick's (the rows `decision target wait|crowded`)");
 }
 
+// AW54d review: the wait's owner. Random answers by the grind and two orders' holds on a clock that now and then
+// begins again, against a model that keeps the answers since the clock or the caller last changed: a row is due
+// exactly at a caller's first `wait` and first `crowded` of that stretch (so a hold answering on a clock it did not
+// start writes its row), and the grind walks only to a point its own latest answer set
+void TestAw54dOwner()
+{
+    constexpr std::uint32_t seed = SEED + 58;
+    Generator generator;
+    generator.state = seed;
+    std::uint32_t const callers[] = {GRIND_WAIT, HoldOwner(0), HoldOwner(0x80000000u)};
+    int owner = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        WaitRows rows;
+        bool waiting = false;
+        bool ok = HoldOwner(0) != GRIND_WAIT && HoldOwner(0x80000000u) != GRIND_WAIT;
+        std::uint32_t lastCaller = GRIND_WAIT;
+        bool sawWait = false;
+        bool sawCrowded = false;
+        int const answers = 1 + static_cast<int>(generator.Next() % 16);
+        for (int a = 0; a < answers; ++a)
+        {
+            bool const newClock = generator.Next() % 4 == 0;
+            std::uint32_t const caller = callers[generator.Next() % 3];
+            std::uint32_t const act = generator.Next() % 3;  // 0 wait, 1 crowded, 2 none
+            if (newClock || caller != lastCaller)
+                sawWait = sawCrowded = false;
+            bool const expected = act == 0 ? !sawWait : act == 1 ? !sawCrowded : false;
+            sawWait = sawWait || act == 0;
+            sawCrowded = sawCrowded || act == 1;
+            lastCaller = caller;
+            RowStep const step = RowAfter(rows, newClock, caller, act == 0, act == 1);
+            rows = step.rows;
+            waiting = act == 0;
+            ok = ok && step.due == expected && rows.owner == caller &&
+                 GrindWalks(waiting, rows.owner) == (waiting && caller == GRIND_WAIT);
+        }
+        owner += !ok;
+    }
+    ReportAw54d("owner: a row at each caller's first wait and crowded on a clock, the grind walks only to its own wait",
+                INVARIANT_CASES, owner, seed);
+}
+
 // Mann-Whitney's AUC (ties half): the share of (lost, won) pairs a score orders right, a lost fight scoring higher
 double Auc(std::vector<std::pair<double, int>> scored)
 {
@@ -9723,6 +9766,7 @@ int main(int argc, char** argv)
     TestAw53Joins();
     TestAw53Pick();
     TestAw54dHold();
+    TestAw54dOwner();
     TestAw53Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestRowDue();
     TestGroundFixed();

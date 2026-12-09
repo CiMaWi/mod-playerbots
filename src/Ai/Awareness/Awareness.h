@@ -178,8 +178,9 @@ struct Store
     float fightStartPct = 100.0f;
     float fightLowestPct = 100.0f;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
-    // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, and the executor's look (its
-    // ms stamp) HoldOff last answered
+    // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
+    // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
+    // HoldOwner; the grind walks only to its own point, GrindWalks)
     AwarenessRules::WaitClock waitClock;
     std::uint32_t waitMapId = 0;
     std::uint32_t waitInstanceId = 0;
@@ -190,6 +191,7 @@ struct Store
     bool waitRowed = false;
     bool crowdedRowed = false;
     std::uint32_t holdLook = 0;
+    std::uint32_t waitOwner = AwarenessRules::GRIND_WAIT;
     // The last taken pick's target and the joiners `target` named for it; the fight that opens on that target marks
     // them in its FightEnemy rows
     std::uint64_t namedTarget = 0;
@@ -253,17 +255,21 @@ struct TargetPick
 // keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no row
 TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits);
 
-// The point of the wait the last pick answered, while its clock runs on the bot's map (the grind's walk)
+// The point of the wait the grind's last pick answered, while its clock runs on the bot's map (the grind's walk); a
+// hold's wait never (AwarenessRules::GrindWalks)
 bool WaitPoint(PlayerbotAI* botAI, Position& point);
 
 // AW54d (AW.42 (b), INTERFACE.md §3.9 part 4): the quest executor's hold off (AwarenessRules::HoldAnswer) on the
 // store's wait clock, the pick's. `left`: the order's latest look left a creature and none is held
-// (AwarenessRules::LeftInLatestLook); `look`: that look's ms stamp. `wait`: `point` is the clear point within
+// (AwarenessRules::LeftInLatestLook); `look`: that look's ms stamp; `order`: the order's start stamp (the wait's
+// owner, AwarenessRules::HoldOwner). `wait`: `point` is the clear point within
 // RISE_YARDS of where the wait began, the bot walks there and looks on; `crowded` (the clock at TARGET_WAIT_SECONDS, or
 // no clear point): the order ends; `none`: the order goes on, a running wait ended. A look already answered gets its
 // point again while the clock is open, without a search. Rows `decision target wait|crowded order` (value: the
-// seconds the clock ran, ref the worth), once per clock; PerfMonitor row "awareness hold". The bot's map thread
-AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, Position& point);
+// seconds the clock ran, ref the worth), once per clock and order (AwarenessRules::RowAfter: also on a clock the order
+// did not start); PerfMonitor row "awareness hold". The bot's map thread
+AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
+                                Position& point);
 
 // The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
 std::uint32_t WorthHundredths(PlayerbotAI* botAI);

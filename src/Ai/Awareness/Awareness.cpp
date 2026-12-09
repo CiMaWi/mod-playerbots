@@ -541,35 +541,30 @@ void EndWait(Store& store, AwarenessRules::ClockEvent event)
     store.holdLook = 0;
 }
 
-// The store after a wait's answer (the pick's, the hold's): a new clock (set, cleared, or begun again) is a new wait,
-// its rows due again. True when this answer's `wait` or `crowded` row is due (the first of its kind on this clock)
-bool KeepWait(Store& store, Player const* bot, AwarenessRules::WaitClock const& clock, bool wait, bool crowded, float x,
-              float y, float z)
+// The store after a wait's answer by `caller` (the pick's GRIND_WAIT, the hold's HoldOwner): a new clock (set,
+// cleared, or begun again) or another caller makes the rows due again (AwarenessRules::RowAfter). True when this
+// answer's `wait` or `crowded` row is due (the first of its kind on this clock by this caller)
+bool KeepWait(Store& store, Player const* bot, std::uint32_t caller, AwarenessRules::WaitClock const& clock, bool wait,
+              bool crowded, float x, float y, float z)
 {
-    if (store.waitClock.set != clock.set || store.waitClock.since != clock.since)
-    {
-        store.waitRowed = false;
-        store.crowdedRowed = false;
-    }
+    bool const newClock = store.waitClock.set != clock.set || store.waitClock.since != clock.since;
+    AwarenessRules::RowStep const rows =
+        AwarenessRules::RowAfter(AwarenessRules::WaitRows{store.waitRowed, store.crowdedRowed, store.waitOwner},
+                                 newClock, caller, wait, crowded);
+    store.waitRowed = rows.rows.waitRowed;
+    store.crowdedRowed = rows.rows.crowdedRowed;
+    store.waitOwner = rows.rows.owner;
     store.waitClock = clock;
     store.waitMapId = bot->GetMapId();
     store.waitInstanceId = bot->GetInstanceId();
     store.waiting = wait;
-    bool due = false;
     if (wait)
     {
         store.waitX = x;
         store.waitY = y;
         store.waitZ = z;
-        due = !store.waitRowed;
-        store.waitRowed = true;
     }
-    else if (crowded)
-    {
-        due = !store.crowdedRowed;
-        store.crowdedRowed = true;
-    }
-    return due;
+    return rows.due;
 }
 
 // The creature a test names: `<entry>` (the nearest of that entry), `guid:<counter>`, or a name (`_` for a space,
@@ -1034,9 +1029,9 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
         }
     }
     if (waits)
-        pick.rowDue =
-            KeepWait(store, bot, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
-                     pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
+        pick.rowDue = KeepWait(
+            store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
+            pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
     else if (pick.answer.act == AwarenessRules::PickAct::Take && store.waitClock.set)
         EndWait(store, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
     if (pmo)
@@ -1048,15 +1043,15 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point)
 {
     Store const* store = botAI ? botAI->awareness.get() : nullptr;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!store || !bot || !store->waiting || store->waitMapId != bot->GetMapId() ||
-        store->waitInstanceId != bot->GetInstanceId() ||
+    if (!store || !bot || !AwarenessRules::GrindWalks(store->waiting, store->waitOwner) ||
+        store->waitMapId != bot->GetMapId() || store->waitInstanceId != bot->GetInstanceId() ||
         !AwarenessRules::WaitOpen(store->waitClock, static_cast<std::int64_t>(time(nullptr))))
         return false;
     point.Relocate(store->waitX, store->waitY, store->waitZ);
     return true;
 }
 
-AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, Position& point)
+AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order, Position& point)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     if (!bot || !bot->IsInWorld() || !botAI->awareness)
@@ -1067,8 +1062,10 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
         return AwarenessRules::HoldAct::None;
     std::int64_t const now = static_cast<std::int64_t>(time(nullptr));
     bool const sameMap = store.waitMapId == bot->GetMapId() && store.waitInstanceId == bot->GetInstanceId();
+    std::uint32_t const owner = AwarenessRules::HoldOwner(order);
     // The look already answered, its wait open: the same point, the walk there goes on (the next look asks again)
-    if (left && store.waiting && store.holdLook == look && sameMap && AwarenessRules::WaitOpen(store.waitClock, now))
+    if (left && store.waiting && store.waitOwner == owner && store.holdLook == look && sameMap &&
+        AwarenessRules::WaitOpen(store.waitClock, now))
     {
         point.Relocate(store.waitX, store.waitY, store.waitZ);
         return AwarenessRules::HoldAct::Wait;
@@ -1082,7 +1079,7 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
     AwarenessRules::HoldStep const hold = AwarenessRules::HoldAnswer(
         left, store.waiting, store.waitClock, now, bot->GetPositionX(), bot->GetPositionY(), clearPoint);
-    bool const due = KeepWait(store, bot, hold.clock, hold.act == AwarenessRules::HoldAct::Wait,
+    bool const due = KeepWait(store, bot, owner, hold.clock, hold.act == AwarenessRules::HoldAct::Wait,
                               hold.act == AwarenessRules::HoldAct::Crowded, hold.x, hold.y, hold.z);
     store.holdLook = look;
     if (hold.act == AwarenessRules::HoldAct::Wait)

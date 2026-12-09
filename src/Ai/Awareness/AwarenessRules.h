@@ -2827,6 +2827,58 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
     return hold;
 }
 
+// AW54d review: who answered the store's wait last, its owner (the store's waitOwner): the grind's pick, or an order's
+// hold named by the order's start stamp (HoldOwner; never GRIND_WAIT). One clock serves both (AW.42 (b)): an order
+// that begins within WAIT_AWAY_YARDS of a running wait goes on with its clock
+constexpr std::uint32_t GRIND_WAIT = 0;
+
+constexpr std::uint32_t HoldOwner(std::uint32_t orderStart) { return orderStart != GRIND_WAIT ? orderStart : 1; }
+
+// The rows a wait's answers have written: `wait` and `crowded`, and the caller that answered last
+struct WaitRows
+{
+    bool waitRowed = false;
+    bool crowdedRowed = false;
+    std::uint32_t owner = GRIND_WAIT;
+};
+
+struct RowStep
+{
+    WaitRows rows;
+    bool due = false;  // this answer's row is due
+};
+
+// A wait's answer by `caller` (Awareness' KeepWait): each kind's row once per clock and caller. A new clock (set,
+// cleared or begun again) or another caller than the last makes both due again, so a caller answering on a clock it
+// did not start writes its row (an order's hold on the grind's clock, or on an earlier order's); the caller then owns
+// the wait
+constexpr RowStep RowAfter(WaitRows const& rows, bool newClock, std::uint32_t caller, bool wait, bool crowded)
+{
+    RowStep step{rows, false};
+    if (newClock || rows.owner != caller)
+    {
+        step.rows.waitRowed = false;
+        step.rows.crowdedRowed = false;
+    }
+    step.rows.owner = caller;
+    if (wait)
+    {
+        step.due = !step.rows.waitRowed;
+        step.rows.waitRowed = true;
+    }
+    else if (crowded)
+    {
+        step.due = !step.rows.crowdedRowed;
+        step.rows.crowdedRowed = true;
+    }
+    return step;
+}
+
+// Whether the grind walks to the store's wait point: only to a wait its own pick answered. A hold's point is read by
+// the hold alone (HoldOff, WaitAside), so a wait left open when its order ends another way (time, danger, replaced)
+// pulls no later trip or lone quest back; its clock runs on for whoever answers next
+constexpr bool GrindWalks(bool waiting, std::uint32_t owner) { return waiting && owner == GRIND_WAIT; }
+
 // The pick (§3.9 part 4): each of the first PICK_CANDIDATES candidates judged by `target` (careful as the caller sets
 // it). `take`: of the best class (lowest tier) that holds a takeable candidate, the one whose fight is smallest, ties
 // in the caller's order; the clock clears. Else `wait` when the clock (after ClockAt) is under its bound and
