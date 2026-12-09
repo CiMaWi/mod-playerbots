@@ -67,6 +67,7 @@
 #include "ClassQuestJoin.h"
 #include "GoalRoute.h"
 #include "PlannerRouteCost.h"
+#include "PortalGateFiles.h"
 #include "QuestBenchFixture.h"
 #include "QuestExecRules.h"
 #include "QuestTakeFixture.h"
@@ -1431,7 +1432,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--far N]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1440,6 +1441,7 @@ int main(int argc, char** argv)
     std::filesystem::path fixturePath;
     std::filesystem::path statesPath;
     std::filesystem::path perStatePath;
+    std::filesystem::path gatesDir;  // the portal links' gates (tests/PortalGateFiles.h); none: every portal open
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
     Switches switches;
@@ -1456,6 +1458,8 @@ int main(int argc, char** argv)
             seed = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
         else if (option == "--per-state")
             perStatePath = argv[i + 1];
+        else if (option == "--gates")
+            gatesDir = argv[i + 1];
         else if (option == "--switch" && !switches.Add(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: no switch %s\n", argv[i + 1]);
@@ -1488,7 +1492,13 @@ int main(int argc, char** argv)
     TravelGraph graph;
     TravelGraphSql::LoadInfo info;
     std::string error;
-    if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir))
+    TravelGraphSql::PortalGateOf gates;
+    if (!gatesDir.empty() && !(gates = PortalGateFiles::Load(gatesDir, dbcDir, error)))
+    {
+        std::printf("quest-route-bench-selftest: %s\n", error.c_str());
+        return 2;
+    }
+    if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir, {}, {}, gates))
     {
         std::printf("quest-route-bench-selftest: graph load failed: %s\n", error.c_str());
         return 2;
@@ -1564,6 +1574,9 @@ int main(int argc, char** argv)
         nodeStats.rowsWithoutSpawn);
     std::printf("graph: %s, %u nodes, %u links, parsed in %lld ms\n", graphDir.string().c_str(), graphStats.nodes,
                 graphStats.links, static_cast<long long>(info.loadMs));
+    if (gates)
+        std::printf("graph: portal gates from %s: %zu portal links left out, %zu kept for one side or from a level\n",
+                    gatesDir.string().c_str(), info.portalsLeftOut, info.portalsGated);
     std::printf(
         "assumptions: awareness's ground a stub that answers no (it counts the asks; the server asks "
         "Awareness::GroundAt once per node with an offer, so its offers cost more); takeable modelled by "

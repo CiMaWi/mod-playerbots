@@ -17,6 +17,7 @@
 
 #include "NodeOffers.h"
 #include "NodeTargets.h"
+#include "NodeZones.h"
 #include "QuestCircuit.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
@@ -46,6 +47,17 @@ constexpr float AT_PLACE_YARDS = 150.0f;  // QS.23: the reach (100 walked yd) an
 // the best are equal, and the tie's figures decide among them (Tie, Build). QT33's bench: 156 of 197 recorded first
 // choices are that close; the tie changed 71 first stops, nearly all to a nearer one, for 1.3 % of the forecast worth
 constexpr float TIE_MARGIN = 0.2f;
+
+// Questing-3 QT45b (QT.38): the bot's own factors on the far places' pick (FarTaste::PickValue): the bot, the numbers,
+// each node's zone and the zones the bot has seen (sorted). A node of zone 0 counts as seen
+struct FarPick
+{
+    FarTaste::Bot bot{};
+    FarTaste::Numbers numbers{};
+    NodeZones const* zones{nullptr};
+    std::span<std::uint32_t const> seenZones{};
+    std::uint32_t zone{0};  // QT45b round 4 (QT.39): the zone the bot is in, which gives no far place; 0: none known
+};
 
 // What a route is asked for: the bot at its point and height, the route's tuning values, and what the plan needs to
 // see the log as it will be
@@ -82,6 +94,9 @@ struct Ask
     // Questing-3 QT2 (QT.31, QT.32): a test input, as firstStops is: the far places Build gives a route of their own
     // beside the near route; 0: none, the build of today (no wide search, the needs listed on the route's map only)
     std::size_t farPlaces{0};
+    // Questing-3 QT45b (QT.38): the far places picked by the bot's own factors (Detail::FarRoutes); null: by worth per
+    // minute of trip and stay, today's pick
+    FarPick const* farPick{nullptr};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -620,20 +635,41 @@ inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Rout
 // another area. A far route is the trip there, the far stop (Take) and the route the bot would have on arrival: each
 // further stop its step's best choice on the far node's map within the bound, while the route is shorter than the
 // trip plus the horizon and its stops fewer than the limit (Extend). Its searches are its own (`searches`, bounded),
-// so the near routes' memo and counts stay today's
+// so the near routes' memo and counts stay today's. Questing-3 QT45b (QT.38): with the ask's FarPick the value is the
+// bot's own (FarPickValue). QT45b round 4 (QT.39, a move may go to any other zone): with the pick's zones a far
+// candidate is any node of another zone than the bot's (FarPick::zone), near or far (the bound limits the route search
+// only), and each zone gives one far place, its best node; a node without a zone is none
+inline float FarPickValue(Candidate const& candidate, FarPick const& pick)
+{
+    std::uint32_t const zone = pick.zones ? pick.zones->ZoneOf(candidate.index) : 0;
+    bool const unseen = zone && !std::binary_search(pick.seenZones.begin(), pick.seenZones.end(), zone);
+    return FarTaste::PickValue(candidate.offer->worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE,
+                               candidate.offer->pricedMinutes, unseen, pick.bot, pick.numbers);
+}
+
 inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, std::span<Candidate const> candidates,
                                    Search const& search, QuestIndex const& index, Route::Ask const& advance,
                                    Ask const& ask)
 {
     std::vector<Plan> routes;
     std::vector<Choice> farChoices;
+    NodeZones const* const zones = ask.farPick ? ask.farPick->zones : nullptr;
     for (Candidate const& candidate : candidates)
     {
-        if (NearNode(candidate, ask) || std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
+        if (zones)
+        {
+            std::uint32_t const zone = zones->ZoneOf(candidate.index);
+            if (!zone || zone == ask.farPick->zone)
+                continue;
+        }
+        else if (NearNode(candidate, ask))
+            continue;
+        if (std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
             continue;
         float const value =
-            Route::StopValue(candidate.offer->worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE,
-                             candidate.offer->pricedMinutes);
+            ask.farPick ? FarPickValue(candidate, *ask.farPick)
+                        : Route::StopValue(candidate.offer->worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE,
+                                           candidate.offer->pricedMinutes);
         if (value > 0.0f)
             farChoices.push_back({candidate, value});
     }
@@ -650,11 +686,19 @@ inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, s
     Searches searches(search, farAsk);
     float const bound = ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
     std::vector<bool> reached(graph.NodeCount(), false);
+    std::vector<std::uint32_t> zonesTaken;  // with the pick's zones: the zones that have their far place
     for (Choice const& place : farChoices)
     {
         if (routes.size() >= ask.farPlaces)
             break;
-        if (place.candidate.index < reached.size() && reached[place.candidate.index])
+        if (zones)
+        {
+            std::uint32_t const zone = zones->ZoneOf(place.candidate.index);
+            if (std::find(zonesTaken.begin(), zonesTaken.end(), zone) != zonesTaken.end())
+                continue;
+            zonesTaken.push_back(zone);
+        }
+        else if (place.candidate.index < reached.size() && reached[place.candidate.index])
             continue;
         float const trip = place.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
         farAsk.mapId = place.candidate.mapId;
@@ -666,9 +710,9 @@ inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, s
         walk.plan.searches = 0;
         walk.plan.remembered = 0;
         Take(walk, place, index, advance, farAsk);
-        // The far place's own search: what it reaches is no later far place
+        // The far place's own search: what it reaches is no later far place (without the pick's zones)
         TravelRoute::NodeCosts const& costs = searches.From(walk.from, walk.plan);
-        for (std::size_t node = 0; node < costs.seconds.size() && node < reached.size(); ++node)
+        for (std::size_t node = 0; !zones && node < costs.seconds.size() && node < reached.size(); ++node)
             if (costs.seconds[node] <= bound)
                 reached[node] = true;
         if (place.candidate.index < reached.size())

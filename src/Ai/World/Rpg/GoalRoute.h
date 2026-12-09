@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -68,7 +69,32 @@ struct Depth
     float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
     UnderWay underWay{};       // questing-3 QT36b: the bench's stop under way; node 0: the situation's (QT37)
     std::size_t farPlaces{0};  // questing-3 QT2: a test input (NodeRoute::Ask::farPlaces); 0: no far lane
+    // questing-3 QT45 (QT.35, QT.36): the zones' taste in the prices (QuestFields::Pricing::taste), a harness's until
+    // the user has set its numbers; null: none, today's prices. A bot without traits has none (neutral, as
+    // Goals::Weights)
+    FarTaste::Numbers const* taste{nullptr};
+    // questing-3 QT45b (QT.38): with the taste, the far places are picked by the bot's own factors (NodeRoute::FarPick)
+    // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
+    NodeZones const* zones{nullptr};
+    std::span<std::uint32_t const> seenZones{};
 };
+
+// The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
+inline QuestFields::Pricing PricingOf(Snapshot const& bot, CircuitContext const& context, Depth const& depth = {})
+{
+    float const questItemShare =  // questing WQ44
+        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
+    return {.weights = context.weights,
+            .unlockBonus = context.unlockBonus,
+            .questItemShare = questItemShare,
+            .level = bot.level,
+            .race = bot.race,
+            .cls = bot.cls,
+            .upgrades = bot.upgrades,
+            .rough = depth.rough,
+            .taste = bot.traits ? depth.taste : nullptr,
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits)};
+}
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
@@ -100,16 +126,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     if (timer)
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
-    QuestFields::Pricing const pricing{.weights = context.weights,
-                                       .unlockBonus = context.unlockBonus,
-                                       .questItemShare = questItemShare,
-                                       .level = bot.level,
-                                       .race = bot.race,
-                                       .cls = bot.cls,
-                                       .upgrades = bot.upgrades,
-                                       .rough = depth.rough};
+    QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
     std::vector<QuestFields::Need> needs =
         QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
 
@@ -148,6 +165,18 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
+    // each zone other than its own (QT.39)
+    NodeRoute::FarPick farPick;
+    if (pricing.taste && depth.zones)
+    {
+        farPick = {.bot = pricing.tasteBot,
+                   .numbers = *pricing.taste,
+                   .zones = depth.zones,
+                   .seenZones = depth.seenZones,
+                   .zone = bot.zone};
+        ask.farPick = &farPick;
+    }
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,

@@ -255,6 +255,9 @@ bool HandleCrowdCommand(ChatHandler* handler, char const* args);
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
 bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
+// World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
+// (QuestPlace::hostileTo; PlannerIndexes.h HostileSidesOf for a faction with reputation)
+std::uint8_t GiverHostility(std::uint32_t factionTemplate);
 // World thread: the spawns that exist only while their game event runs (as TravelMgr::PrepareDestinationCache)
 std::unordered_set<std::uint32_t> EventCreatureSpawns();
 std::unordered_set<std::uint32_t> EventObjectSpawns();

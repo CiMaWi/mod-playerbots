@@ -1,0 +1,1218 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Questing-3 QT45b (decisions QT.33, QT.35, QT.36, QT.38): the mix harness, where bots go at a start zone's end.
+//   quest-mix-selftest [<repo> <dbc> <graph> --fixture <file> [--gates <dir>] [--givers <file>] [--bots N]
+//                       [--threads N] [--detail 1]]
+// Without arguments: a made world of numbers, which asserts the arms (each of QT.36's numbers at half and double its
+// distance from "no effect", every taste at 1), the destination rule (the far route whose move is worth the most per
+// minute, FarTaste::WorthOfMove) and the table's tally. With a fixture (`playerbots planner benchfixture`'s file, as
+// the route bench reads it) and the travel graph: per start zone N bots (200; split over the races that start there)
+// at level 12 at the zone's main town, every quest given in the start zone that their race and class may take
+// rewarded, an empty log, only the start zone seen, traits drawn as the server draws them (TraitRules::Roll, version
+// 1). Each bot's route is built with 4 far places picked by its own factors (QT.38; GoalRoute::Depth::farPlaces,
+// taste, zones); the near route must be the one built without the far lane. Its destination is the planner's
+// comparison as PLAN 3.2 point 5 has it (QT3 builds it): the far route whose move is worth the most per minute
+// (FarTaste::WorthOfMove) when that beats the near route's worth per minute by the planner's margin (25 %), else the
+// near route's first stop; the zone of either (NodeZones). Printed per arm: where the bots of each race go, the share
+// that does not take the nearest zone (the zone other than the start zone whose nearest giver of a quest the bot may
+// take there is the fewest travel minutes away, by the bot's own search), each zone's share of all bots (one level
+// band: all are level 12), the share that moves far, and how often the far places picked lie in the nearest zones.
+// --gates: the portal links' gates as the server's loader sets them (tests/PortalGateFiles.h); without it every portal
+// is open to both sides at every level, which makes far zones a few minutes away. --detail 1: per bot, the first
+// arm's near route, far routes and nearest zones, with the legs of each trip. --givers: a world export of each quest
+// giver's and ender's faction template (entry, faction): the fixture's places get the hostility of the gather's
+// QT45b fix (PlannerIndexes.h HostileSidesOf, from Faction.dbc's base standings), for a fixture gathered before it
+// Northrend zones are printed by kind (map 571), never by name
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "ClassQuestJoin.h"
+#include "FarTaste.h"
+#include "GoalRoute.h"
+#include "NodeZones.h"
+#include "PlannerIndexes.h"
+#include "PlannerRouteCost.h"
+#include "PortalGateFiles.h"
+#include "QuestBenchFixture.h"
+#include "QuestExecRules.h"
+#include "QuestTakeFixture.h"
+#include "TraitRules.h"
+#include "TravelGraphSql.h"
+
+using namespace Planner;
+
+namespace
+{
+int passed = 0;
+int failed = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    if (ok)
+        ++passed;
+    else
+    {
+        ++failed;
+        std::printf("FAIL: %s\n", what.c_str());
+    }
+}
+
+constexpr std::uint32_t NORTHREND_MAP = 571;  // sealed: its zones are printed by kind
+constexpr std::size_t FAR_PLACES = 4;         // QT.38: about 4 far places are tried
+constexpr std::uint8_t LEVEL = 12;            // the start zones' end (QT45, Unclear 2)
+constexpr std::uint32_t TRAIT_VERSION = 1;    // the server's first trait version (BotTraitMgr)
+constexpr float MOVE_MARGIN = 1.25f;          // the planner's margin for a goal over the current one (PLAN 3.2 point 5)
+
+// --- The arms: QT.36's first numbers, every taste at 1, and each number at half and double its distance from "no
+// effect" (QT45, Unclear 6). An arm that changes only the content cap ranks the first arm's far routes again
+
+struct Arm
+{
+    std::string name;
+    FarTaste::Numbers numbers;
+    bool rebuild{true};
+};
+
+std::vector<Arm> Arms()
+{
+    FarTaste::Numbers const first = FarTaste::FIRST_NUMBERS;
+    std::vector<Arm> arms{{"first numbers", first}, {"every taste at 1", FarTaste::Flat(first)}};
+    auto const add = [&arms, &first](std::string const& name, auto change, bool rebuild = true)
+    {
+        for (float const by : {0.5f, 2.0f})
+        {
+            FarTaste::Numbers numbers = first;
+            change(numbers, by);
+            arms.push_back({name + (by < 1.0f ? " half" : " double"), numbers, rebuild});
+        }
+    };
+    add("taste spread", [](FarTaste::Numbers& n, float by) { n.spread *= by; });
+    add("taste limits",
+        [](FarTaste::Numbers& n, float by)
+        {
+            n.tasteLow = 1.0f - (1.0f - n.tasteLow) * by;
+            n.tasteHigh = 1.0f + (n.tasteHigh - 1.0f) * by;
+        });
+    add("curiosity's trip saving",
+        [](FarTaste::Numbers& n, float by) { n.curiousTripShare = 1.0f - (1.0f - n.curiousTripShare) * by; });
+    add("unseen zone bonus", [](FarTaste::Numbers& n, float by) { n.unseenBonus *= by; });
+    add("explorer's far bonus", [](FarTaste::Numbers& n, float by) { n.explorerBonus *= by; });
+    add("explorer's full distance", [](FarTaste::Numbers& n, float by) { n.explorerFullMinutes *= by; });
+    add("content cap", [](FarTaste::Numbers& n, float by) { n.contentCapMinutes *= by; }, false);
+    return arms;
+}
+
+std::string NumbersText(FarTaste::Numbers const& n)
+{
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "spread %.2f, limits %.2f-%.2f, trip share of the most curious %.0f %%, unseen +%.0f %%, explorer "
+                  "+%.0f %% from %.0f min, content cap %.0f min",
+                  n.spread, n.tasteLow, n.tasteHigh, n.curiousTripShare * 100.0f, n.unseenBonus * 100.0f,
+                  n.explorerBonus * 100.0f, n.explorerFullMinutes, n.contentCapMinutes);
+    return text;
+}
+
+// --- The destination rule: of a bot's far routes, the one whose move is worth the most per minute
+
+struct FarOption
+{
+    std::uint32_t zone{0};
+    std::uint32_t mapId{0};
+    float trip{0.0f};
+    float worth{0.0f};
+    float minutes{0.0f};
+    std::uint32_t node{0};  // the far route's first stop (graph node id)
+    std::string stops{};    // --detail: the route's first stops' needs (Mix::StopsText)
+};
+
+constexpr std::size_t NO_OPTION = static_cast<std::size_t>(-1);
+
+std::size_t BestMove(std::vector<FarOption> const& options, FarTaste::Bot const& bot, FarTaste::Numbers const& numbers,
+                     std::vector<QuestFields::ZoneWorth> const& contents, std::span<std::uint32_t const> seen,
+                     float* bestOut = nullptr)
+{
+    std::size_t best = NO_OPTION;
+    float bestWorth = 0.0f;
+    for (std::size_t k = 0; k < options.size(); ++k)
+    {
+        FarOption const& option = options[k];
+        FarTaste::Move move;
+        move.rate = FarTaste::RateOf(option.worth, option.minutes, option.trip);
+        move.content = QuestFields::ContentOf(contents, option.zone);
+        move.tripMinutes = option.trip;
+        move.unseen = option.zone && !std::binary_search(seen.begin(), seen.end(), option.zone);
+        float const worth = FarTaste::WorthOfMove(move, bot, numbers).perMinute;
+        if (worth > bestWorth)
+        {
+            best = k;
+            bestWorth = worth;
+        }
+    }
+    if (bestOut)
+        *bestOut = bestWorth;
+    return best;
+}
+
+// --- The tally: one bot's outcome in one arm
+
+// The zone of a far place among the zones with content by their nearest giver's trip (Mix::ZoneTrips): the start
+// zone, the nearest, the 2nd, the 3rd, later or none of them, a node without a zone
+enum Rank : std::uint8_t
+{
+    RANK_START,
+    RANK_1,
+    RANK_2,
+    RANK_3,
+    RANK_LATER,
+    RANK_NONE,
+    RANKS
+};
+
+struct Outcome
+{
+    std::uint32_t destZone{0};  // 0: no route
+    std::uint32_t destMap{0};
+    bool moved{false};         // the destination is a far route's
+    std::uint32_t nearest{0};  // the nearest zone other than the start zone (Mix::ZoneTrips); 0: none
+    std::uint32_t nearestMap{0};
+    std::uint32_t nearestOpen{0};  // the nearest zone that is not a city (IsCity); 0: none
+    std::uint32_t nearestOpenMap{0};
+    std::array<std::uint8_t, FAR_PLACES> ranks{};
+    std::uint8_t places{0};
+    bool nearDiffers{false};  // the first arm only: the near route with the far lane is not the one without
+};
+
+struct Key
+{
+    std::uint32_t zone{0};
+    std::uint32_t mapId{0};
+    bool operator<(Key const& other) const { return zone != other.zone ? zone < other.zone : mapId < other.mapId; }
+    bool operator==(Key const& other) const = default;
+};
+
+// The cities (the eight capitals, the two neutral ones): they hold quests and count as places, but the table also reads
+// the nearest zone and the destinations without them, since a city is no questing zone to move to
+constexpr std::array<std::uint32_t, 10> CITY_ZONES = {1497, 1519, 1537, 1637, 1638, 1657, 3487, 3557, 3703, 4395};
+
+bool IsCity(std::uint32_t zone) { return std::find(CITY_ZONES.begin(), CITY_ZONES.end(), zone) != CITY_ZONES.end(); }
+
+struct Tally
+{
+    std::size_t bots{0};
+    std::size_t none{0};
+    std::size_t moved{0};
+    std::size_t notNearest{0};
+    std::size_t notNearestOpen{0};  // among the bots whose destination is not a city: not the nearest zone not a city
+    std::size_t openBots{0};        // the bots whose destination is a zone that is not a city
+    std::map<Key, std::size_t> dest;
+    std::map<Key, std::size_t> destOpen;  // the destinations that are not cities
+    std::map<Key, std::size_t> nearest;
+    std::map<Key, std::size_t> nearestOpen;
+    std::array<std::size_t, RANKS> ranks{};
+    std::size_t places{0};
+
+    void Add(Outcome const& outcome)
+    {
+        ++bots;
+        if (!outcome.destZone)
+            ++none;
+        else
+            ++dest[{outcome.destZone, outcome.destMap}];
+        moved += outcome.moved ? 1 : 0;
+        if (outcome.nearest)
+            ++nearest[{outcome.nearest, outcome.nearestMap}];
+        if (outcome.destZone && outcome.destZone != outcome.nearest)
+            ++notNearest;
+        if (outcome.nearestOpen)
+            ++nearestOpen[{outcome.nearestOpen, outcome.nearestOpenMap}];
+        if (outcome.destZone && !IsCity(outcome.destZone))
+        {
+            ++openBots;
+            ++destOpen[{outcome.destZone, outcome.destMap}];
+            notNearestOpen += outcome.destZone != outcome.nearestOpen ? 1 : 0;
+        }
+        for (std::size_t k = 0; k < outcome.places; ++k)
+            ++ranks[outcome.ranks[k]];
+        places += outcome.places;
+    }
+
+    Key Top(std::map<Key, std::size_t> const& counts) const
+    {
+        Key top;
+        std::size_t most = 0;
+        for (auto const& [key, count] : counts)
+            if (count > most)
+            {
+                top = key;
+                most = count;
+            }
+        return top;
+    }
+
+    // The effective number of zones, 1 / sum of the squared shares: 1 when all go to one zone, n when n zones get
+    // the same share
+    float Effective() const
+    {
+        std::size_t moved = bots - none;
+        if (!moved)
+            return 0.0f;
+        double sum = 0.0;
+        for (auto const& [key, count] : dest)
+            sum += std::pow(static_cast<double>(count) / moved, 2.0);
+        return sum > 0.0 ? static_cast<float>(1.0 / sum) : 0.0f;
+    }
+};
+
+float Percent(std::size_t part, std::size_t whole)
+{
+    return whole ? 100.0f * static_cast<float>(part) / static_cast<float>(whole) : 0.0f;
+}
+
+// --- Names: the old world's and Outland's zones by name, Northrend's by kind
+
+std::map<std::uint32_t, char const*> const ZONE_NAMES = {{1, "Dun Morogh"},
+                                                         {3, "Badlands"},
+                                                         {4, "Blasted Lands"},
+                                                         {8, "Swamp of Sorrows"},
+                                                         {10, "Duskwood"},
+                                                         {11, "Wetlands"},
+                                                         {12, "Elwynn Forest"},
+                                                         {14, "Durotar"},
+                                                         {15, "Dustwallow Marsh"},
+                                                         {16, "Azshara"},
+                                                         {17, "The Barrens"},
+                                                         {28, "Western Plaguelands"},
+                                                         {33, "Stranglethorn Vale"},
+                                                         {36, "Alterac Mountains"},
+                                                         {38, "Loch Modan"},
+                                                         {40, "Westfall"},
+                                                         {41, "Deadwind Pass"},
+                                                         {44, "Redridge Mountains"},
+                                                         {45, "Arathi Highlands"},
+                                                         {46, "Burning Steppes"},
+                                                         {47, "The Hinterlands"},
+                                                         {51, "Searing Gorge"},
+                                                         {85, "Tirisfal Glades"},
+                                                         {130, "Silverpine Forest"},
+                                                         {139, "Eastern Plaguelands"},
+                                                         {141, "Teldrassil"},
+                                                         {148, "Darkshore"},
+                                                         {215, "Mulgore"},
+                                                         {267, "Hillsbrad Foothills"},
+                                                         {331, "Ashenvale"},
+                                                         {357, "Feralas"},
+                                                         {361, "Felwood"},
+                                                         {400, "Thousand Needles"},
+                                                         {405, "Desolace"},
+                                                         {406, "Stonetalon Mountains"},
+                                                         {440, "Tanaris"},
+                                                         {490, "Un'Goro Crater"},
+                                                         {493, "Moonglade"},
+                                                         {618, "Winterspring"},
+                                                         {1377, "Silithus"},
+                                                         {1497, "Undercity"},
+                                                         {1519, "Stormwind City"},
+                                                         {1537, "Ironforge"},
+                                                         {1637, "Orgrimmar"},
+                                                         {1638, "Thunder Bluff"},
+                                                         {1657, "Darnassus"},
+                                                         {3430, "Eversong Woods"},
+                                                         {3433, "Ghostlands"},
+                                                         {3483, "Hellfire Peninsula"},
+                                                         {3487, "Silvermoon City"},
+                                                         {3518, "Nagrand"},
+                                                         {3519, "Terokkar Forest"},
+                                                         {3520, "Shadowmoon Valley"},
+                                                         {3521, "Zangarmarsh"},
+                                                         {3522, "Blade's Edge Mountains"},
+                                                         {3523, "Netherstorm"},
+                                                         {3524, "Azuremyst Isle"},
+                                                         {3525, "Bloodmyst Isle"},
+                                                         {3557, "The Exodar"},
+                                                         {3703, "Shattrath City"},
+                                                         {4080, "Isle of Quel'Danas"}};
+
+class Names
+{
+public:
+    std::string Of(Key const& key)
+    {
+        if (!key.zone)
+            return "none";
+        if (key.mapId == NORTHREND_MAP)
+        {
+            auto const [it, added] = _northrend.emplace(key.zone, _northrend.size() + 1);
+            return "Northrend zone " + std::to_string(it->second);
+        }
+        auto const name = ZONE_NAMES.find(key.zone);
+        return name != ZONE_NAMES.end() ? std::string(name->second) : "zone " + std::to_string(key.zone);
+    }
+
+private:
+    std::map<std::uint32_t, std::size_t> _northrend;
+};
+
+// --- The made world: numbers only
+
+void MadeWorld()
+{
+    std::vector<Arm> const arms = Arms();
+    Check(arms.size() == 16 && arms[0].name == "first numbers" && arms[1].numbers.spread == 0.0f,
+          "arms: the first numbers, every taste at 1 and 7 numbers at half and double");
+    FarTaste::Bot const anyBot{.guid = 4711, .curiosity = 0.7f, .explorer = false};
+    bool flat = true;
+    for (std::uint32_t zone = 1; zone < 500; ++zone)
+        flat = flat && FarTaste::Taste(anyBot, zone, arms[1].numbers) == 1.0f;
+    Check(flat, "arms: with every taste at 1 no zone's taste differs from 1");
+    auto const named = [&arms](std::string const& name) -> FarTaste::Numbers const&
+    {
+        for (Arm const& arm : arms)
+            if (arm.name == name)
+                return arm.numbers;
+        return arms[0].numbers;
+    };
+    Check(named("taste limits half").tasteLow == 0.75f && named("taste limits double").tasteHigh == 2.0f &&
+              named("curiosity's trip saving half").curiousTripShare == 0.75f &&
+              named("curiosity's trip saving double").curiousTripShare == 0.0f &&
+              named("unseen zone bonus double").unseenBonus == 0.6f &&
+              named("explorer's full distance half").explorerFullMinutes == 30.0f &&
+              named("content cap double").contentCapMinutes == 480.0f && named("content cap double").spread == 0.2f,
+          "arms: half and double move each number's distance from no effect");
+    bool reuse = true;
+    for (Arm const& arm : arms)
+        reuse = reuse && arm.rebuild == (arm.name.rfind("content cap", 0) != 0);
+    Check(reuse, "arms: only the content cap's arms rank the first arm's far routes again");
+
+    // A near zone with little content against a far one with much: the far one wins with the content cap of 4 h,
+    // the near one with 2 h (rate 10 a minute; a neutral bot counts 75 % of the trip)
+    std::vector<FarOption> const options{{1, 0, 10.0f, 300.0f, 40.0f}, {2, 0, 60.0f, 300.0f, 90.0f}};
+    std::vector<QuestFields::ZoneWorth> const contents{{1, 300.0f}, {2, 3000.0f}};
+    std::vector<std::uint32_t> const seen{1, 2};
+    FarTaste::Bot const neutral{.guid = 1, .curiosity = 0.0f, .explorer = false};
+    Check(BestMove(options, neutral, arms[0].numbers, contents, seen) == 1 &&
+              BestMove(options, neutral, named("content cap half"), contents, seen) == 0,
+          "destination: the zone's content counts up to the cap (far zone at 4 h, near zone at 2 h)");
+    Check(BestMove({}, neutral, arms[0].numbers, contents, seen) == NO_OPTION &&
+              BestMove({{3, 0, 5.0f, 100.0f, 30.0f}}, neutral, arms[0].numbers, contents, seen) == NO_OPTION,
+          "destination: no far route, or one in a zone without content, is no move");
+
+    Tally tally;
+    Outcome a;
+    a.destZone = 40;
+    a.nearest = 40;
+    a.places = 2;
+    a.ranks = {RANK_1, RANK_2, RANK_START, RANK_START};
+    Outcome b = a;
+    b.destZone = 44;
+    Outcome c;
+    c.nearest = 40;
+    tally.Add(a);
+    tally.Add(a);
+    tally.Add(b);
+    tally.Add(c);
+    Check(tally.bots == 4 && tally.none == 1 && tally.notNearest == 1 && tally.dest.at({40, 0}) == 2 &&
+              tally.Top(tally.dest) == Key{40, 0} && tally.ranks[RANK_1] == 3 && tally.places == 6 &&
+              std::fabs(tally.Effective() - 1.8f) < 0.01f,
+          "tally: destinations, the nearest zone's share and the effective number of zones");
+    std::printf("mix: made %zu arms\n", arms.size());
+}
+
+// --- The fixture run
+
+struct World
+{
+    QuestIndex index;
+    NodeTargets nodes;
+};
+
+World Built(BenchFixture::Fixture fixture)
+{
+    World world{QuestIndex::Build(std::move(fixture.gather)),
+                NodeTargets::Build(std::move(fixture.nodeBuild), fixture.nodeRows, fixture.fieldSpawns)};
+    QuestExec::MarkRefusals(world.index.quests);
+    ClassQuests::JoinInto(world.index);
+    return world;
+}
+
+// --givers: the sides a giver of a faction with reputation does not serve, as the gather sets them since QT45b
+// (GiverHostility), added to a fixture gathered before; a human and an orc warrior judge the sides as the server's.
+// The places it marked; -1 when a file is missing
+int MarkGiverSides(std::filesystem::path const& givers, std::filesystem::path const& dbcDir,
+                   std::vector<QuestPlace>& places)
+{
+    std::ifstream file(givers);
+    if (!file)
+        return -1;
+    std::map<std::uint32_t, std::uint32_t> templateOf;
+    std::string line;
+    while (std::getline(file, line))
+    {
+        std::istringstream fields(line);
+        std::uint32_t entry = 0;
+        std::uint32_t faction = 0;
+        if (fields >> entry >> faction)
+            templateOf[entry] = faction;
+    }
+    std::map<std::uint32_t, std::uint32_t> factionOf;
+    for (auto const& record : TravelGraphSql::ReadDbc(dbcDir / "FactionTemplate.dbc"))
+        if (record.size() > 1)
+            factionOf[record[0]] = record[1];
+    std::map<std::uint32_t, std::uint8_t> sidesOf;
+    for (auto const& record : TravelGraphSql::ReadDbc(dbcDir / "Faction.dbc"))
+    {
+        if (record.size() <= 13 || static_cast<std::int32_t>(record[1]) < 0)  // no reputation
+            continue;
+        BaseReputation rows;
+        for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+        {
+            rows.raceMask[i] = record[2 + i];
+            rows.classMask[i] = record[6 + i];
+            rows.value[i] = static_cast<std::int32_t>(record[10 + i]);
+        }
+        sidesOf[record[0]] = HostileSidesOf(BaseStanding(rows, 1u, 1u), BaseStanding(rows, 2u, 1u));
+    }
+    if (templateOf.empty() || factionOf.empty() || sidesOf.empty())
+        return -1;
+    int marked = 0;
+    for (QuestPlace& place : places)
+    {
+        auto const tmpl = place.isObject ? templateOf.end() : templateOf.find(place.entry);
+        auto const faction = tmpl != templateOf.end() ? factionOf.find(tmpl->second) : factionOf.end();
+        auto const sides = faction != factionOf.end() ? sidesOf.find(faction->second) : sidesOf.end();
+        if (sides == sidesOf.end() || (place.hostileTo | sides->second) == place.hostileTo)
+            continue;
+        place.hostileTo |= sides->second;
+        ++marked;
+    }
+    return marked;
+}
+
+bool ReadFile(std::filesystem::path const& path, std::string& bytes)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    return true;
+}
+
+// The eight start zones (PLAN QT45 point 4), each at its main town, with the races that start there
+struct StartZone
+{
+    char const* name;
+    std::uint32_t zone;
+    std::uint32_t mapId;
+    float x;
+    float y;
+    std::vector<std::uint8_t> races;
+};
+
+std::vector<StartZone> const START_ZONES = {
+    {"Elwynn Forest", 12, 0, -9464.0f, 63.0f, {1}},            // Goldshire; human
+    {"Dun Morogh", 1, 0, -5601.0f, -531.0f, {3, 7}},           // Kharanos; dwarf, gnome
+    {"Teldrassil", 141, 1, 9856.0f, 966.0f, {4}},              // Dolanaar; night elf
+    {"Azuremyst Isle", 3524, 530, -4128.0f, -12480.0f, {11}},  // Azure Watch; draenei
+    {"Durotar", 14, 1, 330.0f, -4700.0f, {2, 8}},              // Razor Hill; orc, troll
+    {"Mulgore", 215, 1, -2350.0f, -360.0f, {6}},               // Bloodhoof Village; tauren
+    {"Tirisfal Glades", 85, 0, 2269.0f, 245.0f, {5}},          // Brill; undead
+    {"Eversong Woods", 3430, 530, 9486.0f, -6830.0f, {10}},    // Falconwing Square; blood elf
+};
+
+char const* RaceName(std::uint8_t race)
+{
+    switch (race)
+    {
+        case 1:
+            return "Human";
+        case 2:
+            return "Orc";
+        case 3:
+            return "Dwarf";
+        case 4:
+            return "Night Elf";
+        case 5:
+            return "Undead";
+        case 6:
+            return "Tauren";
+        case 7:
+            return "Gnome";
+        case 8:
+            return "Troll";
+        case 10:
+            return "Blood Elf";
+        case 11:
+            return "Draenei";
+        default:
+            return "?";
+    }
+}
+
+// The classes a race may be in 3.3.5, the death knight left out (it starts elsewhere)
+std::vector<std::uint8_t> ClassesOf(std::uint8_t race)
+{
+    switch (race)
+    {
+        case 1:
+            return {1, 2, 4, 5, 8, 9};
+        case 2:
+            return {1, 3, 4, 7, 9};
+        case 3:
+            return {1, 2, 3, 4, 5};
+        case 4:
+            return {1, 3, 4, 5, 11};
+        case 5:
+            return {1, 4, 5, 8, 9};
+        case 6:
+            return {1, 3, 7, 11};
+        case 7:
+            return {1, 4, 8, 9};
+        case 8:
+            return {1, 3, 4, 5, 7, 8};
+        case 10:
+            return {2, 3, 4, 5, 8, 9};
+        case 11:
+            return {1, 2, 3, 5, 7, 8};
+        default:
+            return {1};
+    }
+}
+
+std::uint8_t TeamOf(std::uint8_t race)
+{
+    return (race >= 1 && race <= 32 && (SIDE_RACE_MASKS[0] & (1u << (race - 1)))) ? 0 : 1;
+}
+
+Snapshot BotAt(std::uint64_t guid, std::uint8_t race, std::uint8_t cls, Place const& at)
+{
+    Snapshot bot;
+    bot.bot = guid;
+    bot.level = LEVEL;
+    bot.race = race;
+    bot.cls = cls;
+    bot.team = TeamOf(race);
+    bot.position = at;
+    bot.noLogLimit = true;
+    bot.route.position = {at.map, at.x, at.y, at.z};
+    bot.route.team = bot.team;
+    bot.route.level = LEVEL;
+    bot.route.allowTransport = true;
+    return bot;
+}
+
+std::string Canon(Goals::RoutePlan const& plan)
+{
+    std::ostringstream out;
+    out << std::hexfloat;
+    for (QuestOrder const& order : plan.orders)
+    {
+        out << static_cast<int>(order.word) << ' ' << order.mapId << ' ' << order.node << ' ' << order.walkMinutes
+            << ' ' << order.minutes << ' ' << order.pricedMinutes << ' ' << order.worthPerMinute;
+        for (QuestOrderNeed const& need : order.expected)
+            out << " (" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
+        out << '\n';
+    }
+    out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.noWay;
+    return out.str();
+}
+
+struct Mix
+{
+    TravelGraph const& graph;
+    World const& world;
+    NodeZones const& zones;
+    std::vector<Arm> const& arms;
+    bool detail{false};  // --detail: per bot, the first arm's near route, far options and nearest zones
+
+    Key KeyOf(std::uint32_t nodeId) const
+    {
+        std::uint32_t const at = graph.IndexOfId(nodeId);
+        if (at == TravelGraph::NO_NODE)
+            return {};
+        return {zones.ZoneOf(at), graph.GetNode(at).mapId};
+    }
+
+    Goals::RoutePlan Run(Snapshot const& bot, GoalRoute::Depth const& depth, NodeRoute::Meter* meter,
+                         QuestFields::Pricing* pricing) const
+    {
+        NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        Goals::Situation situation;
+        situation.onCircuit = false;
+        Goals::Model const model = Goals::Prepare(bot, situation);
+        CircuitContext context;
+        context.quests = &world.index;
+        context.weights = Goals::CircuitWeightsFor(model);
+        context.deadly = [](Place const&, std::uint8_t, std::uint8_t) { return false; };
+        if (pricing)
+            *pricing = GoalRoute::PricingOf(bot, context, depth);
+        return GoalRoute::Build(graph, world.nodes, search, bot, context, situation, {}, meter, depth);
+    }
+
+    // The zones other than the start zone with content for the bot (`contents`), by the travel minutes from the bot to
+    // the nearest node of a giver there that its side can use (EnderUsable) of a quest it may take (Take::May with the
+    // game's answer, as QuestFields::ZoneContents), nearest first: "the nearest zone"
+    std::vector<std::pair<float, Key>> ZoneTrips(Snapshot const& bot, std::uint32_t startZone,
+                                                 std::vector<QuestFields::ZoneWorth> const& contents,
+                                                 Take::Facts const& facts,
+                                                 std::map<Key, std::uint32_t>* nodes = nullptr) const
+    {
+        NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        TravelRoute::NodeCosts const costs = search(bot.position, TravelRoute::UNREACHED);
+        std::vector<std::uint32_t> ids(facts.takeable.begin(), facts.takeable.end());
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        Take::Facts may = facts;
+        may.eliteGroup = false;
+        may.takeable = ids;
+        std::uint8_t const team = SideOfRace(bot.race);
+        std::map<Key, float> trips;
+        for (std::uint32_t const id : ids)
+        {
+            QuestRecord const* quest = world.index.Find(id);
+            if (!quest || Take::May(*quest, may))
+                continue;
+            for (std::uint32_t const at : quest->givers)
+            {
+                if (at >= world.index.places.size())
+                    continue;
+                QuestPlace const& place = world.index.places[at];
+                if (!place.zoneId || !place.spawn || place.zoneId == startZone || !EnderUsable(place, team) ||
+                    QuestFields::ContentOf(contents, place.zoneId) <= 0.0f)
+                    continue;
+                NodeTargetKind const kind = place.isObject ? NodeTargetKind::Object : NodeTargetKind::Creature;
+                for (NodeMember const& member : world.nodes.NodesOf(kind, place.spawn))
+                {
+                    std::uint32_t const node = graph.IndexOfId(member.node);
+                    if (node >= costs.seconds.size() || costs.seconds[node] >= TravelRoute::UNREACHED)
+                        continue;
+                    Key const key{place.zoneId, graph.GetNode(node).mapId};
+                    float const minutes = costs.seconds[node] / QuestFields::SECONDS_PER_MINUTE;
+                    auto const known = trips.find(key);
+                    if (known == trips.end() || minutes < known->second)
+                    {
+                        trips[key] = minutes;
+                        if (nodes)
+                            (*nodes)[key] = node;
+                    }
+                }
+            }
+        }
+        std::vector<std::pair<float, Key>> order;
+        for (auto const& [key, trip] : trips)
+            order.push_back({trip, key});
+        std::sort(order.begin(), order.end(), [](auto const& x, auto const& y)
+                  { return x.first != y.first ? x.first < y.first : x.second < y.second; });
+        return order;
+    }
+
+    // --detail: the far route's first 3 stops' needs: each quest with its kind and its first givers' zone and
+    // hostility (1: to the Alliance, 2: to the Horde), so a giver the bot's side cannot use shows
+    std::string StopsText(Goals::RoutePlan const& route) const
+    {
+        std::ostringstream text;
+        for (std::size_t k = 0; k < route.orders.size() && k < 3; ++k)
+            for (QuestOrderNeed const& need : route.orders[k].expected)
+            {
+                text << (text.tellp() > 0 ? ", " : "") << need.quest
+                     << (need.objective == ORDER_TAKE      ? " take"
+                         : need.objective == ORDER_HAND_IN ? " hand-in"
+                                                           : " field");
+                if (QuestRecord const* quest = world.index.Find(need.quest))
+                    for (std::size_t g = 0; g < quest->givers.size() && g < 2; ++g)
+                        if (quest->givers[g] < world.index.places.size())
+                        {
+                            QuestPlace const& place = world.index.places[quest->givers[g]];
+                            text << " [giver zone " << place.zoneId << " hostile " << int(place.hostileTo) << ']';
+                        }
+            }
+        return text.str();
+    }
+
+    // --detail: each stop's zone and walk minutes, e.g. "12 (1.5 min), 40 (2.4 min)": where a route spends its time
+    std::string ZonesText(Goals::RoutePlan const& route) const
+    {
+        std::ostringstream text;
+        for (QuestOrder const& order : route.orders)
+            text << (text.tellp() > 0 ? ", " : "") << KeyOf(order.node).zone << " (" << order.walkMinutes << " min)";
+        return text.str();
+    }
+
+    // --detail: the legs of the bot's own route to a node (graph index), by kind and seconds, e.g. "walk 80 s,
+    // transport 412 s"; what makes a trip short or long
+    std::string LegsText(Snapshot const& bot, std::uint32_t node) const
+    {
+        TravelGraphNode const& to = graph.GetNode(node);
+        TravelRoute::Request const request(bot.route, TravelRoute::Point{to.mapId, to.x, to.y, to.z});
+        TravelRoute::Result const route =
+            TravelRoute::Search(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{});
+        if (!route.ok)
+            return "no route";
+        std::ostringstream text;
+        for (TravelRoute::Leg const& leg : route.legs)
+        {
+            text << (text.tellp() > 0 ? ", " : "") << TravelRoute::LegTypeWord(leg.type) << ' '
+                 << static_cast<int>(leg.seconds) << " s";
+            if (leg.type != TravelRoute::LegType::Walk && leg.nodes.size() >= 2)
+                text << " (" << graph.GetNode(leg.nodes.front()).id << " -> " << graph.GetNode(leg.nodes.back()).id
+                     << ')';
+        }
+        return text.str();
+    }
+
+    // One bot through every arm: outcomes[arm]
+    std::vector<Outcome> Bot(Snapshot const& bot, std::uint32_t startZone) const
+    {
+        std::vector<Outcome> outcomes(arms.size());
+        std::vector<std::uint32_t> const seen{startZone};
+        FarTaste::Bot const tasteBot = FarTaste::BotOf(bot.bot, bot.traits);
+        std::vector<std::uint32_t> rewarded = bot.rewardedQuests;
+        std::sort(rewarded.begin(), rewarded.end());
+        Take::Facts const facts{.race = bot.race,
+                                .level = bot.level,
+                                .eliteGroup = false,
+                                .rewarded = rewarded,
+                                .inLog = {},
+                                .givenUp = {},
+                                .takeable = bot.takeable};
+        std::vector<FarOption> firstOptions;
+        std::vector<QuestFields::ZoneWorth> firstContents;
+        float firstNearRate = 0.0f;
+        Key firstNear;
+        std::vector<std::pair<float, Key>> order;  // the zones with content by their nearest giver's trip
+        std::map<Key, std::uint32_t> orderNodes;   // --detail: each zone's nearest giver node (graph index)
+        std::string nearStops;                     // --detail: the near route's stops' zones (ZonesText)
+        for (std::size_t a = 0; a < arms.size(); ++a)
+        {
+            Arm const& arm = arms[a];
+            Outcome& outcome = outcomes[a];
+            GoalRoute::Depth depth;
+            depth.farPlaces = FAR_PLACES;
+            depth.taste = &arm.numbers;
+            depth.zones = &zones;
+            depth.seenZones = seen;
+            std::vector<FarOption> options;
+            std::vector<QuestFields::ZoneWorth> contents;
+            float nearRate = 0.0f;
+            Key nearKey;
+            if (arm.rebuild)
+            {
+                QuestFields::Pricing pricing;
+                Goals::RoutePlan const plan = Run(bot, depth, nullptr, &pricing);
+                contents = QuestFields::ZoneContents(world.index, facts, pricing);
+                nearRate = plan.minutes > 0.0f ? plan.worth / plan.minutes : 0.0f;
+                if (!plan.orders.empty())
+                    nearKey = KeyOf(plan.orders.front().node);
+                if (detail && a == 0)
+                    nearStops = ZonesText(plan);
+                if (a == 0)
+                {
+                    GoalRoute::Depth nearDepth = depth;
+                    nearDepth.farPlaces = 0;
+                    outcome.nearDiffers = Canon(Run(bot, nearDepth, nullptr, nullptr)) != Canon(plan);
+                    order = ZoneTrips(bot, startZone, contents, facts, detail ? &orderNodes : nullptr);
+                }
+                if (!order.empty())
+                {
+                    outcome.nearest = order[0].second.zone;
+                    outcome.nearestMap = order[0].second.mapId;
+                }
+                auto const open = std::find_if(order.begin(), order.end(),
+                                               [](auto const& entry) { return !IsCity(entry.second.zone); });
+                if (open != order.end())
+                {
+                    outcome.nearestOpen = open->second.zone;
+                    outcome.nearestOpenMap = open->second.mapId;
+                }
+                for (Goals::RoutePlan const& route : plan.farRoutes)
+                {
+                    if (route.orders.empty())
+                        continue;
+                    QuestOrder const& stop = route.orders.front();
+                    Key const key = KeyOf(stop.node);
+                    options.push_back({key.zone, key.mapId, stop.walkMinutes, route.worth, route.minutes, stop.node,
+                                       detail && a == 0 ? StopsText(route) : std::string{}});
+                    if (outcome.places < FAR_PLACES)
+                    {
+                        std::uint8_t rank = RANK_NONE;
+                        if (key.zone == startZone)
+                            rank = RANK_START;
+                        else if (key.zone)
+                        {
+                            auto const at = std::find_if(order.begin(), order.end(),
+                                                         [&key](auto const& entry) { return entry.second == key; });
+                            std::size_t const r = static_cast<std::size_t>(at - order.begin());
+                            rank = r == 0 ? RANK_1 : r == 1 ? RANK_2 : r == 2 ? RANK_3 : RANK_LATER;
+                        }
+                        outcome.ranks[outcome.places++] = rank;
+                    }
+                }
+                if (a == 0)
+                {
+                    firstOptions = options;
+                    firstContents = contents;
+                    firstNearRate = nearRate;
+                    firstNear = nearKey;
+                }
+            }
+            else
+            {
+                options = firstOptions;
+                contents = firstContents;
+                nearRate = firstNearRate;
+                nearKey = firstNear;
+                outcome.nearest = outcomes[0].nearest;
+                outcome.nearestMap = outcomes[0].nearestMap;
+                outcome.nearestOpen = outcomes[0].nearestOpen;
+                outcome.nearestOpenMap = outcomes[0].nearestOpenMap;
+                outcome.ranks = outcomes[0].ranks;
+                outcome.places = outcomes[0].places;
+            }
+            float moveWorth = 0.0f;
+            std::size_t const best = BestMove(options, tasteBot, arm.numbers, contents, seen, &moveWorth);
+            if (detail && a == 0)
+            {
+                std::ostringstream text;
+                text << "detail bot " << bot.bot << " race " << int(bot.race) << " curiosity " << tasteBot.curiosity
+                     << " explorer " << tasteBot.explorer << " near " << nearKey.zone << ':' << nearKey.mapId
+                     << " rate " << nearRate << " best move " << moveWorth << '\n'
+                     << "  near stops " << nearStops << '\n';
+                for (FarOption const& option : options)
+                    text << "  far " << option.zone << ':' << option.mapId << " trip " << option.trip << " worth "
+                         << option.worth << " minutes " << option.minutes << " rate "
+                         << FarTaste::RateOf(option.worth, option.minutes, option.trip) << " content "
+                         << QuestFields::ContentOf(contents, option.zone) << '\n'
+                         << "    legs " << LegsText(bot, graph.IndexOfId(option.node)) << '\n'
+                         << "    stops " << option.stops << '\n';
+                for (std::size_t k = 0; k < order.size() && k < 6; ++k)
+                    text << "  zone " << order[k].second.zone << ':' << order[k].second.mapId << " trip "
+                         << order[k].first << " content " << QuestFields::ContentOf(contents, order[k].second.zone)
+                         << '\n'
+                         << "    legs " << LegsText(bot, orderNodes[order[k].second]) << '\n';
+                std::printf("%s", text.str().c_str());
+            }
+            if (best != NO_OPTION && moveWorth > nearRate * MOVE_MARGIN)
+            {
+                outcome.destZone = options[best].zone;
+                outcome.destMap = options[best].mapId;
+                outcome.moved = true;
+            }
+            else if (nearKey.zone)
+            {
+                outcome.destZone = nearKey.zone;
+                outcome.destMap = nearKey.mapId;
+            }
+        }
+        return outcomes;
+    }
+};
+
+struct BotRow
+{
+    Snapshot bot;
+    std::size_t start{0};  // into START_ZONES
+};
+
+std::string Shares(std::map<Key, std::size_t> const& counts, std::size_t whole, Names& names, std::size_t most)
+{
+    std::vector<std::pair<std::size_t, Key>> order;
+    for (auto const& [key, count] : counts)
+        order.push_back({count, key});
+    std::sort(order.begin(), order.end(), [](auto const& x, auto const& y)
+              { return x.first != y.first ? x.first > y.first : x.second < y.second; });
+    std::string text;
+    for (std::size_t k = 0; k < order.size() && k < most; ++k)
+    {
+        char part[96];
+        std::snprintf(part, sizeof(part), "%s%s %.1f %%", k ? ", " : "", names.Of(order[k].second).c_str(),
+                      Percent(order[k].first, whole));
+        text += part;
+    }
+    if (order.size() > most)
+        text += ", ...";
+    return text.empty() ? "-" : text;
+}
+
+int FixtureRun(int argc, char** argv)
+{
+    std::filesystem::path const root = argv[1];
+    std::filesystem::path const dbcDir = argv[2];
+    std::filesystem::path const graphDir = argv[3];
+    std::filesystem::path fixturePath;
+    std::filesystem::path gatesDir;
+    std::filesystem::path giversPath;
+    std::size_t perZone = 200;
+    unsigned threads = 1;
+    bool detail = false;
+    for (int i = 4; i + 1 < argc; i += 2)
+    {
+        std::string const option = argv[i];
+        if (option == "--fixture")
+            fixturePath = argv[i + 1];
+        else if (option == "--bots")
+            perZone = static_cast<std::size_t>(std::max(1, std::atoi(argv[i + 1])));
+        else if (option == "--detail")
+            detail = std::atoi(argv[i + 1]) != 0;
+        else if (option == "--threads")
+            threads = static_cast<unsigned>(std::max(1, std::atoi(argv[i + 1])));
+        else if (option == "--gates")
+            gatesDir = argv[i + 1];
+        else if (option == "--givers")
+            giversPath = argv[i + 1];
+    }
+    if (fixturePath.empty())
+    {
+        std::printf("quest-mix-selftest: --fixture is needed with a graph\n");
+        return 2;
+    }
+    TravelGraph graph;
+    TravelGraphSql::LoadInfo info;
+    std::string error;
+    TravelGraphSql::PortalGateOf gates;
+    if (!gatesDir.empty() && !(gates = PortalGateFiles::Load(gatesDir, dbcDir, error)))
+    {
+        std::printf("quest-mix-selftest: %s\n", error.c_str());
+        return 2;
+    }
+    if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir, {}, {}, gates) ||
+        !NodeSearch(graph, TravelRoute::Snapshot{}, RouteCostInputs{}))
+    {
+        std::printf("quest-mix-selftest: graph load failed: %s\n", error.c_str());
+        return 2;
+    }
+    std::string bytes;
+    BenchFixture::Fixture fixture;
+    if (!ReadFile(fixturePath, bytes) || !BenchFixture::Read(bytes, fixture, error))
+    {
+        std::printf("quest-mix-selftest: fixture %s: %s\n", fixturePath.string().c_str(),
+                    error.empty() ? "cannot read" : error.c_str());
+        return 2;
+    }
+    if (!giversPath.empty())
+    {
+        int const marked = MarkGiverSides(giversPath, dbcDir, fixture.gather.places);
+        if (marked < 0)
+        {
+            std::printf("quest-mix-selftest: --givers %s or Faction / FactionTemplate DBC missing\n",
+                        giversPath.string().c_str());
+            return 2;
+        }
+        std::printf("mix: giver sides from %s: %d quest places of a faction with reputation newly hostile to a side\n",
+                    giversPath.string().c_str(), marked);
+    }
+    else
+        std::printf(
+            "mix: giver sides as the fixture holds them (--givers): a faction with reputation is hostile to "
+            "nobody\n");
+    World const world = Built(std::move(fixture));
+    std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
+                                                    { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    if (!refusal.empty())
+    {
+        std::printf("quest-mix-selftest: the node targets (graph %s) are refused: %s\n", graph.RoundName().c_str(),
+                    refusal.c_str());
+        return 2;
+    }
+    NodeZones const zones = NodeZones::Build(graph, world.nodes, world.index);
+    NodeZoneStats const& zoneStats = zones.Stats();
+    std::printf("mix: graph %s, %zu nodes; node zones: %u from their quest places, %u from the nearest, %u without\n",
+                graph.RoundName().c_str(), graph.NodeCount(), zoneStats.fromPlaces, zoneStats.fromNearest,
+                zoneStats.without);
+    if (gates)
+        std::printf("mix: portal gates from %s: %zu portal links left out, %zu kept for one side or from a level\n",
+                    gatesDir.string().c_str(), info.portalsLeftOut, info.portalsGated);
+    else
+        std::printf("mix: no portal gates (--gates): every portal is open to both sides at every level\n");
+
+    // The bots: per start zone at the town's nearest node, races in turn, classes and traits from the guid
+    std::vector<BotRow> rows;
+    Names names;
+    for (std::size_t s = 0; s < START_ZONES.size(); ++s)
+    {
+        StartZone const& start = START_ZONES[s];
+        std::uint32_t nearestNode = TravelGraph::NO_NODE;
+        float bestSquare = 0.0f;
+        for (std::uint32_t at = 0; at < graph.NodeCount(); ++at)
+        {
+            TravelGraphNode const& node = graph.GetNode(at);
+            if (node.mapId != start.mapId)
+                continue;
+            float const square = (node.x - start.x) * (node.x - start.x) + (node.y - start.y) * (node.y - start.y);
+            if (nearestNode == TravelGraph::NO_NODE || square < bestSquare)
+            {
+                nearestNode = at;
+                bestSquare = square;
+            }
+        }
+        if (nearestNode == TravelGraph::NO_NODE)
+        {
+            std::printf("mix: %s has no node on map %u\n", start.name, start.mapId);
+            return 2;
+        }
+        TravelGraphNode const& node = graph.GetNode(nearestNode);
+        std::printf("mix: %s starts at node %u (%.0f yd from the town, its zone %s)\n", start.name, node.id,
+                    std::sqrt(bestSquare), names.Of({zones.ZoneOf(nearestNode), node.mapId}).c_str());
+        Place const at{node.mapId, node.x, node.y, node.z};
+        for (std::size_t i = 0; i < perZone; ++i)
+        {
+            std::uint8_t const race = start.races[i % start.races.size()];
+            std::vector<std::uint8_t> const classes = ClassesOf(race);
+            std::uint32_t const guid = static_cast<std::uint32_t>(0x10000 + s * 1000 + i);
+            std::uint8_t const cls = classes[(guid * 2654435761u >> 16) % classes.size()];
+            Snapshot bot = BotAt(guid, race, cls, at);
+            bot.zone = start.zone;  // QT.39: the zone that gives no far place
+            bot.traits = TraitRules::Roll(guid, TRAIT_VERSION, race, cls);
+            auto const allows = [](std::uint32_t mask, std::uint8_t id)
+            { return !mask || (id >= 1 && id <= 32 && (mask & (1u << (id - 1)))); };
+            for (QuestRecord const& quest : world.index.quests)
+                if (QuestFields::GiverZone(quest, world.index) == start.zone && allows(quest.raceMask, race) &&
+                    allows(quest.classMask, cls))
+                    bot.rewardedQuests.push_back(quest.id);
+            TakeFixture::Answer(bot, world.index);
+            rows.push_back({std::move(bot), s});
+        }
+    }
+
+    std::vector<Arm> const arms = Arms();
+    Mix const mix{graph, world, zones, arms, detail};
+    std::vector<std::vector<Outcome>> outcomes(rows.size());
+    std::vector<std::thread> workers;
+    for (unsigned t = 0; t < threads; ++t)
+        workers.emplace_back(
+            [&, t]()
+            {
+                for (std::size_t i = t; i < rows.size(); i += threads)
+                    outcomes[i] = mix.Bot(rows[i].bot, START_ZONES[rows[i].start].zone);
+            });
+    for (std::thread& worker : workers)
+        worker.join();
+
+    std::size_t nearDiffers = 0;
+    for (std::vector<Outcome> const& bot : outcomes)
+        nearDiffers += bot[0].nearDiffers ? 1 : 0;
+    std::printf(
+        "mix: %zu bots, %zu far places each; near routes with the far lane and the personal pick that differ "
+        "from those without the far lane: %zu\n",
+        rows.size(), FAR_PLACES, nearDiffers);
+    Check(nearDiffers == 0, "mix: the near route is the one built without the far lane");
+
+    for (std::size_t a = 0; a < arms.size(); ++a)
+    {
+        bool const full = a < 2;
+        Tally all;
+        std::size_t changed = 0;
+        std::size_t nearestTakesMost = 0;
+        std::size_t nearestOpenTakesMost = 0;
+        std::string perStart;
+        std::string perStartOpen;
+        std::string raceRows;  // printed after the arm's header
+        for (std::size_t s = 0; s < START_ZONES.size(); ++s)
+        {
+            Tally zoneTally;
+            std::map<std::uint8_t, Tally> byRace;
+            for (std::size_t i = 0; i < rows.size(); ++i)
+                if (rows[i].start == s)
+                {
+                    zoneTally.Add(outcomes[i][a]);
+                    byRace[rows[i].bot.race].Add(outcomes[i][a]);
+                }
+            Key const top = zoneTally.Top(zoneTally.dest);
+            Key const nearest = zoneTally.Top(zoneTally.nearest);
+            nearestTakesMost += top.zone && top == nearest ? 1 : 0;
+            Key const topOpen = zoneTally.Top(zoneTally.destOpen);
+            Key const nearestOpen = zoneTally.Top(zoneTally.nearestOpen);
+            nearestOpenTakesMost += topOpen.zone && topOpen == nearestOpen ? 1 : 0;
+            if (full)
+                for (auto const& [race, tally] : byRace)
+                {
+                    char row[1024];
+                    std::snprintf(row, sizeof(row),
+                                  "  %s / %s (%zu): nearest %s (not a city: %s); %s; not the nearest %.1f %%, a far "
+                                  "move %.1f %%\n",
+                                  START_ZONES[s].name, RaceName(race), tally.bots,
+                                  names.Of(tally.Top(tally.nearest)).c_str(),
+                                  names.Of(tally.Top(tally.nearestOpen)).c_str(),
+                                  Shares(tally.dest, tally.bots, names, 6).c_str(),
+                                  Percent(tally.notNearest, tally.bots), Percent(tally.moved, tally.bots));
+                    raceRows += row;
+                }
+            char part[160];
+            std::snprintf(part, sizeof(part), "%s%s %.0f %% (top %s %.0f %%)", s ? "; " : "", START_ZONES[s].name,
+                          Percent(zoneTally.notNearest, zoneTally.bots), names.Of(top).c_str(),
+                          Percent(top.zone ? zoneTally.dest[top] : 0, zoneTally.bots));
+            perStart += part;
+            std::snprintf(part, sizeof(part), "%s%s %.0f %% (nearest %s; top %s %.0f %%)", s ? "; " : "",
+                          START_ZONES[s].name, Percent(zoneTally.notNearestOpen, zoneTally.openBots),
+                          names.Of(nearestOpen).c_str(), names.Of(topOpen).c_str(),
+                          Percent(topOpen.zone ? zoneTally.destOpen[topOpen] : 0, zoneTally.openBots));
+            perStartOpen += part;
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            all.Add(outcomes[i][a]);
+            changed +=
+                outcomes[i][a].destZone != outcomes[i][0].destZone || outcomes[i][a].destMap != outcomes[i][0].destMap
+                    ? 1
+                    : 0;
+        }
+        std::size_t largest = 0;
+        for (auto const& [key, count] : all.dest)
+            largest = std::max(largest, count);
+        std::printf("arm %s (%s)\n", arms[a].name.c_str(), NumbersText(arms[a].numbers).c_str());
+        std::printf("%s", raceRows.c_str());
+        if (full)
+            std::printf("  zones of all %zu bots (level %u): %s\n", all.bots, LEVEL,
+                        Shares(all.dest, all.bots, names, 40).c_str());
+        std::printf("  not the nearest zone, by start zone: %s\n", perStart.c_str());
+        std::printf(
+            "  all bots: not the nearest %.1f %%, no route %.1f %%, a far move %.1f %%, zones used %zu, largest zone "
+            "%.1f %%, "
+            "effective zones %.1f, destination other than the first numbers' %.1f %%; the nearest zone "
+            "takes the most in %zu of %zu start zones\n",
+            Percent(all.notNearest, all.bots), Percent(all.none, all.bots), Percent(all.moved, all.bots),
+            all.dest.size(), Percent(largest, all.bots), all.Effective(), Percent(changed, all.bots), nearestTakesMost,
+            START_ZONES.size());
+        std::printf(
+            "  without the cities (destinations and the nearest zone that are not cities): not the nearest, by "
+            "start zone: %s\n",
+            perStartOpen.c_str());
+        std::printf(
+            "  without the cities: %zu bots go to a zone that is not a city, %.1f %% of them not to the "
+            "nearest; the nearest zone takes the most in %zu of %zu start zones\n",
+            all.openBots, Percent(all.notNearestOpen, all.openBots), nearestOpenTakesMost, START_ZONES.size());
+        std::printf(
+            "  far places picked (%zu): in the start zone %.1f %%, the nearest zone %.1f %%, the 2nd %.1f %%, "
+            "the 3rd %.1f %%, later %.1f %%, no zone %.1f %%\n",
+            all.places, Percent(all.ranks[RANK_START], all.places), Percent(all.ranks[RANK_1], all.places),
+            Percent(all.ranks[RANK_2], all.places), Percent(all.ranks[RANK_3], all.places),
+            Percent(all.ranks[RANK_LATER], all.places), Percent(all.ranks[RANK_NONE], all.places));
+    }
+    return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    MadeWorld();
+    int code = 0;
+    if (argc >= 4)
+        code = FixtureRun(argc, argv);
+    std::printf("%d passed, %d failed\n", passed, failed);
+    return code ? code : (failed ? 1 : 0);
+}

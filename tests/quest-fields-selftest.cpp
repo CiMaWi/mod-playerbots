@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "FarTaste.h"
 #include "KillValues.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
@@ -1220,6 +1221,247 @@ void GrindOrder(std::uint32_t seed)
 }
 }  // namespace
 
+// Questing-3 QT45 (QT.35, QT.36): a bot's taste for a zone is fixed for its guid and the zone; over 10,000 bots its
+// mean is 1, it stays within the limits and its spread grows with curiosity; no zone and every taste at 1 give 1
+void TasteOfZone()
+{
+    using namespace FarTaste;
+    constexpr std::uint32_t ZONE = 12;
+    constexpr std::uint32_t BOTS = 10000;
+    Numbers const numbers = FIRST_NUMBERS;
+    Bot const bot{.guid = 4711};
+    Check(Taste(bot, ZONE, numbers) == Taste(bot, ZONE, numbers) &&
+              Taste(bot, ZONE, numbers) != Taste(bot, ZONE + 2, numbers) &&
+              Taste(bot, ZONE, numbers) != Taste(Bot{.guid = 4712}, ZONE, numbers),
+          "taste: fixed for a bot and a zone, another for another zone or another bot");
+    Check(Taste(bot, 0, numbers) == 1.0f && Taste(bot, ZONE, Flat(numbers)) == 1.0f,
+          "taste: no zone, or every taste at 1, gives 1");
+    struct Spread
+    {
+        double mean{0.0};
+        double deviation{0.0};
+        float low{2.0f};
+        float high{0.0f};
+    };
+    auto const spreadOf = [&](float curiosity)
+    {
+        Spread spread;
+        double sum = 0.0;
+        double squares = 0.0;
+        for (std::uint32_t guid = 1; guid <= BOTS; ++guid)
+        {
+            float const taste = Taste(Bot{.guid = guid, .curiosity = curiosity}, ZONE, numbers);
+            sum += taste;
+            squares += static_cast<double>(taste) * taste;
+            spread.low = std::min(spread.low, taste);
+            spread.high = std::max(spread.high, taste);
+        }
+        spread.mean = sum / BOTS;
+        spread.deviation = std::sqrt(std::max(0.0, squares / BOTS - spread.mean * spread.mean));
+        return spread;
+    };
+    Spread const least = spreadOf(-1.0f);
+    Spread const neutral = spreadOf(0.0f);
+    Spread const most = spreadOf(1.0f);
+    std::printf(
+        "taste over %u bots: deviation %.3f / %.3f / %.3f (least curious / neutral / most), means %.4f / %.4f "
+        "/ %.4f, most curious %.2f to %.2f\n",
+        BOTS, least.deviation, neutral.deviation, most.deviation, least.mean, neutral.mean, most.mean, most.low,
+        most.high);
+    Check(
+        std::fabs(least.mean - 1.0) < 0.01 && std::fabs(neutral.mean - 1.0) < 0.01 && std::fabs(most.mean - 1.0) < 0.01,
+        "taste: its mean over 10,000 bots is 1");
+    Check(least.low >= 0.5f && neutral.low >= 0.5f && most.low == 0.5f && least.high <= 1.5f && neutral.high <= 1.5f &&
+              most.high == 1.5f,
+          "taste: within 0.5 and 1.5, which the most curious bots reach");
+    Check(least.deviation > 0.095 && least.deviation < 0.105 && neutral.deviation > 0.19 && neutral.deviation < 0.21 &&
+              most.deviation > 0.26 && most.deviation < 0.3,
+          "taste: deviation 0.1 for the least curious bot, 0.2 for a neutral one, 0.3 cut by the limits for the most");
+}
+
+// Questing-3 QT45 (QT.35): the taste is one factor on a quest's worth by the zone of its giver, in every part; no
+// taste and every taste at 1 leave every price of today
+void TasteInPrices()
+{
+    constexpr std::uint32_t MOB = 330;
+    auto const quest = [](std::uint32_t id, std::uint32_t xp, std::vector<std::uint32_t> givers)
+    {
+        QuestRecord record = MakeQuest(id, xp, {MakeObjective(ObjectiveKind::Kill, MOB, 6, 0)});
+        record.copperReward = 150;
+        record.givers = std::move(givers);
+        return record;
+    };
+    // 90 given in zone 12, 91 in zone 14 (its first giver's zone unknown), 92 by no spawn
+    QuestIndex index = FixedIndex({quest(90, 400, {0}), quest(91, 700, {2, 1}), quest(92, 300, {})}, SourceGather{});
+    index.places.resize(3);
+    index.places[0].zoneId = 12;
+    index.places[1].zoneId = 14;
+    Pricing plain{};
+    plain.level = 10;
+    plain.weights.copper = 0.5f;
+    FarTaste::Numbers const numbers = FarTaste::FIRST_NUMBERS;
+    FarTaste::Numbers const flatNumbers = FarTaste::Flat(numbers);
+    bool flatSame = true;
+    bool tasted = true;
+    bool parts = true;
+    for (std::uint32_t guid = 1; guid <= 50; ++guid)
+    {
+        FarTaste::Bot const bot{.guid = guid, .curiosity = 0.4f};
+        Pricing flat = plain;
+        flat.taste = &flatNumbers;
+        flat.tasteBot = bot;
+        Pricing pricing = plain;
+        pricing.taste = &numbers;
+        pricing.tasteBot = bot;
+        for (QuestRecord const& record : index.quests)
+        {
+            float const today = QuestWorth(record, plain, index);
+            std::uint32_t const zone = record.id == 90 ? 12 : record.id == 91 ? 14 : 0;
+            float const taste = FarTaste::Taste(bot, zone, numbers);
+            QuestShares const before = SharesOf(record, plain, index);
+            QuestShares const after = SharesOf(record, pricing, index);
+            flatSame = flatSame && QuestWorth(record, flat, index) == today &&
+                       SharesOf(record, flat, index).take == before.take;
+            tasted = tasted && GiverZone(record, index) == zone &&
+                     Near(QuestWorth(record, pricing, index), today * taste) && Near(after.take, before.take * taste) &&
+                     Near(after.perCredit, before.perCredit * taste);
+            parts = parts && QuestParts(record, pricing, index).Sum() == QuestWorth(record, pricing, index);
+        }
+    }
+    Check(flatSame, "taste in prices: every taste at 1 leaves every price of today");
+    Check(tasted,
+          "taste in prices: a quest's worth and its shares are today's times the taste for its giver's zone; "
+          "no giver's zone, today's");
+    Check(parts, "taste in prices: the parts carry the taste, so they sum to the worth");
+}
+
+// Questing-3 QT45 (PLAN 3.2 point 10): a zone's content is the worth, by colour and taste, of the quests the bot may
+// take with a giver there and of the needs it holds there
+void ZoneContent()
+{
+    constexpr std::uint32_t MOB = 340;
+    auto const quest = [](std::uint32_t id, std::int32_t level, std::uint32_t giver)
+    {
+        QuestRecord record = MakeQuest(id, static_cast<std::uint32_t>(Take::LevelXp(level)),
+                                       {MakeObjective(ObjectiveKind::Kill, MOB, 6, 0)});
+        record.level = level;
+        record.givers = {giver};
+        return record;
+    };
+    // 93 and 94 (orange) in zone 12, 95 in zone 14, 96 in zone 12 but not in the game's answer, 97 at an unknown zone
+    QuestIndex index = FixedIndex(
+        {quest(93, 10, 0), quest(94, 13, 0), quest(95, 10, 1), quest(96, 10, 0), quest(97, 10, 2)}, SourceGather{});
+    index.places.resize(3);
+    index.places[0].zoneId = 12;
+    index.places[1].zoneId = 14;
+    std::vector<std::uint32_t> const takeable = {97, 95, 94, 93};
+    Take::Facts facts;
+    facts.race = HUMAN;
+    facts.level = 10;
+    facts.takeable = takeable;
+    FarTaste::Numbers const numbers = FarTaste::FIRST_NUMBERS;
+    Pricing pricing{};
+    pricing.level = 10;
+    pricing.taste = &numbers;
+    pricing.tasteBot = FarTaste::Bot{.guid = 77};
+    std::vector<ZoneWorth> const held = {{14, 50.0f}, {20, 30.0f}, {0, 99.0f}};
+    std::vector<ZoneWorth> const contents = ZoneContents(index, facts, pricing, held);
+    auto const worth = [&](std::uint32_t id) { return QuestWorth(*index.Find(id), pricing, index); };
+    Check(contents.size() == 3 && contents[0].zone == 12 && contents[1].zone == 14 && contents[2].zone == 20,
+          "zone content: one entry per zone ascending; no zone and an unknown one are none");
+    Check(Near(ContentOf(contents, 12), worth(93) + worth(94)) && Near(ContentOf(contents, 14), worth(95) + 50.0) &&
+              Near(ContentOf(contents, 20), 30.0) && ContentOf(contents, 13) == 0.0f,
+          "zone content: the takeable quests' worth by colour and taste and the held needs' worth, by zone");
+    Check(worth(94) < worth(93) && worth(93) != Take::LevelXp(10),
+          "zone content: an orange quest counts less, the taste is in the worth");
+
+    // A giver the bot's side cannot use (hostile to it, or in another phase) gives it nothing: 98's only giver in zone
+    // 16 is hostile to the Alliance, 99's first giver too but its second (zone 14) is usable, 100's only giver is in
+    // another phase. A Horde bot may use 98's giver
+    QuestRecord twoGivers = quest(99, 10, 3);
+    twoGivers.givers = {3, 1};
+    QuestIndex sided = FixedIndex({quest(93, 10, 0), quest(98, 10, 3), twoGivers, quest(100, 10, 4)}, SourceGather{});
+    sided.places.resize(5);
+    sided.places[0].zoneId = 12;
+    sided.places[1].zoneId = 14;
+    sided.places[3].zoneId = 16;
+    sided.places[3].hostileTo = 1u << 0;
+    sided.places[4].zoneId = 18;
+    sided.places[4].otherPhase = true;
+    std::vector<std::uint32_t> const sidedTakeable = {93, 98, 99, 100};
+    Take::Facts sidedFacts = facts;
+    sidedFacts.takeable = sidedTakeable;
+    std::vector<ZoneWorth> const alliance = ZoneContents(sided, sidedFacts, pricing);
+    auto const sidedWorth = [&](std::uint32_t id) { return QuestWorth(*sided.Find(id), pricing, sided); };
+    Check(alliance.size() == 2 && Near(ContentOf(alliance, 12), sidedWorth(93)) &&
+              Near(ContentOf(alliance, 14), sidedWorth(99)) && ContentOf(alliance, 16) == 0.0f &&
+              ContentOf(alliance, 18) == 0.0f,
+          "zone content: only givers the bot's side can use count, in the zone of the usable giver");
+    sidedFacts.race = ORC;
+    std::vector<ZoneWorth> const horde = ZoneContents(sided, sidedFacts, pricing);
+    Check(ContentOf(horde, 16) > 0.0f && ContentOf(horde, 18) == 0.0f,
+          "zone content: a giver hostile to the other side counts for this one");
+}
+
+// Questing-3 QT45 (PLAN 3.2 points 10 and 11, QT.36): a move's worth per minute is the far route's rate times
+// T / (T + trip), T the minutes the zone's content lasts at it up to 4 hours; curiosity counts the trip between in
+// full and by half, an unseen zone up to 30 % more for a curious bot; an explorer counts no trip and a zone up to 30 %
+// more the farther it is
+void MoveRules()
+{
+    using namespace FarTaste;
+    Numbers const numbers = FIRST_NUMBERS;
+    Bot const least{.guid = 1, .curiosity = -1.0f};
+    Bot const neutral{.guid = 1};
+    Bot const most{.guid = 1, .curiosity = 1.0f};
+    Bot const explorer{.guid = 1, .curiosity = -1.0f, .explorer = true};
+    auto const per = [&](float trip, float content, Bot const& bot, bool unseen = false)
+    {
+        return WorthOfMove(Move{.rate = 2.0f, .content = content, .tripMinutes = trip, .unseen = unseen}, bot, numbers);
+    };
+    // content 360: three hours at the rate 2
+    Check(std::fabs(per(10.0f, 360.0f, least).perMinute - 0.95f * 2.0f) < 0.01f &&
+              std::fabs(per(30.0f, 360.0f, least).perMinute - 0.86f * 2.0f) < 0.01f &&
+              Near(per(60.0f, 360.0f, least).perMinute, 0.75 * 2.0) && Near(per(0.0f, 360.0f, least).perMinute, 2.0),
+          "move: three hours of content, the whole trip counted: trip 10 / 30 / 60 min gives 0.95 / 0.86 / 0.75 of the "
+          "rate; no trip, the rate");
+    MoveWorth const capped = per(60.0f, 2000.0f, least);
+    Check(Near(capped.contentMinutes, 240.0) && Near(capped.perMinute, 2.0 * 240.0 / 300.0),
+          "move: the content is counted up to 4 hours");
+    Check(Near(per(60.0f, 360.0f, most).perMinute, 2.0 * 180.0 / 210.0) &&
+              Near(per(60.0f, 360.0f, neutral).perMinute, 2.0 * 180.0 / 225.0) &&
+              Near(per(60.0f, 360.0f, most).countedTrip, 30.0) && Near(TripShare(neutral, numbers), 0.75),
+          "move: the most curious bot counts half the trip, a neutral one three quarters");
+    Check(
+        Near(per(60.0f, 360.0f, most, true).perMinute, 1.3 * 2.0 * 180.0 / 210.0) &&
+            Near(per(60.0f, 360.0f, least, true).perMinute, 2.0 * 180.0 / 240.0) &&
+            Near(per(60.0f, 360.0f, neutral, true).perMinute, 2.0 * 180.0 / 225.0),
+        "move: an unseen zone counts 30 % more for the most curious bot, nothing more for a neutral or incurious one");
+    Check(Near(per(0.0f, 360.0f, explorer).perMinute, 2.0) &&
+              Near(per(30.0f, 360.0f, explorer).perMinute, 2.0 * 1.15) &&
+              Near(per(60.0f, 360.0f, explorer).perMinute, 2.0 * 1.3) &&
+              Near(per(120.0f, 360.0f, explorer).perMinute, 2.0 * 1.3) &&
+              per(120.0f, 360.0f, explorer).countedTrip == 0.0f,
+          "move: an explorer counts no trip, and a zone up to 30 % more, in full from an hour's trip");
+    Check(per(30.0f, 0.0f, most).perMinute == 0.0f &&
+              WorthOfMove(Move{.content = 360.0f, .tripMinutes = 30.0f}, most, numbers).perMinute == 0.0f,
+          "move: no content or no rate, no worth");
+    MoveWorth const parts = per(45.0f, 300.0f, most, true);
+    Check(parts.countedTrip == CountedTrip(45.0f, most, numbers) &&
+              parts.zoneFactor == ZoneFactor(45.0f, true, most, numbers),
+          "move: its counted trip and zone factor are the rules a far place's choice can read");
+    Check(Near(RateOf(60.0f, 40.0f, 10.0f), 2.0) && RateOf(10.0f, 10.0f, 10.0f) == 0.0f,
+          "move: the rate is the far route's worth over its minutes after the trip");
+    TraitRules::BotTraits traits;
+    traits.Values[TraitRules::Index(TraitRules::Trait::Curiosity)] = TraitRules::MAX_VALUE / 2;
+    traits.Interests[1] = static_cast<std::uint8_t>(TraitRules::Interest::Exploring) + 1;
+    Bot const rolled = BotOf((std::uint64_t{1} << 40) | 321, traits);
+    Bot const plain = BotOf(321, std::nullopt);
+    Check(rolled.guid == 321 && Near(rolled.curiosity, 0.5) && rolled.explorer && plain.guid == 321 &&
+              plain.curiosity == 0.0f && !plain.explorer,
+          "move: the bot's curiosity and interest Exploring from its traits; without traits neutral");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1239,6 +1481,10 @@ int main(int argc, char** argv)
     KillWorth();
     WideNeeds();
     GrindOrder(seed);
+    TasteOfZone();
+    TasteInPrices();
+    ZoneContent();
+    MoveRules();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -46,6 +46,7 @@
 #include "NodeOffers.h"
 #include "NodeRoute.h"
 #include "NodeTargets.h"
+#include "NodeZones.h"
 #include "PlannerRouteCost.h"
 #include "QuestFields.h"
 #include "QuestTakeFixture.h"
@@ -4013,16 +4014,20 @@ void GoalSickVisits()
 
 // --- Questing-3 QT2: the far lane (QT.31, QT.32)
 
-constexpr std::uint32_t NEAR_KILL = 840;  // node 2, beside the bot
-constexpr std::uint32_t BEYOND = 841;     // node 3, beyond the bound on the bot's map
-constexpr std::uint32_t ACROSS = 842;     // node 11, over the water on map B
-constexpr std::uint32_t BESIDE = 843;     // node 12, beside node 11
-constexpr std::uint32_t FAR_GIVER = 844;  // at node 11
+constexpr std::uint32_t NEAR_KILL = 840;   // node 2, beside the bot
+constexpr std::uint32_t BEYOND = 841;      // node 3, beyond the bound on the bot's map
+constexpr std::uint32_t ACROSS = 842;      // node 11, over the water on map B
+constexpr std::uint32_t BESIDE = 843;      // node 12, beside node 11
+constexpr std::uint32_t FAR_GIVER = 844;   // at node 11
+constexpr std::uint32_t FAR_MARK_A = 845;  // questing-3 QT45b: objects that give nodes 3 and 11 their zones
+constexpr std::uint32_t FAR_MARK_B = 846;
+constexpr std::uint32_t FAR_MARK_C = 847;  // QT45b round 4 (QT.39): node 4's, the bot's home zone
+constexpr std::uint32_t FAR_MARK_D = 848;  // node 2's, a zone within the bound
 
 // Two maps joined by a ship: the bot at node 1 on map A, node 2 1000 yd from it, node 3 20000 yd (beyond the bound)
 // and the dock node 4 500 yd the other way; on map B the dock node 10, node 11 300 yd from it and node 12 1200 yd
-// further. Six creatures of each kind at nodes 2, 3, 11 and 12, a giver at node 11
-void FarWorld(Fixed& f)
+// further. Six creatures of each kind at nodes 2, 3, 11 and 12, a giver at node 11. FarPlanting plants nothing yet
+void FarPlanting(Fixed& f)
 {
     f.p.Node(1, 0.0f, 0.0f);
     f.p.Node(2, 1000.0f, 0.0f);
@@ -4042,6 +4047,11 @@ void FarWorld(Fixed& f)
     f.p.Spawns(11, ACROSS, 6);
     f.p.Spawns(12, BESIDE, 6);
     f.p.Spawn(11, FieldKind::Creature, FAR_GIVER);
+}
+
+void FarWorld(Fixed& f)
+{
+    FarPlanting(f);
     PlantFixed(f, "far world");
     f.ask = RouteAsk(f.p.PlaceOf(1));
 }
@@ -4176,6 +4186,179 @@ void FarPlaces()
     NodeRoute::Plan const none = FarRouteOf(f, farAsk);
     Check(none.farRoutes.empty() && none.stops.size() == 1 && none.stops[0].order.node == 2,
           "far: with no far node there is no far route");
+}
+
+// Questing-3 QT45b (QT.38): the far places picked by the bot's own factors (NodeRoute::FarPick). The far world with
+// node 3 in zone 40 (and nodes 1, 2, 4, the nearest zoned node's) and node 11 in zone 50 (node 12 too), node 3's kills
+// worth as much as node 11's. The least curious bot that has seen both zones picks as today; an explorer counts no
+// trip and a farther zone more, so node 3 comes first and node 11, which node 3's search does not reach, second; a
+// curious bot that has not seen zone 40 picks by its counted trip and the unseen zone's bonus. Each pick is the pure
+// rule's best far candidate (FarTaste::PickValue), and the near route stays today's
+void FarPickOf()
+{
+    Fixed f;
+    FarPlanting(f);
+    std::uint32_t const at3 = f.p.Spawn(3, FieldKind::Object, FAR_MARK_A);
+    std::uint32_t const at11 = f.p.Spawn(11, FieldKind::Object, FAR_MARK_B);
+    std::uint32_t const at4 = f.p.Spawn(4, FieldKind::Object, FAR_MARK_C);
+    std::uint32_t const at2 = f.p.Spawn(2, FieldKind::Object, FAR_MARK_D);
+    PlantFixed(f, "far pick world");
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.needs = {KillNeed(80, NEAR_KILL, 2, 10.0f), KillNeed(81, ACROSS, 4, 30.0f), KillNeed(82, BESIDE, 2, 20.0f),
+               KillNeed(83, BEYOND, 4, 30.0f)};
+    TravelGraph const& graph = f.world.graph;
+    QuestIndex zoneIndex;
+    QuestPlace markA;
+    markA.spawn = at3;
+    markA.isObject = true;
+    markA.zoneId = 40;
+    QuestPlace markB = markA;
+    markB.spawn = at11;
+    markB.zoneId = 50;
+    QuestPlace markC = markA;
+    markC.spawn = at4;
+    markC.zoneId = 70;
+    zoneIndex.places = {markA, markB, markC};
+    NodeZones const zones = NodeZones::Build(graph, *f.world.targets, zoneIndex);
+    auto const zoneAt = [&graph](NodeZones const& of, std::uint32_t id) { return of.ZoneOf(graph.IndexOfId(id)); };
+    Check(zoneAt(zones, 3) == 40 && zoneAt(zones, 11) == 50 && zoneAt(zones, 12) == 50 && zoneAt(zones, 1) == 70 &&
+              zoneAt(zones, 2) == 70,
+          "far pick: nodes 3, 11 and 4 have the zones of their marks, node 12 node 11's, nodes 1 and 2 node 4's (the "
+          "bot's zone 70)");
+    std::vector<std::uint32_t> const bothSeen{40, 50};
+    std::vector<std::uint32_t> const homeSeen{50};
+
+    NodeRoute::Ask farAsk = f.ask;
+    farAsk.farPlaces = 2;
+    NodeRoute::Plan const today = FarRouteOf(f, farAsk);
+    auto const farText = [](NodeRoute::Plan const& plan)
+    {
+        std::string text;
+        for (NodeRoute::Plan const& route : plan.farRoutes)
+            text += "[" + RouteText(route) + "]";
+        return text.empty() ? std::string("none") : text;
+    };
+    auto const firstNode = [](NodeRoute::Plan const& plan, std::size_t k)
+    { return k < plan.farRoutes.size() ? plan.farRoutes[k].stops[0].order.node : 0u; };
+
+    NodeRoute::OfferAsk everyAsk = AskOf(nullptr);
+    everyAsk.everyMap = true;
+    NodeRoute::Offers every(*f.world.targets, graph, everyAsk);
+    every.List(f.needs);
+    std::vector<NodeRoute::Candidate> const candidates =
+        every.Priced(f.needs, CostsAt(graph, f.p.PlaceOf(1), TravelRoute::UNREACHED, true));
+    // The pure rule's best far candidate for a pick (QT.39: of any zone but the bot's; zone 0: of the zone given)
+    auto const bestIn = [&](NodeRoute::FarPick const& pick, std::uint32_t only)
+    {
+        std::uint32_t best = 0;
+        float bestValue = 0.0f;
+        for (NodeRoute::Candidate const& candidate : candidates)
+        {
+            std::uint32_t const zone = pick.zones->ZoneOf(candidate.index);
+            if (!zone || zone == pick.zone || (only && zone != only))
+                continue;
+            bool const unseen = zone && !std::binary_search(pick.seenZones.begin(), pick.seenZones.end(), zone);
+            float const value = FarTaste::PickValue(candidate.offer->worth, candidate.seconds / SECONDS_PER_MINUTE,
+                                                    candidate.offer->pricedMinutes, unseen, pick.bot, pick.numbers);
+            if (value > bestValue)
+            {
+                best = candidate.node;
+                bestValue = value;
+            }
+        }
+        return best;
+    };
+    auto const bestOf = [&](NodeRoute::FarPick const& pick) { return bestIn(pick, 0); };
+    auto const pickedBy = [&](NodeRoute::FarPick const& pick)
+    {
+        NodeRoute::Ask ask = farAsk;
+        ask.farPick = &pick;
+        return FarRouteOf(f, ask);
+    };
+
+    NodeRoute::FarPick const plain{.bot = {.guid = 7, .curiosity = -1.0f, .explorer = false},
+                                   .numbers = FarTaste::FIRST_NUMBERS,
+                                   .zones = &zones,
+                                   .seenZones = bothSeen,
+                                   .zone = 70};
+    NodeRoute::Plan const plainPlan = pickedBy(plain);
+    Check(firstNode(today, 0) == 11 && farText(plainPlan) == farText(today) && RouteText(plainPlan) == RouteText(today),
+          "far pick: the least curious bot that has seen both zones picks as today: " + farText(plainPlan));
+
+    NodeRoute::FarPick explorer = plain;
+    explorer.bot.curiosity = 0.0f;
+    explorer.bot.explorer = true;
+    NodeRoute::Plan const explored = pickedBy(explorer);
+    Check(bestOf(explorer) == 3 && firstNode(explored, 0) == 3 && firstNode(explored, 1) == bestIn(explorer, 50) &&
+              explored.farRoutes.size() == 2 && RouteText(explored) == RouteText(today),
+          "far pick: an explorer counts no trip and the farther zone more: node 3 first (the rule's node " +
+              std::to_string(bestOf(explorer)) +
+              "), zone 50's best second, the near route today's: " + farText(explored));
+
+    NodeRoute::FarPick curious = plain;
+    curious.bot.curiosity = 1.0f;
+    curious.seenZones = homeSeen;
+    NodeRoute::Plan const curiousPlan = pickedBy(curious);
+    Check(bestOf(curious) != 0 && firstNode(curiousPlan, 0) == bestOf(curious) &&
+              RouteText(curiousPlan) == RouteText(today),
+          "far pick: a curious bot's first far place is the rule's best with half the trip and the unseen zone's "
+          "bonus (node " +
+              std::to_string(bestOf(curious)) + "): " + farText(curiousPlan));
+
+    // QT45b round 4 (QT.39): a move may go to any other zone, near or far. With node 2 (1000 yd, within the bound) in
+    // a zone of its own (60), node 2 is a far place too; each zone gives one place, its best node, so node 12 none
+    // beside node 11; the bot's own zone gives none; the near route stays today's
+    QuestPlace markD = markA;
+    markD.spawn = at2;
+    markD.zoneId = 60;
+    QuestIndex nearIndex = zoneIndex;
+    nearIndex.places.push_back(markD);
+    NodeZones const nearZones = NodeZones::Build(graph, *f.world.targets, nearIndex);
+    Check(zoneAt(nearZones, 2) == 60 && zoneAt(nearZones, 1) == 70 && zoneAt(nearZones, 3) == 40,
+          "far pick: node 2 has zone 60, the bot's node 1 still zone 70");
+    auto const firstsOf = [&](NodeRoute::Plan const& plan)
+    {
+        std::vector<std::uint32_t> firsts;
+        for (std::size_t k = 0; k < plan.farRoutes.size(); ++k)
+            firsts.push_back(firstNode(plan, k));
+        std::sort(firsts.begin(), firsts.end());
+        return firsts;
+    };
+    NodeRoute::FarPick neighbour = plain;
+    neighbour.zones = &nearZones;
+    NodeRoute::Ask fourAsk = farAsk;
+    fourAsk.farPlaces = 4;
+    NodeRoute::Plan const four = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPick = &neighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(firstsOf(four) == std::vector<std::uint32_t>{2, 3, bestIn(neighbour, 50)} &&
+              firstNode(four, 0) == bestOf(neighbour) && RouteText(four) == RouteText(today),
+          "far pick (QT.39): 4 asked, one place per zone: node 2 within the bound, node 3 and zone 50's best, the "
+          "rule's best (node " +
+              std::to_string(bestOf(neighbour)) + ") first, the near route today's: " + farText(four));
+    NodeRoute::FarPick atNeighbour = neighbour;
+    atNeighbour.zone = 60;
+    NodeRoute::Plan const fromNeighbour = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPick = &atNeighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(firstsOf(fromNeighbour) == std::vector<std::uint32_t>{3, bestIn(atNeighbour, 50)},
+          "far pick (QT.39): a bot in zone 60 gets no far place there (node 2), zone 70 has none: " +
+              farText(fromNeighbour));
+    NodeRoute::Plan const one = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPlaces = 1;
+        ask.farPick = &neighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(one.farRoutes.size() == 1 && firstNode(one, 0) == bestOf(neighbour),
+          "far pick (QT.39): 1 asked gives the rule's best zone's place: " + farText(one));
 }
 
 // The far lane's takes (GoalRoute.h): quest 95 is given at node 11 across the water and the game lets the bot take
@@ -4394,6 +4577,58 @@ void GoalRoutes(std::uint32_t seed)
 }
 }  // namespace
 
+// Questing-3 QT45: a node's zone is the zone most of the quest places it holds have (ties: the lower zone), a place
+// joined to its node by kind and guid; a node without one takes the nearest zoned node's on its map; a node on a map
+// with none stays without, and the stats count each kind
+void NodeZonesOf()
+{
+    Planting p;
+    p.Node(1, 0.0f);
+    p.Node(2, 100.0f);
+    p.Node(3, 220.0f);  // none of its own: node 4 is nearer than node 2
+    p.Node(4, 300.0f);
+    p.Node(7, 500.0f);
+    p.Node(5, 0.0f, 0.0f, 0.0f, MAP_B);  // a map without a zoned node
+    p.Node(8, 50.0f, 0.0f, 0.0f, MAP_B);
+    p.Link(1, 2);
+    p.Link(2, 3);
+    p.Link(3, 4);
+    p.Link(4, 7);
+    p.Link(5, 8);
+    std::uint32_t const one = p.Spawn(1, FieldKind::Creature, 700);
+    std::uint32_t const twoA = p.Spawn(2, FieldKind::Creature, 701);
+    std::uint32_t const twoB = p.Spawn(2, FieldKind::Creature, 702);
+    std::uint32_t const twoC = p.Spawn(2, FieldKind::Object, 703);
+    std::uint32_t const four = p.Spawn(4, FieldKind::Object, 704);
+    std::uint32_t const five = p.Spawn(5, FieldKind::Creature, 705);
+    std::uint32_t const sevenA = p.Spawn(7, FieldKind::Creature, 706);
+    std::uint32_t const sevenB = p.Spawn(7, FieldKind::Creature, 707);
+    World world;
+    Check(Plant(p, world).empty(), "node zones: the graph plants");
+    auto const place = [](std::uint32_t spawn, bool object, std::uint32_t zone)
+    {
+        QuestPlace at;
+        at.spawn = spawn;
+        at.isObject = object;
+        at.zoneId = zone;
+        return at;
+    };
+    QuestIndex index;
+    // the creature place with the object's guid at node 4 is no member: the guid spaces are the kinds'
+    index.places = {place(one, false, 12), place(twoA, false, 14),   place(twoB, false, 14),
+                    place(twoC, true, 12), place(four, true, 40),    place(four, false, 77),
+                    place(five, false, 0), place(sevenA, false, 20), place(sevenB, false, 19)};
+    NodeZones const zones = NodeZones::Build(world.graph, *world.targets, index);
+    auto const zoneOf = [&](std::uint32_t id) { return zones.ZoneOf(world.graph.IndexOfId(id)); };
+    Check(zoneOf(1) == 12 && zoneOf(2) == 14 && zoneOf(4) == 40 && zoneOf(7) == 19,
+          "node zones: a node takes the zone most of its quest places have, the lower on a tie, by kind and guid");
+    Check(zoneOf(3) == 40, "node zones: a node without a quest place takes the nearest zoned node's zone");
+    Check(zoneOf(5) == 0 && zoneOf(8) == 0, "node zones: a node on a map without a zoned node stays without");
+    NodeZoneStats const& stats = zones.Stats();
+    Check(stats.nodes == 7 && stats.fromPlaces == 4 && stats.fromNearest == 1 && stats.without == 2,
+          "node zones: the stats count the nodes by where their zone came from");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -4440,9 +4675,11 @@ int main(int argc, char** argv)
     GoalUnderWay();
     GoalSickVisits();
     FarPlaces();
+    FarPickOf();
     GoalFarTakes();
     AtHandMounted();
     GoalRoutes(seed);
+    NodeZonesOf();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

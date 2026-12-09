@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "FarTaste.h"
 #include "NodeTargets.h"
 #include "PlannerSnapshot.h"
 #include "QuestCircuit.h"
@@ -153,6 +154,10 @@ struct Pricing
     // QS5 (d): (quest, copper) of the quests whose reward item is an upgrade for the bot, sorted (Snapshot::upgrades)
     std::span<std::pair<std::uint32_t, std::uint32_t> const> upgrades{};
     RoughFigures rough{};
+    // Questing-3 QT45 (QT.35): the bot's taste for the zone of each quest's giver, one factor on the quest's worth
+    // (TasteOf); null: none, every price today's. The planner job hands in none until QT3 (GoalRoute::Depth::taste)
+    FarTaste::Numbers const* taste{nullptr};
+    FarTaste::Bot tasteBot{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -165,14 +170,55 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
 
 // The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
-// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5)
+// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5). Questing-3
+// QT45: each part times the bot's taste for the zone of its giver (TasteOf), so the sum and every reading of the parts
+// carry it
+inline std::uint32_t GiverZone(QuestRecord const& quest, QuestIndex const& index);
+inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index);
+
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    return Take::PartsOf(
+    Take::WorthParts parts = Take::PartsOf(
         &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
         Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
         pricing.rough.itemCap, pricing.rough.colourAlone);
+    float const taste = TasteOf(quest, pricing, index);
+    if (taste != 1.0f)
+    {
+        parts.xp *= taste;
+        parts.money *= taste;
+        parts.followUp *= taste;
+        parts.item *= taste;
+    }
+    return parts;
+}
+
+// Questing-3 QT45: the zone of the quest's giver, the first of its givers whose zone is known; 0: none (a quest no
+// spawn gives, a giver on a map unloaded at the gather)
+inline std::uint32_t GiverZone(QuestRecord const& quest, QuestIndex const& index)
+{
+    for (std::uint32_t const at : quest.givers)
+        if (at < index.places.size() && index.places[at].zoneId)
+            return index.places[at].zoneId;
+    return 0;
+}
+
+// Questing-3 QT45: the zone of the quest's first giver a bot of the team can use (EnderUsable, as TakeNeed) whose zone
+// is known; 0: none
+inline std::uint32_t UsableGiverZone(QuestRecord const& quest, QuestIndex const& index, std::uint8_t team)
+{
+    for (std::uint32_t const at : quest.givers)
+        if (at < index.places.size() && index.places[at].zoneId && EnderUsable(index.places[at], team))
+            return index.places[at].zoneId;
+    return 0;
+}
+
+// Questing-3 QT45 (QT.35): the bot's taste for the quest, by the zone of its giver (FarTaste::Taste); 1 without a
+// taste in the pricing or a giver's zone
+inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
+{
+    return pricing.taste ? FarTaste::Taste(pricing.tasteBot, GiverZone(quest, index), *pricing.taste) : 1.0f;
 }
 
 inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
@@ -493,6 +539,59 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
             needs.push_back(std::move(*need));
     }
     return needs;
+}
+
+// Questing-3 QT45: a worth in a zone
+struct ZoneWorth
+{
+    std::uint32_t zone{0};
+    float worth{0.0f};
+};
+
+// Questing-3 QT45 (PLAN 3.2 point 10): each zone's content for the bot, in worth: the quests the take rules allow it
+// of the game's answer (Take::May with `facts`, as TakeNeeds; facts.takeable is the answer) by the zone of their first
+// giver the bot's side can use (UsableGiverZone: the game's answer ignores a giver's hostility, TakeNeed does not),
+// each at its worth by colour and taste (QuestWorth with `pricing`), and the worth of the needs it already holds there
+// (`held`, the caller's, by the zones of the nodes that list them). Only what is takeable now: a chain's follow-up
+// counts only as its opener's share. By zone ascending, each zone once; zone 0 (unknown) and nothing worth are left out
+inline std::vector<ZoneWorth> ZoneContents(QuestIndex const& index, Take::Facts const& facts, Pricing const& pricing,
+                                           std::span<ZoneWorth const> held = {})
+{
+    std::vector<ZoneWorth> contents;
+    auto const add = [&contents](std::uint32_t zone, float worth)
+    {
+        if (zone && worth > 0.0f)
+            contents.push_back({zone, worth});
+    };
+    std::vector<std::uint32_t> ids(facts.takeable.begin(), facts.takeable.end());
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    Take::Facts bot = facts;
+    bot.eliteGroup = false;
+    bot.takeable = ids;  // sorted, as the take rules read it
+    std::uint8_t const team = SideOfRace(facts.race);
+    for (std::uint32_t const id : ids)
+        if (QuestRecord const* quest = index.Find(id))
+            if (!Take::May(*quest, bot))
+                add(UsableGiverZone(*quest, index, team), QuestWorth(*quest, pricing, index));
+    for (ZoneWorth const& need : held)
+        add(need.zone, need.worth);
+    std::sort(contents.begin(), contents.end(), [](ZoneWorth const& a, ZoneWorth const& b) { return a.zone < b.zone; });
+    std::vector<ZoneWorth> merged;
+    for (ZoneWorth const& entry : contents)
+        if (!merged.empty() && merged.back().zone == entry.zone)
+            merged.back().worth += entry.worth;
+        else
+            merged.push_back(entry);
+    return merged;
+}
+
+// Questing-3 QT45: the zone's content in ZoneContents' list; 0 for a zone not in it
+inline float ContentOf(std::span<ZoneWorth const> contents, std::uint32_t zone)
+{
+    auto const it = std::lower_bound(contents.begin(), contents.end(), zone,
+                                     [](ZoneWorth const& entry, std::uint32_t id) { return entry.zone < id; });
+    return it != contents.end() && it->zone == zone ? it->worth : 0.0f;
 }
 
 // Questing-3 QT8: a place's test as the caller judges it (map, x, y, zone, area): a sick bot's safe walk
