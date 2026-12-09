@@ -117,6 +117,9 @@ constexpr Set JOINS = Set{1} << 37;
 // the bot's way to its party's meeting place is refused, as a trip with no way would be: DO_JOIN answers cannot_come
 // (groups and guilds WS12d; NewRpgDoJoinAction), so its slot is sought again
 constexpr Set NOMEET = Set{1} << 38;
+// the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
+// off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
+constexpr Set LEAVEHOLD = Set{1} << 39;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -197,6 +200,9 @@ constexpr Row ROWS[] = {
      "planner situation (PlannerService SituationOf): every offer the bot may take is a forced Join option"},
     {"nomeet", Kind::Other, NOMEET,
      "join wait (NewRpgDoJoinAction): the way to the party's meeting place is refused, the bot cannot come"},
+    {"leavehold", Kind::Other, LEAVEHOLD,
+     "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
+     "goes on"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -299,6 +305,8 @@ struct IdleGate
 inline IdleGate GateOf(Set set) { return {!(set & PLANNER), !(set & STATUS)}; }
 inline bool ErrandAllowed(Set set) { return !(set & ERRAND); }
 inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
+// the leaving judges a rise only while this holds (awareness AW55: `leavehold` keeps it for the case's placement)
+inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
@@ -502,6 +510,11 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
+    {
+        pending.rememberNode = incoming.rememberNode;
+        pending.remember = std::move(incoming.remember);
+    }
     pending.postedMs = incoming.postedMs;
 }
 }  // namespace TestConstraints

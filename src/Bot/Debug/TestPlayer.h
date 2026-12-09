@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_TESTPLAYER_H
 #define _PLAYERBOT_TESTPLAYER_H
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
@@ -74,6 +75,8 @@ public:
     static bool HandleReadyAnswerCommand(ChatHandler* handler, char const* args);
     // Any thread: a ready check answer sent to a player; kept when that player opened a check here
     void OnPacketSent(ObjectGuid receiver, WorldPacket const& packet);
+    // Any thread: a quest progress notice (kill, item or complete) sent to a player that is no bot
+    void CountQuestPacket(uint16 opcode);
 
 private:
     enum class State
@@ -133,6 +136,10 @@ private:
     };
     std::map<ObjectGuid, ReadyAnswer> _readyAnswers;
     std::set<ObjectGuid> _readyOpeners;
+    // Quest progress notices to players that are no bots since the test player's last reset, shown by its status
+    std::atomic<uint32> _questKills{0};
+    std::atomic<uint32> _questItems{0};
+    std::atomic<uint32> _questCompletes{0};
 };
 
 #endif

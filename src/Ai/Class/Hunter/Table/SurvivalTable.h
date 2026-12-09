@@ -1,0 +1,50 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_SURVIVALTABLE_H
+#define PLAYERBOTS_SURVIVALTABLE_H
+
+#include "HunterRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Survival hunter's combat (combat-foundation CFK6), one table at every level: rows in band order, the rotation
+// in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays
+
+namespace hunter
+{
+inline constexpr auto SurvivalRows = spec::Rows(
+    // Survive, Dispel, Move
+    DefenceRows, EscapeRows,
+    // Rotation
+    PetRows, UpkeepRows,
+    // Explosive Shot while Lock and Load is known (the talent's aura), the shots' cooldown gating it; a lower rank
+    // only while none of the bot's own Explosive Shots is on the target (INTERFACE 15.25)
+    spec::Spender("explosive shot rank 4").When(spec::Has("lock and load")),
+    spec::Spender("explosive shot rank 3")
+        .When(spec::Has("lock and load"), spec::TargetLacks("explosive shot", spec::Owner::Mine)),
+    spec::Spender("explosive shot rank 2")
+        .When(spec::Has("lock and load"), spec::TargetLacks("explosive shot", spec::Owner::Mine)),
+    spec::Spender("explosive shot rank 1")
+        .When(spec::Has("lock and load"), spec::TargetLacks("explosive shot", spec::Owner::Mine)),
+    UtilityRows, spec::Cooldown("kill command").When(spec::Lacks("kill command")),
+    spec::Spender("kill shot").When(spec::Trigger("target critical health")),
+    spec::Renewal("black arrow", Subject::TargetMine).Instead("black arrow"),
+    spec::Recover("viper sting", spec::ManaTier::Low),
+    spec::Renewal("serpent sting", Subject::TargetMine).Instead("no stings"),
+    spec::Renewal("serpent sting on attacker", Subject::Target).Instead("serpent sting on attacker"),
+    // the old defaults
+    spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("black arrow"),
+    spec::Spender("serpent sting"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
+    spec::Spender("steady shot"),
+    // Filler
+    spec::Filler("auto shot"));
+
+inline constexpr spec::Table SurvivalTable{"surv",       spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
+                                           SurvivalRows, TrapWeave,          FleeTrigger};
+}  // namespace hunter
+
+#endif

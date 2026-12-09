@@ -274,6 +274,13 @@ enum class QuestEvent : std::uint8_t
 
 constexpr std::uint8_t SIDES = 2;  // Alliance 0, Horde 1, as TeamId
 
+// Whether a bot of the team can use an ender or a giver: in the default phase and not hostile to the side (a team
+// outside the two sides asks no hostility). The map is the caller's question
+inline bool EnderUsable(QuestPlace const& place, std::uint8_t team)
+{
+    return !place.otherPhase && !(team < SIDES && (place.hostileTo & (1u << team)));
+}
+
 struct QuestRecord
 {
     std::uint32_t id{0};

@@ -92,6 +92,18 @@ inline std::uint32_t WakeDelayMs(std::uint32_t nextMs, std::uint32_t holdMs, std
     return std::min(nextMs, std::max(holdMs, inMs));
 }
 
+// The hold after a kill with no enemy left (questing QT39, QT.28): the bot's next check waits this long, so its last
+// swing plays out on a client before it turns to the loot or moves on (a tuning value, under a second)
+constexpr std::uint32_t KILL_HOLD_MS = 500;
+
+// Whether that hold goes on: it ends by its own time, at a new fight or the bot's death, and once an enemy is on the
+// bot or its pet. Unlike a wait an action asked for, the combat flag's drop (CombatEnd, the kill's own edge, often an
+// update after the kill) leaves it
+inline bool KillHoldGoesOn(std::uint32_t heldMs, std::uint32_t events, bool attacked)
+{
+    return heldMs < KILL_HOLD_MS && !attacked && !(events & (CombatBegin | Died));
+}
+
 // The sleep after a check: the first timer, or the fallback when none comes by then (the fallback gets the bot's
 // stagger on top, a timer is exact). timerMs: UINT32_MAX for none
 inline std::uint32_t SleepMs(std::uint32_t fallbackMs, std::uint32_t timerMs, bool& byTimer)

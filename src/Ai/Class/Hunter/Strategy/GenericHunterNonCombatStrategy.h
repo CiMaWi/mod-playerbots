@@ -29,4 +29,33 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
 };
 
+// The aspect strategies: the hunter tables carry their rows in combat (`.Option("bdps")` and the like); the factory
+// gives them to the non-combat engine only (INTERFACE 15.17, 15.25)
+class HunterBuffSpeedStrategy : public Strategy
+{
+public:
+    HunterBuffSpeedStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "bspeed"; }
+};
+
+class HunterBuffDpsStrategy : public Strategy
+{
+public:
+    HunterBuffDpsStrategy(PlayerbotAI* botAI);
+
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "bdps"; }
+};
+
+class HunterNatureResistanceStrategy : public Strategy
+{
+public:
+    HunterNatureResistanceStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "rnature"; }
+};
+
 #endif

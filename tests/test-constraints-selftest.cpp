@@ -53,6 +53,8 @@ struct Order
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
+    std::uint32_t rememberNode{0};
+    std::string remember;
 };
 
 enum class Status
@@ -368,6 +370,12 @@ bool RowWorks(Row const& row)
         return untouched && !ProfessionErrandsOffered(NOPROFESSION) && !ProfessionErrandsOffered(HOLD | NOPROFESSION) &&
                ProfessionErrandsOffered(0) && ProfessionErrandsOffered(STATES & ~NOPROFESSION) &&
                ProfessionErrandsOffered(HOLD) && (NOPROFESSION & HOLD) == 0 && !EndsStatus(0, NOPROFESSION);
+    // Only leavehold holds the leaving's judgement of a rise (awareness AW55); nothing on the bot changes, the hold
+    // never sets it, it ends no status
+    if (name == "leavehold")
+        return untouched && !LeaveJudged(LEAVEHOLD) && !LeaveJudged(HOLD | LEAVEHOLD) && LeaveJudged(0) &&
+               LeaveJudged(STATES & ~LEAVEHOLD) && LeaveJudged(HOLD) && (LEAVEHOLD & HOLD) == 0 &&
+               !EndsStatus(0, LEAVEHOLD);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -475,7 +483,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -656,6 +664,17 @@ void TestMerge()
     bits.Post(Aboard(20808));
     bits.Update();
     Check(bits.set == (HEARTH | NOFIGHT) && bits.aboard == 20808, "merge: constraints and aboard in one take");
+    // Questing-3 QT25b: `route remember` after a release in one take; the order applies it after the release
+    ModelBot remembering;
+    remembering.Post(Off(HOLD));
+    Order memory;
+    memory.rememberNode = 11990;
+    memory.remember = "dry";
+    remembering.Post(std::move(memory));
+    remembering.Post(On(NOFIGHT));
+    Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
+              remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
+          "merge: a release, a memory and a later constraint stay one order");
 }
 
 void TestTakeAtNextUpdate()

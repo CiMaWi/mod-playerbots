@@ -75,13 +75,10 @@ bool ProwlTrigger::IsActive()
 
     float distance = 30.f;
 
-    Unit* target = AI_VALUE(Unit*, "enemy player target");
+    // Questing-3 QT35: the enemy the bot is about to engage, whoever chose the fight (a quest order too)
+    Unit* target = AI_VALUE(Unit*, "engage target");
     if (target && !target->IsInWorld())
         return false;
-    if (!target)
-        target = AI_VALUE(Unit*, "grind target");
-    if (!target)
-        target = AI_VALUE(Unit*, "dps target");
     if (!target)
         return false;
 

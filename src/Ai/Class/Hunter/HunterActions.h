@@ -118,7 +118,7 @@ class CastScareBeastCcAction : public CastSpellAction
 {
 public:
     CastScareBeastCcAction(PlayerbotAI* botAI) :
-        CastSpellAction(botAI, "scare beast on cc") {}
+        CastSpellAction(botAI, "scare beast") {}
     Value<Unit*>* GetTargetValue() override;
     bool Execute(Event event) override;
 };
@@ -487,6 +487,9 @@ class CastRaptorStrikeAction : public CastSpellAction
 public:
     CastRaptorStrikeAction(PlayerbotAI* botAI) :
         CastSpellAction(botAI, "raptor strike") {}
+    // Raptor Strike rides the next melee swing: the bot attacks in melee first (the old list's prerequisite, INTERFACE
+    // 15.22)
+    std::vector<NextAction> getPrerequisites() override { return {NextAction("melee")}; }
 };
 
 class CastMongooseBiteAction : public CastSpellAction

@@ -11,11 +11,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "FarTaste.h"
 #include "NodeTargets.h"
 #include "PlannerSnapshot.h"
 #include "QuestCircuit.h"
@@ -107,6 +109,39 @@ struct Need
     bool wide{false};               // QS.24: a loot need with more than WIDE_SOURCES source creatures
 };
 
+// questing-3 QT33: the route price's rough figures as tests/quest-route-bench-selftest.cpp varies them over the error
+// they may have. Test inputs, not tuning values: no bot sets them, and the defaults are the price as built
+struct RoughFigures
+{
+    float killSeconds{1.0f};    // times the seconds of a kill, a use on a creature and a looted item
+    float objectSeconds{1.0f};  // times the seconds of an object's use
+    float takeShare{TAKE_SHARE};
+    float creditsShare{CREDITS_SHARE};
+    float handInShare{HAND_IN_SHARE};
+    float moneyCap{Take::MONEY_CAP_SHARE};
+    float itemCap{Take::ITEM_CAP_SHARE};
+    bool colourAlone{false};  // Take::PartsOf's colourAlone
+};
+
+// The factor RoughFigures puts on a need's seconds per credit: an object's on objects and chests, a kill's on the
+// kinds a kill or a use on a creature gives
+inline float SecondsFactor(RoughFigures const& rough, NeedKind kind)
+{
+    switch (kind)
+    {
+        case NeedKind::Object:
+        case NeedKind::Chest:
+            return rough.objectSeconds;
+        case NeedKind::Kill:
+        case NeedKind::Loot:
+        case NeedKind::Use:
+        case NeedKind::Cast:
+            return rough.killSeconds;
+        default:
+            return 1.0f;
+    }
+}
+
 // A bot's prices: the circuit's weights (CircuitWeights; its defaults are neutral) and the class quests' unlock bonus
 struct Pricing
 {
@@ -118,6 +153,11 @@ struct Pricing
     std::uint8_t cls{0};
     // QS5 (d): (quest, copper) of the quests whose reward item is an upgrade for the bot, sorted (Snapshot::upgrades)
     std::span<std::pair<std::uint32_t, std::uint32_t> const> upgrades{};
+    RoughFigures rough{};
+    // Questing-3 QT45 (QT.35): the bot's taste for the zone of each quest's giver, one factor on the quest's worth
+    // (TasteOf); null: none, every price today's. The planner job hands in none until QT3 (GoalRoute::Depth::taste)
+    FarTaste::Numbers const* taste{nullptr};
+    FarTaste::Bot tasteBot{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -130,12 +170,60 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
 
 // The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
-// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5)
+// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5). Questing-3
+// QT45: each part times the bot's taste for the zone of its giver (TasteOf), so the sum and every reading of the parts
+// carry it
+inline std::uint32_t GiverZone(QuestRecord const& quest, QuestIndex const& index);
+inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index);
+
+inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
+{
+    Take::WorthParts parts = Take::PartsOf(
+        &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
+        Take::UpgradeOf(pricing.upgrades, quest.id),
+        [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
+        pricing.rough.itemCap, pricing.rough.colourAlone);
+    float const taste = TasteOf(quest, pricing, index);
+    if (taste != 1.0f)
+    {
+        parts.xp *= taste;
+        parts.money *= taste;
+        parts.followUp *= taste;
+        parts.item *= taste;
+    }
+    return parts;
+}
+
+// Questing-3 QT45: the zone of the quest's giver, the first of its givers whose zone is known; 0: none (a quest no
+// spawn gives, a giver on a map unloaded at the gather)
+inline std::uint32_t GiverZone(QuestRecord const& quest, QuestIndex const& index)
+{
+    for (std::uint32_t const at : quest.givers)
+        if (at < index.places.size() && index.places[at].zoneId)
+            return index.places[at].zoneId;
+    return 0;
+}
+
+// Questing-3 QT45: the zone of the quest's first giver a bot of the team can use (EnderUsable, as TakeNeed) whose zone
+// is known; 0: none
+inline std::uint32_t UsableGiverZone(QuestRecord const& quest, QuestIndex const& index, std::uint8_t team)
+{
+    for (std::uint32_t const at : quest.givers)
+        if (at < index.places.size() && index.places[at].zoneId && EnderUsable(index.places[at], team))
+            return index.places[at].zoneId;
+    return 0;
+}
+
+// Questing-3 QT45 (QT.35): the bot's taste for the quest, by the zone of its giver (FarTaste::Taste); 1 without a
+// taste in the pricing or a giver's zone
+inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
+{
+    return pricing.taste ? FarTaste::Taste(pricing.tasteBot, GiverZone(quest, index), *pricing.taste) : 1.0f;
+}
+
 inline float QuestWorth(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
-    return Take::Worth(&index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp,
-                       pricing.weights.copper, Take::UpgradeOf(pricing.upgrades, quest.id),
-                       [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); });
+    return QuestParts(quest, pricing, index).Sum();
 }
 
 namespace Detail
@@ -322,14 +410,15 @@ inline QuestShares SharesOf(QuestRecord const& quest, Pricing const& pricing, Qu
     float const worth = QuestWorth(quest, pricing, index);
     QuestShares shares;
     shares.credits = Detail::ObjectiveCredits(quest);
-    shares.take = worth * TAKE_SHARE;
+    RoughFigures const& rough = pricing.rough;
+    shares.take = worth * rough.takeShare;
     if (shares.credits)
     {
-        shares.perCredit = worth * CREDITS_SHARE / static_cast<float>(shares.credits);
-        shares.handIn = worth * HAND_IN_SHARE;
+        shares.perCredit = worth * rough.creditsShare / static_cast<float>(shares.credits);
+        shares.handIn = worth * rough.handInShare;
     }
     else
-        shares.handIn = worth * (1.0f - TAKE_SHARE);
+        shares.handIn = worth * (1.0f - rough.takeShare);
     return shares;
 }
 
@@ -360,10 +449,11 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
                 continue;
             Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, Circuit::TURNIN_SECONDS, {}};
             for (std::uint32_t const at : quest->enders)
-                if (at < index.places.size())
+                if (at < index.places.size() && EnderUsable(index.places[at], team))
                     Detail::AddSource(need.sources, index.places[at].isObject ? FieldKind::Object : FieldKind::Creature,
                                       index.places[at].entry, 1.0f);
-            needs.push_back(std::move(need));
+            if (!need.sources.empty())
+                needs.push_back(std::move(need));
             continue;
         }
         if (RefusedFor(*quest, team) || Listed(*quest) ||
@@ -382,7 +472,8 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
             std::vector<NeedSource> sources = Detail::SourcesOf(index, *quest, at, kind);
             bool const wide = kind == NeedKind::Loot && sources.size() > WIDE_SOURCES;
             needs.push_back({quest->id, at, kind, std::move(sources), left, shares.perCredit,
-                             Detail::SecondsOf(objective), Detail::PlacesOf(objective, team), wide});
+                             Detail::SecondsOf(objective) * SecondsFactor(pricing.rough, kind),
+                             Detail::PlacesOf(objective, team), wide});
         }
         if (needs.size() == first + 1)  // one objective from complete
             needs.back().worthPerCredit *= pull;
@@ -402,7 +493,7 @@ inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& 
         if (at >= index.places.size())
             continue;
         QuestPlace const& place = index.places[at];
-        if ((mapId && place.mapId != *mapId) || place.otherPhase || (team < SIDES && (place.hostileTo & (1u << team))))
+        if ((mapId && place.mapId != *mapId) || !EnderUsable(place, team))
             continue;
         Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry, 1.0f);
     }
@@ -426,10 +517,11 @@ inline std::vector<std::uint32_t> TakeCandidates(QuestIndex const& index, std::u
 }
 
 // WQ17b: every candidate quest the take rules allow the bot (Take::May with the game's answer, WQ41; no elite or group
-// quest: WQ.43 point 3) as a need at its givers on the map. A separate list from the log's Needs; a caller ranking both
-// concatenates them
-inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts, std::uint32_t mapId,
-                                   std::span<std::uint32_t const> candidates, Pricing const& pricing)
+// quest: WQ.43 point 3) as a need at its givers on the map (on every map when none: questing-3 QT2, the far lane). A
+// separate list from the log's Needs; a caller ranking both concatenates them
+inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts,
+                                   std::optional<std::uint32_t> mapId, std::span<std::uint32_t const> candidates,
+                                   Pricing const& pricing)
 {
     Take::Facts bot = facts;
     bot.eliteGroup = false;
@@ -447,6 +539,98 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
             needs.push_back(std::move(*need));
     }
     return needs;
+}
+
+// Questing-3 QT45: a worth in a zone
+struct ZoneWorth
+{
+    std::uint32_t zone{0};
+    float worth{0.0f};
+};
+
+// Questing-3 QT45 (PLAN 3.2 point 10): each zone's content for the bot, in worth: the quests the take rules allow it
+// of the game's answer (Take::May with `facts`, as TakeNeeds; facts.takeable is the answer) by the zone of their first
+// giver the bot's side can use (UsableGiverZone: the game's answer ignores a giver's hostility, TakeNeed does not),
+// each at its worth by colour and taste (QuestWorth with `pricing`), and the worth of the needs it already holds there
+// (`held`, the caller's, by the zones of the nodes that list them). Only what is takeable now: a chain's follow-up
+// counts only as its opener's share. By zone ascending, each zone once; zone 0 (unknown) and nothing worth are left out
+inline std::vector<ZoneWorth> ZoneContents(QuestIndex const& index, Take::Facts const& facts, Pricing const& pricing,
+                                           std::span<ZoneWorth const> held = {})
+{
+    std::vector<ZoneWorth> contents;
+    auto const add = [&contents](std::uint32_t zone, float worth)
+    {
+        if (zone && worth > 0.0f)
+            contents.push_back({zone, worth});
+    };
+    std::vector<std::uint32_t> ids(facts.takeable.begin(), facts.takeable.end());
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    Take::Facts bot = facts;
+    bot.eliteGroup = false;
+    bot.takeable = ids;  // sorted, as the take rules read it
+    std::uint8_t const team = SideOfRace(facts.race);
+    for (std::uint32_t const id : ids)
+        if (QuestRecord const* quest = index.Find(id))
+            if (!Take::May(*quest, bot))
+                add(UsableGiverZone(*quest, index, team), QuestWorth(*quest, pricing, index));
+    for (ZoneWorth const& need : held)
+        add(need.zone, need.worth);
+    std::sort(contents.begin(), contents.end(), [](ZoneWorth const& a, ZoneWorth const& b) { return a.zone < b.zone; });
+    std::vector<ZoneWorth> merged;
+    for (ZoneWorth const& entry : contents)
+        if (!merged.empty() && merged.back().zone == entry.zone)
+            merged.back().worth += entry.worth;
+        else
+            merged.push_back(entry);
+    return merged;
+}
+
+// Questing-3 QT45: the zone's content in ZoneContents' list; 0 for a zone not in it
+inline float ContentOf(std::span<ZoneWorth const> contents, std::uint32_t zone)
+{
+    auto const it = std::lower_bound(contents.begin(), contents.end(), zone,
+                                     [](ZoneWorth const& entry, std::uint32_t id) { return entry.zone < id; });
+    return it != contents.end() && it->zone == zone ? it->worth : 0.0f;
+}
+
+// Questing-3 QT8: a place's test as the caller judges it (map, x, y, zone, area): a sick bot's safe walk
+using PlaceTest = std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)>;
+
+// Questing-3 QT8 (NR.4, the first plan's WQ52 c): what a sick bot does on its route: hand-ins and takes, each at the
+// enders or givers `safe` passes; every other need goes. A source (an ender's or giver's template) stays when each
+// usable place of it the quest names passes, so any node the route picks for it holds a safe spawn; a need with no
+// source left goes
+inline std::vector<Need> SafeVisits(QuestIndex const& index, std::vector<Need> needs, std::uint8_t team,
+                                    PlaceTest const& safe)
+{
+    std::vector<Need> kept;
+    for (Need& need : needs)
+    {
+        QuestRecord const* quest =
+            need.kind == NeedKind::HandIn || need.kind == NeedKind::Take ? index.Find(need.quest) : nullptr;
+        if (!quest)
+            continue;
+        std::vector<std::uint32_t> const& places = need.kind == NeedKind::HandIn ? quest->enders : quest->givers;
+        auto const unsafe = [&](NeedSource const& source)
+        {
+            return std::any_of(places.begin(), places.end(),
+                               [&](std::uint32_t at)
+                               {
+                                   if (at >= index.places.size())
+                                       return false;
+                                   QuestPlace const& place = index.places[at];
+                                   FieldKind const kind = place.isObject ? FieldKind::Object : FieldKind::Creature;
+                                   return kind == source.kind && place.entry == source.entry &&
+                                          EnderUsable(place, team) &&
+                                          !safe(place.mapId, place.x, place.y, place.zoneId, place.areaId);
+                               });
+        };
+        need.sources.erase(std::remove_if(need.sources.begin(), need.sources.end(), unsafe), need.sources.end());
+        if (!need.sources.empty())
+            kept.push_back(std::move(need));
+    }
+    return kept;
 }
 
 }  // namespace QuestFields

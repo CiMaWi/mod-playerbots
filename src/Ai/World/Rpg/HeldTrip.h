@@ -45,6 +45,7 @@ struct HeldTrip
     uint32 deckSpline{0};
     WorldPosition walkTo;  // the far walk's destination (NewRpgTravelAction::MoveFarTo); empty: none, or given up
     bool stepped{false};   // the follower has stepped the trip: its walk clock runs from then (TravelProgress::OwnerOf)
+    bool aside{false};     // QT38: the follower turned aside to a quest giver in reach; its clocks pause meanwhile
     // The follower's judged order (NewRpgTravelWalk.cpp, WT64g): where the last accepted order to walkTo was given,
     // the orders in a row that moved nothing (TravelWalk::StillOrder), and a refusal MoveFarTo ends the leg with
     WorldPosition walkOrderAt;

@@ -17,7 +17,7 @@
 // The order a quest route gives a bot (questing plan WQ17c, PLAN 3.10 part 4, WQ.40 and WQ.43): a place, the needs
 // the plan expects there, an allowance in yards for the way, and an end. The executor works every open need of the
 // bot's log it finds at the place or within the allowance on the way; the expected needs only decide when the order
-// is done. Its word and its place are its identity (SameOrder; the block of a dry field is keyed by the square). The
+// is done. Its word and its place are its identity (SameOrder; a failed order is remembered by its node). The
 // planner fills it (NodeRoute.h), the executor and the tests read it. No game header and no other planner header:
 // NewRpgInfo.h includes this file
 namespace Planner
@@ -30,8 +30,7 @@ struct Record;  // QuestLogRules.h: a bot's failure record as the accept and the
 constexpr std::uint32_t ORDER_HAND_IN = 0xFFFFFFFFu;  // QuestOrderNeed::objective of a hand-in (QuestFields::HAND_IN)
 constexpr std::uint32_t ORDER_TAKE = 0xFFFFFFFEu;     // and of a quest taken at its giver (QuestFields::TAKE)
 
-// The 100 yd square of a point and its key: what an order's `cell` and the rows of an order and of a stall hold, and
-// what a dry or unreached order closes, with the eight squares around it
+// The 100 yd square of a point and its key: what an order's `cell` and its rows hold
 constexpr float FIELD_CELL_YARDS = 100.0f;
 constexpr std::int32_t FIELD_CELL_BITS = 24;
 constexpr std::uint64_t FIELD_CELL_MASK = (std::uint64_t{1} << FIELD_CELL_BITS) - 1;
@@ -158,13 +157,15 @@ struct QuestOrder
     std::uint32_t mapId{0};
     float x{0.0f};  // the place: its node's point, or a way's or test order's point
     float y{0.0f};
-    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt)
+    std::uint64_t cell{0};                 // the key of the place's square (FieldCellKeyAt): rows, SameOrder
     std::vector<QuestOrderNeed> expected;  // hand-ins first
     float allowanceYards{0.0f};            // how far off the way and the place the bot works what it finds
     float walkMinutes{0.0f};               // the plan's walk to the place from where the order before it ends
     float minutes{0.0f};                   // the stay: the order ends when it has been at the place this long
-    float worthPerMinute{0.0f};            // what the plan expects of the stay
-    float leaveBelow{0.0f};                // the worth per minute below which leaving for the next order pays
+    // The stay as the plan prices it (questing-3 QT28): the time until its last expected credit, at most `minutes`;
+    // 0: an order no route priced
+    float pricedMinutes{0.0f};
+    float worthPerMinute{0.0f};  // what the plan expects of the priced stay
     std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
     float z{0.0f};          // the node point's height
 };
@@ -176,6 +177,39 @@ inline bool SameOrder(QuestOrder const& a, QuestOrder const& b)
 {
     return a.word == b.word && (a.node || b.node ? a.node == b.node : a.cell == b.cell);
 }
+
+// A node the bot saw empty (questing-3 QT28, QT.12): none of its spawns stood, so many seconds before the route begins
+struct EmptiedNode
+{
+    std::uint32_t node{0};
+    float seconds{0.0f};
+
+    bool operator==(EmptiedNode const& other) const = default;
+};
+
+// The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
+// node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
+// No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route
+// prices them by what has respawned since (NodeRoute::Ask::emptiedNodes)
+struct NodeMemory
+{
+    std::vector<std::uint32_t> dry;
+    std::vector<std::uint32_t> shut;
+    std::vector<EmptiedNode> emptied;
+
+    bool operator==(NodeMemory const& other) const = default;
+};
+
+// Questing-3 QT36b, QT37 (QT.25): the stop the bot is walking to, word and node (node 0: none): the running order while
+// its executor has not arrived and is not working (GoalApply::UnderWayOf). The route puts it after work at hand in the
+// tie's order (NodeRoute::TieKey)
+struct UnderWay
+{
+    QuestOrderWord word{QuestOrderWord::Field};
+    std::uint32_t node{0};
+
+    bool operator==(UnderWay const& other) const = default;
+};
 
 // WQ19a: one open need of the bot's log as the executor counted it (QuestFields::Need): the quest, the objective
 // (QuestExec::ObjectiveAt's index, or the hand-in or take mark) and the credits left
@@ -210,6 +244,14 @@ constexpr std::size_t ORDER_CREDIT_STAMPS = 16;  // WQ23: the last credits' time
 // the game's millisecond stamps (getMSTime: they wrap, compared as differences), 0 = not yet. The fields of batches F2
 // and F3 are all here, so that NewRpgInfo.h is not touched again; a field a later step fills names it and stays zero
 // until then
+// Questing-3 QT13: what plans did with an order, bits of its QuestOrder row (QuestFieldExec::RowAmount): a plan kept
+// it as its route's first stop; a plan kept it as a working field order while another first stop waited (QT29); its
+// end `replaced` came from a newer route, at the executor's own end or a switch before it (without it, another status
+// took the bot from an order no plan had replaced)
+constexpr std::uint8_t ORDER_KEPT_FIRST = 1;
+constexpr std::uint8_t ORDER_KEPT_WORKING = 2;
+constexpr std::uint8_t ORDER_ROUTE_REPLACED = 4;
+
 struct QuestOrderRun
 {
     QuestOrder order;
@@ -220,6 +262,7 @@ struct QuestOrderRun
     std::uint32_t closerAt{0};          // WQ43: before the arrival, the bot came nearer its aim than ever before
     float bestYards{0.0f};              // and that distance (QuestFieldExec::NoteCloser); a new aim forgets both
     bool replaced{false};               // a newer order asks for the bot: the next tick ends this one
+    std::uint8_t plans{0};              // QT13: ORDER_KEPT_FIRST, ORDER_KEPT_WORKING as plans kept it (MarkOrderKept)
     std::vector<QuestOrderOpen> open;   // the log's open needs at the last count
     std::vector<QuestOrderSeek> seeks;  // what the looks seek, for those needs
     std::vector<QuestOrderMark> marks;  // per quest of the log: the credits are the rises of its progress
@@ -251,6 +294,14 @@ struct QuestOrderRun
     float arriveYards{0.0f};
     bool aimNpc{false};
     std::uint32_t pointAt{0};
+    // Questing-3 QT29: the last held target off the order's place whose row was written (QuestFieldExec::OffPlace)
+    std::uint64_t offPlace{0};
+    // Questing-3 QT30 (QT.12): when the order last reported its node as seen empty (QuestFieldExec::ReportEmpty; a
+    // find after it ends that emptiness), and the wait the planner then paid for: its start and its priced length
+    // (BeginPaidWait)
+    std::uint32_t emptyAt{0};
+    std::uint32_t paidSince{0};
+    std::uint32_t paidMs{0};
 };
 }  // namespace Planner
 

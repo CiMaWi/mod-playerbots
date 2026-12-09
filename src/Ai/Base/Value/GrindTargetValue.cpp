@@ -6,13 +6,18 @@
 
 #include "GrindTargetValue.h"
 
+#include <algorithm>
+#include <array>
 #include <memory>
+#include <vector>
 
 #include "Awareness.h"
+#include "AwarenessRules.h"
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
 #include "Playerbots.h"
+#include "QuestFieldExec.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -23,6 +28,12 @@ namespace
 {
 // How often grind asks whether the bot's log changed since its kill values were built (questing-2 QS25b)
 constexpr uint32 VALUES_CHECK_MS = 5000;
+
+// AW55: a `target` row judged in the careful stretch after a death carries the alternative `careful` 1; others none
+WorldLogFormat::Alternatives CarefulMark(bool careful)
+{
+    return careful ? WorldLogFormat::Alternatives{{"careful", 1.0f}} : WorldLogFormat::Alternatives{};
+}
 }  // namespace
 
 Unit* GrindTargetValue::Calculate()
@@ -35,15 +46,15 @@ Unit* GrindTargetValue::Calculate()
 
     Unit* target = nullptr;
     uint32 assistCount = 0;
-    while (!target && assistCount < memberCount)
-    {
-        target = FindTargetForGrinding(assistCount++);
-    }
+    // AW54: one pick per calculation, so one wait is one walk
+    bool picked = false;
+    while (!target && !picked && assistCount < memberCount)
+        target = FindTargetForGrinding(assistCount++, picked);
 
     return target;
 }
 
-Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
+Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
 {
     Group* group = bot->GetGroup();
     Player* master = GetMaster();
@@ -62,16 +73,28 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         return unit;
     }
 
+    // Questing-3 QT29: a field order at its place chooses the bot's next fight alone (QuestFieldExec::ChoosesFights;
+    // the distance to its aim as the executor measures it), while its executor runs (the bot's rpg strategy); grind
+    // keeps what attacks the bot (above)
+    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const onOrder = quest && quest->order;
+    if (onOrder &&
+        Planner::QuestFieldExec::ChoosesFights(*quest->order, bot->GetMapId(), bot->GetDistance(quest->pos)) &&
+        botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+        return nullptr;
+
     GuidVector targets = *context->GetValue<GuidVector>("possible targets");
     if (targets.empty())
         return nullptr;
 
     std::shared_ptr<Planner::QuestFields::KillValues const> const values = botAI->planner.killValues;
-    float distance = 0.0f;
-    bool valued = false;
-    Unit* result = nullptr;
-    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    bool const onOrder = quest && quest->order;
+    struct Found
+    {
+        Unit* unit;
+        bool valued;
+        float distance;
+    };
+    std::vector<Found> found;
     bool const judged = !bot->InBattleground();
 
     for (ObjectGuid const guid : targets)
@@ -126,8 +149,9 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
         bool const hasValue = values && unit->ToCreature() &&
                               values->Of(Planner::FieldKind::Creature, unit->GetEntry()) > 0.0f;
         // questing WQ20: a bot on an order takes a quest target beyond aggro reach only by its executor's rule (the
-        // order's place, the way's allowance); what comes at it is fought as before. Questing-2 QS25b: off an order,
-        // beyond aggro reach only a kind worth something to the bot's quests
+        // order's place, the way's allowance); what comes at it is fought as before (a field order at its place:
+        // only what attacks it, above). Questing-2 QS25b: off an order, beyond aggro reach only a kind worth
+        // something to the bot's quests
         if (inactiveGrindStatus && outOfAggro && (onOrder || !hasValue))
             continue;
 
@@ -158,20 +182,39 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount)
             measured = true;
         }
 
-        if (!measured || (result && !Planner::QuestFields::GrindBefore(hasValue, newDistance, valued, distance)))
-            continue;
-
-        // AW14: only a candidate that would win is judged; a fight the bot's side cannot take is left (outside a
-        // battleground, which has no rule of its own)
-        if (judged && !Takes(unit))
-            continue;
-
-        distance = newDistance;
-        valued = hasValue;
-        result = unit;
+        if (measured)
+            found.push_back(Found{unit, hasValue, newDistance});
     }
+    if (found.empty())
+        return nullptr;
 
-    return result;
+    std::stable_sort(found.begin(), found.end(), [](Found const& a, Found const& b)
+                     { return Planner::QuestFields::GrindBefore(a.valued, a.distance, b.valued, b.distance); });
+    // A battleground has no rule of its own: its first in grind's order
+    if (!judged)
+        return found.front().unit;
+
+    // AW54 (§3.9 part 4): the pick over grind's first, kinds with a value the better class; `wait` walks to its point
+    // (AttackAnythingAction, Awareness::WaitPoint), `crowded` leaves the bot's status to go on. On a quest order the
+    // grind does not wait: the executor holds off itself after its look (AW54d, Awareness::HoldOff on the same clock),
+    // and a grind wait there would start or move that clock between the executor's looks (AW54c: a 30 s hold)
+    std::array<Awareness::TargetOffer, AwarenessRules::PICK_CANDIDATES> offers{};
+    std::size_t const count = std::min(found.size(), offers.size());
+    for (std::size_t i = 0; i < count; ++i)
+        offers[i] =
+            Awareness::TargetOffer{found[i].unit->GetGUID().GetRawValue(), found[i].valued ? uint8(0) : uint8(1)};
+    picked = true;
+    Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), count, !onOrder);
+    std::uint32_t const worth = Awareness::WorthHundredths(botAI);
+    for (std::size_t i = 0; i < pick.answer.judged; ++i)
+        NoteLeft(offers[i].guid, pick.answer.answers[i], worth, pick.careful);
+    if (pick.answer.act == AwarenessRules::PickAct::Take)
+        return found[pick.answer.index].unit;
+    if (pick.rowDue)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, AwarenessRules::Word(pick.answer.act),
+                           AwarenessRules::Word(pick.smallestReason), static_cast<float>(pick.smallest) / 1000.0f,
+                           CarefulMark(pick.careful), worth);
+    return nullptr;
 }
 
 // Questing-2 QS25b: the kill values kept fresh off an order too (on one, the order's count also builds them), the log
@@ -185,29 +228,25 @@ void GrindTargetValue::KeepValues()
     NewRpgHelpers::KeepLogKillValues(botAI, bot, _valuesLog);
 }
 
-// Awareness::JudgeTarget's answer (INTERFACE.md §3.8): take, or leave with its reason. A candidate the picture does
-// not hold is left this tick without a row (AW.4: what is unknown never makes an answer bolder); a left one writes
-// `decision target left <strong|many>`, the fight's strength as its value, at most once per candidate and minute
-bool GrindTargetValue::Takes(Unit* unit)
+// A candidate the pick left (INTERFACE.md §3.8): `decision target left <strong|many>`, the fight's strength as its
+// value and the worth in hundredths as its ref, at most once per candidate and minute; in the careful stretch the
+// alternative `careful` 1 (AW55). A candidate the picture does not hold writes no row (AW.4: what is unknown never
+// makes an answer bolder)
+void GrindTargetValue::NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth,
+                                bool careful)
 {
-    uint64 const guid = unit->GetGUID().GetRawValue();
-    AwarenessRules::TargetAnswer const answer = Awareness::JudgeTarget(botAI, guid);
-    if (answer.take)
-        return true;
-
-    if (answer.reason == AwarenessRules::TargetReason::Unknown)
-        return false;
+    if (answer.take || answer.reason == AwarenessRules::TargetReason::Unknown)
+        return;
 
     std::time_t const now = std::time(nullptr);
     auto const last = _leftRows.find(guid);
     if (!AwarenessRules::RowDue(last == _leftRows.end() ? 0 : static_cast<std::int64_t>(last->second), now))
-        return false;
+        return;
 
     std::erase_if(_leftRows, [now](auto const& row) { return AwarenessRules::RowDue(row.second, now); });
     _leftRows[guid] = now;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "left", AwarenessRules::Word(answer.reason),
-                       static_cast<float>(answer.weight) / 1000.0f);
-    return false;
+                       static_cast<float>(answer.weight) / 1000.0f, CarefulMark(careful), worth);
 }
 
 uint32 GrindTargetValue::GetTargetingPlayerCount(Unit* unit)

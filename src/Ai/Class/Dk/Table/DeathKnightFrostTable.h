@@ -1,0 +1,41 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_DEATHKNIGHTFROSTTABLE_H
+#define PLAYERBOTS_DEATHKNIGHTFROSTTABLE_H
+
+#include "DeathKnightRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Frost death knight's combat (combat-foundation CFK8), one table at every level: rows in band order, the rotation
+// in the old list's order at level 80; a spell not learned yet stands unknown and the next row plays. The file name
+// carries the class: the mage's Frost table has its own
+
+namespace deathknight
+{
+inline constexpr auto FrostRows = spec::Rows(
+    // Survive
+    SurviveHeadRows, RuneTapRow,
+    // Interrupt
+    InterruptRows,
+    // Move: Blood Presence
+    spec::Form("blood presence"),
+    // Rotation
+    AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"),
+    spec::Aoe("howling blast", spec::Centre::Target, 3).Option("frost aoe"), DiseaseRows, EmpowerRow, PestilenceAoeRow,
+    BloodBoilAoeRow, HornRows,
+    // the old defaults and the nodes between them; Unbreakable Armor taps a blood rune first (its action's)
+    spec::Builder("obliterate"), spec::Cooldown("unbreakable armor").Instead("unbreakable armor"),
+    spec::Proc("howling blast", "freezing fog"), spec::Spender("frost strike"),
+    spec::Builder("blood strike").When(spec::Trigger("high blood rune")), spec::Builder("horn of winter"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table FrostTable{"frost", spec::Role::Melee, STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE, FrostRows};
+}  // namespace deathknight
+
+#endif

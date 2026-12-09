@@ -340,12 +340,14 @@ struct Model
     float runSpeed{Circuit::DEFAULT_RUN_SPEED};
 };
 
-// The circuit's weights from the traits and the need factor; set them on the CircuitContext before PlanCircuit
+// The circuit's and the route's weights from the traits; set them on the CircuitContext before PlanCircuit. A copper
+// counts at the band's fixed exchange, never the need factor: a quest's worth does not depend on what the bot owns
+// (questing-3 QT.9); being short of money acts through the goal model's options about money
 inline CircuitWeights CircuitWeightsFor(Model const& model)
 {
     CircuitWeights weights;
     weights.xp = 1.0f;
-    weights.copper = model.need.factor;
+    weights.copper = model.need.exchange;
     weights.thoroughness = Factor(model.weights.thoroughness, THOROUGH_CIRCUIT_SPAN);
     weights.caution = model.cautionWeight;
     return weights;
@@ -580,8 +582,11 @@ struct Situation
     // The quest route (questing WQ18a, WQ.43 point 4). onCircuit: the bot is held on the circuit, so no route is
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
-    RoutePlan const* route{nullptr};         // PlanGoals builds it (its build function); a harness hands one in
-    std::vector<std::uint64_t> closedCells;  // FieldCellKeyAt's keys of the squares closed to the bot (a dry order)
+    RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
+    // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
+    NodeMemory remembered;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
+    UnderWay underWay;
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests
@@ -616,6 +621,10 @@ struct Situation
     // one
     bool sickSafeHere{false};
     bool sickHearthSafe{false};
+    // Questing-3 QT8 (NR.4), a sick bot's only: whether its walk to a quest's giver or ender (map, x, y, zone, area)
+    // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
+    // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
+    std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
     float healthPercent{100.0f};
     float manaPercent{-1.0f};        // < 0: no mana
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
@@ -789,6 +798,16 @@ struct RoutePlan
     std::vector<QuestOrderNeed> unreached;
     bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route
     bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
+    // Questing-3 QT8: built for a sick bot (Situation::sickSafePlace): its orders are only hand-ins and takes at givers
+    // and enders in the bot's safe area, so the route starts no fight and keeps to that area (the sick gate's facts)
+    bool safeVisits{false};
+    // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
+    // hand-ins, 3 the shorter walk), the `route` row's ref
+    std::uint8_t tie{0};
+    // Questing-3 QT2 (QT.31, QT.32): the far places' routes (NodeRoute::Plan::farRoutes; no member is named `far`, an
+    // empty macro of the Windows headers), best first; each one's first order is its far stop, whose walk is the trip.
+    // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
+    std::vector<RoutePlan> farRoutes;
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
@@ -1286,6 +1305,10 @@ private:
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
+        // Questing-3 QT8: a sick bot's route of safe hand-ins and takes passes the sick gate (NR.4: no fight, the
+        // safe area); any other route of a sick bot is dropped there
+        option.peaceful = route->safeVisits;
+        option.safeStops = route->safeVisits;
         std::size_t const before = _options.size();
         Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
@@ -1908,7 +1931,7 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
         std::optional<Delivery> best;
         for (std::uint32_t const ender : record->enders)
         {
-            if (ender >= quests.places.size())
+            if (ender >= quests.places.size() || !EnderUsable(quests.places[ender], bot.team))
                 continue;
             QuestPlace const& at = quests.places[ender];
             Delivery delivery;

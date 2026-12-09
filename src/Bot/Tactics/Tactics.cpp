@@ -2103,21 +2103,22 @@ void RunCcSelftest(ChatHandler* handler)
     }
 
     // 28. G4d fix: the mute list matches the names Action::getName() returns (the spell for a crowd control action;
-    // the hunter's "scare beast on cc" and "freezing trap"), not the creator names; a plain "entangling roots" or
+    // the hunter's "scare beast" and "freezing trap"), not the creator names; a plain "entangling roots" or
     // "hibernate" action (no crowd control class) and a creator name stay out
     {
         bool const spells = CcOldActionName("polymorph", true) && CcOldActionName("cyclone", true) &&
                             CcOldActionName("hibernate", true) && CcOldActionName("entangling roots", true) &&
                             CcOldActionName("fear", true) && CcOldActionName("banish", true);
         check(spells, "a crowd control spell action of the old cc strategies is not muted");
-        check(CcOldActionName("scare beast on cc", false) && CcOldActionName("freezing trap", false),
+        check(CcOldActionName("scare beast", false) && CcOldActionName("freezing trap", false),
               "the hunter's scare beast or freezing trap action is not muted");
         check(!CcOldActionName("entangling roots", false) && !CcOldActionName("hibernate", false) &&
                   !CcOldActionName("fear", false) && !CcOldActionName("polymorph", false),
               "a spell-named action that is no crowd control class is muted");
         check(!CcOldActionName("cyclone on cc", true) && !CcOldActionName("fear on cc", true) &&
-                  !CcOldActionName("scare beast on cc", true) && !CcOldActionName("sap", true) &&
-                  !CcOldActionName("repentance", true) && !CcOldActionName("shackle undead", true),
+                  !CcOldActionName("scare beast on cc", true) && !CcOldActionName("scare beast on cc", false) &&
+                  !CcOldActionName("sap", true) && !CcOldActionName("repentance", true) &&
+                  !CcOldActionName("shackle undead", true),
               "a creator name or a rotation CC (sap, repentance, shackle) is muted");
     }
 

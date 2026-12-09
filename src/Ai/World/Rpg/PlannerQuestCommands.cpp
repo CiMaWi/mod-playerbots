@@ -42,6 +42,7 @@
 #include "GoalModelHarness.h"
 #include "GoalModelLog.h"
 #include "GoalRoute.h"
+#include "GoalsJobInputs.h"
 #include "GossipDef.h"
 #include "Item.h"
 #include "ItemUseIndex.h"
@@ -1599,25 +1600,33 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         handler->SendErrorMessage("PLANNER goals: no player {} online", word);
         return false;
     }
-    // Read only, on the world thread: the circuit and the Situation inputs the world gives now; a bot's are the live
-    // job's (vendor, repairer, bag offers: LiveSituation), a player's only health and mana. A caller offers a hearth
-    // option only when WorldTravel::InnCheckDue says so; no inns are given here, so none is offered
+    // Read only, on the world thread. A bot's plan is its next goals job's (questing-3 QT24): the job's inputs as the
+    // job gets them (GoalsInputsOf) and the job's own compute on this thread. A player who is no bot gets the goal
+    // model over the circuit alone: health and mana, no inns (so no hearth option), no route
     CircuitData const data = CircuitDataNow();
-    Snapshot snapshot = FillSnapshot(player, 0);
-    FillTakeable(player, snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
-    FillUpgrades(player, snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
-    Goals::Situation situation;
-    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(player))
-        situation = LiveSituation(ai, player);
+    PlayerbotAI* const ai = GET_PLAYERBOT_AI(player);
+    if (withRoute && !ai)
+    {
+        handler->SendErrorMessage("PLANNER goals: {} is no bot; `route` prints a bot's goals job", player->GetName());
+        return false;
+    }
+    GoalsInputs inputs;
+    if (ai)
+        inputs = GoalsInputsOf(ai, player, 0, getMSTime());
     else
     {
-        situation.here.hub = NO_HUB;  // as the live job: found from the circuit
-        situation.healthPercent = player->GetHealthPct();
+        inputs.snapshot = FillSnapshot(player, 0);
+        FillTakeable(player, inputs.snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
+        FillUpgrades(player, inputs.snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
+        inputs.situation.here.hub = NO_HUB;     // as the live job: found from the circuit
+        inputs.situation.healthPercent = player->GetHealthPct();
         uint32 const maxMana = player->GetMaxPower(POWER_MANA);
-        situation.manaPercent =
+        inputs.situation.manaPercent =
             maxMana > 0 ? 100.0f * static_cast<float>(player->GetPower(POWER_MANA)) / static_cast<float>(maxMana)
                         : -1.0f;
     }
+    Snapshot const& snapshot = inputs.snapshot;
+    Goals::Situation& situation = inputs.situation;
     // One line naming the bot (a scenario's log keeps only those): the errand inputs the model weighs
     handler->PSendSysMessage(
         "GOALS {} inputs: vendor {} {:.1f}, repairer {} {:.1f}, sellable {}, offers {}, durability {}, free {}/{}, "
@@ -1626,17 +1635,35 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         situation.bags.repairer.walkMinutes, situation.bags.sellableSlots, situation.bagOffers.size(),
         snapshot.durabilityPercent, snapshot.bagFree, snapshot.bagSlots, situation.inns.size(),
         situation.inns.empty() ? 0 : situation.inns.front().id, snapshot.hasHearthstone);
-    // `route`: the quest route as the live job builds it (questing-2 QS24c: on the travel graph's nodes, each step's
-    // search from the bot's route snapshot), also for a bot held on the circuit, one line per order
+    // `route`: the quest route the job builds (questing-2 QS24c: on the travel graph's nodes, each step's search from
+    // the bot's route snapshot), also for a bot held on the circuit, one line per order; its first step's best choices
     if (withRoute)
         situation.onCircuit = false;
     std::vector<uint32> const givenUp = situation.givenUpQuests;
     TravelGraph const& graph = TravelGraph::Instance();
-    Goals::GoalPlan const plan =
-        withRoute ? Goals::PlanGoals(
-                        snapshot, data.Context(), std::move(situation),
-                        GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, RouteCostInputsNow())))
-                  : Goals::PlanGoals(snapshot, data.Context(), std::move(situation));
+    NodeRoute::Meter meter;
+    std::vector<NodeRoute::ListedChoice> choices;
+    meter.choices = &choices;
+    NodeRoute::ComparedRoutes compared;
+    meter.compared = &compared;
+    std::shared_ptr<Goals::GoalPlan const> planned;
+    if (ai)
+    {
+        std::optional<Payload> const payload =
+            GoalsCompute(inputs.keep, inputs.progress, situation, inputs.rates, std::move(inputs.pathInputs),
+                         withRoute ? &meter : nullptr)(snapshot);
+        GoalsAnswer const* answer = payload ? std::get_if<GoalsAnswer>(&*payload) : nullptr;
+        planned = answer ? answer->plan : nullptr;
+    }
+    else
+        planned = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(snapshot, data.Context(), situation));
+    if (!planned)
+    {
+        handler->PSendSysMessage("GOALS {}: no plan (the quest data is not published, or the job's compute threw)",
+                                 player->GetName());
+        return true;
+    }
+    Goals::GoalPlan const& plan = *planned;
     if (WorldLog::Active())
         for (GoalLog::Row const& row : GoalLog::Rows(plan.ranked))
         {
@@ -1667,6 +1694,41 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         route.deadlyFields);
     if (!data.nodes)
         handler->PSendSysMessage("  {} no node targets: no route (see `playerbots fields status`)", player->GetName());
+    // QT28: the whole routes begun at the best first stops, each weighed by its worth when the shortest of them ends
+    if (!compared.routes.empty())
+        handler->PSendSysMessage("GOALS {} routes compared: {} at {:.2f} min{}", player->GetName(),
+                                 compared.routes.size(), compared.commonMinutes,
+                                 compared.atHand ? " (a hand-in at hand is the first stop)" : "");
+    for (std::size_t i = 0; i < compared.routes.size(); ++i)
+    {
+        NodeRoute::ComparedRoute const& one = compared.routes[i];
+        handler->PSendSysMessage(
+            "  {} route {}: first stop {} node {}, worth {:.1f} at {:.2f} min, {:.1f} over {:.2f} min, {} stops{}",
+            player->GetName(), i + 1, QuestOrderWordName(one.word), one.node, one.worthAtCommon, compared.commonMinutes,
+            one.worth, one.minutes, one.stops, one.taken ? " (taken)" : "");
+    }
+    // QT24: the first step's best choices in the order the first stops are taken from (QT34: the tie's within its
+    // margin, then value order), and the first stop when it ranks below them, with what the tie decided of it; a
+    // quest's share of a choice's worth by its terms: XP (with the class bonus) and money at the colour's share, the
+    // item, the follow-up
+    static constexpr std::array<char const*, 3> KIND_WORDS{"field", "hand-in", "take"};
+    std::string const firstStop =
+        route.tie ? Acore::StringFormat(" (first stop, tie: {})", NodeRoute::TIE_WORDS[route.tie]) : " (first stop)";
+    for (std::size_t i = 0; i < choices.size(); ++i)
+    {
+        NodeRoute::ListedChoice const& choice = choices[i];
+        std::string quests;
+        for (NodeRoute::QuestPart const& part : choice.quests)
+            quests += Acore::StringFormat(
+                "{}{} {:.1f} = xp {:.1f} + money {:.1f} + item {:.1f} + follow-up {:.1f} (colour {:.2f})",
+                quests.empty() ? "" : "; ", part.quest, part.worth, part.xp, part.money, part.item, part.followUp,
+                part.colourShare);
+        handler->PSendSysMessage(
+            "  {} choice {}: node {} {}, worth {:.1f}, walk {:.2f} min, stay {:.2f} min, {:.2f}/min{}: {}",
+            player->GetName(), i < NodeRoute::LISTED_CHOICES ? std::to_string(i + 1) : std::string("below"),
+            choice.node, KIND_WORDS[static_cast<std::size_t>(choice.kind)], choice.worth, choice.walkMinutes,
+            choice.stayMinutes, choice.value, choice.taken ? firstStop : std::string(), quests);
+    }
     // Per need of an order the credits it plans and the count left in the log (an item's count less what the bot
     // holds, QS24a); a take has no count in the log
     QuestFields::Pricing colour{};
@@ -1693,10 +1755,10 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
                 quests += " of " + std::to_string(open->left) + " left";
         }
         handler->PSendSysMessage(
-            "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min, "
-            "{:.2f}/min, leave below {:.2f}: {}",
+            "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min "
+            "(at most {:.2f}), {:.2f}/min: {}",
             player->GetName(), i, QuestOrderWordName(order.word), order.node, order.cell, order.mapId, order.x, order.y,
-            order.z, order.walkMinutes, order.minutes, order.worthPerMinute, order.leaveBelow, quests);
+            order.z, order.walkMinutes, order.pricedMinutes, order.minutes, order.worthPerMinute, quests);
     }
     std::string unreached;
     for (QuestOrderNeed const& need : route.unreached)
@@ -1717,10 +1779,10 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         handler->PSendSysMessage("GOALS {} left out: {}", player->GetName(), leftOut.empty() ? "none" : leftOut);
     }
     // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
-    // copper weight the need factor gives; without the class bonus)
+    // copper weight of the band's exchange, as CircuitWeightsFor gives it; without the class bonus)
     CircuitWeights weights;
     weights.xp = 1.0f;
-    weights.copper = plan.ranked.need.factor;
+    weights.copper = plan.ranked.need.exchange;
     QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
     with.upgrades = snapshot.upgrades;

@@ -560,7 +560,8 @@ enum class Fault : uint8_t
     OverCapacity,
     NoFinalFiller,
     FinalFillerConditional,
-    ExtraRoleWithoutNode
+    ExtraRoleWithoutNode,
+    FleeTriggerWithoutFlee
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -650,10 +651,14 @@ struct ExtraRole
 {
     Role role = Role::Melee;
     std::string_view option;
+    std::string_view trigger;  // the trigger of the role's node; empty = the role's own
 };
 
-constexpr ExtraRole SecondRole(Role role) { return ExtraRole{role, {}}; }
-constexpr ExtraRole OptionRole(Role role, std::string_view option) { return ExtraRole{role, option}; }
+constexpr ExtraRole SecondRole(Role role) { return ExtraRole{role, {}, {}}; }
+constexpr ExtraRole OptionRole(Role role, std::string_view option, std::string_view trigger = {})
+{
+    return ExtraRole{role, option, trigger};
+}
 
 constexpr size_t MAX_EXTRA_ROLES = 2;
 
@@ -693,6 +698,7 @@ struct TableView
     size_t count = 0;
     ExtraRole const* extra = nullptr;
     size_t extraCount = 0;
+    std::string_view fleeTrigger = {};  // the trigger of the role's flee node; empty = the role's own
 };
 
 // Never defined: a fault makes the consteval Table call it, which does not compile
@@ -706,11 +712,14 @@ struct Table
     uint32_t type;  // the GetType() value of the strategy it replaces
     RowList<N> rows;
     ExtraRoles extra;
+    std::string_view fleeTrigger;  // empty = the role's own flee trigger (a role with a flee node only)
 
     consteval Table(std::string_view tableName, Role tableRole, uint32_t tableType, RowList<N> const& tableRows,
-                    ExtraRoles const& tableExtra = {})
-        : name(tableName), role(tableRole), type(tableType), rows(tableRows), extra(tableExtra)
+                    ExtraRoles const& tableExtra = {}, std::string_view tableFlee = {})
+        : name(tableName), role(tableRole), type(tableType), rows(tableRows), extra(tableExtra), fleeTrigger(tableFlee)
     {
+        if (!fleeTrigger.empty() && role != Role::Healer && role != Role::Ranged)
+            TableFailsItsStaticCheck(Fault::FleeTriggerWithoutFlee);
         if (Fault const fault = Check(rows); fault != Fault::None)
             TableFailsItsStaticCheck(fault);
         if (Fault const fault = CheckExtra(extra); fault != Fault::None)
@@ -719,7 +728,7 @@ struct Table
 
     constexpr TableView View() const
     {
-        return TableView{name, role, type, rows.rows.data(), N, extra.roles.data(), extra.count};
+        return TableView{name, role, type, rows.rows.data(), N, extra.roles.data(), extra.count, fleeTrigger};
     }
 };
 
@@ -728,6 +737,7 @@ struct RoleNodeEntry
 {
     RoleNode node = RoleNode::ReachMelee;
     std::string_view option;
+    std::string_view trigger;  // an extra role's own trigger; empty = the role's
 };
 
 // The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
@@ -736,9 +746,9 @@ inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
 {
     std::vector<RoleNodeEntry> nodes;
     if (RoleNode own{}; ReachNodeOf(table.role, own))
-        nodes.push_back({own, {}});
+        nodes.push_back({own, {}, {}});
     if (table.role == Role::Healer || table.role == Role::Ranged)
-        nodes.push_back({RoleNode::Flee, {}});
+        nodes.push_back({RoleNode::Flee, {}, {}});
     for (size_t e = 0; e < table.extraCount; ++e)
     {
         RoleNode node{};
@@ -748,7 +758,7 @@ inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
         for (RoleNodeEntry const& entry : nodes)
             always |= entry.node == node && entry.option.empty();
         if (!always)
-            nodes.push_back({node, table.extra[e].option});
+            nodes.push_back({node, table.extra[e].option, table.extra[e].trigger});
     }
     return nodes;
 }
@@ -928,6 +938,11 @@ inline std::vector<RowFinding> RowChecks(TableView const& table, RowResolvers co
     for (size_t e = 0; e < table.extraCount; ++e)
         if (!table.extra[e].option.empty() && !resolve.hasStrategy(table.extra[e].option))
             findings.push_back({"row-option", std::string(table.extra[e].option)});
+    for (size_t e = 0; e < table.extraCount; ++e)
+        if (!table.extra[e].trigger.empty() && !resolve.hasTrigger(table.extra[e].trigger))
+            findings.push_back({"row-trigger", std::string(table.extra[e].trigger)});
+    if (!table.fleeTrigger.empty() && !resolve.hasTrigger(table.fleeTrigger))
+        findings.push_back({"row-trigger", std::string(table.fleeTrigger)});
 
     std::vector<Node> const nodes = Nodes(table);
     for (size_t i = 0; i < table.count; ++i)

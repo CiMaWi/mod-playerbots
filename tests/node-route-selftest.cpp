@@ -27,6 +27,7 @@
 //     tests/node-route-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -45,6 +46,7 @@
 #include "NodeOffers.h"
 #include "NodeRoute.h"
 #include "NodeTargets.h"
+#include "NodeZones.h"
 #include "PlannerRouteCost.h"
 #include "QuestFields.h"
 #include "QuestTakeFixture.h"
@@ -65,6 +67,9 @@ constexpr float STAY = 5.0f;       // minutes
 constexpr float BOUND_SECONDS = NodeRoute::BOUND_MINUTES * SECONDS_PER_MINUTE;
 constexpr std::uint8_t TRIGGER = static_cast<std::uint8_t>(NodeTargetKind::AreaTrigger);
 constexpr std::uint8_t FLOOR = static_cast<std::uint8_t>(NodeTargetKind::Floor);
+constexpr std::uint32_t VESSEL = 20808;             // a ship between two maps (Planting::Vessel)
+constexpr std::uint32_t VESSEL_PERIOD_MS = 240000;  // an explicit test period: the wait is half of it
+constexpr float VESSEL_RIDE_S = 90.0f;
 
 int passed = 0;
 int failed = 0;
@@ -134,7 +139,8 @@ struct Planting
 
     std::vector<At> nodes;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> links;
-    std::vector<FieldSpawn> spawns;  // spawns[guid - 1]
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> rides;  // a ship's two stops (Vessel)
+    std::vector<FieldSpawn> spawns;                              // spawns[guid - 1]
     std::vector<NodeTargetRow> rows;
 
     void Node(std::uint32_t id, float x, float y = 0.0f, float z = 0.0f, std::uint32_t map = MAP_A)
@@ -143,6 +149,10 @@ struct Planting
     }
 
     void Link(std::uint32_t a, std::uint32_t b) { links.emplace_back(a, b); }
+
+    // A ship between the two nodes, its stops, as route-rules selftest plants one: the bot waits half its period and
+    // rides VESSEL_RIDE_S (a search with transport: CostsAt)
+    void Vessel(std::uint32_t a, std::uint32_t b) { rides.emplace_back(a, b); }
 
     void Row(std::uint32_t node, std::uint8_t kind, std::uint64_t key)
     {
@@ -209,6 +219,36 @@ std::string Plant(Planting const& p, World& world)
     TravelGraphBuilder builder;
     for (Planting::At const& node : p.nodes)
         builder.AddNode(node.id, "n" + std::to_string(node.id), node.map, node.x, node.y, node.z);
+    for (auto const& [a, b] : p.rides)
+    {
+        std::array<Planting::At const*, 2> const stops = {p.Find(a), p.Find(b)};
+        for (std::uint32_t stop = 0; stop < 2; ++stop)
+            for (std::uint32_t direction = 0; direction < 2 && stops[stop]; ++direction)
+            {
+                TravelGraphBuilder::CrossingRow row;
+                row.entry = VESSEL;
+                row.stop = stop;
+                row.mapId = stops[stop]->map;
+                row.x = stops[stop]->x;
+                row.y = stops[stop]->y;
+                row.z = stops[stop]->z;
+                row.direction = direction;
+                builder.AddCrossing(row);
+            }
+        for (auto const& [from, to] : {std::pair{a, b}, std::pair{b, a}})
+        {
+            TravelGraphBuilder::LinkRow row;
+            row.fromId = from;
+            row.toId = to;
+            row.type = static_cast<std::uint32_t>(TravelLinkType::Transport);
+            row.object = VESSEL;
+            row.distance = 0.1f;
+            row.extraCost = 0.0033f;
+            row.periodMs = VESSEL_PERIOD_MS;
+            row.rideSeconds = VESSEL_RIDE_S;
+            builder.AddLink(row);
+        }
+    }
     for (auto const& [a, b] : p.links)
         for (auto const& [from, to] : {std::pair{a, b}, std::pair{b, a}})
         {
@@ -233,11 +273,12 @@ std::string Plant(Planting const& p, World& world)
     return error;
 }
 
-TravelRoute::NodeCosts CostsAt(TravelGraph const& graph, Place const& from, float boundSeconds)
+TravelRoute::NodeCosts CostsAt(TravelGraph const& graph, Place const& from, float boundSeconds, bool transport = false)
 {
     TravelRoute::Request request;
     request.snapshot.position = {from.map, from.x, from.y, from.z};
     request.snapshot.runSpeed = RUN_SPEED;
+    request.snapshot.allowTransport = transport;
     return TravelRoute::CostsFrom(graph, request, TravelRoute::StuckEdges{}, TravelRoute::Params{}, boundSeconds);
 }
 
@@ -828,7 +869,7 @@ void Kinds()
           "kinds: the explore without a place is unreached; the talk is one credit at its talker's node, no kill");
     Check(ender && Near(CreditsOf(*ender->offer, 2), 1.0) && Near(ender->offer->worth, 150.0) &&
               ender->offer->visitOnly && Near(ender->offer->seconds, Circuit::TURNIN_SECONDS) &&
-              Near(ender->offer->minutes, Route::NPC_STAY_FLOOR_MINUTES),
+              Near(ender->offer->minutes, Route::STAY_FLOOR_MINUTES),
           "kinds: the hand-in is one credit at its ender's node, a visit of its own seconds");
 }
 
@@ -1386,13 +1427,14 @@ struct Counted
 {
     TravelGraph const* graph{nullptr};
     std::uint32_t calls{0};
+    bool transport{false};  // ships ride (Planting::Vessel)
 
     NodeRoute::Search Search()
     {
         return [this](Place const& from, float boundSeconds)
         {
             ++calls;
-            return CostsAt(*graph, from, boundSeconds);
+            return CostsAt(*graph, from, boundSeconds, transport);
         };
     }
 };
@@ -1425,11 +1467,11 @@ std::string RouteText(NodeRoute::Plan const& plan)
         QuestOrder const& order = stop.order;
         std::snprintf(
             line, sizeof line,
-            "n%u %s/%s %llx (%.3f,%.3f,%.3f) walk=%.6f stay=%.6f worth=%.6f rate=%.6f leave=%.6f:", order.node,
+            "n%u %s/%s %llx (%.3f,%.3f,%.3f) walk=%.6f stay=%.6f worth=%.6f rate=%.6f priced=%.6f:", order.node,
             QuestOrderWordName(order.word), QuestOrderEndName(order.end), static_cast<unsigned long long>(order.cell),
             static_cast<double>(order.x), static_cast<double>(order.y), static_cast<double>(order.z),
             static_cast<double>(order.walkMinutes), static_cast<double>(order.minutes), static_cast<double>(stop.worth),
-            static_cast<double>(order.worthPerMinute), static_cast<double>(order.leaveBelow));
+            static_cast<double>(order.worthPerMinute), static_cast<double>(order.pricedMinutes));
         text += line;
         for (QuestOrderNeed const& expected : order.expected)
         {
@@ -1443,8 +1485,8 @@ std::string RouteText(NodeRoute::Plan const& plan)
         std::snprintf(line, sizeof line, "unreached %u.%u.%u|", gap.quest, gap.objective, gap.credits);
         text += line;
     }
-    std::snprintf(line, sizeof line, "worth=%.6f minutes=%.6f searches=%u", static_cast<double>(plan.worth),
-                  static_cast<double>(plan.minutes), plan.searches);
+    std::snprintf(line, sizeof line, "worth=%.6f minutes=%.6f steps=%u", static_cast<double>(plan.worth),
+                  static_cast<double>(plan.minutes), plan.searches + plan.remembered);
     return text + line;
 }
 
@@ -1471,15 +1513,20 @@ std::optional<std::uint32_t> OpenNeed(std::vector<Need> const& needs, std::uint3
     return std::nullopt;
 }
 
-bool NearSquare(std::uint64_t a, std::uint64_t b)
+bool Holds(std::span<std::uint32_t const> nodes, std::uint32_t node)
 {
-    return FieldMapOf(a) == FieldMapOf(b) && std::abs(FieldCellXOf(a) - FieldCellXOf(b)) <= 1 &&
-           std::abs(FieldCellYOf(a) - FieldCellYOf(b)) <= 1;
+    return std::binary_search(nodes.begin(), nodes.end(), node);
 }
 
-bool NearClosed(std::span<std::uint64_t const> closed, std::uint64_t key)
+// A memory as RememberedNodes gives it: each list sorted, a node in one list only (one block per node)
+void SortMemory(NodeMemory& memory)
 {
-    return std::any_of(closed.begin(), closed.end(), [key](std::uint64_t square) { return NearSquare(square, key); });
+    for (std::vector<std::uint32_t>* nodes : {&memory.dry, &memory.shut})
+    {
+        std::sort(nodes->begin(), nodes->end());
+        nodes->erase(std::unique(nodes->begin(), nodes->end()), nodes->end());
+    }
+    std::erase_if(memory.dry, [&memory](std::uint32_t node) { return Holds(memory.shut, node); });
 }
 
 QuestPlace PlaceAt(std::uint32_t entry, std::uint32_t map, float x, float y)
@@ -1544,9 +1591,11 @@ void WolvesAndBoars(Fixed& f, bool wolvesInLog)
     f.ask = RouteAsk(p.PlaceOf(1));
 }
 
-// The wolves' node, then the hand-in and the take at the NPC's, planned with the log as it will be; the boars the take
-// opens are worth less per minute than the route so far and end it. One search per step: the two stops' and the one
-// that ends the route
+// The wolves' node, then the hand-in and the take at the NPC's, planned with the log as it will be, then the boars the
+// take opens: only the horizon and the stop limit end a route. The two wolves are priced by their work, a minute, and
+// bound by the stay. The take at the NPC's is a second first stop, so two whole routes are built (questing-3 QT28):
+// the one begun at the wolves has earned more when it ends, the other never hands in. Seven steps over three places,
+// each place searched once
 void FieldThenHandIn()
 {
     Fixed f;
@@ -1558,53 +1607,159 @@ void FieldThenHandIn()
     NodeRoute::Plan const plan =
         NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, ask, counted.Search());
     double const walk = 200.0 / 7.0 / 60.0;
-    Check(plan.stops.size() == 2, "route: wolves, then the NPC: two orders: " + RouteText(plan));
-    if (plan.stops.size() != 2)
+    double const far = 500.0 / 7.0 / 60.0;
+    Check(plan.stops.size() == 3, "route: wolves, the NPC, then the boars: three orders: " + RouteText(plan));
+    if (plan.stops.size() != 3)
         return;
     QuestOrder const& first = plan.stops[0].order;
     QuestOrder const& second = plan.stops[1].order;
+    QuestOrder const& third = plan.stops[2].order;
     Check(first.word == QuestOrderWord::Field && first.node == 1 && first.cell == FieldCellKey(MAP_A, 0, 0) &&
               first.x == Mid(0) && first.y == Mid(0) && first.z == 0.0f && first.expected.size() == 1 &&
               first.expected[0] == QuestOrderNeed{90, 0, 0} && first.expected[0].credits == 2 &&
               Near(plan.stops[0].worth, 400.0) && first.walkMinutes == 0.0f && Near(first.minutes, 5.0) &&
-              Near(first.worthPerMinute, 80.0) && first.end == QuestOrderEnd::Done && Near(first.allowanceYards, 184.0),
-          "route: node 1, two wolves for 400 in 5 minutes, 80 a minute, allowance 184 yd");
+              Near(first.pricedMinutes, 1.0) && Near(first.worthPerMinute, 400.0) && first.end == QuestOrderEnd::Done &&
+              Near(first.allowanceYards, 184.0),
+          "route: node 1, two wolves for 400, priced a minute (their work), bound by the 5 minutes, allowance 184 yd");
     Check(second.word == QuestOrderWord::HandIn && second.node == 2 && second.cell == FieldCellKey(MAP_A, 2, 0) &&
               second.expected.size() == 2 && second.expected[0] == QuestOrderNeed{90, HAND_IN, 0} &&
               second.expected[1] == QuestOrderNeed{91, TAKE, 0} && Near(plan.stops[1].worth, 550.0) &&
-              Near(second.walkMinutes, walk) && Near(second.minutes, 0.5) && Near(second.worthPerMinute, 1100.0),
+              Near(second.walkMinutes, walk) && Near(second.minutes, 0.5) && Near(second.pricedMinutes, 0.5) &&
+              Near(second.worthPerMinute, 1100.0),
           "route: node 2, the hand-in 500 and the take 50 in two quarter minutes, the search's 200 yd away");
-    Check(Near(first.leaveBelow, 550.0 / (walk + 0.5)) && second.leaveBelow == 0.0f,
-          "route: leaving the wolves pays below the NPC's worth per minute of walk and stay; the last order has none");
-    Check(Near(plan.worth, 950.0) && Near(plan.minutes, 5.5 + walk) &&
-              Near(NodeRoute::WorthPerMinute(plan), 950.0 / (5.5 + walk)) && plan.unreached.empty(),
-          "route: 950 in 5.5 minutes and the walk");
-    Check(plan.searches == 3 && counted.calls == 3 && meter.searches == 3 && plan.failure == TravelRoute::Failure::None,
-          "route: one search per step, three steps (two stops and the one that ends the route)");
+    Check(third.word == QuestOrderWord::Field && third.node == 3 && third.expected.size() == 1 &&
+              third.expected[0] == QuestOrderNeed{91, 0, 0} && third.expected[0].credits == 6 &&
+              Near(plan.stops[2].worth, 200.0) && Near(third.walkMinutes, far) && Near(third.minutes, 5.0) &&
+              Near(third.pricedMinutes, 3.0) && Near(third.worthPerMinute, 200.0 / 3.0),
+          "route: node 3, the six boars the take opened, worth less a minute than the route before: no rate ends it");
+    Check(Near(plan.worth, 1150.0) && Near(plan.minutes, 4.5 + walk + far) &&
+              Near(NodeRoute::WorthPerMinute(plan), 1150.0 / (4.5 + walk + far)) && plan.unreached.empty(),
+          "route: 1150 in 4.5 priced minutes and the walks");
+    Check(plan.searches == 3 && plan.remembered == 4 && counted.calls == 3 && meter.searches == 3 &&
+              meter.remembered == 4 && meter.fieldStops == 2 && plan.failure == TravelRoute::Failure::None,
+          "route: seven steps (the first, three of each route), three searches, four read again; the meter counts "
+          "the taken route's two field stops: " +
+              RouteText(plan));
+    float const walking = static_cast<float>(1.0 + walk / 2.0);
+    float const handingIn = static_cast<float>(1.25 + walk);
+    Check(Near(NodeRoute::WorthAt(plan, 0.5f), 200.0) && Near(NodeRoute::WorthAt(plan, walking), 400.0) &&
+              Near(NodeRoute::WorthAt(plan, handingIn), 675.0) &&
+              Near(NodeRoute::WorthAt(plan, plan.minutes), 1150.0) && NodeRoute::WorthAt(plan, 0.0f) == 0.0f,
+          "route: a stay earns evenly over its priced time, a walk nothing");
+
+    NodeRoute::Ask every = ask;
+    every.meter = nullptr;
+    every.rememberSearches = false;
+    Counted all{&f.world.graph};
+    NodeRoute::Plan const apart =
+        NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, every, all.Search());
+    Check(RouteText(apart) == RouteText(plan) && apart.searches == 7 && apart.remembered == 0 && all.calls == 7,
+          "route: the build that remembers no search gives the same plan from seven searches");
 }
 
-// A closed square, and the bot without a quest
-void ClosedAndEmpty()
+// Questing-3 QT25 (QT.11): a failed order's node A is remembered, and nothing around it. Node A holds wolves and the
+// ender of a ready quest, node B 60 yd from A (in A's own square) the same wolves, the bot 170 yd from A on the side
+// away from B. Without a memory A is the first stop. A dry: B is the first stop and A gives the hand-in alone; danger
+// or unreached (the shut list): A gives no stop at all. The square rule this replaced closed B with A
+void RememberedNodes()
 {
     Fixed f;
-    WolvesAndBoars(f, true);
-    std::vector<std::uint64_t> const closed = {FieldCellKey(MAP_A, 0, 0)};
-    f.ask.closed = closed;
-    NodeRoute::Plan const plan = RouteOf(f);
-    Check(plan.stops.size() == 1 && plan.stops[0].order.word == QuestOrderWord::HandIn &&
-              plan.stops[0].order.node == 2 && Expects(plan.stops[0].order, 91, TAKE) &&
-              plan.stops[0].order.expected.size() == 1 && Near(plan.stops[0].order.minutes, 0.25) &&
-              Near(plan.stops[0].worth, 50.0),
-          "route: the wolves' square closed: no order there or beside it, the take at the NPC for 50 in a quarter "
-          "minute: " +
-              RouteText(plan));
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 60.0f, 0.0f);
+    f.p.Node(3, -170.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    f.p.Spawns(1, WOLF, 8);
+    f.p.Spawn(1, FieldKind::Creature, CLERK);
+    f.p.Spawns(2, WOLF, 8);
+    PlantFixed(f, "remembered nodes");
+    QuestRecord small = MakeQuest(92, 10, {MakeObjective(ObjectiveKind::Kill, WOLF, 1, 0)});
+    small.enders = {0};
+    f.index = FixedIndex({small, MakeQuest(93, 2000, {MakeObjective(ObjectiveKind::Kill, WOLF, 10, 0)})});
+    f.index.places.push_back(PlaceAt(CLERK, MAP_A, 0.0f, 0.0f));
+    std::vector<QuestSlot> const log = {{92, Circuit::SLOT_COMPLETE, {1, 0, 0, 0}}, {93, 0, {}}};
+    f.needs = Needs(f.index, log, 0, Pricing{}, 1);
+    f.ask = RouteAsk(f.p.PlaceOf(3));
+    f.ask.firstStops = 1;  // the route of the best single stops: the first stop tells the memory's effect
+    std::uint64_t const squareA = FieldCellKeyAt(MAP_A, 0.0f, 0.0f);
+    Check(FieldCellKeyAt(MAP_A, 60.0f, 0.0f) == squareA,
+          "remembered: B lies in A's square, which the square rule closed with A");
+    auto const atNode = [](NodeRoute::Plan const& plan, std::uint32_t node)
+    {
+        return std::find_if(plan.stops.begin(), plan.stops.end(),
+                            [node](Route::Stop const& stop) { return stop.order.node == node; });
+    };
 
+    // The first step's choices: each node with whether its offer is a visit alone
+    auto const choicesOf = [&f](NodeRoute::Ask const& ask)
+    {
+        NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(ask));
+        offers.List(f.needs);
+        std::vector<NodeRoute::Candidate> const candidates =
+            offers.Priced(f.needs, CostsAt(f.world.graph, {ask.mapId, ask.x, ask.y, ask.z}, BOUND_SECONDS));
+        std::vector<std::pair<std::uint32_t, bool>> nodes;
+        for (NodeRoute::Choice const& choice : NodeRoute::Choices(candidates, ask))
+            nodes.emplace_back(choice.candidate.node, choice.candidate.offer->visitOnly);
+        return nodes;
+    };
+
+    NodeRoute::Plan const open = RouteOf(f);
+    Check(!open.stops.empty() && open.stops[0].order.node == 1 && open.stops[0].order.word == QuestOrderWord::Field &&
+              Expects(open.stops[0].order, 93, 0),
+          "remembered: nothing remembered, A is the first stop, with its wolves: " + RouteText(open));
+
+    std::vector<std::uint32_t> const a = {1};
+    NodeRoute::Ask dry = f.ask;
+    dry.dryNodes = a;
+    NodeRoute::Plan const dryPlan = RouteOf(f.world, f.index, f.needs, dry);
+    auto const dryA = atNode(dryPlan, 1);
+    Check(
+        !dryPlan.stops.empty() && dryPlan.stops[0].order.node == 2 &&
+            dryPlan.stops[0].order.word == QuestOrderWord::Field && Expects(dryPlan.stops[0].order, 93, 0),
+        "remembered: A dry, the node 60 yd from A with the same wolves is the first stop (mutant: the square rule): " +
+            RouteText(dryPlan));
+    Check(dryA != dryPlan.stops.end() && dryA->order.word == QuestOrderWord::HandIn &&
+              dryA->order.expected.size() == 1 && Expects(dryA->order, 92, HAND_IN),
+          "remembered: A dry, its hand-in is still a stop, without its field work (mutant: Choices drops dry nodes): " +
+              RouteText(dryPlan));
+    std::vector<std::pair<std::uint32_t, bool>> const dryChoices = choicesOf(dry);
+    NodeRoute::Offer const alone = NodeRoute::OfferAlone(*f.world.targets, f.needs, 1, f.ask.stayMinutes, true);
+    Check(
+        std::find(dryChoices.begin(), dryChoices.end(), std::pair<std::uint32_t, bool>{1, true}) != dryChoices.end() &&
+            alone.visitOnly && alone.needs.size() == 1 && f.needs[alone.needs[0].need].kind == NeedKind::HandIn,
+        "remembered: A dry offers its visit alone, as OfferAlone asked for a dry node");
+
+    // Danger and unreached are one list in the route's ask (GoalApply::RememberedNodes); the goal-apply selftest maps
+    // the causes
+    NodeRoute::Ask shut = f.ask;
+    shut.shutNodes = a;
+    NodeRoute::Plan const shutPlan = RouteOf(f.world, f.index, f.needs, shut);
+    std::vector<std::pair<std::uint32_t, bool>> const shutChoices = choicesOf(shut);
+    Check(atNode(shutPlan, 1) == shutPlan.stops.end() && !shutPlan.stops.empty() && shutPlan.stops[0].order.node == 2 &&
+              std::none_of(shutChoices.begin(), shutChoices.end(),
+                           [](std::pair<std::uint32_t, bool> const& choice) { return choice.first == 1; }),
+          "remembered: A shut (danger, unreached): no stop and no choice at A, B first: " + RouteText(shutPlan));
+
+    // The bound of a refused hand-in at a dry node (QT25): each refusal is a give-up (QuestFail no_ender), and a quest
+    // given up twice is in givenUp (QuestFail::GivenUp at GIVE_UP_LIMIT), whose hand-in is no need, so A gives no stop
+    std::vector<std::uint32_t> const givenUp = {92};
+    std::vector<Need> const gaveUpNeeds = Needs(f.index, log, 0, Pricing{}, 1, givenUp);
+    NodeRoute::Plan const gaveUpPlan = RouteOf(f.world, f.index, gaveUpNeeds, dry);
+    Check(
+        atNode(gaveUpPlan, 1) == gaveUpPlan.stops.end() && !gaveUpPlan.stops.empty(),
+        "remembered: A dry and its quest given up: no stop at A, the visit does not repeat: " + RouteText(gaveUpPlan));
+}
+
+// The bot without a quest
+void Empty()
+{
     Fixed bare;
     WolvesAndBoars(bare, false);
     NodeRoute::Plan const taking = RouteOf(bare);
-    Check(bare.needs.size() == 1 && taking.stops.size() == 1 && taking.stops[0].order.word == QuestOrderWord::HandIn &&
-              Expects(taking.stops[0].order, 91, TAKE),
-          "route: an empty log and a giver within the bound: a route to the giver");
+    Check(bare.needs.size() == 1 && taking.stops.size() == 2 && taking.stops[0].order.word == QuestOrderWord::HandIn &&
+              Expects(taking.stops[0].order, 91, TAKE) && taking.stops[1].order.node == 3 &&
+              Expects(taking.stops[1].order, 91, 0),
+          "route: an empty log and a giver within the bound: a route to the giver, then to the boars the take opens");
     Check(RouteOf(bare.world, bare.index, {}, bare.ask).stops.empty(), "route: no needs, no route");
 }
 
@@ -1793,9 +1948,11 @@ void ValleyAndHub(Fixed& f, std::uint8_t level, bool beside, std::int32_t hubLev
     f.ask.pricing = pricing;
 }
 
-// Exit (QS5) on nodes: round 3's level 3 bot with its four yellow quests in the valley stays there; the hub's orange
-// quests get no stop, and the orange quest whose kills lie in the valley is done on the way, at a valley stop. The
-// same bot at level 7, the valley's quests green and the hub's yellow, moves on: its first stop is the hub
+// Exit (QS5) on nodes: round 3's level 3 bot with its four yellow quests in the valley works them first; the hub's
+// orange quests are no first stop (only the horizon and the stop limit end a route since questing-3 QT28, so they
+// come after), and the orange quest whose kills lie in the valley is done on the way, at a valley stop. The same bot
+// at level 7, the valley's quests green and the hub's yellow, moves on: the hub is the best single stop, and the whole
+// routes put the four minutes of the kills the bot stands at before it
 void ValleyOrHub()
 {
     Fixed round3;
@@ -1808,8 +1965,11 @@ void ValleyOrHub()
     bool besideInValley = false;
     for (Route::Stop const& stop : stays.stops)
         besideInValley = besideInValley || (stop.order.node != HUB_NODE && Expects(stop.order, BESIDE_QUEST, 0));
-    Check(!stays.stops.empty() && stays.stops.front().order.node != HUB_NODE && allValley && !ExpectsAny(stays, 64, 67),
-          "route QS5: the level 3 bot works its four yellow valley quests and walks to none of the hub's orange ones");
+    bool hubFirst = false;
+    for (std::uint32_t quest = 64; quest < 68 && !stays.stops.empty(); ++quest)
+        hubFirst = hubFirst || Expects(stays.stops.front().order, quest, 0);
+    Check(!stays.stops.empty() && stays.stops.front().order.node != HUB_NODE && allValley && !hubFirst,
+          "route QS5: the level 3 bot works its four yellow valley quests first, none of the hub's orange ones");
     Check(besideInValley, "route QS5: an orange quest beside the yellow ones is done on the way, at a valley stop");
     Fixed yellowHub;
     ValleyAndHub(yellowHub, 3, true, HUB_LEVEL - 1);
@@ -1821,8 +1981,13 @@ void ValleyOrHub()
     ValleyAndHub(later, 7, false);
     NodeRoute::Plan const moves = RouteOf(later);
     std::printf("info: route, level 7 in the valley: %s\n", RouteText(moves).c_str());
-    Check(!moves.stops.empty() && moves.stops.front().order.node == HUB_NODE && ExpectsAny(moves, 64, 67),
-          "route QS5: with the valley's quests green and the hub's yellow the bot moves on: the hub is its first stop");
+    NodeRoute::Offers offers(*later.world.targets, later.world.graph, NodeRoute::Detail::OfferAskOf(later.ask));
+    std::vector<NodeRoute::Choice> const choices = FirstChoices(later, offers);
+    Check(!choices.empty() && choices.front().candidate.node == HUB_NODE && moves.stops.size() == 2 &&
+              moves.stops[0].order.node == 1 && Near(moves.stops[0].order.pricedMinutes, 4.0) &&
+              moves.stops[1].order.node == HUB_NODE && ExpectsAny(moves, 64, 67),
+          "route QS5: with the valley's quests green and the hub's yellow the hub is the best single stop and the bot "
+          "moves on to it, after the four minutes of the kills it stands at");
 }
 
 // QS5 (d): two equal yellow quests at two nodes equally far, one opening a yellow follow-up: the opener's node comes
@@ -1893,6 +2058,107 @@ void UpgradeReward()
           "route QS5: an orange quest's very large upgrade does not draw the bot from an equal yellow quest");
 }
 
+// Questing-3 QT24: seven field nodes around the bot, each a quest's; one quest with money, one with an upgrade, one
+// with a follow-up, one green. The print's listing of the first step: five choices in value order, each worth the sum
+// of its quests' parts, its value the stop's, the first stop marked; the route the same with and without the listing
+void ListedChoices()
+{
+    Fixed f;
+    f.p.Node(1, Mid(0), Mid(0));
+    std::array<std::pair<std::int32_t, std::int32_t>, 7> const cells = {
+        {{2, 0}, {-2, 0}, {0, 3}, {0, -3}, {4, 1}, {-4, -1}, {1, 5}}};
+    std::vector<QuestRecord> quests;
+    std::vector<QuestSlot> log;
+    for (std::uint32_t i = 0; i < cells.size(); ++i)
+    {
+        std::uint32_t const node = 2 + i;
+        std::uint32_t const creature = 370 + i;
+        f.p.Node(node, Mid(cells[i].first), Mid(cells[i].second));
+        f.p.Link(1, node);
+        f.p.Spawns(node, creature, 8, 60);
+        QuestRecord quest = MakeQuest(170 + i, 300 + 100 * i, {MakeObjective(ObjectiveKind::Kill, creature, 4, 0)});
+        quest.level = 10;
+        quests.push_back(quest);
+        log.push_back({quest.id, 0, {}});
+    }
+    quests[1].xpBase = 1000;  // QT26: its money counts at most a quarter of its XP, so it stays among the five
+    quests[1].copperReward = 2000;
+    quests[2].nextInChain = 180;
+    quests[2].xpBase = 1200;
+    quests[3].level = 7;
+    quests[3].xpBase = 3000;
+    quests.push_back(MakeQuest(180, 900, {MakeObjective(ObjectiveKind::Kill, 390, 4, 0)}));
+    quests.back().level = 10;
+    PlantFixed(f, "the listed choices");
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.index = FixedIndex(quests);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{174, 4000}};
+    Pricing pricing;
+    pricing.level = 10;
+    pricing.upgrades = upgrades;
+    f.ask.pricing = pricing;
+    f.needs = Needs(f.index, log, 0, pricing, 1);
+    NodeRoute::Plan const plain = RouteOf(f);
+    NodeRoute::Meter meter;
+    std::vector<NodeRoute::ListedChoice> listed;
+    meter.choices = &listed;
+    f.ask.meter = &meter;
+    NodeRoute::Plan const plan = RouteOf(f);
+    std::printf("info: route, the listed choices: %s\n", RouteText(plan).c_str());
+    Check(RouteText(plan) == RouteText(plain), "route QT24: the listing leaves the route as it is");
+    Check(listed.size() == NodeRoute::LISTED_CHOICES, "route QT24: seven choices, five listed");
+    std::size_t taken = 0;
+    bool ordered = true;
+    bool adds = true;
+    bool priced = true;
+    std::set<std::string> terms;
+    float best = 0.0f;
+    for (NodeRoute::ListedChoice const& one : listed)
+        best = std::max(best, one.value);
+    for (std::size_t i = 0; i < listed.size(); ++i)
+    {
+        NodeRoute::ListedChoice const& one = listed[i];
+        std::printf("info:   node %u value %.4f worth %.4f walk %.3f stay %.3f%s\n", one.node,
+                    static_cast<double>(one.value), static_cast<double>(one.worth),
+                    static_cast<double>(one.walkMinutes), static_cast<double>(one.stayMinutes),
+                    one.taken ? " taken" : "");
+        // QT34: the choices within the tie's margin of the best come first, in the tie's order
+        if (i && listed[i - 1].value < one.value && listed[i - 1].value < (1.0f - NodeRoute::TIE_MARGIN) * best)
+            ordered = false;
+        if (one.taken)
+            taken += !plan.stops.empty() && plan.stops.front().order.node == one.node ? 1 : 2;
+        priced = priced && one.value == Route::StopValue(one.worth, one.walkMinutes, one.stayMinutes) &&
+                 one.kind == NodeRoute::ChoiceKind::Field;
+        float shares = 0.0f;
+        float parts = 0.0f;
+        for (NodeRoute::QuestPart const& part : one.quests)
+        {
+            shares += part.worth;
+            parts += part.xp + part.money + part.followUp + part.item;
+            if (part.money > 0.0f)
+                terms.insert("money");
+            if (part.followUp > 0.0f)
+                terms.insert("follow-up");
+            if (part.item > 0.0f)
+                terms.insert("item");
+            if (part.colourShare < 1.0f)
+                terms.insert("colour");
+        }
+        float const tolerance = 1e-4f * std::max(1.0f, one.worth);
+        adds = adds && !one.quests.empty() && std::fabs(shares - one.worth) <= tolerance &&
+               std::fabs(parts - one.worth) <= tolerance;
+    }
+    std::string named;
+    for (std::string const& term : terms)
+        named += " " + term;
+    Check(ordered,
+          "route QT24: the listed choices come in value order, those within the tie's margin of the best first");
+    Check(taken == 1, "route QT24: one listed choice is marked taken, the route's first stop");
+    Check(priced, "route QT24: each listed value is the stop's value of its worth, walk and stay; all are fields");
+    Check(adds, "route QT24: each listed worth is its quests' shares and the sum of their parts");
+    Check(terms.size() == 4, "route QT24: the listing shows money, follow-up, item and colour terms:" + named);
+}
+
 // A far node within the bound routes: node 2 lies 5,000 yd from the bot (11.9 minutes), node 3 15,000 yd beyond it
 // (35.7 minutes, beyond the bound from either), node 9 on another map. Quest 83's creature spawns nowhere: it is the
 // gap `unreached`, once for its two needs of one objective; the needs at node 3 and on the other map are no gap
@@ -1952,7 +2218,7 @@ void MemberTakenOnce()
     PlantFixed(f, "a member of two nodes");
     f.needs = {KillNeed(84, 620, 2, 30.0f), KillNeed(85, 621, 3, 1.0f)};
     f.ask = RouteAsk(f.p.PlaceOf(1));
-    f.ask.stopRule = Route::StopRule::HorizonOnly;
+    f.ask.firstStops = 1;
     NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
     std::vector<NodeRoute::Choice> const choices = FirstChoices(f, offers);
     bool atTwo = false;
@@ -2003,6 +2269,189 @@ void TieByNode()
     }
 }
 
+// --- Questing-3 QT34 (QT.23): the tie at the first stop's choice and the whole routes' comparison
+
+// The first step's value at the node, or 0
+float ValueAt(Fixed const& f, std::uint32_t node)
+{
+    NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+    for (NodeRoute::Choice const& choice : FirstChoices(f, offers))
+        if (choice.candidate.node == node)
+            return choice.value;
+    return 0.0f;
+}
+
+// The bot at node 1; node 2 `near` yd one way, node 3 `far` yd the other. Node 2 holds eight wolves (quest 101) or,
+// with `handIn`, the clerk who ends the ready quest 103; node 3 eight boars (quest 102). Node 3's worth is set so that
+// its value per minute is `ratio` times node 2's. Built from one first stop, unless `whole`
+void TieWorld(Fixed& f, float near2, float far3, bool handIn, float ratio, bool whole = false)
+{
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, -near2, 0.0f);
+    f.p.Node(3, far3, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    if (handIn)
+        f.p.Spawn(2, FieldKind::Creature, CLERK);
+    else
+        f.p.Spawns(2, WOLF, 8);
+    f.p.Spawns(3, BOAR, 8);
+    PlantFixed(f, "a tie");
+    f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {}), MakeQuest(103, 100, {})});
+    f.needs = {handIn ? VisitNeed(103, NeedKind::HandIn, CLERK, 10.0f) : KillNeed(101, WOLF, 8, 10.0f),
+               KillNeed(102, BOAR, 8, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    if (!whole)
+        f.ask.firstStops = 1;
+    else
+        f.ask.maxStops = 1;  // the routes are their first stops: what each has earned at the common time is plain
+    f.needs[1].worthPerCredit *= ratio * ValueAt(f, 2) / ValueAt(f, 3);
+}
+
+std::string TieText(NodeRoute::Plan const& plan)
+{
+    return "tie " + std::string(NodeRoute::TIE_WORDS[static_cast<std::size_t>(plan.tie)]) + ": " + RouteText(plan);
+}
+
+std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
+                                         NodeRoute::Ask const& ask,
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue = nullptr,
+                                         std::vector<UnderWay>* stops = nullptr,
+                                         std::vector<NodeRoute::TieKey>* keys = nullptr);
+float Earned(NodeRoute::Plan const& plan, float minutes);
+
+// The tie's keys in their order, each against a richer node within the margin: work at hand (the wolves 100 yd off,
+// the boars 400 yd), the yellow hand-in (the clerk 400 yd off against the boars at 300 yd: before the shorter walk),
+// the shorter walk (the wolves 300 yd off, the boars 400 yd); beyond the margin the larger figure wins, and so it does
+// at margin 0. Questing-3 QT37 (QT.25): the stop under way is before the shorter walk and the larger figure (the wolves
+// 400 yd off, the boars 300 yd), before a yellow hand-in (the boars under way against the richer clerk), after work at
+// hand; beyond the margin and at margin 0 it holds nothing, nor does a stop the bot's memory closed (dry or shut) or
+// another word at its node
+void TieKeys()
+{
+    struct Case
+    {
+        char const* what;
+        float near2;
+        float far3;
+        bool handIn;
+        float ratio;
+        float margin;
+        std::uint32_t first;
+        NodeRoute::TieWord word;
+        UnderWay underWay{};
+        bool dry{false};
+        bool shut{false};
+    };
+    float const within = 1.1f;
+    UnderWay const toWolves{QuestOrderWord::Field, 2};
+    UnderWay const toBoars{QuestOrderWord::Field, 3};
+    std::vector<std::uint32_t> const wolvesClosed{2};
+    float const beyond = 1.0f / (1.0f - NodeRoute::TIE_MARGIN) + 0.1f;
+    for (Case const& c : {
+             Case{"work at hand", 100.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2, NodeRoute::TieWord::AtHand},
+             Case{"a yellow hand-in", 400.0f, 300.0f, true, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::Yellow},
+             Case{"the shorter walk", 300.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::Walk},
+             Case{"beyond the margin", 100.0f, 400.0f, false, beyond, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None},
+             Case{"margin 0", 100.0f, 400.0f, false, within, 0.0f, 3, NodeRoute::TieWord::None},
+             Case{"under way before the shorter walk", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::UnderWay, toWolves},
+             Case{"under way before a yellow hand-in", 400.0f, 300.0f, true, 1.0f / within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::UnderWay, toBoars},
+             Case{"work at hand before the stop under way", 100.0f, 400.0f, false, within, NodeRoute::TIE_MARGIN, 2,
+                  NodeRoute::TieWord::AtHand, toBoars},
+             Case{"under way beyond the margin", 400.0f, 300.0f, false, beyond, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves},
+             Case{"under way at margin 0", 400.0f, 300.0f, false, within, 0.0f, 3, NodeRoute::TieWord::None, toWolves},
+             Case{"under way to a dry node", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves, true},
+             Case{"under way to a shut node", 400.0f, 300.0f, false, within, NodeRoute::TIE_MARGIN, 3,
+                  NodeRoute::TieWord::None, toWolves, false, true},
+             Case{"under way to a hand-in at the field's node",
+                  400.0f,
+                  300.0f,
+                  false,
+                  within,
+                  NodeRoute::TIE_MARGIN,
+                  3,
+                  NodeRoute::TieWord::None,
+                  {QuestOrderWord::HandIn, 2}},
+         })
+    {
+        Fixed f;
+        TieWorld(f, c.near2, c.far3, c.handIn, c.ratio);
+        f.ask.tieMargin = c.margin;
+        f.ask.underWay = c.underWay;
+        std::string const what = std::string("route: the tie, ") + c.what + ": ";
+        Check(Near(ValueAt(f, 3), c.ratio * ValueAt(f, 2)),
+              what + "node 3 is worth " + std::to_string(c.ratio) + " x node 2 per minute (" +
+                  std::to_string(ValueAt(f, 3)) + " and " + std::to_string(ValueAt(f, 2)) + ")");
+        // Questing-3 QT37: the bot's memory closes node 2 after its value is read
+        if (c.dry)
+            f.ask.dryNodes = wolvesClosed;
+        if (c.shut)
+            f.ask.shutNodes = wolvesClosed;
+        NodeRoute::Meter meter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        meter.choices = &listed;
+        f.ask.meter = &meter;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(!plan.stops.empty() && plan.stops.front().order.node == c.first && plan.tie == c.word &&
+                  meter.tied[static_cast<std::size_t>(c.word)] == 1 && !listed.empty() &&
+                  listed.front().node == c.first && listed.front().taken,
+              what + "the first stop is node " + std::to_string(c.first) + ", listed first, " +
+                  NodeRoute::TIE_WORDS[static_cast<std::size_t>(c.word)] + ": " + TieText(plan));
+    }
+
+    // The whole routes: node 3's route has earned more when node 2's ends, within the margin; work at hand takes node
+    // 2's, which the larger figure would not
+    Fixed f;
+    TieWorld(f, 100.0f, 400.0f, false, 1.2f, true);
+    std::vector<NodeRoute::Plan> const routes = WholeRoutes(f.world, f.index, f.needs, f.ask);
+    bool const closeCall =
+        routes.size() == 2 && routes[0].stops.size() == 1 && routes[1].stops.size() == 1 &&
+        routes[0].stops[0].order.node == 2 && routes[0].minutes < routes[1].minutes &&
+        Earned(routes[1], routes[0].minutes) > Earned(routes[0], routes[0].minutes) &&
+        Earned(routes[0], routes[0].minutes) >= (1.0f - NodeRoute::TIE_MARGIN) * Earned(routes[1], routes[0].minutes);
+    Check(closeCall, "route: the tie's whole routes: node 3's has earned more at the common time, within the margin");
+    NodeRoute::Meter meter;
+    NodeRoute::ComparedRoutes compared;
+    meter.compared = &compared;
+    f.ask.meter = &meter;
+    NodeRoute::Plan const plan = RouteOf(f);
+    Check(!plan.stops.empty() && plan.stops.front().order.node == 2 && plan.tie == NodeRoute::TieWord::AtHand &&
+              meter.tied[static_cast<std::size_t>(NodeRoute::TieWord::AtHand)] == 1 && compared.routes.size() == 2 &&
+              compared.routes[0].taken,
+          "route: of the whole routes within the margin work at hand is taken before the one that earned more: " +
+              TieText(plan));
+    f.ask.tieMargin = 0.0f;
+    f.ask.meter = nullptr;
+    NodeRoute::Plan const larger = RouteOf(f);
+    Check(!larger.stops.empty() && larger.stops.front().order.node == 3 && larger.tie == NodeRoute::TieWord::None,
+          "route: at margin 0 the whole route that earned more is taken: " + TieText(larger));
+
+    // Questing-3 QT37: the whole routes' comparison keeps the stop under way too, where it is the longer walk and the
+    // smaller figure: the wolves 400 yd off, the boars 300 yd and richer
+    Fixed far;
+    TieWorld(far, 400.0f, 300.0f, false, within, true);
+    NodeRoute::Plan const plain = RouteOf(far);
+    far.ask.underWay = toWolves;
+    NodeRoute::Meter farMeter;
+    NodeRoute::ComparedRoutes farCompared;
+    farMeter.compared = &farCompared;
+    far.ask.meter = &farMeter;
+    NodeRoute::Plan const keptOn = RouteOf(far);
+    Check(!plain.stops.empty() && plain.stops.front().order.node == 3 && !keptOn.stops.empty() &&
+              keptOn.stops.front().order.node == 2 && keptOn.tie == NodeRoute::TieWord::UnderWay &&
+              farCompared.routes.size() == 2,
+          "route: of the whole routes within the margin the one begun at the stop under way is taken, the longer walk "
+          "and the smaller figure (mutant: no key in TieBefore): " +
+              TieText(plain) + " / " + TieText(keptOn));
+}
+
 // A failed search gives an empty plan, and so does none
 void FailedSearch()
 {
@@ -2020,7 +2469,11 @@ void FailedSearch()
           "route: a failed search gives an empty plan");
     Check(NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, f.ask, NodeRoute::Search{}).stops.empty(),
           "route: no search function, an empty plan");
-    // QS24b review, finding 1 (QS24c): the second search fails. The first stop, which its own search priced, stays
+    // QS24b review, finding 1 (QS24c): the second search fails. The first stop, which its own search priced, stays.
+    // One route with a search per step, so the second search is the second step's
+    NodeRoute::Ask stepwise = f.ask;
+    stepwise.firstStops = 1;
+    stepwise.rememberSearches = false;
     Counted counted{&f.world.graph};
     NodeRoute::Search const inner = counted.Search();
     std::uint32_t calls = 0;
@@ -2035,11 +2488,19 @@ void FailedSearch()
         return inner(from, boundSeconds);
     };
     NodeRoute::Plan const later =
-        NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, f.ask, laterFails);
+        NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, stepwise, laterFails);
     Check(later.stops.size() == 1 && later.stops[0].order.node == 1 && Expects(later.stops[0].order, 90, 0) &&
               Near(later.worth, 400.0) && later.searches == 2 && calls == 2 &&
               later.failure == TravelRoute::Failure::NoStartNode && later.unreached.empty(),
           "route: a search failing at the second step ends the route with the first stop: " + RouteText(later));
+    // Two routes (QT28): the wolves' reads the bot's search again and is cut short at the NPC's by the failed one,
+    // which the route begun at the NPC's then reads; the taken route names the failure
+    calls = 0;
+    NodeRoute::Plan const both = NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, f.ask, laterFails);
+    Check(both.stops.size() == 2 && both.stops[0].order.node == 1 && both.stops[1].order.node == 2 && calls == 2 &&
+              both.searches == 2 && both.remembered == 2 && both.failure == TravelRoute::Failure::NoStartNode,
+          "route: a failed search is asked once, ends each route that reaches its place and is named: " +
+              RouteText(both));
 }
 
 // QS24c: a test order at a point goes to the node nearest it that holds an open need of the log, within the reach.
@@ -2062,6 +2523,235 @@ void TestOrderNode()
               !nearest(f.needs, MAP_B, Mid(0) + 10.0f, Mid(0) + 10.0f) &&
               !nearest(done, MAP_A, Mid(0) + 10.0f, Mid(0) + 10.0f),
           "test order: no node for the boars no need asks, beyond the reach, on another map or with the need done");
+}
+
+// Questing-3 QT28 (PLAN 3.6 point 3): a field stop is priced by the time until its last credit, the work's seconds or
+// the wait for the respawns it counts on, at least the floor and at most the stay, which still bounds the order.
+// Node 1: two spawns that respawn in 120 s; node 2: two that respawn in 280 s. A kill takes 30 s
+void PricedByWork()
+{
+    constexpr std::uint32_t QUICK = 640;
+    constexpr std::uint32_t SLOW = 641;
+    Planting p = Line(2);
+    p.Spawns(1, QUICK, 2, 120);
+    p.Spawns(2, SLOW, 2, 280);
+    World world;
+    Check(Plant(p, world).empty(), "priced: the graph plants");
+    auto const offer = [&world](std::uint32_t node, std::uint32_t entry, std::uint32_t left, float stay = STAY)
+    {
+        std::vector<Need> const needs = {KillNeed(87, entry, left, 10.0f)};
+        return NodeRoute::OfferAlone(*world.targets, needs, node, stay);
+    };
+    NodeRoute::Offer const standing = offer(1, QUICK, 2);
+    Check(Near(CreditsOf(standing, 0), 2.0) && Near(standing.seconds, 60.0) && Near(standing.pricedMinutes, 1.0) &&
+              Near(standing.minutes, 5.0),
+          "priced: two kills of two that stand: their work, a minute; the stay stays the order's bound: " +
+              OfferText(standing));
+    NodeRoute::Offer const waiting = offer(1, QUICK, 4);
+    Check(Near(CreditsOf(waiting, 0), 4.0) && Near(waiting.seconds, 120.0) && Near(waiting.pricedMinutes, 3.0) &&
+              Near(waiting.minutes, 5.0),
+          "priced: four kills of two that stand: the first kill's respawn (120 s), then a kill each: 3 minutes, not "
+          "the work's 2 (mutant: the work's seconds alone): " +
+              OfferText(waiting));
+    NodeRoute::Offer const most = offer(1, QUICK, 7);
+    Check(Near(CreditsOf(most, 0), 7.0) && Near(most.pricedMinutes, 4.5),
+          "priced: all seven the stay gives: 120 s and five kills, 4.5 minutes");
+    NodeRoute::Offer const capped = offer(2, SLOW, 4);
+    Check(Near(CreditsOf(capped, 0), 4.0) && capped.pricedMinutes == capped.minutes && Near(capped.minutes, 5.0),
+          "priced: a wait beyond the stay (280 s and two kills) is priced at the stay, never over the bound");
+    NodeRoute::Offer const brief = offer(1, QUICK, 2, 0.2f);
+    Check(brief.worth > 0.0f && brief.pricedMinutes == 0.2f && brief.minutes == 0.2f,
+          "priced: a stay under the floor (12 s) bounds its own price");
+    NodeRoute::Offer const part = offer(1, QUICK, 2, 0.4f);
+    Check(part.worth > 0.0f && Near(part.pricedMinutes, 0.4) && part.pricedMinutes >= Route::STAY_FLOOR_MINUTES,
+          "priced: a stay its work fills is priced whole");
+}
+
+// Questing-3 QT28 (PLAN 3.6 point 4, QT.12): a node seen empty offers what has respawned when the bot arrives and is
+// priced by the wait for its last credit; after the respawn time it is full again. Node 2: four spawns that respawn in
+// 240 s (one a minute), 420 yd (a minute's walk) from the bot at node 1, where two kills are a minute's work
+void SeenEmpty()
+{
+    constexpr std::uint32_t NEAR_ENTRY = 643;
+    constexpr std::uint32_t FAR_ENTRY = 642;
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 420.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Spawns(1, NEAR_ENTRY, 2);
+    f.p.Spawns(2, FAR_ENTRY, 4, 240);
+    PlantFixed(f, "seen empty");
+    auto const offer = [&f](std::uint32_t left, std::optional<float> emptiedFor)
+    {
+        std::vector<Need> const needs = {KillNeed(89, FAR_ENTRY, left, 10.0f)};
+        return NodeRoute::OfferAlone(*f.world.targets, needs, 2, STAY, false, emptiedFor);
+    };
+    NodeRoute::Offer const full = offer(6, std::nullopt);
+    NodeRoute::Offer const empty = offer(6, 0.0f);
+    Check(Near(CreditsOf(full, 0), 6.0) && Near(full.pricedMinutes, 5.0) && Near(CreditsOf(empty, 0), 5.0) &&
+              Near(empty.worth, 50.0) && Near(empty.pricedMinutes, 5.0),
+          "seen empty: just emptied, the node gives the five that respawn in the stay, not the full node's six: " +
+              OfferText(empty));
+    Check(OfferText(offer(6, 240.0f)) == OfferText(full) && offer(6, 240.0f).pricedMinutes == full.pricedMinutes &&
+              OfferText(offer(6, 1000.0f)) == OfferText(full) && offer(6, 1000.0f).pricedMinutes == full.pricedMinutes,
+          "seen empty: after its respawn time the node is full again, offer and price");
+    Check(Near(offer(2, std::nullopt).pricedMinutes, 1.0) && Near(CreditsOf(offer(2, 0.0f), 0), 2.0) &&
+              Near(offer(2, 0.0f).pricedMinutes, 2.0) && Near(offer(2, 120.0f).pricedMinutes, 1.0),
+          "seen empty: two kills are a minute's work at the full node, a wait of two minutes just emptied (mutant: "
+          "waiting has no price), and their work again once two stand");
+
+    f.needs = {KillNeed(88, NEAR_ENTRY, 2, 100.0f), KillNeed(89, FAR_ENTRY, 4, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.ask.firstStops = 1;
+    NodeRoute::Plan const open = RouteOf(f);
+    Check(open.stops.size() == 2 && open.stops[0].order.node == 1 && Near(open.stops[0].order.pricedMinutes, 1.0) &&
+              open.stops[1].order.node == 2 && Near(open.stops[1].order.walkMinutes, 1.0) &&
+              Near(open.stops[1].order.pricedMinutes, 2.0),
+          "seen empty: nothing seen, the far node's four kills are two minutes' work: " + RouteText(open));
+
+    std::vector<EmptiedNode> const justNow = {{2, 0.0f}};
+    NodeRoute::Ask seen = f.ask;
+    seen.emptiedNodes = justNow;
+    NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(seen));
+    std::vector<NodeRoute::Candidate> const candidates = Listed(f.world, f.needs, f.p.PlaceOf(1), offers);
+    NodeRoute::Candidate const* const far = Find(candidates, 2);
+    Check(far && Near(CreditsOf(*far->offer, 1), 4.0) && Near(far->offer->pricedMinutes, 3.0),
+          "seen empty: from the bot the far node is reached a minute after it was seen empty: one stands, the wait "
+          "for three more is three minutes");
+    NodeRoute::Plan const waited = RouteOf(f.world, f.index, f.needs, seen);
+    Check(waited.stops.size() == 2 && waited.stops[0].order.node == 1 && waited.stops[1].order.node == 2 &&
+              waited.stops[1].order.expected[0].credits == 4 && Near(waited.stops[1].order.pricedMinutes, 2.0) &&
+              Near(waited.stops[1].order.minutes, 5.0),
+          "seen empty: after the minute at node 1 two stand on arrival and the stop is priced at two minutes: the "
+          "offer is each search's own (mutant: the first search's offer kept as fresh): " +
+              RouteText(waited));
+
+    std::vector<EmptiedNode> const longAgo = {{2, 240.0f}};
+    NodeRoute::Ask old = f.ask;
+    old.emptiedNodes = longAgo;
+    Check(RouteText(RouteOf(f.world, f.index, f.needs, old)) == RouteText(open),
+          "seen empty: seen empty a respawn time ago, the route is that of the full node");
+}
+
+// Round 4's state (questing-3 QT28, PLAN 3.6 point 1): the bot stands at the last two kills of a quest whose ender is
+// 200 yd on; a richer stop 400 yd the other way is worth more per minute of its own walk and stay. The whole routes:
+// the kills (a minute), the hand-in, then the richer stop has earned more when it ends than the route that begins at
+// the richer stop and comes back. One first stop gives the best single stop
+void LastKillsFirst()
+{
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 200.0f, 0.0f);
+    f.p.Node(3, -400.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    f.p.Spawns(1, WOLF, 8);
+    f.p.Spawn(2, FieldKind::Creature, CLERK);
+    f.p.Spawns(3, BOAR, 12);
+    PlantFixed(f, "the last kills");
+    QuestRecord last = MakeQuest(94, 1000, {MakeObjective(ObjectiveKind::Kill, WOLF, 8, 0)});
+    last.enders = {0};
+    f.index = FixedIndex({last, MakeQuest(95, 3000, {MakeObjective(ObjectiveKind::Kill, BOAR, 10, 0)})});
+    f.index.places.push_back(PlaceAt(CLERK, MAP_A, 200.0f, 0.0f));
+    std::vector<QuestSlot> const log = {{94, 0, {6, 0, 0, 0}}, {95, 0, {}}};
+    f.needs = Needs(f.index, log, 0, Pricing{}, 1);
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
+    std::vector<NodeRoute::Choice> const choices = FirstChoices(f, offers);
+    Check(choices.size() == 2 && choices[0].candidate.node == 3 && choices[1].candidate.node == 1 &&
+              Near(choices[1].candidate.offer->pricedMinutes, 1.0) && Near(choices[1].value, 100.0),
+          "last kills: by its own worth per minute the richer stop comes before the two kills (100 in their minute)");
+    NodeRoute::Ask one = f.ask;
+    one.firstStops = 1;
+    NodeRoute::Plan const single = RouteOf(f.world, f.index, f.needs, one);
+    Check(!single.stops.empty() && single.stops[0].order.node == 3,
+          "last kills: one first stop gives the best single stop, the richer one: " + RouteText(single));
+    NodeRoute::Plan const plan = RouteOf(f);
+    Check(plan.stops.size() == 3 && plan.stops[0].order.node == 1 && Expects(plan.stops[0].order, 94, 0) &&
+              plan.stops[0].order.expected[0].credits == 2 && Near(plan.stops[0].order.pricedMinutes, 1.0) &&
+              Near(plan.stops[0].order.minutes, 5.0) && plan.stops[1].order.node == 2 &&
+              plan.stops[1].order.word == QuestOrderWord::HandIn && Expects(plan.stops[1].order, 94, HAND_IN) &&
+              plan.stops[2].order.node == 3 && Expects(plan.stops[2].order, 95, 0),
+          "last kills: the two kills first, the hand-in they open next, then the richer stop (mutant: the first "
+          "stop by its own worth per minute): " +
+              RouteText(plan));
+    float const common = std::min(plan.minutes, single.minutes);
+    Check(plan.minutes < single.minutes && NodeRoute::WorthAt(plan, common) > NodeRoute::WorthAt(single, common) &&
+              Near(NodeRoute::WorthAt(plan, common), plan.worth),
+          "last kills: when the shorter route ends it has earned its whole worth, more than the other by then");
+}
+
+// The whole routes NodeRoute::Build compares, begun here one by one at the first stops in the order Build takes them
+// (the tie's within the ask's margin); none when a hand-in at place settles the first stop. With byValue the first
+// step's choices by value and node, in value order
+std::vector<NodeRoute::Plan> WholeRoutes(World const& world, QuestIndex const& index, std::vector<Need> const& needs,
+                                         NodeRoute::Ask const& ask,
+                                         std::vector<std::pair<float, std::uint32_t>>* byValue,
+                                         std::vector<UnderWay>* stops, std::vector<NodeRoute::TieKey>* keys)
+{
+    Counted counted{&world.graph};
+    NodeRoute::Search const search = counted.Search();
+    NodeRoute::Detail::Searches searches(search, ask);
+    Route::Ask const advance = NodeRoute::Detail::RouteAskOf(ask);
+    NodeRoute::Detail::Walk base{{},
+                                 Route::Log{needs},
+                                 NodeRoute::Offers(*world.targets, world.graph, NodeRoute::Detail::OfferAskOf(ask)),
+                                 {},
+                                 Place{ask.mapId, ask.x, ask.y, ask.z}};
+    base.offers.List(base.log.needs);
+    TravelRoute::Failure failure = TravelRoute::Failure::None;
+    std::vector<NodeRoute::Choice> choices = NodeRoute::Detail::Look(base, searches, ask, failure);
+    for (NodeRoute::Choice const& choice : choices)
+    {
+        if (byValue)
+            byValue->emplace_back(choice.value, choice.candidate.node);
+        if (stops)
+            stops->push_back({choice.candidate.offer->visitOnly ? QuestOrderWord::HandIn : QuestOrderWord::Field,
+                              choice.candidate.node});
+    }
+    std::vector<NodeRoute::Plan> routes;
+    if (NodeRoute::AtHand(choices, base.log.needs, ask))
+        return routes;
+    NodeRoute::Tie(choices, base.log.needs, index, ask);
+    for (std::size_t i = 0; i < choices.size() && i < Route::FIRST_STOPS; ++i)
+    {
+        if (keys)
+            keys->push_back(NodeRoute::TieKeyOf(choices[i], base.log.needs, index, ask));
+        NodeRoute::Detail::Walk walk = base;
+        NodeRoute::Detail::Take(walk, choices[i], index, advance, ask);
+        NodeRoute::Detail::Extend(walk, searches, index, advance, ask);
+        routes.push_back(std::move(walk.plan));
+    }
+    return routes;
+}
+
+// The harness's own count of what a route has earned after the minutes
+float Earned(NodeRoute::Plan const& plan, float minutes)
+{
+    float worth = 0.0f;
+    float begun = 0.0f;
+    for (Route::Stop const& stop : plan.stops)
+    {
+        begun += stop.order.walkMinutes;
+        float const ended = begun + stop.order.pricedMinutes;
+        if (minutes >= ended)
+            worth += stop.worth;
+        else if (minutes > begun)
+            worth += stop.worth * (minutes - begun) / stop.order.pricedMinutes;
+        begun = ended;
+    }
+    return worth;
+}
+
+bool SameStops(NodeRoute::Plan const& a, NodeRoute::Plan const& b)
+{
+    bool same = a.stops.size() == b.stops.size() && a.worth == b.worth && a.minutes == b.minutes;
+    for (std::size_t k = 0; same && k < a.stops.size(); ++k)
+        same = a.stops[k].order.node == b.stops[k].order.node &&
+               a.stops[k].order.expected == b.stops[k].order.expected &&
+               a.stops[k].order.walkMinutes == b.stops[k].order.walkMinutes &&
+               a.stops[k].order.pricedMinutes == b.stops[k].order.pricedMinutes && a.stops[k].worth == b.stops[k].worth;
+    return same;
 }
 
 // --- Generated routes: quests, a log and the takes over a grid of nodes that hold the spawns within reach
@@ -2091,14 +2781,18 @@ struct Routed
     QuestIndex index;
     std::vector<QuestSlot> log;
     std::vector<Need> needs;  // the log's, then the takes
-    std::vector<std::uint64_t> closed;
-    NodeRoute::Ask ask;  // without the closed squares: AskOf adds them
+    NodeMemory memory;        // the bot's remembered nodes
+    NodeRoute::Ask ask;       // without the memory: AskOf adds it
 };
 
+// The generated routes' ask at margin 0, whose choices the invariants state by the larger figure; the tie's invariant
+// (tied) asks the route's margin
 NodeRoute::Ask AskOf(Routed const& r)
 {
     NodeRoute::Ask ask = r.ask;
-    ask.closed = r.closed;
+    ask.dryNodes = r.memory.dry;
+    ask.shutNodes = r.memory.shut;
+    ask.tieMargin = 0.0f;
     return ask;
 }
 
@@ -2151,8 +2845,8 @@ LootRow MakeLoot(std::uint32_t lootId, std::uint32_t item, float percent)
 
 // A made-up world on nodes: creatures and objects around their homes, friendly NPCs at theirs,
 // quests with givers and enders at the NPCs, a log (empty in some worlds), the takes the rules allow, a bot (in some
-// worlds at the ender of a ready quest), closed squares in some, deadly ground in some, and the route's tuning values
-// at their defaults or varied
+// worlds at the ender of a ready quest), remembered nodes (dry or shut) in some, deadly ground in some, and the
+// route's tuning values at their defaults or varied
 Routed GenerateRoute(Gen& gen)
 {
     Routed r;
@@ -2390,15 +3084,14 @@ Routed GenerateRoute(Gen& gen)
     for (Need& take : TakeNeeds(r.index, facts, ask.mapId, candidates, pricing))
         r.needs.push_back(std::move(take));
 
-    if (gen.Chance(0.4f))
+    if (gen.Chance(0.4f) && !r.p.nodes.empty())
     {
         for (int c = gen.Int(1, 4); c > 0; --c)
-            r.closed.push_back(
-                FieldCellKey(ask.mapId, gen.Int(CELL_LOW - 1, CELL_HIGH + 1), gen.Int(CELL_LOW - 1, CELL_HIGH + 1)));
-        if (gen.Chance(0.2f))
-            r.closed.push_back(FieldCellKeyAt(ask.mapId, ask.x, ask.y));
-        std::sort(r.closed.begin(), r.closed.end());
-        r.closed.erase(std::unique(r.closed.begin(), r.closed.end()), r.closed.end());
+        {
+            std::uint32_t const node = r.p.nodes[gen.Int(0, static_cast<int>(r.p.nodes.size()) - 1)].id;
+            (gen.Chance(0.5f) ? r.memory.dry : r.memory.shut).push_back(node);
+        }
+        SortMemory(r.memory);
     }
     return r;
 }
@@ -2429,29 +3122,60 @@ void GeneratedRoutes(std::uint32_t seed)
     Invariant work{
         "route: every order is work the node offers (open needs with credits there, a worth, a stay), at "
         "the node's point and height, its square as cell"};
-    Invariant shut{"route: no order in a closed square or beside one"};
+    Invariant shut{"route: no order at a shut node, and none but hand-ins and takes at a dry one"};
     Invariant same{"route: the same input gives the same route (twice, and from the targets' rows in another order)"};
     Invariant reach{"route: a node within the bound with an offer gives a route, and none gives none"};
     Invariant giver{
         "route: an empty log with a quest to take in reach gets a route whose first order takes at a giver"};
     Invariant atHand{"route: a hand-in at place from the bot (150 yd at run speed) is in the first order"};
     Invariant longer{"route: a longer walk to a stop never raises the route's worth per minute or the stop's value"};
-    Invariant closing{"route: closing a square never leaves or adds an order in it or beside it"};
+    Invariant closing{"route: remembering a stop's node or another, dry or shut, leaves no order there it keeps out"};
     Invariant nodes{"route: no node is a stop twice"};
-    Invariant rise{"route: each stop keeps the route's worth per minute from falling"};
+    Invariant ends{"route: it ends at the horizon, at the stop limit or with no node left that offers anything"};
     Invariant bounds{
         "route: stops begin before the horizon, at most the limit; each walk is the search's seconds from "
         "the stop before, within the bound"};
-    Invariant searches{"route: at most one search per step, and one for each stop"};
+    Invariant searches{
+        "route: a step for each stop at least and at most the first and the routes' own; the searches asked are the "
+        "steps not read again"};
     Invariant best{
-        "route: each stop is the node of the most worth per minute of walk and stay from where the bot then is, ties "
-        "by node id; the first is the best that hands in at place when there is one"};
-    Invariant sums{"route: the route's worth and minutes are its stops' sums; rate, leave-below and stay as stated"};
+        "route: each stop after the first is the node of the most worth per minute of walk and priced stay from "
+        "where the bot then is, ties by node id; the first is the best that hands in at place when there is one, "
+        "else one of the best three"};
+    Invariant sums{
+        "route: the route's worth and minutes are its stops' sums; rate and stay as stated; the priced stay is the "
+        "node's own, at least the floor and at most the stay that bounds the order"};
     Invariant bags{
-        "route: more quest items never turn a first order with a hand-in or finishing need into one without"};
+        "route: more quest items never turn a best single stop with a hand-in or finishing need into one without"};
     Invariant none{"route: with no quest item the route is that of a default pricing"};
-    Invariant prefix{"route: the horizon-only route begins with the default route: the rule only ends it"};
+    Invariant memo{"route: the build that remembers no search gives the same route, from a search per step"};
+    Invariant farSame{"route: with the far lane on (2 far places) the near route is today's, stop by stop"};
+    Invariant farRoutes{
+        "route: a far route begins at a far node (another map or beyond the bound), its later stops lie on that map "
+        "within the bound, each begun before the trip plus the horizon, and no two begin at one node"};
+    Invariant single{"route: built from one first stop, the first stop is the best single stop"};
+    Invariant whole{
+        "route: among the routes begun at the best three first stops it is the one that has earned the most when the "
+        "shortest ends"};
+    Invariant kept{
+        "route: a print's meter keeps the routes compared, each by its first stop and its worth at the common "
+        "time, and the one taken; one route where no comparison was made"};
     Invariant gaps{"route: `unreached` is each open need no node holds, once per quest and objective, never expected"};
+    Invariant tied{
+        "route: at the tie's margin the first stop is one of the best three by value or within the margin of the "
+        "best; the route is one of those begun at the first stops in the tie's order and has earned within the margin "
+        "of the most at the common time; the tie is named where it took another than the most or brought it in"};
+    Invariant underWay{
+        "route: with a stop under way (one of the choices after the best by value) the first stop is that stop, or "
+        "work "
+        "at hand cut the first stops to one or is among them, or the stop is none of the first stops (beyond the "
+        "margin of the best and the three by value), or its route earned less than the margin allows of the most at "
+        "the common time; at margin 0 the route is the one without the key"};
+    Invariant underWayClosed{
+        "route: a stop under way the bot's memory closed (a field order at a dry node, any order "
+        "at a shut one) changes no route"};
+    std::size_t underWayKept = 0;
+    std::size_t tiedFirst = 0;
     std::size_t routes = 0;
     std::size_t stops = 0;
     std::size_t several = 0;
@@ -2461,6 +3185,9 @@ void GeneratedRoutes(std::uint32_t seed)
     std::size_t gapCount = 0;
     std::size_t handsNear = 0;
     std::size_t skipped = 0;
+    std::size_t compared = 0;
+    std::size_t otherFirst = 0;
+    std::size_t farRouted = 0;
     for (std::size_t w = 0; w < ROUTE_WORLDS; ++w)
     {
         Routed const r = GenerateRoute(gen);
@@ -2480,8 +3207,9 @@ void GeneratedRoutes(std::uint32_t seed)
         stops += plan.stops.size();
         several += plan.stops.size() > 1 ? 1 : 0;
         gapCount += plan.unreached.size();
-        searches.Note(plan.searches == counted.calls && plan.searches <= plan.stops.size() + 1 &&
-                          plan.searches >= std::max<std::size_t>(plan.stops.size(), 1),
+        std::size_t const steps = plan.searches + plan.remembered;
+        searches.Note(plan.searches == counted.calls && steps <= 1 + Route::FIRST_STOPS * (ask.maxStops - 1) &&
+                          steps >= std::max<std::size_t>(plan.stops.size(), 1),
                       w, text);
 
         std::vector<NodeTargetRow> const reversed(r.p.rows.rbegin(), r.p.rows.rend());
@@ -2489,6 +3217,36 @@ void GeneratedRoutes(std::uint32_t seed)
         same.Note(RouteText(RouteOf(world, r.index, r.needs, ask)) == text &&
                       RouteText(RouteOf(world, r.index, r.needs, ask, &again)) == text,
                   w, "another route");
+
+        // Questing-3 QT2: the far lane leaves the near route as it is; its routes begin at far nodes
+        NodeRoute::Ask farAsk = ask;
+        farAsk.farPlaces = 2;
+        NodeRoute::Plan const withFar = RouteOf(world, r.index, r.needs, farAsk);
+        farSame.Note(RouteText(withFar) == text && withFar.tie == plan.tie && plan.farRoutes.empty(), w,
+                     RouteText(withFar));
+        farRouted += withFar.farRoutes.size();
+        bool farOk = withFar.farRoutes.size() <= farAsk.farPlaces;
+        std::set<std::uint32_t> farFirsts;
+        for (NodeRoute::Plan const& far : withFar.farRoutes)
+        {
+            farOk = farOk && !far.stops.empty() && far.stops.size() <= ask.maxStops;
+            if (!farOk)
+                break;
+            QuestOrder const& head = far.stops.front().order;
+            float const trip = head.walkMinutes;
+            farOk = farOk && farFirsts.insert(head.node).second &&
+                    (head.mapId != ask.mapId || trip * SECONDS_PER_MINUTE > bound);
+            float begun = 0.0f;
+            for (std::size_t k = 0; k < far.stops.size(); ++k)
+            {
+                QuestOrder const& order = far.stops[k].order;
+                if (k)
+                    farOk = farOk && order.mapId == head.mapId && order.walkMinutes * SECONDS_PER_MINUTE <= bound &&
+                            begun < trip + ask.horizonMinutes;
+                begun += order.walkMinutes + order.pricedMinutes;
+            }
+        }
+        farRoutes.Note(farOk, w, RouteText(withFar));
 
         // Questing WQ44: the log's needs priced per share of quest items, the same takes after them
         bool favoured = false;
@@ -2502,10 +3260,13 @@ void GeneratedRoutes(std::uint32_t seed)
                     needs.push_back(need);
             NodeRoute::Ask held = ask;
             held.pricing = pricing;
+            if (share == 0.0f)
+                none.Note(RouteText(RouteOf(world, r.index, needs, held)) == text, w, "another route");
+            // The share raises a stop's own worth per minute, so it is read at the best single stop: the whole routes
+            // weigh what follows a first stop as well, and their choice is not monotone in one stop's price
+            held.firstStops = 1;
             NodeRoute::Plan const laden = RouteOf(world, r.index, needs, held);
             bool const now = FirstFavoured(laden, needs);
-            if (share == 0.0f)
-                none.Note(RouteText(laden) == text, w, "another route");
             if (favoured)
                 bags.Note(now, w, "share " + std::to_string(share));
             favoured = favoured || now;
@@ -2521,11 +3282,11 @@ void GeneratedRoutes(std::uint32_t seed)
             if (node.map != ask.mapId || index >= fromBot.seconds.size())
                 continue;
             float const seconds = fromBot.seconds[index];
-            if (!(seconds < TravelRoute::UNREACHED) || seconds > bound ||
-                NearClosed(ask.closed, FieldCellKeyAt(node.map, node.x, node.y)) ||
+            if (!(seconds < TravelRoute::UNREACHED) || seconds > bound || Holds(ask.shutNodes, node.id) ||
                 Deadly(ask.deadly, {node.map, node.x, node.y, node.z}, ask.level, ask.team))
                 continue;
-            NodeRoute::Offer const offer = NodeRoute::OfferAlone(*world.targets, r.needs, node.id, ask.stayMinutes);
+            NodeRoute::Offer const offer =
+                NodeRoute::OfferAlone(*world.targets, r.needs, node.id, ask.stayMinutes, Holds(ask.dryNodes, node.id));
             if (!(offer.worth > 0.0f))
                 continue;
             inReach = true;
@@ -2564,7 +3325,7 @@ void GeneratedRoutes(std::uint32_t seed)
         Place at{ask.mapId, ask.x, ask.y, ask.z};
         float worth = 0.0f;
         float minutes = 0.0f;
-        float before = 0.0f;
+        std::uint32_t bestFirst = 0;
         std::set<std::uint32_t> seen;
         for (std::size_t k = 0; k < plan.stops.size(); ++k)
         {
@@ -2573,13 +3334,13 @@ void GeneratedRoutes(std::uint32_t seed)
             std::string const where = "stop " + std::to_string(k);
             (order.word == QuestOrderWord::Field ? fieldOrders : handInOrders) += 1;
             Planting::At const* node = r.p.Find(order.node);
-            NodeRoute::Offer const offer =
-                NodeRoute::OfferAlone(*world.targets, log.needs, order.node, ask.stayMinutes);
+            NodeRoute::Offer const offer = NodeRoute::OfferAlone(*world.targets, log.needs, order.node, ask.stayMinutes,
+                                                                 Holds(ask.dryNodes, order.node));
             bool isWork = node && node->map == ask.mapId && order.x == node->x && order.y == node->y &&
                           order.z == node->z && order.word != QuestOrderWord::Way && order.end == QuestOrderEnd::Done &&
                           !order.expected.empty() && stop.worth > 0.0f && order.minutes > 0.0f &&
                           order.mapId == ask.mapId && order.cell == FieldCellKeyAt(order.mapId, order.x, order.y) &&
-                          Near(stop.worth, offer.worth);
+                          Near(stop.worth, offer.worth) && Near(order.pricedMinutes, offer.pricedMinutes);
             bool atNpc = true;
             bool later = false;
             for (QuestOrderNeed const& expected : order.expected)
@@ -2591,7 +3352,7 @@ void GeneratedRoutes(std::uint32_t seed)
             }
             projected += later ? 1 : 0;
             work.Note(isWork && (order.word == QuestOrderWord::HandIn) == atNpc, w, where);
-            shut.Note(!NearClosed(ask.closed, order.cell), w, where);
+            shut.Note(!GoalApply::Remembered(r.memory, order) && (!Holds(ask.dryNodes, order.node) || atNpc), w, where);
             nodes.Note(seen.insert(order.node).second, w, where);
             TravelRoute::NodeCosts const costs = CostsAt(world.graph, at, bound);
             std::uint32_t const index = node ? world.graph.IndexOfId(node->id) : TravelGraph::NO_NODE;
@@ -2599,10 +3360,9 @@ void GeneratedRoutes(std::uint32_t seed)
             bounds.Note(minutes < ask.horizonMinutes && k < ask.maxStops && seconds <= bound &&
                             Near(order.walkMinutes, static_cast<double>(seconds) / SECONDS_PER_MINUTE),
                         w, where);
-            // The harness's own choice: every node the route has not used, asked alone with the log as it then is
-            Planting::At const* most = nullptr;
-            float mostValue = 0.0f;
-            Planting::At const* inHand = nullptr;
+            // The harness's own choices: every node the route has not used, asked alone with the log as it then is
+            std::vector<std::pair<float, std::uint32_t>> rivals;  // the value and the node
+            std::uint32_t inHand = 0;
             float inHandValue = 0.0f;
             for (Planting::At const& rival : r.p.nodes)
             {
@@ -2612,49 +3372,46 @@ void GeneratedRoutes(std::uint32_t seed)
                     continue;
                 float const rivalSeconds = costs.seconds[rivalIndex];
                 if (!(rivalSeconds < TravelRoute::UNREACHED) || rivalSeconds > bound ||
-                    NearClosed(ask.closed, FieldCellKeyAt(rival.map, rival.x, rival.y)) ||
+                    Holds(ask.shutNodes, rival.id) ||
                     Deadly(ask.deadly, {rival.map, rival.x, rival.y, rival.z}, ask.level, ask.team))
                     continue;
-                NodeRoute::Offer const rivalOffer =
-                    NodeRoute::OfferAlone(*world.targets, log.needs, rival.id, ask.stayMinutes);
+                NodeRoute::Offer const rivalOffer = NodeRoute::OfferAlone(
+                    *world.targets, log.needs, rival.id, ask.stayMinutes, Holds(ask.dryNodes, rival.id));
                 float const value =
-                    Route::StopValue(rivalOffer.worth, rivalSeconds / SECONDS_PER_MINUTE, rivalOffer.minutes);
+                    Route::StopValue(rivalOffer.worth, rivalSeconds / SECONDS_PER_MINUTE, rivalOffer.pricedMinutes);
                 if (!(value > 0.0f))
                     continue;
-                if (!most || value > mostValue || (value == mostValue && rival.id < most->id))
-                {
-                    most = &rival;
-                    mostValue = value;
-                }
+                rivals.emplace_back(value, rival.id);
                 bool const handsIn = std::any_of(rivalOffer.needs.begin(), rivalOffer.needs.end(),
                                                  [&log](NodeRoute::NeedCredits const& one)
                                                  { return log.needs[one.need].kind == NeedKind::HandIn; });
                 if (!k && handsIn && rivalSeconds <= AT_PLACE_SECONDS &&
-                    (!inHand || value > inHandValue || (value == inHandValue && rival.id < inHand->id)))
+                    (!inHand || value > inHandValue || (value == inHandValue && rival.id < inHand)))
                 {
-                    inHand = &rival;
+                    inHand = rival.id;
                     inHandValue = value;
                 }
             }
-            Planting::At const* const chosen = inHand ? inHand : most;
-            best.Note(chosen && chosen->id == order.node, w,
-                      where + ": the harness takes node " + std::to_string(chosen ? chosen->id : 0) + ": " + text);
+            std::sort(rivals.begin(), rivals.end(),
+                      [](std::pair<float, std::uint32_t> const& a, std::pair<float, std::uint32_t> const& b)
+                      { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+            std::uint32_t const top = inHand ? inHand : rivals.empty() ? 0 : rivals.front().second;
+            bool chosen = top == order.node;
+            for (std::size_t i = 1; !k && !inHand && i < rivals.size() && i < Route::FIRST_STOPS; ++i)
+                chosen = chosen || rivals[i].second == order.node;
+            best.Note(chosen, w, where + ": the harness's best is node " + std::to_string(top) + ": " + text);
+            if (!k)
+                bestFirst = top;
             worth += stop.worth;
-            minutes += order.walkMinutes + order.minutes;
-            float const now = worth / minutes;
-            rise.Note(!k || AtLeast(now, before), w, where);
-            before = now;
-            float const next =
-                k + 1 < plan.stops.size()
-                    ? plan.stops[k + 1].worth / (plan.stops[k + 1].order.walkMinutes + plan.stops[k + 1].order.minutes)
-                    : 0.0f;
-            bool const stay = atNpc ? order.minutes <= ask.stayMinutes &&
-                                          order.minutes >= std::min(Route::NPC_STAY_FLOOR_MINUTES, ask.stayMinutes)
-                                    : order.minutes == ask.stayMinutes;
-            sums.Note(stay && Near(order.worthPerMinute, stop.worth / order.minutes) && Near(order.leaveBelow, next) &&
+            minutes += order.walkMinutes + order.pricedMinutes;
+            float const floor = std::min(Route::STAY_FLOOR_MINUTES, ask.stayMinutes);
+            bool const stay = order.minutes <= ask.stayMinutes && order.pricedMinutes >= floor &&
+                              order.pricedMinutes <= order.minutes &&
+                              (atNpc ? order.pricedMinutes == order.minutes : order.minutes == ask.stayMinutes);
+            sums.Note(stay && Near(order.worthPerMinute, stop.worth / order.pricedMinutes) &&
                           order.allowanceYards == ask.allowanceYards &&
-                          Near(Route::StopValue(stop.worth, order.walkMinutes, order.minutes),
-                               stop.worth / (order.walkMinutes + order.minutes)),
+                          Near(Route::StopValue(stop.worth, order.walkMinutes, order.pricedMinutes),
+                               stop.worth / (order.walkMinutes + order.pricedMinutes)),
                       w, where);
 
             NodeRoute::Plan farther = plan;
@@ -2662,8 +3419,8 @@ void GeneratedRoutes(std::uint32_t seed)
             farther.stops[k].order.walkMinutes += extra;
             NodeRoute::Price(farther);
             longer.Note(NodeRoute::WorthPerMinute(farther) <= NodeRoute::WorthPerMinute(plan) &&
-                            Route::StopValue(stop.worth, order.walkMinutes + extra, order.minutes) <=
-                                Route::StopValue(stop.worth, order.walkMinutes, order.minutes),
+                            Route::StopValue(stop.worth, order.walkMinutes + extra, order.pricedMinutes) <=
+                                Route::StopValue(stop.worth, order.walkMinutes, order.pricedMinutes),
                         w, where);
 
             Route::Advance(r.index, advance, log, order);
@@ -2673,34 +3430,195 @@ void GeneratedRoutes(std::uint32_t seed)
                       Near(NodeRoute::WorthPerMinute(plan), minutes > 0.0f ? worth / minutes : 0.0f),
                   w, "the totals");
 
-        // Closing each stop's square and one more: no order in it or beside it
-        std::vector<std::uint64_t> toClose;
-        for (Route::Stop const& stop : plan.stops)
-            toClose.push_back(stop.order.cell);
-        toClose.push_back(FieldCellKey(ask.mapId, gen.Int(CELL_LOW, CELL_HIGH), gen.Int(CELL_LOW, CELL_HIGH)));
-        for (std::uint64_t const square : toClose)
+        // The end: before the horizon and the stop limit only when no node the route has not used offers anything
+        bool offered = false;
+        if (plan.stops.size() < ask.maxStops && minutes < ask.horizonMinutes)
         {
-            std::vector<std::uint64_t> closed = r.closed;
-            closed.push_back(square);
-            std::sort(closed.begin(), closed.end());
-            closed.erase(std::unique(closed.begin(), closed.end()), closed.end());
-            NodeRoute::Ask closedAsk = ask;
-            closedAsk.closed = closed;
-            NodeRoute::Plan const other = RouteOf(world, r.index, r.needs, closedAsk);
-            closing.Note(std::none_of(other.stops.begin(), other.stops.end(),
-                                      [&](Route::Stop const& stop) { return NearClosed(closed, stop.order.cell); }),
-                         w, "an order at a closed square");
+            TravelRoute::NodeCosts const costs = CostsAt(world.graph, at, bound);
+            for (Planting::At const& rival : r.p.nodes)
+            {
+                std::uint32_t const rivalIndex = world.graph.IndexOfId(rival.id);
+                if (rival.map != ask.mapId || rivalIndex >= costs.seconds.size() || seen.count(rival.id))
+                    continue;
+                float const rivalSeconds = costs.seconds[rivalIndex];
+                if (!(rivalSeconds < TravelRoute::UNREACHED) || rivalSeconds > bound ||
+                    Holds(ask.shutNodes, rival.id) ||
+                    Deadly(ask.deadly, {rival.map, rival.x, rival.y, rival.z}, ask.level, ask.team))
+                    continue;
+                offered = offered || NodeRoute::OfferAlone(*world.targets, log.needs, rival.id, ask.stayMinutes,
+                                                           Holds(ask.dryNodes, rival.id))
+                                             .worth > 0.0f;
+            }
+        }
+        ends.Note(!offered, w, "a node left with an offer: " + text);
+
+        // Remembering each stop's node and one more, dry or shut: no order the memory keeps out
+        std::vector<std::uint32_t> toRemember;
+        for (Route::Stop const& stop : plan.stops)
+            toRemember.push_back(stop.order.node);
+        toRemember.push_back(r.p.nodes[gen.Int(0, static_cast<int>(r.p.nodes.size()) - 1)].id);
+        for (std::uint32_t const node : toRemember)
+        {
+            NodeMemory memory = r.memory;
+            (gen.Chance(0.5f) ? memory.dry : memory.shut).push_back(node);
+            SortMemory(memory);
+            NodeRoute::Ask rememberedAsk = ask;
+            rememberedAsk.dryNodes = memory.dry;
+            rememberedAsk.shutNodes = memory.shut;
+            NodeRoute::Plan const other = RouteOf(world, r.index, r.needs, rememberedAsk);
+            closing.Note(std::none_of(other.stops.begin(), other.stops.end(), [&memory](Route::Stop const& stop)
+                                      { return GoalApply::Remembered(memory, stop.order); }),
+                         w, "an order at a remembered node");
         }
 
-        // The horizon-only rule
-        NodeRoute::Ask horizon = ask;
-        horizon.stopRule = Route::StopRule::HorizonOnly;
-        NodeRoute::Plan const onward = RouteOf(world, r.index, r.needs, horizon);
-        bool begins = onward.stops.size() >= plan.stops.size();
-        for (std::size_t k = 0; begins && k < plan.stops.size(); ++k)
-            begins = onward.stops[k].order.node == plan.stops[k].order.node &&
-                     onward.stops[k].order.expected == plan.stops[k].order.expected;
-        prefix.Note(begins, w, "another beginning");
+        // The build that remembers no search
+        NodeRoute::Ask every = ask;
+        every.rememberSearches = false;
+        Counted all{&world.graph};
+        NodeRoute::Plan const apart =
+            NodeRoute::Build(world.graph, *world.targets, r.index, r.needs, every, all.Search());
+        memo.Note(RouteText(apart) == text && apart.remembered == 0 && apart.searches == steps && all.calls == steps, w,
+                  "another route: " + RouteText(apart));
+
+        // One first stop
+        NodeRoute::Ask one = ask;
+        one.firstStops = 1;
+        NodeRoute::Plan const alone = RouteOf(world, r.index, r.needs, one);
+        single.Note(alone.stops.empty() == plan.stops.empty() &&
+                        (alone.stops.empty() || alone.stops.front().order.node == bestFirst),
+                    w, "the harness's best is node " + std::to_string(bestFirst) + ": " + RouteText(alone));
+
+        // The whole routes: the plan is one of them and no other has earned more at the common time
+        std::vector<NodeRoute::Plan> const routes = WholeRoutes(world, r.index, r.needs, ask);
+        NodeRoute::Meter meter;
+        NodeRoute::ComparedRoutes printed;
+        meter.compared = &printed;
+        NodeRoute::Ask metered = ask;
+        metered.meter = &meter;
+        bool keptOk = RouteText(RouteOf(world, r.index, r.needs, metered)) == text;
+        if (routes.size() > 1)
+        {
+            ++compared;
+            float common = routes.front().minutes;
+            for (NodeRoute::Plan const& route : routes)
+                common = std::min(common, route.minutes);
+            std::size_t taken = routes.size();
+            for (std::size_t i = routes.size(); i-- > 0;)
+                if (SameStops(routes[i], plan))
+                    taken = i;
+            bool most = taken < routes.size();
+            for (std::size_t i = 0; most && i < routes.size(); ++i)
+                most = AtLeast(Earned(routes[taken], common), Earned(routes[i], common));
+            whole.Note(most, w, text);
+            otherFirst += most && taken ? 1 : 0;
+            keptOk = keptOk && printed.routes.size() == routes.size() && Near(printed.commonMinutes, common);
+            for (std::size_t i = 0; keptOk && i < routes.size(); ++i)
+                keptOk = printed.routes[i].node == routes[i].stops.front().order.node &&
+                         Near(printed.routes[i].worthAtCommon, Earned(routes[i], common)) &&
+                         Near(printed.routes[i].minutes, routes[i].minutes) && printed.routes[i].taken == (i == taken);
+        }
+        else
+            keptOk = keptOk && printed.routes.size() == (plan.stops.empty() ? 0u : 1u) &&
+                     (plan.stops.empty() ||
+                      (printed.routes[0].taken && printed.routes[0].node == plan.stops.front().order.node));
+        kept.Note(keptOk, w, text);
+
+        // The tie at the route's margin
+        NodeRoute::Ask tiedAsk = ask;
+        tiedAsk.tieMargin = NodeRoute::TIE_MARGIN;
+        NodeRoute::Plan const withTie = RouteOf(world, r.index, r.needs, tiedAsk);
+        std::vector<std::pair<float, std::uint32_t>> byValue;
+        std::vector<NodeRoute::Plan> const tiedRoutes = WholeRoutes(world, r.index, r.needs, tiedAsk, &byValue);
+        bool tiedOk = true;
+        if (tiedRoutes.empty())
+            tiedOk = RouteText(withTie) == text && withTie.tie == NodeRoute::TieWord::None;
+        else
+        {
+            float common = tiedRoutes.front().minutes;
+            for (NodeRoute::Plan const& route : tiedRoutes)
+                common = std::min(common, route.minutes);
+            std::size_t taken = tiedRoutes.size();
+            std::size_t most = 0;
+            float mostEarned = 0.0f;
+            for (std::size_t i = tiedRoutes.size(); i-- > 0;)
+                taken = SameStops(tiedRoutes[i], withTie) ? i : taken;
+            for (std::size_t i = 0; i < tiedRoutes.size(); ++i)
+            {
+                float const earned = NodeRoute::WorthAt(tiedRoutes[i], common);
+                if (!i || earned > mostEarned)
+                {
+                    most = i;
+                    mostEarned = earned;
+                }
+            }
+            tiedOk =
+                taken < tiedRoutes.size() && AtLeast(Earned(tiedRoutes[taken], common),
+                                                     (1.0f - NodeRoute::TIE_MARGIN) * Earned(tiedRoutes[most], common));
+            std::uint32_t const firstNode = withTie.stops.empty() ? 0 : withTie.stops.front().order.node;
+            std::size_t rank = byValue.size();
+            for (std::size_t i = 0; i < byValue.size(); ++i)
+                rank = byValue[i].second == firstNode ? i : rank;
+            bool const broughtIn = rank >= std::min(byValue.size(), Route::FIRST_STOPS);
+            tiedOk = tiedOk && rank < byValue.size() &&
+                     (!broughtIn || AtLeast(byValue[rank].first, (1.0f - NodeRoute::TIE_MARGIN) * byValue[0].first));
+            tiedOk = tiedOk && (withTie.tie != NodeRoute::TieWord::None) == (taken != most || broughtIn);
+        }
+        tied.Note(tiedOk, w, TieText(withTie));
+        tiedFirst += withTie.tie != NodeRoute::TieWord::None ? 1 : 0;
+
+        // Questing-3 QT37 (QT.25): the stop under way, a choice after the best by value picked by the world's number
+        std::vector<UnderWay> byStop;
+        WholeRoutes(world, r.index, r.needs, tiedAsk, nullptr, &byStop);
+        if (byStop.size() > 1)
+        {
+            NodeRoute::Ask keyAsk = tiedAsk;
+            keyAsk.underWay = byStop[1 + w % std::min<std::size_t>(byStop.size() - 1, Route::FIRST_STOPS + 1)];
+            NodeRoute::Plan const keyed = RouteOf(world, r.index, r.needs, keyAsk);
+            std::vector<NodeRoute::TieKey> keys;
+            std::vector<NodeRoute::Plan> const keyRoutes =
+                WholeRoutes(world, r.index, r.needs, keyAsk, nullptr, nullptr, &keys);
+            bool const keyKept = !keyed.stops.empty() && keyed.stops.front().order.node == keyAsk.underWay.node &&
+                                 keyed.stops.front().order.word == keyAsk.underWay.word;
+            bool const atHandFirst =
+                keyRoutes.empty() ||
+                std::any_of(keys.begin(), keys.end(), [](NodeRoute::TieKey const& key) { return key.atHand; });
+            std::size_t const begun = static_cast<std::size_t>(
+                std::find_if(keys.begin(), keys.end(), [](NodeRoute::TieKey const& key) { return key.underWay; }) -
+                keys.begin());
+            bool outEarned = false;
+            if (begun < keyRoutes.size())
+            {
+                float common = keyRoutes.front().minutes;
+                float most = 0.0f;
+                for (NodeRoute::Plan const& route : keyRoutes)
+                    common = std::min(common, route.minutes);
+                for (NodeRoute::Plan const& route : keyRoutes)
+                    most = std::max(most, Earned(route, common));
+                outEarned = !AtLeast(Earned(keyRoutes[begun], common), (1.0f - NodeRoute::TIE_MARGIN) * most);
+            }
+            NodeRoute::Ask zeroAsk = keyAsk;
+            zeroAsk.tieMargin = 0.0f;
+            bool const zeroSame = RouteText(RouteOf(world, r.index, r.needs, zeroAsk)) == text;
+            underWay.Note(zeroSame && (keyKept || atHandFirst || begun >= keyRoutes.size() || outEarned), w,
+                          TieText(keyed));
+            underWayKept += keyKept ? 1 : 0;
+        }
+        std::vector<UnderWay> closedStops;
+        for (std::uint32_t const node : r.memory.dry)
+            closedStops.push_back({QuestOrderWord::Field, node});
+        for (std::uint32_t const node : r.memory.shut)
+        {
+            closedStops.push_back({QuestOrderWord::Field, node});
+            closedStops.push_back({QuestOrderWord::HandIn, node});
+        }
+        for (UnderWay const& closed : closedStops)
+        {
+            NodeRoute::Ask closedAsk = tiedAsk;
+            closedAsk.underWay = closed;
+            NodeRoute::Plan const closedPlan = RouteOf(world, r.index, r.needs, closedAsk);
+            underWayClosed.Note(RouteText(closedPlan) == RouteText(withTie) && closedPlan.tie == withTie.tie, w,
+                                TieText(closedPlan));
+        }
 
         // The gap, from the planting's rows
         std::vector<std::pair<std::uint32_t, std::uint32_t>> expectedGaps;
@@ -2722,10 +3640,14 @@ void GeneratedRoutes(std::uint32_t seed)
     }
     std::printf(
         "routes: seed=%u worlds=%zu skipped=%zu routes=%zu stops=%zu (field %zu, hand_in %zu) several=%zu "
-        "projected=%zu unreached=%zu hand-ins at place=%zu\n",
-        seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, gapCount, handsNear);
-    for (Invariant const* inv : {&work, &shut, &same, &reach, &giver, &atHand, &longer, &closing, &nodes, &rise,
-                                 &bounds, &searches, &best, &sums, &bags, &none, &prefix, &gaps})
+        "projected=%zu unreached=%zu hand-ins at place=%zu whole routes compared=%zu, another first stop than the "
+        "best single one=%zu, first stops the tie decided=%zu, stops under way kept=%zu, far routes=%zu\n",
+        seed, ROUTE_WORLDS, skipped, routes, stops, fieldOrders, handInOrders, several, projected, gapCount, handsNear,
+        compared, otherFirst, tiedFirst, underWayKept, farRouted);
+    for (Invariant const* inv :
+         {&work,  &shut,   &same,     &reach, &giver,    &atHand,         &longer,  &closing,  &nodes,
+          &ends,  &bounds, &searches, &best,  &sums,     &bags,           &none,    &memo,     &single,
+          &whole, &kept,   &gaps,     &tied,  &underWay, &underWayClosed, &farSame, &farRoutes})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -2734,9 +3656,10 @@ void GeneratedRoutes(std::uint32_t seed)
         Check(inv->checked > 0 && !inv->broken, what);
     }
     Check(skipped * 10 < ROUTE_WORLDS && several > 0 && projected > 0 && fieldOrders > 0 && handInOrders > 0 &&
-              gapCount > 0 && handsNear > 0,
-          "route: the generated worlds give routes of several stops, projected needs, both words, gaps and hand-ins "
-          "at place");
+              gapCount > 0 && handsNear > 0 && compared > 0 && otherFirst > 0 && tiedFirst > 0 && farRouted > 0,
+          "route: the generated worlds give routes of several stops, projected needs, both words, gaps, hand-ins "
+          "at place, whole routes whose best begins at another stop than the best single one, first stops the "
+          "tie decided and far routes");
 }
 
 // --- Part 3: the goals' route on nodes (QS24c), GoalRoute.h's node build as Goals::PlanGoals calls it
@@ -2758,7 +3681,7 @@ std::string GoalText(Goals::RoutePlan const& route, Goals::Ranked const& ranked)
         std::snprintf(line, sizeof line, "n%u:%s:%.9g:%.9g:%.9g:%.9g:%.9g:%.9g", order.node,
                       QuestOrderWordName(order.word), static_cast<double>(order.x), static_cast<double>(order.y),
                       static_cast<double>(order.z), static_cast<double>(order.minutes),
-                      static_cast<double>(order.walkMinutes), static_cast<double>(order.leaveBelow));
+                      static_cast<double>(order.walkMinutes), static_cast<double>(order.pricedMinutes));
         text += line;
         for (QuestOrderNeed const& need : order.expected)
             text += "," + std::to_string(need.quest) + "/" + std::to_string(need.objective) + "/" +
@@ -2787,7 +3710,7 @@ bool SameOrders(Goals::RoutePlan const& route, NodeRoute::Plan const& plan)
         QuestOrder const& theirs = plan.stops[k].order;
         same = SameOrder(mine, theirs) && mine.node == theirs.node && mine.cell == theirs.cell && mine.x == theirs.x &&
                mine.y == theirs.y && mine.z == theirs.z && mine.minutes == theirs.minutes &&
-               mine.walkMinutes == theirs.walkMinutes && mine.leaveBelow == theirs.leaveBelow &&
+               mine.walkMinutes == theirs.walkMinutes && mine.pricedMinutes == theirs.pricedMinutes &&
                mine.worthPerMinute == theirs.worthPerMinute && mine.expected.size() == theirs.expected.size();
         for (std::size_t e = 0; same && e < theirs.expected.size(); ++e)
             same = mine.expected[e] == theirs.expected[e] && mine.expected[e].credits == theirs.expected[e].credits;
@@ -2980,10 +3903,513 @@ void GoalNoWay()
           "goals: a search failing at the second step keeps the first order, the route cut short");
 }
 
+// Questing-3 QT37 (QT.25): the planner job's stop under way comes in the situation (GoalApply::UnderWayOf), and the
+// route reads it as the bench's depth: wolves west and boars east, as far, for equal quests; under way to either, the
+// route begins there; a depth that names one wins over the situation's
+void GoalUnderWay()
+{
+    Planting p;
+    p.Node(1, Mid(0), Mid(0));
+    p.Node(2, Mid(0) + 300.0f, Mid(0));
+    p.Node(3, Mid(0) - 300.0f, Mid(0));
+    p.Link(1, 2);
+    p.Link(1, 3);
+    p.Spawns(2, BOAR, 8);
+    p.Spawns(3, WOLF, 8);
+    World world;
+    Check(Plant(p, world).empty(), "goals: the stop under way's graph plants");
+    QuestGather gather;
+    gather.quests = {MakeQuest(94, 1000, {MakeObjective(ObjectiveKind::Kill, WOLF, 4, 0)}),
+                     MakeQuest(95, 1000, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)})};
+    QuestIndex const index = QuestIndex::Build(gather);
+    CircuitContext context;
+    context.quests = &index;
+    Snapshot const bot = TakeFixture::Answered(GoalBot(10, 0, p.PlaceOf(1), {{94, 0, {}}, {95, 0, {}}}), context);
+    auto const first = [&](UnderWay const& walking, UnderWay const& bench)
+    {
+        Goals::Situation situation;
+        situation.onCircuit = false;
+        situation.underWay = walking;
+        GoalRoute::Depth depth;
+        depth.underWay = bench;
+        Goals::RoutePlan const route =
+            GoalRoute::Build(world.graph, *world.targets, NodeSearch(world.graph, bot.route, {}), bot, context,
+                             situation, {}, nullptr, depth);
+        return route.orders.empty() ? 0u : route.orders.front().node;
+    };
+    UnderWay const toBoars{QuestOrderWord::Field, 2};
+    UnderWay const toWolves{QuestOrderWord::Field, 3};
+    std::uint32_t const plain = first({}, {});
+    Check(plain && first(toBoars, {}) == 2 && first(toWolves, {}) == 3 && first(toBoars, toWolves) == 3 &&
+              first({}, toWolves) == 3,
+          "goals: the situation's stop under way is the route's first stop within the tie's margin, as the bench's "
+          "depth's, which wins where both name one (without them: node " +
+              std::to_string(plain) + "; mutant: the build reads the depth alone, the rule before QT37)");
+}
+
+// Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and
+// enders the test passes, and says so (safeVisits). Quest 90 is ready, its ender east (node 2); quest 91 is given west
+// (node 3), where boars stand for quest 92 in the log. Healthy the bot is routed to the boars too
+void GoalSickVisits()
+{
+    Fixed f;
+    f.p.Spawns(3, BOAR, 6);
+    HandInOrTake(f);
+    QuestGather gather;
+    gather.quests = {MakeQuest(90, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)}),
+                     MakeQuest(91, 800, {MakeObjective(ObjectiveKind::Kill, BOAR, 6, 0)}),
+                     MakeQuest(92, 900, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)})};
+    gather.places = {PlaceAt(ENDER, MAP_A, Mid(3), Mid(0)), PlaceAt(CLERK, MAP_A, Mid(-3), Mid(0))};
+    gather.relations = {{90, ENDER, false, true}, {91, CLERK, false, false}, {92, CLERK, false, true}};
+    f.index = QuestIndex::Build(gather);
+    CircuitContext context;
+    context.quests = &f.index;
+    NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
+    Snapshot const bot = TakeFixture::Answered(
+        GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}}), context);
+    auto const build = [&](Goals::Situation const& situation)
+    {
+        return GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                                situation);
+    };
+    auto const fields = [](Goals::RoutePlan const& route)
+    {
+        return std::count_if(route.orders.begin(), route.orders.end(),
+                             [](QuestOrder const& order) { return order.word == QuestOrderWord::Field; });
+    };
+    auto const has = [](Goals::RoutePlan const& route, std::uint32_t quest, std::uint32_t objective)
+    {
+        return std::any_of(route.orders.begin(), route.orders.end(),
+                           [&](QuestOrder const& order) { return Expects(order, quest, objective); });
+    };
+    Goals::Situation healthy;
+    healthy.onCircuit = false;
+    Goals::RoutePlan const free = build(healthy);
+    Check(fields(free) > 0 && has(free, 90, HAND_IN) && !free.safeVisits,
+          "sick visits: a healthy bot's route works the boars and hands in: " + GoalText(free, {}));
+    std::uint32_t asked = 0;
+    auto const sickWith = [&](std::function<bool(float)> safeX)
+    {
+        Goals::Situation sick = healthy;
+        sick.sickSafePlace = [safeX, &asked](std::uint32_t, float x, float, std::uint32_t, std::uint32_t)
+        {
+            ++asked;
+            return safeX(x);
+        };
+        return build(sick);
+    };
+    Goals::RoutePlan const everywhere = sickWith([](float) { return true; });
+    Check(has(everywhere, 90, HAND_IN) && has(everywhere, 91, TAKE) && fields(everywhere) == 0 &&
+              everywhere.safeVisits && asked > 0,
+          "sick visits: the ender and the giver in the safe area: the hand-in and the take, no field order (mutant: "
+          "the needs not filtered): " +
+              GoalText(everywhere, {}));
+    Goals::RoutePlan const westOnly = sickWith([](float x) { return x < Mid(0); });
+    Check(!has(westOnly, 90, HAND_IN) && has(westOnly, 91, TAKE) && fields(westOnly) == 0 && westOnly.safeVisits,
+          "sick visits: the ender outside the safe area: no hand-in, the safe take stays: " + GoalText(westOnly, {}));
+    Goals::RoutePlan const nowhere = sickWith([](float) { return false; });
+    Check(nowhere.orders.empty() && nowhere.safeVisits,
+          "sick visits: nothing in the safe area: no order, so no route option (field work never stands in)");
+}
+
+// --- Questing-3 QT2: the far lane (QT.31, QT.32)
+
+constexpr std::uint32_t NEAR_KILL = 840;   // node 2, beside the bot
+constexpr std::uint32_t BEYOND = 841;      // node 3, beyond the bound on the bot's map
+constexpr std::uint32_t ACROSS = 842;      // node 11, over the water on map B
+constexpr std::uint32_t BESIDE = 843;      // node 12, beside node 11
+constexpr std::uint32_t FAR_GIVER = 844;   // at node 11
+constexpr std::uint32_t FAR_MARK_A = 845;  // questing-3 QT45b: objects that give nodes 3 and 11 their zones
+constexpr std::uint32_t FAR_MARK_B = 846;
+constexpr std::uint32_t FAR_MARK_C = 847;  // QT45b round 4 (QT.39): node 4's, the bot's home zone
+constexpr std::uint32_t FAR_MARK_D = 848;  // node 2's, a zone within the bound
+
+// Two maps joined by a ship: the bot at node 1 on map A, node 2 1000 yd from it, node 3 20000 yd (beyond the bound)
+// and the dock node 4 500 yd the other way; on map B the dock node 10, node 11 300 yd from it and node 12 1200 yd
+// further. Six creatures of each kind at nodes 2, 3, 11 and 12, a giver at node 11. FarPlanting plants nothing yet
+void FarPlanting(Fixed& f)
+{
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, 1000.0f, 0.0f);
+    f.p.Node(3, 20000.0f, 0.0f);
+    f.p.Node(4, -500.0f, 0.0f);
+    f.p.Node(10, 0.0f, 0.0f, 0.0f, MAP_B);
+    f.p.Node(11, 300.0f, 0.0f, 0.0f, MAP_B);
+    f.p.Node(12, 1500.0f, 0.0f, 0.0f, MAP_B);
+    f.p.Link(1, 2);
+    f.p.Link(2, 3);
+    f.p.Link(1, 4);
+    f.p.Link(10, 11);
+    f.p.Link(11, 12);
+    f.p.Vessel(4, 10);
+    f.p.Spawns(2, NEAR_KILL, 6);
+    f.p.Spawns(3, BEYOND, 6);
+    f.p.Spawns(11, ACROSS, 6);
+    f.p.Spawns(12, BESIDE, 6);
+    f.p.Spawn(11, FieldKind::Creature, FAR_GIVER);
+}
+
+void FarWorld(Fixed& f)
+{
+    FarPlanting(f);
+    PlantFixed(f, "far world");
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+}
+
+// The route over the far world's ship
+NodeRoute::Plan FarRouteOf(Fixed const& f, NodeRoute::Ask const& ask)
+{
+    Counted counted{&f.world.graph, 0, true};
+    return NodeRoute::Build(f.world.graph, *f.world.targets, f.index, f.needs, ask, counted.Search());
+}
+
+bool StopsAt(NodeRoute::Plan const& plan, std::uint32_t node)
+{
+    return std::any_of(plan.stops.begin(), plan.stops.end(),
+                       [node](Route::Stop const& stop) { return stop.order.node == node; });
+}
+
+// The far lane in the far world: two kills beside the bot (10 each), four across the water (30 each), two beside them
+// (20 each) and four beyond the bound (25 each). The near route is node 2 with and without the lane; the far places
+// are node 11 (the most worth per minute of trip and stay) and node 3, not node 12, which node 11's search reaches
+void FarPlaces()
+{
+    Fixed f;
+    FarWorld(f);
+    f.needs = {KillNeed(80, NEAR_KILL, 2, 10.0f), KillNeed(81, ACROSS, 4, 30.0f), KillNeed(82, BESIDE, 2, 20.0f),
+               KillNeed(83, BEYOND, 4, 25.0f)};
+    TravelGraph const& graph = f.world.graph;
+    NodeRoute::Plan const today = FarRouteOf(f, f.ask);
+    NodeRoute::Ask farAsk = f.ask;
+    farAsk.farPlaces = 2;
+    NodeRoute::Plan const plan = FarRouteOf(f, farAsk);
+    Check(today.farRoutes.empty() && today.stops.size() == 1 && today.stops[0].order.node == 2,
+          "far: without the far lane the route is node 2 alone and has no far route: " + RouteText(today));
+    Check(RouteText(plan) == RouteText(today) && plan.tie == today.tie && !StopsAt(plan, 3) && !StopsAt(plan, 11) &&
+              !StopsAt(plan, 12),
+          "far: with the far lane the near route is today's, stop by stop, and no far node is its stop: " +
+              RouteText(plan));
+
+    // The listing: a need at its nodes on every map with the lane, on the route's map without it
+    NodeRoute::OfferAsk everyAsk = AskOf(nullptr);
+    everyAsk.everyMap = true;
+    NodeRoute::Offers every(*f.world.targets, graph, everyAsk);
+    every.List(f.needs);
+    NodeRoute::Offers mapOnly(*f.world.targets, graph, AskOf(nullptr));
+    mapOnly.List(f.needs);
+    Check(every.NeedsAt(11) == std::vector<std::uint32_t>{1} && every.NeedsAt(3) == std::vector<std::uint32_t>{3} &&
+              mapOnly.NeedsAt(11).empty() && mapOnly.NeedsAt(3) == std::vector<std::uint32_t>{3},
+          "far: a need at a node of another map is listed with the far lane, one beyond the bound always");
+
+    // The harness's far places: the far candidates of the bot's unbounded search by worth per minute of trip and stay
+    std::vector<NodeRoute::Candidate> const candidates =
+        every.Priced(f.needs, CostsAt(graph, f.p.PlaceOf(1), TravelRoute::UNREACHED, true));
+    auto const valueOf = [&candidates](std::uint32_t node)
+    {
+        NodeRoute::Candidate const* candidate = Find(candidates, node);
+        return candidate ? Route::StopValue(candidate->offer->worth, candidate->seconds / SECONDS_PER_MINUTE,
+                                            candidate->offer->pricedMinutes)
+                         : 0.0f;
+    };
+    std::uint32_t bestFar = 0;
+    for (NodeRoute::Candidate const& candidate : candidates)
+        if ((candidate.mapId != MAP_A || candidate.seconds > BOUND_SECONDS) &&
+            (!bestFar || valueOf(candidate.node) > valueOf(bestFar)))
+            bestFar = candidate.node;
+    TravelRoute::NodeCosts const fromAcross = CostsAt(graph, f.p.PlaceOf(11), BOUND_SECONDS, true);
+    auto const reached = [&](std::uint32_t node) { return fromAcross.seconds[graph.IndexOfId(node)] <= BOUND_SECONDS; };
+    Check(bestFar == 11 && plan.farRoutes.size() == 2 && plan.farRoutes[0].stops[0].order.node == 11,
+          "far: the first far place is the far node with the most worth per minute of trip and stay (the harness's: "
+          "node " +
+              std::to_string(bestFar) +
+              "): " + (plan.farRoutes.empty() ? std::string("none") : RouteText(plan.farRoutes[0])));
+    Check(plan.farRoutes.size() == 2 && plan.farRoutes[1].stops[0].order.node == 3 && valueOf(12) > valueOf(3) &&
+              reached(12) && !reached(3),
+          "far: the second far place is the best far node the first one's search did not reach (node 12, worth more "
+          "per minute than node 3, lies within it)");
+
+    // The first far route: from node 11 to node 12, on map B within the bound of node 11, each stop begun before the
+    // trip plus the horizon
+    if (!plan.farRoutes.empty())
+    {
+        NodeRoute::Plan const& across = plan.farRoutes[0];
+        float const trip = across.stops[0].order.walkMinutes;
+        bool within = across.stops.size() == 2 && across.stops[1].order.node == 12 &&
+                      across.stops.size() <= farAsk.maxStops && trip * SECONDS_PER_MINUTE > 0.0f;
+        float begun = 0.0f;
+        for (std::size_t k = 0; within && k < across.stops.size(); ++k)
+        {
+            QuestOrder const& order = across.stops[k].order;
+            within = order.mapId == MAP_B && order.cell == FieldCellKeyAt(MAP_B, order.x, order.y);
+            if (k)
+                within = within && reached(order.node) && order.walkMinutes <= farAsk.boundMinutes &&
+                         begun < trip + farAsk.horizonMinutes;
+            begun += order.walkMinutes + order.pricedMinutes;
+        }
+        Check(within,
+              "far: the far route's stops lie on its map within the bound of its first node, each begun "
+              "before the trip plus the horizon: " +
+                  RouteText(across));
+    }
+
+    // One far place: the first of two, the same near route
+    farAsk.farPlaces = 1;
+    NodeRoute::Plan const one = FarRouteOf(f, farAsk);
+    Check(one.farRoutes.size() == 1 && plan.farRoutes.size() == 2 &&
+              RouteText(one.farRoutes[0]) == RouteText(plan.farRoutes[0]) && RouteText(one) == RouteText(today),
+          "far: with one far place it is the first of two, and the near route is today's");
+    farAsk.farPlaces = 2;
+
+    // Deadly ground at node 11: no far place there, none of the far routes stops there
+    DeadlyAt const acrossDeadly = [](Place const& place, std::uint8_t, std::uint8_t)
+    { return place.map == MAP_B && place.x == 300.0f; };
+    NodeRoute::Ask deadlyAsk = farAsk;
+    deadlyAsk.deadly = &acrossDeadly;
+    NodeRoute::Plan const shunned = FarRouteOf(f, deadlyAsk);
+    bool shunnedOk = !shunned.farRoutes.empty() && shunned.farRoutes[0].stops[0].order.node == 12;
+    for (NodeRoute::Plan const& far : shunned.farRoutes)
+        shunnedOk = shunnedOk && !StopsAt(far, 11);
+    Check(shunnedOk, "far: a node on deadly ground is no far place and no stop of a far route: " +
+                         (shunned.farRoutes.empty() ? std::string("none") : RouteText(shunned.farRoutes[0])));
+
+    // A far hand-in alone: a route of one stop
+    f.needs = {VisitNeed(84, NeedKind::HandIn, BEYOND, 40.0f)};
+    NodeRoute::Plan const lone = FarRouteOf(f, farAsk);
+    Check(lone.stops.empty() && lone.farRoutes.size() == 1 && lone.farRoutes[0].stops.size() == 1 &&
+              lone.farRoutes[0].stops[0].order.node == 3 &&
+              lone.farRoutes[0].stops[0].order.word == QuestOrderWord::HandIn,
+          "far: a far hand-in alone is a route of one stop: " +
+              (lone.farRoutes.empty() ? std::string("none") : RouteText(lone.farRoutes[0])));
+
+    // Nothing far: no far route
+    f.needs = {KillNeed(80, NEAR_KILL, 2, 10.0f)};
+    NodeRoute::Plan const none = FarRouteOf(f, farAsk);
+    Check(none.farRoutes.empty() && none.stops.size() == 1 && none.stops[0].order.node == 2,
+          "far: with no far node there is no far route");
+}
+
+// Questing-3 QT45b (QT.38): the far places picked by the bot's own factors (NodeRoute::FarPick). The far world with
+// node 3 in zone 40 (and nodes 1, 2, 4, the nearest zoned node's) and node 11 in zone 50 (node 12 too), node 3's kills
+// worth as much as node 11's. The least curious bot that has seen both zones picks as today; an explorer counts no
+// trip and a farther zone more, so node 3 comes first and node 11, which node 3's search does not reach, second; a
+// curious bot that has not seen zone 40 picks by its counted trip and the unseen zone's bonus. Each pick is the pure
+// rule's best far candidate (FarTaste::PickValue), and the near route stays today's
+void FarPickOf()
+{
+    Fixed f;
+    FarPlanting(f);
+    std::uint32_t const at3 = f.p.Spawn(3, FieldKind::Object, FAR_MARK_A);
+    std::uint32_t const at11 = f.p.Spawn(11, FieldKind::Object, FAR_MARK_B);
+    std::uint32_t const at4 = f.p.Spawn(4, FieldKind::Object, FAR_MARK_C);
+    std::uint32_t const at2 = f.p.Spawn(2, FieldKind::Object, FAR_MARK_D);
+    PlantFixed(f, "far pick world");
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.needs = {KillNeed(80, NEAR_KILL, 2, 10.0f), KillNeed(81, ACROSS, 4, 30.0f), KillNeed(82, BESIDE, 2, 20.0f),
+               KillNeed(83, BEYOND, 4, 30.0f)};
+    TravelGraph const& graph = f.world.graph;
+    QuestIndex zoneIndex;
+    QuestPlace markA;
+    markA.spawn = at3;
+    markA.isObject = true;
+    markA.zoneId = 40;
+    QuestPlace markB = markA;
+    markB.spawn = at11;
+    markB.zoneId = 50;
+    QuestPlace markC = markA;
+    markC.spawn = at4;
+    markC.zoneId = 70;
+    zoneIndex.places = {markA, markB, markC};
+    NodeZones const zones = NodeZones::Build(graph, *f.world.targets, zoneIndex);
+    auto const zoneAt = [&graph](NodeZones const& of, std::uint32_t id) { return of.ZoneOf(graph.IndexOfId(id)); };
+    Check(zoneAt(zones, 3) == 40 && zoneAt(zones, 11) == 50 && zoneAt(zones, 12) == 50 && zoneAt(zones, 1) == 70 &&
+              zoneAt(zones, 2) == 70,
+          "far pick: nodes 3, 11 and 4 have the zones of their marks, node 12 node 11's, nodes 1 and 2 node 4's (the "
+          "bot's zone 70)");
+    std::vector<std::uint32_t> const bothSeen{40, 50};
+    std::vector<std::uint32_t> const homeSeen{50};
+
+    NodeRoute::Ask farAsk = f.ask;
+    farAsk.farPlaces = 2;
+    NodeRoute::Plan const today = FarRouteOf(f, farAsk);
+    auto const farText = [](NodeRoute::Plan const& plan)
+    {
+        std::string text;
+        for (NodeRoute::Plan const& route : plan.farRoutes)
+            text += "[" + RouteText(route) + "]";
+        return text.empty() ? std::string("none") : text;
+    };
+    auto const firstNode = [](NodeRoute::Plan const& plan, std::size_t k)
+    { return k < plan.farRoutes.size() ? plan.farRoutes[k].stops[0].order.node : 0u; };
+
+    NodeRoute::OfferAsk everyAsk = AskOf(nullptr);
+    everyAsk.everyMap = true;
+    NodeRoute::Offers every(*f.world.targets, graph, everyAsk);
+    every.List(f.needs);
+    std::vector<NodeRoute::Candidate> const candidates =
+        every.Priced(f.needs, CostsAt(graph, f.p.PlaceOf(1), TravelRoute::UNREACHED, true));
+    // The pure rule's best far candidate for a pick (QT.39: of any zone but the bot's; zone 0: of the zone given)
+    auto const bestIn = [&](NodeRoute::FarPick const& pick, std::uint32_t only)
+    {
+        std::uint32_t best = 0;
+        float bestValue = 0.0f;
+        for (NodeRoute::Candidate const& candidate : candidates)
+        {
+            std::uint32_t const zone = pick.zones->ZoneOf(candidate.index);
+            if (!zone || zone == pick.zone || (only && zone != only))
+                continue;
+            bool const unseen = zone && !std::binary_search(pick.seenZones.begin(), pick.seenZones.end(), zone);
+            float const value =
+                FarTaste::PickValue(candidate.offer->worth, candidate.seconds / SECONDS_PER_MINUTE,
+                                    candidate.offer->pricedMinutes, zone, unseen, pick.bot, pick.numbers);
+            if (value > bestValue)
+            {
+                best = candidate.node;
+                bestValue = value;
+            }
+        }
+        return best;
+    };
+    auto const bestOf = [&](NodeRoute::FarPick const& pick) { return bestIn(pick, 0); };
+    auto const pickedBy = [&](NodeRoute::FarPick const& pick)
+    {
+        NodeRoute::Ask ask = farAsk;
+        ask.farPick = &pick;
+        return FarRouteOf(f, ask);
+    };
+
+    NodeRoute::FarPick const plain{.bot = {.guid = 7, .curiosity = -1.0f, .explorer = false},
+                                   .numbers = FarTaste::FIRST_NUMBERS,
+                                   .zones = &zones,
+                                   .seenZones = bothSeen,
+                                   .zone = 70};
+    NodeRoute::Plan const plainPlan = pickedBy(plain);
+    Check(firstNode(today, 0) == 11 && farText(plainPlan) == farText(today) && RouteText(plainPlan) == RouteText(today),
+          "far pick: the least curious bot that has seen both zones picks as today: " + farText(plainPlan));
+
+    NodeRoute::FarPick explorer = plain;
+    explorer.bot.curiosity = 0.0f;
+    explorer.bot.explorer = true;
+    NodeRoute::Plan const explored = pickedBy(explorer);
+    Check(bestOf(explorer) == 3 && firstNode(explored, 0) == 3 && firstNode(explored, 1) == bestIn(explorer, 50) &&
+              explored.farRoutes.size() == 2 && RouteText(explored) == RouteText(today),
+          "far pick: an explorer counts no trip and the farther zone more: node 3 first (the rule's node " +
+              std::to_string(bestOf(explorer)) +
+              "), zone 50's best second, the near route today's: " + farText(explored));
+
+    NodeRoute::FarPick curious = plain;
+    curious.bot.curiosity = 1.0f;
+    curious.seenZones = homeSeen;
+    NodeRoute::Plan const curiousPlan = pickedBy(curious);
+    Check(bestOf(curious) != 0 && firstNode(curiousPlan, 0) == bestOf(curious) &&
+              RouteText(curiousPlan) == RouteText(today),
+          "far pick: a curious bot's first far place is the rule's best with half the trip and the unseen zone's "
+          "bonus (node " +
+              std::to_string(bestOf(curious)) + "): " + farText(curiousPlan));
+
+    // QT45b round 4 (QT.39): a move may go to any other zone, near or far. With node 2 (1000 yd, within the bound) in
+    // a zone of its own (60), node 2 is a far place too; each zone gives one place, its best node, so node 12 none
+    // beside node 11; the bot's own zone gives none; the near route stays today's
+    QuestPlace markD = markA;
+    markD.spawn = at2;
+    markD.zoneId = 60;
+    QuestIndex nearIndex = zoneIndex;
+    nearIndex.places.push_back(markD);
+    NodeZones const nearZones = NodeZones::Build(graph, *f.world.targets, nearIndex);
+    Check(zoneAt(nearZones, 2) == 60 && zoneAt(nearZones, 1) == 70 && zoneAt(nearZones, 3) == 40,
+          "far pick: node 2 has zone 60, the bot's node 1 still zone 70");
+    auto const firstsOf = [&](NodeRoute::Plan const& plan)
+    {
+        std::vector<std::uint32_t> firsts;
+        for (std::size_t k = 0; k < plan.farRoutes.size(); ++k)
+            firsts.push_back(firstNode(plan, k));
+        std::sort(firsts.begin(), firsts.end());
+        return firsts;
+    };
+    NodeRoute::FarPick neighbour = plain;
+    neighbour.zones = &nearZones;
+    NodeRoute::Ask fourAsk = farAsk;
+    fourAsk.farPlaces = 4;
+    NodeRoute::Plan const four = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPick = &neighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(firstsOf(four) == std::vector<std::uint32_t>{2, 3, bestIn(neighbour, 50)} &&
+              firstNode(four, 0) == bestOf(neighbour) && RouteText(four) == RouteText(today),
+          "far pick (QT.39): 4 asked, one place per zone: node 2 within the bound, node 3 and zone 50's best, the "
+          "rule's best (node " +
+              std::to_string(bestOf(neighbour)) + ") first, the near route today's: " + farText(four));
+    NodeRoute::FarPick atNeighbour = neighbour;
+    atNeighbour.zone = 60;
+    NodeRoute::Plan const fromNeighbour = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPick = &atNeighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(firstsOf(fromNeighbour) == std::vector<std::uint32_t>{3, bestIn(atNeighbour, 50)},
+          "far pick (QT.39): a bot in zone 60 gets no far place there (node 2), zone 70 has none: " +
+              farText(fromNeighbour));
+    NodeRoute::Plan const one = [&]()
+    {
+        NodeRoute::Ask ask = fourAsk;
+        ask.farPlaces = 1;
+        ask.farPick = &neighbour;
+        return FarRouteOf(f, ask);
+    }();
+    Check(one.farRoutes.size() == 1 && firstNode(one, 0) == bestOf(neighbour),
+          "far pick (QT.39): 1 asked gives the rule's best zone's place: " + farText(one));
+}
+
+// The far lane's takes (GoalRoute.h): quest 95 is given at node 11 across the water and the game lets the bot take
+// it. Without the lane the bot on map A is offered nothing; with it the far route takes the quest there, its take
+// counted in the meter. A sick bot gets no far route
+void GoalFarTakes()
+{
+    Fixed f;
+    FarWorld(f);
+    QuestGather gather;
+    gather.quests = {MakeQuest(95, 500, {MakeObjective(ObjectiveKind::Kill, ACROSS, 4, 0)})};
+    gather.places = {PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f)};
+    gather.relations = {{95, FAR_GIVER, false, false}};
+    f.index = QuestIndex::Build(gather);
+    CircuitContext context;
+    context.quests = &f.index;
+    Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
+    bot.route.allowTransport = true;
+    auto const build = [&](Goals::Situation const& situation, std::size_t farPlaces, NodeRoute::Meter* meter)
+    {
+        GoalRoute::Depth depth;
+        depth.farPlaces = farPlaces;
+        return GoalRoute::Build(f.world.graph, *f.world.targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
+                                situation, {}, meter, depth);
+    };
+    Goals::Situation healthy;
+    healthy.onCircuit = false;
+    NodeRoute::Meter todayMeter;
+    Goals::RoutePlan const today = build(healthy, 0, &todayMeter);
+    NodeRoute::Meter farMeter;
+    Goals::RoutePlan const far = build(healthy, 2, &farMeter);
+    Check(today.orders.empty() && today.farRoutes.empty() && todayMeter.takes == 0,
+          "far takes: without the far lane a quest given on another map is no take: " + GoalText(today, {}));
+    Check(far.orders.empty() && far.farRoutes.size() == 1 && !far.farRoutes[0].orders.empty() &&
+              far.farRoutes[0].orders[0].node == 11 && far.farRoutes[0].orders[0].mapId == MAP_B &&
+              Expects(far.farRoutes[0].orders[0], 95, TAKE) && farMeter.takes == 1,
+          "far takes: with the far lane the game's answer on every map gives the far route its take, counted in the "
+          "meter: " +
+              (far.farRoutes.empty() ? std::string("none") : GoalText(far.farRoutes[0], {})));
+    Goals::Situation sick = healthy;
+    sick.sickSafePlace = [](std::uint32_t, float, float, std::uint32_t, std::uint32_t) { return true; };
+    Goals::RoutePlan const sickRoute = build(sick, 2, nullptr);
+    Check(sickRoute.safeVisits && sickRoute.farRoutes.empty(), "far takes: a sick bot gets no far route");
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
-// rich node goes first. The ender 100 yd away is at place on the mount
+// rich node goes first. The ender 100 yd away is at place on the mount. The route is asked for one stop: of whole
+// routes (questing-3 QT28) the one that hands in on the way ends sooner and would be taken either way
 void AtHandMounted()
 {
     for (bool const beside : {false, true})
@@ -3013,7 +4439,7 @@ void AtHandMounted()
         situation.onCircuit = false;
         Goals::RoutePlan const route =
             GoalRoute::Build(world.graph, *world.targets, NodeSearch(world.graph, bot.route, {}),
-                             TakeFixture::Answered(bot, context), context, situation);
+                             TakeFixture::Answered(bot, context), context, situation, {}, nullptr, GoalRoute::Depth{1});
         bool const handsFirst =
             !route.orders.empty() && route.orders[0].node == 2 && Expects(route.orders[0], 90, HAND_IN);
         bool const wolvesFirst = !route.orders.empty() && route.orders[0].node == 3 && Expects(route.orders[0], 94, 0);
@@ -3032,7 +4458,8 @@ void GoalRoutes(std::uint32_t seed)
     Gen gen{std::mt19937(seed ^ GOAL_SALT)};
     Invariant carried{"goals: the route is NodeRoute::Build's of the bot's needs, asked at the search's run speed"};
     Invariant twice{"goals: the same bot and situation give the same route and the same options"};
-    Invariant shut{"goals: no order in a square the situation closes or beside one; the map thread's test agrees"};
+    Invariant farNear{"goals: with the far lane on (2 far places) the near route is the same, order by order"};
+    Invariant shut{"goals: no order the situation's memory keeps out (GoalApply::Remembered, the map thread's test)"};
     Invariant held{
         "goals: a bot held on the circuit is offered no route: its options are those of a situation without one"};
     Invariant owner{"goals: a route is offered as the route's option when it has an order, and only then"};
@@ -3061,7 +4488,7 @@ void GoalRoutes(std::uint32_t seed)
         mounted += onMount ? 1 : 0;
         Goals::Situation situation;
         situation.onCircuit = false;
-        situation.closedCells = r.closed;
+        situation.remembered = r.memory;
         Goals::Model const model = Goals::Prepare(bot, situation);
         CircuitContext context;
         context.quests = &r.index;
@@ -3090,12 +4517,24 @@ void GoalRoutes(std::uint32_t seed)
         ask.deadly = &context.deadly;
         ask.runSpeed = bot.route.runSpeed;
         ask.groupSize = bot.groupSize;
-        ask.closed = r.closed;
+        ask.dryNodes = r.memory.dry;
+        ask.shutNodes = r.memory.shut;
         ask.pricing = pricing;
         JobSearch direct{NodeSearch(world.graph, bot.route, {})};
         NodeRoute::Plan const plan =
             NodeRoute::Build(world.graph, *world.targets, r.index, needs, ask, direct.Search());
-        carried.Note(SameOrders(route, plan), w, text + " / " + RouteText(plan));
+        carried.Note(SameOrders(route, plan) && route.tie == static_cast<std::uint8_t>(plan.tie), w,
+                     text + " / " + RouteText(plan));
+        // Questing-3 QT2: with the far lane on (its takes from the whole answer) the near route is the same. A far
+        // take no node holds is a gap of its own, so the gaps are not compared
+        GoalRoute::Depth farDepth;
+        farDepth.farPlaces = 2;
+        JobSearch farJob{NodeSearch(world.graph, bot.route, {})};
+        Goals::RoutePlan farRoute = GoalRoute::Build(world.graph, *world.targets, farJob.Search(), answered, context,
+                                                     situation, {}, nullptr, farDepth);
+        farRoute.unreached = route.unreached;
+        farNear.Note(SameOrders(farRoute, plan) && farRoute.tie == route.tie && route.farRoutes.empty(), w,
+                     GoalText(farRoute, {}));
         routes += route.orders.empty() ? 0 : 1;
         gapCount += route.unreached.size();
         searches.Note(route.walkCalls == job.calls && job.calls == direct.calls && meter.searches == job.calls &&
@@ -3110,16 +4549,7 @@ void GoalRoutes(std::uint32_t seed)
         twice.Note(GoalText(second, Goals::Rank(bot, repeat)) == text, w, text);
 
         for (QuestOrder const& order : route.orders)
-            shut.Note(!NearClosed(r.closed, order.cell) && !GoalApply::CellClosed(r.closed, order.cell), w, text);
-        for (int k = 0; k < 8; ++k)
-        {
-            std::uint32_t const cellMap = gen.Chance(0.9f) ? made.mapId : made.mapId + 1;
-            std::uint64_t const cell =
-                FieldCellKey(cellMap, gen.Int(CELL_LOW - 2, CELL_HIGH + 2), gen.Int(CELL_LOW - 2, CELL_HIGH + 2));
-            shut.Note(GoalApply::CellClosed(r.closed, cell) == NearClosed(r.closed, cell) &&
-                          GoalApply::CellClosed(r.closed, cell) == Route::Detail::NearClosed(r.closed, cell),
-                      w, text);
-        }
+            shut.Note(!GoalApply::Remembered(r.memory, order), w, text);
 
         bool const offered = std::any_of(ranked.options.begin(), ranked.options.end(), IsRouteOption);
         owner.Note(ranked.ok && offered == !route.orders.empty(), w, text);
@@ -3135,7 +4565,7 @@ void GoalRoutes(std::uint32_t seed)
     }
     std::printf("goal routes: seed=%u worlds=%zu skipped=%zu routes=%zu mounted=%zu unreached=%zu\n", seed, worlds,
                 skipped, routes, mounted, gapCount);
-    for (Invariant const* inv : {&carried, &twice, &shut, &held, &owner, &searches})
+    for (Invariant const* inv : {&carried, &twice, &shut, &held, &owner, &searches, &farNear})
     {
         std::string what = inv->name;
         if (inv->broken)
@@ -3147,6 +4577,58 @@ void GoalRoutes(std::uint32_t seed)
           "goals: the generated worlds give routes, mounted bots and gaps");
 }
 }  // namespace
+
+// Questing-3 QT45: a node's zone is the zone most of the quest places it holds have (ties: the lower zone), a place
+// joined to its node by kind and guid; a node without one takes the nearest zoned node's on its map; a node on a map
+// with none stays without, and the stats count each kind
+void NodeZonesOf()
+{
+    Planting p;
+    p.Node(1, 0.0f);
+    p.Node(2, 100.0f);
+    p.Node(3, 220.0f);  // none of its own: node 4 is nearer than node 2
+    p.Node(4, 300.0f);
+    p.Node(7, 500.0f);
+    p.Node(5, 0.0f, 0.0f, 0.0f, MAP_B);  // a map without a zoned node
+    p.Node(8, 50.0f, 0.0f, 0.0f, MAP_B);
+    p.Link(1, 2);
+    p.Link(2, 3);
+    p.Link(3, 4);
+    p.Link(4, 7);
+    p.Link(5, 8);
+    std::uint32_t const one = p.Spawn(1, FieldKind::Creature, 700);
+    std::uint32_t const twoA = p.Spawn(2, FieldKind::Creature, 701);
+    std::uint32_t const twoB = p.Spawn(2, FieldKind::Creature, 702);
+    std::uint32_t const twoC = p.Spawn(2, FieldKind::Object, 703);
+    std::uint32_t const four = p.Spawn(4, FieldKind::Object, 704);
+    std::uint32_t const five = p.Spawn(5, FieldKind::Creature, 705);
+    std::uint32_t const sevenA = p.Spawn(7, FieldKind::Creature, 706);
+    std::uint32_t const sevenB = p.Spawn(7, FieldKind::Creature, 707);
+    World world;
+    Check(Plant(p, world).empty(), "node zones: the graph plants");
+    auto const place = [](std::uint32_t spawn, bool object, std::uint32_t zone)
+    {
+        QuestPlace at;
+        at.spawn = spawn;
+        at.isObject = object;
+        at.zoneId = zone;
+        return at;
+    };
+    QuestIndex index;
+    // the creature place with the object's guid at node 4 is no member: the guid spaces are the kinds'
+    index.places = {place(one, false, 12), place(twoA, false, 14),   place(twoB, false, 14),
+                    place(twoC, true, 12), place(four, true, 40),    place(four, false, 77),
+                    place(five, false, 0), place(sevenA, false, 20), place(sevenB, false, 19)};
+    NodeZones const zones = NodeZones::Build(world.graph, *world.targets, index);
+    auto const zoneOf = [&](std::uint32_t id) { return zones.ZoneOf(world.graph.IndexOfId(id)); };
+    Check(zoneOf(1) == 12 && zoneOf(2) == 14 && zoneOf(4) == 40 && zoneOf(7) == 19,
+          "node zones: a node takes the zone most of its quest places have, the lower on a tie, by kind and guid");
+    Check(zoneOf(3) == 40, "node zones: a node without a quest place takes the nearest zoned node's zone");
+    Check(zoneOf(5) == 0 && zoneOf(8) == 0, "node zones: a node on a map without a zoned node stays without");
+    NodeZoneStats const& stats = zones.Stats();
+    Check(stats.nodes == 7 && stats.fromPlaces == 4 && stats.fromNearest == 1 && stats.without == 2,
+          "node zones: the stats count the nodes by where their zone came from");
+}
 
 int main(int argc, char** argv)
 {
@@ -3168,7 +4650,8 @@ int main(int argc, char** argv)
     PlacesAndTakes();
     GeneratedWorlds(seed);
     FieldThenHandIn();
-    ClosedAndEmpty();
+    RememberedNodes();
+    Empty();
     HandInHere();
     HandInBeside();
     ItemsPreferHandIn();
@@ -3176,17 +4659,28 @@ int main(int argc, char** argv)
     ValleyOrHub();
     ChainOpener();
     UpgradeReward();
+    ListedChoices();
     FarNodeAndUnreached();
     MemberTakenOnce();
     TieByNode();
+    TieKeys();
     FailedSearch();
+    PricedByWork();
+    SeenEmpty();
+    LastKillsFirst();
     TestOrderNode();
     GeneratedRoutes(seed);
     GoalRouteTakes();
     GoalItems();
     GoalNoWay();
+    GoalUnderWay();
+    GoalSickVisits();
+    FarPlaces();
+    FarPickOf();
+    GoalFarTakes();
     AtHandMounted();
     GoalRoutes(seed);
+    NodeZonesOf();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
