@@ -79,6 +79,19 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
             return true;
         }
+        if (asker && purpose->state == GroupPurposeRules::State::Assembling &&
+            purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
+        {
+            // The step city (WS12e): the asker walks to the capital. A goal started without one ends, so the planner
+            // starts it again with it
+            if (!data->city)
+            {
+                RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "city"});
+                return true;
+            }
+            return Gather(*data, data->city->GetMapId(), data->city->GetPositionX(), data->city->GetPositionY(),
+                          data->city->GetPositionZ());
+        }
         if (purpose->state != GroupPurposeRules::State::Gathering)
             return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
         return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);

@@ -279,6 +279,7 @@ struct NewRpgInfo
         uint32 serial{0};    // the step's
         uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
         bool joined{false};  // the bot was seen in the asker's group
+        std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
     };
     struct Errands
     {

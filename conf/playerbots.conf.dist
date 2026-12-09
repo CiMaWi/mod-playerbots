@@ -1624,7 +1624,7 @@ Playerbots.Friends.FadeSeconds = 1209600
 # asker), zone (the asker's zone); each offers the open slots to the random bots of the asker's side that fit and
 # that no purpose holds, waits its seconds for answers, and passes the open slots on. The deadline, or no step left,
 # ends the request failed; its asker does not ask for the same kind and target again for MemorySeconds (kept in
-# memory only). The step seconds are 1..3600 (CitySeconds 1..7200, the walk to the capital included), the deadline
+# memory only). The step seconds are 1..3600 (CitySeconds 1..7200, from the asker's arrival in the capital; the deadline bounds its walk), the deadline
 # when the console names none and the memory 1..604800.
 # Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; slots as
 # <role><min>-<max>,.. with roles a t h d, steps as digits 1234) | assembly list (any player).

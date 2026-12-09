@@ -155,6 +155,8 @@ struct Snapshot
     bool purposeAsked{false};
     std::uint32_t purposeAsker{0};
     Place purposePlace;
+    // The own side's capital spots while the bot asks and its step is city (WS12e); empty otherwise
+    std::vector<Place> cities;
     std::uint32_t sickMs{0};        // resurrection sickness left at takenMs (upkeep WU16); 0 = not sick
     bool sickErrandOpen{false};     // sick, and recover handed the bot over: restored on a clear point (NR3)
     std::optional<Place> sickRest;  // NR3: where a sick bot rests: a clear point (its own, or recover's FindSafePoint)

@@ -34,6 +34,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "ThreadCheck.h"
+#include "TravelMgr.h"
 #include "World.h"
 #include "WorldLog.h"
 
@@ -58,6 +59,18 @@ constexpr int64 REFUSED_PURPOSE = 5;
 uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
 
 ObjectGuid PlayerGuid(uint32 counter) { return ObjectGuid::Create<HighGuid::Player>(counter); }
+
+// The step city's arrival (WS12e): the who entry stands at a bank spot of its side's capitals. Judged on the entry,
+// since the step's candidates are measured from it
+bool AtCapital(Planner::WhoEntry const& entry)
+{
+    for (WorldLocation const& spot : sTravelMgr.CapitalSpots(static_cast<TeamId>(entry.team)))
+        if (entry.mapId == spot.GetMapId() &&
+            AssemblyRules::AtMeeting(entry.x - spot.GetPositionX(), entry.y - spot.GetPositionY(),
+                                     entry.z - spot.GetPositionZ()))
+            return true;
+    return false;
+}
 
 std::string NameOf(uint32 guid)
 {
@@ -336,6 +349,10 @@ bool AssemblyMgr::MakeOffers(Request& request, uint32 now, Tuning const& tuning)
         SaveStep(request);
     }
 
+    // The city's offers wait for the asker in a capital: the look holds the request, and the step's time starts then
+    if (request.step == Step::City && !AtCapital(*asker))
+        return false;
+
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "Assembly offers");
     std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
     std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
@@ -425,6 +442,13 @@ void AssemblyMgr::OnPurposeEnded(uint32 asker, EndReason reason, uint8 step)
 void AssemblyMgr::SaveStep(Request const& request) const
 {
     GroupPurposeMgr::Instance().SetNeeds(request.asker, FormatNeeds(request), static_cast<uint8>(request.step));
+
+    // A city step sends the asker to a capital: it plans again now (the planner's state key has no room for the step)
+    if (request.state != State::Assembling || request.step != Step::City)
+        return;
+    if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(request.asker)))
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(asker))
+            Planner::SituationChanged(botAI);
 }
 
 void AssemblyMgr::Withdraw(uint32 asker)

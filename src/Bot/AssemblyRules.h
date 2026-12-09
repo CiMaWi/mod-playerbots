@@ -86,6 +86,17 @@ inline bool AtMeeting(float dx, float dy, float dz)
            dx * dx + dy * dy + dz * dz <= MEET_YARDS * MEET_YARDS;
 }
 
+// The step city (WS12e): of the ways to the side's capitals (seconds by the route; negative: none), the shortest's
+// index, the first on a tie; none when no capital can be reached
+inline std::optional<size_t> NearestCity(std::vector<float> const& seconds)
+{
+    std::optional<size_t> nearest;
+    for (size_t index = 0; index < seconds.size(); ++index)
+        if (std::isfinite(seconds[index]) && seconds[index] >= 0.0f && (!nearest || seconds[index] < seconds[*nearest]))
+            nearest = index;
+    return nearest;
+}
+
 // SharedDefines' class ids
 constexpr uint8_t CLASS_WARRIOR = 1;
 constexpr uint8_t CLASS_PALADIN = 2;
@@ -101,7 +112,8 @@ constexpr uint8_t SPEC_ROLES = RoleBit(Role::Tank) | RoleBit(Role::Healer) | Rol
 
 struct Tuning
 {
-    // Per step (index Step): how long it waits for answers; city's includes the asker's walk to the capital
+    // Per step (index Step): how long it waits for answers. City's starts when the asker stands in the capital; its
+    // walk there is bounded by the request's deadline
     std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600};
     uint32_t friendScore = 60;      // FriendRules' threshold
     float yellRange = 300.0f;       // the core's ListenRange.Yell

@@ -216,6 +216,33 @@ inline std::vector<Check> OfferChecks()
             droppedFor(asker, PURPOSE_REASON) && idle.options.empty() && droppedFor(idle, PURPOSE_REASON),
         Summary(asker) + " | " + Summary(idle));
 
+    // The step city (WS12e): the asker alone gets the forced Join, to the nearest capital by the route
+    Snapshot seeking = asking;
+    seeking.purposeAsked = true;
+    seeking.cities = {{EASTERN, -8000.0f, 60.0f, 0.0f}, {EASTERN, -4900.0f, -990.0f, 0.0f}};
+    CircuitContext routes;
+    routes.travel = [](Place const&, Place const& to) { return to.x > -6000.0f ? 40.0f : 400.0f; };
+    Situation way = hurt;
+    FillCityWay(seeking, routes, 7.0f, way);
+    Ranked const walking = Rank(seeking, way);
+    Option const* const trip = Top(walking);
+    Snapshot notAsked = seeking;
+    notAsked.purposeAsked = false;
+    Situation deadWay = way;
+    deadWay.dead = true;
+    Snapshot sickSeeking = seeking;
+    sickSeeking.sickMs = 60000;
+    CircuitContext noWays;
+    noWays.travel = [](Place const&, Place const&) { return -1.0f; };
+    Situation noCity = hurt;
+    FillCityWay(seeking, noWays, 7.0f, noCity);
+    Add(checks, "purpose: the step city's asker gets the forced Join to the nearest capital by route, no one else",
+        trip && trip->kind == GoalKind::Join && trip->forced && trip->reason == "city" && trip->place.x == -4900.0f &&
+            onlyJoinRest(walking) && !Has(Rank(notAsked, way), GoalKind::Join) &&
+            !Has(Rank(seeking, deadWay), GoalKind::Join) && !Has(Rank(sickSeeking, way), GoalKind::Join) &&
+            !noCity.city && !Has(Rank(seeking, noCity), GoalKind::Join),
+        Summary(walking));
+
     Snapshot sickMember = gathering;
     sickMember.sickMs = 60000;
     Situation deadSituation = hurt;

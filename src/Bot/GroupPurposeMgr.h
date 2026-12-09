@@ -43,6 +43,7 @@ public:
         float x = 0.0f;
         float y = 0.0f;
         float z = 0.0f;
+        uint8 step = 0;  // assembly's current step (WS12e: city sends the asker to a capital)
     };
     struct View
     {

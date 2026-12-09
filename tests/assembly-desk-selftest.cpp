@@ -172,7 +172,7 @@ void Grammar()
           "want without seconds: the family's default");
     Check(ParseWant("meet a1-80 34 0 1 2 3 90", order).empty() && order.seconds == 90 && order.needs == "34 a1-80",
           "want with seconds");
-    Check(ParseWant("meet d60-60 12345 0 1 2 3", order) == "the step city is not built yet", "city refused (WS12e)");
+    Check(ParseWant("meet d60-60 12345 0 1 2 3", order).empty() && order.needs == "12345 d60-60", "all five steps");
     Check(!ParseWant("raid d60-60 1 0 1 2 3", order).empty(), "unknown kind refused");
     Check(!ParseWant("meet d60-60 21 0 1 2 3", order).empty(), "steps out of order refused");
     Check(!ParseWant("meet x60-60 1 0 1 2 3", order).empty(), "unknown role refused");
@@ -374,6 +374,45 @@ void HoldRestarts()
     LookAt(desk, 7, now + 25, tuning, 2, hooks);
     live = desk.Find(7);
     Check(live && live->step == Step::Zone, "then the next step");
+}
+
+// The step city (WS12e): the offers wait for the asker's arrival, far longer than the step's seconds; the step's time
+// starts then. An asker that never arrives ends by the request's deadline
+void CityWaitsForArrival()
+{
+    Tuning const tuning = ShortTuning(10);
+    FailedMemory memory;
+    Desk desk;
+    SimHooks hooks(desk, memory, tuning);
+    uint32_t const now = 1000;
+    Start start = Start::Invalid;
+    desk.Add(MakeRequest(7, "5 d10-20", now, 120, memory, tuning, start), now);
+    hooks.candidates[7][static_cast<uint8_t>(Step::City)] = 1;
+    hooks.visibleAt[7] = now + 60;
+    bool kept = true;
+    for (uint32_t t = now; t < now + 60; t += 2)
+    {
+        hooks.now = t;
+        LookAt(desk, 7, t, tuning, 2, hooks);
+        Request const* held = desk.Find(7);
+        kept = kept && held && held->step == Step::City && held->held && !held->offersMade;
+    }
+    Check(kept, "city: held past the step's seconds until the arrival");
+    hooks.now = now + 60;
+    LookAt(desk, 7, now + 60, tuning, 2, hooks);
+    Request const* live = desk.Find(7);
+    Check(live && live->offersMade && live->offered.size() == 1 && live->stepEnds == now + 70 && desk.Holds(),
+          "city: the step's time starts at the arrival");
+
+    desk.Add(MakeRequest(8, "5 d10-20", now, 120, memory, tuning, start), now);
+    hooks.visibleAt[8] = now + 10000;
+    for (uint32_t t = now; t <= now + 120 && desk.Find(8); t += 2)
+    {
+        hooks.now = t;
+        LookAt(desk, 8, t, tuning, 2, hooks);
+    }
+    Check(!desk.Find(8) && hooks.how[8] == EndReason::Deadline && hooks.finishedAt[8] <= now + 120,
+          "city: no arrival ends by the deadline");
 }
 
 // A filled request on its own desk: asker 7, two damage slots taken by 100000 and 100001 at now + 1
@@ -643,6 +682,7 @@ int main()
     Nobody();
     Takes();
     HoldRestarts();
+    CityWaitsForArrival();
     Gathering();
     Search();
     GatherSearch();

@@ -279,10 +279,14 @@ bool GroupPurposeMgr::Move(uint32 asker, State to)
 bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 step)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::SetNeeds");
+    Purpose const* before = _book.ByAsker(asker);
+    uint8 const old = before ? before->step : 0;
     if (!_book.SetNeeds(asker, needs, step))
         return false;
 
     Save(*_book.ByAsker(asker));
+    if (old != step)
+        Publish();
     return true;
 }
 
@@ -473,7 +477,7 @@ void GroupPurposeMgr::Publish()
     for (Purpose const* purpose : _book.All())
     {
         ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline,
-                              purpose->map,   purpose->x,     purpose->y,    purpose->z};
+                              purpose->map,   purpose->x,     purpose->y,    purpose->z,     purpose->step};
         view->byAsker.emplace(purpose->asker, entry);
         if (purpose->group)
             view->byGroup.emplace(purpose->group, entry);

@@ -246,6 +246,14 @@ void RolesOfClasses()
     Check(RoleWord(Role::Healer) == "healer" && ParseRole("tank") == Role::Tank && !ParseRole("dps"), "role words");
 }
 
+void Cities()
+{
+    Check(NearestCity({90.0f, 30.0f, 60.0f}) == 1u, "city: the shortest way");
+    Check(NearestCity({-1.0f, 80.0f, -2.0f}) == 1u, "city: no route and capped are no way");
+    Check(!NearestCity({}) && !NearestCity({-1.0f, std::numeric_limits<float>::quiet_NaN()}), "city: none reachable");
+    Check(NearestCity({50.0f, 50.0f}) == 0u, "city: a tie takes the first");
+}
+
 void StepOrder()
 {
     uint8_t const all = Steps({Step::Friends, Step::Guild, Step::Earshot, Step::Zone, Step::City});
@@ -1025,7 +1033,8 @@ private:
 
     void Manager(uint32_t now)
     {
-        if (IsLive(_request) && now >= NextCheck(_request, now))
+        // As the manager (WS12e): a city step is held until the asker arrives, and only the deadline ends it before
+        if (IsLive(_request) && now >= NextCheck(_request, now) && !AwaitsArrival(now))
             AdvanceNow(now);
         for (int guard = 0; guard < 20 && IsLive(_request); ++guard)
         {
@@ -1033,7 +1042,7 @@ private:
             {
                 _offeredSerial = _request.serial;
                 if (_request.step == Step::City)
-                    _cityOffersAt = now + _rng.Below(_tuning.stepSeconds[static_cast<uint8_t>(Step::City)] + 1);
+                    _cityOffersAt = now + _rng.Below(2 * _tuning.stepSeconds[static_cast<uint8_t>(Step::City)] + 1);
                 else
                     MakeOffers(now);
             }
@@ -1041,12 +1050,19 @@ private:
                 _request.step == Step::City && !_request.offersMade)
             {
                 _cityOffersAt = 0;
+                RestartStepTime(_request, now, _tuning);
                 MakeOffers(now);
             }
-            if (!StepOver(_request, now))
+            if (AwaitsArrival(now) || !StepOver(_request, now))
                 break;
             AdvanceNow(now);
         }
+    }
+
+    bool AwaitsArrival(uint32_t now) const
+    {
+        return _request.state == State::Assembling && _request.step == Step::City && !_request.offersMade &&
+               _request.serial == _offeredSerial && now < _request.deadline;
     }
 
     void AdvanceNow(uint32_t now)
@@ -1182,6 +1198,7 @@ int main()
 {
     PurposeMoves();
     RolesOfClasses();
+    Cities();
     StepOrder();
     CandidatesTable();
     Answers();

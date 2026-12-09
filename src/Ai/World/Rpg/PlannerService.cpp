@@ -829,9 +829,15 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
                 purpose && purpose->asker == goal.target)
             {
-                if (purpose->state != GroupPurposeRules::State::Gathering)
+                // The asker's step city (WS12e): the same status walks to the capital the plan picked
+                bool const city = purpose->asker == bot->GetGUID().GetCounter() &&
+                                  purpose->state == GroupPurposeRules::State::Assembling &&
+                                  purpose->step == static_cast<uint8>(AssemblyRules::Step::City);
+                if (purpose->state != GroupPurposeRules::State::Gathering && (!city || !Placed(bot, goal.place, false)))
                     return false;
                 NewRpgInfo::DoJoin join;
+                if (city)
+                    join.city = PositionOf(goal.place);
                 join.asker = purpose->asker;
                 join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
                 join.joined = true;
@@ -2107,6 +2113,11 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
         snapshot.purposeAsker = purpose->asker;
         snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
+        if (snapshot.purposeAsked && purpose->state == GroupPurposeRules::State::Assembling &&
+            purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
+            for (WorldLocation const& spot : sTravelMgr.CapitalSpots(bot->GetTeamId()))
+                snapshot.cities.push_back(
+                    Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
     }
     FillUpkeep(bot, snapshot);
     // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone

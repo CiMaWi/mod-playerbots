@@ -40,7 +40,7 @@ struct WantOrder
     uint32_t seconds = 0;  // 0: the family's default deadline
 };
 
-// Empty on success, else what is wrong. The city step is refused until its walk exists (WS12e)
+// Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
 {
     std::vector<std::string_view> const words = GroupPurposeRules::Words(text);
@@ -54,9 +54,7 @@ inline std::string ParseWant(std::string_view text, WantOrder& order)
     std::string const needs = std::string(words[2]) + " " + std::string(words[1]);
     Request probe;
     if (!ParseNeeds(needs, probe))
-        return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 4 in order";
-    if (probe.steps & StepBit(Step::City))
-        return "the step city is not built yet";
+        return "slots as <role><min>-<max>,.. (roles a t h d) and steps as digits 1 to 5 in order";
     if (std::any_of(probe.slots.begin(), probe.slots.end(), [](Slot const& slot) { return slot.member; }))
         return "slots are open: no member";
 

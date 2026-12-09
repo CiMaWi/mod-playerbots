@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "AssemblyRules.h"
 #include "AuctionBuyList.h"
 #include "ErrandRules.h"
 #include "ItemWorthRules.h"
@@ -526,7 +527,9 @@ struct RoutePlan;
 // that both agree)
 constexpr std::uint8_t OFFER_ROLE_COUNT = 4;
 constexpr std::uint8_t OFFER_SPEC_ROLES = 0x0E;  // tank, healer and damage
-// GroupPurposeRules::State::Gathering's number (Snapshot::purposeState): the party is complete and on its way
+// GroupPurposeRules::State's numbers (Snapshot::purposeState): Assembling seeks members; Gathering, the party is
+// complete and on its way
+constexpr std::uint8_t PURPOSE_ASSEMBLING = 0;
 constexpr std::uint8_t PURPOSE_GATHERING = 1;
 
 // Any takes a bot that fills any role
@@ -636,6 +639,7 @@ struct Situation
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;
+    std::optional<Place> city;  // the asker's step city (WS12e): the nearest of Snapshot::cities by the route
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
@@ -1708,21 +1712,27 @@ private:
 
     // The way to its own purpose's meeting place (groups and guilds WS12d, plan section 3.6): a bot whose live purpose
     // gathers, the asker and every member, gets one forced Join, its target the asker, so a reset, a relog or a restart
-    // sends it there again with one rule. Not while sick (the sick rest comes first) or dead. Worth the reference rate,
-    // a value without a provider; forced, so its minutes rank nothing
+    // sends it there again with one rule. The asker alone gets it before that for the step city (WS12e), to the capital
+    // the job picked. Not while sick (the sick rest comes first) or dead. Worth the reference rate, a value without a
+    // provider; forced, so its minutes rank nothing
     void AddOwnJoin()
     {
-        if (!_bot.purpose || _bot.purposeState != PURPOSE_GATHERING || !_bot.purposeAsker || Sick() ||
-            _situation.dead || !Finite(_bot.purposePlace))
+        if (!_bot.purpose || !_bot.purposeAsker || Sick() || _situation.dead)
+            return;
+        bool const gathering = _bot.purposeState == PURPOSE_GATHERING;
+        if (!gathering && (_bot.purposeState != PURPOSE_ASSEMBLING || !_bot.purposeAsked || !_situation.city))
+            return;
+        Place const place = gathering ? _bot.purposePlace : *_situation.city;
+        if (!Finite(place))
             return;
 
         float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
         Option option;
         option.kind = GoalKind::Join;
         option.target = _bot.purposeAsker;
-        option.place = _bot.purposePlace;
+        option.place = place;
         option.minutes = MIN_OPTION_MINUTES;
-        option.reason = "gathering";
+        option.reason = gathering ? "gathering" : "city";
         option.forced = true;
         option.expected = rate * option.minutes;
         option.value = option.expected;
@@ -2220,11 +2230,33 @@ inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker)
 // The planner job: the circuit with the bot's own weights, then every goal beside it. The ways are asked near before
 // far, so the job's search cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the circuit's
 // moves, the turn-ins, the way back from the bind, then the next zones' hubs
+// The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
+// yards at the run speed on its map; none reachable leaves it empty
+inline void FillCityWay(Snapshot const& bot, CircuitContext const& context, float runSpeed, Situation& situation)
+{
+    std::vector<float> seconds;
+    for (Place const& city : bot.cities)
+    {
+        if (context.travel)
+            seconds.push_back(context.travel(bot.position, city));
+        else if (city.map == bot.position.map)
+            seconds.push_back(
+                WorldTravel::WalkMinutes(std::hypot(city.x - bot.position.x, city.y - bot.position.y), runSpeed) *
+                SECONDS_PER_MINUTE);
+        else
+            seconds.push_back(-1.0f);
+    }
+    if (std::optional<std::size_t> const nearest = AssemblyRules::NearestCity(seconds))
+        situation.city = bot.cities[*nearest];
+}
+
 inline GoalPlan PlanGoals(Snapshot const& bot, CircuitContext context, Situation situation,
                           RouteBuild const& buildRoute = {})
 {
     GoalPlan plan;
     Model const model = Prepare(bot, situation);
+    // First, so the job's search cap never takes the asker's only way (WS12e)
+    FillCityWay(bot, context, model.runSpeed, situation);
     FillClassQuests(bot, context, model, situation);
     plan.classBonus = situation.classBonus;
     plan.classFailed = situation.classFailed;
