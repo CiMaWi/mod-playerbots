@@ -93,7 +93,6 @@ struct Arm
     double demandAnchor{1.0};   // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
     double depositRate{1.0};    // Rate.Auction.Deposit (AH30's arms: 1, 1/2, 1/6)
     bool nominalChance{false};  // the starting sale chance in nominal hours: its even odds scaled by the clock rate
-    bool useAtWorth{false};     // AH.35's arm: a use line's need share at least 1, so it pays at most the worth
 };
 
 // The imperfect actors' switches by their command-line names (--estimate); each step adds the rows of its own
@@ -154,12 +153,11 @@ struct Overrides
     std::optional<double> demandAnchor;     // demand's anchor, a share of the reference value
     std::optional<double> depositRate;
     bool nominalChance{false};
-    bool useAtWorth{false};
 
     bool Any() const
     {
         return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
-               flippers || demandAnchor || depositRate || nominalChance || useAtWorth || AnyOn(imperfect);
+               flippers || demandAnchor || depositRate || nominalChance || AnyOn(imperfect);
     }
 };
 
@@ -282,7 +280,6 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.arm.demandAnchor = overrides.demandAnchor.value_or(params.arm.demandAnchor);
     params.arm.depositRate = overrides.depositRate.value_or(params.arm.depositRate);
     params.arm.nominalChance = params.arm.nominalChance || overrides.nominalChance;
-    params.arm.useAtWorth = params.arm.useAtWorth || overrides.useAtWorth;
     for (auto const& [name, on] : IMPERFECTIONS)
         if (overrides.imperfect.*on)
             params.arm.imperfect.*on = true;
@@ -302,7 +299,6 @@ inline void ApplyTerms(MarketSim::Market& market, Arm const& arm, double clockRa
     if (arm.nominalChance)
         market.config.ChanceEvenHours = static_cast<std::uint32_t>(
             std::max<long long>(std::llround(static_cast<double>(AuctionConfig{}.ChanceEvenHours) * clockRate), 1));
-    market.useAtWorth = arm.useAtWorth;
 }
 
 inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
@@ -469,8 +465,6 @@ inline std::string ImperfectWords(Arm const& arm)
             words += (words.empty() ? ", imperfect: " : " ") + std::string(name);
     if (arm.imperfect.Demand && arm.demandAnchor != 1.0)
         words += " at " + std::to_string(std::lround(arm.demandAnchor * 100.0)) + " % of the reference value";
-    if (arm.useAtWorth)
-        words += ", use lines at their worth at most";
     if (arm.nominalChance)
         words += ", the starting sale chance in nominal hours";
     if (arm.depositRate != 1.0)

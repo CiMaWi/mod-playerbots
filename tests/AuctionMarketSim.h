@@ -224,7 +224,6 @@ struct Market
     std::vector<Shock> shocks;
     double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
-    bool useAtWorth{false};               // AH.35's arm: a use line's need share at least 1 (it pays the worth at most)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
     std::function<void(std::string const&)> trace;
@@ -1033,6 +1032,7 @@ private:
         in.houseId = _market.houseId;
         in.itemClass = goods.classId;
         in.costToMake = lot.costToMake;
+        in.madeForSale = lot.costToMake != 0;  // every made lot here is a sale craft's
         if (_market.config.Imperfect.MarkUp && lot.costToMake)
         {
             in.costToMake = AuctionRules::MarkedUpCost(lot.costToMake, bot.drawId, lot.item);
@@ -1112,9 +1112,15 @@ private:
         if (AuctionRules::IsWhiteGear(goods.classId, goods.quality, goods.inventoryType))
             return false;
         AuctionRules::AskInput const in = AskOf(bot, lot, false, now);
-        if (_market.config.Imperfect.Unsold)
-            return AuctionRules::StockWorthWithin(in, StepsOf(bot, lot.item, now), _market.config) > in.vendorPayout;
-        return AuctionRules::StockWorth(in, _market.config) > in.vendorPayout;
+        return StockWorthOf(bot, lot, in, now) > in.vendorPayout;
+    }
+
+    // The stock judgement's worth away (AuctionImperfect.h StockWorthWithin): the seller the visit would be, drawn now
+    std::uint32_t StockWorthOf(Bot const& bot, Lot const& lot, AuctionRules::AskInput const& away,
+                               std::int64_t now) const
+    {
+        std::uint32_t const steps = _market.config.Imperfect.Unsold ? StepsOf(bot, lot.item, now) : 0;
+        return AuctionRules::StockWorthWithin(away, SellerOf(bot, lot.item, now), steps, _market.config);
     }
 
     // AH28's trace line of a lot's decision (it comes, goes to a vendor, is held, or is listed from stock at a visit):
@@ -1146,7 +1152,7 @@ private:
             std::to_string(away.kindRecord.sales) + "/" + std::to_string(away.kindRecord.hours) + " | rate " +
             std::to_string(view.rate) + " state " + std::to_string(static_cast<int>(view.state)) + " belief " +
             std::to_string(view.belief) + " draw " + std::to_string(away.beliefFactor) + " worth " +
-            std::to_string(AuctionRules::StockWorth(away, _market.config)) + " | away " +
+            std::to_string(StockWorthOf(bot, lot, away, now)) + " | away " +
             terms(AuctionRules::Ask(away, _market.config)) + " | there (shelf " +
             std::to_string(entry ? entry->offers.auctions : 0) + ") " + terms(AskAt(bot, lot, now));
         _market.trace(line);
@@ -1404,13 +1410,9 @@ private:
     }
 
     // A setup's use line holds copper at the reserve's share (built with CopperWeight{}): priced again at the bot's
-    // weight now, as PlannerUpkeep.cpp BuyListOf builds it at every visit; with use lines at worth (AH.35's arm) a
-    // flush bot's share counts as the reserve's
-    static AuctionRules::BuyLine AtWeight(AuctionRules::BuyLine const& line, AuctionRules::CopperWeight weight,
-                                          bool atWorth)
+    // weight now, as PlannerUpkeep.cpp BuyListOf builds it at every visit
+    static AuctionRules::BuyLine AtWeight(AuctionRules::BuyLine const& line, AuctionRules::CopperWeight weight)
     {
-        if (atWorth && weight.exchange > 0.0f)
-            weight.factor = std::max(weight.factor, weight.exchange);
         double const vendor = line.ceiling.gettingValue;
         return AuctionRules::UseLine(line.item, line.units, static_cast<std::uint32_t>(line.ceiling.worthValue),
                                      vendor > 0.0 ? static_cast<std::uint32_t>(vendor) : 0,
@@ -1467,8 +1469,7 @@ private:
             if (bot.type == BuyerType::Resale)
                 lines.push_back(ResaleLine(line));
             else
-                lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight, _market.useAtWorth)
-                                                                           : line);
+                lines.push_back(line.owner == AuctionRules::LineOwner::Use ? AtWeight(line, weight) : line);
         }
         AddBagLines(bot, weight, lines);
         if (_market.paths)

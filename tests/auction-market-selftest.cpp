@@ -131,8 +131,8 @@ struct Dice
 // grey item that is no stock; two bags, one under the bag lines' ceilings of bots with few free slots and one above
 // them. Two band-1 bots with no stream: one carries a lone recipe, the other wants it above its start bid and under
 // its ask, so it bids once the auction nears its end. Planted so the run sells, bids, wins, expires, holds, skips and
-// vendors. Use lines hold their worth at the neutral exchange: every hand buyer holds at least twice its reserve,
-// so it pays ten times that (AH.5: the flush share 0.1), and a vendor stocks both bags (their cap stands).
+// vendors. Use lines hold their worth at the neutral exchange, which a flush buyer pays at most (AH.35 (b)); every
+// hand buyer holds at least twice its reserve, and a vendor stocks both bags (their cap stands).
 constexpr std::uint32_t HAND_BIG_BAG = 1001;
 constexpr std::uint32_t HAND_SMALL_BAG = 1002;
 constexpr std::uint32_t HAND_CLOTH = 1003;
@@ -170,9 +170,9 @@ MarketSim::Market HandMarket(std::uint32_t seed)
         bot.freeSlots = index % 2 ? 4 : 12;
         bot.smallestBag = index < 8 ? 6 : 10;
         if (index < 2)
-            bot.lines.push_back(AuctionRules::UseLine(HAND_CLOTH, 10, 16, 0, 50, {}));
+            bot.lines.push_back(AuctionRules::UseLine(HAND_CLOTH, 10, 160, 0, 50, {}));
         else if (index < 4)
-            bot.lines.push_back(AuctionRules::UseLine(HAND_CLOTH, 10, 13, 0, 50, {}));
+            bot.lines.push_back(AuctionRules::UseLine(HAND_CLOTH, 10, 130, 0, 50, {}));
         else if (index == 4)
             bot.lines.push_back(AuctionRules::LineOf(LineOwner::Gear, HAND_WEAPON, 1, 4000.0, -1.0, 1.0f, 3000));
         else if (index == 5)
@@ -192,7 +192,7 @@ MarketSim::Market HandMarket(std::uint32_t seed)
     bidder.money = 50000;
     bidder.reserve = 10000;
     bidder.smallestBag = 16;
-    bidder.lines.push_back(AuctionRules::UseLine(HAND_RECIPE, 1, 450, 0, 1000, {}));
+    bidder.lines.push_back(AuctionRules::UseLine(HAND_RECIPE, 1, 4500, 0, 1000, {}));
     market.bots.push_back(bidder);
     return market;
 }
@@ -2305,13 +2305,15 @@ void CheckProposal()
             ")");
 }
 
-// The way back (AH28): AH10's stopped run (balanced-flush, seed 1, a listing's time a sixth, few visits) lists the
-// material again in its last four days with the way back; control: without it nothing is listed there
+// The way back (AH28): a stopped run as AH10's (balanced-flush, a listing's time a sixth, few visits; seed 5, which
+// stops with use lines at their worth as without, AH.35 (b)) lists the material again in its last four days with the
+// way back; control: without it nothing is listed there
 void CheckWayBack()
 {
     using namespace MarketStates;
     static constexpr std::uint32_t TRADE_GOODS = 7;  // the item class of the market's material
     static constexpr std::size_t LAST_FROM = 408;    // AH10's window of a stopped run: hours 408 to 503
+    static constexpr std::uint32_t STOPPED_SEED = 5;
     auto const lastListings = [](bool wayBack)
     {
         auto const state = std::find_if(STATE_PRESETS.begin(), STATE_PRESETS.end(),
@@ -2321,7 +2323,7 @@ void CheckWayBack()
         params.visitsPerHour = 0.1;
         params.arm = PROPOSAL;
         params.arm.imperfect.WayBack = wayBack;
-        Result const result = Sim(StateMarket(params, 1)).Run();
+        Result const result = Sim(StateMarket(params, STOPPED_SEED)).Run();
         CheckClean(result, std::string("way back ") + (wayBack ? "on" : "off"));
         std::uint64_t listings = 0;
         for (std::size_t hour = LAST_FROM; hour < result.hours.size(); ++hour)
@@ -2347,7 +2349,8 @@ void StockShown(bool ok, std::string const& what)
 // - the unsold reaction: lots are lowered, listed the same again, banked by holders and taken to a vendor; with the
 //   switch off nothing of it is counted
 // - holders: in every seed of the four markets a holder's bank stays under its slots and no full bank refuses a lot,
-//   lots are banked and taken out again; with the fill ignored (a fault) a bank fills
+//   lots are banked and taken out again; with the fill ignored (a fault) a bank fills (a full bank refuses a lot
+//   only where a holder brings more than its free slots to one visit, which few seeds do)
 // - lot sizes: the material is listed in several sizes and every unit is kept (invariant items); off, in one
 // - the mark-up: a product is first listed above its materials' cost in every seed and, where another seller's lots
 //   stand under that cost and buyers pay no more, never under it; without the mark-up it is first listed at that
@@ -2404,9 +2407,9 @@ void CheckSellerStock()
                    std::to_string(AuctionRules::BANK_SLOTS) + " in every seed of four markets, " +
                    std::to_string(refused) + " refused; " + std::to_string(banked) + " lots banked, " +
                    std::to_string(unbanked) + " taken out; control: off, " + std::to_string(offBanked) + " banked");
-    StockShown(faultMost == AuctionRules::BANK_SLOTS && faultRefused > 0,
-               "holders: control: with the fill ignored a bank fills (" + std::to_string(faultMost) + " lots, " +
-                   std::to_string(faultRefused) + " refused)");
+    StockShown(faultMost == AuctionRules::BANK_SLOTS, "holders: control: with the fill ignored a bank fills (" +
+                                                          std::to_string(faultMost) + " lots, " +
+                                                          std::to_string(faultRefused) + " refused)");
     auto const sizes = [](Result const& result)
     {
         auto const found = result.items.find(MATERIAL);
@@ -2554,25 +2557,18 @@ void CheckFlipper()
               << resaleUnits[1] << "; control, resale drawn " << met[2] << ", " << resaleUnits[2] << '\n';
     Check(on.resaleKept > 0 && on.resaleDrawn == 0 && on.otherDrawn > 0 && drawn.resaleDrawn > 0,
           "flipper: under demand a resale line keeps its ceiling while other lines are drawn; control: drawn");
-    Arm worth = PROPOSAL;
-    worth.useAtWorth = true;
     Result capped;
-    Result off;
     for (std::uint32_t const seed : SEEDS)
     {
-        Result const cappedRun = Sim(StateOf("balanced-flush", seed, worth)).Run();
-        CheckClean(cappedRun, "use lines at worth, balanced-flush seed " + std::to_string(seed));
-        Result const plainRun = Sim(StateOf("balanced-flush", seed, PROPOSAL)).Run();
-        capped.usePaid += cappedRun.usePaid;
-        capped.useOverWorth += cappedRun.useOverWorth;
-        off.usePaid += plainRun.usePaid;
-        off.useOverWorth += plainRun.useOverWorth;
+        Result const run = Sim(StateOf("balanced-flush", seed, PROPOSAL)).Run();
+        CheckClean(run, "use lines at worth, balanced-flush seed " + std::to_string(seed));
+        capped.usePaid += run.usePaid;
+        capped.useOverWorth += run.useOverWorth;
     }
-    std::cout << "buyer: use lines at worth: " << capped.useOverWorth << " of " << capped.usePaid
-              << " use purchases and bids over the worth; control: off, " << off.useOverWorth << " of " << off.usePaid
-              << '\n';
-    Check(capped.usePaid > 0 && !capped.useOverWorth && off.useOverWorth > 0,
-          "use lines at worth: none pays over its worth; control: off, flush buyers do");
+    std::cout << "buyer: use lines at worth (AH.35 (b)): " << capped.useOverWorth << " of " << capped.usePaid
+              << " use purchases and bids over the worth (the control, a bag line at a flush share, is "
+                 "auction-rules-selftest's)\n";
+    Check(capped.usePaid > 0 && !capped.useOverWorth, "use lines at worth: none pays over its worth in balanced-flush");
 }
 
 // The short clock's terms (AH30): the deposit's rate lowers what listings pay, in the invented markets and the
@@ -3288,8 +3284,6 @@ int main(int argc, char** argv)
             overrides.depositRate = std::stod(argv[++index]);
         else if (arg == "--nominal-chance")
             overrides.nominalChance = true;
-        else if (arg == "--use-at-worth")
-            overrides.useAtWorth = true;
         else if (arg == "--imperfection")
             imperfection = true;
         else if (auto const on = std::find_if(MarketStates::IMPERFECTIONS.begin(), MarketStates::IMPERFECTIONS.end(),

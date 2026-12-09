@@ -247,11 +247,12 @@ struct AskInput
     Fees fees;
     // The queue rule's alone (AH10; the server leaves them): the house's offers of the item at the auctioneer (none
     // away, R1), the house, the item class (AuctionStateBy::ItemClass), a crafter's cost to make a unit of a product
-    // (AH.17; 0 none) and the draw's factor on the belief
+    // (AH.17; 0 none), whether the lot was made for sale (not for skill or use) and the draw's factor on the belief
     AuctionIndex::CurrentOffers const* shelf{nullptr};
     std::uint8_t houseId{0};  // 0: the shelf's lots of every house
     std::uint32_t itemClass{0};
     std::uint64_t costToMake{0};
+    bool madeForSale{false};
     double beliefFactor{1.0};
 };
 
@@ -443,18 +444,28 @@ inline std::uint32_t VendorPayout(std::uint32_t sellPrice, std::uint32_t count, 
     return deduction > money ? 1 : money - deduction;
 }
 
-// What listing a lot as stock is worth (PLAN 3.5): Ask's expected value, rounded down, when its evidence (the typical
+// A listing's expected value as stock, rounded up: a lot lists only where that beats a vendor's payout (ListFloor),
+// and a lot at its floor would round down to the payout; 0 when it holds
+inline std::uint32_t ListedWorth(AskResult const& result)
+{
+    if (result.kind != AskResult::Kind::List || !(result.expected > 0.0))
+        return 0;
+    return static_cast<std::uint32_t>(
+        std::min(std::ceil(result.expected), static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+}
+
+// What listing a lot as stock is worth (PLAN 3.5): Ask's expected value, rounded up, when its evidence (the typical
 // price, else the reference value) is itself worth listing; 0 when the evidence lies below the floor, since Ask then
-// asks the floor, a price nothing backs, or when it holds
+// asks the floor, a price nothing backs, or when it holds. Under the queue rule a lot made for sale backs its floor
+// (AH.17: it lists there where no lot stands ahead)
 inline std::uint32_t StockWorth(AskInput const& in, AuctionConfig const& config)
 {
     AskResult const result = Ask(in, config);
-    std::uint64_t const evidence =
-        config.ListingRule == AuctionListingRule::Queue ? BeliefAsk(in, config) : EvidenceAsk(in, config);
-    if (result.kind != AskResult::Kind::List || evidence < result.floor || !(result.expected > 0.0))
+    bool const queue = config.ListingRule == AuctionListingRule::Queue;
+    std::uint64_t const evidence = queue ? BeliefAsk(in, config) : EvidenceAsk(in, config);
+    if (evidence < result.floor && !(queue && in.madeForSale))
         return 0;
-    return static_cast<std::uint32_t>(
-        std::min(std::floor(result.expected), static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+    return ListedWorth(result);
 }
 
 // ---- what a bot pays at most, buyout or bid (PLAN 3.4, 3.6, WA.5) ----
@@ -915,6 +926,10 @@ inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, Que
     result.p = QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, hours));
     std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
     result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
+    // A lot made for sale lists at its floor where no lot stands ahead (AH.17): there the chance, and so the floor,
+    // does not read the ask. Behind standing lots it is any lot (AH.36)
+    if (in.madeForSale && !view.queue.Standing() && result.floor != NEVER_LISTS && result.ask < result.floor)
+        result.ask = std::min(result.floor, MAX_LOT_PRICE);
     result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
     result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
     result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);

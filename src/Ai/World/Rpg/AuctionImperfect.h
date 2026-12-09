@@ -517,10 +517,27 @@ inline AskResult WithinRelistLimit(AskResult result, std::uint32_t steps, Auctio
     return result;
 }
 
-// What a lot is worth as stock under the relist limit over all the unsold steps: nothing past it
-inline std::uint32_t StockWorthWithin(AskInput const& in, std::uint32_t steps, AuctionConfig const& config)
+// What a lot is worth as stock away from the auctioneer under the relist limit over all the unsold steps (AH.37): the
+// seller's own terms at its belief with the shelf unread (R1), at the length it draws, then the state's, as SellerAsk
+// orders them, so a lot the visit would list is not sent to a vendor. Nothing past the limit; with the seller's
+// chances off StockWorth's
+inline std::uint32_t StockWorthWithin(AskInput const& in, Seller const& seller, std::uint32_t steps,
+                                      AuctionConfig const& config)
 {
-    return steps > config.RelistLimit ? 0 : StockWorth(in, config);
+    if (steps > config.RelistLimit)
+        return 0;
+    if (config.ListingRule != AuctionListingRule::Queue || !SellerChances(config.Imperfect))
+        return StockWorth(in, config);
+    AskInput away = in;
+    away.shelf = nullptr;
+    QueueView view = ViewQueue(away, config);
+    std::uint32_t const stateHours = view.hours;
+    if (config.Imperfect.Length)
+        view.hours = DrawnHours(seller, stateHours, SellsAtBelief(away, config, view));
+    AskResult result = QueueTerms(away, config, view, view.belief, view.hours);
+    if (!AtOrOverFloor(result) && view.hours != stateHours)
+        result = QueueTerms(away, config, view, view.belief, stateHours);
+    return ListedWorth(result);
 }
 
 // A bot that keeps stock in its bank (AH.32, idea 7), a habit: none without money sense, twice the share at full

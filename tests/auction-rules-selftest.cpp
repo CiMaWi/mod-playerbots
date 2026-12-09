@@ -36,6 +36,7 @@
 #include "AuctionMemory.h"
 #include "AuctionPricing.h"
 #include "AuctionRules.h"
+#include "GearWorthRules.h"
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
@@ -927,7 +928,7 @@ void CheckStockWorth()
     std::uint32_t const atParity = StockWorth(parity, config);
     std::cout << "stock worth of the case's lot (vendor 260): 2 sales " << atSold << ", no record " << atHalf
               << ", p 25/34 " << atParity << "\n";
-    Check(atSold > 260 && atSold == static_cast<std::uint32_t>(std::floor(ListingValue(soldP, 311, 15, 100, 260))),
+    Check(atSold > 260 && atSold == static_cast<std::uint32_t>(std::ceil(ListingValue(soldP, 311, 15, 100, 260))),
           "stock: case sale_expiry_threshold with 2 recent sales is worth its expected value, above the vendor's 260");
     Check(atHalf <= 260 && atParity <= 260,
           "stock: at p = 1/2 and at the break-even p = 25/34 the lot is worth no more than the vendor's 260");
@@ -4113,6 +4114,233 @@ void CheckSellerStock()
                    std::to_string(highest) + ", by crafter and product; a made lot is worth its materials");
 }
 
+// ---- AH11b: the rule finished (AH.37, AH.35 (b), AH.17 as applied) ----
+// A rule check of AH11b with its numbers in the output
+void RuleShown(bool ok, std::string const& what)
+{
+    std::cout << "rule: " << what << '\n';
+    Check(ok, what);
+}
+
+// The full rule's seller config at AH30c's clock (rate 1/6, the starting chance in nominal hours)
+AuctionConfig SeamConfig()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    config.ChanceEvenHours = 4;
+    config.Imperfect.Undercut = true;
+    config.Imperfect.Habits = true;
+    config.Imperfect.NonReaders = true;
+    config.Imperfect.Reserve = true;
+    config.Imperfect.Margin = true;
+    config.Imperfect.Length = true;
+    return config;
+}
+
+// The lot of AH30c's two seam runs (dead-nohabits-s19.txt, model hour 503): a consumable of five in a slow glut, the
+// house selling about 0.21 lots an hour; the state's 24 hours give a floor over the belief, 48 hours one under it
+AskInput SeamLot()
+{
+    Fees fees = FACTION_FEES;
+    fees.rates.time = 1.0f / 6.0f;
+    AskInput lot = Lot(5, 25, fees);
+    lot.reference = 100;
+    lot.typical.unitPrice = 37;
+    lot.typical.sample = 5;
+    lot.itemRecord = {25.6, 147.4};
+    lot.kindRecord = lot.itemRecord;
+    lot.beliefFactor = 0.957;
+    return lot;
+}
+
+// The seam (AH.37): away, a lot is stock where the seller's own terms at its belief list it, the length it draws
+// first; every bot that keeps the seam lot lists it at the visit's empty shelf. Controls: the state's length alone
+// (StockWorth) sends it to a vendor; with the seller's chances or the length off the judgement is StockWorth's
+void CheckStockSeam()
+{
+    AuctionConfig const config = SeamConfig();
+    AskInput const lot = SeamLot();
+    QueueView const view = ViewQueue(lot, config);
+    AskResult const atState = QueueTerms(lot, config, view, view.belief, view.hours);
+    AskResult const atLonger = QueueTerms(lot, config, view, view.belief, LISTING_HOURS[2]);
+    AuctionIndex::CurrentOffers const empty;
+    AskInput atVisit = lot;
+    atVisit.shelf = &empty;
+    std::uint64_t kept = 0;
+    std::uint64_t astray = 0;
+    std::uint64_t visitHolds = 0;
+    for (std::uint64_t bot = 1; bot <= SELLERS; ++bot)
+    {
+        double const patience = static_cast<double>(bot % 21) / 10.0 - 1.0;
+        float const share = bot % 3 == 0 ? 0.1f : bot % 3 == 1 ? 1.0f : 4.0f;
+        Seller const seller = SellerOf(bot, {patience, 0.0, share});
+        if (StockWorthWithin(lot, seller, 0, config) <= lot.vendorPayout)
+            continue;
+        ++kept;
+        std::uint32_t const drawn = DrawnHours(seller, view.hours, SellsAtBelief(lot, config, view));
+        astray += drawn != view.hours && QueueTerms(lot, config, view, view.belief, drawn).kind == AskResult::Kind::List
+                      ? 0
+                      : 1;
+        visitHolds += SellerAsk(atVisit, seller, config).kind == AskResult::Kind::List ? 0 : 1;
+    }
+    std::uint32_t const alone = StockWorth(lot, config);
+    RuleShown(view.state == ListingState::Plenty && atState.kind == AskResult::Kind::Hold &&
+                  atLonger.kind == AskResult::Kind::List,
+              "seam: the lot of the two seam runs: belief " + std::to_string(view.belief) + ", floor " +
+                  std::to_string(atState.floor) + " at the state's " + std::to_string(view.hours) + " h, " +
+                  std::to_string(atLonger.floor) + " at 48 h");
+    RuleShown(kept > 0 && kept < SELLERS && !astray && !visitHolds,
+              "seam: away " + std::to_string(kept) + " of " + std::to_string(SELLERS) +
+                  " bots keep it as stock, each at the longer length it draws (" + std::to_string(astray) +
+                  " astray) and each lists it at the visit (" + std::to_string(visitHolds) + " hold)");
+    RuleShown(alone <= lot.vendorPayout, "seam: control: the state's length alone sends it to a vendor (worth " +
+                                             std::to_string(alone) + ", vendor " + std::to_string(lot.vendorPayout) +
+                                             ")");
+
+    std::uint64_t compared = 0;
+    std::uint64_t differ = 0;
+    std::uint64_t lengthened = 0;
+    for (std::uint32_t const seed : SEEDS)
+    {
+        std::mt19937 rng(seed + 37);
+        Dice dice{rng};
+        for (int trial = 0; trial < 3000; ++trial)
+        {
+            AuctionConfig search;
+            search.ListingRule = dice.Pick(80) ? AuctionListingRule::Queue : AuctionListingRule::Today;
+            bool const chances = dice.Pick(50);
+            search.Imperfect.Undercut = chances && dice.Pick(80);
+            search.Imperfect.Reserve = chances && dice.Pick(60);
+            search.Imperfect.Margin = chances && dice.Pick(60);
+            AskInput in = Lot(dice.Range(1, 20), dice.Range(1, 400), RandomFees(dice));
+            std::uint32_t const typical = dice.Range(1, 3000);
+            if (dice.Pick(80))
+            {
+                in.typical.unitPrice = typical;
+                in.typical.sample = dice.Range(1, 20);
+            }
+            else
+                in.reference = typical;
+            if (dice.Pick(20))
+            {
+                in.costToMake = dice.Range(1, 3000);
+                in.madeForSale = dice.Pick(50);
+                in.keepWorth = in.madeForSale ? MadeKeepWorth(in.costToMake / 2, in.count) : 0;
+            }
+            in.kindRecord = KindAtRate(dice.Real(0.005, 2.0), search);
+            in.expiredSteps = dice.Range(0, search.RelistLimit + 1);
+            in.beliefFactor = dice.Real(0.5, 1.5);
+            Seller seller;
+            seller.bot = rng();
+            seller.listing = rng();
+            seller.patience = dice.Real(-1.0, 1.0);
+            seller.weight = {1.0f, static_cast<float>(dice.Real(0.05, 5.0))};
+            ++compared;
+            differ += StockWorthWithin(in, seller, 0, search) != StockWorth(in, search) ? 1 : 0;
+            AuctionConfig on = search;
+            on.ListingRule = AuctionListingRule::Queue;
+            on.Imperfect.Undercut = true;
+            on.Imperfect.Length = true;
+            lengthened += StockWorthWithin(in, seller, 0, on) != StockWorth(in, on) ? 1 : 0;
+        }
+    }
+    RuleShown(compared > 0 && !differ && lengthened > 0,
+              "seam: with the seller's chances or the length off the judgement is StockWorth's in " +
+                  std::to_string(compared - differ) + " of " + std::to_string(compared) +
+                  " random lots; control: with both on " + std::to_string(lengthened) + " differ");
+}
+
+// AH.35 (b): a use line pays at most its worth, at a flush bot's share as at the reserve's; a poor bot's share lowers
+// it; a bag, gear and a path line keep the bot's share, so a flush bot's bag line pays over the worth (the control)
+void CheckWorthShare()
+{
+    CopperWeight const flush{1.0f, 0.1f};
+    CopperWeight const poor{1.0f, 4.0f};
+    auto const use = [](std::uint32_t vendor, CopperWeight weight)
+    { return CeilingOf(UseLine(900, 1, 1000, vendor, 0, weight)); };
+    auto const path = [](std::uint32_t vendor, CopperWeight weight)
+    { return CeilingOf(PathLine(900, 1, 600, 1000, weight, 0, vendor)); };
+    std::uint64_t const auctionOnly = CeilingOf(PathLine(900, 1, 125, 0, {1.0f, 0.125f}, 0, 0));
+    std::uint64_t const flushBag = BagCeiling(1000, 0, flush);
+    std::uint64_t const flushGear = CeilingOf(GearWorth::GearLine(900, 1000, 0, flush));
+    RuleShown(use(0, flush) == 1000 && use(800, flush) == 800,
+              "share: a flush bot's use line pays at most the worth 1000 (" + std::to_string(use(0, flush)) +
+                  "), or the vendor's 800 (" + std::to_string(use(800, flush)) + ")");
+    RuleShown(use(0, poor) == 250 && use(0, {}) == 1000,
+              "share: a poor bot's under it (" + std::to_string(use(0, poor)) + "); an unknown need at the worth");
+    RuleShown(path(0, flush) > 1000 && path(800, flush) == 800 && auctionOnly == 1000 && path(0, poor) == 250 &&
+                  path(0, {}) == 0,
+              "share: a path line keeps the bot's share (flush " + std::to_string(path(0, flush)) +
+                  ", the vendor's 800, an auction-only material at the price its climb assumed " +
+                  std::to_string(auctionOnly) + ", poor " + std::to_string(path(0, poor)) + ", unknown need none)");
+    RuleShown(flushBag > 1000 && flushGear > 1000 && BagCeiling(1000, 0, poor) == 250,
+              "share: control: a flush bot's bag and gear lines keep its share and pay over the worth (" +
+                  std::to_string(flushBag) + ", " + std::to_string(flushGear) + ")");
+}
+
+// AH.17 as applied: a cheap product made for sale lists at its floor where no lot stands ahead (control: the same lot
+// not made for sale holds); a lot made for skill carries its materials' cost as its belief and, unsold, lists under
+// it; a lot made for sale never lists under its materials' cost
+void CheckMadeLot()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    AuctionIndex::CurrentOffers const empty;
+    AskInput probe = Lot(1, 30);
+    probe.kindRecord = KindAtRate(0.05, config);
+    probe.shelf = &empty;
+    probe.reference = 1;
+    std::uint64_t const floor = QueueAsk(probe, config).floor;
+    AskInput cheap = probe;
+    cheap.costToMake = floor * 4 / 5;
+    cheap.reference = 0;
+    AskResult const held = QueueAsk(cheap, config);
+    cheap.madeForSale = true;
+    cheap.keepWorth = MadeKeepWorth(cheap.costToMake * 4 / 5, 1);
+    AskResult const listed = QueueAsk(cheap, config);
+    cheap.shelf = nullptr;
+    std::uint32_t const stock = StockWorth(cheap, config);
+    RuleShown(floor != NEVER_LISTS && held.kind == AskResult::Kind::Hold && listed.kind == AskResult::Kind::List &&
+                  listed.ask == floor && stock > cheap.vendorPayout,
+              "made: a product made for sale at a cost of " + std::to_string(cheap.costToMake) +
+                  " lists at its floor " + std::to_string(listed.ask) + " on an empty shelf and is stock away (" +
+                  std::to_string(stock) + "); control: not made for sale it holds");
+
+    constexpr std::uint64_t MATERIALS = 400;
+    AskInput skill = Lot(1, 10);
+    skill.kindRecord = KindAtRate(1.0, config);
+    skill.costToMake = MATERIALS;
+    AskInput sale = skill;
+    sale.costToMake = MarkedUpCost(MATERIALS, 11, 3004);
+    sale.keepWorth = MadeKeepWorth(MATERIALS, 1);
+    sale.madeForSale = true;
+    std::uint64_t skillLowest = MATERIALS;
+    std::uint32_t skillUnderAt = 0;
+    std::uint64_t saleLowest = std::numeric_limits<std::uint64_t>::max();
+    std::uint32_t saleHeld = 0;
+    for (std::uint32_t steps = 0; steps <= config.RelistLimit; ++steps)
+    {
+        skill.expiredSteps = steps;
+        sale.expiredSteps = steps;
+        AskResult const skillAsk = QueueAsk(skill, config);
+        AskResult const saleAsk = QueueAsk(sale, config);
+        if (skillAsk.kind == AskResult::Kind::List && skillAsk.ask < skillLowest)
+        {
+            skillLowest = skillAsk.ask;
+            skillUnderAt = skillUnderAt ? skillUnderAt : steps;
+        }
+        if (saleAsk.kind == AskResult::Kind::List)
+            saleLowest = std::min(saleLowest, saleAsk.ask);
+        else
+            ++saleHeld;
+    }
+    RuleShown(skillUnderAt >= 1 && skillLowest < MATERIALS && saleLowest >= MATERIALS && !saleHeld,
+              "made: of materials of " + std::to_string(MATERIALS) + ", a lot made for skill lists at " +
+                  std::to_string(skillLowest) + " after " + std::to_string(skillUnderAt) +
+                  " unsold step(s); one made for sale never under " + std::to_string(saleLowest) + " over " +
+                  std::to_string(config.RelistLimit + 1) + " steps, never held");
+}
+
 // A buyer check with its numbers in the output
 void BuyerShown(bool ok, std::string const& what)
 {
@@ -4271,6 +4499,9 @@ int main(int argc, char** argv)
     SearchSellerFloor();
     CheckWayBack();
     CheckSellerStock();
+    CheckStockSeam();
+    CheckWorthShare();
+    CheckMadeLot();
     CheckBuyer();
     SearchPricing();
     SearchChance();
