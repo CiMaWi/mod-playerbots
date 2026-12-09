@@ -8,6 +8,8 @@
 #define PLAYERBOTS_PLANNERBOTSTATE_H
 
 #include <memory>
+#include <utility>
+#include <vector>
 
 #include "Define.h"
 
@@ -31,7 +33,7 @@ enum Ask : uint8
 {
     ASK_SITUATION = 1 << 0,   // level, zone, life or group changed, or a place the plan rests on (SituationChanged)
     ASK_STATUS_END = 1 << 1,  // a status ended and left the bot idle
-    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume
+    ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume, a quest ready
 };
 
 // A job's class, one a job: the bot's first, else the strongest reason it was asked for, else the regular renewal
@@ -65,6 +67,12 @@ struct BotState
     uint32 purposeGeneration{0};
     uint32 purposeGroup{0};
     uint32 purposeBits{0};
+    // Assembly's offers (groups and guilds WS12c): the inbox generation last looked at, the signature of the bot's
+    // offers then (a change plans again), and the offers it answered, (asker, serial): each is answered once and left
+    // out of its next situations; the ones gone from its inbox are dropped
+    uint32 offerGeneration{0};
+    uint64 offerSignature{0};
+    std::vector<std::pair<uint32, uint32>> offersAnswered;
     uint32 lastSnapshotMs{0};  // 0 = none yet
     uint32 jobVersion{0};      // the state version the job that is out was asked at
     bool snapshotDue{true};    // the situation changed or a goal ended since the last snapshot
@@ -74,6 +82,9 @@ struct BotState
     bool spareNoted{false};              // the job out or due is counted as asked for while the goal went on (OnIdle)
     uint8 dueWhy{0};                     // Ask bits since the last job
     AskClass jobClass{AskClass::First};  // of the job that is out
+    // Questing-3 QT29 (QT.15): a quest turned complete on an order (QuestTurnedReady), or the order reported its
+    // node as seen empty (QT30, NodeSeenEmpty), and no plan was taken since
+    bool readyAsked{false};
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet

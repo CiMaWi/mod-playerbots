@@ -84,6 +84,8 @@ struct NewRpgInfo
         bool ticking{false};       // the engage tick before counted
         WorldPosition walkDest{};  // the executor's walk and its watch (QuestExec::WalkStalled)
         float walkNearest{-1.0f};
+        float walkBest{-1.0f};
+        bool walkToTarget{false};  // the walk watched is to a held target: its own watch, even on the place's point
         uint32 walkStalledMs{0};
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
@@ -108,6 +110,7 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
+        uint32 useWaitMs{0};  // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
         std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS
@@ -271,6 +274,16 @@ struct NewRpgInfo
         // The auction errand (auction house WA3b): an auctioneer visit lists the bag stock, before the deposit
         bool auction{false};
     };
+    // RPG_DO_JOIN: an assembly offer the bot took (groups and guilds WS12c, NewRpgDoJoin.h): the asker and the step
+    // its take answered, and the game time the wait ends unless the join or the purpose ends it first
+    struct DoJoin
+    {
+        uint32 asker{0};     // the asker's guid counter
+        uint32 serial{0};    // the step's
+        uint32 deadline{0};  // game time (s): the step's end and a grace; once joined, the purpose's deadline
+        bool joined{false};  // the bot was seen in the asker's group
+        std::optional<WorldPosition> city;  // the asker's step city (WS12e): the capital it walks to
+    };
     struct Errands
     {
         std::vector<ErrandStop> stops;
@@ -297,7 +310,7 @@ struct NewRpgInfo
     Gather::Memory gatherMemory;
 
     using RpgData = std::variant<Idle, GoGrind, GoCamp, WanderNpc, WanderRandom, DoQuest, Rest, TravelFlight,
-                                 OutdoorPvP, DoGather, Travel, Errands, DoFish>;
+                                 OutdoorPvP, DoGather, Travel, Errands, DoFish, DoJoin>;
     RpgData data;
 
     NewRpgStatus GetStatus();

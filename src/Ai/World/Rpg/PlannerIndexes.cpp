@@ -11,18 +11,22 @@
 
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <map>
 #include <shared_mutex>
 #include <sstream>
 #include <unordered_set>
 
+#include "BotKind.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "CraftRules.h"
 #include "DBCStores.h"
 #include "FlightMap.h"
 #include "GameEventMgr.h"
 #include "GameObjectData.h"
+#include "GroupPurposeMgr.h"
 #include "InnPhase.h"
 #include "Log.h"
 #include "Map.h"
@@ -37,6 +41,7 @@
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "RandomPlayerbotMgr.h"
 #include "ReputationMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -77,6 +82,7 @@ constexpr std::uint32_t QUERY_RESULTS_STATIONS = 20;
 constexpr float STATION_AREA_LIFT_YARDS = 1.0f;
 constexpr std::size_t MORE_HUBS = 3;
 constexpr std::size_t BUSIEST_AREAS = 5;
+constexpr std::size_t WHO_LINES = 500;  // `playerbots who`: more bots of a zone end in "and N more"
 constexpr std::size_t POSITION_ARGS = 4;
 constexpr double BYTES_PER_MB = 1024.0 * 1024.0;
 constexpr std::size_t SIDELESS_LOGGED = 20;  // the hubs without a side the start-up log names; the console lists all
@@ -88,11 +94,12 @@ constexpr uint32 HORDE_PLAYER_TEMPLATE = 2;
 constexpr uint32 ALLIANCE_RACE_MASK = 1u << (RACE_HUMAN - 1);
 constexpr uint32 HORDE_RACE_MASK = 1u << (RACE_ORC - 1);
 constexpr uint32 ANY_RACE_CLASS_MASK = 1u << (CLASS_WARRIOR - 1);
-constexpr std::size_t BASE_REPUTATIONS = 4;
+static_assert(BASE_REPUTATION_ROWS == sizeof(FactionEntry::BaseRepValue) / sizeof(FactionEntry::BaseRepValue[0]));
 
 std::atomic<IndexState> indexState{IndexState::NotStarted};
 IndexBook indexBook;
 CrowdingBook crowdingBook;
+WhoBook whoBook;
 uint32 crowdingTimer = 0;     // world thread only
 uint64 crowdingSequence = 0;  // world thread only
 
@@ -157,17 +164,22 @@ char const* SideName(ZoneSide side)
 // LC18g: how a creature of the faction template stands to a new player of the team, as Unit::GetFactionReactionTo
 // judges a player without standing of its own: a faction with reputation by the team's base standing
 // (ReputationMgr::GetBaseReputation's rule), any other by the two templates
+BaseReputation BaseReputationOf(FactionEntry const& faction)
+{
+    BaseReputation rows;
+    for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+    {
+        rows.raceMask[i] = faction.BaseRepRaceMask[i];
+        rows.classMask[i] = faction.BaseRepClassMask[i];
+        rows.value[i] = faction.BaseRepValue[i];
+    }
+    return rows;
+}
+
 ReputationRank ReactionToTeam(FactionTemplateEntry const& npc, uint32 playerTemplate, uint32 raceMask)
 {
     if (FactionEntry const* faction = sFactionStore.LookupEntry(npc.faction); faction && faction->CanHaveReputation())
-    {
-        for (std::size_t i = 0; i < BASE_REPUTATIONS; ++i)
-            if (((faction->BaseRepRaceMask[i] & raceMask) ||
-                 (!faction->BaseRepRaceMask[i] && faction->BaseRepClassMask[i])) &&
-                ((faction->BaseRepClassMask[i] & ANY_RACE_CLASS_MASK) || !faction->BaseRepClassMask[i]))
-                return ReputationMgr::ReputationToRank(faction->BaseRepValue[i]);
-        return ReputationMgr::ReputationToRank(0);
-    }
+        return ReputationMgr::ReputationToRank(BaseStanding(BaseReputationOf(*faction), raceMask, ANY_RACE_CLASS_MASK));
     return Unit::GetFactionReactionTo(&npc, sFactionTemplateStore.LookupEntry(playerTemplate));
 }
 
@@ -182,6 +194,28 @@ bool ReactionsOf(uint32 factionTemplate, bool& hostileToAlliance, bool& hostileT
     hostileToAlliance = ReactionToTeam(*npc, ALLIANCE_PLAYER_TEMPLATE, ALLIANCE_RACE_MASK) <= REP_UNFRIENDLY;
     hostileToHorde = ReactionToTeam(*npc, HORDE_PLAYER_TEMPLATE, HORDE_RACE_MASK) <= REP_UNFRIENDLY;
     return true;
+}
+
+// WT35h, questing-3 QT45b: a faction without reputation by the two player templates (hostile), one with reputation by
+// the sides' base standings (HostileSidesOf)
+uint8 GiverHostility(uint32 factionTemplate)
+{
+    FactionTemplateEntry const* npc = sFactionTemplateStore.LookupEntry(factionTemplate);
+    if (!npc)
+        return 0;
+    if (FactionEntry const* faction = sFactionStore.LookupEntry(npc->faction); faction && faction->CanHaveReputation())
+    {
+        BaseReputation const rows = BaseReputationOf(*faction);
+        return HostileSidesOf(BaseStanding(rows, ALLIANCE_RACE_MASK, ANY_RACE_CLASS_MASK),
+                              BaseStanding(rows, HORDE_RACE_MASK, ANY_RACE_CLASS_MASK));
+    }
+    uint8 sides = 0;
+    uint32 const players[2] = {ALLIANCE_PLAYER_TEMPLATE, HORDE_PLAYER_TEMPLATE};
+    for (uint32 team = 0; team < 2; ++team)
+        if (FactionTemplateEntry const* player = sFactionTemplateStore.LookupEntry(players[team]);
+            player && npc->IsHostileTo(*player))
+            sides |= static_cast<uint8>(1u << team);
+    return sides;
 }
 
 namespace
@@ -555,6 +589,37 @@ bool IndexesFailed() { return indexState.load(std::memory_order_acquire) == Inde
 
 std::shared_ptr<CrowdingSnapshot const> Crowding() { return crowdingBook.Current(); }
 
+std::shared_ptr<WhoSnapshot const> Who() { return whoBook.Current(); }
+
+namespace
+{
+// IsRandomBot's answer from the bot's own flag in a living world (PlayerbotAI::RefreshKind): the manager's test scans
+// the account list for every bot of every pass. The arena role has no persistent bot and asks the manager
+bool ListedInWho(Player* player, PlayerbotAI const* botAI)
+{
+    return BotKind::LivingWorld() ? botAI->IsPersistentBot() : sRandomPlayerbotMgr.IsRandomBot(player);
+}
+
+// World thread, inside the crowding pass: a random bot's who entry; its zone is the pass's
+WhoEntry WhoOf(Player const* player, uint32 zoneId, GroupPurposeMgr::View const& purposes)
+{
+    WhoEntry entry;
+    entry.guid = player->GetGUID().GetCounter();
+    entry.zoneId = zoneId;
+    entry.mapId = player->GetMapId();
+    entry.instanceId = player->GetInstanceId();
+    entry.x = player->GetPositionX();
+    entry.y = player->GetPositionY();
+    entry.z = player->GetPositionZ();
+    entry.guildId = player->GetGuildId();
+    entry.level = player->GetLevel();
+    entry.classId = player->getClass();
+    entry.team = static_cast<std::uint8_t>(player->GetTeamId());
+    entry.purpose = GroupPurposeMgr::PurposeIn(purposes, player).has_value();
+    return entry;
+}
+}  // namespace
+
 void UpdateCrowding(uint32 diff)
 {
     crowdingTimer += diff;
@@ -565,10 +630,16 @@ void UpdateCrowding(uint32 diff)
     PerfMonitorOperation* pmo = sPerfMonitor.start(PERF_MON_TOTAL, "planner crowding");
 
     auto snapshot = std::make_shared<CrowdingSnapshot>();
+    // WS11b: the who data in the same pass. One copy of the purpose view for the whole pass (PurposeOf copies it under
+    // its mutex on each call)
+    auto who = std::make_shared<WhoSnapshot>();
+    std::shared_ptr<GroupPurposeMgr::View const> const purposes = GroupPurposeMgr::Instance().CurrentView();
     {
         // The players are only read here, on the world thread, while no map update runs (as the world log writer's
         // state pass)
         std::shared_lock<std::shared_mutex> guard(*HashMapHolder<Player>::GetLock());
+        who->entries.reserve(ObjectAccessor::GetPlayers().size());
+        who->byGuid.reserve(ObjectAccessor::GetPlayers().size());
         for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
         {
             if (!player || !player->IsInWorld())
@@ -582,11 +653,17 @@ void UpdateCrowding(uint32 diff)
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
             snapshot->Add(player->GetMapId(), zoneId, areaId, botAI != nullptr,
                           botAI && botAI->rpgInfo.GetStatus() == RPG_DO_GATHER);
+            // Assembly and the friendship store deal in random bots: no altbot, no self bot
+            if (botAI && ListedInWho(player, botAI))
+                who->Add(WhoOf(player, zoneId, *purposes));
         }
     }
     snapshot->takenMs = getMSTime();
     snapshot->sequence = ++crowdingSequence;
+    who->takenMs = snapshot->takenMs;
+    who->sequence = snapshot->sequence;
     crowdingBook.Publish(std::move(snapshot));
+    whoBook.Publish(std::move(who));
 
     if (pmo)
         pmo->finish();
@@ -750,6 +827,47 @@ bool HandleCrowdCommand(ChatHandler* handler, char const* args)
                                  AreaName(handler, static_cast<uint32>(busiest[i].first & 0xFFFFFFFFu)),
                                  busiest[i].first >> 32, busiest[i].first & 0xFFFFFFFFu, busiest[i].second.bots,
                                  busiest[i].second.players);
+    return true;
+}
+
+// WS11b: `playerbots who <zone id>`, the zone's online random bots of the last crowding pass, by guid
+bool HandleWhoCommand(ChatHandler* handler, char const* args)
+{
+    std::vector<std::string> const words = Words(args);
+    uint32 zoneId = 0;
+    if (words.size() != 1 ||
+        std::from_chars(words[0].data(), words[0].data() + words[0].size(), zoneId).ec != std::errc() || !zoneId)
+    {
+        handler->SendErrorMessage("WHO: wants <zone id>");
+        return false;
+    }
+    std::shared_ptr<WhoSnapshot const> const who = Who();
+    if (!who)
+    {
+        handler->SendErrorMessage("WHO: no snapshot yet");
+        return false;
+    }
+
+    std::vector<std::uint32_t> list = who->InZone(zoneId);
+    std::sort(list.begin(), list.end(),
+              [&who](std::uint32_t a, std::uint32_t b) { return who->entries[a].guid < who->entries[b].guid; });
+    handler->PSendSysMessage("WHO zone {} ({}): snapshot #{}, age {} ms, {} bots of {} online random bots",
+                             AreaName(handler, zoneId), zoneId, who->sequence, getMSTimeDiff(who->takenMs, getMSTime()),
+                             list.size(), who->entries.size());
+    for (std::size_t i = 0; i < list.size() && i < WHO_LINES; ++i)
+    {
+        WhoEntry const& entry = who->entries[list[i]];
+        std::string name;
+        if (!sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(entry.guid), name))
+            name = "#" + std::to_string(entry.guid);
+        handler->PSendSysMessage(
+            "WHO {}: {} level {} class {} guild {} team {} map {} instance {} ({:.1f}, {:.1f}, {:.1f}) purpose {}",
+            zoneId, name, static_cast<uint32>(entry.level), static_cast<uint32>(entry.classId), entry.guildId,
+            entry.team == TEAM_ALLIANCE ? "alliance" : "horde", entry.mapId, entry.instanceId, entry.x, entry.y,
+            entry.z, entry.purpose ? "yes" : "no");
+    }
+    if (list.size() > WHO_LINES)
+        handler->PSendSysMessage("WHO {}: and {} more", zoneId, list.size() - WHO_LINES);
     return true;
 }
 

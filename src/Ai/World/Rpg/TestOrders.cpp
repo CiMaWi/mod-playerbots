@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -47,6 +49,17 @@ namespace
 constexpr uint32 TRAVEL_ORDER_TTL_MS = 60 * IN_MILLISECONDS;
 std::mutex travelOrdersLock;
 std::unordered_map<ObjectGuid, TravelOrder> travelOrders;  // guarded by travelOrdersLock
+// `route transport` (PA166b): the trip ends when its first transport leg is done. A bot's flag is set with the post
+// and moves to the trip's id when the order is applied; both guarded by arrivalLock, read only at a transport leg's end
+std::mutex arrivalLock;
+std::unordered_set<ObjectGuid> arrivalPosted;
+std::unordered_map<ObjectGuid, uint32> arrivalTrips;
+
+bool TakeArrivalFlag(ObjectGuid guid)
+{
+    std::lock_guard<std::mutex> guard(arrivalLock);
+    return arrivalPosted.erase(guid) > 0;
+}
 
 // A GM order taken on the bot's map thread: the state is checked again (the command saw it on the world thread)
 bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
@@ -55,20 +68,27 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
     bool const constrained = order.on || order.off;
     if (constrained)
         TravelOrders::ApplyConstraints(botAI, bot, order, trip);
+    // A memory after the constraints: a release in the same order forgets every memory (GoalApply::Release)
+    bool const remembered = order.rememberNode && Planner::RememberNode(botAI, order.rememberNode, order.remember);
+    if (order.rememberNode)
+        LOG_INFO("playerbots", "[Route] {} remember node {} {}: {}", bot->GetName(), order.rememberNode, order.remember,
+                 remembered ? "applied" : "refused");
     // A constraint change is applied whatever the strategy; the rest of the order needs the new rpg strategy
     if (TestConstraints::NeedsNewRpg(order) && !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
     {
         LOG_INFO("playerbots", "[Route] {} order '{}' refused: the bot does not run the new rpg strategy",
                  bot->GetName(), order.place);
-        return constrained;
+        TakeArrivalFlag(bot->GetGUID());  // a refused order ends no trip: its posted flag is not left for the next one
+        return constrained || remembered;
     }
     if (order.aboard)
         PlaceAboard(botAI, bot, order.aboard, order.aboardAt ? &*order.aboardAt : nullptr);
     if (order.flush)
         botAI->GetTravel().FlushMeshMoves(getMSTime());
-    bool const applied = constrained || order.aboard || order.flush;
+    bool const applied = constrained || remembered || order.aboard || order.flush;
     if (!trip)
         return applied;
+    bool const endsAtArrival = TakeArrivalFlag(bot->GetGUID());
     if (order.stop)
     {
         if (!botAI->GetTravel().Trip())
@@ -112,6 +132,12 @@ bool ApplyTravelOrder(PlayerbotAI* botAI, Player* bot, TravelOrder const& order)
              order.dest.GetMapId(), order.dest.GetPositionX(), order.dest.GetPositionY(), order.dest.GetPositionZ());
     botAI->GetTravel().CancelLootInteraction("order");
     RpgStatus::Start(botAI, RpgStatus::TripTo(order.dest, order.place), "order", StatusEnd::Outcome::Ordered);
+    if (endsAtArrival)
+        if (HeldTrip const* const held = botAI->GetTravel().Trip())
+        {
+            std::lock_guard<std::mutex> guard(arrivalLock);
+            arrivalTrips[bot->GetGUID()] = held->tripId;
+        }
     return true;
 }
 
@@ -129,6 +155,8 @@ bool TakeOrder(PlayerbotAI* botAI, ObjectGuid bot, bool inCombat, TravelOrder& o
         }
         LOG_INFO("playerbots", "[Route] order '{}' for bot {} dropped: not taken within {} s", it->second.place,
                  it->first.GetCounter(), TRAVEL_ORDER_TTL_MS / IN_MILLISECONDS);
+        TakeArrivalFlag(
+            it->first);  // lock order: travelOrdersLock, then arrivalLock (nothing takes them the other way)
         it = travelOrders.erase(it);
     }
     auto const found = travelOrders.find(bot);
@@ -363,6 +391,19 @@ void TravelOrders::CountCornerSearch(uint64 guid, uint32 status, uint64 nodes, u
     walk.nodes += nodes;
     walk.microseconds += microseconds;
     walk.searchMapYards = mapYards;
+}
+
+void TravelOrders::EndAtArrival(PlayerbotAI* botAI)
+{
+    std::lock_guard<std::mutex> guard(arrivalLock);
+    arrivalPosted.insert(botAI->GetBot()->GetGUID());
+}
+
+bool TravelOrders::EndsAtArrival(Player const* bot, uint32 tripId)
+{
+    std::lock_guard<std::mutex> guard(arrivalLock);
+    auto const found = arrivalTrips.find(bot->GetGUID());
+    return found != arrivalTrips.end() && found->second == tripId;
 }
 
 void TravelOrders::Post(PlayerbotAI* botAI, TravelOrder order)

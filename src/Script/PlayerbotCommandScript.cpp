@@ -19,6 +19,7 @@
 #include "ArenaOnlyConfig.h"
 #include "ArenaRecruit.h"
 #include "ArenaTeamFormation.h"
+#include "AssemblyMgr.h"
 #include "AuctionFixture.h"
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
@@ -47,6 +48,7 @@
 #include "DisableMgr.h"
 #include "EventLog.h"
 #include "Fixture.h"
+#include "FriendMgr.h"
 #include "GearSweep.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
@@ -282,6 +284,7 @@ public:
             {"clientlog", HandleRouteClientLogCommand, SEC_GAMEMASTER, Console::Yes},
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
             {"field", HandleRouteFieldCommand, SEC_GAMEMASTER, Console::Yes},
+            {"remember", HandleRouteRememberCommand, SEC_GAMEMASTER, Console::Yes},
             {"way", HandleRouteWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"start", HandleRouteStartCommand, SEC_GAMEMASTER, Console::Yes},
             {"flush", HandleRouteFlushCommand, SEC_GAMEMASTER, Console::Yes},
@@ -418,6 +421,19 @@ public:
             {"", GroupPurposeMgr::HandlePurposeCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
+        // Show and check are read-only; set changes the world
+        static ChatCommandTable playerbotsFriendsCommandTable = {
+            {"set", FriendMgr::HandleSetCommand, SEC_GAMEMASTER, Console::Yes},
+            {"check", FriendMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
+            {"", FriendMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
+        };
+
+        // Groups and guilds WS12b: a bot's request for members; want changes the world, list reads
+        static ChatCommandTable playerbotsAssemblyCommandTable = {
+            {"want", AssemblyMgr::HandleWantCommand, SEC_GAMEMASTER, Console::Yes},
+            {"list", AssemblyMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
+        };
+
         static ChatCommandTable playerbotsGroupCommandTable = {
             {"list", GroupPurposeMgr::HandleListCommand, SEC_PLAYER, Console::Yes},
             {"check", GroupPurposeMgr::HandleCheckCommand, SEC_PLAYER, Console::Yes},
@@ -439,6 +455,7 @@ public:
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
+            {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
             {"account", playerbotsAccountCommandTable},
             {"testplayer", playerbotsTestPlayerCommandTable},
@@ -469,6 +486,9 @@ public:
             {"item", playerbotsItemCommandTable},
             {"auction", playerbotsAuctionCommandTable},
             {"group", playerbotsGroupCommandTable},
+            {"assembly", playerbotsAssemblyCommandTable},
+            // Groups and guilds WS11b: the online random bots of a zone (read only)
+            {"who", Planner::HandleWhoCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         static ChatCommandTable wlogCommandTable = {
@@ -642,7 +662,9 @@ public:
     // `playerbots route transport <bot> <name>|<entry>` (WT19, tests): sends a persistent bot over a transport. The
     // travel graph's transport links of that gameobject entry, or with that part of its name (any case); of them the
     // one starting nearest the bot on its map, else the first. The order's destination is that link's end: the route
-    // search picks the way (its [Route] line shows whether it takes the transport). A Deeprun Tram car starts on map
+    // search picks the way (its [Route] line shows whether it takes the transport); the trip ends as arrived when its
+    // first transport leg is done (PA166b: a zeppelin's end node hangs in the air, no walk reaches it). A Deeprun Tram
+    // car starts on map
     // 369: from Stormwind or Ironforge name the car's entry
     static bool HandleRouteTransportCommand(ChatHandler* handler, PlayerIdentifier target, Tail name)
     {
@@ -706,6 +728,7 @@ public:
             "{:.0f}, {:.0f}, {:.0f}) ordered; see [Route] {} travel to {}",
             target.GetName(), order.place, chosen->object, from.id, from.mapId, from.x, from.y, from.z, to.id, to.mapId,
             to.x, to.y, to.z, target.GetName(), order.place);
+        TravelOrders::EndAtArrival(botAI);
         TravelOrders::Post(botAI, std::move(order));
         return true;
     }
@@ -1275,6 +1298,33 @@ public:
         TravelOrders::Post(botAI, std::move(order));
         handler->PSendSysMessage("ROUTE field: {} at {:.0f} {:.0f} {:.0f} for {:.0f} min ordered", target.GetName(), x,
                                  y, z, stay);
+        return true;
+    }
+
+    // `playerbots route remember <bot> <node> dry|danger|unreached|empty` (tests, questing-3 QT25b): the bot's planner
+    // remembers that travel-graph node as a failed route order's, with that cause, for `Planner.BlockMinutes` or until
+    // its quest log changes, and writes the GoalStalled row that order's own end writes (Planner::RememberNode).
+    // `empty` (QT30): as seen empty now, which keeps the bot from nothing and writes no row: its route prices the node
+    // by what has respawned since. A
+    // release forgets every memory: post it after `route release` (posted before the bot's update, both are one order
+    // and the memory is applied after the release). The log line is [Route] <bot> remember node <node> <cause>: applied
+    static bool HandleRouteRememberCommand(ChatHandler* handler, PlayerIdentifier target, uint32 node,
+                                           std::string cause)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+        if (!node || !Planner::IsRememberCause(cause))
+        {
+            handler->SendErrorMessage("Usage: .playerbots route remember <bot> <node > 0> dry|danger|unreached|empty");
+            return false;
+        }
+        TravelOrder order;
+        order.rememberNode = node;
+        order.remember = cause;
+        order.postedMs = getMSTime();
+        TravelOrders::Post(botAI, std::move(order));
+        handler->PSendSysMessage("ROUTE remember: {} node {} {} ordered", target.GetName(), node, cause);
         return true;
     }
 

@@ -2706,9 +2706,9 @@ bool MoveToLootAction::Execute(Event /*event*/)
     // Drop a target the bot is not getting closer to (blocked path, pulled elsewhere), so the next
     // pickup chooses a closer reachable one.
     if (MoveToLootRules::GiveUp(lootWatch, loot.guid.GetRawValue(), bot->GetDistance(target), getMSTime(),
-                                sPlayerbotAIConfig.ContactDistance))
+                                sPlayerbotAIConfig.ContactDistance, loot.chest))
     {
-        availableLoot->DeferLoot(loot.guid);
+        availableLoot->DeferLoot(loot.guid, "walk");
         if (WorldLog::Active())
             EventLog::Emit(bot, EventLog::EventType::TravelLootDefer, "no_progress", 0,
                            static_cast<int64>(loot.guid.GetRawValue()));

@@ -27,6 +27,13 @@
 // The executor on an order (questing plan WQ19a, PLAN 3.10 part 4, WQ.43 points 5 and 6): at the order's place the
 // bot works every open need of its log that it finds, and the order ends by its own end. Pick chooses among the
 // candidates the looks found (one look per kind covers every open need's entries), End names the end a tick finds.
+// Questing-3 QT29 (QT.12): a field order's place is the way to targets, not their limit: once arrived it takes every
+// target of an open need its looks find on its map, whichever node holds it (OnOrder). Every order and every wait
+// still ends: the stay counts from the arrival whatever the bot finds (End: `time`), each target ends by the
+// pursuit's and the stand's bounds, and with none in sight the bot walks back to the place, where the look time ends
+// the order.
+// One owner of the bot's next fight (QT29): at its place, to its end, a field order chooses it alone
+// (ChoosesFights), so the executor ticks between two fights and every end above is reached.
 // An order writes no failure row for a target that is not there: its ends map to outcomes other than Abandoned, but
 // for no_ender (WQ19b: a ready quest it expected to hand in at the place, not handed in after the look time).
 // Pure: the node targets (NodeView), the log's needs (QuestFields::Needs) and the order's state (QuestOrderRun); no
@@ -36,7 +43,9 @@ namespace Planner
 {
 namespace QuestFieldExec
 {
-constexpr std::uint32_t LOOK_MS = 60 * 1000;  // at the place this long with no candidate and no credit: dry
+// Quiet (QuietMs: no candidate and no credit) this long: dry. Since questing-3 QT30 it is the bound, not the rule: a
+// node seen empty asks the planner at once (SeesEmpty)
+constexpr std::uint32_t LOOK_MS = 60 * 1000;
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
                                               // stay: the order ends `time` (every order ends)
 constexpr float MAX_MINUTES = 24.0f * 60.0f;  // a stay or walk longer than this counts as this long
@@ -106,7 +115,8 @@ inline void NoteCloser(QuestOrderRun& run, float yards, std::uint32_t now)
 }
 
 // Questing-2 QS25a (QS.23): a field order at a node counts as arrived within the node's reach plus this of its point,
-// so the stay and the dry clock start there; every other aim (an NPC, a way's end, an order at no node) at the aim
+// so the stay starts there (the dry clock: QuietMs); every other aim (an NPC, a way's end, an order at no node) at the
+// aim
 constexpr float ARRIVE_BEYOND_REACH_YARDS = 50.0f;
 constexpr float POINT_YARDS = 10.0f;  // at the aim itself: the bot walks to it and waits there
 
@@ -117,17 +127,31 @@ inline float ArriveYards(QuestOrder const& order, NodeView const& view, bool aim
     return POINT_YARDS;
 }
 
+// Whether the order's aim is a node's point, which the bot walks on to after its arrival (PointNow, pointAt)
+inline bool HasPoint(QuestOrderRun const& run)
+{
+    return run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc;
+}
+
 // Whether this tick arrives (yards: the bot's distance to its aim, in 3D)
 inline bool ArrivesNow(QuestOrderRun const& run, float yards)
 {
     return !run.arrivedAt && yards <= std::max(run.arriveYards, POINT_YARDS);
 }
 
-// Whether this tick first finds the bot at its node's point (the trace point_reached), once per order
+// A new aim is a new walk: its arrival, its distances and its point are taken anew
+inline void NewAim(QuestOrderRun& run)
+{
+    run.arrivedAt = 0;
+    run.pointAt = 0;
+    run.closerAt = 0;
+    run.bestYards = 0.0f;
+}
+
+// Whether this tick first finds the bot at its node's point (the trace point_reached), once per aim
 inline bool PointNow(QuestOrderRun const& run, float yards)
 {
-    return run.arrivedAt && !run.pointAt && run.order.word == QuestOrderWord::Field && run.order.node && !run.aimNpc &&
-           yards <= POINT_YARDS;
+    return run.arrivedAt && !run.pointAt && HasPoint(run) && yards <= POINT_YARDS;
 }
 
 // QS25a (QS.23): one rule for the aim, arrived or not: a target the order takes in sight first; none, to the aim (a
@@ -167,6 +191,22 @@ bool CountAgain(std::span<QuestOrderOpen const> open, Worked const& worked, Gone
                                return need.left > 0 && gone(need.quest);
                            return worked(need.quest);
                        });
+}
+
+// Questing-3 QT29 (QT.15): the quests the order worked at its last count (an objective open: no hand-in, no take) that
+// are ready now (ready(quest): complete, or handed in), each once, ascending. NoteOrderCredits asks before it counts
+// the log again and that count drops a ready quest's objectives, so a quest is named at one tick only: its QuestReady
+// row and the plan asked for it come once
+template <typename Ready>
+std::vector<std::uint32_t> TurnedReady(std::span<QuestOrderOpen const> open, Ready const& ready)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderOpen const& need : open)
+        if (need.objective != QuestFields::HAND_IN && need.objective != QuestFields::TAKE && ready(need.quest))
+            quests.push_back(need.quest);
+    std::sort(quests.begin(), quests.end());
+    quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
+    return quests;
 }
 
 inline std::uint32_t MinutesMs(float minutes)
@@ -255,7 +295,9 @@ inline bool Detour(float botX, float botY, float x, float y, float placeX, float
 // Questing-2 QS25a (QS.16, QS.23): whether a target is one of the order's place, on its map. On an order at a node: a
 // spawn the node holds (one the dataset does not hold, an event's or one held out, is not, however near), or a target
 // without a spawn (summoned) within the reach of the node's point. On an order at no node (a way, a test order at a
-// point) or without a dataset: any target within the reach of the point. Straight yards in the plane
+// point) or without a dataset: any target within the reach of the point. Straight yards in the plane. Questing-3
+// QT29: it aims the orders at NPCs and takes the targets of a walk and of a way; an arrived field order's targets are
+// not asked of it (OnOrder)
 inline bool AtPlace(QuestOrder const& order, NodeView const& view, FieldKind kind, std::uint32_t spawn,
                     std::uint32_t mapId, float x, float y)
 {
@@ -266,14 +308,30 @@ inline bool AtPlace(QuestOrder const& order, NodeView const& view, FieldKind kin
     return std::hypot(x - order.x, y - order.y) <= view.reachYards;
 }
 
-// WQ20: whether the order takes a target: one of its place (AtPlace), or, while the bot walks to the place, one on
-// the way within the allowance (on the order's map); after the arrival only the place's rule. The executor's target
-// choice (ValidTarget, the seeks) asks it too, so a nearer target off the way is not the one held
+// WQ20, questing-3 QT29 (QT.12): whether the order takes a target, on its map. A field order that has arrived takes
+// every one, whichever node holds it (Pick counts the walk, so a far one loses to a near one). Before the arrival, and
+// on a way or an order at NPCs at any time: one of its place (AtPlace), or, while the bot walks to the place, one on
+// the way within the allowance. The executor's target choice (ValidTarget, the seeks) asks it too, so a nearer target
+// off the way is not the one held
 inline bool OnOrder(QuestOrder const& order, NodeView const& view, PickAsk const& ask, FieldKind kind,
                     std::uint32_t spawn, std::uint32_t mapId, float x, float y)
 {
+    if (mapId != order.mapId)
+        return false;
+    if (order.word == QuestOrderWord::Field && !ask.onWay)
+        return true;
     return AtPlace(order, view, kind, spawn, mapId, x, y) ||
-           (ask.onWay && mapId == order.mapId && Detour(ask.x, ask.y, x, y, order.x, order.y, order.allowanceYards));
+           (ask.onWay && Detour(ask.x, ask.y, x, y, order.x, order.y, order.allowanceYards));
+}
+
+// Questing-3 QT29: whether a target is one only an arrived field order takes: on its map and not of its place
+// (AtPlace). The executor writes one decision row per such target it holds (`off_node`): the night's list of how far
+// from the order's node the bots work
+inline bool OffPlace(QuestOrder const& order, NodeView const& view, PickAsk const& ask, FieldKind kind,
+                     std::uint32_t spawn, std::uint32_t mapId, float x, float y)
+{
+    return order.word == QuestOrderWord::Field && !ask.onWay && mapId == order.mapId &&
+           !AtPlace(order, view, kind, spawn, mapId, x, y);
 }
 
 // questing WQ33: a held target whose stand point or walk is refused (its pass-over `walk`: no stand point the mesh
@@ -311,6 +369,70 @@ inline bool RefuseNeed(std::span<QuestOrderOpen> open, std::size_t need)
         if (at != need && open[at].quest == open[need].quest && StandClosed(open[at].refusals))
             return false;
     return true;
+}
+
+// Questing-3 QT32 (QT.20): an open explore need of an order at its area trigger, the trigger's map and centre. The
+// executor lists the needs whose quest has not explored yet (the log slot does not carry the flag)
+struct TriggerSpot
+{
+    std::uint32_t need{0};  // into QuestOrderRun::open
+    std::uint32_t trigger{0};
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+};
+
+// Whether a field order works the explore need at this trigger: on the order's map within the reach of its point (as
+// a summoned target is the order's, AtPlace), the need open and not closed
+inline bool WorksTrigger(TriggerSpot const& spot, std::span<QuestOrderOpen const> open, QuestOrder const& order,
+                         float reachYards)
+{
+    if (order.word != QuestOrderWord::Field || spot.need >= open.size() || !open[spot.need].left ||
+        StandClosed(open[spot.need].refusals) || spot.mapId != order.mapId)
+        return false;
+    float const dx = spot.x - order.x;
+    float const dy = spot.y - order.y;
+    return dx * dx + dy * dy <= reachYards * reachYards;
+}
+
+// The explore need an arrived field order walks into, when its look found nothing to take (DoOrder: after the look,
+// before the empty report): the one it works (worked: its index into open, or open.size()), else the nearest to the
+// bot. An explore need has no source, so no look finds it (the order seeks none for it): before QT32 an order never
+// entered a trigger, and an order of explore needs alone waited at its point and ended dry
+inline std::optional<std::size_t> PickTrigger(std::span<TriggerSpot const> spots, QuestOrderRun const& run,
+                                              float reachYards, std::size_t worked, float botX, float botY)
+{
+    if (!run.arrivedAt)
+        return std::nullopt;
+    std::optional<std::size_t> best;
+    float bestSq = 0.0f;
+    for (std::size_t at = 0; at < spots.size(); ++at)
+    {
+        TriggerSpot const& spot = spots[at];
+        if (!WorksTrigger(spot, run.open, run.order, reachYards))
+            continue;
+        if (spot.need == worked)
+            return at;
+        float const dx = spot.x - botX;
+        float const dy = spot.y - botY;
+        float const sq = dx * dx + dy * dy;
+        if (!best || sq < bestSq)
+        {
+            best = at;
+            bestSq = sq;
+        }
+    }
+    return best;
+}
+
+// A trigger entered and sent whose quest stayed unexplored (QuestExec::ExploreAct::Tried) closes its need for the
+// order, which goes on with its other needs; no quest is given up for it (the one-quest executor tries its next
+// place). The walk's stalls count as a target's do (StandRefused). A closed need is worked no more, so the walk's
+// finds stop and every order still ends (End)
+inline void CloseNeed(std::span<QuestOrderOpen> open, std::size_t need)
+{
+    if (need < open.size())
+        open[need].refusals = STAND_REFUSALS;
 }
 
 // Whether a candidate is one the order takes: its need open and not closed (WQ33), not left by awareness (QS16a), of
@@ -418,17 +540,101 @@ inline bool HandInOpen(QuestOrder const& order, std::span<QuestOrderOpen const> 
 // An order at NPCs (word hand_in; questing WQ18b part 3): its planned stay is its hand-ins' and takes' seconds, too
 // short for the walk between two NPCs of a hub and shorter than the look time. Both its bounds last the look time
 // longer, so at the NPC the look's verdict (no_ender, dry) comes before the clock's, and an NPC that gives nothing
-// ends the order by a word that bounds its return (a failure row, a closed cell)
+// ends the order by a word that bounds its return (a failure row: the quest's second give-up ends its need)
 inline std::uint32_t NpcSlackMs(QuestOrder const& order) { return order.word == QuestOrderWord::HandIn ? LOOK_MS : 0; }
+
+// The quiet of an arrived order: since the arrival or the last find, the later of them. Questing-3 QT10: an order at a
+// node's point counts from the point or a find since the arrival instead, the later of them, and has no quiet before
+// either: a long way from the arrival to the point (a cave, a keep) is no empty place. A point never reached ends at
+// the stay (End)
+inline std::uint32_t QuietMs(QuestOrderRun const& run, std::uint32_t now)
+{
+    if (HasPoint(run))
+    {
+        bool const found = run.lastFound && Later(run.lastFound, run.arrivedAt) == run.lastFound;
+        std::uint32_t const since = Later(run.pointAt, found ? run.lastFound : 0);
+        return since ? now - since : 0;
+    }
+    std::uint32_t const atPlace = now - run.arrivedAt;
+    return run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
+}
+
+// Questing-2 QS16a: awareness left a candidate since the quiet began, so the place is not empty: it holds targets
+// the bot does not take
+inline bool LeftInQuiet(QuestOrderRun const& run, std::uint32_t now)
+{
+    return run.lastLeft && now - run.lastLeft <= QuietMs(run, now);
+}
+
+// Questing-3 QT30 (QT.12, QT.19): an arrived field order whose look found no target of an open need reports its
+// node as seen empty, and the planner is asked at once (Planner::NodeSeenEmpty) instead of after the look time.
+// EmptyHolds: the node was reported and nothing was found since (a candidate taken, a credit, a take, a hand-in:
+// lastFound), so it is not reported again; one report per emptiness
+inline bool EmptyHolds(QuestOrderRun const& run)
+{
+    return run.emptyAt && Later(run.lastFound, run.emptyAt) == run.emptyAt;
+}
+
+// Whether a look that found nothing saw the node empty (yards: the bot's distance to its aim; busy: it fights or has
+// loot to take). Only a look that covers the node says so: the bot stands at the node's point, where it sees the
+// node's reach (the arrival is 50 yd beyond the reach, farther than a look sees). And only when nothing else explains
+// the look: an order that seeks nothing (explore needs), one aimed at an NPC, one at no node and a way are never
+// empty, a candidate awareness left since the quiet began is a target (the look time's end names it danger), and a
+// bot that fights or loots has not looked around yet
+inline bool SeesEmpty(QuestOrderRun const& run, float yards, std::uint32_t now, bool busy)
+{
+    QuestOrder const& order = run.order;
+    if (order.word != QuestOrderWord::Field || !order.node || run.aimNpc || run.seeks.empty())
+        return false;
+    if (!run.pointAt || yards > POINT_YARDS || busy || EmptyHolds(run))
+        return false;
+    return !LeftInQuiet(run, now);
+}
+
+// The report: a new emptiness, which no wait is paid for yet
+inline void ReportEmpty(QuestOrderRun& run, std::uint32_t now)
+{
+    run.emptyAt = Stamp(now);
+    run.paidSince = 0;
+    run.paidMs = 0;
+}
+
+// QT30: the plan taken after the report begins with this very order (GoalApply::KeptMinutes), so the planner chose
+// the wait for its respawns over every other stop, for the time it priced the stay at. The wait begins once per
+// emptiness: a later plan with the same first stop does not start it anew, and a find ended the emptiness and with it
+// the wait. An unpriced stay (0 minutes) begins none: the look time bounds it. True: the wait began now
+inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMinutes)
+{
+    if (!EmptyHolds(run) || run.paidSince || !(pricedMinutes > 0.0f))
+        return false;
+    run.paidSince = Stamp(now);
+    run.paidMs = MinutesMs(pricedMinutes);
+    return true;
+}
+
+inline bool PaidWait(QuestOrderRun const& run) { return run.paidSince && EmptyHolds(run); }
+
+// The end of a quiet that lasted its bound: no_ender while an expected hand-in is open (WQ19b), else danger when a
+// candidate was left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it
+// leaves; one taken is a find and starts the quiet again), else dry
+inline QuestOrderEnd QuietEnd(QuestOrderRun const& run, std::uint32_t now)
+{
+    if (HandInOpen(run.order, run.open))
+        return QuestOrderEnd::NoEnder;
+    return LeftInQuiet(run, now) ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
+}
 
 // A newer order first; then the plan's end (done: an order that expects needs and has none open; arrived: a way at its
 // place once it holds no target, WQ20b); then the stay (from the arrival; without one, twice the planned walk plus the
 // stay from the start, the last count of the log or (WQ43, L4) the last new best distance to the aim, NoteCloser: a bot
 // that earns on the way or still closes on its aim is working, not stuck; the counts are finite and each new best is
-// CLOSER_YARDS nearer, so every order ends, one bound after it last counted or came nearer); then the look time
-// without a find at the place: no_ender while an expected hand-in is open (WQ19b), else danger when a candidate was
-// left by awareness since the quiet began (questing-2 QS16a: every target the place showed was one it leaves; one
-// taken is a find and starts the quiet again), else dry
+// CLOSER_YARDS nearer, so every order ends, one bound after it last counted or came nearer); then the quiet at the
+// place (QuietEnd). A wait the planner paid for (questing-3 QT30, BeginPaidWait) is quiet for its priced time, which
+// may be longer or shorter than the look time, and ends dry then: the one wait whose dry end says the place does not
+// give what the plan priced. Every other quiet ends after the look time, the bound for an order no plan answered. The
+// stay stands before both, and ends a wait that still holds as the wait's own end does (QuietEnd), not `time`: a price
+// may reach the whole stay and the wait begins after the arrival, and only that end writes the dry memory that keeps
+// the price from sending the bot back for ever (QT30 review). A stay that ends with a target or after a find is `time`
 inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t now, bool finding)
 {
     if (run.replaced)
@@ -457,15 +663,39 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     bool const atNpc = order.word == QuestOrderWord::HandIn;
     std::uint32_t const stayed = atNpc && run.lastCount ? std::min(atPlace, now - run.lastCount) : atPlace;
     if (stayed >= MinutesMs(order.minutes) + NpcSlackMs(order))
-        return QuestOrderEnd::Time;
-    std::uint32_t const quiet = run.lastFound ? std::min(atPlace, now - run.lastFound) : atPlace;
-    if (!finding && quiet >= LOOK_MS)
-    {
-        if (HandInOpen(order, run.open))
-            return QuestOrderEnd::NoEnder;
-        return run.lastLeft && now - run.lastLeft <= quiet ? QuestOrderEnd::Danger : QuestOrderEnd::Dry;
-    }
-    return std::nullopt;
+        return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
+    if (finding)
+        return std::nullopt;
+    if (PaidWait(run))
+        return now - run.paidSince >= run.paidMs ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
+    return QuietMs(run, now) >= LOOK_MS ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
+}
+
+// Questing-3 QT29 (QT.15): whether a field order is working, asked each time a plan is taken: it holds a target, or
+// found one (a candidate it may take, a credit) within the look time. A route planned for another reason than a quest
+// turned complete does not end such an order (GoalApply::RefreshRoute); its own ends (End) bound how long the route
+// waits
+inline bool Working(QuestOrderRun const& run, std::uint32_t now, bool holds)
+{
+    if (run.order.word != QuestOrderWord::Field)
+        return false;
+    return holds || (run.lastFound && now - run.lastFound < LOOK_MS);
+}
+
+// Questing-3 QT29 (QT.12, QT.15): who chooses the bot's next fight. At its place a field order does, alone, where it
+// takes targets (its map): its looks cover every open need of the bot's log (Pick), so grind picks nothing for that
+// bot (GrindTargetValue). The engine ranks grind's attack above the executor: a bot whose grind found a fight after
+// each kill gave the executor no tick, so no credit was noted, no plan asked at a completion and no end reached. At
+// its place: arrived, or within the arrival's yards of its aim (yards: the bot's distance to the aim, as DoOrder
+// measures it), where the executor's next tick marks the arrival; grind is asked first, so the rule cannot wait for
+// that mark (an order begun among grind's kinds would never get it). What attacks the bot is fought as before. On the
+// walk to the place, on a way and at NPCs the order takes only what its place and the way's allowance give, and grind
+// keeps its own reach rule (WQ20). The choice goes back to grind with the order: at each of its ends (End: at the
+// latest its stay after the arrival), at a new aim away from the bot (the arrival is forgotten) and on another map
+inline bool ChoosesFights(QuestOrderRun const& run, std::uint32_t mapId, float yards)
+{
+    return run.order.word == QuestOrderWord::Field && mapId == run.order.mapId &&
+           (run.arrivedAt != 0 || ArrivesNow(run, yards));
 }
 
 // The status end of an order's end: done finishes; time, dry and danger (QS16a) end by the clock; a way arrives; a
@@ -876,15 +1106,18 @@ inline std::uint32_t QuestsCredited(std::span<QuestOrderMark const> marks)
 }
 
 // The QuestOrder row's amount: place credits, way credits and minutes (12 bits each, capped) and the place's cell
-// (10 bits a coordinate, two's complement); never negative
+// (10 bits a coordinate, two's complement), then (questing-3 QT13) the plans' bits (ORDER_KEPT_FIRST,
+// ORDER_KEPT_WORKING, ORDER_ROUTE_REPLACED) at bit 56; never negative
 inline std::int64_t RowAmount(std::uint32_t placeCredits, std::uint32_t wayCredits, std::uint32_t minutes,
-                              std::uint64_t cell)
+                              std::uint64_t cell, std::uint8_t plans = 0)
 {
     auto const count = [](std::uint32_t n) { return static_cast<std::uint64_t>(std::min(n, ROW_COUNT_MAX)); };
     auto const coordinate = [](std::int32_t c)
     { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(c)) & ROW_CELL_MASK; };
+    constexpr std::uint64_t PLAN_BITS = ORDER_KEPT_FIRST | ORDER_KEPT_WORKING | ORDER_ROUTE_REPLACED;
     return static_cast<std::int64_t>(count(placeCredits) | count(wayCredits) << 12 | count(minutes) << 24 |
-                                     coordinate(FieldCellXOf(cell)) << 36 | coordinate(FieldCellYOf(cell)) << 46);
+                                     coordinate(FieldCellXOf(cell)) << 36 | coordinate(FieldCellYOf(cell)) << 46 |
+                                     (plans & PLAN_BITS) << 56);
 }
 
 // WQ38: the QuestStall row's amount: the stall sum's whole minutes (12 bits, capped) and the order's cell (10 bits a

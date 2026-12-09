@@ -36,6 +36,7 @@ void ObserveTravelProgress(BotTravel& block, Player& bot, HeldTrip& travel, uint
     facts.external = external;
     facts.canMove = canMove;
     facts.loot = block.HasLootInteraction();
+    facts.giver = travel.aside;
     facts.stepped = travel.stepped;
     facts.carried = bot.IsInFlight();
     facts.hasLeg = leg != nullptr;

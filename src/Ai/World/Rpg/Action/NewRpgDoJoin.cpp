@@ -1,0 +1,136 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "NewRpgDoJoin.h"
+
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "AssemblyMgr.h"
+#include "AssemblyRules.h"
+#include "GameTime.h"
+#include "Group.h"
+#include "GroupPurposeMgr.h"
+#include "NewRpgInfo.h"
+#include "NewRpgStatusEnd.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "TestConstraints.h"
+#include "TravelMgr.h"
+
+namespace
+{
+uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+// The step's offer is still in the bot's inbox: its takers are not seated yet
+bool StillOffered(Player* bot, NewRpgInfo::DoJoin const& data)
+{
+    std::shared_ptr<AssemblyMgr::Inbox const> const inbox = AssemblyMgr::Instance().CurrentInbox();
+    auto const it = inbox->byBot.find(bot->GetGUID().GetCounter());
+    if (it == inbox->byBot.end())
+        return false;
+    for (AssemblyMgr::OfferNote const& note : it->second)
+        if (note.asker == data.asker && note.serial == data.serial)
+            return true;
+    return false;
+}
+}  // namespace
+
+bool NewRpgDoJoinAction::Execute(Event /*event*/)
+{
+    auto* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    if (!data)
+        return false;
+
+    // The asker's purpose, read by the asker: a groupless asker's too, and a member's whose group the purpose's end
+    // is still releasing (EndPurpose publishes before Release's leave packets), so a done purpose is not a leave
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    auto const found = view->byAsker.find(data->asker);
+    GroupPurposeMgr::ViewEntry const* const purpose = found != view->byAsker.end() ? &found->second : nullptr;
+    if (data->joined && !purpose)
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
+        return true;
+    }
+
+    // The world thread seats the takers and joins them in the same pass that withdraws the step's offers, before it
+    // publishes the inbox: a bot that sees its offer gone and is in no group of the asker was passed over
+    Group const* const group = bot->GetGroup();
+    bool const asker = data->asker == bot->GetGUID().GetCounter();
+    if (asker || (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker))))
+    {
+        if (!purpose || (!asker && purpose->group != group->GetGUID().GetCounter()))
+        {
+            RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
+            return true;
+        }
+        if (!data->joined)
+        {
+            data->joined = true;
+            data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
+        }
+        if (purpose->state == GroupPurposeRules::State::Ready)
+        {
+            // A purpose that goes on at Ready (not a meet): the party stands there, the goal is done
+            RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
+            return true;
+        }
+        if (asker && purpose->state == GroupPurposeRules::State::Assembling &&
+            purpose->step == static_cast<uint8>(AssemblyRules::Step::City))
+        {
+            // The step city (WS12e): the asker walks to the capital. A goal started without one ends, so the planner
+            // starts it again with it
+            if (!data->city)
+            {
+                RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "city"});
+                return true;
+            }
+            return Gather(*data, data->city->GetMapId(), data->city->GetPositionX(), data->city->GetPositionY(),
+                          data->city->GetPositionZ());
+        }
+        if (purpose->state != GroupPurposeRules::State::Gathering)
+            return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
+        return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);
+    }
+    if (data->joined)
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "left"});
+        return true;
+    }
+    if (!StillOffered(bot, *data))
+    {
+        // The asker's choice, not the bot's failure: an end from outside the goal, not judged
+        RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, {.word = "passed_over"});
+        return true;
+    }
+    return true;  // the step has not ended yet
+}
+
+bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z)
+{
+    // Within the meeting radius the bot waits; the world thread sees who stands there (AssemblyMgr's look)
+    if (bot->GetMapId() == map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
+        return true;
+
+    // The way there, a trip like any other: refused or given up (death included), the bot cannot come. A test's
+    // nomeet refuses it before the walk
+    bool const refused = TestConstraints::MeetRefused(botAI->testConstraints) ||
+                         GoTo(WorldPosition(map, x, y, z), MEET_REACH_YARDS) == ::GoTo::Answer::Failed;
+    if (!refused)
+        return true;
+
+    AssemblyMgr::Instance().PushCannotCome(data.asker, bot->GetGUID().GetCounter());
+    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "cannot_come"});
+    return true;
+}
+
+bool NewRpgDoJoinAction::PastDeadline(PlayerbotAI* botAI)
+{
+    auto const* const data = std::get_if<NewRpgInfo::DoJoin>(&botAI->rpgInfo.data);
+    return data && Now() > data->deadline;
+}

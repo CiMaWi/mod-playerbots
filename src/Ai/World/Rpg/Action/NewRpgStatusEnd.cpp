@@ -49,7 +49,8 @@ static_assert(uint32(RPG_IDLE) == StatusEnd::STATUS_IDLE && uint32(RPG_GO_GRIND)
                   uint32(RPG_OUTDOOR_PVP) == StatusEnd::STATUS_OUTDOOR_PVP &&
                   uint32(RPG_DO_GATHER) == StatusEnd::STATUS_DO_GATHER &&
                   uint32(RPG_TRAVEL) == StatusEnd::STATUS_TRAVEL && uint32(RPG_ERRANDS) == StatusEnd::STATUS_ERRANDS &&
-                  uint32(RPG_DO_FISH) == StatusEnd::STATUS_DO_FISH && uint32(RPG_STATUS_END) == StatusEnd::STATUS_COUNT,
+                  uint32(RPG_DO_FISH) == StatusEnd::STATUS_DO_FISH &&
+                  uint32(RPG_DO_JOIN) == StatusEnd::STATUS_DO_JOIN && uint32(RPG_STATUS_END) == StatusEnd::STATUS_COUNT,
               "StatusEndRules.h's status numbers follow NewRpgStatus");
 
 // The status core's way into NewRpgInfo and BotTravel (their friend): only the core replaces a status and begins or
@@ -81,7 +82,7 @@ struct RpgStatusCore
         else if (std::holds_alternative<NewRpgInfo::Idle>(info.data))
         {
             botAI->rpgMemos.questGiver.Clear();
-            botAI->rpgMemos.ignoredQuestGivers.clear();
+            botAI->rpgMemos.skippedQuestGivers.clear();
         }
     }
 };
@@ -200,9 +201,9 @@ void Change(PlayerbotAI* botAI, NewRpgInfo::RpgData next, Outcome outcome, Statu
         quest && Pursuit::WritesFailure(quest->order.has_value(), outcome, word))
         QuestGiveUp::Noted(botAI, *quest, word);
     // An order's one QuestOrder row, whatever ended it (questing WQ19a); its own end goes on to the route it belongs
-    // to (WQ18b: the route's next order follows; an end that says the place gave nothing or was not reached closes
-    // its cell). Any other end goes there too (part 3): a failed walk closes the cell, a take-over gives the order
-    // again
+    // to (WQ18b: the route's next order follows; an end that says the place gave nothing or was not reached remembers
+    // its node, QT25). Any other end goes there too (part 3): a failed walk remembers the node, a take-over gives the
+    // order again
     if (auto const* quest = std::get_if<NewRpgInfo::DoQuest>(&info.data); quest && quest->order)
     {
         bool const reached = quest->order->arrivedAt != 0;

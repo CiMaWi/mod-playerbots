@@ -111,9 +111,15 @@ constexpr Set SLOWPLAN = Set{1} << 35;
 // the bot's errand plan gets no auctioneer stop: no stock, wanted-line or banked-stock offer, so a held bot of another
 // plan's case takes no auction detour (auction house 2, AH20)
 constexpr Set NOAUCTION = Set{1} << 36;
+// the bot takes every assembly offer it may take: the planner makes each a forced Join option (groups and guilds
+// WS12c; GoalBuilder::AddOffers), as no provider prices joining yet
+constexpr Set JOINS = Set{1} << 37;
+// the bot's way to its party's meeting place is refused, as a trip with no way would be: DO_JOIN answers cannot_come
+// (groups and guilds WS12d; NewRpgDoJoinAction), so its slot is sought again
+constexpr Set NOMEET = Set{1} << 38;
 // the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
 // off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
-constexpr Set LEAVEHOLD = Set{1} << 37;
+constexpr Set LEAVEHOLD = Set{1} << 39;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -190,6 +196,10 @@ constexpr Row ROWS[] = {
     {"slowplan", Kind::Other, SLOWPLAN, "planner job (PlannerService SubmitGoals): its worker waits 40 s before it"},
     {"noauction", Kind::Other, NOAUCTION,
      "errand start: no auctioneer stop in the plan (an ordered auction visit stays)"},
+    {"joins", Kind::Other, JOINS,
+     "planner situation (PlannerService SituationOf): every offer the bot may take is a forced Join option"},
+    {"nomeet", Kind::Other, NOMEET,
+     "join wait (NewRpgDoJoinAction): the way to the party's meeting place is refused, the bot cannot come"},
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
@@ -398,6 +408,10 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
 // slowplan, read where the bot's planner job is submitted (PlannerService.cpp SubmitGoals; nothing to apply or undo)
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
+// joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)
+inline bool JoinsForced(Set set) { return (set & JOINS) != 0; }
+// nomeet, read where a member would walk to its party's meeting place (NewRpgDoJoin.cpp; nothing to apply or undo)
+inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 // passive, read by PlayerbotAI::DoNextAction before the engine's call (nothing to apply or undo): no combat, non-combat
 // or dead engine runs an action, so a test's patients and pullers stand while a script drives their health and threat
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
@@ -496,6 +510,11 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
+    {
+        pending.rememberNode = incoming.rememberNode;
+        pending.remember = std::move(incoming.remember);
+    }
     pending.postedMs = incoming.postedMs;
 }
 }  // namespace TestConstraints

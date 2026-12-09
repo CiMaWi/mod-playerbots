@@ -121,10 +121,25 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // an order expects is open for the bot now (GoalApply::AdvanceRoute's `open`), over one count of the bot's log.
 // StartRouteOrder: DoQuest in order mode on the route's order, its Status row's word `word`; false while the quest
 // index builds or for an order of another map. MarkOrderReplaced: the executor's running order, when it is this one,
-// ends as replaced at its next tick (true) or goes on (false)
+// ends as replaced at its next tick (true) or goes on (false). OrderWorking (questing-3 QT29): whether the executor
+// runs this order as a working field order (QuestFieldExec::Working). OrderArrived (QT37): none when the executor does
+// not run this order, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
+// with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
+// empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
+// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as a
+// working field order its first stop waits behind; when the executor runs it, one `kept_first` or `kept_working`
+// decision row per order and way, and the way goes into the order's QuestOrder row (ORDER_KEPT_*). MarkOrderNeeds
+// (questing-3 QT46): the executor's running order, when it is this one, takes this one's needs, with their takes
+// open; its start and progress stay. A new take aims the order again at once (the arrival is taken anew only where
+// the aim moves); any other new need is aimed at by the next count of the log
 std::function<bool(Planner::QuestOrderNeed const&)> OrderNeedOpen(PlayerbotAI* botAI, Player* bot);
 bool StartRouteOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder const& order, char const* word);
 void MarkOrderReplaced(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool replaced);
+bool OrderWorking(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+std::optional<bool> OrderArrived(PlayerbotAI* botAI, Planner::QuestOrder const& order);
+void MarkOrderWaits(PlayerbotAI* botAI, Planner::QuestOrder const& order, float pricedMinutes);
+void MarkOrderKept(PlayerbotAI* botAI, Planner::QuestOrder const& order, bool working);
+void MarkOrderNeeds(PlayerbotAI* botAI, Planner::QuestOrder const& order);
 // questing WQ18b part 4: whether a ready quest's ender stands elsewhere in the order's field than where the bot stands
 // (QuestFieldExec::EnderElsewhere over the quest index's enders): the test a no_ender end is named by
 std::function<bool(uint32)> OrderEnderElsewhere(Player* bot, Planner::QuestOrder const& order);
@@ -158,8 +173,9 @@ void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
 // A walk's region search (NewRpgGoTo.cpp; pathing PA.40): PathGenerator::CalculateRegionPath from `from` to the
 // region round the target (NavMeshSnap::RegionOf, the ring by `draw`), read by StandRules::AfterRegion's ladder: the
 // whole region with the occupants (wide; also for a ring's end off the target's floor, the cheaper end kept), then
-// without them (alone). way: the search's answer as the walk's judge reads
-// it (its end the last point); end: the way's end on Take; bot's map thread
+// without them (alone; the blind ends stay: pathing PA161, StandRules::AskInSight's ends out of the target's sight,
+// kept free at BLIND_APART_YARDS). way: the search's answer as the walk's judge reads it (its end the last point); end:
+// the way's end on Take; bot's map thread
 struct RegionEnd
 {
     StandRules::RegionStep step{StandRules::RegionStep::Unreachable};
@@ -174,7 +190,8 @@ struct RegionEnd
     TravelWalk::StepAnswer way;
 };
 RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
-                    std::vector<std::array<float, 3>> const& occupants, float draw);
+                    std::vector<std::array<float, 3>> const& occupants, float draw,
+                    std::vector<std::array<float, 3>> const& blind = {});
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none

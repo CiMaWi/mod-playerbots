@@ -53,6 +53,8 @@ struct Order
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
+    std::uint32_t rememberNode{0};
+    std::string remember;
 };
 
 enum class Status
@@ -385,6 +387,16 @@ bool RowWorks(Row const& row)
         return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
                !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
                !EndsStatus(0, GHOSTSTALL);
+    // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "joins")
+        return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
+               !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
+    // Only nomeet refuses the way to the party's meeting place (groups and guilds WS12d); nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "nomeet")
+        return untouched && MeetRefused(NOMEET) && MeetRefused(HOLD | NOMEET) && !MeetRefused(0) &&
+               !MeetRefused(STATES & ~NOMEET) && !MeetRefused(HOLD) && (NOMEET & HOLD) == 0 && !EndsStatus(0, NOMEET);
     // Only slowplan makes the bot's planner jobs late (planner-pool); nothing on the bot changes, the hold never sets
     // it, and it ends no status
     if (name == "slowplan")
@@ -471,7 +483,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, leavehold",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -652,6 +664,17 @@ void TestMerge()
     bits.Post(Aboard(20808));
     bits.Update();
     Check(bits.set == (HEARTH | NOFIGHT) && bits.aboard == 20808, "merge: constraints and aboard in one take");
+    // Questing-3 QT25b: `route remember` after a release in one take; the order applies it after the release
+    ModelBot remembering;
+    remembering.Post(Off(HOLD));
+    Order memory;
+    memory.rememberNode = 11990;
+    memory.remember = "dry";
+    remembering.Post(std::move(memory));
+    remembering.Post(On(NOFIGHT));
+    Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
+              remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
+          "merge: a release, a memory and a later constraint stay one order");
 }
 
 void TestTakeAtNextUpdate()

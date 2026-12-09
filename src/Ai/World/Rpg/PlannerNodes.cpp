@@ -87,8 +87,8 @@ void FinishNodeTargets()
     if (!nodes)
         return;
     TravelGraph const& graph = TravelGraph::Instance();
-    std::string const refusal =
-        nodes->Refusal(graph.NodeCount(), [&graph](uint32 id) { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    std::string const refusal = nodes->Refusal(graph.NodeCount(), graph.RoundName(), [&graph](uint32 id)
+                                               { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     NodeTargetBuildRow const& build = nodes->BuildRow();
     if (!refusal.empty())
     {

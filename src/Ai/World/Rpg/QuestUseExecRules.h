@@ -103,7 +103,8 @@ enum class Refusal : std::uint8_t
     Retry,
     PassOver,
     GiveUp,
-    Repoint  // QS29: another stand point at the object (AfterUseRefusal only)
+    Repoint,  // QS29: another stand point at the object (AfterUseRefusal only)
+    Wait      // questing-3 QT9: the item's cooldown is waited out at the target; counts no try
 };
 
 // One row per cause, in ItemUse::Cause order (CAUSE_WORDS)
@@ -116,7 +117,7 @@ constexpr std::array<Refusal, ItemUse::CAUSE_COUNT> REFUSALS = {{
     Refusal::GiveUp,    // skill
     Refusal::GiveUp,    // class
     Refusal::GiveUp,    // cant_use
-    Refusal::Retry,     // not_ready: a cooldown
+    Refusal::Wait,      // not_ready: a cooldown
     Refusal::Retry,     // potion
     Refusal::GiveUp,    // no_charges
     Refusal::Retry,     // busy: a cast, the global cooldown

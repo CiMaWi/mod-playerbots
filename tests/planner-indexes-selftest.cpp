@@ -5,7 +5,8 @@
  */
 
 // Offline proof of the planner indexes and the crowding book (travel plan WT12b): zones, services and their nearest
-// lookups against a brute-force scan, hubs, determinism, publication under threads, the memory estimate.
+// lookups against a brute-force scan, hubs, determinism, publication under threads, the memory estimate; the who
+// snapshot (WS11b): its zone listing, the guid find, a guid listed once, a held snapshot unchanged by a later publish.
 // Build (Git Bash, module root): clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg
 // tests/planner-indexes-selftest.cpp
 
@@ -317,6 +318,71 @@ void Crowding()
           "4 readers x 2000 publishes: no torn or null read (" + std::to_string(reads.load()) + " reads)");
 }
 
+WhoEntry Bot(std::uint32_t guid, std::uint32_t zoneId, std::uint8_t level)
+{
+    WhoEntry entry;
+    entry.guid = guid;
+    entry.zoneId = zoneId;
+    entry.mapId = MAP_A;
+    entry.level = level;
+    entry.classId = 1;
+    return entry;
+}
+
+// Every guid listed in a zone resolves to an entry of that zone, and every entry is listed once
+bool WhoWhole(WhoSnapshot const& who)
+{
+    std::size_t listed = 0;
+    for (auto const& [zoneId, indexes] : who.byZone)
+        for (std::uint32_t const index : indexes)
+        {
+            WhoEntry const* found = index < who.entries.size() ? who.Find(who.entries[index].guid) : nullptr;
+            if (!found || found != &who.entries[index] || found->zoneId != zoneId)
+                return false;
+            ++listed;
+        }
+    return listed == who.entries.size() && who.byGuid.size() == who.entries.size();
+}
+
+void Who()
+{
+    WhoBook book;
+    Check(!book.Current(), "who: an empty book reads null");
+    auto first = std::make_shared<WhoSnapshot>();
+    first->Add(Bot(7, ZONE_TOWN, 20));
+    first->Add(Bot(3, ZONE_TOWN, 21));
+    first->Add(Bot(9, ZONE_FIELDS, 30));
+    WhoEntry again = Bot(7, ZONE_FIELDS, 60);
+    first->Add(again);
+    first->sequence = 1;
+    Check(first->entries.size() == 3 && first->InZone(ZONE_TOWN).size() == 2 && first->InZone(ZONE_FIELDS).size() == 1,
+          "who: the zone listing; a guid already listed is not added again");
+    Check(first->Find(7) && first->Find(7)->level == 20 && first->Find(7)->zoneId == ZONE_TOWN && first->Find(9) &&
+              first->Find(9)->level == 30 && !first->Find(4),
+          "who: the guid find");
+    Check(first->InZone(AREA_LONE).empty(), "who: a zone without bots lists none");
+    Check(WhoWhole(*first), "who: every listed guid resolves in the guid lookup");
+    book.Publish(first);
+    std::shared_ptr<WhoSnapshot const> held = book.Current();
+    auto second = std::make_shared<WhoSnapshot>();
+    second->Add(Bot(5, ZONE_FIELDS, 40));
+    second->sequence = 2;
+    book.Publish(second);
+    Check(held->sequence == 1 && held->entries.size() == 3 && held->Find(7) && !held->Find(5),
+          "who: a reader's old snapshot is unaffected by a later publish");
+    Check(book.Current()->sequence == 2 && book.Current()->Find(5) && !book.Current()->Find(7),
+          "who: the new snapshot is current");
+
+    // A large pass: the invariant over 3000 bots in 40 zones
+    auto large = std::make_shared<WhoSnapshot>();
+    for (std::uint32_t guid = 1; guid <= 3000; ++guid)
+        large->Add(Bot(guid * 7 % 3001, 1 + guid % 40, static_cast<std::uint8_t>(1 + guid % 80)));
+    std::size_t perZone = 0;
+    for (std::uint32_t zoneId = 1; zoneId <= 40; ++zoneId)
+        perZone += large->InZone(zoneId).size();
+    Check(WhoWhole(*large) && perZone == 3000, "who: 3000 bots, every one in its zone once and found by guid");
+}
+
 void Publication(GatherInput const& input)
 {
     IndexBook book;
@@ -512,6 +578,33 @@ void AddAreaTestPlaces(GatherInput& in, bool closed)
     add(-9500.0f, 2500.0f, NpcFlag::INNKEEPER);
 }
 
+// Questing-3 QT45b round 4: a new player's base standing and the sides a quest giver of a faction with reputation will
+// not serve (QuestPlace::hostileTo), on rows as Faction.dbc holds them (Darnassus, Undercity, Timbermaw Hold, Kurenai)
+void GiverSides()
+{
+    constexpr std::uint32_t HUMAN = 1u << 0;
+    constexpr std::uint32_t ORC = 1u << 1;
+    constexpr std::uint32_t WARRIOR = 1u << 0;
+    constexpr std::uint32_t ROGUE = 1u << 3;
+    constexpr std::uint32_t ALLIANCE_RACES = 1101;  // human, dwarf, night elf, gnome, draenei
+    constexpr std::uint32_t HORDE_RACES = 690;      // orc, undead, tauren, troll, blood elf
+    BaseReputation const darnassus{.raceMask = {ALLIANCE_RACES, HORDE_RACES, 0, 0}, .value = {3100, -42000, 0, 0}};
+    Check(BaseStanding(darnassus, HUMAN, WARRIOR) == 3100 && BaseStanding(darnassus, ORC, WARRIOR) == -42000,
+          "base standing: Darnassus' rows, 3100 for a human, -42000 for an orc");
+    BaseReputation const byClass{
+        .raceMask = {0, ALLIANCE_RACES, 0, 0}, .classMask = {ROGUE, 0, 0, 0}, .value = {-500, 2000, 0, 0}};
+    Check(BaseStanding(byClass, HUMAN, ROGUE) == -500 && BaseStanding(byClass, HUMAN, WARRIOR) == 2000 &&
+              BaseStanding(byClass, ORC, WARRIOR) == 0,
+          "base standing: a row by class only first, else the race's row, else 0");
+    Check(HostileSidesOf(BaseStanding(darnassus, HUMAN, WARRIOR), BaseStanding(darnassus, ORC, WARRIOR)) == 2,
+          "giver sides: a Darnassus giver is hostile to the Horde only");
+    Check(HostileSidesOf(-42000, 500) == 1, "giver sides: an Undercity giver is hostile to the Alliance only");
+    Check(HostileSidesOf(-3500, -3500) == 0 && HostileSidesOf(-1200, -42000) == 0,
+          "giver sides: a faction both sides start below neutral with (Timbermaw Hold, Kurenai) marks neither");
+    Check(HostileSidesOf(0, 0) == 0 && HostileSidesOf(0, -42000) == 2,
+          "giver sides: a neutral faction marks neither, a battleground's the side it starts hated by");
+}
+
 void AreaLocks(GatherInput const& input)
 {
     ContentLocks::LockSet locks;
@@ -550,12 +643,14 @@ int main()
     Services(idx);
     Hubs(idx, input);
     Crowding();
+    Who();
     Publication(input);
     Memory(idx);
     Guards(idx);
     Radii(idx);
     Locks(input);
     AreaLocks(input);
+    GiverSides();
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),

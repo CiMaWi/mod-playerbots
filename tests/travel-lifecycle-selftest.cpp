@@ -911,7 +911,8 @@ void CheckMountPolicy()
               std::string_view(MountRules::HowWord(MountRules::How::Loot)) == "loot" &&
               std::string_view(MountRules::HowWord(MountRules::How::Taxi)) == "taxi" &&
               std::string_view(MountRules::HowWord(MountRules::How::Fly)) == "fly" &&
-              std::string_view(MountRules::HowWord(MountRules::How::Hearth)) == "hearth",
+              std::string_view(MountRules::HowWord(MountRules::How::Hearth)) == "hearth" &&
+              std::string_view(MountRules::HowWord(MountRules::How::Portal)) == "portal",
           "Dismount(how): one word per dismount path for the trace");
 }
 
@@ -1338,7 +1339,7 @@ void CheckSuccessorAndPartialPaths()
     Check(now > WALK_BUDGET_MS && state.Reason() == Overdue::None,
           "valid chunks to one waypoint last over ninety eligible seconds without false recovery");
 
-    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Control})
+    for (Owner owner : {Owner::Combat, Owner::Loot, Owner::Giver, Owner::Control})
     {
         ++now;
         sample(owner);
@@ -1531,7 +1532,7 @@ void CheckGeometricDetoursAndBounds()
         }
     }
 
-    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot})
+    for (Owner owner : {Owner::Combat, Owner::Control, Owner::Loot, Owner::Giver})
     {
         state = {};
         now += 1000;
@@ -1775,6 +1776,11 @@ void CheckOwner()
     Check(OwnerOf(leg) == Owner::Walk, "a walk leg is the walk's");
     leg.loot = true;
     Check(OwnerOf(leg) == Owner::Loot, "an open loot interaction owns the walk");
+    OwnerFacts giver = leg;
+    giver.loot = false;
+    giver.giver = true;
+    Check(OwnerOf(giver) == Owner::Giver && std::string_view(ResumeWord(Owner::Giver)) == "giver",
+          "a giver the follower turned aside to owns the walk and pauses its clocks (QT38)");
     leg.external = true;
     Check(OwnerOf(leg) == Owner::Exempt, "a ride or a route wait owns nothing");
     leg.combat = true;

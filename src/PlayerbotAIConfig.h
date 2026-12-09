@@ -89,7 +89,9 @@ enum NewRpgStatus : int
     RPG_ERRANDS = 11,
     // A fishing trip (professions WR16b)
     RPG_DO_FISH = 12,
-    RPG_STATUS_END = 13
+    // An assembly offer taken (groups and guilds WS12c): the wait for the join and its purpose
+    RPG_DO_JOIN = 13,
+    RPG_STATUS_END = 14
 };
 
 #define MAX_SPECNO 20
@@ -103,6 +105,8 @@ struct LevelBracketConfig
 };
 
 struct AcquaintanceConfig;
+struct FriendsConfig;
+struct AssemblyConfig;
 struct ArenaOnlyConfig;
 struct ArenaRecruitConfig;
 struct ArenaTeamConfig;
@@ -423,6 +427,10 @@ public:
     PvpTestConfig& PvpTest;
     // Acquaintance: see AcquaintanceConfig.h
     AcquaintanceConfig& Acquaintance;
+    // Friends: see FriendsConfig.h
+    FriendsConfig& Friends;
+    // Assembly: see AssemblyConfig.h
+    AssemblyConfig& Assembly;
     // Playerbots.Ladder.*: the role, the pool and the matchmaker (LadderConfig.h)
     LadderConfig& Ladder;
     // MatchLog: see MatchLogConfig.h

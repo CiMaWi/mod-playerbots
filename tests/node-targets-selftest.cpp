@@ -164,17 +164,26 @@ void JoinAndMembers()
     Check(!t.Holds(12, NodeTargetKind::Floor, 4021), "an areatrigger's id is not a floor's key");
 
     // Refusals
-    Check(t.Refusal(GRAPH_NODES, KnownId).empty(), "the dataset fits its graph");
-    Check(!NodeTargets::Build(BuildRow(GRAPH_NODES + 1), rows, spawns).Refusal(GRAPH_NODES, KnownId).empty(),
+    Check(t.Refusal(GRAPH_NODES, "round", KnownId).empty(), "the dataset fits its graph");
+    Check(!NodeTargets::Build(BuildRow(GRAPH_NODES + 1), rows, spawns).Refusal(GRAPH_NODES, "", KnownId).empty(),
           "refused: the build row names another node count");
+    NodeTargetBuildRow tagged = BuildRow(GRAPH_NODES);
+    tagged.graphTag = "round";
+    NodeTargets const ofRound = NodeTargets::Build(tagged, rows, spawns);
+    Check(ofRound.Refusal(GRAPH_NODES, "round", KnownId).empty(), "the build row names the loaded graph");
+    Check(ofRound.Refusal(GRAPH_NODES, "", KnownId).empty(), "a graph without a name refuses no tag");
+    std::string const other = ofRound.Refusal(GRAPH_NODES, "another", KnownId);
+    Check(other.find("round") != std::string::npos && other.find("another") != std::string::npos,
+          "refused: the build row names another graph, the node count being the same");
     std::vector<NodeTargetRow> unknown = rows;
     unknown.push_back(Row(25, CREATURE, 12345, 5));  // an unknown node whose spawn does not even join
-    std::string const why = NodeTargets::Build(BuildRow(GRAPH_NODES), unknown, spawns).Refusal(GRAPH_NODES, KnownId);
+    std::string const why =
+        NodeTargets::Build(BuildRow(GRAPH_NODES), unknown, spawns).Refusal(GRAPH_NODES, "", KnownId);
     Check(why.find("25") != std::string::npos, "refused: a row names an unknown node id, also when it does not join");
     std::vector<NodeTargetRow> badKind = rows;
     badKind.push_back(Row(10, 7, 1, 5));
     NodeTargets const withBadKind = NodeTargets::Build(BuildRow(GRAPH_NODES), badKind, spawns);
-    Check(withBadKind.Stats().unknownKindRows == 1 && !withBadKind.Refusal(GRAPH_NODES, KnownId).empty(),
+    Check(withBadKind.Stats().unknownKindRows == 1 && !withBadKind.Refusal(GRAPH_NODES, "", KnownId).empty(),
           "refused: a row of an unknown kind");
     Check(withBadKind.Stats().members == s.members, "a row of an unknown kind is no member");
     Check(t.ApproxBytes() > sizeof(NodeTargets), "the size estimate counts the vectors");

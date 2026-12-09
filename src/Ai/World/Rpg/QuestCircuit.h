@@ -34,7 +34,7 @@
 // the shortest one. A pure function of the bot's snapshot and the immutable indexes: it runs on a planner worker, its
 // plan is rechecked on the bot's map thread and applied by WT16. No game header: tests/quest-circuit-selftest.cpp runs
 // it on synthetic worlds.
-// The value model is simple and replaceable (WT14 builds the full one): value = XP + copper x need, per minute of
+// The value model is simple and replaceable (WT14 builds the full one): value = XP + copper x exchange, per minute of
 // travel and action. Today's pick (a random log quest, its objectives in random order, a trip to the ender after each
 // quest) is modelled by BaselineYards, printed as information only (WT.21).
 namespace Planner
@@ -83,7 +83,7 @@ constexpr std::uint16_t REPEAT_FLAGS = Take::REPEAT_FLAGS;
 struct CircuitWeights
 {
     float xp{1.0f};            // per XP point
-    float copper{0.5f};        // XP worth of a copper: the need factor (a poor bot raises it)
+    float copper{0.5f};        // XP worth of a copper: the band's fixed exchange, not the bot's need (QT.9)
     float thoroughness{1.0f};  // above 1 a bot takes and finishes more quests per circuit
     float caution{1.0f};       // above 1 a bot avoids risky quests sooner
 };

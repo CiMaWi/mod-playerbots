@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "AssemblyRules.h"
 #include "AuctionBuyList.h"
 #include "ErrandRules.h"
 #include "ItemWorthRules.h"
@@ -126,6 +127,9 @@ inline bool OwnStopReason(std::string_view reason)
 constexpr float HEARTH_CAST_MINUTES = 10.0f / 60.0f;  // the hearthstone's cast
 // The questing test's setting (Playerbots.Test.QuestingOnly, questing WQ37): an option that does not serve levelling
 constexpr char const* QUESTING_ONLY_REASON = "questing_only";
+// A bot with a live group purpose (groups and guilds WS12d, plan section 3.6) takes only Join and what keeps it alive
+// (rest; a sick bot keeps the sick gate): every other option is dropped with this word
+constexpr char const* PURPOSE_REASON = "purpose";
 
 constexpr float HEARTH_USES = 1.0f;
 constexpr float BIND_MINUTES = 0.5f;
@@ -154,6 +158,7 @@ enum class GoalKind : std::uint8_t
     Hearth,
     TravelElsewhere,
     Fish,  // professions WR16b: a fishing trip (GatherNode waters)
+    Join,  // groups and guilds WS12c: an assembly offer taken (Situation::offers)
     Count
 };
 // One word per line (clang-format would pack them)
@@ -170,7 +175,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(GoalKind::Count)> KIN
     "gather",
     "hearth",
     "travel",
-    "fish"};
+    "fish",
+    "join"};
 // clang-format on
 
 inline char const* KindWord(GoalKind kind)
@@ -334,12 +340,14 @@ struct Model
     float runSpeed{Circuit::DEFAULT_RUN_SPEED};
 };
 
-// The circuit's weights from the traits and the need factor; set them on the CircuitContext before PlanCircuit
+// The circuit's and the route's weights from the traits; set them on the CircuitContext before PlanCircuit. A copper
+// counts at the band's fixed exchange, never the need factor: a quest's worth does not depend on what the bot owns
+// (questing-3 QT.9); being short of money acts through the goal model's options about money
 inline CircuitWeights CircuitWeightsFor(Model const& model)
 {
     CircuitWeights weights;
     weights.xp = 1.0f;
-    weights.copper = model.need.factor;
+    weights.copper = model.need.exchange;
     weights.thoroughness = Factor(model.weights.thoroughness, THOROUGH_CIRCUIT_SPAN);
     weights.caution = model.cautionWeight;
     return weights;
@@ -515,6 +523,58 @@ struct ClassTrip
 
 struct RoutePlan;
 
+// Assembly's roles as AssemblyRules numbers them (any 0, tank 1, healer 2, damage 3); a role mask holds bit 1 << role
+// per role its spec fills. The model keeps this copy to stay free of the manager's headers (goal-model-selftest checks
+// that both agree)
+constexpr std::uint8_t OFFER_ROLE_COUNT = 4;
+constexpr std::uint8_t OFFER_SPEC_ROLES = 0x0E;  // tank, healer and damage
+// GroupPurposeRules::State's numbers (Snapshot::purposeState): Assembling seeks members; Gathering, the party is
+// complete and on its way
+constexpr std::uint8_t PURPOSE_ASSEMBLING = 0;
+constexpr std::uint8_t PURPOSE_GATHERING = 1;
+
+// Any takes a bot that fills any role
+inline bool OfferRoleFits(std::uint8_t role, std::uint8_t roles)
+{
+    if (role >= OFFER_ROLE_COUNT)
+        return false;
+    return role == 0 ? (roles & OFFER_SPEC_ROLES) != 0 : (roles & (1u << role)) != 0;
+}
+
+// An open slot of an offer: its role and level band
+struct OfferSlot
+{
+    std::uint8_t role{0};
+    std::uint8_t minLevel{1};
+    std::uint8_t maxLevel{1};
+};
+
+// An assembly offer the bot holds (groups and guilds WS12c, plan section 3.6), copied from the manager's inbox: the
+// asker recruits for a purpose, and its current step offers the open slots
+struct JoinOffer
+{
+    std::uint32_t asker{0};        // the asker's guid counter: the Join goal's target
+    std::uint32_t serial{0};       // the step's: the answer names it
+    std::uint8_t kind{0};          // the purpose's kind (GroupPurposeRules' number): its provider prices joining
+    std::uint32_t target{0};       // the purpose's target
+    Place place;                   // the meeting place
+    float walkMinutes{0.0f};       // the way there by the caller's travel cost; not finite or negative: no way
+    float waitMinutes{0.0f};       // the wait there for the party
+    std::vector<OfferSlot> slots;  // the open ones
+};
+
+// What joining a purpose of its kind is worth to the bot, in value units, registered by the kind's content plan. A
+// kind without one is worth nothing, so no bot joins on its own (groups and guilds Part A registers none)
+using OfferWorth = float (*)(JoinOffer const&, Snapshot const&);
+constexpr std::size_t OFFER_KINDS = 8;
+
+// The providers by kind: written at startup before any planner job runs, then only read
+inline std::array<OfferWorth, OFFER_KINDS>& OfferWorths()
+{
+    static std::array<OfferWorth, OFFER_KINDS> providers{};
+    return providers;
+}
+
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 struct Situation
 {
@@ -522,8 +582,11 @@ struct Situation
     // The quest route (questing WQ18a, WQ.43 point 4). onCircuit: the bot is held on the circuit, so no route is
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
-    RoutePlan const* route{nullptr};         // PlanGoals builds it (its build function); a harness hands one in
-    std::vector<std::uint64_t> closedCells;  // FieldCellKeyAt's keys of the squares closed to the bot (a dry order)
+    RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
+    // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
+    NodeMemory remembered;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
+    UnderWay underWay;
     HereInfo here;
     std::vector<HubOption> hubs;
     std::vector<Delivery> deliveries;  // empty: PlanGoals fills them from the circuit's carried quests
@@ -558,6 +621,10 @@ struct Situation
     // one
     bool sickSafeHere{false};
     bool sickHearthSafe{false};
+    // Questing-3 QT8 (NR.4), a sick bot's only: whether its walk to a quest's giver or ender (map, x, y, zone, area)
+    // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
+    // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
+    std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
     float healthPercent{100.0f};
     float manaPercent{-1.0f};        // < 0: no mana
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
@@ -578,7 +645,40 @@ struct Situation
     // (straight yards on the bot's map, no saving across maps)
     std::optional<float> bindSeconds;
     RouteGaps routeGaps;  // PlanGoals: the candidates its fills left out for want of a route
+    // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
+    // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
+    std::vector<JoinOffer> offers;
+    std::optional<Place> city;  // the asker's step city (WS12e): the nearest of Snapshot::cities by the route
+    std::uint8_t specRoles{0};
+    bool dead{false};
+    bool joinsForced{false};
 };
+
+// The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
+// else the decline's reason. Alive and not sick, held by no purpose, in no group (assembly never adds a grouped bot),
+// and one open slot holds both the bot's level and a role its spec fills
+inline char const* OfferRefusal(JoinOffer const& offer, Snapshot const& bot, Situation const& situation)
+{
+    if (situation.dead)
+        return "dead";
+    if (bot.sickMs > 0)
+        return "sick";
+    if (bot.purpose)
+        return "purpose";
+    if (bot.groupSize)
+        return "grouped";
+
+    bool inBand = false;
+    for (OfferSlot const& slot : offer.slots)
+    {
+        if (bot.level < slot.minLevel || bot.level > slot.maxLevel)
+            continue;
+        inBand = true;
+        if (OfferRoleFits(slot.role, situation.specRoles))
+            return nullptr;
+    }
+    return inBand ? "role" : "level";
+}
 
 // What a bot sets out to do: the one value an option, a goal in a slot and a bridge order all carry
 struct Goal
@@ -647,6 +747,17 @@ struct Dropped
     std::string reason;
 };
 
+// A plan's answer to one offer (groups and guilds WS12c): no reason when its Join option stands in the ranking (a take
+// when the plan follows it), else why the bot declines: OfferRefusal's, no_way, or what Add dropped it for (no_value:
+// no provider prices the kind)
+struct OfferAnswer
+{
+    std::uint32_t asker{0};
+    std::uint32_t serial{0};
+    float worth{0.0f};  // the provider's; a test's joins: the forced option's value
+    std::string reason;
+};
+
 struct Ranked
 {
     bool ok{false};
@@ -662,6 +773,7 @@ struct Ranked
     // A sick bot's plan whose best option passed the sick gate (NR3): the sickness rest yields to it
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
+    std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
 };
 
 struct RiskInput
@@ -686,6 +798,16 @@ struct RoutePlan
     std::vector<QuestOrderNeed> unreached;
     bool noWay{false};     // QS24c: the first step's search failed (no graph node near the bot, ...): no route
     bool cutShort{false};  // QS24d: a later step's search failed: the orders are the stops found before it
+    // Questing-3 QT8: built for a sick bot (Situation::sickSafePlace): its orders are only hand-ins and takes at givers
+    // and enders in the bot's safe area, so the route starts no fight and keeps to that area (the sick gate's facts)
+    bool safeVisits{false};
+    // Questing-3 QT34: what the tie decided of the first stop (NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow
+    // hand-ins, 3 the shorter walk), the `route` row's ref
+    std::uint8_t tie{0};
+    // Questing-3 QT2 (QT.31, QT.32): the far places' routes (NodeRoute::Plan::farRoutes; no member is named `far`, an
+    // empty macro of the Windows headers), best first; each one's first order is its far stop, whose walk is the trip.
+    // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
+    std::vector<RoutePlan> farRoutes;
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
@@ -786,6 +908,8 @@ public:
             AddRest();
         AddHearth();
         AddClassQuests();
+        AddOffers();
+        AddOwnJoin();
         if (Sick())
             AddSickRest();
         return Finish();
@@ -835,13 +959,15 @@ private:
     }
 
     // The questing test's keep list (questing WQ37, WQ.50 item 5): quests, a move to another zone or hub, rest, the
-    // hearthstone, a bag, an errand for full bags, a repair or a stop of its own (training, riding, the pet: NR14);
-    // money only while a due repair or training is beyond the gold. A grind, a gather, a fishing trip, a craft trip and
-    // travel elsewhere are not kept. O(1)
+    // hearthstone, a bag, an errand for full bags, a repair or a stop of its own (training, riding, the pet: NR14), an
+    // assembly offer (what joining is worth is its provider's: groups and guilds WS12c); money only while a due repair
+    // or training is beyond the gold. A grind, a gather, a fishing trip, a craft trip and travel elsewhere are not
+    // kept. O(1)
     bool ServesLevelling(Option const& option) const
     {
         switch (option.kind)
         {
+            case GoalKind::Join:
             case GoalKind::Quest:
             case GoalKind::MoveZone:
             case GoalKind::Rest:
@@ -867,6 +993,12 @@ private:
         if (_situation.questsHeld && option.kind == GoalKind::Quest)
         {
             Drop(option, "noquest");
+            return;
+        }
+        // A live purpose (WS12d): only Join and rest; a sick bot keeps the sick gate below
+        if (_bot.purpose && !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::Rest)
+        {
+            Drop(option, PURPOSE_REASON);
             return;
         }
         if (_situation.questingOnly && !ServesLevelling(option))
@@ -1173,6 +1305,10 @@ private:
         option.minutes = route->minutes;
         option.expected = route->worth;
         option.reason = ROUTE_REASON;
+        // Questing-3 QT8: a sick bot's route of safe hand-ins and takes passes the sick gate (NR.4: no fight, the
+        // safe area); any other route of a sick bot is dropped there
+        option.peaceful = route->safeVisits;
+        option.safeStops = route->safeVisits;
         std::size_t const before = _options.size();
         Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
@@ -1551,6 +1687,84 @@ private:
         _options.push_back(std::move(option));
     }
 
+    // Assembly's offers (groups and guilds WS12c, plan section 3.6): a Join option per offer the bot may take, at the
+    // meeting place, its minutes the way there and the wait, its worth the kind's provider's, so it competes with the
+    // bot's other goals by worth per minute. A test's joins makes each a forced option at the reference rate (a value
+    // without a provider). Every offer gets its answer (Ranked::offerAnswers)
+    void AddOffers()
+    {
+        for (JoinOffer const& offer : _situation.offers)
+        {
+            OfferAnswer answer{offer.asker, offer.serial, 0.0f, {}};
+            Option option;
+            option.kind = GoalKind::Join;
+            option.target = offer.asker;
+            option.place = offer.place;
+            option.minutes = offer.walkMinutes + std::max(offer.waitMinutes, 0.0f);
+            option.reason = "offer";
+            if (char const* const refusal = OfferRefusal(offer, _bot, _situation))
+                answer.reason = refusal;
+            else if (!std::isfinite(offer.walkMinutes) || offer.walkMinutes < 0.0f || !std::isfinite(option.minutes))
+                answer.reason = "no_way";
+            else if (_situation.joinsForced)
+            {
+                float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
+                option.forced = true;
+                option.reason = "joins";
+                option.expected = rate * std::max(option.minutes, MIN_OPTION_MINUTES);
+                option.value = option.expected;
+                option.valuePerMinute = rate;
+                option.steadyPerMinute = rate;
+                answer.worth = option.value;
+                ++_ranked.considered;
+                _options.push_back(std::move(option));
+            }
+            else
+            {
+                OfferWorth const provider = offer.kind < OFFER_KINDS ? OfferWorths()[offer.kind] : nullptr;
+                answer.worth = provider ? provider(offer, _bot) : 0.0f;
+                option.expected = answer.worth;
+                std::size_t const before = _options.size();
+                Add(std::move(option), {});
+                if (_options.size() == before)
+                    answer.reason = _ranked.dropped.back().reason;
+            }
+            _ranked.offerAnswers.push_back(std::move(answer));
+        }
+    }
+
+    // The way to its own purpose's meeting place (groups and guilds WS12d, plan section 3.6): a bot whose live purpose
+    // gathers, the asker and every member, gets one forced Join, its target the asker, so a reset, a relog or a restart
+    // sends it there again with one rule. The asker alone gets it before that for the step city (WS12e), to the capital
+    // the job picked. Not while sick (the sick rest comes first) or dead. Worth the reference rate, a value without a
+    // provider; forced, so its minutes rank nothing
+    void AddOwnJoin()
+    {
+        if (!_bot.purpose || !_bot.purposeAsker || Sick() || _situation.dead)
+            return;
+        bool const gathering = _bot.purposeState == PURPOSE_GATHERING;
+        if (!gathering && (_bot.purposeState != PURPOSE_ASSEMBLING || !_bot.purposeAsked || !_situation.city))
+            return;
+        Place const place = gathering ? _bot.purposePlace : *_situation.city;
+        if (!Finite(place))
+            return;
+
+        float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
+        Option option;
+        option.kind = GoalKind::Join;
+        option.target = _bot.purposeAsker;
+        option.place = place;
+        option.minutes = MIN_OPTION_MINUTES;
+        option.reason = gathering ? "gathering" : "city";
+        option.forced = true;
+        option.expected = rate * option.minutes;
+        option.value = option.expected;
+        option.valuePerMinute = rate;
+        option.steadyPerMinute = rate;
+        ++_ranked.considered;
+        _options.push_back(std::move(option));
+    }
+
     // Where the next planned goal lies: the route's first order, else where the circuit moves on
     std::optional<Place> NextPlannedPlace()
     {
@@ -1717,7 +1931,7 @@ inline std::vector<Delivery> Deliveries(Snapshot const& bot, CircuitContext cons
         std::optional<Delivery> best;
         for (std::uint32_t const ender : record->enders)
         {
-            if (ender >= quests.places.size())
+            if (ender >= quests.places.size() || !EnderUsable(quests.places[ender], bot.team))
                 continue;
             QuestPlace const& at = quests.places[ender];
             Delivery delivery;
@@ -2006,6 +2220,56 @@ inline bool BindFar(Snapshot const& bot)
     return std::isfinite(yards) && WorldTravel::BindIsFar(bot.hearth.map == bot.position.map, yards);
 }
 
+// The way to each offer's meeting place (groups and guilds WS12c), for the offers whose way is not measured yet (NaN:
+// the service leaves it to the job): the travel cost, else straight yards at the run speed on the bot's map. No way
+// (no route, past the job's searches, another map without a cost) stays negative: the offer is declined no_way
+inline void FillOfferWays(Snapshot const& bot, CircuitContext const& context, float runSpeed, Situation& situation)
+{
+    for (JoinOffer& offer : situation.offers)
+    {
+        if (!std::isnan(offer.walkMinutes))
+            continue;
+        if (context.travel)
+        {
+            float const seconds = context.travel(bot.position, offer.place);
+            offer.walkMinutes = std::isfinite(seconds) && seconds >= 0.0f ? seconds / SECONDS_PER_MINUTE : -1.0f;
+        }
+        else if (offer.place.map == bot.position.map)
+            offer.walkMinutes = WorldTravel::WalkMinutes(
+                std::hypot(offer.place.x - bot.position.x, offer.place.y - bot.position.y), runSpeed);
+        else
+            offer.walkMinutes = -1.0f;
+    }
+}
+
+// The decline's word of an offer whose Join the plan ranked but did not start (groups and guilds WS12c): busy when
+// the Join led the plan (the bot's status kept it, or its start was refused), else outranked (a goal worth more led)
+inline char const* UntakenWord(Ranked const& ranked, std::uint32_t asker)
+{
+    Option const* const best = ranked.options.empty() ? nullptr : &ranked.options.front();
+    return best && best->kind == GoalKind::Join && best->target == asker ? "busy" : "outranked";
+}
+
+// The asker's capital for the step city (WS12e): the nearest of its side's spots by the travel cost, else straight
+// yards at the run speed on its map; none reachable leaves it empty
+inline void FillCityWay(Snapshot const& bot, CircuitContext const& context, float runSpeed, Situation& situation)
+{
+    std::vector<float> seconds;
+    for (Place const& city : bot.cities)
+    {
+        if (context.travel)
+            seconds.push_back(context.travel(bot.position, city));
+        else if (city.map == bot.position.map)
+            seconds.push_back(
+                WorldTravel::WalkMinutes(std::hypot(city.x - bot.position.x, city.y - bot.position.y), runSpeed) *
+                SECONDS_PER_MINUTE);
+        else
+            seconds.push_back(-1.0f);
+    }
+    if (std::optional<std::size_t> const nearest = AssemblyRules::NearestCity(seconds))
+        situation.city = bot.cities[*nearest];
+}
+
 // The planner job: the circuit with the bot's own weights, then every goal beside it. The ways are asked near before
 // far, so the job's search cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the circuit's
 // moves, the turn-ins, the way back from the bind, then the next zones' hubs
@@ -2014,6 +2278,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, CircuitContext context, Situation
 {
     GoalPlan plan;
     Model const model = Prepare(bot, situation);
+    // First, so the job's search cap never takes the asker's only way (WS12e)
+    FillCityWay(bot, context, model.runSpeed, situation);
     FillClassQuests(bot, context, model, situation);
     plan.classBonus = situation.classBonus;
     plan.classFailed = situation.classFailed;
@@ -2044,6 +2310,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, CircuitContext context, Situation
             situation.routeGaps.Note(RouteCaller::Bind, seconds);
     }
     FillFromIndexes(bot, context, model, situation);
+    FillOfferWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = plan.circuit.routeGaps;
     plan.routeGaps.Add(situation.routeGaps);
     plan.ranked = Rank(bot, situation);

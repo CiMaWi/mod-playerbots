@@ -40,9 +40,10 @@ enum class Kind : uint8_t
     Pet,
     Builder,
     Spender,
-    Filler
+    Filler,
+    Taunt
 };
-constexpr size_t KIND_COUNT = 17;
+constexpr size_t KIND_COUNT = 18;
 
 // In the order a table lists its rows, top to bottom
 enum class Band : uint8_t
@@ -389,6 +390,7 @@ constexpr Row Proc(std::string_view action, std::string_view effect, uint32_t st
 }
 
 constexpr Row Cooldown(std::string_view action) { return MakeRow(Kind::Cooldown, action); }
+constexpr Row Taunt(std::string_view action) { return MakeRow(Kind::Taunt, action); }
 
 constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)
 {
@@ -511,7 +513,9 @@ constexpr Band BandOf(Kind kind)
         case Kind::Dispel:
             return Band::Dispel;
         case Kind::Interrupt:
+        case Kind::Taunt:  // an enemy that left the bot, answered before the approach (INTERFACE 15.13)
             return Band::Interrupt;
+        case Kind::Form:  // a form comes before the approach and heads the band (CF.41)
         case Kind::MoveTool:
         case Kind::Opener:
             return Band::Move;
@@ -526,14 +530,14 @@ constexpr Band BandOf(Kind kind)
 
 constexpr std::array<std::string_view, KIND_COUNT> KIND_WORDS = {
     "defensive", "dispel",  "interrupt", "move tool", "opener", "heal",    "form",    "renewal", "proc",
-    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler"};
+    "cooldown",  "recover", "aoe",       "control",   "pet",    "builder", "spender", "filler",  "taunt"};
 
 constexpr std::string_view KindWord(Kind kind) { return KIND_WORDS[static_cast<size_t>(kind)]; }
 
 // A reserved kind or subject has no rule yet: its row carries Instead
 constexpr bool IsReserved(Row const& row)
 {
-    return row.kind == Kind::Opener || row.kind == Kind::Control || row.kind == Kind::Pet ||
+    return row.kind == Kind::Control || row.kind == Kind::Pet ||
            (row.kind == Kind::Renewal && (row.subject == Subject::Totem || row.subject == Subject::Pet));
 }
 
@@ -555,7 +559,8 @@ enum class Fault : uint8_t
     BandOrder,
     OverCapacity,
     NoFinalFiller,
-    FinalFillerConditional
+    FinalFillerConditional,
+    ExtraRoleWithoutNode
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -596,6 +601,10 @@ constexpr Fault Check(Row const* rows, size_t count)
         Band const band = BandOf(rows[i].kind);
         if (i > 0 && band < BandOf(rows[i - 1].kind))
             return Fault::BandOrder;
+        // Form rows head the Move band: none follows another Move row
+        if (i > 0 && rows[i].kind == Kind::Form && rows[i - 1].kind != Kind::Form &&
+            BandOf(rows[i - 1].kind) == Band::Move)
+            return Fault::BandOrder;
         if (++perBand[static_cast<size_t>(band)] > BandCapacity(band))
             return Fault::OverCapacity;
     }
@@ -614,7 +623,67 @@ constexpr Fault Check(RowList<N> const& list)
     return Check(list.rows.data(), N);
 }
 
-// What the engine side reads; the rows live in the table's static storage
+// A role's positioning nodes (INTERFACE §6 item 2); their trigger, action and relevance are the engine's
+enum class RoleNode : uint8_t
+{
+    ReachMelee,
+    ReachHeal,
+    Flee
+};
+
+// The reach node of a role (INTERFACE §15.11 item 4): the one node another role adds to a table; a tank's is the
+// melee's (15.12); false for none
+constexpr bool ReachNodeOf(Role role, RoleNode& node)
+{
+    if (role == Role::Melee || role == Role::Tank)
+        node = RoleNode::ReachMelee;
+    else if (role == Role::Healer)
+        node = RoleNode::ReachHeal;
+    else
+        return false;
+    return true;
+}
+
+// Another role whose reach node a table adds: a second role of the table (option empty), or one an option adds while
+// it is on (the cat's `offheal`, the mage's `firestarter`)
+struct ExtraRole
+{
+    Role role = Role::Melee;
+    std::string_view option;
+};
+
+constexpr ExtraRole SecondRole(Role role) { return ExtraRole{role, {}}; }
+constexpr ExtraRole OptionRole(Role role, std::string_view option) { return ExtraRole{role, option}; }
+
+constexpr size_t MAX_EXTRA_ROLES = 2;
+
+struct ExtraRoles
+{
+    std::array<ExtraRole, MAX_EXTRA_ROLES> roles{};
+    size_t count = 0;
+};
+
+template <typename... Extra>
+constexpr ExtraRoles Also(Extra const&... extra)
+{
+    static_assert(sizeof...(Extra) <= MAX_EXTRA_ROLES, "a table adds at most MAX_EXTRA_ROLES roles");
+    ExtraRoles out;
+    ((out.roles[out.count++] = extra), ...);
+    return out;
+}
+
+constexpr Fault CheckExtra(ExtraRoles const& extra)
+{
+    for (size_t e = 0; e < extra.count; ++e)
+    {
+        RoleNode node{};
+        if (!ReachNodeOf(extra.roles[e].role, node))
+            return Fault::ExtraRoleWithoutNode;
+    }
+    return Fault::None;
+}
+
+// What the engine side reads; the rows and extra roles live in the table's static storage
 struct TableView
 {
     std::string_view name;
@@ -622,6 +691,8 @@ struct TableView
     uint32_t type = 0;
     Row const* rows = nullptr;
     size_t count = 0;
+    ExtraRole const* extra = nullptr;
+    size_t extraCount = 0;
 };
 
 // Never defined: a fault makes the consteval Table call it, which does not compile
@@ -634,19 +705,111 @@ struct Table
     Role role;
     uint32_t type;  // the GetType() value of the strategy it replaces
     RowList<N> rows;
+    ExtraRoles extra;
 
-    consteval Table(std::string_view tableName, Role tableRole, uint32_t tableType, RowList<N> const& tableRows)
-        : name(tableName), role(tableRole), type(tableType), rows(tableRows)
+    consteval Table(std::string_view tableName, Role tableRole, uint32_t tableType, RowList<N> const& tableRows,
+                    ExtraRoles const& tableExtra = {})
+        : name(tableName), role(tableRole), type(tableType), rows(tableRows), extra(tableExtra)
     {
         if (Fault const fault = Check(rows); fault != Fault::None)
             TableFailsItsStaticCheck(fault);
+        if (Fault const fault = CheckExtra(extra); fault != Fault::None)
+            TableFailsItsStaticCheck(fault);
     }
 
-    constexpr TableView View() const { return TableView{name, role, type, rows.rows.data(), N}; }
+    constexpr TableView View() const
+    {
+        return TableView{name, role, type, rows.rows.data(), N, extra.roles.data(), extra.count};
+    }
+};
+
+// A role node a table emits; option empty: due always, else only while the option is on the combat engine
+struct RoleNodeEntry
+{
+    RoleNode node = RoleNode::ReachMelee;
+    std::string_view option;
+};
+
+// The table's role nodes in emit order: its own role's (melee, tank: reach; healer: reach, flee; ranged: flee),
+// then each extra role's reach node that its own role does not already give
+inline std::vector<RoleNodeEntry> RoleNodes(TableView const& table)
+{
+    std::vector<RoleNodeEntry> nodes;
+    if (RoleNode own{}; ReachNodeOf(table.role, own))
+        nodes.push_back({own, {}});
+    if (table.role == Role::Healer || table.role == Role::Ranged)
+        nodes.push_back({RoleNode::Flee, {}});
+    for (size_t e = 0; e < table.extraCount; ++e)
+    {
+        RoleNode node{};
+        if (!ReachNodeOf(table.extra[e].role, node))
+            continue;
+        bool always = false;
+        for (RoleNodeEntry const& entry : nodes)
+            always |= entry.node == node && entry.option.empty();
+        if (!always)
+            nodes.push_back({node, table.extra[e].option});
+    }
+    return nodes;
+}
+
+// optionOn: the entry's option is on the combat engine (asked only for an entry with one)
+constexpr bool RoleNodeDue(RoleNodeEntry const& entry, bool optionOn) { return entry.option.empty() || optionOn; }
+
+// What a row's rule asks at tick time besides its kind's trigger or Instead, outside any check interval (INTERFACE
+// §15.4, §15.11): a Form row, Instead or not, waits while an action pushed again after its prerequisites is queued,
+// so the action that left the form is cast before the bot shifts back; an Opener row without Instead is due only
+// while the bot is stealthed
+enum class Gate : uint8_t
+{
+    None,
+    NoAgainQueued,
+    Stealthed
+};
+
+constexpr Gate GateOf(Row const& row)
+{
+    if (row.kind == Kind::Form)
+        return Gate::NoAgainQueued;
+    if (row.kind == Kind::Opener && row.instead.empty())
+        return Gate::Stealthed;
+    return Gate::None;
+}
+
+// The engine asks a fact only for the gate that needs it; the kind's trigger only when the gate is open
+constexpr bool GateOpen(Gate gate, bool againQueued, bool stealthed)
+{
+    switch (gate)
+    {
+        case Gate::NoAgainQueued:
+            return !againQueued;
+        case Gate::Stealthed:
+            return stealthed;
+        default:
+            return true;
+    }
+}
+
+// The engine queue's count of baskets pushed again after their prerequisites (skip-prerequisite baskets): a new such
+// basket adds one, a push merged into an existing basket nothing (the basket keeps its flag), the basket's pop or
+// removal (end of tick, expiry) takes one back. A count left above zero would hold every Form row for good
+struct AgainCount
+{
+    uint32_t count = 0;
+
+    constexpr void Added(bool again) { count += again ? 1u : 0u; }
+    constexpr void Removed(bool again)
+    {
+        if (again && count)
+            --count;
+    }
+    constexpr bool Queued() const { return count != 0; }
 };
 
 // The nodes the generator emits: one per row, whatever the bot knows, at the row's relevance
 inline constexpr std::string_view ROW_TRIGGER = "spec row";
+// "spec role::<strategy>#<k>": the table's k-th role node (RoleNodes), one an option adds
+inline constexpr std::string_view ROLE_TRIGGER = "spec role";
 
 struct Node
 {
@@ -762,6 +925,9 @@ inline std::vector<RowFinding> RowChecks(TableView const& table, RowResolvers co
 
     if (!resolve.inSiblingGroup(table.name))
         findings.push_back({"row-group", std::string(table.name)});
+    for (size_t e = 0; e < table.extraCount; ++e)
+        if (!table.extra[e].option.empty() && !resolve.hasStrategy(table.extra[e].option))
+            findings.push_back({"row-option", std::string(table.extra[e].option)});
 
     std::vector<Node> const nodes = Nodes(table);
     for (size_t i = 0; i < table.count; ++i)

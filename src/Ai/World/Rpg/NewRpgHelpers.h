@@ -114,9 +114,8 @@ bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 con
 bool IsQuestWorthDoing(Player* bot, Quest const* quest);
 bool IsQuestCapableDoing(Player* bot, Quest const* quest);
 
-// Nearest giver in the new RPG target caches with something to accept or reward, skipping givers
-// the bot gave up on. A distanceLimit of 0 searches the whole cache. A bot not on an order compares only each cache's
-// first match (upstream); a bot on an order the nearest of all.
+// Nearest giver in the new RPG target caches with something to accept or reward, leaving out givers
+// the bot skipped a short time ago (QuestExec::GiverSkipped). A distanceLimit of 0 searches the whole cache.
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit = 0.0f);
 
 // A shapeshift a spell or an item use is refused in: any form but a stance (SpellInfo::CheckShapeshift; the same

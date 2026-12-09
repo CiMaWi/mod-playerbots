@@ -11,6 +11,7 @@
 #include <chrono>
 #include <string_view>
 
+#include "ChestRules.h"
 #include "LootInteraction.h"
 #include "ObjectGuid.h"
 
@@ -62,6 +63,9 @@ public:
     uint32 skillId;
     uint32 reqSkillValue;
     uint32 reqItem;
+    // A chest the chest rule took (QT41): fetched from afar, so the bot's height is no test (the walk and the open
+    // decide); set by the stack's pick, carried by the loot target
+    bool chest = false;
 
     static bool IsNeededForQuest(Player* bot, uint32 itemId);
     // An item the quest drops for its holder that no objective names (quest_template ItemDrop): wanted below its
@@ -132,12 +136,22 @@ public:
     void Observe(uint32 now, bool canMove);
     bool ConsumeExpiry() { return LootInteraction::ConsumeExpiry(_interaction, *this); }
     void Trace(std::string_view event, std::string_view detail);
-    void DeferLoot(ObjectGuid guid);
+    // A failed attempt: the target waits before its next one. leftFor names the failure (walk: not reached, open: not
+    // opened; empty: a fight or a move away, no failure): a chest the chest rule took is then left for the stay
+    void DeferLoot(ObjectGuid guid, std::string_view leftFor = {});
     bool CanAttemptLoot(ObjectGuid guid) const;
     // True when the bot already left an item of this target for lack of room (its worth was counted then)
     bool WasLeft(ObjectGuid guid) const;
     // The yards a target may be fetched from beyond the loot distance (the pass-by gate's, GatherPassBy), 0: none
     float Reach(ObjectGuid guid) const;
+
+    // The chest rule (QT41, ChestRules.h): the stay it runs in, 0 while it is off (no work status, a trip held, a
+    // flight); a new stay forgets the last one's chests and takes their reach
+    uint32 ChestStay();
+    bool MetChest(ObjectGuid guid) const { return _chests.Met(guid.GetRawValue()); }
+    bool TakenChest(ObjectGuid guid) const { return _chests.Taken(guid.GetRawValue()); }
+    void TakeChest(ObjectGuid guid, float reach);
+    void RefuseChest(ObjectGuid guid);
 
 private:
     LootObject GetNearest(float maxDistance = 0);
@@ -145,6 +159,7 @@ private:
     void LeaveLoot(ObjectGuid guid, uint32 stored);
     void Finish();
     void ClearSelection(ObjectGuid guid);
+    void Unreach(ObjectGuid guid);
 
     Player* bot;
     LootTargetList availableLoot;
@@ -154,6 +169,7 @@ private:
     uint32 _interactionInstance = 0;
     uint32 _castSpellId = 0;
     bool _encounterInteraction = false;
+    ChestRules::Ledger _chests;
 };
 
 #endif

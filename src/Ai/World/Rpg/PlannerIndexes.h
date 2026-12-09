@@ -137,6 +137,39 @@ inline bool Serves(PlaceSide service, PlaceSide team)
     return service == PlaceSide::Neutral || (service != PlaceSide::None && service == team);
 }
 
+// LC18g, questing-3 QT45b: a faction's four base reputation rows (Faction.dbc, FactionEntry::BaseRep*)
+constexpr std::size_t BASE_REPUTATION_ROWS = 4;
+struct BaseReputation
+{
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> raceMask{};
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> classMask{};
+    std::array<std::int32_t, BASE_REPUTATION_ROWS> value{};
+};
+
+// A new player's standing with the faction (ReputationMgr::GetBaseReputation's rule): the first row whose race mask
+// holds the race, or that has no race mask but a class mask, and whose class mask holds the class or is empty; 0
+// without one. Below 0 is unfriendly or worse (ReputationMgr::ReputationToRank)
+inline std::int32_t BaseStanding(BaseReputation const& rows, std::uint32_t raceMask, std::uint32_t classMask)
+{
+    for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+        if (((rows.raceMask[i] & raceMask) || (!rows.raceMask[i] && rows.classMask[i])) &&
+            ((rows.classMask[i] & classMask) || !rows.classMask[i]))
+            return rows.value[i];
+    return 0;
+}
+
+// Questing-3 QT45b: the sides (bit 0 the Alliance, bit 1 the Horde, as QuestPlace::hostileTo) a quest giver of a
+// faction with reputation does not serve, from each side's base standing: a side that starts unfriendly or worse with
+// the faction while the other side does not, so a faction of the other side (a city's, a battleground's, an
+// expedition's). A faction both sides start below neutral with (one a bot earns standing with first) marks neither:
+// the bot's own standing decides there, at the giver
+inline std::uint8_t HostileSidesOf(std::int32_t allianceBase, std::int32_t hordeBase)
+{
+    bool const allianceLow = allianceBase < 0;
+    bool const hordeLow = hordeBase < 0;
+    return static_cast<std::uint8_t>((allianceLow && !hordeLow ? 1u : 0u) | (hordeLow && !allianceLow ? 2u : 0u));
+}
+
 // A town's side from its members' sides (votes indexed by PlaceSide; None counts the members without an answer): the
 // most common side among those with one; a tie at the top is neutral; no member with one, none
 inline PlaceSide VoteSide(std::array<std::uint32_t, PLACE_SIDES> const& votes)
@@ -837,7 +870,66 @@ struct CrowdingSnapshot
     }
 };
 
+// One online random bot as the who-list shows it (groups and guilds WS11b): what a bot may use of a stranger (zone,
+// level, class, guild) and of a friend (zone, level, class). The side is added because a shout, a whisper and the
+// who-list reach one side only; the place (map, instance, position: instances share coordinates) serves only "who is
+// in earshot of a shout"
+struct WhoEntry
+{
+    std::uint32_t guid{0};
+    std::uint32_t zoneId{0};
+    std::uint32_t mapId{0};
+    std::uint32_t instanceId{0};
+    float x{0.0f};
+    float y{0.0f};
+    float z{0.0f};
+    std::uint32_t guildId{0};  // 0: none
+    std::uint8_t level{0};
+    std::uint8_t classId{0};
+    std::uint8_t team{0};  // TeamId: 0 Alliance, 1 Horde
+    // A live purpose held the bot at the refresh (its group's, its leader's as a lone asker, or its own). The purpose
+    // view has its own update, so the bit may be one refresh old: a step that acts on it rechecks the purpose
+    bool purpose{false};
+};
+
+// The online random bots per zone, filled in the crowding pass (no second pass over the players) and published with
+// it. Immutable after its publish; every guid listed in byZone resolves in byGuid
+struct WhoSnapshot
+{
+    std::vector<WhoEntry> entries;
+    std::unordered_map<std::uint32_t, std::uint32_t> byGuid;               // guid -> index in entries
+    std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> byZone;  // zone -> indexes in entries
+    std::uint32_t takenMs{0};
+    std::uint64_t sequence{0};  // the crowding snapshot's number
+
+    // A guid already listed is not added again
+    void Add(WhoEntry const& entry)
+    {
+        std::uint32_t const index = static_cast<std::uint32_t>(entries.size());
+        if (!byGuid.emplace(entry.guid, index).second)
+            return;
+        entries.push_back(entry);
+        byZone[entry.zoneId].push_back(index);
+    }
+
+    // O(1): the bot's entry, null when it is not an online random bot
+    WhoEntry const* Find(std::uint32_t guid) const
+    {
+        auto const it = byGuid.find(guid);
+        return it == byGuid.end() ? nullptr : &entries[it->second];
+    }
+
+    // The indexes into entries of the zone's bots (empty when none)
+    std::vector<std::uint32_t> const& InZone(std::uint32_t zoneId) const
+    {
+        static std::vector<std::uint32_t> const none;
+        auto const it = byZone.find(zoneId);
+        return it == byZone.end() ? none : it->second;
+    }
+};
+
 using CrowdingBook = SharedSlot<CrowdingSnapshot>;
+using WhoBook = SharedSlot<WhoSnapshot>;
 using IndexBook = SharedSlot<PlannerIndexes>;
 }  // namespace Planner
 

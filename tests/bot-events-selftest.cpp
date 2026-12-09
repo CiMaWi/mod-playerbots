@@ -59,6 +59,19 @@ int main()
     Check(WakeDelayMs(100, 0, 200) == 100, "a check due in 100 ms is not pushed back by a surprise");
     Check(WakeDelayMs(0, 0, 200) == 0, "a check that is due stays due");
 
+    // The hold after a kill with no enemy left (QT39): a few tenths, ended by its own time, a new fight, the bot's
+    // death or an enemy on it; the kill's own combat end and its other events leave it
+    Check(KILL_HOLD_MS >= 300 && KILL_HOLD_MS < 1000, "the hold after a kill: a few tenths of a second, under one");
+    Check(KillHoldGoesOn(0, CombatEnd, false), "the kill's own combat end leaves the hold");
+    Check(KillHoldGoesOn(100, Kill | VictimGone | MoveEnd, false), "the kill's other events leave the hold");
+    Check(KillHoldGoesOn(KILL_HOLD_MS - 1, 0, false), "the hold goes on until its time");
+    Check(!KillHoldGoesOn(KILL_HOLD_MS, 0, false), "the hold ends by its own time");
+    Check(!KillHoldGoesOn(KILL_HOLD_MS + 5000, CombatEnd, false), "a late combat end finds the hold over");
+    Check(!KillHoldGoesOn(100, 0, true), "an enemy on the bot ends the hold");
+    Check(!KillHoldGoesOn(100, Damage, true), "a new attacker's hit ends the hold");
+    Check(!KillHoldGoesOn(100, CombatBegin, false), "a new fight ends the hold");
+    Check(!KillHoldGoesOn(100, CombatEnd | Died, false), "the bot's death ends the hold");
+
     // The sleep: the first timer, or the fallback
     bool byTimer = false;
     Check(SleepMs(1000, 400, byTimer) == 400 && byTimer, "a global cooldown's end in 400 ms before a 1 s fallback");

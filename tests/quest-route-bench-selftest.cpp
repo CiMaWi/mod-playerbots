@@ -6,24 +6,43 @@
 
 // The planner's cost bench (questing-2 QS21, QS24d; decision QS.17): the node route's GoalRoute::Build over bot
 // states, timed part by part (NodeRoute::Meter and the needs' timer) with the loop counts that explain the time,
-// printed per log size (about 10, 40 and 100 held quests), and what the route's depth buys: per state the route of
-// 1, 2, 3 and 5 stops at a bound and horizon of 10, 20 and 30 minutes against 5 stops and 30 minutes, how often the
-// first stop differs and the worth per minute between them, then the bound and the horizon each cut alone (the bound
-// decides a search's cost, the horizon a route's end). The quest index and the node targets are built from a
+// printed per log size (about 10, 40 and 100 held quests). The quest index and the node targets are built from a
 // fixture as the workers build them (QuestIndex::Build, QuestExec::MarkRefusals, ClassQuests::JoinInto;
 // NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
+//                              [--per-state <file>] [--switch <arm>]... [--tie <margin>]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
 // timer gets each part once per build; the leaf parts (needs, search, list, offers, choose) sum to the route's time
-// (this bench's own clock around the call) within a tenth; neither the stop count nor the horizon changes the first
-// stop. --fixture is
+// (this bench's own clock around the call) within a tenth; on round 4's states (states-round4.tsv) the plan finishes
+// quest 15 and hands it in first, and no level 4 state goes to Goldshire first. --fixture is
 // `playerbots planner benchfixture`'s file; --states a TSV:
-//   bot level race class map x y z quests rewarded
+//   bot level race class map x y z quests rewarded [money [upgrades [under_way]]]
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
-// c1-c4 its mobcount1-4); rewarded: ids joined by ','; '-' for none. Lines starting with '#' and the header are skipped
+// c1-c4 its mobcount1-4); rewarded: ids joined by ','; '-' for none. Lines starting with '#' and the header are
+// skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:copper joined by ','
+// (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. questing-3 QT36b:
+// under_way the stop the bot is walking to as word:node (field or hand_in; '-' or a missing column for none): a state
+// with one is built once more with QT.25's key (NodeRoute::Ask::underWay; live since QT37), printed per state
+// with the stop under way's value as a share of the best choice and the verdict (UnderWayVerdict). --per-state writes
+// one TSV line per state: its route at the default depth (stops, worth, minutes, the orders) and its build time (mean
+// and worst of the repeats). questing-3 QT33: then at_hand (1: a hand-in at hand was the first stop, no comparison) and
+// compared, the whole routes compared for the first stop (NodeRoute::ComparedRoutes) as their worth at the common
+// time joined by ',', the taken one marked '*' ('-' for none). questing-3 QT36b: then tie (the route's tie word), and
+// for a state with a stop under way under_way, uw_share, key_first (word:node), key_per_min, key_tie and key_verdict
+// ('-' for a state without). --switch varies one rough figure of the route's price
+// over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
+// --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
+// any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
+// route's own margin (NodeRoute::TIE_MARGIN, questing-3 QT34) holds. questing-3 QT2b: --far N builds with N far places
+// (GoalRoute::Depth::farPlaces; not a switch, the near route is today's and round 4's marks are checked): each state's
+// near route is built once more without them and must be the same, stop by stop; --per-state's last column far lists
+// the far places as node:map:zone:zone_rank:trip:stops:worth:minutes:per_min joined by ';' ('-' for none), and the
+// print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
+// nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
+// QuestRecord::zoneOrSort) and how often its route is the best far route
 
 #include <algorithm>
 #include <array>
@@ -37,6 +56,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -47,6 +67,7 @@
 #include "ClassQuestJoin.h"
 #include "GoalRoute.h"
 #include "PlannerRouteCost.h"
+#include "PortalGateFiles.h"
 #include "QuestBenchFixture.h"
 #include "QuestExecRules.h"
 #include "QuestTakeFixture.h"
@@ -83,19 +104,34 @@ constexpr std::uint32_t QUEST_STATUS_COMPLETE = 1;
 constexpr std::uint32_t QUEST_STATUS_FAILED = 5;
 constexpr std::uint32_t SLOT_FAIL = 0x02;             // QUEST_STATE_FAIL in the log slot's state
 constexpr std::size_t PART_COUNT = 1 + Meter::PARTS;  // the needs, then the meter's search, list, offers and choose
-// The depth's table: one value for the bound and the horizon (the bound is the route's horizon) times the stops, each
-// against the last of both
-constexpr float DEPTH_MINUTES[] = {10.0f, 20.0f, 30.0f};
-constexpr std::size_t DEPTH_STOPS[] = {1, 2, 3, 5};
-constexpr std::size_t DEPTH_MINUTE_COUNT = std::size(DEPTH_MINUTES);
-constexpr std::size_t DEPTH_STOP_COUNT = std::size(DEPTH_STOPS);
-constexpr std::size_t DEPTH_CELLS = DEPTH_MINUTE_COUNT * DEPTH_STOP_COUNT;
-// The bound and the horizon apart, at the table's most stops: per smaller value of the table the bound cut to it with
-// the horizon at the last, then the horizon cut with the bound at the last
-constexpr std::size_t DEPTH_APART = 2 * (DEPTH_MINUTE_COUNT - 1);
-constexpr std::size_t STOP_COUNTS = 6;         // routes of 0 to 5 stops, the last also more
-constexpr float NODE_REACH_YARDS = 100.0f;     // the generated node rows: every node this near holds a target
-constexpr float NODE_FALLBACK_YARDS = 200.0f;  // else the nearest this near
+constexpr std::size_t STOP_COUNTS = 6;                // routes of 0 to 5 stops, the last also more
+constexpr float NODE_REACH_YARDS = 100.0f;            // the generated node rows: every node this near holds a target
+constexpr float NODE_FALLBACK_YARDS = 200.0f;         // else the nearest this near
+// Round 4's states (states-round4.tsv), which the plan is checked on (questing-3 QT27b, QT28)
+constexpr std::uint64_t ROUND4_FIRST = 9900001;
+constexpr std::uint64_t ROUND4_KOBOLDS_LAST = 9900006;  // quest 15 at 6 of 8
+constexpr std::uint64_t ROUND4_LEVEL4_LAST = 9900007;
+constexpr std::uint32_t ROUND4_QUEST = 15;
+constexpr float GOLDSHIRE_X = -9465.0f;
+constexpr float GOLDSHIRE_Y = 62.0f;
+constexpr float GOLDSHIRE_YARDS = 300.0f;
+constexpr std::uint32_t NORTHREND_MAP = 571;  // questing-3 QT2b: its far places are counted by kind (sealed)
+constexpr std::size_t FAR_RANKS = 4;          // a far place's zone: the nearest far zone, 2nd or 3rd, later, none
+// questing-3 QT36b: the prototype's print; the verdicts say why the key kept the stop under way or not
+constexpr std::size_t UNDER_WAY_LAST_WORD = static_cast<std::size_t>(NodeRoute::TieWord::COUNT) - 1;
+enum class UnderWayVerdict : std::uint8_t
+{
+    Already,      // the route without the key begins with it
+    Kept,         // the key keeps it
+    AtHand,       // work at hand comes first (the tie is not asked)
+    NoOffer,      // it is no choice: nothing of the log is there now, or it lies beyond the search's bound
+    BelowMargin,  // its value is below the best choice's by more than the margin
+    RouteBeyond,  // its whole route earned less than the best route by more than the margin
+    COUNT
+};
+constexpr std::size_t UNDER_WAY_VERDICTS = static_cast<std::size_t>(UnderWayVerdict::COUNT);
+constexpr std::array<char const*, UNDER_WAY_VERDICTS> UNDER_WAY_VERDICT_NAMES{
+    "already", "kept", "at_hand", "no_offer", "below_margin", "route_beyond"};
 
 // --- The serializer's completeness: a struct's members counted by aggregate initialisation, its list's by a visitor
 
@@ -246,7 +282,7 @@ void GenerateNodeRows(BenchFixture::Fixture& fixture, TravelGraph const& graph)
     NodeTargetBuildRow& build = fixture.nodeBuild;
     build.build = "generated";
     build.navmesh = "-";
-    build.graphTag = "generated";
+    build.graphTag = graph.RoundName();
     build.graphNodes = static_cast<std::uint32_t>(graph.NodeCount());
     build.worldFingerprint = "-";
     build.reachYards = static_cast<std::uint16_t>(NODE_REACH_YARDS);
@@ -465,6 +501,7 @@ struct State
 {
     Snapshot bot;
     std::size_t size{0};  // into SIZES
+    UnderWay underWay{};  // questing-3 QT36b: node 0 for none
 };
 
 std::uint8_t TeamOf(std::uint8_t race)
@@ -555,9 +592,9 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
         if (line.empty() || line[0] == '#' || line.rfind("bot\t", 0) == 0)
             continue;
         std::vector<std::string> const cols = Split(line, '\t');
-        if (cols.size() != 10)
+        if (cols.size() < 10 || cols.size() > 13)
         {
-            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10";
+            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10 to 13";
             return false;
         }
         Place const at{static_cast<std::uint32_t>(std::stoul(cols[4])), std::stof(cols[5]), std::stof(cols[6]),
@@ -588,8 +625,37 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
             for (std::string const& id : Split(cols[9], ','))
                 bot.rewardedQuests.push_back(static_cast<std::uint32_t>(std::stoul(id)));
         std::sort(bot.rewardedQuests.begin(), bot.rewardedQuests.end());
+        if (cols.size() > 10 && cols[10] != "-")
+            bot.money = static_cast<std::uint32_t>(std::stoul(cols[10]));
+        if (cols.size() > 11 && cols[11] != "-")
+            for (std::string const& entry : Split(cols[11], ','))
+            {
+                std::vector<std::string> const f = Split(entry, ':');
+                if (f.size() != 2)
+                {
+                    error = "line " + std::to_string(number) + ": upgrade '" + entry + "' is not quest:copper";
+                    return false;
+                }
+                bot.upgrades.emplace_back(static_cast<std::uint32_t>(std::stoul(f[0])),
+                                          static_cast<std::uint32_t>(std::stoul(f[1])));
+            }
+        std::sort(bot.upgrades.begin(), bot.upgrades.end());
+        UnderWay underWay;
+        if (cols.size() > 12 && cols[12] != "-")
+        {
+            std::vector<std::string> const f = Split(cols[12], ':');
+            bool const word = f.size() == 2 && (f[0] == "field" || f[0] == "hand_in");
+            underWay.node = word ? static_cast<std::uint32_t>(std::strtoul(f[1].c_str(), nullptr, 10)) : 0;
+            if (!underWay.node)
+            {
+                error = "line " + std::to_string(number) + ": under_way '" + cols[12] +
+                        "' is not field:node or hand_in:node";
+                return false;
+            }
+            underWay.word = f[0] == "field" ? QuestOrderWord::Field : QuestOrderWord::HandIn;
+        }
         std::size_t const held = bot.quests.size();
-        states.push_back({std::move(bot), SizeOf(held)});
+        states.push_back({std::move(bot), SizeOf(held), underWay});
     }
     if (states.empty())
         error = "no states in " + path.string();
@@ -606,8 +672,8 @@ std::string Canon(Goals::RoutePlan const& plan)
     {
         out << static_cast<int>(order.word) << ' ' << static_cast<int>(order.end) << ' ' << order.mapId << ' '
             << order.node << ' ' << order.x << ' ' << order.y << ' ' << order.z << ' ' << order.cell << ' '
-            << order.allowanceYards << ' ' << order.walkMinutes << ' ' << order.minutes << ' ' << order.worthPerMinute
-            << ' ' << order.leaveBelow;
+            << order.allowanceYards << ' ' << order.walkMinutes << ' ' << order.minutes << ' ' << order.pricedMinutes
+            << ' ' << order.worthPerMinute;
         for (QuestOrderNeed const& need : order.expected)
             out << " (" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
         out << '\n';
@@ -615,7 +681,18 @@ std::string Canon(Goals::RoutePlan const& plan)
     out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.noWay << ' ' << plan.deadlyFields;
     for (QuestOrderNeed const& need : plan.unreached)
         out << " u(" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
+    for (Goals::RoutePlan const& far : plan.farRoutes)
+        out << "\nfar " << far.cutShort << '\n' << Canon(far);
     return out.str();
+}
+
+// questing-3 QT2b: the near route alone, as the bench without --far builds it: the far routes and the far takes no
+// node holds (unreached) are the far lane's
+std::string NearCanon(Goals::RoutePlan plan)
+{
+    plan.farRoutes.clear();
+    plan.unreached.clear();
+    return Canon(plan);
 }
 
 // The route's first stop: none, or its node
@@ -631,14 +708,86 @@ float FirstRate(Goals::RoutePlan const& plan)
     return plan.orders.empty() ? 0.0f : plan.orders.front().worthPerMinute;
 }
 
-// One depth over the states: against the last minutes and stops of the table, per state
-struct DepthCell
+// questing-3 QT27a: a state's route as a --per-state line's columns after the state's own: stops, worth, minutes,
+// route and first stop worth per minute, the first stop's node, then each order as word:node:walk:priced:per-minute
+// and its needs (quest/objective/credits, h a hand-in, t a take) joined by '+', orders joined by ';'
+std::string PlanColumns(Goals::RoutePlan const& plan)
 {
-    std::size_t states{0};
-    std::size_t firstDiffers{0};
-    double firstRate{0.0}, firstRateReference{0.0}, routeRate{0.0}, routeRateReference{0.0};
-    double nanos{0.0}, searches{0.0}, stops{0.0};
+    auto const objective = [](std::uint32_t id)
+    {
+        return id == ORDER_HAND_IN ? std::string("h") : id == ORDER_TAKE ? std::string("t") : std::to_string(id);
+    };
+    char number[160];
+    std::snprintf(number, sizeof(number), "%zu\t%.2f\t%.2f\t%.3f\t%.3f\t%u\t", plan.orders.size(), plan.worth,
+                  plan.minutes, RouteRate(plan), FirstRate(plan), FirstOf(plan).second);
+    std::string out = number;
+    for (std::size_t i = 0; i < plan.orders.size(); ++i)
+    {
+        QuestOrder const& order = plan.orders[i];
+        std::snprintf(number, sizeof(number), "%s%s:%u:%.2f:%.2f:%.2f:", i ? ";" : "", QuestOrderWordName(order.word),
+                      order.node, order.walkMinutes, order.pricedMinutes, order.worthPerMinute);
+        out += number;
+        for (std::size_t n = 0; n < order.expected.size(); ++n)
+            out += (n ? "+" : "") + std::to_string(order.expected[n].quest) + "/" +
+                   objective(order.expected[n].objective) + "/" + std::to_string(order.expected[n].credits);
+    }
+    return plan.orders.empty() ? out + "-" : out;
+}
+
+// questing-3 QT2b: a far candidate's map and zone (the zone of the quest with the most of its worth; 0 for a quest
+// sort or no quest known) and the zone's rank among the far zones by their nearest candidate's trip (1 the nearest;
+// 0 without a zone)
+struct FarZone
+{
+    std::uint32_t mapId{0};
+    std::int32_t zone{0};
+    std::size_t rank{0};
 };
+
+std::vector<FarZone> FarZones(TravelGraph const& graph, QuestIndex const& index,
+                              std::vector<NodeRoute::ListedChoice> const& seen)
+{
+    std::vector<FarZone> zones(seen.size());
+    std::map<std::pair<std::uint32_t, std::int32_t>, float> nearest;
+    for (std::size_t i = 0; i < seen.size(); ++i)
+    {
+        NodeRoute::ListedChoice const& choice = seen[i];
+        std::uint32_t const at = graph.IndexOfId(choice.node);
+        zones[i].mapId = at == TravelGraph::NO_NODE ? 0 : graph.GetNode(at).mapId;
+        auto const top = std::max_element(choice.quests.begin(), choice.quests.end(),
+                                          [](NodeRoute::QuestPart const& a, NodeRoute::QuestPart const& b)
+                                          { return a.worth < b.worth; });
+        if (top != choice.quests.end())
+            if (QuestRecord const* record = index.Find(top->quest))
+                zones[i].zone = std::max(record->zoneOrSort, 0);
+        if (!zones[i].zone)
+            continue;
+        auto const key = std::make_pair(zones[i].mapId, zones[i].zone);
+        auto const known = nearest.find(key);
+        if (known == nearest.end() || choice.walkMinutes < known->second)
+            nearest[key] = choice.walkMinutes;
+    }
+    std::vector<std::pair<float, std::pair<std::uint32_t, std::int32_t>>> order;
+    for (auto const& [key, trip] : nearest)
+        order.push_back({trip, key});
+    std::sort(order.begin(), order.end());
+    std::map<std::pair<std::uint32_t, std::int32_t>, std::size_t> rankOf;
+    for (std::size_t r = 0; r < order.size(); ++r)
+        rankOf[order[r].second] = r + 1;
+    for (FarZone& zone : zones)
+        if (zone.zone)
+            zone.rank = rankOf[{zone.mapId, zone.zone}];
+    return zones;
+}
+
+// The median and the 90th percentile of a list (0 for none)
+std::pair<float, float> MedianP90(std::vector<float> values)
+{
+    if (values.empty())
+        return {0.0f, 0.0f};
+    std::sort(values.begin(), values.end());
+    return {values[values.size() / 2], values[std::min(values.size() - 1, values.size() * 9 / 10)]};
+}
 
 struct Totals
 {
@@ -649,11 +798,10 @@ struct Totals
     std::vector<double> routeMicros;  // one per build
     std::array<double, PART_COUNT> partNanos{};
     double outerNanos{0.0};
-    double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, stops{0},
-        fieldStops{0}, shortStays{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
+    double logSlots{0}, needs{0}, takes{0}, listed{0}, priced{0}, offers{0}, candidates{0}, searches{0}, remembered{0},
+        stops{0}, fieldStops{0}, deadlyAsks{0}, deadlyNodes{0}, awareness{0}, unreached{0}, noWay{0};
     std::array<std::size_t, STOP_COUNTS> stopCounts{};
-    std::array<DepthCell, DEPTH_CELLS> depth{};
-    std::array<DepthCell, DEPTH_APART> apart{};
+    std::array<double, static_cast<std::size_t>(NodeRoute::TieWord::COUNT)> tied{};  // Meter::tied
 };
 
 struct Timed
@@ -663,54 +811,141 @@ struct Timed
     std::uint32_t asks{0};
 };
 
-// One build of a depth into its cell, against the reference build of the same state
-void AddDepth(DepthCell& cell, Timed const& run, std::uint32_t searches, Goals::RoutePlan const& reference)
+// The first stop works the quest's credits and its hand-in follows before any other field stop
+bool FinishesFirst(Goals::RoutePlan const& plan, std::uint32_t quest)
 {
-    ++cell.states;
-    cell.firstDiffers += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
-    cell.firstRate += FirstRate(run.plan);
-    cell.firstRateReference += FirstRate(reference);
-    cell.routeRate += RouteRate(run.plan);
-    cell.routeRateReference += RouteRate(reference);
-    cell.nanos += run.outerNanos;
-    cell.searches += searches;
-    cell.stops += static_cast<double>(run.plan.orders.size());
-}
-
-void PrintCell(char const* depth, DepthCell const& c)
-{
-    if (!c.states)
-        return;
-    double const states = static_cast<double>(c.states);
-    std::printf(
-        "    %s: first stop differs in %zu of %zu (%.1f %%); first stop %.2f/min (%+.2f), route %.2f/min "
-        "(%+.2f); %.1f us per route, searches %.2f, stops %.2f\n",
-        depth, c.firstDiffers, c.states, 100.0 * c.firstDiffers / states, c.firstRate / states,
-        (c.firstRate - c.firstRateReference) / states, c.routeRate / states,
-        (c.routeRate - c.routeRateReference) / states, c.nanos / 1000.0 / states, c.searches / states,
-        c.stops / states);
-}
-
-void PrintDepth(std::array<DepthCell, DEPTH_CELLS> const& cells, std::array<DepthCell, DEPTH_APART> const& apart)
-{
-    std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
-    float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
-    char depth[64];
-    std::printf("  depth against %zu stops at %.0f min (bound and horizon), per state:\n", most, last);
-    for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
-        for (std::size_t n = 0; n < DEPTH_STOP_COUNT; ++n)
-        {
-            std::snprintf(depth, sizeof(depth), "%zu stops, %2.0f min", DEPTH_STOPS[n], DEPTH_MINUTES[m]);
-            PrintCell(depth, cells[m * DEPTH_STOP_COUNT + n]);
-        }
-    std::printf("  the bound and the horizon apart, %zu stops, against the same:\n", most);
-    for (std::size_t m = 0; m + 1 < DEPTH_MINUTE_COUNT; ++m)
+    auto const has = [quest](QuestOrder const& order, bool handIn)
     {
-        std::snprintf(depth, sizeof(depth), "bound %2.0f min, horizon %.0f", DEPTH_MINUTES[m], last);
-        PrintCell(depth, apart[2 * m]);
-        std::snprintf(depth, sizeof(depth), "horizon %2.0f min, bound %.0f", DEPTH_MINUTES[m], last);
-        PrintCell(depth, apart[2 * m + 1]);
+        return std::any_of(order.expected.begin(), order.expected.end(),
+                           [quest, handIn](QuestOrderNeed const& need)
+                           {
+                               return need.quest == quest &&
+                                      (handIn ? need.objective == ORDER_HAND_IN : need.objective < ORDER_TAKE);
+                           });
+    };
+    if (plan.orders.empty() || !has(plan.orders.front(), false))
+        return false;
+    for (std::size_t i = 1; i < plan.orders.size(); ++i)
+    {
+        if (has(plan.orders[i], true))
+            return true;
+        if (plan.orders[i].word == QuestOrderWord::Field)
+            return false;
     }
+    return false;
+}
+
+// questing-3 QT33: one arm of a rough figure. The price's own figures go through GoalRoute::Depth::rough (no bot sets
+// it); the respawns scale the fixture's spawns before the world is built; the walks scale every reached node's
+// seconds of each step's search (the at-hand reach, read from them as yards, too) and its bound
+struct Switches
+{
+    GoalRoute::Depth depth{};
+    float walk{1.0f};
+    float respawn{1.0f};
+    std::vector<std::string> names{};
+
+    bool Add(std::string const& name)
+    {
+        QuestFields::RoughFigures& rough = depth.rough;
+        if (name == "kill-0.5" || name == "kill-2")
+            rough.killSeconds = name == "kill-2" ? 2.0f : 0.5f;
+        else if (name == "object-0.5" || name == "object-2")
+            rough.objectSeconds = name == "object-2" ? 2.0f : 0.5f;
+        else if (name == "respawn-0.5" || name == "respawn-2")
+            respawn = name == "respawn-2" ? 2.0f : 0.5f;
+        else if (name == "walk-0.75" || name == "walk-1.33")
+            walk = name == "walk-1.33" ? 1.33f : 0.75f;
+        else if (name == "colour-alone")
+            rough.colourAlone = true;
+        else if (name == "money-out")
+            rough.moneyCap = 0.0f;
+        else if (name == "item-0.5" || name == "item-out")
+            rough.itemCap = name == "item-out" ? 0.0f : 0.5f;
+        else if (name == "shares-10-60-30")
+        {
+            rough.takeShare = 0.1f;
+            rough.creditsShare = 0.6f;
+            rough.handInShare = 0.3f;
+        }
+        else if (name == "shares-thirds")
+        {
+            rough.takeShare = 1.0f / 3.0f;
+            rough.creditsShare = 1.0f / 3.0f;
+            rough.handInShare = 1.0f / 3.0f;
+        }
+        else
+            return false;
+        names.push_back(name);
+        return true;
+    }
+
+    // The tie at the margin (a share of the best, at least 0 and below 1)
+    bool Tie(std::string const& value)
+    {
+        float const margin = std::strtof(value.c_str(), nullptr);
+        if (!(margin >= 0.0f && margin < 1.0f))
+            return false;
+        depth.tieMargin = margin;
+        names.push_back("tie-" + value);
+        return true;
+    }
+
+    // questing-3 QT1: each step's search bound in minutes (NodeRoute::Ask::boundMinutes; the bot's is BOUND_MINUTES),
+    // to read what a wider search costs and which stops it adds on the bot's map
+    bool Bound(std::string const& value)
+    {
+        float const minutes = std::strtof(value.c_str(), nullptr);
+        if (!(minutes > 0.0f))
+            return false;
+        depth.boundMinutes = minutes;
+        names.push_back("bound-" + value);
+        return true;
+    }
+
+    // questing-3 QT2b: the far places asked (GoalRoute::Depth::farPlaces); no switch, the near route stays today's
+    bool Far(std::string const& value)
+    {
+        long const places = std::strtol(value.c_str(), nullptr, 10);
+        if (places < 1 || places > 9)
+            return false;
+        depth.farPlaces = static_cast<std::size_t>(places);
+        return true;
+    }
+
+    // The fixture's spawns with a respawn time, scaled (at least a second); returns how many changed
+    std::size_t Respawns(BenchFixture::Fixture& fixture) const
+    {
+        std::size_t changed = 0;
+        if (respawn == 1.0f)
+            return changed;
+        for (FieldSpawn& spawn : fixture.fieldSpawns)
+        {
+            if (!spawn.respawnSecs)
+                continue;
+            std::uint32_t const scaled = std::max<std::uint32_t>(
+                1, static_cast<std::uint32_t>(std::lround(static_cast<double>(spawn.respawnSecs) * respawn)));
+            changed += scaled != spawn.respawnSecs ? 1 : 0;
+            spawn.respawnSecs = scaled;
+        }
+        return changed;
+    }
+};
+
+// questing-3 QT33: the compared routes as the --per-state columns at_hand and compared
+std::string ComparedColumns(NodeRoute::ComparedRoutes const& compared)
+{
+    std::string out = compared.atHand ? "1\t" : "0\t";
+    if (compared.routes.empty())
+        return out + "-";
+    char number[48];
+    for (std::size_t i = 0; i < compared.routes.size(); ++i)
+    {
+        std::snprintf(number, sizeof(number), "%s%.4f%s", i ? "," : "", compared.routes[i].worthAtCommon,
+                      compared.routes[i].taken ? "*" : "");
+        out += number;
+    }
+    return out;
 }
 
 struct Bench
@@ -719,23 +954,58 @@ struct Bench
     World const& world;
     int repeats{1};
     std::array<Totals, SIZE_COUNT> totals{};
-    std::array<DepthCell, DEPTH_CELLS> allDepth{};
-    std::array<DepthCell, DEPTH_APART> allApart{};
     std::size_t plansChecked{0};
     std::size_t plansDiffer{0};
     std::size_t timersChecked{0};
     std::size_t timersWrong{0};
     std::size_t routesWithStops{0};
     std::size_t routesWithFieldStops{0};
-    std::size_t depthChecked{0};
-    std::size_t depthBroken{0};
+    std::vector<std::string> perState{};  // questing-3 QT27a: the --per-state lines
+    std::size_t round4Level4{0};
+    std::size_t round4Goldshire{0};
+    std::size_t round4Kobolds{0};
+    std::size_t round4Finished{0};
+    Switches switches{};
+    std::vector<std::string> underWayLines{};  // questing-3 QT36b: one per state with a stop under way
+    std::array<std::size_t, UNDER_WAY_VERDICTS> underWayCounts{};
+    std::size_t underWayMarginZeroDiffer{0};  // the key at margin 0 changed the route
+    std::size_t underWayNoOfferDiffer{0};     // a stop under way that is no candidate changed the route
+    // questing-3 QT2b: the far lane's figures (--far N), per far place in its order
+    struct FarPlace
+    {
+        std::vector<float> trips;
+        std::vector<float> rates;                    // its route's worth per minute
+        std::vector<float> farther;                  // its trip over the nearest far candidate's
+        std::array<std::size_t, FAR_RANKS> ranks{};  // its zone: the nearest far zone, 2nd or 3rd, later, none
+        std::size_t otherMap{0};
+        std::size_t northrend{0};
+        std::size_t best{0};  // its route the best far route by worth per minute
+    };
+    std::vector<FarPlace> farPlaces{};
+    std::vector<std::size_t> farCounts{};  // states by the far places they got
+    std::vector<float> farNearest{};       // per state with a far candidate: the nearest one's trip
+    std::vector<float> farZonesSeen{};     // per state with a far candidate: the far zones among the candidates
+    std::size_t farNearChecked{0};
+    std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
+    std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
 
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
     Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
-              GoalRoute::Depth const& depth = {}) const
+              GoalRoute::Depth const* depth = nullptr) const
     {
-        NodeRoute::Search const search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
+        if (switches.walk != 1.0f)
+            search = [inner = std::move(search), walk = switches.walk](Place const& from, float boundSeconds)
+            {
+                bool const bounded = boundSeconds < TravelRoute::UNREACHED;
+                TravelRoute::NodeCosts costs = inner(from, bounded ? boundSeconds / walk : boundSeconds);
+                costs.boundSeconds = boundSeconds;
+                for (float& seconds : costs.seconds)
+                    if (seconds < TravelRoute::UNREACHED)
+                        seconds *= walk;
+                return costs;
+            };
         Goals::Situation situation;
         situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
@@ -750,7 +1020,8 @@ struct Bench
         };
         Timed timed;
         auto const started = std::chrono::steady_clock::now();
-        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter, depth);
+        timed.plan = GoalRoute::Build(graph, world.nodes, search, bot, context, situation, timer, meter,
+                                      depth ? *depth : switches.depth);
         auto const ended = std::chrono::steady_clock::now();
         timed.outerNanos =
             static_cast<double>(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - started).count());
@@ -758,49 +1029,30 @@ struct Bench
         return timed;
     }
 
-    // The depth's table for one state, then the bound and the horizon each cut alone; by construction only the bound
-    // can change the first stop (NodeRoute::Build takes the first search's best), which is checked
-    void Depth(Snapshot const& bot, Totals& t)
+    void Round4(Snapshot const& bot, Goals::RoutePlan const& plan)
     {
-        std::vector<Timed> runs;
-        std::vector<std::uint32_t> searches;
-        for (float const minutes : DEPTH_MINUTES)
-            for (std::size_t const stops : DEPTH_STOPS)
-            {
-                Meter meter;
-                runs.push_back(Run(bot, {}, &meter, GoalRoute::Depth{stops, minutes, minutes}));
-                searches.push_back(meter.searches);
-            }
-        Goals::RoutePlan const& reference = runs.back().plan;
-        for (std::size_t m = 0; m < DEPTH_MINUTE_COUNT; ++m)
-            for (std::size_t n = 0; n + 1 < DEPTH_STOP_COUNT; ++n)
-            {
-                ++depthChecked;
-                depthBroken += FirstOf(runs[m * DEPTH_STOP_COUNT + n].plan) ==
-                                       FirstOf(runs[m * DEPTH_STOP_COUNT + DEPTH_STOP_COUNT - 1].plan)
-                                   ? 0
-                                   : 1;
-            }
-        for (std::size_t c = 0; c < DEPTH_CELLS; ++c)
-            for (DepthCell* cell : {&t.depth[c], &allDepth[c]})
-                AddDepth(*cell, runs[c], searches[c], reference);
-        std::size_t const most = DEPTH_STOPS[DEPTH_STOP_COUNT - 1];
-        float const last = DEPTH_MINUTES[DEPTH_MINUTE_COUNT - 1];
-        for (std::size_t a = 0; a < DEPTH_APART; ++a)
+        if (bot.bot < ROUND4_FIRST || bot.bot > ROUND4_LEVEL4_LAST)
+            return;
+        ++round4Level4;
+        if (!plan.orders.empty())
         {
-            float const minutes = DEPTH_MINUTES[a / 2];
-            bool const boundCut = a % 2 == 0;
-            Meter meter;
-            Timed const run =
-                Run(bot, {}, &meter, GoalRoute::Depth{most, boundCut ? last : minutes, boundCut ? minutes : last});
-            if (!boundCut)
-            {
-                ++depthChecked;
-                depthBroken += FirstOf(run.plan) == FirstOf(reference) ? 0 : 1;
-            }
-            for (DepthCell* cell : {&t.apart[a], &allApart[a]})
-                AddDepth(*cell, run, meter.searches, reference);
+            float const dx = plan.orders.front().x - GOLDSHIRE_X;
+            float const dy = plan.orders.front().y - GOLDSHIRE_Y;
+            round4Goldshire += dx * dx + dy * dy <= GOLDSHIRE_YARDS * GOLDSHIRE_YARDS ? 1 : 0;
         }
+        if (bot.bot > ROUND4_KOBOLDS_LAST)
+            return;
+        ++round4Kobolds;
+        round4Finished += FinishesFirst(plan, ROUND4_QUEST) ? 1 : 0;
+    }
+
+    void PrintRound4() const
+    {
+        if (round4Level4)
+            std::printf(
+                "round 4: Goldshire first in %zu of %zu level 4 states; quest %u at 6 of 8 finished and handed in "
+                "first in %zu of %zu\n",
+                round4Goldshire, round4Level4, ROUND4_QUEST, round4Finished, round4Kobolds);
     }
 
     void Measure(State const& state)
@@ -814,7 +1066,10 @@ struct Bench
         t.heldSum += static_cast<double>(bot.quests.size());
 
         // The warm-up, without a meter: the plan every metered build must equal
-        std::string const plain = Canon(Run(bot, {}, nullptr).plan);
+        Goals::RoutePlan const plainPlan = Run(bot, {}, nullptr).plan;
+        std::string const plain = Canon(plainPlan);
+        double stateMicros = 0.0;
+        double stateWorst = 0.0;
         std::vector<std::string> names;
         GoalRoute::PartTimer const named = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
         ++plansChecked;
@@ -830,15 +1085,21 @@ struct Bench
             if (std::strcmp(part, GoalRoute::PART_NEEDS) == 0)
                 needsMicros = micros;
         };
+        NodeRoute::ComparedRoutes compared;
+        std::vector<NodeRoute::ListedChoice> farSeen;
         for (int r = 0; r < repeats; ++r)
         {
             Meter meter;
+            meter.compared = r ? nullptr : &compared;
+            meter.farSeen = r ? nullptr : &farSeen;
             needsMicros = 0;
             Timed const timed = Run(bot, needsTimer, &meter);
             Goals::RoutePlan const& plan = timed.plan;
             ++plansChecked;
             plansDiffer += Canon(plan) == plain ? 0 : 1;
             t.routeMicros.push_back(timed.outerNanos / 1000.0);
+            stateMicros += timed.outerNanos / 1000.0;
+            stateWorst = std::max(stateWorst, timed.outerNanos / 1000.0);
             t.outerNanos += timed.outerNanos;
             t.partNanos[0] += static_cast<double>(needsMicros) * 1000.0;
             for (std::size_t p = 0; p < Meter::PARTS; ++p)
@@ -851,9 +1112,11 @@ struct Bench
             t.offers += meter.offers;
             t.candidates += meter.candidates;
             t.searches += meter.searches;
+            t.remembered += meter.remembered;
             t.stops += static_cast<double>(plan.orders.size());
             t.fieldStops += meter.fieldStops;
-            t.shortStays += meter.shortStays;
+            for (std::size_t k = 0; k < t.tied.size(); ++k)
+                t.tied[k] += meter.tied[k];
             t.deadlyAsks += meter.deadlyAsks;
             t.deadlyNodes += meter.deadlyNodes;
             t.awareness += timed.asks;
@@ -863,7 +1126,205 @@ struct Bench
             routesWithStops += plan.orders.empty() ? 0 : 1;
             routesWithFieldStops += meter.fieldStops ? 1 : 0;
         }
-        Depth(bot, t);
+        char head[160];
+        std::snprintf(head, sizeof(head), "%llu\t%u\t%zu\t%u\t%.1f\t%.1f\t", static_cast<unsigned long long>(bot.bot),
+                      static_cast<unsigned>(bot.level), bot.quests.size(), SIZES[state.size], stateMicros / repeats,
+                      stateWorst);
+        std::string const tie = NodeRoute::TIE_WORDS[std::min<std::size_t>(plainPlan.tie, UNDER_WAY_LAST_WORD)];
+        // questing-3 QT2b: the near route with the far lane is the one without, stop by stop
+        std::string farColumn = "-";
+        if (switches.depth.farPlaces)
+        {
+            GoalRoute::Depth nearDepth = switches.depth;
+            nearDepth.farPlaces = 0;
+            ++farNearChecked;
+            farNearDiffer += NearCanon(Run(bot, {}, nullptr, &nearDepth).plan) == NearCanon(plainPlan) ? 0 : 1;
+            farColumn = Far(bot, plainPlan, farSeen);
+        }
+        perState.push_back(head + PlanColumns(plainPlan) + "\t" + ComparedColumns(compared) + "\t" + tie + "\t" +
+                           (state.underWay.node ? UnderWayColumns(bot, state.underWay, plainPlan, plain)
+                                                : std::string("-\t-\t-\t-\t-\t-")) +
+                           "\t" + farColumn);
+        Round4(bot, plainPlan);
+    }
+
+    // questing-3 QT2b: a state's far places counted and as the --per-state column far
+    std::string Far(Snapshot const& bot, Goals::RoutePlan const& plan, std::vector<NodeRoute::ListedChoice> const& seen)
+    {
+        std::size_t const asked = switches.depth.farPlaces;
+        farPlaces.resize(std::max(farPlaces.size(), asked));
+        farCounts.resize(std::max(farCounts.size(), asked + 1));
+        ++farCounts[std::min(plan.farRoutes.size(), asked)];
+        std::vector<FarZone> const zones = FarZones(graph, world.index, seen);
+        float nearest = 0.0f;
+        std::size_t ranked = 0;
+        for (std::size_t i = 0; i < seen.size(); ++i)
+        {
+            nearest = i ? std::min(nearest, seen[i].walkMinutes) : seen[i].walkMinutes;
+            ranked = std::max(ranked, zones[i].rank);
+        }
+        if (!seen.empty())
+        {
+            farNearest.push_back(nearest);
+            farZonesSeen.push_back(static_cast<float>(ranked));
+        }
+        std::string out;
+        float bestRate = -1.0f;
+        std::size_t bestAt = 0;
+        for (std::size_t k = 0; k < plan.farRoutes.size() && k < asked; ++k)
+        {
+            Goals::RoutePlan const& route = plan.farRoutes[k];
+            if (route.orders.empty())
+                continue;
+            QuestOrder const& stop = route.orders.front();
+            auto const at = std::find_if(seen.begin(), seen.end(), [&stop](NodeRoute::ListedChoice const& choice)
+                                         { return choice.taken && choice.node == stop.node; });
+            FarZone const zone =
+                at != seen.end() ? zones[static_cast<std::size_t>(at - seen.begin())] : FarZone{stop.mapId, 0, 0};
+            float const rate = RouteRate(route);
+            FarPlace& place = farPlaces[k];
+            place.trips.push_back(stop.walkMinutes);
+            place.rates.push_back(rate);
+            if (nearest > 0.0f)
+                place.farther.push_back(stop.walkMinutes / nearest);
+            ++place.ranks[zone.rank == 0 ? 3 : zone.rank == 1 ? 0 : zone.rank <= 3 ? 1 : 2];
+            place.otherMap += stop.mapId != bot.position.map ? 1 : 0;
+            place.northrend += stop.mapId == NORTHREND_MAP ? 1 : 0;
+            farPlaceNear += stop.mapId == bot.position.map && stop.walkMinutes <= switches.depth.boundMinutes ? 1 : 0;
+            if (rate > bestRate)
+            {
+                bestRate = rate;
+                bestAt = k;
+            }
+            char number[200];
+            std::snprintf(number, sizeof(number), "%s%u:%u:%d:%zu:%.2f:%zu:%.2f:%.2f:%.3f", out.empty() ? "" : ";",
+                          stop.node, stop.mapId, zone.zone, zone.rank, stop.walkMinutes, route.orders.size(),
+                          route.worth, route.minutes, rate);
+            out += number;
+        }
+        if (!out.empty())
+            ++farPlaces[bestAt].best;
+        return out.empty() ? "-" : out;
+    }
+
+    void PrintFar() const
+    {
+        if (!switches.depth.farPlaces)
+            return;
+        std::printf("far places asked %zu; states by far places got:", switches.depth.farPlaces);
+        for (std::size_t n = 0; n < farCounts.size(); ++n)
+            std::printf(" %zu: %zu", n, farCounts[n]);
+        auto const [nearMedian, nearP90] = MedianP90(farNearest);
+        auto const [zonesMedian, zonesP90] = MedianP90(farZonesSeen);
+        std::printf(
+            "\nfar candidates: in %zu states; the nearest one's trip median %.1f p90 %.1f min; far zones among "
+            "them median %.0f p90 %.0f\n",
+            farNearest.size(), nearMedian, nearP90, zonesMedian, zonesP90);
+        for (std::size_t k = 0; k < farPlaces.size(); ++k)
+        {
+            FarPlace const& place = farPlaces[k];
+            auto const [tripMedian, tripP90] = MedianP90(place.trips);
+            auto const [rateMedian, rateP90] = MedianP90(place.rates);
+            auto const [fartherMedian, fartherP90] = MedianP90(place.farther);
+            std::printf(
+                "far place %zu: %zu states; trip median %.1f p90 %.1f min (x%.2f p90 x%.2f the nearest far "
+                "candidate's); route worth per minute median %.2f p90 %.2f; zone the nearest far zone %zu, "
+                "2nd-3rd %zu, later %zu, none %zu; on another map %zu (Northrend %zu); best far route %zu\n",
+                k + 1, place.trips.size(), tripMedian, tripP90, fartherMedian, fartherP90, rateMedian, rateP90,
+                place.ranks[0], place.ranks[1], place.ranks[2], place.ranks[3], place.otherMap, place.northrend,
+                place.best);
+        }
+    }
+
+    // questing-3 QT36b: the state built again with the stop under way as the tie's key (QT.25): the first stop and its
+    // tie word, the stop under way's value as a share of the best choice's, and why the key did or did not keep it.
+    // Two invariants are counted: at margin 0 the key changes nothing, nor does a stop under way that is no candidate
+    std::string UnderWayColumns(Snapshot const& bot, UnderWay const& underWay, Goals::RoutePlan const& plainPlan,
+                                std::string const& plain)
+    {
+        GoalRoute::Depth keyDepth = switches.depth;
+        keyDepth.underWay = underWay;
+        Meter keyMeter;
+        NodeRoute::ComparedRoutes keyCompared;
+        keyMeter.compared = &keyCompared;
+        Goals::RoutePlan const keyed = Run(bot, {}, &keyMeter, &keyDepth).plan;
+
+        // At margin 0 the tie moves nothing: the choices are listed by value, the best first, the stop under way among
+        // them (ListChoices); and the key changes no route there
+        GoalRoute::Depth zero = switches.depth;
+        zero.tieMargin = 0.0f;
+        std::string const zeroPlain = Canon(Run(bot, {}, nullptr, &zero).plan);
+        zero.underWay = underWay;
+        Meter zeroMeter;
+        std::vector<NodeRoute::ListedChoice> listed;
+        zeroMeter.choices = &listed;
+        underWayMarginZeroDiffer += Canon(Run(bot, {}, &zeroMeter, &zero).plan) == zeroPlain ? 0 : 1;
+        bool const handIn = underWay.word == QuestOrderWord::HandIn;
+        auto const isUnderWay = [&underWay, handIn](NodeRoute::ListedChoice const& choice)
+        { return choice.node == underWay.node && (choice.kind != NodeRoute::ChoiceKind::Field) == handIn; };
+        auto const found = std::find_if(listed.begin(), listed.end(), isUnderWay);
+        float const best = listed.empty() ? 0.0f : listed.front().value;
+        float const share = found != listed.end() && best > 0.0f ? found->value / best : -1.0f;
+
+        auto const startsWith = [&underWay](Goals::RoutePlan const& plan)
+        {
+            return !plan.orders.empty() && plan.orders.front().node == underWay.node &&
+                   plan.orders.front().word == underWay.word;
+        };
+        UnderWayVerdict verdict = UnderWayVerdict::RouteBeyond;
+        if (startsWith(plainPlan))
+            verdict = UnderWayVerdict::Already;
+        else if (startsWith(keyed))
+            verdict = UnderWayVerdict::Kept;
+        else if (keyCompared.atHand)
+            verdict = UnderWayVerdict::AtHand;
+        else if (found == listed.end())
+            verdict = UnderWayVerdict::NoOffer;
+        else if (share < 1.0f - keyDepth.tieMargin)
+            verdict = UnderWayVerdict::BelowMargin;
+        ++underWayCounts[static_cast<std::size_t>(verdict)];
+        underWayNoOfferDiffer += verdict == UnderWayVerdict::NoOffer && Canon(keyed) != plain ? 1 : 0;
+
+        auto const first = [](Goals::RoutePlan const& plan)
+        {
+            return plan.orders.empty() ? std::string("-")
+                                       : std::string(QuestOrderWordName(plan.orders.front().word)) + ":" +
+                                             std::to_string(plan.orders.front().node);
+        };
+        std::string const uw = std::string(QuestOrderWordName(underWay.word)) + ":" + std::to_string(underWay.node);
+        char number[64];
+        std::snprintf(number, sizeof(number), "%.3f", share);
+        std::string const shareText = share < 0.0f ? "-" : number;
+        std::string const keyTie = NodeRoute::TIE_WORDS[std::min<std::size_t>(keyed.tie, UNDER_WAY_LAST_WORD)];
+        std::string const plainTie = NodeRoute::TIE_WORDS[std::min<std::size_t>(plainPlan.tie, UNDER_WAY_LAST_WORD)];
+        char line[320];
+        std::snprintf(line, sizeof(line),
+                      "under way %llu: %s (%s of the best choice); without the key %s at %.3f/min, tie %s; with it %s "
+                      "at %.3f/min, tie %s: %s\n",
+                      static_cast<unsigned long long>(bot.bot), uw.c_str(), shareText.c_str(), first(plainPlan).c_str(),
+                      FirstRate(plainPlan), plainTie.c_str(), first(keyed).c_str(), FirstRate(keyed), keyTie.c_str(),
+                      UNDER_WAY_VERDICT_NAMES[static_cast<std::size_t>(verdict)]);
+        underWayLines.emplace_back(line);
+        std::snprintf(number, sizeof(number), "%.3f", FirstRate(keyed));
+        return uw + "\t" + shareText + "\t" + first(keyed) + "\t" + number + "\t" + keyTie + "\t" +
+               UNDER_WAY_VERDICT_NAMES[static_cast<std::size_t>(verdict)];
+    }
+
+    void PrintUnderWay() const
+    {
+        if (underWayLines.empty())
+            return;
+        for (std::string const& line : underWayLines)
+            std::printf("%s", line.c_str());
+        std::printf("under way: %zu states;", underWayLines.size());
+        for (std::size_t v = 0; v < UNDER_WAY_VERDICTS; ++v)
+            std::printf("%s %s %zu", v ? "," : "", UNDER_WAY_VERDICT_NAMES[v], underWayCounts[v]);
+        std::printf("\n");
+        Check(underWayMarginZeroDiffer == 0, "under way: at margin 0 the key changes no route (" +
+                                                 std::to_string(underWayMarginZeroDiffer) + " of " +
+                                                 std::to_string(underWayLines.size()) + " differ)");
+        Check(underWayNoOfferDiffer == 0, "under way: a stop under way that is no candidate changes no route (" +
+                                              std::to_string(underWayNoOfferDiffer) + " differ)");
     }
 
     void Print() const
@@ -893,23 +1354,23 @@ struct Bench
             std::printf("  parts' sum / route time: %.3f\n", partSum / t.outerNanos);
             std::printf(
                 "  per route: log %.1f, needs %.1f, takes asked %.1f, listed %.1f, priced %.1f, offers %.1f, "
-                "candidates %.1f, searches %.2f (%.1f us a search), stops %.2f\n",
+                "candidates %.1f, searches %.2f (%.1f us a search) and %.2f steps that read one again, stops %.2f\n",
                 t.logSlots / builds, t.needs / builds, t.takes / builds, t.listed / builds, t.priced / builds,
                 t.offers / builds, t.candidates / builds, t.searches / builds,
-                t.searches ? t.partNanos[1] / 1000.0 / t.searches : 0.0, t.stops / builds);
+                t.searches ? t.partNanos[1] / 1000.0 / t.searches : 0.0, t.remembered / builds, t.stops / builds);
             std::printf(
                 "  per route: deadly asks %.1f, deadly nodes %.2f, awareness asks %.1f, unreached %.2f, no way %.2f; "
-                "field stops %.2f, of them ending before the stay %.1f %%\n",
+                "field stops %.2f\n",
                 t.deadlyAsks / builds, t.deadlyNodes / builds, t.awareness / builds, t.unreached / builds,
-                t.noWay / builds, t.fieldStops / builds, t.fieldStops ? 100.0 * t.shortStays / t.fieldStops : 0.0);
+                t.noWay / builds, t.fieldStops / builds);
             std::printf("  routes by stops:");
             for (std::size_t n = 0; n < STOP_COUNTS; ++n)
                 std::printf(" %zu%s %zu", n, n + 1 == STOP_COUNTS ? "+:" : ":", t.stopCounts[n]);
+            std::printf("\n  routes by what the tie decided of the first stop:");
+            for (std::size_t k = 0; k < t.tied.size(); ++k)
+                std::printf(" %s %.0f", NodeRoute::TIE_WORDS[k], t.tied[k]);
             std::printf("\n");
-            PrintDepth(t.depth, t.apart);
         }
-        std::printf("all sizes:\n");
-        PrintDepth(allDepth, allApart);
     }
 
     void Checks() const
@@ -932,11 +1393,26 @@ struct Bench
                                                              ": the parts sum to the route's time within a tenth (" +
                                                              std::to_string(ratio) + ")");
         }
+        if (switches.depth.farPlaces)
+        {
+            Check(farNearChecked > 0 && farNearDiffer == 0,
+                  "far: the near route with the far lane is the one without, stop by stop (" +
+                      std::to_string(farNearDiffer) + " of " + std::to_string(farNearChecked) + " differ)");
+            Check(farPlaceNear == 0,
+                  "far: no far place lies within the bound on the bot's map (" + std::to_string(farPlaceNear) + " do)");
+        }
         Check(routesWithStops > 0, "some route has a stop");
         Check(routesWithFieldStops > 0, "some route has a field stop");
-        Check(depthChecked > 0 && depthBroken == 0,
-              "at each bound neither the stop count nor the horizon changes the first stop: " +
-                  std::to_string(depthBroken) + " of " + std::to_string(depthChecked) + " differ");
+        if (round4Level4 && switches.names.empty())
+        {
+            std::string const rule = "round 4: ";
+            Check(round4Goldshire == 0, rule + "no level 4 state goes to Goldshire first (" +
+                                            std::to_string(round4Goldshire) + " of " + std::to_string(round4Level4) +
+                                            " do)");
+            Check(round4Kobolds > 0 && round4Finished == round4Kobolds,
+                  rule + "quest 15 at 6 of 8 is finished and handed in first (" + std::to_string(round4Finished) +
+                      " of " + std::to_string(round4Kobolds) + ")");
+        }
     }
 };
 
@@ -956,7 +1432,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -964,8 +1440,11 @@ int main(int argc, char** argv)
     std::filesystem::path const graphDir = argv[3];
     std::filesystem::path fixturePath;
     std::filesystem::path statesPath;
+    std::filesystem::path perStatePath;
+    std::filesystem::path gatesDir;  // the portal links' gates (tests/PortalGateFiles.h); none: every portal open
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
+    Switches switches;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         std::string const option = argv[i];
@@ -977,6 +1456,30 @@ int main(int argc, char** argv)
             repeats = std::max(1, std::atoi(argv[i + 1]));
         else if (option == "--seed")
             seed = static_cast<std::uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
+        else if (option == "--per-state")
+            perStatePath = argv[i + 1];
+        else if (option == "--gates")
+            gatesDir = argv[i + 1];
+        else if (option == "--switch" && !switches.Add(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: no switch %s\n", argv[i + 1]);
+            return 2;
+        }
+        else if (option == "--bound" && !switches.Bound(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --bound wants minutes above 0\n");
+            return 2;
+        }
+        else if (option == "--tie" && !switches.Tie(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --tie wants a margin of at least 0 and below 1\n");
+            return 2;
+        }
+        else if (option == "--far" && !switches.Far(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --far wants 1 to 9 far places\n");
+            return 2;
+        }
     }
     if (fixturePath.empty() != statesPath.empty())
     {
@@ -989,7 +1492,13 @@ int main(int argc, char** argv)
     TravelGraph graph;
     TravelGraphSql::LoadInfo info;
     std::string error;
-    if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir))
+    TravelGraphSql::PortalGateOf gates;
+    if (!gatesDir.empty() && !(gates = PortalGateFiles::Load(gatesDir, dbcDir, error)))
+    {
+        std::printf("quest-route-bench-selftest: %s\n", error.c_str());
+        return 2;
+    }
+    if (!TravelGraphSql::Load(root, dbcDir, graph, info, error, graphDir, {}, {}, gates))
     {
         std::printf("quest-route-bench-selftest: graph load failed: %s\n", error.c_str());
         return 2;
@@ -1018,13 +1527,14 @@ int main(int argc, char** argv)
     else
         fixture = std::move(generated);
     std::vector<BenchFixture::Count> const counts = BenchFixture::CountsOf(fixture);
+    std::size_t const respawnsScaled = switches.Respawns(fixture);
     NodeTargetBuildRow const nodeBuild = fixture.nodeBuild;
     auto const buildStart = std::chrono::steady_clock::now();
     World const world = Built(std::move(fixture));
     long long const buildMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - buildStart).count();
-    std::string const refusal = world.nodes.Refusal(
-        graph.NodeCount(), [&graph](std::uint32_t id) { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    std::string const refusal = world.nodes.Refusal(graph.NodeCount(), graph.RoundName(), [&graph](std::uint32_t id)
+                                                    { return graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     if (!refusal.empty())
     {
         std::printf("quest-route-bench-selftest: the node targets %s (graph %s) are refused: %s\n",
@@ -1064,21 +1574,45 @@ int main(int argc, char** argv)
         nodeStats.rowsWithoutSpawn);
     std::printf("graph: %s, %u nodes, %u links, parsed in %lld ms\n", graphDir.string().c_str(), graphStats.nodes,
                 graphStats.links, static_cast<long long>(info.loadMs));
+    if (gates)
+        std::printf("graph: portal gates from %s: %zu portal links left out, %zu kept for one side or from a level\n",
+                    gatesDir.string().c_str(), info.portalsLeftOut, info.portalsGated);
     std::printf(
         "assumptions: awareness's ground a stub that answers no (it counts the asks; the server asks "
         "Awareness::GroundAt once per node with an offer, so its offers cost more); takeable modelled by "
-        "TakeFixture; weights from the default model; no unlock bonus, no upgrades, nothing given up or closed; "
+        "TakeFixture; weights from the default model; no unlock bonus; upgrades and money only as the states' "
+        "columns give them; nothing given up or closed; "
         "route params default, no stuck edges, no flight maps; the bot's route state with no money, no known taxi "
         "node, no hearthstone, unmounted at 7 yd/s, no flying, transports allowed; the graph as its files hold it "
         "(the server leaves out the portal links the core cannot carry a bot over); each step's search a NodeSearch "
         "(TravelRoute::CostsFrom) as the planner job's; the parts are laps of one clock and the needs' timer, the "
-        "route time this bench's clock around GoalRoute::Build; the depth's builds run once per state\n");
+        "route time this bench's clock around GoalRoute::Build\n");
+
+    std::printf("switches:");
+    for (std::string const& name : switches.names)
+        std::printf(" %s", name.c_str());
+    std::printf("%s; spawn respawn times scaled %zu; far places %zu\n", switches.names.empty() ? " none" : "",
+                respawnsScaled, switches.depth.farPlaces);
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
+    bench.switches = switches;
     for (State const& state : states)
         bench.Measure(state);
     bench.Print();
+    bench.PrintRound4();
+    bench.PrintUnderWay();
+    bench.PrintFar();
     bench.Checks();
+    if (!perStatePath.empty())
+    {
+        std::ofstream out(perStatePath, std::ios::binary);
+        out << "bot\tlevel\theld\tsize\tus_mean\tus_worst\tstops\tworth\tminutes\troute_per_min\tfirst_per_min\tfirst_"
+               "node\torders\tat_hand\tcompared\ttie\tunder_way\tuw_share\t"
+               "key_first\tkey_per_min\tkey_tie\tkey_verdict\tfar\n";
+        for (std::string const& line : bench.perState)
+            out << line << '\n';
+        Check(static_cast<bool>(out), "the per-state lines are written to " + perStatePath.string());
+    }
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

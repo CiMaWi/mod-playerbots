@@ -62,7 +62,7 @@ private:
 class Engine : public PlayerbotAIAware
 {
 public:
-    Engine(PlayerbotAI* botAI, AiObjectContext* factory);
+    Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state);
 
     virtual void Init();
     void addStrategy(std::string const name, bool init = true);
@@ -90,6 +90,8 @@ public:
     std::vector<Multiplier*> const& GetMultipliers() const { return multipliers; }
     // Counts Init calls: a change means the strategies' InitTriggers ran again
     uint32 GetBuildCount() const { return buildCount; }
+    // An action pushed again after its prerequisites waits in the queue (Form rows wait, INTERFACE 15.4)
+    bool HasAgainQueued() const { return queue.HasAgainQueued(); }
     virtual ~Engine(void);
 
     bool testMode;
@@ -117,6 +119,7 @@ protected:
     std::vector<TriggerNode*> triggers;
     std::vector<Multiplier*> multipliers;
     AiObjectContext* aiObjectContext;
+    BotState const state;
     std::map<std::string, Strategy*> strategies;
     float lastRelevance;
     std::string lastAction;

@@ -145,7 +145,7 @@ constexpr StatusRow STATUS_ROWS[] = {
     {6, "flight", false, false, false},     {7, "rest", false, true, true},
     {8, "outdoor_pvp", true, false, false}, {9, "do_gather", true, false, true},
     {10, "travel", false, false, false},    {11, "errands", false, false, false},
-    {12, "do_fish", false, false, false},
+    {12, "do_fish", false, false, false},   {13, "do_join", false, false, false},
 };
 
 void CheckSickGate()
@@ -194,9 +194,10 @@ void CheckSickRests()
         Check(ground == !row.sickOpen, word + (row.sickOpen ? " stays" : " ends") + " while the bot is sick");
         Check(!air && !Upkeep::SickEndsStatus(row.status, true, true, true),
               word + ": a flight in the air lands first");
-        bool const handedOver = row.status == 11 || row.status == 10;
+        bool const handedOver = row.status == 11 || row.status == 10 || row.status == 5;
         Check(sinceRise == (ground && !handedOver),
-              word + (handedOver ? ": a sick bot keeps the goal it started after the rise (errand, bind walk)"
+              word + (handedOver ? ": a sick bot keeps the goal it started after the rise (errand, bind walk, safe "
+                                   "route order)"
                                  : ": the goal's start time does not keep it"));
         Check(!Upkeep::SickEndsStatus(row.status, false, false, false) &&
                   !Upkeep::SickEndsStatus(row.status, false, false, true),
@@ -217,6 +218,19 @@ void CheckSickRests()
           "636: the inn trip kept from before the death ends; NR3: the bind walk recover handed over goes on");
     Check(Upkeep::SickEndsStatus(6, true, false, false) && !Upkeep::SickEndsStatus(6, true, true, false),
           "a flight not yet in the air ends, one in the air lands");
+    // Questing-3 QT8: a sick bot's order of a route built of safe hand-ins and takes (RoutePlan::safeVisits) is a goal
+    // recover hands over: started after the rise it stays, one from before the death ends. An order of any other
+    // route (field work), of the circuit or a delivery is no such goal, so the caller's goalSinceRise stays false
+    Check(Upkeep::SickGoal(5, false, true) && !Upkeep::SickEndsStatus(5, true, false, true),
+          "QT8: the order of a safe route started after the rise goes on while sick (mutant: it ends, sick)");
+    Check(Upkeep::SickEndsStatus(5, true, false, false),
+          "QT8: a quest order from before the death ends at the healer (mutant: goalSinceRise not asked)");
+    Check(!Upkeep::SickGoal(5, false, false) && !Upkeep::SickGoal(5, true, false),
+          "QT8: an order of a route with field work, the circuit or a delivery is no sick goal (mutant: any DO_QUEST)");
+    Check(Upkeep::SickGoal(11, false, false) && Upkeep::SickGoal(10, true, false) &&
+              !Upkeep::SickGoal(10, false, true) && !Upkeep::SickGoal(2, true, true) &&
+              !Upkeep::SickGoal(7, true, true),
+          "QT8: the errand and the bind walk stay sick goals; another trip, go camp or rest are none");
     // The sickness over: rest times out and the pick offers every status again, the errand start too
     bool everyStatus = true;
     for (StatusRow const& row : STATUS_ROWS)

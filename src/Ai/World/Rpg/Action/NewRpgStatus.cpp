@@ -15,12 +15,14 @@
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
 #include "GroundRules.h"
+#include "GroupPurposeMgr.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
 #include "NewRpgAction.h"
 #include "NewRpgBaseAction.h"
 #include "NewRpgDoFish.h"
+#include "NewRpgDoJoin.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
@@ -118,8 +120,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
     // Resurrection sickness (upkeep §3.5): a sick bot rests until the sickness ends. Any other status ends, an errand
     // and a trip as given up (errand_sick, abort:sick); a flight in the air lands first. The status pick, the errand
     // start and the travel orders keep it resting. A goal that started after the last rise goes on (NR3: once recover
-    // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand or its bind walk,
-    // WorldTravel::SickGoalRuns); one from before the death ends
+    // has handed the bot over, Upkeep::SickErrandOpen, the goal model's sick gate starts its errand, its bind walk or a
+    // route of safe hand-ins and takes, WorldTravel::SickGoalRuns); one from before the death ends
     bool const sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     Awareness::Store const* aware = botAI->awareness.get();
     bool const goalSinceRise = sick && WorldTravel::SickGoalRuns(botAI) && aware && aware->rose &&
@@ -154,6 +156,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
                 return true;
             if (step.wait || !gate.status)
                 return false;
+            // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party
+            step.purpose = GroupPurposeMgr::Instance().PurposeOf(bot).has_value();
             return RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
         }
 
@@ -253,6 +257,14 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
             // DO_FISH -> IDLE: a trip its own rules have not ended by twice its minutes is given up
             // (Fish::PastDeadline, professions WR27; its FishTrip row says "deadline")
             if (Planner::StatusOver(botAI, status, NewRpgDoFishAction::PastDeadline(botAI)))
+                return true;
+            break;
+        }
+        case RPG_DO_JOIN:
+        {
+            // DO_JOIN -> IDLE: a wait that neither the join, the step nor the purpose ended by its deadline
+            // (NewRpgDoJoinAction: the step's end and a grace, then the purpose's deadline)
+            if (Planner::StatusOver(botAI, status, NewRpgDoJoinAction::PastDeadline(botAI)))
                 return true;
             break;
         }
@@ -551,8 +563,8 @@ bool NewRpgBaseAction::SelectRandomFlightTaxiNode(uint32& flightMasterEntry, Wor
     return true;
 }
 
-static_assert(RPG_STATUS_END == WorldLog::RPG_STATUS_WORD_COUNT && RPG_DO_FISH == 12 && RPG_ERRANDS == 11 &&
-                  RPG_TRAVEL == 10 && RPG_DO_GATHER == 9 && RPG_REST == 7,
+static_assert(RPG_STATUS_END == WorldLog::RPG_STATUS_WORD_COUNT && RPG_DO_JOIN == 13 && RPG_DO_FISH == 12 &&
+                  RPG_ERRANDS == 11 && RPG_TRAVEL == 10 && RPG_DO_GATHER == 9 && RPG_REST == 7,
               "WorldLog::RPG_STATUS_WORDS follows NewRpgStatus");
 static_assert(uint32(RPG_GO_GRIND) == Upkeep::RPG_STATUS_GO_GRIND &&
                   uint32(RPG_WANDER_RANDOM) == Upkeep::RPG_STATUS_WANDER_RANDOM &&

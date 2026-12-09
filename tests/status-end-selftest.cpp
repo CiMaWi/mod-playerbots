@@ -18,14 +18,14 @@ namespace
 {
 using StatusEnd::Outcome;
 
-static_assert(StatusEnd::STATUS_COUNT == 13, "thirteen RPG statuses (RPG_STATUS_END)");
-static_assert(StatusEnd::STATUS_DO_FISH + 1 == StatusEnd::STATUS_COUNT, "do fish is the last status");
+static_assert(StatusEnd::STATUS_COUNT == 14, "fourteen RPG statuses (RPG_STATUS_END)");
+static_assert(StatusEnd::STATUS_DO_JOIN + 1 == StatusEnd::STATUS_COUNT, "do join is the last status");
 static_assert(StatusEnd::OUTCOME_COUNT == static_cast<unsigned>(Outcome::Danger) + 1, "nine outcomes");
 static_assert(!StatusEnd::CleansUp(StatusEnd::STATUS_COUNT, Outcome::Finished), "no row past the last status");
 
 char const* const STATUS_NAMES[StatusEnd::STATUS_COUNT] = {
     "idle", "go_grind",    "go_camp",   "wander_random", "wander_npc", "do_quest", "travel_flight",
-    "rest", "outdoor_pvp", "do_gather", "travel",        "errands",    "do_fish",
+    "rest", "outdoor_pvp", "do_gather", "travel",        "errands",    "do_fish",  "do_join",
 };
 
 // Design 2.3, written out: the columns are Arrived Finished TimedOut Stuck Abandoned Interrupted Ordered Sick Danger
@@ -45,6 +45,7 @@ constexpr bool EXPECTED_CLEAN_UP[StatusEnd::STATUS_COUNT][StatusEnd::OUTCOME_COU
     {true, true, true, true, true, false, true, true, true},          // travel: gap T1 (Interrupted)
     {true, true, true, true, true, false, false, true, true},         // errands: gaps E1, E2 (Stuck cleans up: CS14d)
     {true, true, true, true, true, true, true, true, true},           // do fish: the weapon back at every end (WR16b)
+    {false, false, false, false, false, false, false, false, false},  // do join (WS12c)
 };
 
 constexpr bool EXPECTED_JUDGED[StatusEnd::OUTCOME_COUNT] = {true, true, true, true, true, false, false, false, true};
@@ -53,7 +54,7 @@ char const* const EXPECTED_WORDS[StatusEnd::OUTCOME_COUNT] = {
     "arrived", "finished", "timeout", "stuck", "abandoned", "interrupted", "order", "sick", "danger"};
 
 constexpr bool EXPECTED_DURATION_NORMAL[StatusEnd::STATUS_COUNT] = {false, false, false, true,  true,  false, false,
-                                                                    true,  true,  false, false, false, false};
+                                                                    true,  true,  false, false, false, false, false};
 
 struct Counts
 {
@@ -231,6 +232,37 @@ int main()
                  "errand clock: the held trip's time left out too (mutant: only the ended ones)", "");
     counts.Check(StatusEnd::NoTripMs(1000, 900, 200) == 0, "errand clock: never below zero", "");
     counts.Check(StatusEnd::NoTripMs(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu) == 0, "errand clock: no overflow", "");
+
+    // QT38 (QS.6): a held trip's follower takes the givers it passes for the statuses whose executors search for them
+    // off a trip, on foot on a walk; the other plans' statuses and a ride, a flight or a dock's approach keep going
+    int takers = 0;
+    for (std::uint32_t st = 0; st < StatusEnd::STATUS_COUNT; ++st)
+        takers += StatusEnd::FollowerTakesGivers(st, true, true) ? 1 : 0;
+    std::snprintf(detail, sizeof(detail), "%d statuses", takers);
+    counts.Check(takers == 6, "trip givers: the six searching statuses", detail);
+    counts.Check(StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_DO_QUEST, true, true), "trip givers: an order's trip",
+                 "do quest on foot on a walk: the giver is visited (mutant: the hand-in trip passes it)");
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_DO_QUEST, false, true), "trip givers: aboard",
+                 "a ride, a flight or a route still asked for keeps going");
+    counts.Check(!StatusEnd::FollowerTakesGivers(StatusEnd::STATUS_GO_GRIND, true, false), "trip givers: a dock",
+                 "a leg that is no walk (a vessel's approach) keeps going");
+    for (std::uint32_t st :
+         {StatusEnd::STATUS_TRAVEL, StatusEnd::STATUS_ERRANDS, StatusEnd::STATUS_DO_GATHER, StatusEnd::STATUS_DO_FISH,
+          StatusEnd::STATUS_OUTDOOR_PVP, StatusEnd::STATUS_IDLE, StatusEnd::STATUS_REST})
+    {
+        std::snprintf(detail, sizeof(detail), "status %u keeps its trip going", st);
+        counts.Check(!StatusEnd::FollowerTakesGivers(st, true, true), "trip givers: other plans' statuses", detail);
+    }
+    // QT38 review: a giver whose stand is reached only by a trip of its own is skipped and the held trip steps on the
+    // same tick; only an approach or a take that holds the bot turns the trip aside (its clocks pause)
+    counts.Check(StatusEnd::FollowerGiver(false, false) == StatusEnd::TripGiver::Step, "trip givers: none in reach",
+                 "no giver holds the bot: the trip steps");
+    counts.Check(StatusEnd::FollowerGiver(true, false) == StatusEnd::TripGiver::Aside, "trip givers: an approach",
+                 "the approach or the take holds the bot: the trip yields");
+    counts.Check(StatusEnd::FollowerGiver(true, true) == StatusEnd::TripGiver::Skip, "trip givers: far round",
+                 "an approach by a trip of its own skips the giver (mutant: the trip yields and stands still)");
+    counts.Check(StatusEnd::FollowerGiver(false, true) == StatusEnd::TripGiver::Step,
+                 "trip givers: a stale far-round walk", "no giver holds the bot: the trip steps");
 
     std::printf("status end selftest: %d passed, %d failed\n", counts.passed, counts.failed);
     return counts.failed ? 1 : 0;

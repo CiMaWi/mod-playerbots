@@ -17,6 +17,7 @@
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
 #include "Playerbots.h"
+#include "QuestFieldExec.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
@@ -72,6 +73,16 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         return unit;
     }
 
+    // Questing-3 QT29: a field order at its place chooses the bot's next fight alone (QuestFieldExec::ChoosesFights;
+    // the distance to its aim as the executor measures it), while its executor runs (the bot's rpg strategy); grind
+    // keeps what attacks the bot (above)
+    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    bool const onOrder = quest && quest->order;
+    if (onOrder &&
+        Planner::QuestFieldExec::ChoosesFights(*quest->order, bot->GetMapId(), bot->GetDistance(quest->pos)) &&
+        botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+        return nullptr;
+
     GuidVector targets = *context->GetValue<GuidVector>("possible targets");
     if (targets.empty())
         return nullptr;
@@ -84,8 +95,6 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         float distance;
     };
     std::vector<Found> found;
-    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-    bool const onOrder = quest && quest->order;
     bool const judged = !bot->InBattleground();
 
     for (ObjectGuid const guid : targets)
@@ -140,8 +149,9 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         bool const hasValue = values && unit->ToCreature() &&
                               values->Of(Planner::FieldKind::Creature, unit->GetEntry()) > 0.0f;
         // questing WQ20: a bot on an order takes a quest target beyond aggro reach only by its executor's rule (the
-        // order's place, the way's allowance); what comes at it is fought as before. Questing-2 QS25b: off an order,
-        // beyond aggro reach only a kind worth something to the bot's quests
+        // order's place, the way's allowance); what comes at it is fought as before (a field order at its place:
+        // only what attacks it, above). Questing-2 QS25b: off an order, beyond aggro reach only a kind worth
+        // something to the bot's quests
         if (inactiveGrindStatus && outOfAggro && (onOrder || !hasValue))
             continue;
 
