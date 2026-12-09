@@ -180,6 +180,26 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
         "nearby_seconds = GREATEST(nearby_seconds, ?), direct_events = GREATEST(direct_events, ?), "
         "event_points = GREATEST(event_points, ?)",
         CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_GROUP_PURPOSE_ALL,
+                     "SELECT asker, group_id, kind, target, map, x, y, z, state, deadline, needs, step "
+                     "FROM playerbots_group_purpose",
+                     CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_REP_GROUP_PURPOSE,
+                     "REPLACE INTO playerbots_group_purpose (asker, group_id, kind, target, map, x, y, z, state, "
+                     "deadline, needs, step) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_GROUP_PURPOSE, "DELETE FROM playerbots_group_purpose WHERE asker = ?",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_SEL_FRIENDSHIP_ALL,
+                     "SELECT bot_a, bot_b, first_met, last_met, group_seconds, goals, score FROM playerbots_friendship",
+                     CONNECTION_SYNCH);
+    // The score can fall (fading), so the row is replaced whole: no GREATEST as in the acquaintance upsert
+    PrepareStatement(PLAYERBOTS_REP_FRIENDSHIP,
+                     "REPLACE INTO playerbots_friendship (bot_a, bot_b, first_met, last_met, group_seconds, goals, "
+                     "score) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     CONNECTION_ASYNC);
+    PrepareStatement(PLAYERBOTS_DEL_FRIENDSHIP, "DELETE FROM playerbots_friendship WHERE bot_a = ? AND bot_b = ?",
+                     CONNECTION_ASYNC);
     PrepareStatement(PLAYERBOTS_SEL_LADDER_ROSTER_ALL, "SELECT guid, team_id, state FROM playerbots_ladder_roster",
                      CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_REP_LADDER_ROSTER,

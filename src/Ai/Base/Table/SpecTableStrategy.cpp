@@ -72,6 +72,20 @@ bool Wields(Player* bot, spec::Gear gear)
             return false;
     }
 }
+
+// A role node's action at its role's number
+NextAction RoleNodeAction(spec::RoleNode node)
+{
+    switch (node)
+    {
+        case spec::RoleNode::ReachMelee:
+            return NextAction("reach melee", ACTION_HIGH + 1);
+        case spec::RoleNode::ReachHeal:
+            return NextAction("reach party member to heal", ACTION_CRITICAL_HEAL + 10);
+        default:
+            return NextAction("flee", ACTION_MOVE + 9);
+    }
+}
 }  // namespace
 
 SpecTableStrategy::SpecTableStrategy(PlayerbotAI* botAI, spec::TableView table)
@@ -86,7 +100,16 @@ SpecTableStrategy::SpecTableStrategy(PlayerbotAI* botAI, spec::TableView table)
 void SpecTableStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     CombatStrategy::InitTriggers(triggers);
-    RoleNodes(table.role, triggers);
+    // The role nodes: one an option adds goes through "spec role", due only while the option is on (InitTriggers runs
+    // before the engine is the bot's combat engine, so it cannot ask the option here)
+    std::vector<spec::RoleNodeEntry> const roleNodes = spec::RoleNodes(table);
+    for (size_t k = 0; k < roleNodes.size(); ++k)
+    {
+        std::string const trigger = roleNodes[k].option.empty()
+                                        ? std::string(RoleNodeTrigger(roleNodes[k].node))
+                                        : std::string(spec::ROLE_TRIGGER) + "::" + spec::RowQualifier(table.name, k);
+        triggers.push_back(new TriggerNode(trigger, {RoleNodeAction(roleNodes[k].node)}));
+    }
     for (spec::Node const& node : spec::Nodes(table))
         triggers.push_back(new TriggerNode(node.trigger, {NextAction(std::string(node.action), node.relevance, true)}));
 
@@ -164,20 +187,16 @@ SpecTableStrategy* SpecTableStrategy::Of(PlayerbotAI* botAI)
     return nullptr;
 }
 
-void RoleNodes(spec::Role role, std::vector<TriggerNode*>& triggers)
+char const* RoleNodeTrigger(spec::RoleNode node)
 {
-    switch (role)
+    switch (node)
     {
-        case spec::Role::Melee:
-            triggers.push_back(new TriggerNode("enemy out of melee", {NextAction("reach melee", ACTION_HIGH + 1)}));
-            break;
-        case spec::Role::Healer:
-            triggers.push_back(new TriggerNode("party member to heal out of spell range",
-                                               {NextAction("reach party member to heal", ACTION_CRITICAL_HEAL + 10)}));
-            triggers.push_back(new TriggerNode("enemy too close for spell", {NextAction("flee", ACTION_MOVE + 9)}));
-            break;
-        default:  // Ranged and Tank: nothing yet
-            break;
+        case spec::RoleNode::ReachMelee:
+            return "enemy out of melee";
+        case spec::RoleNode::ReachHeal:
+            return "party member to heal out of spell range";
+        default:
+            return "enemy too close for spell";
     }
 }
 

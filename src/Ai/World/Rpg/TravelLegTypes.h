@@ -57,7 +57,7 @@ enum class FailReason : std::uint8_t
     Timeout,      // the leg took longer than its timeout
     WrongMap,     // the bot is on a map the leg does not run on
     Stuck,        // MoveFarTo gave the waypoint up
-    Portal,       // the area trigger or the portal object did not take the bot through
+    Portal,       // the area trigger or the portal object is not where the leg needs it (UsePortal, UseStaticPortal)
     Fare,         // the purse does not pay the flight
     Landing,      // the flight ended away from the leg's end
     Unsupported,  // a leg type the follower does not run (none since WT19)
@@ -76,7 +76,8 @@ enum class FailReason : std::uint8_t
     NoCrossing,
     CrossingFailed,  // WT70c: every stored boarding row of the stop failed while the vessel stood
     Teleport,        // a class teleport leg (PA117g): its cast was refused, or the leg ran out of time where it began
-    Moved  // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
+    Moved,     // a near teleport landed beyond a direct walk from the walk's last order (pathing PA115e): a replan
+    NoArrival  // a portal leg's time ran out before the bot stood at its arrival (PortalArrived, pathing PA164)
 };
 
 // Transport event sources (EventLog::Emit(bot, EventType::Transport, TransportSource(event), entry, amount)), id = the

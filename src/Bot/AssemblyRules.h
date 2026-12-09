@@ -1,0 +1,930 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_ASSEMBLYRULES_H
+#define _PLAYERBOT_ASSEMBLYRULES_H
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "GroupPurposeRules.h"
+#include "PlannerIndexes.h"
+
+// A bot recruits members for a purpose (groups and guilds WS12a, plan section 3.5). Game-free rules over plain data,
+// for the world thread's assembly manager (WS12b), which passes the time in; assembly-rules-selftest.cpp compiles it.
+//
+// - A request is a purpose in Assembling: open slots beside the asker (a role and a level band each), the steps it
+//   may use and a deadline. The steps run in a fixed order (friends, guild, earshot, zone, city); each offers the open
+//   slots to its candidates, waits its time and takes the best fits among the takes; slots still open go to the next
+//   step, and no step left ends the request Failed at its last step.
+// - A round is the search from the request's first step. A bot is offered once per round; a member that cannot come
+//   leaves for good and its slot starts a new round, back in Assembling, while the deadline allows.
+// - Every call at or after the deadline ends a live request (Deadline); NextCheck never lies beyond it, so a manager
+//   that looks only at the requests whose time has come ends each by its deadline.
+// - The asker remembers a Failed or Deadline end (kind and target) and does not ask again inside the memory.
+namespace AssemblyRules
+{
+using GroupPurposeRules::EndReason;
+using GroupPurposeRules::Kind;
+using GroupPurposeRules::State;
+using FriendList = std::vector<std::pair<uint32_t, uint32_t>>;  // FriendView::Of: (partner, score), strongest first
+
+enum class Role : uint8_t
+{
+    Any = 0,
+    Tank = 1,
+    Healer = 2,
+    Damage = 3
+};
+constexpr std::array<std::string_view, 4> ROLE_WORDS = {"any", "tank", "healer", "damage"};
+constexpr std::string_view ROLE_LETTERS = "athd";  // the needs text's
+
+// Stored as the purpose's step: 0 is none, so failed:<step> always names a step. The order is the search's
+enum class Step : uint8_t
+{
+    None = 0,
+    Friends = 1,  // a whisper reaches any online friend
+    Guild = 2,    // guild chat reaches every online member
+    Earshot = 3,  // a shout: the bots within yell range of the asker
+    Zone = 4,     // the who-list of the asker's zone
+    City = 5      // the asker walks to its capital, then earshot and zone there
+};
+constexpr std::array<std::string_view, 6> STEP_WORDS = {"", "friends", "guild", "earshot", "zone", "city"};
+constexpr uint8_t LAST_STEP = 5;
+constexpr uint8_t STEP_MASK = 0x3E;  // the bits of Friends to City
+
+// The needs column is VARCHAR(255); the longest request (every step, every slot filled, 3-digit levels, 10-digit
+// guids) must fit
+constexpr size_t NEEDS_LENGTH = 255;
+constexpr size_t MAX_SLOTS = 12;
+constexpr size_t LONGEST_NEEDS = LAST_STEP + 1 + MAX_SLOTS * (1 + 3 + 1 + 3 + 1 + 10) + (MAX_SLOTS - 1);
+static_assert(LONGEST_NEEDS <= NEEDS_LENGTH, "the longest request must fit the needs column");
+
+// The meeting radius (groups and guilds WS12d): a bot within so many yards (3D) of the meeting place stands there
+constexpr float MEET_YARDS = 15.0f;
+// A Gathering request is looked at so often (seconds): who stands at the meeting place now
+constexpr uint32_t GATHER_LOOK_SECONDS = 2;
+
+inline bool AtMeeting(float dx, float dy, float dz)
+{
+    return std::isfinite(dx) && std::isfinite(dy) && std::isfinite(dz) &&
+           dx * dx + dy * dy + dz * dz <= MEET_YARDS * MEET_YARDS;
+}
+
+// The step city (WS12e): of the ways to the side's capitals (seconds by the route; negative: none), the shortest's
+// index, the first on a tie; none when no capital can be reached
+inline std::optional<size_t> NearestCity(std::vector<float> const& seconds)
+{
+    std::optional<size_t> nearest;
+    for (size_t index = 0; index < seconds.size(); ++index)
+        if (std::isfinite(seconds[index]) && seconds[index] >= 0.0f && (!nearest || seconds[index] < seconds[*nearest]))
+            nearest = index;
+    return nearest;
+}
+
+// SharedDefines' class ids
+constexpr uint8_t CLASS_WARRIOR = 1;
+constexpr uint8_t CLASS_PALADIN = 2;
+constexpr uint8_t CLASS_PRIEST = 5;
+constexpr uint8_t CLASS_DEATH_KNIGHT = 6;
+constexpr uint8_t CLASS_SHAMAN = 7;
+constexpr uint8_t CLASS_DRUID = 11;
+
+// A role mask: a bit per role (RoleBit; Any has none). A bot's spec fills one role (PlayerbotAI::IsTank, IsHeal, IsDps
+// by spec), a class may fill several (ClassRoles)
+constexpr uint8_t RoleBit(Role role) { return static_cast<uint8_t>(1u << static_cast<uint8_t>(role)); }
+constexpr uint8_t SPEC_ROLES = RoleBit(Role::Tank) | RoleBit(Role::Healer) | RoleBit(Role::Damage);
+
+struct Tuning
+{
+    // Per step (index Step): how long it waits for answers. City's starts when the asker stands in the capital; its
+    // walk there is bounded by the request's deadline
+    std::array<uint32_t, LAST_STEP + 1> stepSeconds = {0, 20, 20, 15, 20, 600};
+    uint32_t friendScore = 60;      // FriendRules' threshold
+    float yellRange = 300.0f;       // the core's ListenRange.Yell
+    uint32_t memorySeconds = 1800;  // a failed request is not asked again for so long
+};
+
+struct Slot
+{
+    Role role = Role::Any;
+    uint8_t minLevel = 1;
+    uint8_t maxLevel = 1;
+    uint32_t member = 0;      // 0: open
+    uint8_t memberClass = 0;  // as the member gave them in its take; 0 after a reload
+    uint8_t memberLevel = 0;
+    bool arrived = false;  // at the meeting place
+};
+
+// A candidate the current step may offer to
+struct Offer
+{
+    uint32_t guid = 0;
+    uint32_t friendship = 0;  // the asker's friend score with it, 0 below the friend score
+};
+
+// A candidate's answer through its own planner; it names the serial its offer carried
+struct Answer
+{
+    uint32_t guid = 0;
+    uint32_t serial = 0;
+    bool take = false;
+    uint8_t classId = 0;
+    uint8_t level = 0;
+    float way = 0.0f;   // the caller's measure of its way to the meeting place: shorter is better
+    uint8_t roles = 0;  // the roles its spec fills (RoleBit): a take fills only a slot of one of them
+};
+
+struct Offered
+{
+    uint32_t friendship = 0;
+    bool answered = false;
+    bool take = false;
+    uint8_t classId = 0;
+    uint8_t level = 0;
+    float way = 0.0f;
+    uint8_t roles = 0;
+};
+
+struct Request
+{
+    uint32_t asker = 0;
+    Kind kind = Kind::Meet;
+    uint32_t target = 0;
+    std::vector<Slot> slots;
+    uint8_t steps = 0;      // a bit per Step (StepBit)
+    uint32_t deadline = 0;  // absolute seconds, the purpose's
+
+    State state = State::Assembling;
+    EndReason reason = EndReason::None;
+    Step step = Step::None;  // the current one; after a Failed end the last one
+    uint32_t serial = 0;     // counts the step starts
+    uint32_t stepEnds = 0;
+    bool offersMade = false;  // the step's offers are out (a city step's after the walk)
+    bool held = false;        // the step's offers waited for the asker to be seen: its time starts with them
+    bool askerArrived = false;
+    std::unordered_map<uint32_t, Offered> offered;  // in this step
+    std::unordered_set<uint32_t> asked;             // in this round
+    std::vector<uint32_t> lost;                     // could not come: never offered this request again
+};
+
+inline std::string_view RoleWord(Role role)
+{
+    return GroupPurposeRules::WordOf(ROLE_WORDS, static_cast<uint8_t>(role));
+}
+
+inline std::string_view StepWord(Step step)
+{
+    return GroupPurposeRules::WordOf(STEP_WORDS, static_cast<uint8_t>(step));
+}
+
+inline std::optional<Role> ParseRole(std::string_view word)
+{
+    return GroupPurposeRules::ParseWord<Role>(ROLE_WORDS, word);
+}
+
+inline std::optional<Step> ParseStep(std::string_view word)
+{
+    return GroupPurposeRules::ParseWord<Step>(STEP_WORDS, word);
+}
+
+inline uint8_t StepBit(Step step) { return static_cast<uint8_t>(1u << static_cast<uint8_t>(step)); }
+
+inline Step NextStep(uint8_t steps, Step after)
+{
+    for (uint8_t step = static_cast<uint8_t>(after) + 1; step <= LAST_STEP; ++step)
+        if (steps & StepBit(static_cast<Step>(step)))
+            return static_cast<Step>(step);
+
+    return Step::None;
+}
+
+inline Step FirstStep(uint8_t steps) { return NextStep(steps, Step::None); }
+
+// The roles a class can fill, as LfgActions assigns them. The who data knows only the class, so the offers go by it;
+// a take gives its spec's role (Answer::roles), and the slots are matched by that
+inline uint8_t ClassRoles(uint8_t classId)
+{
+    if (!classId || classId == 10 || classId > CLASS_DRUID)
+        return 0;
+
+    uint8_t roles = RoleBit(Role::Damage);
+    if (classId == CLASS_WARRIOR || classId == CLASS_PALADIN || classId == CLASS_DEATH_KNIGHT || classId == CLASS_DRUID)
+        roles |= RoleBit(Role::Tank);
+    if (classId == CLASS_PALADIN || classId == CLASS_PRIEST || classId == CLASS_SHAMAN || classId == CLASS_DRUID)
+        roles |= RoleBit(Role::Healer);
+    return roles;
+}
+
+// Any takes a bot that fills any role
+inline bool RolesFit(Role role, uint8_t roles)
+{
+    return role == Role::Any ? (roles & SPEC_ROLES) != 0 : (roles & RoleBit(role)) != 0;
+}
+
+inline bool ClassFits(Role role, uint8_t classId) { return RolesFit(role, ClassRoles(classId)); }
+
+inline bool SlotTakes(Slot const& slot, uint8_t roles, uint8_t level)
+{
+    return RolesFit(slot.role, roles) && level >= slot.minLevel && level <= slot.maxLevel;
+}
+
+inline bool OpenSlotTakes(Request const& request, uint8_t roles, uint8_t level)
+{
+    return std::any_of(request.slots.begin(), request.slots.end(),
+                       [&](Slot const& slot) { return !slot.member && SlotTakes(slot, roles, level); });
+}
+
+inline size_t OpenSlots(Request const& request)
+{
+    return static_cast<size_t>(
+        std::count_if(request.slots.begin(), request.slots.end(), [](Slot const& slot) { return !slot.member; }));
+}
+
+inline bool IsMember(Request const& request, uint32_t guid)
+{
+    return guid && std::any_of(request.slots.begin(), request.slots.end(),
+                               [guid](Slot const& slot) { return slot.member == guid; });
+}
+
+inline bool Live(Request const& request)
+{
+    return request.state == State::Assembling || request.state == State::Gathering;
+}
+
+// Not the asker, a member, one offered in this round or one that could not come
+inline bool Offerable(Request const& request, uint32_t guid)
+{
+    return request.state == State::Assembling && guid && guid != request.asker && !IsMember(request, guid) &&
+           !request.asked.count(guid) &&
+           std::find(request.lost.begin(), request.lost.end(), guid) == request.lost.end();
+}
+
+// Empty when the request may begin, else what is wrong
+inline std::string Validate(Request const& request, uint32_t now)
+{
+    if (!request.asker)
+        return "no asker";
+    if (request.slots.empty() || request.slots.size() > MAX_SLOTS)
+        return "1 to " + std::to_string(MAX_SLOTS) + " slots";
+    for (Slot const& slot : request.slots)
+        if (static_cast<uint8_t>(slot.role) >= ROLE_WORDS.size() || !slot.minLevel || slot.minLevel > slot.maxLevel ||
+            slot.member)
+            return "each slot an open role with a level band low-high";
+    if (!(request.steps & STEP_MASK) || (request.steps & ~STEP_MASK))
+        return "at least one step of friends, guild, earshot, zone, city";
+    if (request.deadline <= now)
+        return "the deadline must lie after now";
+
+    return "";
+}
+
+inline bool CountsAsFailed(EndReason reason) { return reason == EndReason::Failed || reason == EndReason::Deadline; }
+
+// Per asker, kind and target: until when a new request is refused. Plain memory (not kept over a restart); Prune
+// drops what has expired
+class FailedMemory
+{
+public:
+    // The manager tells it every end; only a failed one counts
+    void Remember(Request const& ended, uint32_t now, Tuning const& tuning)
+    {
+        if (ended.state != State::Ended || !CountsAsFailed(ended.reason))
+            return;
+
+        uint32_t& expiry = _expiry[KeyOf(ended.asker, ended.kind, ended.target)];
+        expiry = std::max(expiry, now + tuning.memorySeconds);
+    }
+
+    bool Blocks(uint32_t asker, Kind kind, uint32_t target, uint32_t now) const
+    {
+        auto const it = _expiry.find(KeyOf(asker, kind, target));
+        return it != _expiry.end() && it->second > now;
+    }
+
+    size_t Prune(uint32_t now)
+    {
+        size_t dropped = 0;
+        for (auto it = _expiry.begin(); it != _expiry.end();)
+            if (it->second <= now)
+            {
+                it = _expiry.erase(it);
+                ++dropped;
+            }
+            else
+                ++it;
+
+        return dropped;
+    }
+
+    size_t Size() const { return _expiry.size(); }
+
+private:
+    using Key = std::tuple<uint32_t, uint8_t, uint32_t>;
+
+    static Key KeyOf(uint32_t asker, Kind kind, uint32_t target) { return {asker, static_cast<uint8_t>(kind), target}; }
+
+    std::map<Key, uint32_t> _expiry;
+};
+
+inline void StartStep(Request& request, Step step, uint32_t now, Tuning const& tuning)
+{
+    request.step = step;
+    ++request.serial;
+    request.stepEnds = std::min(now + tuning.stepSeconds[static_cast<uint8_t>(step)], request.deadline);
+    request.offersMade = false;
+    request.held = false;
+    request.offered.clear();
+}
+
+// The step's offers came after a hold (the asker could not be seen): the hold used none of the step's time, which
+// starts now. The round's asked bots stay asked
+inline void RestartStepTime(Request& request, uint32_t now, Tuning const& tuning)
+{
+    request.held = false;
+    request.stepEnds = std::min(now + tuning.stepSeconds[static_cast<uint8_t>(request.step)], request.deadline);
+}
+
+inline void StartRound(Request& request, uint32_t now, Tuning const& tuning)
+{
+    request.asked.clear();
+    StartStep(request, FirstStep(request.steps), now, tuning);
+}
+
+// The step is kept only for Failed, as the purpose book keeps it
+inline void End(Request& request, EndReason reason)
+{
+    request.state = State::Ended;
+    request.reason = reason;
+    if (reason != EndReason::Failed)
+        request.step = Step::None;
+    request.offersMade = false;
+    request.offered.clear();
+    request.asked.clear();
+}
+
+inline void Move(Request& request, State to)
+{
+    if (GroupPurposeRules::IsLegalMove(request.state, to))
+        request.state = to;
+}
+
+enum class Start : uint8_t
+{
+    Ok,
+    Invalid,        // Validate says why
+    RecentlyFailed  // the asker's memory holds a failed request of this kind and target
+};
+
+// A new request: Assembling at its first step (the manager then makes the step's offers)
+inline Start Begin(Request& request, FailedMemory const& memory, uint32_t now, Tuning const& tuning)
+{
+    if (!Validate(request, now).empty())
+        return Start::Invalid;
+    if (memory.Blocks(request.asker, request.kind, request.target, now))
+        return Start::RecentlyFailed;
+
+    request.state = State::Assembling;
+    request.reason = EndReason::None;
+    request.askerArrived = false;
+    request.lost.clear();
+    StartRound(request, now, tuning);
+    return Start::Ok;
+}
+
+// The bots the current step may offer to: the asker's side, offerable, not held by a purpose, and fitting an open
+// slot by class (ClassRoles) and level. `held(WhoEntry const&)` is the who entry's purpose bit or the caller's fresher
+// check. Guild and earshot read the whole snapshot, once per step start
+template <typename Held>
+std::vector<Offer> Candidates(Request const& request, Planner::WhoEntry const& asker, Planner::WhoSnapshot const& who,
+                              FriendList const& friends, Held const& held, Tuning const& tuning)
+{
+    std::vector<Offer> offers;
+    if (request.state != State::Assembling)
+        return offers;
+
+    std::unordered_map<uint32_t, uint32_t> friendship;
+    for (auto const& [partner, score] : friends)
+        if (score >= tuning.friendScore)
+            friendship.emplace(partner, score);
+
+    std::unordered_set<uint32_t> seen;
+    auto const consider = [&](Planner::WhoEntry const& entry)
+    {
+        if (entry.team != asker.team || !Offerable(request, entry.guid) || held(entry) ||
+            !OpenSlotTakes(request, ClassRoles(entry.classId), entry.level) || !seen.insert(entry.guid).second)
+            return;
+
+        auto const it = friendship.find(entry.guid);
+        offers.push_back({entry.guid, it == friendship.end() ? 0 : it->second});
+    };
+    auto const earshot = [&]()
+    {
+        float const range = tuning.yellRange * tuning.yellRange;
+        for (Planner::WhoEntry const& entry : who.entries)
+        {
+            float const dx = entry.x - asker.x;
+            float const dy = entry.y - asker.y;
+            float const dz = entry.z - asker.z;
+            if (entry.mapId == asker.mapId && entry.instanceId == asker.instanceId &&
+                dx * dx + dy * dy + dz * dz <= range)
+                consider(entry);
+        }
+    };
+    auto const zone = [&]()
+    {
+        for (uint32_t const index : who.InZone(asker.zoneId))
+            consider(who.entries[index]);
+    };
+
+    switch (request.step)
+    {
+        case Step::Friends:
+            for (auto const& [partner, score] : friends)
+                if (score >= tuning.friendScore)
+                    if (Planner::WhoEntry const* entry = who.Find(partner))
+                        consider(*entry);
+            break;
+        case Step::Guild:
+            if (asker.guildId)
+                for (Planner::WhoEntry const& entry : who.entries)
+                    if (entry.guildId == asker.guildId)
+                        consider(entry);
+            break;
+        case Step::Earshot:
+            earshot();
+            break;
+        case Step::Zone:
+            zone();
+            break;
+        case Step::City:
+            earshot();
+            zone();
+            break;
+        case Step::None:
+            break;
+    }
+
+    return offers;
+}
+
+// False for a bot that may not be offered (in this round already, the asker, a member, lost, or no step open)
+inline bool RecordOffer(Request& request, Offer const& offer)
+{
+    if (!Offerable(request, offer.guid))
+        return false;
+
+    request.asked.insert(offer.guid);
+    request.offered[offer.guid].friendship = offer.friendship;
+    return true;
+}
+
+// The step's offers are out: from now, all of them answered ends the step early
+inline void OffersMade(Request& request)
+{
+    if (request.state == State::Assembling)
+        request.offersMade = true;
+}
+
+enum class Heard : uint8_t
+{
+    Counted,
+    Closed,      // the request is not assembling
+    OtherStep,   // the offer was of another step
+    NotOffered,  // not offered in this step
+    Again,       // the first answer stands
+    Late         // after the step's time: counts as declined
+};
+
+inline Heard Receive(Request& request, Answer const& answer, uint32_t now)
+{
+    if (request.state != State::Assembling)
+        return Heard::Closed;
+    if (answer.serial != request.serial)
+        return Heard::OtherStep;
+
+    auto const it = request.offered.find(answer.guid);
+    if (it == request.offered.end())
+        return Heard::NotOffered;
+    if (it->second.answered)
+        return Heard::Again;
+    if (now >= request.stepEnds || now >= request.deadline)
+        return Heard::Late;
+
+    Offered& offered = it->second;
+    offered.answered = true;
+    offered.take = answer.take;
+    offered.classId = answer.classId;
+    offered.level = answer.level;
+    offered.way = std::isnan(answer.way) ? std::numeric_limits<float>::max() : answer.way;
+    offered.roles = answer.roles;
+    return Heard::Counted;
+}
+
+struct Taker
+{
+    uint32_t guid = 0;
+    uint32_t friendship = 0;
+    float way = 0.0f;
+    uint8_t classId = 0;
+    uint8_t level = 0;
+    uint8_t roles = 0;
+};
+
+// Friendship first, then the shorter way, then the lower guid
+inline bool Before(Taker const& a, Taker const& b)
+{
+    if (a.friendship != b.friendship)
+        return a.friendship > b.friendship;
+    if (a.way != b.way)
+        return a.way < b.way;
+    return a.guid < b.guid;
+}
+
+// The step's takes that fit an open slot by their spec's roles and level, best first
+inline std::vector<Taker> TakersOf(Request const& request)
+{
+    std::vector<Taker> takers;
+    for (auto const& [guid, offered] : request.offered)
+        if (offered.answered && offered.take && OpenSlotTakes(request, offered.roles, offered.level))
+            takers.push_back({guid, offered.friendship, offered.way, offered.classId, offered.level, offered.roles});
+
+    std::sort(takers.begin(), takers.end(), Before);
+    return takers;
+}
+
+inline bool Augment(std::vector<Slot> const& slots, std::vector<Taker> const& takers, size_t taker,
+                    std::vector<int>& owner, std::vector<bool>& visited)
+{
+    for (size_t slot = 0; slot < slots.size(); ++slot)
+    {
+        if (slots[slot].member || visited[slot] || !SlotTakes(slots[slot], takers[taker].roles, takers[taker].level))
+            continue;
+
+        visited[slot] = true;
+        if (owner[slot] < 0 || Augment(slots, takers, static_cast<size_t>(owner[slot]), owner, visited))
+        {
+            owner[slot] = static_cast<int>(taker);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The open slots' takers, per slot an index into takers or -1. Each taker in turn is placed when the ones placed
+// before it and it can all be seated (a placed one may change slots), so a bot that fits several roles never strands
+// a role only a later taker can fill, and no better taker is left out for a worse one
+inline std::vector<int> MatchTakers(std::vector<Slot> const& slots, std::vector<Taker> const& takers)
+{
+    std::vector<int> owner(slots.size(), -1);
+    size_t const open =
+        static_cast<size_t>(std::count_if(slots.begin(), slots.end(), [](Slot const& slot) { return !slot.member; }));
+    size_t placed = 0;
+    for (size_t taker = 0; taker < takers.size() && placed < open; ++taker)
+    {
+        std::vector<bool> visited(slots.size(), false);
+        if (Augment(slots, takers, taker, owner, visited))
+            ++placed;
+    }
+
+    return owner;
+}
+
+// The step's time is up, all its offers are answered, or the takes so far fill every open slot
+inline bool StepOver(Request const& request, uint32_t now)
+{
+    if (request.state != State::Assembling)
+        return false;
+    if (now >= request.stepEnds)
+        return true;
+    if (!request.offersMade)
+        return false;
+    if (std::all_of(request.offered.begin(), request.offered.end(),
+                    [](auto const& entry) { return entry.second.answered; }))
+        return true;
+
+    std::vector<Taker> const takers = TakersOf(request);
+    size_t const open = OpenSlots(request);
+    if (takers.size() < open)
+        return false;
+
+    std::vector<int> const owner = MatchTakers(request.slots, takers);
+    return static_cast<size_t>(std::count_if(owner.begin(), owner.end(), [](int index) { return index >= 0; })) == open;
+}
+
+// When the manager looks again (a live request); never after the deadline. A Gathering one is looked at every
+// GATHER_LOOK_SECONDS for who stands at the meeting place
+inline uint32_t NextCheck(Request const& request, uint32_t now)
+{
+    if (request.state == State::Assembling)
+        return std::min(request.stepEnds, request.deadline);
+    if (request.state == State::Gathering)
+        return std::min(now + GATHER_LOOK_SECONDS, request.deadline);
+
+    return request.deadline;
+}
+
+inline bool AllThere(Request const& request)
+{
+    return request.askerArrived && std::all_of(request.slots.begin(), request.slots.end(),
+                                               [](Slot const& slot) { return slot.member && slot.arrived; });
+}
+
+inline void ReadyIfAllThere(Request& request)
+{
+    if (request.state != State::Gathering || !AllThere(request))
+        return;
+
+    Move(request, State::Ready);
+    if (GroupPurposeRules::EndsAtReady(request.kind))
+        End(request, EndReason::Done);
+}
+
+struct Change
+{
+    std::vector<uint32_t> taken;       // new members: the world thread adds each to the group (none once it ended)
+    std::vector<uint32_t> passedOver;  // takes no open slot needed
+    bool stepStarted = false;          // the manager makes the new step's offers (a city step's after the walk)
+};
+
+// The manager's look at a request whose time has come or whose step is over: the deadline ends it; a step that is
+// over takes its best fits, then the request gathers, goes on to its next step, or fails at its last
+inline Change Advance(Request& request, uint32_t now, Tuning const& tuning)
+{
+    Change change;
+    if (!Live(request))
+        return change;
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return change;
+    }
+    if (!StepOver(request, now))
+        return change;
+
+    std::vector<Taker> const takers = TakersOf(request);
+    std::vector<int> const owner = MatchTakers(request.slots, takers);
+    std::vector<bool> placed(takers.size(), false);
+    for (size_t index = 0; index < owner.size(); ++index)
+    {
+        if (owner[index] < 0)
+            continue;
+
+        Taker const& taker = takers[static_cast<size_t>(owner[index])];
+        Slot& slot = request.slots[index];
+        slot.member = taker.guid;
+        slot.memberClass = taker.classId;
+        slot.memberLevel = taker.level;
+        slot.arrived = false;
+        placed[static_cast<size_t>(owner[index])] = true;
+    }
+    for (size_t index = 0; index < takers.size(); ++index)
+        (placed[index] ? change.taken : change.passedOver).push_back(takers[index].guid);
+    request.offered.clear();
+    request.offersMade = false;
+
+    if (!OpenSlots(request))
+    {
+        Move(request, State::Gathering);
+        ReadyIfAllThere(request);
+        return change;
+    }
+
+    Step const next = NextStep(request.steps, request.step);
+    if (next == Step::None)
+    {
+        End(request, EndReason::Failed);
+        return change;
+    }
+
+    StartStep(request, next, now, tuning);
+    change.stepStarted = true;
+    return change;
+}
+
+// The asker or a member is at the meeting place; all there at Gathering is Ready (a meet is done there)
+inline bool Arrive(Request& request, uint32_t guid, uint32_t now)
+{
+    if (!Live(request))
+        return false;
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return false;
+    }
+
+    if (guid && guid == request.asker)
+        request.askerArrived = true;
+    else
+    {
+        auto const slot = std::find_if(request.slots.begin(), request.slots.end(),
+                                       [guid](Slot const& entry) { return guid && entry.member == guid; });
+        if (slot == request.slots.end())
+            return false;
+        slot->arrived = true;
+    }
+
+    ReadyIfAllThere(request);
+    return true;
+}
+
+// The world thread's look at a Gathering request (WS12d): present holds the asker and the members it found within the
+// meeting radius now. The arrivals are counted again from nothing, so one that came and went again does not count;
+// all there is Ready (a meet ends Done). True when the request left Gathering that way; false while the party
+// gathers, and at or after the deadline, which ends it
+inline bool Gather(Request& request, std::vector<uint32_t> const& present, uint32_t now)
+{
+    if (request.state != State::Gathering)
+        return false;
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return false;
+    }
+
+    request.askerArrived = false;
+    for (Slot& slot : request.slots)
+        slot.arrived = false;
+    for (uint32_t const guid : present)
+        Arrive(request, guid, now);
+    return request.state != State::Gathering;
+}
+
+// A member that cannot come (no way, its trip failed, it died and gave up) leaves; its slot is sought again in a new
+// round from the request's first step while the deadline allows. False for a bot that is not a member
+inline bool Lose(Request& request, uint32_t guid, uint32_t now, Tuning const& tuning)
+{
+    if (!Live(request) || !guid)
+        return false;
+
+    auto const slot = std::find_if(request.slots.begin(), request.slots.end(),
+                                   [guid](Slot const& entry) { return entry.member == guid; });
+    if (slot == request.slots.end())
+        return false;
+
+    slot->member = 0;
+    slot->memberClass = 0;
+    slot->memberLevel = 0;
+    slot->arrived = false;
+    request.lost.push_back(guid);
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return true;
+    }
+
+    if (request.state == State::Gathering)
+        Move(request, State::Assembling);
+    StartRound(request, now, tuning);
+    return true;
+}
+
+inline bool Cancel(Request& request)
+{
+    if (!Live(request))
+        return false;
+
+    End(request, EndReason::Cancelled);
+    return true;
+}
+
+// After a restart (offers are not saved): an Assembling request starts its current step again in a new round, a
+// Gathering one goes on, or seeks again when a slot is open
+inline void Resume(Request& request, uint32_t now, Tuning const& tuning)
+{
+    if (!Live(request))
+        return;
+    if (now >= request.deadline)
+    {
+        End(request, EndReason::Deadline);
+        return;
+    }
+
+    if (request.state == State::Gathering)
+    {
+        if (OpenSlots(request))
+        {
+            Move(request, State::Assembling);
+            StartRound(request, now, tuning);
+        }
+        return;
+    }
+
+    request.asked.clear();
+    StartStep(request, (request.steps & StepBit(request.step)) ? request.step : FirstStep(request.steps), now, tuning);
+}
+
+// The needs text (playerbots_group_purpose.needs): the steps' digits in order, a space, then the slots comma
+// separated, each <role letter><min>-<max> with :<member> when filled: "124 t15-20:4021,h15-20,d15-20". The current
+// step is the purpose's step column; arrivals and offers are not saved
+inline std::string FormatNeeds(Request const& request)
+{
+    std::string text;
+    for (uint8_t step = 1; step <= LAST_STEP; ++step)
+        if (request.steps & StepBit(static_cast<Step>(step)))
+            text += static_cast<char>('0' + step);
+    text += ' ';
+    for (size_t index = 0; index < request.slots.size(); ++index)
+    {
+        Slot const& slot = request.slots[index];
+        if (index)
+            text += ',';
+        text += ROLE_LETTERS[static_cast<uint8_t>(slot.role) % ROLE_LETTERS.size()];
+        text += std::to_string(slot.minLevel) + "-" + std::to_string(slot.maxLevel);
+        if (slot.member)
+            text += ":" + std::to_string(slot.member);
+    }
+
+    return text;
+}
+
+inline bool ParseSlot(std::string_view item, Slot& slot)
+{
+    if (item.empty())
+        return false;
+    size_t const role = ROLE_LETTERS.find(item[0]);
+    size_t const dash = item.find('-');
+    size_t const colon = item.find(':');
+    if (role == std::string_view::npos || dash == std::string_view::npos ||
+        (colon != std::string_view::npos && colon < dash))
+        return false;
+
+    uint32_t minLevel = 0;
+    uint32_t maxLevel = 0;
+    uint32_t member = 0;
+    std::string_view const maxText =
+        colon == std::string_view::npos ? item.substr(dash + 1) : item.substr(dash + 1, colon - dash - 1);
+    if (!GroupPurposeRules::ParseUint(item.substr(1, dash - 1), minLevel) ||
+        !GroupPurposeRules::ParseUint(maxText, maxLevel) || !minLevel || minLevel > maxLevel ||
+        maxLevel > std::numeric_limits<uint8_t>::max())
+        return false;
+    if (colon != std::string_view::npos && (!GroupPurposeRules::ParseUint(item.substr(colon + 1), member) || !member))
+        return false;
+
+    slot = Slot{};
+    slot.role = static_cast<Role>(role);
+    slot.minLevel = static_cast<uint8_t>(minLevel);
+    slot.maxLevel = static_cast<uint8_t>(maxLevel);
+    slot.member = member;
+    return true;
+}
+
+// Sets the request's steps and slots; false (the request unchanged) on any fault
+inline bool ParseNeeds(std::string_view text, Request& request)
+{
+    size_t const space = text.find(' ');
+    if (!space || space == std::string_view::npos || text.size() > NEEDS_LENGTH)
+        return false;
+
+    uint8_t steps = 0;
+    uint8_t last = 0;
+    for (char const digit : text.substr(0, space))
+    {
+        if (digit < '1' || digit > '0' + LAST_STEP)
+            return false;
+        uint8_t const step = static_cast<uint8_t>(digit - '0');
+        if (step <= last)
+            return false;
+        last = step;
+        steps |= StepBit(static_cast<Step>(step));
+    }
+
+    std::vector<Slot> slots;
+    std::string_view rest = text.substr(space + 1);
+    while (true)
+    {
+        size_t const comma = rest.find(',');
+        Slot slot;
+        if (!ParseSlot(rest.substr(0, comma), slot) || slots.size() == MAX_SLOTS ||
+            (slot.member && std::any_of(slots.begin(), slots.end(),
+                                        [&slot](Slot const& other) { return other.member == slot.member; })))
+            return false;
+        slots.push_back(slot);
+        if (comma == std::string_view::npos)
+            break;
+        rest = rest.substr(comma + 1);
+    }
+
+    request.steps = steps;
+    request.slots = std::move(slots);
+    return true;
+}
+}  // namespace AssemblyRules
+
+#endif

@@ -86,6 +86,7 @@
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
 #include "TestConstraints.h"
+#include "TestOrders.h"
 #include "Timer.h"
 #include "Trainer.h"
 #include "Transport.h"
@@ -166,6 +167,21 @@ TravelRoute::Point WalkLinkTarget(TravelLegs::Trip& trip, TravelRoute::Point con
             rows.link ? graph.PathOf(*rows.link) : std::span<TravelGraphPoint const>{};
         TravelWalk::Begin(walk, from, to, rows.link ? graph.IndexOfLink(*rows.link) : TravelWalk::NO_LINK, points,
                           rows.reversed, graph.GetNode(from), graph.GetNode(to));
+        // PA163: a waypoint standing on the link away from its node (a join at a stored point) starts the walk there:
+        // the first point of the link ahead of it, never the points behind
+        TravelLegs::Waypoint const& start = trip.waypoints[trip.next - 1];
+        if (walk.mode == TravelWalk::Mode::Stored && start.node == from &&
+            TravelWalk::Distance(start.at, graph.GetNode(from)) > TravelLegs::SAME_POINT_YARDS)
+        {
+            std::uint32_t const ahead = TravelLegs::FirstAhead(points, rows.reversed, start.at);
+            walk.point = TravelWalk::NextPoint(points, rows.reversed, ahead ? ahead - 1 : TravelWalk::NO_POINT,
+                                               start.at, graph.GetNode(to));
+            walk.after =
+                walk.point == TravelWalk::NO_POINT
+                    ? TravelWalk::NO_POINT
+                    : TravelWalk::NextPoint(points, rows.reversed, walk.point,
+                                            TravelWalk::PointAt(points, rows.reversed, walk.point), graph.GetNode(to));
+        }
     }
     if (walk.mode != TravelWalk::Mode::Stored)
         return target;
@@ -322,6 +338,31 @@ void LogWalkLink(Player* bot, HeldTrip const& data, TravelWalk::LinkWalk const& 
                   walk.point == TravelWalk::NO_POINT ? -1 : static_cast<int64>(walk.point) + 1,
                   walk.link == TravelWalk::NO_LINK ? 0 : graph.PathOf(graph.GetLink(walk.link)).size(), walk.moves,
                   walk.hops, walk.strikes, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+}
+
+// A portal or static portal leg taken as done (pathing PA164): its trip decision row portal_done with where the bot
+// stood when the rule judged it (x, y and z, which no stream carries) and its 3D yards from the leg's arrival (-1 on
+// another map); in the debug log the leg's ends with their graph node ids. One row per portal leg, nothing per tick
+void LogPortalDone(Player* bot, HeldTrip const& data, uint32 index, TravelRoute::Point const& at)
+{
+    TravelRoute::Leg const& leg = data.trip.legs[index];
+    float const yards = at.mapId == leg.to.mapId ? TravelRoute::Distance(at, leg.to) : -1.0f;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "portal_done", TravelRoute::LegTypeWord(leg.type),
+                       yards, {{"x", at.x}, {"y", at.y}, {"z", at.z}}, data.tripId);
+    if (!sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
+        return;
+    TravelGraph const& graph = TravelGraph::Instance();
+    uint32 const fromNode = leg.nodes.empty() ? 0 : graph.GetNode(leg.nodes.front()).id;
+    uint32 const toNode = leg.nodes.empty() ? 0 : graph.GetNode(leg.nodes.back()).id;
+    LOG_DEBUG("playerbots",
+              "[Route] {} portal_done {} leg {}/{} object {}: judged at map {} ({:.1f}, {:.1f}, {:.1f}), now at map {} "
+              "({:.1f}, {:.1f}, {:.1f}); from node {} map {} ({:.1f}, {:.1f}, {:.1f}) to node {} map {} ({:.1f}, "
+              "{:.1f}, {:.1f}); {:.1f} yd from the arrival, {:.1f} yd from the departure",
+              bot->GetName(), TravelRoute::LegTypeWord(leg.type), index + 1, data.trip.legs.size(), leg.object,
+              at.mapId, at.x, at.y, at.z, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+              bot->GetPositionZ(), fromNode, leg.from.mapId, leg.from.x, leg.from.y, leg.from.z, toNode, leg.to.mapId,
+              leg.to.x, leg.to.y, leg.to.z, yards,
+              at.mapId == leg.from.mapId ? TravelRoute::Distance(at, leg.from) : -1.0f);
 }
 
 constexpr float FLY_SAMPLE_YARDS = 50.0f;  // the real-height check samples the ground ahead this far apart
@@ -540,7 +581,8 @@ void LogWalkPiece(Player* bot, TravelLegs::Trip const& trip, char const* when)
 // probed and walked as every walk off the graph (WalkPieceTarget: the goal walk ends at its stand point); a held graph
 // link's walk ends first. Not on a transport, in a taxi or a test's freewalk (its teleport ends the walk leg). Rows:
 // the trip decisions leave and join (the walked yards; the route's rest or the join's bound, the graph node not
-// walked onto or joined, the nodes skipped). Returns whether the leg in hand changed
+// walked onto or joined and the nodes skipped, or, at a stored point (PA163), its link's start node and its index).
+// Returns whether the leg in hand changed
 bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
 {
     TravelLegs::Trip& trip = data.trip;
@@ -568,7 +610,17 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         }
         TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
             [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
-        return rows.link ? rows.link->pathLength : -1.0f;
+        if (!rows.link)
+            return -1.0f;
+        // A waypoint a join put on the link's stored point (its node kept): the yards from that point on, not the
+        // whole link's (PA163b)
+        if (TravelWalk::Distance(from.at, graph.GetNode(from.node)) > TravelLegs::SAME_POINT_YARDS)
+        {
+            std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
+            if (!points.empty())
+                return TravelLegs::StoredYardsLeft(points, rows.reversed, from.at, graph.GetNode(to.node));
+        }
+        return rows.link->pathLength;
     };
     // The piece in hand's walked yards on a held walk link: its stored points from the bot onward (pathing G509,
     // TravelLegs::StoredYardsLeft); -1 (straight) off the graph or on a link without points
@@ -584,6 +636,33 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         std::span<TravelGraphPoint const> const points = graph.PathOf(*rows.link);
         return points.empty() ? -1.0f : TravelLegs::StoredYardsLeft(points, rows.reversed, bot, graph.GetNode(to.node));
     };
+    // A walk link's stored points in walking order, and whether it is a road link (both nodes road nodes, PA.51:
+    // TravelNodeKind::Road; PA.26 item 4: a road node links to road neighbours): for the leave's and join's rules
+    auto const linkOf = [&graph](TravelLegs::Waypoint const& from, TravelLegs::Waypoint const& to)
+    {
+        TravelLegs::StoredLinkOf<std::span<TravelGraphPoint const>> link;
+        TravelWalk::Rows<TravelGraphLink> const rows = TravelWalk::PickRows<TravelGraphLink>(
+            [&graph](std::uint32_t node) { return graph.LinksOf(node); }, from.node, to.node, WalkableLink);
+        if (!rows.link)
+            return link;
+        link.points = graph.PathOf(*rows.link);  // in place: asked per tick, no copy
+        link.reversed = rows.reversed;
+        link.road = graph.GetNode(from.node).kind == TravelNodeKind::Road &&
+                    graph.GetNode(to.node).kind == TravelNodeKind::Road;
+        return link;
+    };
+    // A leave's or join's row (three alternatives at most): the ask's length (first word), then a node, and the nodes
+    // skipped; for a stored point (PA163) the link's start node and the point's index in walking order instead
+    auto const rowOf = [&graph, &trip](char const* first, float length, TravelLegs::ShortcutAsk const& ask)
+    {
+        if (ask.point != TravelWalk::NO_POINT)
+            return WorldLogFormat::Alternatives{{first, length},
+                                                {"node", static_cast<float>(graph.GetNode(ask.linkFrom).id)},
+                                                {"point", static_cast<float>(ask.point)}};
+        return WorldLogFormat::Alternatives{{first, length},
+                                            {"node", static_cast<float>(graph.GetNode(trip.shortcutNode).id)},
+                                            {"skipped", static_cast<float>(trip.shortcutSkipped)}};
+    };
     // The record's refused walks off the graph (TravelRoute::Refusals), read at the first ask that needs them
     std::optional<TravelRoute::Refusals> refusals;
     auto const refused = [&](TravelRoute::Point const& from, TravelRoute::Point const& to)
@@ -597,7 +676,7 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         return refusals->AvoidsWalk(from, to);
     };
     if (std::optional<TravelLegs::ShortcutAsk> const ask =
-            TravelLegs::AskLeave(trip, at, GraphNodeAt, knownYards, pieceYards))
+            TravelLegs::AskLeaveOn(trip, at, GraphNodeAt, knownYards, pieceYards, linkOf))
     {
         float const rest = ask->boundYards;
         // The goal walk's region search is bounded by GoTo::ApproachBound (pathing PA115e): a leave beyond it would be
@@ -615,19 +694,16 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
         {
             LogWalkLink(bot, data, held, true);
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "leave", "shorter", *walked,
-                               {{"rest", rest},
-                                {"node", static_cast<float>(graph.GetNode(trip.shortcutNode).id)},
-                                {"skipped", static_cast<float>(trip.shortcutSkipped)}},
-                               data.tripId);
+                               rowOf("rest", rest, *ask), data.tripId);
             LogWalkPiece(bot, trip, "leaves its route");
             return true;
         }
         LOG_DEBUG("playerbots",
                   "[Route] {} stays on its route {:.0f} yd from its goal: the mesh's way {:.0f} yd, the route's rest "
-                  "{:.0f} yd",
-                  bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest);
+                  "{:.0f} yd, the search's bound {:.0f} yd",
+                  bot->GetName(), TravelRoute::Distance(at, ask->to), walked.value_or(-1.0f), rest, bound);
     }
-    std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoin(trip, at, knownYards);
+    std::vector<TravelLegs::JoinCandidate> candidates = TravelLegs::AskJoinOn(trip, at, knownYards, linkOf);
     if (candidates.empty())
         return false;
     TravelLegs::BoundGoalJoin(trip, candidates,
@@ -655,13 +731,10 @@ bool TakeShortcut(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
     }
     for (std::size_t index = 0; index < candidates.size(); ++index)
     {
-        if (candidates[index].node != trip.shortcutNode || !walked[index])
+        if (!walked[index] || TravelRoute::Distance(candidates[index].ask.to, trip.waypoints[trip.next].at) > 0.01f)
             continue;
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Trip, "join", "shorter", *walked[index],
-                           {{"bound", candidates[index].ask.boundYards},
-                            {"node", static_cast<float>(graph.GetNode(trip.shortcutNode).id)},
-                            {"skipped", static_cast<float>(trip.shortcutSkipped)}},
-                           data.tripId);
+                           rowOf("bound", candidates[index].ask.boundYards, candidates[index].ask), data.tripId);
         break;
     }
     LogWalkPiece(bot, trip, "joins its route");
@@ -911,6 +984,15 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         uint32 const seconds = i == legBefore ? (seen.nowMs - legStartBefore) / IN_MILLISECONDS : 0;
         EventLog::Emit(bot, EventLog::EventType::Travel, TravelLegs::LegDoneSource(trip.legs[i].type), data->tripId,
                        seconds);
+        if (trip.legs[i].type == TravelRoute::LegType::Portal ||
+            trip.legs[i].type == TravelRoute::LegType::StaticPortal)
+            LogPortalDone(bot, *data, i, seen.bot);
+        // `route transport` (PA166b): the trip ends here, as arrived, at the vessel's arrival
+        if (trip.legs[i].type == TravelRoute::LegType::Transport && TravelOrders::EndsAtArrival(bot, data->tripId))
+        {
+            RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);
+            return true;
+        }
         if (i == legBefore &&
             (trip.legs[i].type == TravelRoute::LegType::Walk || trip.legs[i].type == TravelRoute::LegType::Fly))
             NoteTravelShares(botAI, bot, trip.legs[i].type, seen.nowMs - legStartBefore, seen.nowMs);

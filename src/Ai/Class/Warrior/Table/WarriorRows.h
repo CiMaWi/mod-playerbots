@@ -1,0 +1,33 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_WARRIORROWS_H
+#define PLAYERBOTS_WARRIORROWS_H
+
+#include "SpecTable.h"
+
+// Rows the Arms and Protection tables share (combat-foundation CFK3), from the warrior's generic list and its `aoe`
+// option. Each is a single row, so each table places it among its own rows in the old list's order
+
+namespace warrior
+{
+// Survive: the answer to a fear, sleep or sap on the bot
+inline constexpr spec::Row BerserkerRage =
+    spec::Defensive("berserker rage", spec::HealthTier::Critical).Instead("fear sleep sap");
+
+// Rotation: the `aoe` option's rows
+inline constexpr spec::Row SweepingStrikesAoe = spec::Aoe("sweeping strikes", spec::Centre::Self, 2).Option("aoe");
+inline constexpr spec::Row BladestormAoe = spec::Aoe("bladestorm", spec::Centre::Self, 2).Option("aoe");
+inline constexpr spec::Row ThunderClapAoe = spec::Aoe("thunder clap", spec::Centre::Self, 2).Option("aoe");
+inline constexpr spec::Row ShockwaveAoe = spec::Aoe("shockwave", spec::Centre::Self, 2).Option("aoe");
+inline constexpr spec::Row DemoralizingShoutAoe =
+    spec::Aoe("demoralizing shout without life time check", spec::Centre::Self, 2).Option("aoe");
+inline constexpr spec::Row CleaveAoe = spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe");
+inline constexpr spec::Row ShockwaveOnSnareTarget =
+    spec::Control("shockwave on snare target").Instead("shockwave on snare target").Option("aoe");
+}  // namespace warrior
+
+#endif

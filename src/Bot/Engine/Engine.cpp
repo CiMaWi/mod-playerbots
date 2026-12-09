@@ -75,7 +75,8 @@ HeldTrip* FollowerIdleTrip(PlayerbotAI* botAI)
 }
 }  // namespace
 
-Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory) : PlayerbotAIAware(botAI), aiObjectContext(factory)
+Engine::Engine(PlayerbotAI* botAI, AiObjectContext* factory, BotState state)
+    : PlayerbotAIAware(botAI), aiObjectContext(factory), state(state)
 {
     lastRelevance = 0.0f;
     testMode = false;
@@ -187,6 +188,7 @@ void Engine::Init()
         Strategy* strategy = i->second;
         strategyTypeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
+        strategy->builtFor = state;
         strategy->InitMultipliers(multipliers);
         strategy->InitTriggers(triggers);
         for (auto &iter : strategy->actionNodeFactories.creators)
@@ -385,8 +387,12 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     bool const failedNoPower = castRead && CombatTally::IsCast(action) &&
                                                botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NO_POWER);
                     noPower |= failedNoPower;
+                    // The probe passes a spell the bot's form forbids, for a prerequisite to shift out (INTERFACE
+                    // 15.4); refused at the cast, it is impossible in the form and says nothing about power (CF.54)
+                    bool const failedForm =
+                        castRead && botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NOT_SHAPESHIFT);
                     // Only a failed cast voids the power evidence: moves and loot rolls fail routinely (CF.26)
-                    otherFailed |= watched && !failedNoPower && CombatTally::IsCast(action);
+                    otherFailed |= watched && !failedNoPower && !failedForm && CombatTally::IsCast(action);
                     CombatTrace::RejectReason const failed =
                         failedNoPower ? CombatTrace::RejectReason::NoPower : CombatTrace::RejectReason::Failed;
                     if (rejects)

@@ -213,6 +213,7 @@ constexpr Case CASES[] = {
     {"no_crossing", Leg::Ride, false, Expect::Link},
     {"crossing_failed", Leg::Ride, false, Expect::Link},
     {"portal", Leg::Portal, false, Expect::Link},
+    {"no_arrival", Leg::Portal, false, Expect::Link},
     {"taxi", Leg::Taxi, false, Expect::Link},
     {"fare", Leg::Taxi, false, Expect::Link},
     {"landing", Leg::Taxi, false, Expect::Link},
@@ -491,7 +492,7 @@ void Table(Counts& counts)
     counts.Check(unique, "table: one row per word");
 
     bool legWords = true;
-    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::Teleport); ++reason)
+    for (int reason = 0; reason <= static_cast<int>(TravelLegs::FailReason::NoArrival); ++reason)
     {
         auto const fail = static_cast<TravelLegs::FailReason>(reason);
         legWords = legWords && FailedAttempts::FindCause(TravelLegs::FailWord(fail)) &&

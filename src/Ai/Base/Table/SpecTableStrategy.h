@@ -70,8 +70,9 @@ private:
     std::vector<RowCount> counts;
 };
 
-// The positioning nodes the converted specs had, one base function until CF13 replaces it (INTERFACE §6 item 2)
-void RoleNodes(spec::Role role, std::vector<TriggerNode*>& triggers);
+// A role node's trigger name: the positioning nodes the converted specs had, until CF13 replaces them (INTERFACE §6
+// item 2)
+char const* RoleNodeTrigger(spec::RoleNode node);
 
 // A strategy with a name and nothing else: a row's option once every spec of a class is a table (INTERFACE §7)
 class OptionStrategy : public Strategy

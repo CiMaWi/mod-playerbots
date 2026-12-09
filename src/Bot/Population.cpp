@@ -26,6 +26,8 @@
 #include "Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "Group.h"
+#include "GroupPurposeMgr.h"
 #include "LFGMgr.h"
 #include "LadderMgr.h"
 #include "LifecycleRules.h"
@@ -2103,6 +2105,10 @@ PopulationPolicy::LogoutFacts Population::LogoutFactsOf(Player* bot)
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     facts.gameClientMaster = botAI && botAI->HasGameClientMaster();
     facts.dead = !bot->IsAlive();
+    // The asker alone too, before its group exists (groups and guilds WS1a); the world thread reads the book itself
+    Group const* group = bot->GetGroup();
+    facts.purpose = GroupPurposeMgr::Instance().ByAsker(bot->GetGUID().GetCounter()) ||
+                    (group && GroupPurposeMgr::Instance().ByGroup(group->GetGUID().GetCounter()));
     return facts;
 }
 

@@ -1,0 +1,763 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "GroupPurposeMgr.h"
+
+#include <string>
+#include <string_view>
+#include <unordered_set>
+
+#include "AssemblyMgr.h"
+#include "CharacterCache.h"
+#include "Chat.h"
+#include "EventLog.h"
+#include "FriendMgr.h"
+#include "GameTime.h"
+#include "Group.h"
+#include "GroupMgr.h"
+#include "GroupScript.h"
+#include "Log.h"
+#include "ObjectAccessor.h"
+#include "PlannerIndexes.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "Playerbots.h"
+#include "PlayerbotsDatabase.h"
+#include "RandomPlayerbotMgr.h"
+#include "SharedDefines.h"
+#include "ThreadCheck.h"
+#include "Timer.h"
+
+using namespace GroupPurposeRules;
+
+namespace
+{
+// The published view: swapped whole at every change, readers keep theirs
+Planner::SharedSlot<GroupPurposeMgr::View> viewSlot;
+
+constexpr uint32 PASS_MS = 1000;
+constexpr char const* CHECK_USAGE =
+    "GROUP check: wants <bot> members=N purpose=<kind>|none state=<state> roles=<tanks>/<healers>/<damage>";
+
+uint32 Now() { return static_cast<uint32>(GameTime::GetGameTime().count()); }
+
+ObjectGuid PlayerGuid(uint32 counter) { return ObjectGuid::Create<HighGuid::Player>(counter); }
+
+std::string NameOf(uint32 guid)
+{
+    std::string name;
+    if (!sCharacterCache->GetCharacterNameByGuid(PlayerGuid(guid), name))
+        name = "#" + std::to_string(guid);
+    return name;
+}
+
+// A bot of any kind but a self bot (a person's own character under its AI)
+bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
+
+// The first word and the rest of a console line
+std::pair<std::string, std::string_view> SplitName(char const* args)
+{
+    std::string_view const text = args ? std::string_view(args) : std::string_view();
+    std::vector<std::string_view> const words = Words(text);
+    if (words.empty())
+        return {"", ""};
+    size_t const rest = static_cast<size_t>(words[0].data() + words[0].size() - text.data());
+    return {std::string(words[0]), text.substr(rest)};
+}
+
+Player* OnlineBot(ChatHandler* handler, std::string const& name, char const* what)
+{
+    Player* bot = name.empty() ? nullptr : ObjectAccessor::FindPlayerByName(name);
+    if (!IsBot(bot))
+    {
+        handler->SendErrorMessage("GROUP {} {}: refused, not an online bot", what, name);
+        return nullptr;
+    }
+    return bot;
+}
+
+std::string Describe(Purpose const& purpose, uint32 now)
+{
+    return Acore::StringFormat("purpose {} state {} left {}s asker {} place {} {:.1f} {:.1f} {:.1f}",
+                               KindWord(purpose.kind), StateWord(purpose.state), SecondsLeft(purpose, now),
+                               NameOf(purpose.asker), purpose.map, purpose.x, purpose.y, purpose.z);
+}
+
+class GroupPurposeGroupScript : public GroupScript
+{
+public:
+    GroupPurposeGroupScript()
+        : GroupScript("GroupPurposeGroupScript",
+                      {GROUPHOOK_ON_ADD_MEMBER, GROUPHOOK_ON_REMOVE_MEMBER, GROUPHOOK_ON_DISBAND})
+    {
+    }
+
+    void OnAddMember(Group* group, ObjectGuid guid) override
+    {
+        if (group)
+            GroupPurposeMgr::Instance().QueueJoin(group->GetGUID().GetCounter(), guid.GetCounter(),
+                                                  group->GetLeaderGUID() == guid);
+    }
+
+    // Every removal is queued: assembly loses a member that left its request's group (WS12d). A player's kick is a
+    // leave that passes no bot code: its row comes from here. Other removals pass the bots' own leave
+    // (LeaveOrDisbandGroup) or the core's own paths (tests, PvP instances, assembly's cannot_come), which write
+    // their own row or none
+    void OnRemoveMember(Group* group, ObjectGuid guid, RemoveMethod method, ObjectGuid /*kicker*/,
+                        char const* /*reason*/) override
+    {
+        if (!group)
+            return;
+        if (method == GROUP_REMOVEMETHOD_KICK)
+            GroupPurposeMgr::Instance().QueueKick(group->GetGUID().GetCounter(), guid.GetCounter());
+        else
+            GroupPurposeMgr::Instance().QueueLeave(group->GetGUID().GetCounter(), guid.GetCounter());
+    }
+
+    // A disbanded group's id is handed out again (GroupMgr): its purpose ends at once (cancelled)
+    void OnDisband(Group* group) override
+    {
+        if (group)
+            GroupPurposeMgr::Instance().QueueDisband(group->GetGUID().GetCounter());
+    }
+};
+}  // namespace
+
+void GroupPurposeMgr::Load()
+{
+    // Runs in OnBeforeWorldInitialized, before the world thread is known to the thread checks
+    uint32 const start = getMSTime();
+    uint32 refused = 0;
+    PlayerbotsDatabasePreparedStatement* stmt =
+        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_GROUP_PURPOSE_ALL);
+    if (PreparedQueryResult result = PlayerbotsDatabase.Query(stmt))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            Purpose purpose;
+            purpose.asker = fields[0].Get<uint32>();
+            purpose.group = fields[1].Get<uint32>();
+            purpose.kind = static_cast<Kind>(fields[2].Get<uint8>());
+            purpose.target = fields[3].Get<uint32>();
+            purpose.map = fields[4].Get<uint16>();
+            purpose.x = fields[5].Get<float>();
+            purpose.y = fields[6].Get<float>();
+            purpose.z = fields[7].Get<float>();
+            purpose.state = static_cast<State>(fields[8].Get<uint8>());
+            purpose.deadline = fields[9].Get<uint32>();
+            purpose.needs = fields[10].Get<std::string>();
+            purpose.step = fields[11].Get<uint8>();
+            Book::Result const admitted = _book.Admit(purpose);
+            if (admitted == Book::Result::Ok)
+                continue;
+
+            // A row the rules refuse (no deadline, an unknown kind, a second purpose of a group) goes
+            ++refused;
+            LOG_ERROR("playerbots", "Group purpose of {} (group {}) refused at load ({}), its row deleted",
+                      purpose.asker, purpose.group, static_cast<uint32>(admitted));
+            PlayerbotsDatabasePreparedStatement* del =
+                PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+            del->SetData(0, purpose.asker);
+            PlayerbotsDatabase.Execute(del);
+        } while (result->NextRow());
+    }
+
+    Publish();
+    LOG_INFO("server.loading", ">> Loaded {} group purposes ({} refused) in {} ms", _book.Size(), refused,
+             GetMSTimeDiffToNow(start));
+}
+
+void GroupPurposeMgr::Update(uint32 diff)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::Update");
+    Drain();
+
+    _passElapsed += diff;
+    if (_passElapsed < PASS_MS)
+        return;
+    _passElapsed = 0;
+    if (!_book.Size())
+    {
+        _checkGroups = false;
+        return;
+    }
+
+    std::vector<uint32> askers;
+    if (_checkGroups)
+    {
+        // The first pass after the start: a stored purpose whose group did not survive ends, before a reused id
+        // could inherit it (groups are loaded by now)
+        _checkGroups = false;
+        for (Purpose const* purpose : _book.All())
+            if (purpose->group && !sGroupMgr->GetGroupByGUID(purpose->group))
+                askers.push_back(purpose->asker);
+        for (uint32 const asker : askers)
+            EndPurpose(asker, EndReason::Cancelled, 0, false);
+    }
+
+    for (uint32 const asker : _book.Due(Now()))
+        EndPurpose(asker, EndReason::Deadline, 0, true);
+}
+
+std::string GroupPurposeMgr::Set(Player* asker, SetOrder const& order)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::Set");
+    Drain();
+    if (!IsBot(asker))
+        return "not a bot";
+
+    uint32 group = 0;
+    if (Group* party = asker->GetGroup())
+    {
+        if (party->isBGGroup() || party->isBFGroup() || party->isLFGGroup())
+            return "a battleground or LFG group";
+        Player* leader = ObjectAccessor::FindConnectedPlayer(party->GetLeaderGUID());
+        if (!IsBot(leader))
+            return "the group is not led by a bot";
+        group = party->GetGUID().GetCounter();
+    }
+
+    uint32 const now = Now();
+    Purpose purpose;
+    purpose.asker = asker->GetGUID().GetCounter();
+    purpose.group = group;
+    purpose.kind = order.kind;
+    purpose.map = order.map;
+    purpose.x = order.x;
+    purpose.y = order.y;
+    purpose.z = order.z;
+    purpose.state = InitialState(group);
+    purpose.deadline = now + order.seconds;
+    purpose.target = order.target;
+    purpose.needs = order.needs;
+    purpose.step = order.step;
+    switch (_book.Set(purpose, now))
+    {
+        case Book::Result::Ok:
+            break;
+        case Book::Result::AskerBusy:
+            return "the bot has a live purpose";
+        case Book::Result::GroupBusy:
+            return "the group has a live purpose";
+        case Book::Result::NoDeadline:
+            return "no deadline";
+        case Book::Result::Invalid:
+            return "an invalid purpose";
+    }
+
+    Save(purpose);
+    Publish();
+    Emit(purpose, "set", order.seconds);
+    RebuildMembers(group);
+    LOG_INFO("playerbots", "Group purpose: {} set {} for group {} ({}), {} s", asker->GetName(), KindWord(order.kind),
+             group, StateWord(purpose.state), order.seconds);
+    return "";
+}
+
+bool GroupPurposeMgr::Move(uint32 asker, State to)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::Move");
+    if (!_book.Move(asker, to))
+        return false;
+
+    Purpose const purpose = *_book.ByAsker(asker);
+    // The state words are string literals: the row may keep the pointer
+    Emit(purpose, StateWord(to).data(), SecondsLeft(purpose, Now()));
+    if (to == State::Ready && EndsAtReady(purpose.kind))
+        return EndPurpose(asker, EndReason::Done, 0, true);
+
+    Save(purpose);
+    Publish();
+    return true;
+}
+
+bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 step)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::SetNeeds");
+    Purpose const* before = _book.ByAsker(asker);
+    uint8 const old = before ? before->step : 0;
+    if (!_book.SetNeeds(asker, needs, step))
+        return false;
+
+    Save(*_book.ByAsker(asker));
+    if (old != step)
+        Publish();
+    return true;
+}
+
+bool GroupPurposeMgr::AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::AttachGroup");
+    if (!_book.AttachGroup(asker, group))
+        return false;
+
+    _book.SetNeeds(asker, needs, step);
+    Purpose const purpose = *_book.ByAsker(asker);
+    Save(purpose);
+    Publish();
+    // The first row that names the group: a check that matches purposes by group id finds it from here on
+    Emit(purpose, "grouped", SecondsLeft(purpose, Now()));
+    LOG_INFO("playerbots", "Group purpose: {} of {} now has group {}", KindWord(purpose.kind), NameOf(asker), group);
+    return true;
+}
+
+bool GroupPurposeMgr::DetachGroup(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::DetachGroup");
+    Purpose const* held = _book.ByAsker(asker);
+    uint32 const group = held ? held->group : 0;
+    if (!_book.DetachGroup(asker))
+        return false;
+
+    Save(*_book.ByAsker(asker));
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: {} of {} lets group {} go and goes on alone",
+             KindWord(_book.ByAsker(asker)->kind), NameOf(asker), group);
+    return true;
+}
+
+bool GroupPurposeMgr::End(uint32 asker, EndReason reason, uint8 step)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::End");
+    Drain();
+    return EndPurpose(asker, reason, step, true);
+}
+
+void GroupPurposeMgr::ForgetBot(uint32 guid)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::ForgetBot");
+    Drain();
+    EndPurpose(guid, EndReason::Cancelled, 0, true);
+}
+
+std::shared_ptr<GroupPurposeMgr::View const> GroupPurposeMgr::CurrentView() const
+{
+    static std::shared_ptr<View const> const empty = std::make_shared<View const>();
+    std::shared_ptr<View const> view = viewSlot.Current();
+    return view ? view : empty;
+}
+
+bool GroupPurposeMgr::HasLivePurpose(uint32 group) const { return group && CurrentView()->byGroup.count(group); }
+
+bool GroupPurposeMgr::ServesPurpose(Group const* group) const
+{
+    if (!group)
+        return false;
+
+    std::shared_ptr<View const> const view = CurrentView();
+    if (view->byGroup.count(group->GetGUID().GetCounter()))
+        return true;
+
+    auto const asker = view->byAsker.find(group->GetLeaderGUID().GetCounter());
+    return asker != view->byAsker.end() && !asker->second.group;
+}
+
+std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeOf(Player const* bot) const
+{
+    return PurposeIn(*CurrentView(), bot);
+}
+
+std::optional<GroupPurposeMgr::ViewEntry> GroupPurposeMgr::PurposeIn(View const& view, Player const* bot)
+{
+    if (Group const* group = bot->GetGroup())
+    {
+        auto const grouped = view.byGroup.find(group->GetGUID().GetCounter());
+        if (grouped != view.byGroup.end())
+            return grouped->second;
+
+        auto const leader = view.byAsker.find(group->GetLeaderGUID().GetCounter());
+        if (leader != view.byAsker.end() && !leader->second.group)
+            return leader->second;
+    }
+
+    auto const own = view.byAsker.find(bot->GetGUID().GetCounter());
+    if (own != view.byAsker.end() && !own->second.group)
+        return own->second;
+
+    return std::nullopt;
+}
+
+void GroupPurposeMgr::QueueJoin(uint32 group, uint32 member, bool leader)
+{
+    Push({leader ? HookKind::JoinLeader : HookKind::Join, group, member});
+}
+
+void GroupPurposeMgr::QueueKick(uint32 group, uint32 member) { Push({HookKind::Kick, group, member}); }
+
+void GroupPurposeMgr::QueueLeave(uint32 group, uint32 member) { Push({HookKind::Leave, group, member}); }
+
+void GroupPurposeMgr::QueueDisband(uint32 group) { Push({HookKind::Disband, group, 0}); }
+
+void GroupPurposeMgr::Push(HookEvent const& event)
+{
+    std::lock_guard<std::mutex> lock(_queueMutex);
+    _queue.push_back(event);
+    _queued.store(true, std::memory_order_relaxed);
+}
+
+void GroupPurposeMgr::Drain()
+{
+    // Never into itself: an entry an event reaches drains nothing until this pass is done
+    if (_inDrain || !_queued.load(std::memory_order_relaxed))
+        return;
+    _inDrain = true;
+
+    {
+        std::lock_guard<std::mutex> lock(_queueMutex);
+        _draining.swap(_queue);
+        _queued.store(false, std::memory_order_relaxed);
+    }
+
+    for (HookEvent const& event : _draining)
+    {
+        switch (event.kind)
+        {
+            case HookKind::Join:
+            case HookKind::JoinLeader:
+            {
+                // Rows per bot: a real player's join writes none
+                Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
+                if (IsBot(member))
+                    EventLog::Emit(member, EventLog::EventType::GroupJoin,
+                                   event.kind == HookKind::JoinLeader ? "leader" : "member", event.group);
+                break;
+            }
+            case HookKind::Kick:
+            case HookKind::Leave:
+            {
+                if (event.kind == HookKind::Kick)
+                {
+                    Player* member = ObjectAccessor::FindConnectedPlayer(PlayerGuid(event.member));
+                    if (IsBot(member))
+                        EventLog::Emit(member, EventLog::EventType::GroupLeave, "kick", event.group);
+                }
+                // Assembly's next pass: a member is lost (its slot sought again), the asker's leave ends the request
+                if (Purpose const* purpose = _book.ByGroup(event.group))
+                    AssemblyMgr::Instance().PushLeft(purpose->asker, event.member);
+                break;
+            }
+            case HookKind::Disband:
+                // The group is gone: no release (its id may already be another group's)
+                if (Purpose const* purpose = _book.ByGroup(event.group))
+                    EndPurpose(purpose->asker, EndReason::Cancelled, 0, false);
+                break;
+        }
+    }
+
+    _draining.clear();
+    _inDrain = false;
+}
+
+void GroupPurposeMgr::Save(Purpose const& purpose) const
+{
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_REP_GROUP_PURPOSE);
+    stmt->SetData(0, purpose.asker);
+    stmt->SetData(1, purpose.group);
+    stmt->SetData(2, static_cast<uint8>(purpose.kind));
+    stmt->SetData(3, purpose.target);
+    stmt->SetData(4, static_cast<uint16>(purpose.map));
+    stmt->SetData(5, purpose.x);
+    stmt->SetData(6, purpose.y);
+    stmt->SetData(7, purpose.z);
+    stmt->SetData(8, static_cast<uint8>(purpose.state));
+    stmt->SetData(9, purpose.deadline);
+    stmt->SetData(10, purpose.needs);
+    stmt->SetData(11, purpose.step);
+    PlayerbotsDatabase.Execute(stmt);
+}
+
+void GroupPurposeMgr::Publish()
+{
+    auto view = std::make_shared<View>();
+    for (Purpose const* purpose : _book.All())
+    {
+        ViewEntry const entry{purpose->asker, purpose->group, purpose->kind, purpose->state, purpose->deadline,
+                              purpose->map,   purpose->x,     purpose->y,    purpose->z,     purpose->step};
+        view->byAsker.emplace(purpose->asker, entry);
+        if (purpose->group)
+            view->byGroup.emplace(purpose->group, entry);
+    }
+
+    viewSlot.Publish(std::move(view));
+    _generation.fetch_add(1, std::memory_order_release);
+}
+
+void GroupPurposeMgr::Emit(Purpose const& purpose, char const* source, int64 amount) const
+{
+    // The asker's row: on its map when online, else at the meeting place
+    if (Player* asker = ObjectAccessor::FindConnectedPlayer(PlayerGuid(purpose.asker)))
+    {
+        EventLog::Emit(asker, EventLog::EventType::Purpose, source, purpose.group, amount);
+        return;
+    }
+
+    WorldLogFormat::Place place;
+    place.map = purpose.map;
+    place.x = purpose.x;
+    place.y = purpose.y;
+    EventLog::EmitAt(purpose.asker, place, EventLog::EventType::Purpose, source, purpose.group, amount);
+}
+
+bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, bool release)
+{
+    // Out of the book first: the disband our own release causes finds no purpose, so one end writes one row
+    std::optional<Purpose> const ended = _book.End(asker, reason, step);
+    if (!ended)
+        return false;
+
+    PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
+    stmt->SetData(0, asker);
+    PlayerbotsDatabase.Execute(stmt);
+    Publish();
+    Emit(*ended, "ended", EndCode(reason, ended->step));
+    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) ended {}", KindWord(ended->kind), NameOf(asker),
+             ended->group, EndWord(reason));
+    // Every end reaches assembly: the one place that drops a request and remembers a failed one (WS12b)
+    AssemblyMgr::Instance().OnPurposeEnded(asker, reason, ended->step);
+    // Before the release, which removes the members: a purpose finished together counts for every bot pair (WS11a)
+    if (reason == EndReason::Done && ended->group)
+        FriendMgr::Instance().AddGoal(ended->group);
+    if (release)
+        Release(ended->group);
+
+    return true;
+}
+
+// World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built
+// as followers (a bot master from an invite, the grouped engines of a login); each is built again as the purpose says:
+// no master from a bot, its own engines and planner. Console commands and the world tick run between map updates
+void GroupPurposeMgr::RebuildMembers(uint32 groupId)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (!IsBot(member) || !sRandomPlayerbotMgr.IsRandomBot(member))
+            continue;
+
+        PlayerbotAI* botAI = GET_PLAYERBOT_AI(member);
+        if (botAI->HasGameClientMaster())
+            continue;
+
+        bool rebuild = false;
+        if (botAI->GetMaster())
+        {
+            botAI->SetMaster(nullptr);
+            rebuild = true;
+        }
+        if (sPlayerbotAIConfig.EnableNewRpgStrategy && !botAI->HasStrategy("new rpg", BOT_STATE_NON_COMBAT))
+            rebuild = true;
+        if (rebuild)
+            botAI->ResetStrategies();
+    }
+}
+
+void GroupPurposeMgr::Release(uint32 groupId)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return;
+
+    // Every bot member leaves in this one call, while each still has its group: the core disbands the group when one
+    // member would remain, and a leave queued later would find none (and write no row). A real player stays
+    std::vector<PlayerbotAI*> online;
+    std::vector<ObjectGuid> offline;
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        if (Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid))
+        {
+            if (IsBot(member))
+                online.push_back(GET_PLAYERBOT_AI(member));
+        }
+        else if (sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(slot.guid)))
+            offline.push_back(slot.guid);
+    }
+
+    for (PlayerbotAI* botAI : online)
+        botAI->LeaveOrDisbandGroup("purpose_end");
+
+    // A logged-out bot has no session to leave by: the core removes it here (the group may disband on the way)
+    for (ObjectGuid const& guid : offline)
+    {
+        Group* still = sGroupMgr->GetGroupByGUID(groupId);
+        if (!still || !still->IsMember(guid))
+            continue;
+        EventLog::EmitAt(guid.GetCounter(), WorldLogFormat::Place{}, EventLog::EventType::GroupLeave, "purpose_end",
+                         groupId);
+        still->RemoveMember(guid);
+    }
+}
+
+bool GroupPurposeMgr::HandleListCommand(ChatHandler* handler, char const* /*args*/)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandleListCommand");
+    GroupPurposeMgr& mgr = Instance();
+    mgr.Drain();
+    uint32 const now = Now();
+    std::unordered_set<uint32> seen;
+    std::unordered_set<uint32> listed;
+    for (auto const& pair : ObjectAccessor::GetPlayers())
+    {
+        Player* player = pair.second;
+        Group* group = player ? player->GetGroup() : nullptr;
+        if (!group || !seen.insert(group->GetGUID().GetCounter()).second)
+            continue;
+        if (!IsBot(ObjectAccessor::FindConnectedPlayer(group->GetLeaderGUID())))
+            continue;
+
+        uint32 const id = group->GetGUID().GetCounter();
+        listed.insert(id);
+        std::string members;
+        for (Group::MemberSlot const& slot : group->GetMemberSlots())
+            members += (members.empty() ? "" : ",") + slot.name;
+        Purpose const* purpose = mgr._book.ByGroup(id);
+        handler->PSendSysMessage("GROUP {}: leader {} members {} ({}) {}", id,
+                                 NameOf(group->GetLeaderGUID().GetCounter()), group->GetMembersCount(), members,
+                                 purpose ? Describe(*purpose, now) : std::string("purpose none"));
+    }
+
+    // Purposes of no listed group: a lone asker (group 0) or a group whose leader is offline
+    uint32 unlisted = 0;
+    for (Purpose const* purpose : mgr._book.All())
+    {
+        if (purpose->group && listed.count(purpose->group))
+            continue;
+        ++unlisted;
+        handler->PSendSysMessage("GROUP {}: {}", purpose->group, Describe(*purpose, now));
+    }
+
+    handler->PSendSysMessage("GROUP list: {} bot-led groups, {} purposes ({} of no listed group)", listed.size(),
+                             mgr._book.Size(), unlisted);
+    return true;
+}
+
+bool GroupPurposeMgr::HandlePurposeCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandlePurposeCommand");
+    auto const [name, rest] = SplitName(args);
+    Player* bot = OnlineBot(handler, name, "purpose");
+    if (!bot)
+        return false;
+
+    SetOrder order;
+    std::string const wrong = ParseSet(rest, order);
+    if (!wrong.empty())
+    {
+        handler->SendErrorMessage("GROUP purpose {}: refused, {}", name, wrong);
+        return false;
+    }
+
+    GroupPurposeMgr& mgr = Instance();
+    std::string const refused = mgr.Set(bot, order);
+    if (!refused.empty())
+    {
+        handler->SendErrorMessage("GROUP purpose {}: refused, {}", bot->GetName(), refused);
+        return false;
+    }
+
+    Purpose const* purpose = mgr._book.ByAsker(bot->GetGUID().GetCounter());
+    handler->PSendSysMessage("GROUP purpose {}: set, group {} {}", bot->GetName(), purpose->group,
+                             Describe(*purpose, Now()));
+    return true;
+}
+
+bool GroupPurposeMgr::HandlePurposeEndCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandlePurposeEndCommand");
+    auto const [name, rest] = SplitName(args);
+    // `done` ends it as finished (the friendship's goal points, WS11a); without a word it is cancelled
+    std::vector<std::string_view> const words = Words(rest);
+    if (words.size() > 1 || (words.size() == 1 && words[0] != "done"))
+    {
+        handler->SendErrorMessage("GROUP purpose end: wants <bot> [done]");
+        return false;
+    }
+    EndReason const reason = words.empty() ? EndReason::Cancelled : EndReason::Done;
+    // The asker may be offline: its name from the character cache
+    Player* online = name.empty() ? nullptr : ObjectAccessor::FindPlayerByName(name);
+    ObjectGuid const guid = online ? online->GetGUID() : sCharacterCache->GetCharacterGuidByName(name);
+    if (guid.IsEmpty())
+    {
+        handler->SendErrorMessage("GROUP purpose end {}: refused, no such character", name);
+        return false;
+    }
+
+    GroupPurposeMgr& mgr = Instance();
+    mgr.Drain();
+    Purpose const* purpose = mgr._book.ByAsker(guid.GetCounter());
+    uint32 const group = purpose ? purpose->group : 0;
+    if (!purpose || !mgr.End(guid.GetCounter(), reason))
+    {
+        handler->SendErrorMessage("GROUP purpose end {}: refused, no live purpose", name);
+        return false;
+    }
+
+    handler->PSendSysMessage("GROUP purpose end {}: ended {}, group {} released", name, EndWord(reason), group);
+    return true;
+}
+
+bool GroupPurposeMgr::HandleCheckCommand(ChatHandler* handler, char const* args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandleCheckCommand");
+    auto const [name, rest] = SplitName(args);
+    CheckWants wants;
+    if (!ParseCheck(rest, wants))
+    {
+        handler->SendErrorMessage(CHECK_USAGE);
+        return false;
+    }
+
+    Player* bot = OnlineBot(handler, name, "check");
+    if (!bot)
+        return false;
+
+    GroupPurposeMgr& mgr = Instance();
+    mgr.Drain();
+    Group* group = bot->GetGroup();
+    uint32 const id = group ? group->GetGUID().GetCounter() : 0;
+    uint32 const members = group ? group->GetMembersCount() : 0;
+    Purpose const* purpose = mgr._book.ByGroup(id);
+    if (!purpose)
+        purpose = mgr._book.ByAsker(bot->GetGUID().GetCounter());
+
+    // The online members by spec (the bot alone without a group)
+    RoleCount roles;
+    auto const count = [&roles](Player* member)
+    {
+        if (PlayerbotAI::IsTank(member, true))
+            ++roles.tanks;
+        else if (PlayerbotAI::IsHeal(member, true))
+            ++roles.healers;
+        else
+            ++roles.damage;
+    };
+    if (group)
+    {
+        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+            if (Player* member = ref->GetSource())
+                count(member);
+    }
+    else
+        count(bot);
+
+    std::string const facts =
+        Acore::StringFormat("members {} group {} roles {} {}", members, id, RoleText(roles),
+                            purpose ? Describe(*purpose, Now()) : std::string("purpose none state none"));
+    std::string const gaps = CheckGaps(wants, members, purpose, roles);
+    std::string const reply = gaps.empty()
+                                  ? Acore::StringFormat("FIXTURE check {}: ok, {}", bot->GetName(), facts)
+                                  : Acore::StringFormat("FIXTURE check {}: gap, {}; {}", bot->GetName(), gaps, facts);
+    LOG_INFO("playerbots", "{}", reply);
+    handler->SendSysMessage(reply);
+    return true;
+}
+
+void AddSC_group_purpose() { new GroupPurposeGroupScript(); }

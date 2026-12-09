@@ -1330,7 +1330,8 @@ inline uint32_t LogoutSelftest(std::vector<std::string>& failures)
                                    {"ladder move", &LogoutFacts::ladderMoving, true, false},
                                    {"instanceable map, no dungeon", &LogoutFacts::onInstanceableMap, true, false},
                                    {"game-client master", &LogoutFacts::gameClientMaster, false, true},
-                                   {"dead (a body or a ghost)", &LogoutFacts::dead, true, true}};
+                                   {"dead (a body or a ghost)", &LogoutFacts::dead, true, true},
+                                   {"a live group purpose", &LogoutFacts::purpose, true, true}};
 
     LogoutFacts const clear;
     check(MayLogOut(clear) && LogoutKeeps(clear) == 0, "no fact set: the rule lets the bot go");
@@ -1368,6 +1369,11 @@ inline uint32_t LogoutSelftest(std::vector<std::string>& failures)
     check(!MayLogOut(dead) && LogoutKeeps(dead) == 2048u, "a dead bot may not log out (bit 11, 2048)");
     dead.dead = false;
     check(MayLogOut(dead), "the same bot alive may");
+
+    // WS1a: a live group purpose keeps the bot, the asker before its group exists too (no other fact set)
+    LogoutFacts asker;
+    asker.purpose = true;
+    check(!MayLogOut(asker) && LogoutKeeps(asker) == 4096u, "a bot with a live purpose may not log out (bit 12, 4096)");
 
     LogoutFacts all;
     for (Row const& row : rows)

@@ -2137,12 +2137,13 @@ std::uint32_t RoadPriceSelftest(std::vector<std::string>& failures)
 //    q3) the time of one CostsFrom beside COSTS_TIMED_TRIPS Search calls, a reading
 //    On the shipped graph 30 min price most of the world's nodes: every node of every start is 1.9 million searches,
 //    eight minutes on four threads. The argument `full` holds them all; without it a start holds every
-//    COSTS_EVERY-th node, each start other ones. The hand-made graphs are always held whole
+//    COSTS_EVERY-th node, each start other ones (PA166b: 128, the run takes under a minute, a start's every 16th
+//    node took 4 of its 4.3 minutes). The hand-made graphs are always held whole
 constexpr float COSTS_BOUND_SECONDS = 1800.0f;  // the quest route's horizon, 30 min
 constexpr std::uint32_t COSTS_SEED = 20261129u;
 constexpr std::uint32_t COSTS_STARTS = 100;
 constexpr std::uint32_t COSTS_THREADS = 4;
-constexpr std::uint32_t COSTS_EVERY = 16;
+constexpr std::uint32_t COSTS_EVERY = 128;  // PA166b: was 16, which took 4 of the run's 4.3 minutes
 constexpr std::uint32_t COSTS_TIMED_TRIPS = 24;
 
 struct CostsTally
@@ -2637,8 +2638,8 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
                 if (link.to == ends.IndexOfId(other))
                     danger.links[ends.IndexOfLink(link) * DangerRules::SIDE_COUNT + atS.snapshot.team] = value;
     };
-    plant(END_S, END_G, {60, 60, 0, 1000});
-    plant(END_S, END_H, {0, 60, 3, 2000});
+    plant(END_S, END_G, {60, 60, 1000});
+    plant(END_S, END_H, {0, 60, 2000});
     float const safeG = price(ends, atS, END_G);
     float const safeH = price(ends, atS, END_H);
     DangerRules::Known const* const published = DangerRules::Published();
@@ -2647,10 +2648,10 @@ std::uint32_t CostsSelftest(TravelGraph const& graph, bool everyNode, std::vecto
     float const dangerG = price(ends, atS, END_G);
     float const dangerH = price(ends, atS, END_H);
     DangerRules::Store::published.store(published, std::memory_order_release);
-    check(std::fabs(dangerH - (2000.0f / 7.0f + 3.0f * DangerRules::FIGHT_SECONDS)) < 0.01f && dangerH > safeH &&
+    check(std::fabs(dangerH - 2000.0f / 7.0f) < 0.01f && dangerH > safeH &&
               std::fabs(dangerG - (dangerH + 700.0f / 7.0f)) < 0.01f && dangerG > safeG,
-          "danger: H " + std::to_string(safeH) + " -> " + std::to_string(dangerH) + " s (three fights), G " +
-              std::to_string(safeG) + " -> " + std::to_string(dangerG) + " s (around the deadly link)");
+          "danger: H " + std::to_string(safeH) + " -> " + std::to_string(dangerH) + " s, G " + std::to_string(safeG) +
+              " -> " + std::to_string(dangerG) + " s (around the deadly link)");
 
     // A crossing: the stops are priced and left out, the far shore is priced with transports alone
     TravelRoute::Request const ashore = from(0, 1.0f, 0.0f, 0.0f);
@@ -2928,15 +2929,36 @@ int main(int argc, char** argv)
     std::vector<std::string> failures;
     std::vector<std::string> notes;
     auto const started = std::chrono::steady_clock::now();
-    std::uint32_t const checks =
-        TravelRoute::Selftest(graph, failures, notes) + TravelRoute::ServiceSelftest(graph, failures, notes) +
-        TravelPlaces::Selftest(graph, failures, notes) + StuckReplanSelftest(graph, failures, notes) +
-        NoWalkReplanSelftest(graph, root, failures, notes) + WaitPointSelftest(failures) + AirSelftest(failures) +
-        FreeRideSelftest(failures) + RideEndsSelftest(graph, failures, notes) + WaitLinkWalkSelftest(graph, failures) +
-        NodeEndSelftest(failures) + JoinedEndSelftest(failures) + NoneCountSelftest(failures) +
-        PortalGateSelftest(failures) + RoadPriceSelftest(failures) + CostsSelftest(graph, everyNode, failures, notes);
+    // Each part's time (PA166b), printed in the line after the notes
+    std::string parts;
+    auto partStart = started;
+    auto const timed = [&parts, &partStart](char const* name, std::uint32_t count)
+    {
+        auto const now = std::chrono::steady_clock::now();
+        parts += std::string(parts.empty() ? "" : ", ") + name + " " +
+                 std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - partStart).count()) + " ms";
+        partStart = now;
+        return count;
+    };
+    std::uint32_t checks = timed("route", TravelRoute::Selftest(graph, failures, notes));
+    checks += timed("service", TravelRoute::ServiceSelftest(graph, failures, notes));
+    checks += timed("places", TravelPlaces::Selftest(graph, failures, notes));
+    checks += timed("stuck", StuckReplanSelftest(graph, failures, notes));
+    checks += timed("nowalk", NoWalkReplanSelftest(graph, root, failures, notes));
+    checks += timed("waitpoint", WaitPointSelftest(failures));
+    checks += timed("air", AirSelftest(failures));
+    checks += timed("freeride", FreeRideSelftest(failures));
+    checks += timed("rideends", RideEndsSelftest(graph, failures, notes));
+    checks += timed("waitlink", WaitLinkWalkSelftest(graph, failures));
+    checks += timed("nodeend", NodeEndSelftest(failures));
+    checks += timed("joined", JoinedEndSelftest(failures));
+    checks += timed("none", NoneCountSelftest(failures));
+    checks += timed("portal", PortalGateSelftest(failures));
+    checks += timed("road", RoadPriceSelftest(failures));
+    checks += timed("costs", CostsSelftest(graph, everyNode, failures, notes));
     auto const selftestMs =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    std::cout << "parts: " << parts << "\n";
     for (std::string const& note : notes)
         std::cout << "  " << note << "\n";
     for (std::string const& failure : failures)

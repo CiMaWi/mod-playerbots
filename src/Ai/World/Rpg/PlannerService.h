@@ -62,6 +62,7 @@ class QuestIndex;
 class QuestStatsView;
 class UpkeepIndex;
 struct CrowdingSnapshot;
+struct WhoSnapshot;
 
 PlannerPool& Pool();
 // World thread: starts the pool with WorldTravel.PlannerThreads workers and its PerfMonitor rows
@@ -185,6 +186,7 @@ struct IdleStep
     bool fallback{false};   // a planner bot's fallback: the narrow list (GoalApply::IdleList)
     std::uint32_t note{0};  // the rpg_status row's ref: cannot_start, stalled: the plan's first option's goal kind
     bool moving{false};     // past the no-option bound (WN4): the narrow list without rest
+    bool purpose{false};    // a live group purpose (groups and guilds WS12d): rest alone (GoalApply::IdleList)
 };
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
@@ -220,6 +222,9 @@ bool IndexesReady();
 bool IndexesFailed();
 // Any thread: the last crowding snapshot (null before the first refresh)
 std::shared_ptr<CrowdingSnapshot const> Crowding();
+// Any thread (groups and guilds WS11b): the online random bots per zone of the last crowding pass (null before the
+// first refresh, as Crowding()); a reader keeps its copy alive
+std::shared_ptr<WhoSnapshot const> Who();
 // World thread, every world tick: a timer add; every Crowding.RefreshSeconds one pass over the online players
 void UpdateCrowding(std::uint32_t diff);
 // The index and crowding lines of `playerbots planner status|indexes`
@@ -230,6 +235,8 @@ bool HandleServiceCommand(ChatHandler* handler, char const* args);
 // `playerbots professions stations [<spell focus id>]`: read-only, lines start "STATION", the last "STATIONS:"
 bool HandleStationCommand(ChatHandler* handler, std::vector<std::string> const& words);
 bool HandleCrowdCommand(ChatHandler* handler, char const* args);
+// `playerbots who <zone id>`: the who snapshot's bots of the zone (read only)
+bool HandleWhoCommand(ChatHandler* handler, char const* args);
 // LC18g: `playerbots bridge sides`, every town's and service NPC's side (PLACESIDE and SERVICE lines)
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one

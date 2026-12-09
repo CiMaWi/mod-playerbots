@@ -158,8 +158,9 @@ void ClaimStand(Player* bot, float x, float y, float z, uint32 now);
 // A walk's region search (NewRpgGoTo.cpp; pathing PA.40): PathGenerator::CalculateRegionPath from `from` to the
 // region round the target (NavMeshSnap::RegionOf, the ring by `draw`), read by StandRules::AfterRegion's ladder: the
 // whole region with the occupants (wide; also for a ring's end off the target's floor, the cheaper end kept), then
-// without them (alone). way: the search's answer as the walk's judge reads
-// it (its end the last point); end: the way's end on Take; bot's map thread
+// without them (alone; the blind ends stay: pathing PA161, StandRules::AskInSight's ends out of the target's sight,
+// kept free at BLIND_APART_YARDS). way: the search's answer as the walk's judge reads it (its end the last point); end:
+// the way's end on Take; bot's map thread
 struct RegionEnd
 {
     StandRules::RegionStep step{StandRules::RegionStep::Unreachable};
@@ -174,7 +175,8 @@ struct RegionEnd
     TravelWalk::StepAnswer way;
 };
 RegionEnd AskRegion(Player* bot, std::array<float, 3> const& from, StandRules::Target const& target,
-                    std::vector<std::array<float, 3>> const& occupants, float draw);
+                    std::vector<std::array<float, 3>> const& occupants, float draw,
+                    std::vector<std::array<float, 3>> const& blind = {});
 // One engine path call as the probe and an approach's judge read it (NewRpgTravelWalk.cpp; pathing PA4, PA5, PA115b):
 // the result, the path's type, its points (forceDest off) and why it fell short; for a bot one corner search
 // costLimit: the search's cost bound (PathGenerator::SetPathCostLimit), 0 none

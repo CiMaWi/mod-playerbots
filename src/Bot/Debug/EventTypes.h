@@ -19,6 +19,7 @@ namespace EventLog
 enum class EventType : uint8_t
 {
     Aboard,
+    Assembly,    // groups and guilds WS12b: a request asked, a step's offers, its end, a refusal
     AuctionBid,  // the auction plan (WA1a): written from WA3b/WA4b
     AuctionBuy,
     AuctionExpire,
@@ -48,6 +49,8 @@ enum class EventType : uint8_t
     GoalStalled,
     GoldIn,
     GoldOut,
+    GroupJoin,   // groups and guilds WS10: a bot joined a group
+    GroupLeave,  // a bot left a group, with the cause
     Hearth,
     Inventory,
     ItemIn,
@@ -66,6 +69,7 @@ enum class EventType : uint8_t
     Prelude,  // global progression GP49: the prelude switched
     ProfessionHeld,
     ProfessionVisit,
+    Purpose,  // groups and guilds WS10: a group purpose was set, moved or ended
     PvpDeath,
     PvpEnthusiasm,
     PvpKill,
@@ -154,6 +158,7 @@ constexpr ReaderMask RECORDER_ROW = READ_ROW | READ_RECORDER;
 // In enum order
 constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Aboard, "Aboard", ROW_ONLY},
+    {EventType::Assembly, "Assembly", ROW_ONLY},
     {EventType::AuctionBid, "AuctionBid", ROW_ONLY},
     {EventType::AuctionBuy, "AuctionBuy", ROW_ONLY},
     {EventType::AuctionExpire, "AuctionExpire", ROW_ONLY},
@@ -183,6 +188,8 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::GoalStalled, "GoalStalled", ROW_ONLY},
     {EventType::GoldIn, "GoldIn", ROW_ONLY},
     {EventType::GoldOut, "GoldOut", ROW_ONLY},
+    {EventType::GroupJoin, "GroupJoin", ROW_ONLY},
+    {EventType::GroupLeave, "GroupLeave", ROW_ONLY},
     {EventType::Hearth, "Hearth", ROW_ONLY},
     {EventType::Inventory, "Inventory", ROW_ONLY},
     {EventType::ItemIn, "ItemIn", ROW_ONLY},
@@ -201,6 +208,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Prelude, "prelude", ROW_ONLY},
     {EventType::ProfessionHeld, "ProfessionHeld", ROW_ONLY},
     {EventType::ProfessionVisit, "ProfessionVisit", ROW_ONLY},
+    {EventType::Purpose, "Purpose", ROW_ONLY},
     {EventType::PvpDeath, "PvpDeath", ROW_ONLY},
     {EventType::PvpEnthusiasm, "PvpEnthusiasm", ROW_ONLY},
     {EventType::PvpKill, "PvpKill", ROW_ONLY},

@@ -18,24 +18,25 @@ using spec::DispelType;
 using spec::NotKnows;
 using spec::Subject;
 
-// Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins below it
-inline constexpr auto CureRows = spec::Rows(
-    spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Poison).Option("cure"),
-    spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Disease).Option("cure"),
-    spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Curse).Option("cure"),
-    spec::Dispel("cure toxins", DispelOn::Self, DispelType::Poison).Option("cure").Requires(NotKnows("cleanse spirit")),
-    spec::Dispel("cure toxins", DispelOn::Self, DispelType::Disease)
-        .Option("cure")
-        .Requires(NotKnows("cleanse spirit")),
-    spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
-    spec::Dispel("cleanse spirit disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
-    spec::Dispel("cleanse spirit curse on party", DispelOn::Party, DispelType::Curse).Option("cure"),
-    spec::Dispel("cure toxins poison on party", DispelOn::Party, DispelType::Poison)
-        .Option("cure")
-        .Requires(NotKnows("cleanse spirit")),
-    spec::Dispel("cure toxins disease on party", DispelOn::Party, DispelType::Disease)
-        .Option("cure")
-        .Requires(NotKnows("cleanse spirit")));
+// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled, a
+// pet that stays keeps its spells toggled (the old generic nodes, INTERFACE 15.6)
+inline constexpr auto PetRows =
+    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+               spec::Pet("toggle pet spell").Instead("has pet"));
+
+// Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
+// poison and disease rows as its fall-back
+inline constexpr auto CureRows =
+    spec::Rows(spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Poison).Option("cure"),
+               spec::Dispel("cure toxins", DispelOn::Self, DispelType::Poison).Option("cure"),
+               spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Disease).Option("cure"),
+               spec::Dispel("cure toxins", DispelOn::Self, DispelType::Disease).Option("cure"),
+               spec::Dispel("cleanse spirit", DispelOn::Self, DispelType::Curse).Option("cure"),
+               spec::Dispel("cleanse spirit poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
+               spec::Dispel("cure toxins poison on party", DispelOn::Party, DispelType::Poison).Option("cure"),
+               spec::Dispel("cleanse spirit disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
+               spec::Dispel("cure toxins disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
+               spec::Dispel("cleanse spirit curse on party", DispelOn::Party, DispelType::Curse).Option("cure"));
 
 // A totem row: its option is the totem strategy's name (one per element is on, its sibling group), its rule the old
 // trigger until the totem phase step lands a Totem rule
@@ -45,8 +46,9 @@ constexpr spec::Row Totem(std::string_view action, std::string_view trigger, std
 }
 
 // The caster's totems: every set row (the totem on the bar) above every drop row (the totem in the world), as the
-// old strategies' 60 and 55. A totem not learned yet falls through to the one its old strategy chose instead; Wrath
-// of Air falls to Grounding, not to Windfury (a melee totem, SHAMAN-10)
+// old strategies' 60 and 55. The rows right under a drop row are its old node's alternatives (INTERFACE 15.22); a set
+// row's fall-back is the old build-time choice, for a totem not learned yet. Wrath of Air falls to Grounding, not to
+// Windfury (a melee totem, SHAMAN-10)
 inline constexpr auto CasterTotemRows = spec::Rows(
     // set: earth
     Totem("set strength of earth totem", "set strength of earth totem", "strength of earth"),
@@ -74,30 +76,24 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("set grounding totem", "set grounding totem", "grounding"),
     // drop: earth
     Totem("strength of earth totem", "no earth totem", "strength of earth"),
-    Totem("stoneskin totem", "no earth totem", "strength of earth").Requires(NotKnows("strength of earth totem")),
+    Totem("stoneskin totem", "no earth totem", "strength of earth"),
     Totem("stoneskin totem", "no earth totem", "stoneskin"), Totem("tremor totem", "no earth totem", "tremor"),
     Totem("earthbind totem", "no earth totem", "earthbind"),
     // drop: fire
     Totem("searing totem", "no fire totem", "searing"), Totem("magma totem", "no fire totem", "magma"),
-    Totem("searing totem", "no fire totem", "magma").Requires(NotKnows("magma totem")),
-    Totem("flametongue totem", "no fire totem", "flametongue"),
-    Totem("searing totem", "no fire totem", "flametongue").Requires(NotKnows("flametongue totem")),
-    Totem("totem of wrath", "no fire totem", "wrath"),
-    Totem("flametongue totem", "no fire totem", "wrath").Requires(NotKnows("totem of wrath")),
-    Totem("searing totem", "no fire totem", "wrath")
-        .Requires(NotKnows("totem of wrath"), NotKnows("flametongue totem")),
+    Totem("searing totem", "no fire totem", "magma"), Totem("flametongue totem", "no fire totem", "flametongue"),
+    Totem("searing totem", "no fire totem", "flametongue"), Totem("totem of wrath", "no fire totem", "wrath"),
+    Totem("flametongue totem", "no fire totem", "wrath"), Totem("searing totem", "no fire totem", "wrath"),
     Totem("frost resistance totem", "no fire totem", "frost resistance"),
     // drop: water
     Totem("healing stream totem", "no water totem", "healing stream"),
     Totem("mana spring totem", "no water totem", "mana spring"),
-    Totem("cleansing totem", "no water totem", "cleansing"),
-    Totem("mana spring totem", "no water totem", "cleansing").Requires(NotKnows("cleansing totem")),
+    Totem("cleansing totem", "no water totem", "cleansing"), Totem("mana spring totem", "no water totem", "cleansing"),
     Totem("fire resistance totem", "no water totem", "fire resistance"),
     // drop: air
     Totem("wrath of air totem", "no air totem", "wrath of air"),
-    Totem("grounding totem", "no air totem", "wrath of air").Requires(NotKnows("wrath of air totem")),
-    Totem("windfury totem", "no air totem", "windfury"),
-    Totem("grounding totem", "no air totem", "windfury").Requires(NotKnows("windfury totem")),
+    Totem("grounding totem", "no air totem", "wrath of air"), Totem("windfury totem", "no air totem", "windfury"),
+    Totem("grounding totem", "no air totem", "windfury"),
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
 }  // namespace shaman
