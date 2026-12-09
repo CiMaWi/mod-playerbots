@@ -83,6 +83,10 @@ FirestarterStrategy::FirestarterStrategy(PlayerbotAI* botAI) : CombatStrategy(bo
 
 void FirestarterStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // A tab on a table walks in by its role node (INTERFACE 15.8)
+    if (mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "blast wave off cd and medium aoe",

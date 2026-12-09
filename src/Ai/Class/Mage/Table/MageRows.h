@@ -79,6 +79,34 @@ inline constexpr auto ArmorRows =
     spec::Rows(spec::Renewal("molten armor", Subject::Self).Instead("molten armor").Option("bdps"),
                spec::Renewal("mage armor", Subject::Self).Instead("mage armor").Option("bmana"));
 
+// The Fire tab's rows, which both of its tables play (fire, frostfire: the same old nodes)
+
+// Option "firestarter": the walk into melee while Blast Wave is ready and a pack is near (INTERFACE 15.8)
+inline constexpr spec::ExtraRoles Firestarter =
+    spec::Also(spec::OptionRole(spec::Role::Melee, "firestarter", "blast wave off cd and medium aoe"));
+
+// Move, between Frost Nova and Blink: Dragon's Breath in the dead zone, Blast Wave as an enemy closes in
+inline constexpr auto FireMoveRows =
+    spec::Rows(spec::MoveTool("dragon's breath", spec::Purpose::Escape).Instead("enemy too close for spell"),
+               spec::MoveTool("blast wave", spec::Purpose::Escape));
+
+// Option "aoe": Flamestrike on a Firestarter proc, then Dragon's Breath and Blast Wave on a pack around the bot
+inline constexpr auto FireAoeRows = spec::Rows(spec::Proc("flamestrike", "firestarter").Option("aoe"),
+                                               spec::Aoe("dragon's breath", spec::Centre::Self, 3).Option("aoe"),
+                                               spec::Aoe("blast wave", spec::Centre::Self, 3).Option("aoe"));
+
+// Pyroblast on a Hot Streak
+inline constexpr auto HotStreakRow = spec::Rows(spec::Proc("pyroblast", "hot streak"));
+
+// Option "aoe": Living Bomb on an attacker without it
+inline constexpr auto BombAttackersRow = spec::Rows(
+    spec::Renewal("living bomb on attackers", Subject::Target).Instead("living bomb on attackers").Option("aoe"));
+
+// Scorch while the target lacks the bot's Improved Scorch (or a debuff that replaces it), then the bot's Living Bomb
+inline constexpr auto FireDebuffRows =
+    spec::Rows(spec::Renewal("scorch", Subject::TargetMine).Instead("improved scorch"),
+               spec::Renewal("living bomb", Subject::TargetMine).Instead("living bomb"));
+
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));

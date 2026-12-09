@@ -17,15 +17,10 @@ constexpr uint32 SPELL_CONJURE_MANA_RUBY = 10054;
 constexpr uint32 SPELL_CONJURE_MANA_CITRINE = 10053;
 constexpr uint32 SPELL_CONJURE_MANA_JADE = 3552;
 constexpr uint32 SPELL_CONJURE_MANA_AGATE = 759;
-constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
-constexpr uint32 SPELL_ICE_SHARDS = 15047;
 }
 
-bool mage::PlaysFromTable(PlayerbotAI* botAI)
-{
-    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    return tab == MAGE_TAB_FROST || tab == MAGE_TAB_ARCANE;
-}
+// Every tab plays from a table since CFK9 part c (Fire's tab from fire or frostfire); the guards go at the closing
+bool mage::PlaysFromTable(PlayerbotAI* /*botAI*/) { return true; }
 
 class GenericMageStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -155,20 +150,6 @@ void MageBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode("arcane power", { NextAction("arcane power", 29.0f) }));
         triggers.push_back(new TriggerNode("icy veins", { NextAction("icy veins", 28.5f) }));
         triggers.push_back(new TriggerNode("mirror image", { NextAction("mirror image", 28.0f) }));
-    }
-    else if (tab == MAGE_TAB_FIRE)
-    {
-        if (bot->HasSpell(SPELL_FROSTFIRE_BOLT) && bot->HasAura(SPELL_ICE_SHARDS))
-        { // Frostfire
-            triggers.push_back(new TriggerNode("combustion", { NextAction("combustion", 18.0f) }));
-            triggers.push_back(new TriggerNode("icy veins", { NextAction("icy veins", 17.5f) }));
-            triggers.push_back(new TriggerNode("mirror image", { NextAction("mirror image", 17.0f) }));
-        }
-        else
-        { // Fire
-            triggers.push_back(new TriggerNode("combustion", { NextAction("combustion", 18.0f) }));
-            triggers.push_back(new TriggerNode("mirror image", { NextAction("mirror image", 17.5f) }));
-        }
     }
     else if (tab == MAGE_TAB_FROST)  // Frost
     {

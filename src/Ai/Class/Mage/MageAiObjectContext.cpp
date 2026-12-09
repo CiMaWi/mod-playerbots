@@ -6,17 +6,26 @@
 
 #include "MageAiObjectContext.h"
 #include "FireMageStrategy.h"
-#include "FrostFireMageStrategy.h"
 #include "GenericMageNonCombatStrategy.h"
 #include "MageActions.h"
 #include "MageArcaneTable.h"
+#include "MageFireTable.h"
 #include "MageFrostTable.h"
+#include "MageFrostfireTable.h"
 #include "MageTriggers.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "PullStrategy.h"
 #include "SpecTableStrategy.h"
 #include "TacticInterruptTrigger.h"
+
+namespace
+{
+constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
+constexpr uint32 SPELL_ICE_SHARDS = 15047;
+}  // namespace
+
+bool mage::PlaysFrostfire(Player* bot) { return bot->HasSpell(SPELL_FROSTFIRE_BOLT) && bot->HasAura(SPELL_ICE_SHARDS); }
 
 class MageStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -57,8 +66,8 @@ public:
 
 private:
     static Strategy* frost(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::FrostTable.View()); }
-    static Strategy* fire(PlayerbotAI* botAI) { return new FireMageStrategy(botAI); }
-    static Strategy* frostfire(PlayerbotAI* botAI) { return new FrostFireMageStrategy(botAI); }
+    static Strategy* fire(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::FireTable.View()); }
+    static Strategy* frostfire(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::FrostfireTable.View()); }
     static Strategy* arcane(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::ArcaneTable.View()); }
 };
 
