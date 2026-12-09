@@ -644,7 +644,7 @@ inline float FarPickValue(Candidate const& candidate, FarPick const& pick)
     std::uint32_t const zone = pick.zones ? pick.zones->ZoneOf(candidate.index) : 0;
     bool const unseen = zone && !std::binary_search(pick.seenZones.begin(), pick.seenZones.end(), zone);
     return FarTaste::PickValue(candidate.offer->worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE,
-                               candidate.offer->pricedMinutes, unseen, pick.bot, pick.numbers);
+                               candidate.offer->pricedMinutes, zone, unseen, pick.bot, pick.numbers);
 }
 
 inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, std::span<Candidate const> candidates,

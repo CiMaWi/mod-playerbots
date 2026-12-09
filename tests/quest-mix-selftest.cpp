@@ -26,7 +26,10 @@
 // arm's near route, far routes and nearest zones, with the legs of each trip. --givers: a world export of each quest
 // giver's and ender's faction template (entry, faction): the fixture's places get the hostility of the gather's
 // QT45b fix (PlannerIndexes.h HostileSidesOf, from Faction.dbc's base standings), for a fixture gathered before it
-// Northrend zones are printed by kind (map 571), never by name
+// Northrend zones are printed by kind (map 571), never by name. QT45c (QT.40): the arms above run without the race
+// bias; more arms add it at its first values (also with every taste at 1), its tiers' shares and its fade at half and
+// double. Printed per arm: how often the bots of each start zone go to a zone tied to their race (any tier, tier 1);
+// once: each tied zone's level band beside its quests' levels in the fixture
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -81,41 +84,56 @@ constexpr std::uint32_t TRAIT_VERSION = 1;    // the server's first trait versio
 constexpr float MOVE_MARGIN = 1.25f;          // the planner's margin for a goal over the current one (PLAN 3.2 point 5)
 
 // --- The arms: QT.36's first numbers, every taste at 1, and each number at half and double its distance from "no
-// effect" (QT45, Unclear 6). An arm that changes only the content cap ranks the first arm's far routes again
+// effect" (QT45, Unclear 6). An arm that changes only the content cap ranks the first arm's far routes again. QT45c:
+// these arms have no race bias (QT45b's table); the race bias' arms follow them
 
 struct Arm
 {
     std::string name;
     FarTaste::Numbers numbers;
     bool rebuild{true};
+    bool full{false};  // printed per race and with every zone's share
 };
 
 std::vector<Arm> Arms()
 {
-    FarTaste::Numbers const first = FarTaste::FIRST_NUMBERS;
-    std::vector<Arm> arms{{"first numbers", first}, {"every taste at 1", FarTaste::Flat(first)}};
-    auto const add = [&arms, &first](std::string const& name, auto change, bool rebuild = true)
+    FarTaste::Numbers const first = FarTaste::NoRaceBias(FarTaste::FIRST_NUMBERS);
+    FarTaste::Numbers const biased = FarTaste::FIRST_NUMBERS;
+    FarTaste::Numbers flatBiased = FarTaste::Flat(biased);
+    flatBiased.raceBias = biased.raceBias;
+    std::vector<Arm> arms{{"first numbers", first, true, true},
+                          {"every taste at 1", FarTaste::Flat(first), true, true}};
+    auto const add = [&arms](FarTaste::Numbers const& base, std::string const& name, auto change, bool rebuild = true)
     {
         for (float const by : {0.5f, 2.0f})
         {
-            FarTaste::Numbers numbers = first;
+            FarTaste::Numbers numbers = base;
             change(numbers, by);
             arms.push_back({name + (by < 1.0f ? " half" : " double"), numbers, rebuild});
         }
     };
-    add("taste spread", [](FarTaste::Numbers& n, float by) { n.spread *= by; });
-    add("taste limits",
+    add(first, "taste spread", [](FarTaste::Numbers& n, float by) { n.spread *= by; });
+    add(first, "taste limits",
         [](FarTaste::Numbers& n, float by)
         {
             n.tasteLow = 1.0f - (1.0f - n.tasteLow) * by;
             n.tasteHigh = 1.0f + (n.tasteHigh - 1.0f) * by;
         });
-    add("curiosity's trip saving",
+    add(first, "curiosity's trip saving",
         [](FarTaste::Numbers& n, float by) { n.curiousTripShare = 1.0f - (1.0f - n.curiousTripShare) * by; });
-    add("unseen zone bonus", [](FarTaste::Numbers& n, float by) { n.unseenBonus *= by; });
-    add("explorer's far bonus", [](FarTaste::Numbers& n, float by) { n.explorerBonus *= by; });
-    add("explorer's full distance", [](FarTaste::Numbers& n, float by) { n.explorerFullMinutes *= by; });
-    add("content cap", [](FarTaste::Numbers& n, float by) { n.contentCapMinutes *= by; }, false);
+    add(first, "unseen zone bonus", [](FarTaste::Numbers& n, float by) { n.unseenBonus *= by; });
+    add(first, "explorer's far bonus", [](FarTaste::Numbers& n, float by) { n.explorerBonus *= by; });
+    add(first, "explorer's full distance", [](FarTaste::Numbers& n, float by) { n.explorerFullMinutes *= by; });
+    add(first, "content cap", [](FarTaste::Numbers& n, float by) { n.contentCapMinutes *= by; }, false);
+    arms.push_back({"race bias", biased, true, true});
+    arms.push_back({"every taste at 1, race bias", flatBiased, true, true});
+    add(biased, "race bias",
+        [](FarTaste::Numbers& n, float by)
+        {
+            for (float& bias : n.raceBias)
+                bias *= by;
+        });
+    add(biased, "race fade", [](FarTaste::Numbers& n, float by) { n.raceFadeLevels *= by; });
     return arms;
 }
 
@@ -124,9 +142,11 @@ std::string NumbersText(FarTaste::Numbers const& n)
     char text[256];
     std::snprintf(text, sizeof(text),
                   "spread %.2f, limits %.2f-%.2f, trip share of the most curious %.0f %%, unseen +%.0f %%, explorer "
-                  "+%.0f %% from %.0f min, content cap %.0f min",
+                  "+%.0f %% from %.0f min, content cap %.0f min, race bias +%.0f / %.0f / %.0f %% fading over %.0f "
+                  "levels",
                   n.spread, n.tasteLow, n.tasteHigh, n.curiousTripShare * 100.0f, n.unseenBonus * 100.0f,
-                  n.explorerBonus * 100.0f, n.explorerFullMinutes, n.contentCapMinutes);
+                  n.explorerBonus * 100.0f, n.explorerFullMinutes, n.contentCapMinutes, n.raceBias[0] * 100.0f,
+                  n.raceBias[1] * 100.0f, n.raceBias[2] * 100.0f, n.raceFadeLevels);
     return text;
 }
 
@@ -159,6 +179,7 @@ std::size_t BestMove(std::vector<FarOption> const& options, FarTaste::Bot const&
         move.content = QuestFields::ContentOf(contents, option.zone);
         move.tripMinutes = option.trip;
         move.unseen = option.zone && !std::binary_search(seen.begin(), seen.end(), option.zone);
+        move.zone = option.zone;
         float const worth = FarTaste::WorthOfMove(move, bot, numbers).perMinute;
         if (worth > bestWorth)
         {
@@ -375,8 +396,9 @@ private:
 void MadeWorld()
 {
     std::vector<Arm> const arms = Arms();
-    Check(arms.size() == 16 && arms[0].name == "first numbers" && arms[1].numbers.spread == 0.0f,
-          "arms: the first numbers, every taste at 1 and 7 numbers at half and double");
+    Check(arms.size() == 22 && arms[0].name == "first numbers" && arms[1].numbers.spread == 0.0f,
+          "arms: the first numbers, every taste at 1, 7 numbers at half and double, the race bias (also with every "
+          "taste at 1) and its 2 numbers at half and double");
     FarTaste::Bot const anyBot{.guid = 4711, .curiosity = 0.7f, .explorer = false};
     bool flat = true;
     for (std::uint32_t zone = 1; zone < 500; ++zone)
@@ -396,6 +418,15 @@ void MadeWorld()
               named("explorer's full distance half").explorerFullMinutes == 30.0f &&
               named("content cap double").contentCapMinutes == 480.0f && named("content cap double").spread == 0.2f,
           "arms: half and double move each number's distance from no effect");
+    bool unbiased = true;
+    for (std::size_t a = 0; a < 16; ++a)
+        unbiased = unbiased && arms[a].numbers.raceBias[0] == 0.0f && arms[a].numbers.raceBias[2] == 0.0f;
+    Check(unbiased && named("race bias").raceBias[0] == 0.5f && named("race bias").spread == 0.2f &&
+              named("every taste at 1, race bias").spread == 0.0f &&
+              named("every taste at 1, race bias").raceBias[1] == 0.35f &&
+              named("race bias half").raceBias[0] == 0.25f && named("race bias double").raceBias[2] == 0.4f &&
+              named("race fade half").raceFadeLevels == 5.0f && named("race fade double").raceBias[0] == 0.5f,
+          "arms: QT45b's arms without the race bias; the race bias' arms at its first values, half and double");
     bool reuse = true;
     for (Arm const& arm : arms)
         reuse = reuse && arm.rebuild == (arm.name.rfind("content cap", 0) != 0);
@@ -410,6 +441,15 @@ void MadeWorld()
     Check(BestMove(options, neutral, arms[0].numbers, contents, seen) == 1 &&
               BestMove(options, neutral, named("content cap half"), contents, seen) == 0,
           "destination: the zone's content counts up to the cap (far zone at 4 h, near zone at 2 h)");
+    // A dwarf at level 12 between Loch Modan (rate 10 a minute) and Westfall (11): Westfall without the race bias,
+    // Loch Modan with it (1 + 0.5 x 0.9)
+    std::vector<FarOption> const tied{{38, 0, 10.0f, 300.0f, 40.0f}, {40, 0, 10.0f, 330.0f, 40.0f}};
+    std::vector<QuestFields::ZoneWorth> const tiedContents{{38, 3000.0f}, {40, 3000.0f}};
+    std::vector<std::uint32_t> const tiedSeen{38, 40};
+    FarTaste::Bot const dwarf{.guid = 1, .curiosity = 0.0f, .explorer = false, .race = 3, .level = LEVEL};
+    Check(BestMove(tied, dwarf, arms[0].numbers, tiedContents, tiedSeen) == 1 &&
+              BestMove(tied, dwarf, named("race bias"), tiedContents, tiedSeen) == 0,
+          "destination: the race bias draws a dwarf to Loch Modan, which pays a little less");
     Check(BestMove({}, neutral, arms[0].numbers, contents, seen) == NO_OPTION &&
               BestMove({{3, 0, 5.0f, 100.0f, 30.0f}}, neutral, arms[0].numbers, contents, seen) == NO_OPTION,
           "destination: no far route, or one in a zone without content, is no move");
@@ -781,7 +821,7 @@ struct Mix
     {
         std::vector<Outcome> outcomes(arms.size());
         std::vector<std::uint32_t> const seen{startZone};
-        FarTaste::Bot const tasteBot = FarTaste::BotOf(bot.bot, bot.traits);
+        FarTaste::Bot const tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level);
         std::vector<std::uint32_t> rewarded = bot.rewardedQuests;
         std::sort(rewarded.begin(), rewarded.end());
         Take::Facts const facts{.race = bot.race,
@@ -1089,6 +1129,23 @@ int FixtureRun(int argc, char** argv)
         }
     }
 
+    // QT45c: each race-tied zone's level band (FarTaste::RACE_TIES) beside the levels of the quests given there
+    for (FarTaste::RaceTie const& tie : FarTaste::RACE_TIES)
+    {
+        std::vector<std::int32_t> levels;
+        for (QuestRecord const& quest : world.index.quests)
+            if (quest.level > 0 && QuestFields::GiverZone(quest, world.index) == tie.zone)
+                levels.push_back(quest.level);
+        std::sort(levels.begin(), levels.end());
+        auto const at = [&levels](float share)
+        {
+            return levels.empty() ? 0 : levels[static_cast<std::size_t>(share * static_cast<float>(levels.size() - 1))];
+        };
+        std::printf("mix: race tie %s, tier %u, band %u-%u; its %zu quests' levels: 10th %d, median %d, 90th %d\n",
+                    names.Of({tie.zone, 0}).c_str(), tie.tier, tie.bandLow, tie.bandHigh, levels.size(), at(0.1f),
+                    at(0.5f), at(0.9f));
+    }
+
     std::vector<Arm> const arms = Arms();
     Mix const mix{graph, world, zones, arms, detail};
     std::vector<std::vector<Outcome>> outcomes(rows.size());
@@ -1114,7 +1171,10 @@ int FixtureRun(int argc, char** argv)
 
     for (std::size_t a = 0; a < arms.size(); ++a)
     {
-        bool const full = a < 2;
+        bool const full = arms[a].full;
+        std::string perStartTied;  // QT45c: the share going to a zone tied to the bot's race (any tier; tier 1)
+        std::size_t tiedAll = 0;
+        std::size_t tiedFirst = 0;
         Tally all;
         std::size_t changed = 0;
         std::size_t nearestTakesMost = 0;
@@ -1126,12 +1186,23 @@ int FixtureRun(int argc, char** argv)
         {
             Tally zoneTally;
             std::map<std::uint8_t, Tally> byRace;
+            std::size_t tied = 0;
+            std::size_t tiedTier1 = 0;
             for (std::size_t i = 0; i < rows.size(); ++i)
                 if (rows[i].start == s)
                 {
                     zoneTally.Add(outcomes[i][a]);
                     byRace[rows[i].bot.race].Add(outcomes[i][a]);
+                    FarTaste::RaceTie const* const tie = FarTaste::TieOf(outcomes[i][a].destZone, rows[i].bot.race);
+                    tied += tie ? 1 : 0;
+                    tiedTier1 += tie && tie->tier == 1 ? 1 : 0;
                 }
+            tiedAll += tied;
+            tiedFirst += tiedTier1;
+            char tiedPart[160];
+            std::snprintf(tiedPart, sizeof(tiedPart), "%s%s %.0f %% (tier 1 %.0f %%)", s ? "; " : "",
+                          START_ZONES[s].name, Percent(tied, zoneTally.bots), Percent(tiedTier1, zoneTally.bots));
+            perStartTied += tiedPart;
             Key const top = zoneTally.Top(zoneTally.dest);
             Key const nearest = zoneTally.Top(zoneTally.nearest);
             nearestTakesMost += top.zone && top == nearest ? 1 : 0;
@@ -1180,6 +1251,8 @@ int FixtureRun(int argc, char** argv)
             std::printf("  zones of all %zu bots (level %u): %s\n", all.bots, LEVEL,
                         Shares(all.dest, all.bots, names, 40).c_str());
         std::printf("  not the nearest zone, by start zone: %s\n", perStart.c_str());
+        std::printf("  a zone tied to the bot's race, by start zone: %s; all bots %.1f %% (tier 1 %.1f %%)\n",
+                    perStartTied.c_str(), Percent(tiedAll, rows.size()), Percent(tiedFirst, rows.size()));
         std::printf(
             "  all bots: not the nearest %.1f %%, no route %.1f %%, a far move %.1f %%, zones used %zu, largest zone "
             "%.1f %%, "

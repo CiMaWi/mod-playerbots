@@ -1448,7 +1448,7 @@ void MoveRules()
           "move: no content or no rate, no worth");
     MoveWorth const parts = per(45.0f, 300.0f, most, true);
     Check(parts.countedTrip == CountedTrip(45.0f, most, numbers) &&
-              parts.zoneFactor == ZoneFactor(45.0f, true, most, numbers),
+              parts.zoneFactor == ZoneFactor(0, 45.0f, true, most, numbers),
           "move: its counted trip and zone factor are the rules a far place's choice can read");
     Check(Near(RateOf(60.0f, 40.0f, 10.0f), 2.0) && RateOf(10.0f, 10.0f, 10.0f) == 0.0f,
           "move: the rate is the far route's worth over its minutes after the trip");
@@ -1460,6 +1460,80 @@ void MoveRules()
     Check(rolled.guid == 321 && Near(rolled.curiosity, 0.5) && rolled.explorer && plain.guid == 321 &&
               plain.curiosity == 0.0f && !plain.explorer,
           "move: the bot's curiosity and interest Exploring from its traits; without traits neutral");
+}
+
+// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier, in full up to the
+// zone's level band, then less in a line to nothing 10 levels above the band's top; another race's zone, a zone
+// without a tie, a bot without a race and numbers without the bias give 1; the bias is one of the zone's factors
+void RaceBiasRules()
+{
+    using namespace FarTaste;
+    constexpr std::uint8_t HUMAN = 1, ORC = 2, DWARF = 3, NIGHT_ELF = 4, UNDEAD = 5, GNOME = 7, TROLL = 8;
+    constexpr std::uint32_t LOCH_MODAN = 38, WESTFALL = 40, BARRENS = 17, SILVERPINE = 130, ASHENVALE = 331;
+    constexpr std::uint32_t DUSKWOOD = 10, STRANGLETHORN = 33, ELWYNN = 12;
+    Numbers const numbers = FIRST_NUMBERS;
+    Check(Near(RaceBias(LOCH_MODAN, DWARF, 5, numbers), 1.5) && Near(RaceBias(LOCH_MODAN, GNOME, 10, numbers), 1.5),
+          "race bias: Loch Modan is tier 1 for dwarves and gnomes, 50 % more up to its band");
+    Check(Near(RaceBias(DUSKWOOD, HUMAN, 12, numbers), 1.35) && Near(RaceBias(STRANGLETHORN, TROLL, 12, numbers), 1.2),
+          "race bias: Duskwood is tier 2 for humans (35 %), Stranglethorn Vale tier 3 for trolls (20 %)");
+    Check(RaceBias(LOCH_MODAN, ORC, 5, numbers) == 1.0f && RaceBias(BARRENS, DWARF, 5, numbers) == 1.0f &&
+              RaceBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && RaceBias(WESTFALL, UNDEAD, 5, numbers) == 1.0f &&
+              Near(RaceBias(ASHENVALE, NIGHT_ELF, 5, numbers), 1.35) &&
+              Near(RaceBias(ASHENVALE, ORC, 5, numbers), 1.35) && RaceBias(ASHENVALE, HUMAN, 5, numbers) == 1.0f,
+          "race bias: no Alliance race gets a Horde race's zone or the other way; a zone of both sides, each its own");
+    Check(RaceBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && RaceBias(LOCH_MODAN, 0, 5, numbers) == 1.0f &&
+              RaceBias(0, DWARF, 5, numbers) == 1.0f,
+          "race bias: a zone without a tie, a bot without a race, no zone: 1");
+    // Loch Modan's band 10-20: full to 10, half at 20, a quarter at 25, none from 30
+    Check(Near(RaceBias(LOCH_MODAN, DWARF, 10, numbers), 1.5) &&
+              Near(RaceBias(LOCH_MODAN, DWARF, 15, numbers), 1.375) &&
+              Near(RaceBias(LOCH_MODAN, DWARF, 20, numbers), 1.25) &&
+              Near(RaceBias(LOCH_MODAN, DWARF, 25, numbers), 1.125) &&
+              RaceBias(LOCH_MODAN, DWARF, 30, numbers) == 1.0f && RaceBias(LOCH_MODAN, DWARF, 60, numbers) == 1.0f,
+          "race bias fades: full up to the band (10), falling in a line (20: half), none 10 levels above its top (30)");
+    bool falling = true;
+    for (std::uint8_t level = 2; level <= 80; ++level)
+        falling = falling && RaceBias(STRANGLETHORN, TROLL, level, numbers) <=
+                                 RaceBias(STRANGLETHORN, TROLL, static_cast<std::uint8_t>(level - 1), numbers);
+    Check(falling && Near(RaceBias(STRANGLETHORN, TROLL, 30, numbers), 1.2) &&
+              RaceBias(STRANGLETHORN, TROLL, 55, numbers) == 1.0f,
+          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full at 30, none at 55)");
+    Numbers doubled = numbers;
+    for (float& bias : doubled.raceBias)
+        bias *= 2.0f;
+    doubled.raceFadeLevels = 20.0f;
+    Check(Near(RaceBias(LOCH_MODAN, DWARF, 5, doubled), 2.0) && Near(RaceBias(LOCH_MODAN, DWARF, 25, doubled), 1.5),
+          "race bias: each number is the numbers' (bias doubled: tier 1 twice as much; fade over 20 levels)");
+    bool flat = true;
+    for (RaceTie const& tie : RACE_TIES)
+        for (std::uint8_t race = 1; race <= 11; ++race)
+            flat = flat && RaceBias(tie.zone, race, 1, Flat(numbers)) == 1.0f &&
+                   RaceBias(tie.zone, race, 1, NoRaceBias(numbers)) == 1.0f;
+    Check(flat, "race bias: numbers flat or without the bias give 1 for every zone and race");
+    Bot const dwarf{.guid = 9, .curiosity = 1.0f, .race = DWARF, .level = 5};
+    Bot const raceless{.guid = 9, .curiosity = 1.0f};
+    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 1.5) &&
+              ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, NoRaceBias(numbers)) ==
+                  ZoneFactor(LOCH_MODAN, 45.0f, true, raceless, numbers) &&
+              Near(PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, dwarf, numbers),
+                   1.5 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
+          "race bias: one of the zone's factors, so in a far place's pick; without the bias today's factor");
+    Move const move{.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = LOCH_MODAN};
+    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 1.5 * WorthOfMove(move, raceless, numbers).perMinute) &&
+              WorthOfMove(move, dwarf, Flat(numbers)).perMinute == WorthOfMove(move, raceless, Flat(numbers)).perMinute,
+          "race bias: in a move's worth; with flat numbers the worth is today's");
+    std::vector<std::uint32_t> zones;
+    bool rows = true;
+    for (RaceTie const& tie : RACE_TIES)
+    {
+        zones.push_back(tie.zone);
+        rows = rows && tie.zone && tie.races && tie.tier >= 1 && tie.tier <= 3 && tie.bandLow < tie.bandHigh;
+    }
+    std::sort(zones.begin(), zones.end());
+    Check(rows && std::adjacent_find(zones.begin(), zones.end()) == zones.end() && RACE_TIES.size() == 25,
+          "race bias: 25 zones, each once, with races, a tier of 1 to 3 and a level band");
+    Bot const made = BotOf(77, std::nullopt, DWARF, 12);
+    Check(made.race == DWARF && made.level == 12, "race bias: the bot's race and level come with it");
 }
 
 int main(int argc, char** argv)
@@ -1485,6 +1559,7 @@ int main(int argc, char** argv)
     TasteInPrices();
     ZoneContent();
     MoveRules();
+    RaceBiasRules();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

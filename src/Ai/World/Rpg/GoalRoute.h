@@ -93,7 +93,7 @@ inline QuestFields::Pricing PricingOf(Snapshot const& bot, CircuitContext const&
             .upgrades = bot.upgrades,
             .rough = depth.rough,
             .taste = bot.traits ? depth.taste : nullptr,
-            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits)};
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
 }
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,

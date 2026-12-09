@@ -4258,8 +4258,9 @@ void FarPickOf()
             if (!zone || zone == pick.zone || (only && zone != only))
                 continue;
             bool const unseen = zone && !std::binary_search(pick.seenZones.begin(), pick.seenZones.end(), zone);
-            float const value = FarTaste::PickValue(candidate.offer->worth, candidate.seconds / SECONDS_PER_MINUTE,
-                                                    candidate.offer->pricedMinutes, unseen, pick.bot, pick.numbers);
+            float const value =
+                FarTaste::PickValue(candidate.offer->worth, candidate.seconds / SECONDS_PER_MINUTE,
+                                    candidate.offer->pricedMinutes, zone, unseen, pick.bot, pick.numbers);
             if (value > bestValue)
             {
                 best = candidate.node;

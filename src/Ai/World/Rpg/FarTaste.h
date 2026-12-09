@@ -8,6 +8,7 @@
 #define _PLAYERBOT_FARTASTE_H
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -17,7 +18,8 @@
 // Questing-3 QT45 (PLAN 3.2 points 9 to 11; decisions QT.35, QT.36): a bot's taste for a zone, curiosity's and the
 // explorer's weight on a move to another zone, and the move's worth per minute. Pure: numbers in, numbers out, every
 // number in Numbers. Nothing here remembers a destination, and no term counts other bots (QT.33: the mix table measures
-// how evenly zones fill). QT45b (QT.38): the far places are picked with the same factors (PickValue)
+// how evenly zones fill). QT45b (QT.38): the far places are picked with the same factors (PickValue). QT45c (QT.40): a
+// race bias for the zones tied to a race, in three tiers, fading with the bot's level (RaceBias), one more zone factor
 namespace Planner
 {
 namespace FarTaste
@@ -35,33 +37,49 @@ struct Numbers
     float explorerBonus{0.3f};         // a zone counts up to this share more for an explorer, the farther it is ...
     float explorerFullMinutes{60.0f};  // ... in full from a trip of these minutes
     float contentCapMinutes{240.0f};   // a zone's content is credited for at most these minutes at the far route's rate
+    // QT45c (QT.40): a zone tied to the bot's race counts this share more, by the tie's tier 1 / 2 / 3 (RaceBias) ...
+    std::array<float, 3> raceBias{0.5f, 0.35f, 0.2f};
+    float raceFadeLevels{10.0f};  // ... in full up to the zone's level band, none from these levels above its top
 };
 
 constexpr Numbers FIRST_NUMBERS{};
 
-// The same numbers with every taste at 1: the mix table's arm of distance alone
+// The same numbers without the race bias (QT.40): every zone's race factor 1
+constexpr Numbers NoRaceBias(Numbers numbers)
+{
+    numbers.raceBias = {0.0f, 0.0f, 0.0f};
+    return numbers;
+}
+
+// The same numbers with every taste at 1 and no race bias: the mix table's arm of distance alone
 constexpr Numbers Flat(Numbers numbers)
 {
     numbers.spread = 0.0f;
-    return numbers;
+    return NoRaceBias(numbers);
 }
 
 // Another salt than the traits' (TraitRules::SEED_SALT), so a bot's taste is no echo of its traits
 constexpr std::uint64_t TASTE_SALT = 0x2B7E151628AED2A6ULL;
 
-// The bot as these rules see it: its guid's low word, its curiosity -1..+1 and whether it has the interest Exploring
+// The bot as these rules see it: its guid's low word, its curiosity -1..+1, whether it has the interest Exploring, and
+// its race and level (QT45c, the race bias; race 0: none)
 struct Bot
 {
     std::uint32_t guid{0};
     float curiosity{0.0f};
     bool explorer{false};
+    std::uint8_t race{0};
+    std::uint8_t level{0};
 };
 
 // A bot without traits is neutral: curiosity 0, no explorer
-inline Bot BotOf(std::uint64_t guid, std::optional<TraitRules::BotTraits> const& traits)
+inline Bot BotOf(std::uint64_t guid, std::optional<TraitRules::BotTraits> const& traits, std::uint8_t race = 0,
+                 std::uint8_t level = 0)
 {
     Bot bot;
     bot.guid = static_cast<std::uint32_t>(guid);
+    bot.race = race;
+    bot.level = level;
     if (traits)
     {
         bot.curiosity = TraitRules::Unit(*traits, TraitRules::Trait::Curiosity);
@@ -122,10 +140,100 @@ inline float ExplorerFactor(float tripMinutes, Bot const& bot, Numbers const& nu
     return 1.0f + numbers.explorerBonus * share;
 }
 
-// The zone's factor on a move there: the unseen zone's and the explorer's together
-inline float ZoneFactor(float tripMinutes, bool unseen, Bot const& bot, Numbers const& numbers)
+// QT45c (QT.40): a zone tied to races, by how strong the tie is (tier 1 to 3), with the zone's level band. Zone ids
+// are AreaTable.dbc's; the bands are the game's level ranges of the zones (the area data carries none). Zones of
+// Eastern Kingdoms and Kalimdor only; a zone without a row has no tie
+struct RaceTie
 {
-    return UnseenFactor(unseen, bot, numbers) * ExplorerFactor(tripMinutes, bot, numbers);
+    std::uint32_t zone{0};
+    std::uint32_t races{0};  // bit race - 1 (RaceBit)
+    std::uint8_t tier{0};
+    std::uint8_t bandLow{0};
+    std::uint8_t bandHigh{0};
+};
+
+constexpr std::uint32_t RaceBit(std::uint8_t race) { return race >= 1 && race <= 32 ? 1u << (race - 1) : 0u; }
+
+namespace Races
+{
+constexpr std::uint32_t HUMAN = RaceBit(1);
+constexpr std::uint32_t ORC = RaceBit(2);
+constexpr std::uint32_t DWARF = RaceBit(3);
+constexpr std::uint32_t NIGHT_ELF = RaceBit(4);
+constexpr std::uint32_t UNDEAD = RaceBit(5);
+constexpr std::uint32_t TAUREN = RaceBit(6);
+constexpr std::uint32_t GNOME = RaceBit(7);
+constexpr std::uint32_t TROLL = RaceBit(8);
+constexpr std::uint32_t BLOOD_ELF = RaceBit(10);
+constexpr std::uint32_t DRAENEI = RaceBit(11);
+}  // namespace Races
+
+inline constexpr std::array<RaceTie, 25> RACE_TIES{{
+    // Tier 1: the race's next zone
+    {38, Races::DWARF | Races::GNOME, 1, 10, 20},                // Loch Modan
+    {40, Races::HUMAN, 1, 10, 20},                               // Westfall
+    {148, Races::NIGHT_ELF | Races::DRAENEI, 1, 10, 20},         // Darkshore
+    {3525, Races::DRAENEI, 1, 10, 20},                           // Bloodmyst Isle
+    {17, Races::ORC | Races::TROLL | Races::TAUREN, 1, 10, 25},  // The Barrens
+    {130, Races::UNDEAD, 1, 10, 20},                             // Silverpine Forest
+    {3433, Races::BLOOD_ELF, 1, 10, 20},                         // Ghostlands
+    // Tier 2
+    {11, Races::DWARF | Races::GNOME, 2, 20, 30},                    // Wetlands
+    {44, Races::HUMAN, 2, 15, 25},                                   // Redridge Mountains
+    {10, Races::HUMAN, 2, 18, 30},                                   // Duskwood
+    {331, Races::NIGHT_ELF | Races::ORC | Races::TROLL, 2, 18, 30},  // Ashenvale
+    {267, Races::UNDEAD | Races::HUMAN, 2, 20, 30},                  // Hillsbrad Foothills
+    {406, Races::ORC | Races::TAUREN, 2, 15, 27},                    // Stonetalon Mountains
+    {400, Races::TAUREN, 2, 25, 35},                                 // Thousand Needles
+    {45, Races::DWARF | Races::HUMAN, 2, 30, 40},                    // Arathi Highlands
+    {3, Races::DWARF, 2, 35, 45},                                    // Badlands
+    // Tier 3
+    {33, Races::TROLL, 3, 30, 45},       // Stranglethorn Vale
+    {47, Races::TROLL, 3, 40, 50},       // The Hinterlands
+    {357, Races::TAUREN, 3, 40, 50},     // Feralas
+    {405, Races::TAUREN, 3, 30, 40},     // Desolace
+    {28, Races::UNDEAD, 3, 51, 58},      // Western Plaguelands
+    {361, Races::NIGHT_ELF, 3, 48, 55},  // Felwood
+    {618, Races::NIGHT_ELF, 3, 53, 60},  // Winterspring
+    {51, Races::DWARF, 3, 43, 50},       // Searing Gorge
+    {46, Races::DWARF, 3, 50, 58},       // Burning Steppes
+}};
+
+// The zone's tie to the race; none: null
+inline RaceTie const* TieOf(std::uint32_t zone, std::uint8_t race)
+{
+    std::uint32_t const bit = RaceBit(race);
+    for (RaceTie const& tie : RACE_TIES)
+        if (tie.zone == zone)
+            return bit && (tie.races & bit) ? &tie : nullptr;
+    return nullptr;
+}
+
+// The bias' share by the bot's level: 1 up to the band's start, then down in a line to 0 at raceFadeLevels above the
+// band's top. Level 0 (unknown): 1
+inline float RaceFade(RaceTie const& tie, std::uint8_t level, Numbers const& numbers)
+{
+    float const end = static_cast<float>(tie.bandHigh) + std::max(0.0f, numbers.raceFadeLevels);
+    float const span = end - static_cast<float>(tie.bandLow);
+    if (level <= tie.bandLow || span <= 0.0f)
+        return level <= tie.bandLow ? 1.0f : 0.0f;
+    return std::clamp((end - static_cast<float>(level)) / span, 0.0f, 1.0f);
+}
+
+// QT45c (QT.40): the race's factor on a zone: 1 + the tier's bias times the fade for a zone tied to the race, else 1
+inline float RaceBias(std::uint32_t zone, std::uint8_t race, std::uint8_t level, Numbers const& numbers)
+{
+    RaceTie const* const tie = TieOf(zone, race);
+    if (!tie || tie->tier < 1 || tie->tier > numbers.raceBias.size())
+        return 1.0f;
+    return 1.0f + std::max(0.0f, numbers.raceBias[tie->tier - 1]) * RaceFade(*tie, level, numbers);
+}
+
+// The zone's factor on a move there: the unseen zone's, the explorer's and the race's together
+inline float ZoneFactor(std::uint32_t zone, float tripMinutes, bool unseen, Bot const& bot, Numbers const& numbers)
+{
+    return UnseenFactor(unseen, bot, numbers) * ExplorerFactor(tripMinutes, bot, numbers) *
+           RaceBias(zone, bot.race, bot.level, numbers);
 }
 
 // The rate a far route earns from arrival: its worth over its minutes after the trip; 0 without a stay
@@ -136,13 +244,14 @@ inline float RateOf(float routeWorth, float routeMinutes, float tripMinutes)
 }
 
 // A move to a far place: the rate its route earns from arrival (RateOf), the zone's content in worth
-// (QuestFields::ZoneContents), the trip's minutes and whether the bot has not seen the zone
+// (QuestFields::ZoneContents), the trip's minutes, whether the bot has not seen the zone, and the zone (QT45c)
 struct Move
 {
     float rate{0.0f};
     float content{0.0f};
     float tripMinutes{0.0f};
     bool unseen{false};
+    std::uint32_t zone{0};
 };
 
 struct MoveWorth
@@ -155,15 +264,15 @@ struct MoveWorth
 
 // QT45b (QT.38): the value a far place is picked by, with the bot's own factors and no search of its own: its worth
 // (the taste is in its price) per minute of the trip as the bot counts it (CountedTrip) and the priced stay, times the
-// zone's factor (ZoneFactor). The least curious bot that is no explorer, in a zone it has seen, gets Route::StopValue's
-// worth per minute of trip and stay. No worth or no minutes: 0
-inline float PickValue(float worth, float tripMinutes, float stayMinutes, bool unseen, Bot const& bot,
-                       Numbers const& numbers)
+// zone's factor (ZoneFactor). The least curious bot that is no explorer, in a zone it has seen and not tied to its
+// race, gets Route::StopValue's worth per minute of trip and stay. No worth or no minutes: 0
+inline float PickValue(float worth, float tripMinutes, float stayMinutes, std::uint32_t zone, bool unseen,
+                       Bot const& bot, Numbers const& numbers)
 {
     float const minutes = CountedTrip(tripMinutes, bot, numbers) + std::max(0.0f, stayMinutes);
     if (worth <= 0.0f || minutes <= 0.0f)
         return 0.0f;
-    return worth / minutes * ZoneFactor(tripMinutes, unseen, bot, numbers);
+    return worth / minutes * ZoneFactor(zone, tripMinutes, unseen, bot, numbers);
 }
 
 // PLAN 3.2 point 10: a move is credited with the zone's whole content. Its worth per minute is the rate times
@@ -174,7 +283,7 @@ inline MoveWorth WorthOfMove(Move const& move, Bot const& bot, Numbers const& nu
 {
     MoveWorth worth;
     worth.countedTrip = CountedTrip(move.tripMinutes, bot, numbers);
-    worth.zoneFactor = ZoneFactor(move.tripMinutes, move.unseen, bot, numbers);
+    worth.zoneFactor = ZoneFactor(move.zone, move.tripMinutes, move.unseen, bot, numbers);
     if (move.rate <= 0.0f || move.content <= 0.0f)
         return worth;
     worth.contentMinutes = std::min(move.content / move.rate, numbers.contentCapMinutes);
