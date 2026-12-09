@@ -18,11 +18,13 @@ using spec::DispelOn;
 using spec::DispelType;
 using spec::HealthTier;
 
-// Survive: the shield on being attacked joins the bot's own survival; Fade drops threat
-inline constexpr auto SurviveRows = spec::Rows(
-    spec::Defensive("desperate prayer", HealthTier::Critical), spec::Defensive("power word: shield", HealthTier::Low),
-    spec::Defensive("power word: shield", HealthTier::Low).Instead("being attacked"),
-    spec::Defensive("fade", HealthTier::Low).Instead("medium threat"));
+// Survive: the shield on being attacked joins the bot's own survival; Fade drops threat above both shield rows, as
+// the old lists had it (fade 55 over the shield's 20; CFLK1: under them it was live and untried in groups)
+inline constexpr auto SurviveRows =
+    spec::Rows(spec::Defensive("desperate prayer", HealthTier::Critical),
+               spec::Defensive("fade", HealthTier::Low).Instead("medium threat"),
+               spec::Defensive("power word: shield", HealthTier::Low),
+               spec::Defensive("power word: shield", HealthTier::Low).Instead("being attacked"));
 
 // Option "cure": Abolish Disease, Cure Disease below it
 inline constexpr auto CureRows =
