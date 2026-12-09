@@ -702,6 +702,7 @@ struct SceneRow
     std::uint32_t nearby = 0;  // enemies beside the target whose reach covers the bot or the target
     bool moving = false;       // the bot moved as the fight opened (AW32b)
     bool onLeg = false;        // a leg of its trip was under way
+    std::uint32_t worth = 0;   // AW54: the bot's worth in hundredths as the fight opened (0: a row of an older build)
 };
 
 // FightScene id: level | health % << 7 | power % << 14 | item level << 21 (7, 7, 7, 9 bits)
@@ -712,12 +713,13 @@ constexpr std::uint32_t SceneId(SceneRow const& row)
 }
 
 // FightScene amount: seconds since the bot rose | group << 15 | guards << 22 | allies << 29 | near << 36 |
-// moving << 43 | on a leg << 44 (15, then 7, then 1 bit each)
+// moving << 43 | on a leg << 44 | worth in hundredths << 45 (15, then 7, then 1 bit each, then 9 bits)
 constexpr std::uint64_t SceneAmount(SceneRow const& row)
 {
     return Capped(row.roseSeconds, ROSE_NONE) | Capped(row.group, COUNT_MAX) << 15 |
            Capped(row.guards, COUNT_MAX) << 22 | Capped(row.allies, COUNT_MAX) << 29 |
-           Capped(row.nearby, COUNT_MAX) << 36 | std::uint64_t{row.moving} << 43 | std::uint64_t{row.onLeg} << 44;
+           Capped(row.nearby, COUNT_MAX) << 36 | std::uint64_t{row.moving} << 43 | std::uint64_t{row.onLeg} << 44 |
+           Capped(row.worth, 511) << 45;
 }
 
 // One enemy as it entered the fight
@@ -731,6 +733,7 @@ struct EnemyRow
     std::uint32_t healthPct = 0;
     UnitType type = UnitType::Creature;
     Motion motion = Motion::Standing;  // its kind of movement as it joined
+    bool named = false;                // AW54: among the joiners `target` named at the pull for this fight's target
 };
 
 // The kind of movement an enemy joins a fight with: the engine's live kind, unless that is already the chase; then the
@@ -741,7 +744,8 @@ constexpr Motion MotionAtJoin(Motion live, Seen const* pictured, std::uint32_t p
 }
 
 // FightEnemy amount: tenths | level diff + 64 << 15 | rank << 22 | casts << 25 | creature type << 26 | health % << 31 |
-// unit type << 38 | motion + 1 << 40 (15, 7, 3, 1, 5, 7, 2, 3 bits; a motion of 0 is a row of an older build)
+// unit type << 38 | motion + 1 << 40 | named at the pull << 43 (15, 7, 3, 1, 5, 7, 2, 3, 1 bits; a motion of 0 is a
+// row of an older build)
 constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
 {
     constexpr std::uint64_t lastMotion = static_cast<std::uint64_t>(Motion::Count) - 1;
@@ -749,7 +753,7 @@ constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
            Capped(static_cast<std::uint64_t>(row.rank), 7) << 22 | std::uint64_t{row.casts} << 25 |
            Capped(row.creatureType, 31) << 26 | Capped(row.healthPct, PERCENT_MAX) << 31 |
            Capped(static_cast<std::uint64_t>(row.type), 3) << 38 |
-           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40;
+           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40 | std::uint64_t{row.named} << 43;
 }
 
 // A death: the killer, the fight and the nearest helper

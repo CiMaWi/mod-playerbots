@@ -16,6 +16,11 @@
 class PlayerbotAI;
 class Unit;
 
+namespace AwarenessRules
+{
+struct TargetAnswer;
+}
+
 class GrindTargetValue : public TargetValue
 {
 public:
@@ -25,8 +30,9 @@ public:
 
 private:
     uint32 GetTargetingPlayerCount(Unit* unit);
-    Unit* FindTargetForGrinding(uint32 assistCount);
-    bool Takes(Unit* unit);
+    // picked: the awareness pick was asked (AW54), so the caller asks no other assist count
+    Unit* FindTargetForGrinding(uint32 assistCount, bool& picked);
+    void NoteLeft(uint64 guid, AwarenessRules::TargetAnswer const& answer, std::uint32_t worth);
     void KeepValues();
 
     // AW14: when each left candidate's `target` row was written (raw guid -> time()), pruned when a row is written

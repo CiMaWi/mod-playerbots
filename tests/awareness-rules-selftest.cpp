@@ -1315,6 +1315,18 @@ void TestRows()
     amount = SceneAmount(scene);
     Check(((amount >> 43) & 1) == 0 && ((amount >> 44) & 1) == 1 && (amount >> 45) == 0,
           "rows: FightScene a trip leg under way is bit 44, nothing above it");
+    // AW54: the worth in hundredths, 0 in an older build's row
+    scene.onLeg = false;
+    scene.worth = 287;
+    amount = SceneAmount(scene);
+    Check(((amount >> 44) & 1) == 0 && ((amount >> 45) & 511) == 287 && (amount >> 54) == 0,
+          "rows: FightScene worth in hundredths at bits 45-53, beside a clear leg bit");
+    scene.worth = static_cast<std::uint32_t>(WORTH_TOP * 100.0 + 0.5);
+    amount = SceneAmount(scene);
+    Check(((amount >> 45) & 511) == 400 && ((amount >> 36) & 127) == 127 && ((amount >> 43) & 3) == 0,
+          "rows: FightScene worth at its top reads 400, the fields below unchanged");
+    scene.worth = 5000;
+    Check((SceneAmount(scene) >> 45) == 511, "rows: FightScene worth capped in its 9 bits, nothing above bit 53");
 
     EnemyRow enemy;
     enemy.tenths = 21;
@@ -1357,6 +1369,14 @@ void TestRows()
     plain.motion = Motion::Count;
     Check(((EnemyAmount(plain) >> 40) & 7) == static_cast<std::uint64_t>(Motion::Other) + 1,
           "rows: FightEnemy a motion out of range is capped, never 0 or spilling");
+    // AW54: named at the pull, above the motion's field
+    plain.named = true;
+    amount = EnemyAmount(plain);
+    Check(((amount >> 43) & 1) == 1 && (amount >> 44) == 0 &&
+              ((amount >> 40) & 7) == static_cast<std::uint64_t>(Motion::Other) + 1,
+          "rows: FightEnemy named at the pull is bit 43, beside a full motion field, nothing above it");
+    plain.named = false;
+    Check((EnemyAmount(plain) >> 43) == 0, "rows: FightEnemy not named leaves bit 43 clear");
 
     // AW32b: the kind an enemy joins with: live, unless the chase; then the last picture's, when it is fresh
     Seen wandered;
