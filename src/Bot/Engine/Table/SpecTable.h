@@ -560,7 +560,8 @@ enum class Fault : uint8_t
     OverCapacity,
     NoFinalFiller,
     FinalFillerConditional,
-    ExtraRoleWithoutNode
+    ExtraRoleWithoutNode,
+    FleeTriggerWithoutFlee
 };
 
 constexpr Fault CheckRow(Row const& row)
@@ -693,6 +694,7 @@ struct TableView
     size_t count = 0;
     ExtraRole const* extra = nullptr;
     size_t extraCount = 0;
+    std::string_view fleeTrigger = {};  // the trigger of the role's flee node; empty = the role's own
 };
 
 // Never defined: a fault makes the consteval Table call it, which does not compile
@@ -706,11 +708,14 @@ struct Table
     uint32_t type;  // the GetType() value of the strategy it replaces
     RowList<N> rows;
     ExtraRoles extra;
+    std::string_view fleeTrigger;  // empty = the role's own flee trigger (a role with a flee node only)
 
     consteval Table(std::string_view tableName, Role tableRole, uint32_t tableType, RowList<N> const& tableRows,
-                    ExtraRoles const& tableExtra = {})
-        : name(tableName), role(tableRole), type(tableType), rows(tableRows), extra(tableExtra)
+                    ExtraRoles const& tableExtra = {}, std::string_view tableFlee = {})
+        : name(tableName), role(tableRole), type(tableType), rows(tableRows), extra(tableExtra), fleeTrigger(tableFlee)
     {
+        if (!fleeTrigger.empty() && role != Role::Healer && role != Role::Ranged)
+            TableFailsItsStaticCheck(Fault::FleeTriggerWithoutFlee);
         if (Fault const fault = Check(rows); fault != Fault::None)
             TableFailsItsStaticCheck(fault);
         if (Fault const fault = CheckExtra(extra); fault != Fault::None)
@@ -719,7 +724,7 @@ struct Table
 
     constexpr TableView View() const
     {
-        return TableView{name, role, type, rows.rows.data(), N, extra.roles.data(), extra.count};
+        return TableView{name, role, type, rows.rows.data(), N, extra.roles.data(), extra.count, fleeTrigger};
     }
 };
 

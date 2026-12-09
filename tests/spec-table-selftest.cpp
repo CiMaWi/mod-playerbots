@@ -678,6 +678,8 @@ inline constexpr spec::Table TankAlsoMelee{"prot", spec::Role::Tank, 1u, Unsteal
                                            spec::Also(spec::SecondRole(spec::Role::Melee))};
 inline constexpr spec::Table RangedAlsoHealer{"ele", spec::Role::Ranged, 1u, Unstealth,
                                               spec::Also(spec::SecondRole(spec::Role::Healer))};
+inline constexpr spec::Table RangedOwnFlee{
+    "hunt", spec::Role::Ranged, 1u, Unstealth, {}, "enemy too close for auto shot"};
 inline constexpr spec::Table RangedAlsoMelee{"fire", spec::Role::Ranged, 1u, Unstealth,
                                              spec::Also(spec::SecondRole(spec::Role::Melee))};
 
@@ -714,6 +716,10 @@ void TestRoleNodes()
     Check(RoleNodeText(RangedAlsoHealer.View()) == "flee,reach heal" &&
               RoleNodeText(RangedAlsoMelee.View()) == "flee,reach melee",
           "a ranged table with a second role emits the flee once and that role's reach node");
+    Check(RoleNodeText(RangedOwnFlee.View()) == "flee" &&
+              RangedOwnFlee.View().fleeTrigger == "enemy too close for auto shot" &&
+              RangedAlsoMelee.View().fleeTrigger.empty() && FireTable.View().fleeTrigger.empty(),
+          "a table carries its own flee trigger into the view; without it the field is empty (the role's)");
     std::vector<spec::RoleNodeEntry> const cat = spec::RoleNodes(CatTable.View());
     Check(spec::RoleNodeDue(cat[0], false) && spec::RoleNodeDue(cat[1], true) && !spec::RoleNodeDue(cat[1], false),
           "an option's node is due only while the option is on");

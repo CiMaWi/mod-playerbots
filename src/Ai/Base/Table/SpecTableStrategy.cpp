@@ -106,7 +106,7 @@ void SpecTableStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     for (size_t k = 0; k < roleNodes.size(); ++k)
     {
         std::string const trigger = roleNodes[k].option.empty()
-                                        ? std::string(RoleNodeTrigger(roleNodes[k].node))
+                                        ? RoleNodeTrigger(table, roleNodes[k].node)
                                         : std::string(spec::ROLE_TRIGGER) + "::" + spec::RowQualifier(table.name, k);
         triggers.push_back(new TriggerNode(trigger, {RoleNodeAction(roleNodes[k].node)}));
     }
@@ -187,8 +187,10 @@ SpecTableStrategy* SpecTableStrategy::Of(PlayerbotAI* botAI)
     return nullptr;
 }
 
-char const* RoleNodeTrigger(spec::RoleNode node)
+std::string RoleNodeTrigger(spec::TableView const& table, spec::RoleNode node)
 {
+    if (node == spec::RoleNode::Flee && !table.fleeTrigger.empty())
+        return std::string(table.fleeTrigger);
     switch (node)
     {
         case spec::RoleNode::ReachMelee:
@@ -224,6 +226,8 @@ std::string Describe(PlayerbotAI* botAI)
         if (!row.instead.empty())
             text += Acore::StringFormat(" [instead {}]", row.instead);
     }
+    if (!table.fleeTrigger.empty())
+        text += Acore::StringFormat("\nflee trigger {}", table.fleeTrigger);
     return text;
 }
 
