@@ -100,7 +100,7 @@ void Front(Counts& counts)
                      SideOf(vendor, -3.0f, 0.5f) == Side::Behind && SideOf(mailbox, -3.0f, 0.0f) == Side::Front,
                  "front: the sides of a facing east; an object is in front everywhere");
     counts.Check(SideOf(vendor, 2.0f, 2.2f) == Side::Beside && SideOf(vendor, -2.0f, 2.2f) == Side::Beside,
-                 "front: the search's sectors, 45 and 135 degrees (beside at 48 and 132)");
+                 "front: the sides, 45 and 135 degrees (beside at 48 and 132)");
     counts.Check(BEHIND_PRICE_YARDS > BESIDE_PRICE_YARDS && BESIDE_PRICE_YARDS > 0.0f,
                  "front: behind costs more than beside, beside more than in front");
     counts.Check(std::string(Word(Side::Front)) == "front" && std::string(Word(Side::Beside)) == "beside" &&
@@ -329,8 +329,9 @@ void Visit(Counts& counts)
 }
 
 // The sight cases' model of the core's region search (Acore::CornerPath::FindRegion): ends sampled on a ring round the
-// target at 0 (radius RING_YARDS, every 5 degrees off the sectors' bounds), the cheapest by straight walk from the bot
-// plus the side's price (a creature's), none within APART_YARDS of an occupant or BLIND_APART_YARDS of a blind end
+// target at 0 (radius RING_YARDS, every degree, the sectors' bounds among them), the cheapest by straight walk from the
+// bot plus the price of its search sector (a creature's: SEARCH_FRONT_DEGREES, SEARCH_BEHIND_DEGREES; on a bound the
+// cheaper), none within APART_YARDS of an occupant or BLIND_APART_YARDS of a blind end
 struct ToyAnswer
 {
     RegionStep step{RegionStep::Unreachable};
@@ -347,6 +348,8 @@ struct ToySearch
     std::vector<std::array<float, 3>> occupants;
     float beside{BESIDE_PRICE_YARDS};
     float behind{BEHIND_PRICE_YARDS};
+    float frontDegrees{SEARCH_FRONT_DEGREES};  // mutant: the sides' own bounds (FRONT_DEGREES, BEHIND_DEGREES)
+    float behindDegrees{SEARCH_BEHIND_DEGREES};
     bool priced{true};    // mutant: false charges no side
     bool nearest{false};  // the search falls short of the region: its answer is the region's nearest point
 
@@ -354,9 +357,9 @@ struct ToySearch
     {
         ToyAnswer answer;
         float least = 1e9f;
-        for (int step = 0; step < 72; ++step)
+        for (int step = 0; step < 360; ++step)
         {
-            float const angle = (2.5f + 5.0f * static_cast<float>(step)) * PI / 180.0f;
+            float const angle = static_cast<float>(step) * PI / 180.0f;
             std::array<float, 3> const end{RING_YARDS * std::cos(angle), RING_YARDS * std::sin(angle), 0.0f};
             bool free = true;
             for (std::array<float, 3> const& occupant : occupants)
@@ -366,9 +369,10 @@ struct ToySearch
             if (!free)
                 continue;
             float cost = Distance(end[0], end[1], 0.0f, from[0], from[1], 0.0f);
-            Side const side = SideOf(target, end[0], end[1]);
+            // the sector by whole degrees, so a bound is one sample and not a float either side of it
+            float const degrees = std::round(OffFacing(target, end[0], end[1]));
             if (priced && target.faced)
-                cost += side == Side::Beside ? beside : (side == Side::Behind ? behind : 0.0f);
+                cost += degrees <= frontDegrees ? 0.0f : (degrees <= behindDegrees ? beside : behind);
             if (cost < least)
             {
                 least = cost;
@@ -502,6 +506,31 @@ void Sight_(Counts& counts)
     counts.Check(nearTests == static_cast<int>(MAX_SIGHT_ASKS) &&
                      std::string(TakenWord(asked.shortOf, unmarkedSight.seen, false, false)) == "out_of_sight",
                  "mutant killed: a nearest point asked as a ring's end: every sight test spent, out_of_sight");
+    // 8. pathing PA167: a bot from the flank walks round to the front's nearest point, the search sector's bound, which
+    // lies SIDE_MARGIN_DEGREES inside the front SideOf names: the row says front, and so does the place the bot may
+    // reach within ARRIVE_YARDS of the end, turned away from the front
+    Sight flankSight;
+    ToyAnswer const flank = Pick(fromFlank, SeesAll, flankSight);
+    float const flankDegrees = OffFacing(vendor, flank.end[0], flank.end[1]);
+    float const arrival = std::asin(ARRIVE_YARDS / RING_YARDS) * 180.0f / PI;
+    float const reached = (flankDegrees + arrival) * PI / 180.0f;
+    counts.Check(flank.step == RegionStep::Take && std::fabs(flankDegrees - SEARCH_FRONT_DEGREES) < 0.5f &&
+                     SideOf(vendor, flank.end[0], flank.end[1]) == Side::Front &&
+                     SideOf(vendor, RING_YARDS * std::cos(reached), RING_YARDS * std::sin(reached)) == Side::Front &&
+                     FRONT_DEGREES - flankDegrees >= SIDE_MARGIN_DEGREES - 0.5f,
+                 "flank: the end at the search front's bound, inside the front by the margin, the arrival too");
+    ToySearch edged = fromFlank;
+    edged.frontDegrees = FRONT_DEGREES;
+    edged.behindDegrees = BEHIND_DEGREES;
+    Sight edgedSight;
+    ToyAnswer const edge = Pick(edged, SeesAll, edgedSight);
+    counts.Check(std::fabs(OffFacing(vendor, edge.end[0], edge.end[1]) - FRONT_DEGREES) < 0.5f,
+                 "mutant killed: with the sides' own bounds the flank's end lies on the front's edge, where rounding "
+                 "names the side");
+    counts.Check(SEARCH_FRONT_DEGREES < FRONT_DEGREES && SEARCH_BEHIND_DEGREES < BEHIND_DEGREES &&
+                     SEARCH_FRONT_DEGREES > 0.0f && SEARCH_FRONT_DEGREES < 90.0f && SEARCH_BEHIND_DEGREES > 90.0f &&
+                     SEARCH_BEHIND_DEGREES < 180.0f,
+                 "sectors: the search's inside the sides, within the core's bounds (0 < front < 90 < behind < 180)");
 }
 
 // PA161d: an object's floor over its base. A smithy's forge (Goldshire's, 4090): its base on the ground, the building's
