@@ -19,7 +19,7 @@ bool TableHoldsCombatNodes(PlayerbotAI* botAI, BotState builtFor)
         return false;
 
     uint8 const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    return tab == PALADIN_TAB_RETRIBUTION || tab == PALADIN_TAB_PROTECTION;
+    return tab == PALADIN_TAB_RETRIBUTION || tab == PALADIN_TAB_PROTECTION || tab == PALADIN_TAB_HOLY;
 }
 }  // namespace
 

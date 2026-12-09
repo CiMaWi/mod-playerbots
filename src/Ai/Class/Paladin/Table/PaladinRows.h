@@ -61,9 +61,11 @@ inline constexpr auto SnareRows =
 // Option "bthreat": Righteous Fury
 inline constexpr auto ThreatRows = spec::Rows(spec::Renewal("righteous fury", Subject::Self).Option("bthreat"));
 
-// Option "cc": Turn Evil on the crowd control target; then Divine Plea while mana is not high
-inline constexpr auto UtilityRows = spec::Rows(spec::Control("turn undead").Instead("turn undead").Option("cc"),
-                                               spec::Recover("divine plea", spec::ManaTier::High));
+// Option "cc": Turn Evil on the crowd control target; then Divine Plea while mana is not high. Holy places its own
+// mana row between the two, the others take them together
+inline constexpr auto CcRows = spec::Rows(spec::Control("turn undead").Instead("turn undead").Option("cc"));
+inline constexpr auto PleaRows = spec::Rows(spec::Recover("divine plea", spec::ManaTier::High));
+inline constexpr auto UtilityRows = spec::Rows(CcRows, PleaRows);
 
 // The seal while none is up, in the generic order: Corruption, Vengeance, Command, Righteousness (INTERFACE 15.7)
 inline constexpr auto SealRows = spec::Rows(spec::Renewal("seal of corruption", Subject::Self).Instead("seal"),
@@ -91,6 +93,15 @@ inline constexpr auto ProtWisdomSwapRows =
                spec::Renewal("seal of corruption", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
                spec::Renewal("seal of vengeance", Subject::Self).Instead("low mana").When(spec::Trigger("seal")),
                spec::Renewal("seal of righteousness", Subject::Self).Instead("low mana").When(spec::Trigger("seal")));
+
+// Holy's seal while none is up: Seal of Wisdom; the generic chain stands in only while Wisdom is missing (the "seal"
+// trigger also holds with Wisdom up above 70 % mana, where the old engine pushed nothing; INTERFACE 15.25)
+inline constexpr auto HolySealRows = spec::Rows(
+    spec::Renewal("seal of wisdom", Subject::Self).Instead("seal"),
+    spec::Renewal("seal of corruption", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
+    spec::Renewal("seal of vengeance", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
+    spec::Renewal("seal of command", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")),
+    spec::Renewal("seal of righteousness", Subject::Self).Instead("seal").When(spec::Lacks("seal of wisdom")));
 
 // The auras, one switch group of options (one on at a time, INTERFACE 15.7, 15.25): Devotion stands in for
 // Retribution Aura while that is not learned; Crusader Aura only while mounted

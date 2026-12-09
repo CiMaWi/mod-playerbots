@@ -6,7 +6,7 @@
 
 #include "PaladinAiObjectContext.h"
 #include "GenericPaladinNonCombatStrategy.h"
-#include "HealPaladinStrategy.h"
+#include "HolyTable.h"
 #include "NamedObjectContext.h"
 #include "OffhealRetPaladinStrategy.h"
 #include "PaladinActions.h"
@@ -102,7 +102,7 @@ public:
 private:
     static Strategy* prot(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::ProtectionTable.View()); }
     static Strategy* ret(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::RetributionTable.View()); }
-    static Strategy* holy(PlayerbotAI* botAI) { return new HealPaladinStrategy(botAI); }
+    static Strategy* holy(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::HolyTable.View()); }
     static Strategy* offheal(PlayerbotAI* botAI) { return new OffhealRetPaladinStrategy(botAI); }
 };
 
