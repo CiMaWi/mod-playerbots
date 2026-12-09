@@ -118,7 +118,7 @@ class CastScareBeastCcAction : public CastSpellAction
 {
 public:
     CastScareBeastCcAction(PlayerbotAI* botAI) :
-        CastSpellAction(botAI, "scare beast on cc") {}
+        CastSpellAction(botAI, "scare beast") {}
     Value<Unit*>* GetTargetValue() override;
     bool Execute(Event event) override;
 };

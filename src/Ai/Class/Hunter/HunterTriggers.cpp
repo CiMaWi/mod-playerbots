@@ -16,11 +16,6 @@
 #include "TargetValue.h"
 #include "Upkeep.h"
 
-bool KillCommandTrigger::IsActive()
-{
-    return !botAI->HasAura("kill command", GetTarget());
-}
-
 bool BlackArrowTrigger::IsActive()
 {
     if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))

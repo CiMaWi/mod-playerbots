@@ -2247,8 +2247,8 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     auto const add = [&triggers](char const* trigger, char const* action, float relevance)
     { triggers.push_back(new TriggerNode(trigger, {NextAction(action, relevance)})); };
 
-    // The spec index (talent tab) of the spec strategies that wire their own kick (ShadowPriestStrategy: silence and
-    // silence on enemy healer; MarksmanshipHunterStrategy: silencing shot), which is never doubled here
+    // The spec index (talent tab) of the spec tables that wire their own kick (ShadowTable.h: the silence rows;
+    // MarksmanshipTable.h: silencing shot), which is never doubled here
     uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
     switch (bot->getClass())
     {
