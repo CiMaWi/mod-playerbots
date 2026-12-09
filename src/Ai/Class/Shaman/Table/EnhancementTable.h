@@ -1,0 +1,53 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_ENHANCEMENTTABLE_H
+#define PLAYERBOTS_ENHANCEMENTTABLE_H
+
+#include "ShamanRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Enhancement shaman's combat (combat-foundation CFK5), one table at every level: rows in band order, the rotation
+// in the old list's order at level 80, the options' rows placed among it; walking into melee reach is the role's node,
+// and the melee swing, Lava Lash's old fall-back, is the filler
+
+namespace shaman
+{
+inline constexpr auto EnhancementRows = spec::Rows(
+    // Survive
+    spec::Defensive("shamanistic rage", spec::HealthTier::Low),
+    // Dispel
+    spec::Dispel("purge", spec::DispelOn::Enemy, spec::DispelType::Magic), CureRows,
+    // Interrupt
+    spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
+    // Rotation: the pet's rows head it, Spirit Walk with them (INTERFACE 15.6)
+    PetRows, spec::Pet("spirit walk").Instead("spirit walk ready"),
+    spec::Renewal("call of the elements", Subject::Totem)
+        .Instead("call of the elements")
+        .When(spec::Trigger("enemy within melee")),
+    CasterTotemRows, spec::Cooldown("heroism").Instead("heroism").Option("boost"),
+    spec::Cooldown("bloodlust").Instead("bloodlust").Option("boost"),
+    spec::Cooldown("fire elemental totem melee").Instead("fire elemental totem").Option("boost"),
+    spec::Aoe("fire nova", spec::Centre::Totem, 3).Option("aoe"),
+    spec::Recover("shamanistic rage", spec::ManaTier::Medium),
+    // Maelstrom Weapon's instant casts: at five stacks, then at four
+    spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 5)).Option("aoe"),
+    spec::Aoe("chain lightning", spec::Centre::Target, 3).When(spec::Has("maelstrom weapon", 4)).Option("aoe"),
+    spec::Proc("lightning bolt", "maelstrom weapon", 5), spec::Proc("lightning bolt", "maelstrom weapon", 4),
+    spec::Renewal("flame shock", Subject::TargetMine), spec::Renewal("lightning shield", Subject::Self),
+    // the old default actions; Feral Spirit is a short summon used as an attack cooldown, Fire Nova on a foe in melee
+    // reach asks for no count
+    spec::Spender("stormstrike"), spec::Cooldown("feral spirit"), spec::Spender("earth shock"),
+    spec::Spender("lava lash"), spec::Spender("fire nova").When(spec::Trigger("enemy within melee")).Option("aoe"),
+    // Filler
+    spec::Filler("melee"));
+
+inline constexpr spec::Table EnhancementTable{"enh", spec::Role::Melee, STRATEGY_TYPE_DPS | STRATEGY_TYPE_MELEE,
+                                              EnhancementRows};
+}  // namespace shaman
+
+#endif

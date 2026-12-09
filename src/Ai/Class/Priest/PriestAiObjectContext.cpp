@@ -5,8 +5,7 @@
  */
 
 #include "PriestAiObjectContext.h"
-#include "DiscPriestStrategy.h"
-#include "GenericPriestStrategy.h"
+#include "DiscTable.h"
 #include "HolyDpsTable.h"
 #include "HolyHealTable.h"
 #include "NamedObjectContext.h"
@@ -15,7 +14,7 @@
 #include "PriestNonCombatStrategy.h"
 #include "PriestTriggers.h"
 #include "PullStrategy.h"
-#include "ShadowPriestStrategy.h"
+#include "ShadowTable.h"
 #include "SpecTableStrategy.h"
 #include "TacticInterruptTrigger.h"
 
@@ -39,16 +38,16 @@ public:
     }
 
 private:
-    static Strategy* cc(PlayerbotAI* botAI) { return new PriestCcStrategy(botAI); }
+    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* rshadow(PlayerbotAI* botAI) { return new PriestShadowResistanceStrategy(botAI); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new PriestBoostStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
     static Strategy* buff(PlayerbotAI* botAI) { return new PriestBuffStrategy(botAI); }
     static Strategy* nc(PlayerbotAI* botAI) { return new PriestNonCombatStrategy(botAI); }
-    static Strategy* shadow_aoe(PlayerbotAI* botAI) { return new ShadowPriestAoeStrategy(botAI); }
+    static Strategy* shadow_aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "shadow aoe"); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
-    static Strategy* shadow_debuff(PlayerbotAI* botAI) { return new ShadowPriestDebuffStrategy(botAI); }
+    static Strategy* shadow_debuff(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "shadow debuff"); }
     static Strategy* cure(PlayerbotAI* botAI) { return new PriestCureStrategy(botAI); }
-    static Strategy* healer_dps(PlayerbotAI* botAI) { return new PriestHealerDpsStrategy(botAI); }
+    static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
 };
 
 class PriestCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -66,8 +65,8 @@ public:
     }
 
 private:
-    static Strategy* disc(PlayerbotAI* botAI) { return new DiscPriestStrategy(botAI); }
-    static Strategy* shadow(PlayerbotAI* botAI) { return new ShadowPriestStrategy(botAI); }
+    static Strategy* disc(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::DiscTable.View()); }
+    static Strategy* shadow(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::ShadowTable.View()); }
     static Strategy* holy_dps(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, priest::HolyDpsTable.View()); }
     static Strategy* holy_heal(PlayerbotAI* botAI)
     {
@@ -80,8 +79,6 @@ class PriestTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     PriestTriggerFactoryInternal()
     {
-        creators["devouring plague"] = &PriestTriggerFactoryInternal::devouring_plague;
-        creators["shadow word: pain"] = &PriestTriggerFactoryInternal::shadow_word_pain;
         creators["shadow word: pain on attacker"] = &PriestTriggerFactoryInternal::shadow_word_pain_on_attacker;
         creators["dispel magic"] = &PriestTriggerFactoryInternal::dispel_magic;
         creators["dispel magic on party"] = &PriestTriggerFactoryInternal::dispel_magic_party_member;
@@ -92,12 +89,9 @@ public:
         creators["divine spirit"] = &PriestTriggerFactoryInternal::divine_spirit;
         creators["divine spirit on party"] = &PriestTriggerFactoryInternal::divine_spirit_on_party;
         creators["inner fire"] = &PriestTriggerFactoryInternal::inner_fire;
-        creators["vampiric touch"] = &PriestTriggerFactoryInternal::vampiric_touch;
         creators["vampiric touch on attacker"] = &PriestTriggerFactoryInternal::vampiric_touch_on_attacker;
-        creators["shadowform"] = &PriestTriggerFactoryInternal::shadowform;
         creators["vampiric embrace"] = &PriestTriggerFactoryInternal::vampiric_embrace;
         creators["power infusion"] = &PriestTriggerFactoryInternal::power_infusion;
-        creators["inner focus"] = &PriestTriggerFactoryInternal::inner_focus;
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
         creators["shackle undead"] = &PriestTriggerFactoryInternal::shackle_undead;
@@ -119,11 +113,7 @@ public:
 
 private:
     static Trigger* vampiric_embrace(PlayerbotAI* botAI) { return new VampiricEmbraceTrigger(botAI); }
-    static Trigger* shadowform(PlayerbotAI* botAI) { return new ShadowformTrigger(botAI); }
-    static Trigger* vampiric_touch(PlayerbotAI* botAI) { return new VampiricTouchTrigger(botAI); }
     static Trigger* vampiric_touch_on_attacker(PlayerbotAI* botAI) { return new VampiricTouchOnAttackerTrigger(botAI); }
-    static Trigger* devouring_plague(PlayerbotAI* botAI) { return new DevouringPlagueTrigger(botAI); }
-    static Trigger* shadow_word_pain(PlayerbotAI* botAI) { return new ShadowWordPainTrigger(botAI); }
     static Trigger* shadow_word_pain_on_attacker(PlayerbotAI* botAI)
     {
         return new ShadowWordPainOnAttackerTrigger(botAI);
@@ -141,7 +131,6 @@ private:
     static Trigger* divine_spirit_on_party(PlayerbotAI* botAI) { return new DivineSpiritOnPartyTrigger(botAI); }
     static Trigger* inner_fire(PlayerbotAI* botAI) { return new InnerFireTrigger(botAI); }
     static Trigger* power_infusion(PlayerbotAI* botAI) { return new PowerInfusionTrigger(botAI); }
-    static Trigger* inner_focus(PlayerbotAI* botAI) { return new InnerFocusTrigger(botAI); }
     static Trigger* shadow_protection_on_party(PlayerbotAI* botAI) { return new ShadowProtectionOnPartyTrigger(botAI); }
     static Trigger* shadow_protection(PlayerbotAI* botAI) { return new ShadowProtectionTrigger(botAI); }
     static Trigger* shackle_undead(PlayerbotAI* botAI) { return new ShackleUndeadTrigger(botAI); }

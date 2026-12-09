@@ -37,6 +37,7 @@
 #include "QuestStatTypes.h"
 #include "RpgMemos.h"
 #include "SpellAuras.h"
+#include "Strategy.h"
 #include "TacticIds.h"
 #include "Util.h"
 #include "WorldPacket.h"
@@ -94,16 +95,6 @@ struct Store;
 }
 
 enum StrategyType : uint32;
-
-enum BotState
-{
-    BOT_STATE_COMBAT = 0,
-    BOT_STATE_NON_COMBAT = 1,
-    BOT_STATE_DEAD = 2,
-    BOT_STATE_REACTION = 3,
-
-    BOT_STATE_MAX
-};
 
 bool IsRealPlayer(Player* player);
 // A client's player, or the headless test player (no PlayerbotAI); never a bot
@@ -742,6 +733,8 @@ public:
     bool GetStrategySnapshot(std::string& text, uint32& takenMs) const;
     // The combat engine's build count (Engine::GetBuildCount); a spec table row re-resolves its strategy when it moves
     uint32 GetCombatEngineBuild() const;
+    // The combat engine's queue holds an action pushed again after its prerequisites (spec table Form rows wait)
+    bool CombatAgainQueued() const;
     // Debug snapshot for .playerbots combat table (world thread): the bot's table rows and their standing state,
     // taken at the bot's next update after a request
     void RequestCombatTableSnapshot() { combatTableSnapshotRequested.store(true, std::memory_order_relaxed); }

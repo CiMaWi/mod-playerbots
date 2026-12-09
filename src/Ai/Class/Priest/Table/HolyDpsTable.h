@@ -22,13 +22,13 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     SurviveRows,
     // Dispel
     CureRows,
-    // Heal: below Flash Heal the old fall-back chain (Heal, then Lesser Heal)
+    // Heal: below Flash Heal its old alternatives (Greater Heal, then Heal, then Lesser Heal) as the next rows, tried
+    // when the row above cannot cast (INTERFACE 6, 15.21)
     spec::Heal("power word: shield on party", HealthTier::Low), spec::Heal("flash heal on party", HealthTier::Low),
-    spec::Heal("heal on party", HealthTier::Low).Requires(NotKnows("flash heal")),
-    spec::Heal("lesser heal on party", HealthTier::Low).Requires(NotKnows("heal")),
-    spec::Heal("renew on party", HealthTier::Medium),
+    spec::Heal("greater heal on party", HealthTier::Low), spec::Heal("heal on party", HealthTier::Low),
+    spec::Heal("lesser heal on party", HealthTier::Low), spec::Heal("renew on party", HealthTier::Medium),
     // Rotation
-    RotationRows,
+    RotationRows, ManaRows,
     // option "shadow aoe"
     spec::Spender("cancel channel").When(spec::Trigger("mind sear channel check")).Option("shadow aoe"),
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),

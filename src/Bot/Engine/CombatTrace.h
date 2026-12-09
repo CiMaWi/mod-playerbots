@@ -92,8 +92,12 @@ void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // combat_reject: the first limit rejects of a tick, each pair of action and reason the first time in a fight and then
 // once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting
 void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs);
-// combat_known: the bot's active class abilities, highest ranks only; sets the bot's combatKnownTraced
+// combat_known: the bot's active class abilities, highest ranks only, each row's value the bot's level; sets the bot's
+// combatKnownTraced
 void Known(PlayerbotAI* botAI);
+// A learned or forgotten spell or a new level: a bot's combat_known (and combat_table) is written again at its next
+// traced combat tick. O(1), for any player
+void KnownChanged(Player* player);
 // combat_table: the table's rows and standing state, at the first traced tick (first) and after a change
 void Table(PlayerbotAI* botAI, bool first);
 // combat_rows: at a fight's end, per table row its ticks live and times executed (write: the part lasted 0.1 s, CF.30);

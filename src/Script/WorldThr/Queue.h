@@ -9,6 +9,7 @@
 
 #include "Action.h"
 #include "Common.h"
+#include "SpecTable.h"
 
 /**
  * @class Queue
@@ -63,6 +64,11 @@ public:
      */
     void RemoveExpired();
 
+    /**
+     * @brief Whether an action pushed again after its prerequisites waits in the queue (Form rows wait for it)
+     */
+    bool HasAgainQueued() const { return again.Queued(); }
+
 private:
     /**
      * @brief Updates existing basket with new relevance and cleans up new basket
@@ -81,6 +87,7 @@ private:
     ActionNode* extractAndDeleteBasket(ActionBasket* basket);
 
     std::list<ActionBasket*> actions; /**< Container for action baskets */
+    spec::AgainCount again;           /**< Baskets pushed again after their prerequisites */
 };
 
 #endif

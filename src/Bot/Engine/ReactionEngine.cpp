@@ -33,7 +33,7 @@ bool Reaction::Update(uint32 elapsed)
 }
 
 ReactionEngine::ReactionEngine(PlayerbotAI* botAI, AiObjectContext* factory)
-    : Engine(botAI, factory), aiReactionUpdateDelay(0U)
+    : Engine(botAI, factory, BOT_STATE_REACTION), aiReactionUpdateDelay(0U)
 {
 }
 
@@ -48,6 +48,7 @@ void ReactionEngine::Init()
         Strategy* strategy = pair.second;
         strategyTypeMask |= strategy->GetType();
         hasTargetExclusions |= strategy->HasTargetExclusions();
+        strategy->builtFor = state;
         strategy->InitReactionMultipliers(multipliers);
         strategy->InitReactionTriggers(triggers);
         for (auto& iter : strategy->actionNodeFactories.creators)

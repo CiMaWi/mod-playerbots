@@ -43,8 +43,6 @@ bool FearWardOnMainTankTrigger::IsActive()
     return BuffOnMainTankTrigger::IsActive();
 }
 
-bool ShadowformTrigger::IsActive() { return !botAI->HasAura("shadowform", bot); }
-
 bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !bot->HasSpellCooldown(34433); }
 
 BindingHealTrigger::BindingHealTrigger(PlayerbotAI* botAI)

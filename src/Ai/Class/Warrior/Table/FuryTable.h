@@ -33,13 +33,14 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Defensive("enraged regeneration", spec::HealthTier::Critical),
     // Interrupt
     spec::Interrupt("pummel"), spec::Interrupt("pummel on enemy healer", spec::Who::EnemyHealer),
-    // Move: Charge from Battle Stance, Intercept from Berserker Stance; walking is the role's node
+    // Move: the stance heads it (a form comes before the approach, CF.41), then Charge from Battle Stance and
+    // Intercept from Berserker Stance; walking is the role's node
+    spec::Form("battle stance").Requires(NotKnows("whirlwind")),
+    spec::Form("berserker stance").Requires(Knows("whirlwind")),
     spec::MoveTool("charge", spec::Purpose::Close).Requires(NotKnows("whirlwind")),
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
-    spec::Form("battle stance").Requires(NotKnows("whirlwind")),
-    spec::Form("berserker stance").Requires(Knows("whirlwind")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot
     spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),
     spec::Renewal("bloodthirst", spec::Subject::Self), spec::Spender("whirlwind"),

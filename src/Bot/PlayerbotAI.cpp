@@ -7171,6 +7171,11 @@ uint32 PlayerbotAI::GetCombatEngineBuild() const
     return engines[BOT_STATE_COMBAT] ? engines[BOT_STATE_COMBAT]->GetBuildCount() : 0;
 }
 
+bool PlayerbotAI::CombatAgainQueued() const
+{
+    return engines[BOT_STATE_COMBAT] && engines[BOT_STATE_COMBAT]->HasAgainQueued();
+}
+
 bool PlayerbotAI::GetCombatTableSnapshot(std::string& text, uint32& takenMs) const
 {
     std::lock_guard<std::mutex> guard(combatTableSnapshotLock);

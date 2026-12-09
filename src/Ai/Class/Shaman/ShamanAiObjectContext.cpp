@@ -6,16 +6,14 @@
 
 #include "ShamanAiObjectContext.h"
 #include "ElementalTable.h"
-#include "EnhancementShamanStrategy.h"
-#include "GenericShamanStrategy.h"
+#include "EnhancementTable.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
-#include "RestoShamanStrategy.h"
+#include "RestoTable.h"
 #include "ShamanActions.h"
 #include "ShamanNonCombatStrategy.h"
 #include "ShamanTriggers.h"
 #include "SpecTableStrategy.h"
-#include "TotemsShamanStrategy.h"
 
 class ShamanStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -31,10 +29,10 @@ public:
 
 private:
     static Strategy* nc(PlayerbotAI* botAI) { return new ShamanNonCombatStrategy(botAI); }
-    static Strategy* aoe(PlayerbotAI* botAI) { return new ShamanAoeStrategy(botAI); }
-    static Strategy* cure(PlayerbotAI* botAI) { return new ShamanCureStrategy(botAI); }
-    static Strategy* healer_dps(PlayerbotAI* botAI) { return new ShamanHealerDpsStrategy(botAI); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new ShamanBoostStrategy(botAI); }
+    static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
+    static Strategy* cure(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cure"); }
+    static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
 };
 
 class ShamanCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -46,15 +44,14 @@ public:
         creators["melee"] = &ShamanCombatStrategyFactoryInternal::enh;
         creators["dps"] = &ShamanCombatStrategyFactoryInternal::enh;
         creators["caster"] = &ShamanCombatStrategyFactoryInternal::ele;
-        //creators["offheal"] = &ShamanCombatStrategyFactoryInternal::offheal;
         creators["resto"] = &ShamanCombatStrategyFactoryInternal::resto;
         creators["enh"] = &ShamanCombatStrategyFactoryInternal::enh;
         creators["ele"] = &ShamanCombatStrategyFactoryInternal::ele;
     }
 
 private:
-    static Strategy* resto(PlayerbotAI* botAI) { return new RestoShamanStrategy(botAI); }
-    static Strategy* enh(PlayerbotAI* botAI) { return new EnhancementShamanStrategy(botAI); }
+    static Strategy* resto(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::RestoTable.View()); }
+    static Strategy* enh(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::EnhancementTable.View()); }
     static Strategy* ele(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::ElementalTable.View()); }
 };
 
@@ -70,10 +67,13 @@ public:
     }
 
 private:
-    static Strategy* strength_of_earth_totem(PlayerbotAI* botAI) { return new StrengthOfEarthTotemStrategy(botAI); }
-    static Strategy* stoneskin_totem(PlayerbotAI* botAI) { return new StoneskinTotemStrategy(botAI); }
-    static Strategy* earth_totem(PlayerbotAI* botAI) { return new EarthTotemStrategy(botAI); }
-    static Strategy* earthbind_totem(PlayerbotAI* botAI) { return new EarthbindTotemStrategy(botAI); }
+    static Strategy* strength_of_earth_totem(PlayerbotAI* botAI)
+    {
+        return new OptionStrategy(botAI, "strength of earth");
+    }
+    static Strategy* stoneskin_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "stoneskin"); }
+    static Strategy* earth_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tremor"); }
+    static Strategy* earthbind_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "earthbind"); }
 };
 
 class ShamanFireTotemStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -89,11 +89,14 @@ public:
     }
 
 private:
-    static Strategy* searing_totem(PlayerbotAI* botAI) { return new SearingTotemStrategy(botAI); }
-    static Strategy* magma_totem(PlayerbotAI* botAI) { return new MagmaTotemStrategy(botAI); }
-    static Strategy* flametongue_totem(PlayerbotAI* botAI) { return new FlametongueTotemStrategy(botAI); }
-    static Strategy* totem_of_wrath(PlayerbotAI* botAI) { return new TotemOfWrathStrategy(botAI); }
-    static Strategy* frost_resistance_totem(PlayerbotAI* botAI) { return new FrostResistanceTotemStrategy(botAI); }
+    static Strategy* searing_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "searing"); }
+    static Strategy* magma_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "magma"); }
+    static Strategy* flametongue_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "flametongue"); }
+    static Strategy* totem_of_wrath(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "wrath"); }
+    static Strategy* frost_resistance_totem(PlayerbotAI* botAI)
+    {
+        return new OptionStrategy(botAI, "frost resistance");
+    }
 };
 
 class ShamanWaterTotemStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -108,10 +111,10 @@ public:
     }
 
 private:
-    static Strategy* healing_stream_totem(PlayerbotAI* botAI) { return new HealingStreamTotemStrategy(botAI); }
-    static Strategy* mana_spring_totem(PlayerbotAI* botAI) { return new ManaSpringTotemStrategy(botAI); }
-    static Strategy* cleansing_totem(PlayerbotAI* botAI) { return new CleansingTotemStrategy(botAI); }
-    static Strategy* fire_resistance_totem(PlayerbotAI* botAI) { return new FireResistanceTotemStrategy(botAI); }
+    static Strategy* healing_stream_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healing stream"); }
+    static Strategy* mana_spring_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "mana spring"); }
+    static Strategy* cleansing_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cleansing"); }
+    static Strategy* fire_resistance_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "fire resistance"); }
 };
 
 class ShamanAirTotemStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -126,10 +129,13 @@ public:
     }
 
 private:
-    static Strategy* wrath_of_air_totem(PlayerbotAI* botAI) { return new WrathOfAirTotemStrategy(botAI); }
-    static Strategy* windfury_totem(PlayerbotAI* botAI) { return new WindfuryTotemStrategy(botAI); }
-    static Strategy* nature_resistance_totem(PlayerbotAI* botAI) { return new NatureResistanceTotemStrategy(botAI); }
-    static Strategy* grounding_totem(PlayerbotAI* botAI) { return new GroundingTotemStrategy(botAI); }
+    static Strategy* wrath_of_air_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "wrath of air"); }
+    static Strategy* windfury_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "windfury"); }
+    static Strategy* nature_resistance_totem(PlayerbotAI* botAI)
+    {
+        return new OptionStrategy(botAI, "nature resistance");
+    }
+    static Strategy* grounding_totem(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "grounding"); }
 };
 
 class ShamanATriggerFactoryInternal : public NamedObjectContext<Trigger>
@@ -137,8 +143,6 @@ class ShamanATriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     ShamanATriggerFactoryInternal()
     {
-        creators["wind shear"] = &ShamanATriggerFactoryInternal::wind_shear;
-        creators["purge"] = &ShamanATriggerFactoryInternal::purge;
         creators["main hand weapon no imbue"] = &ShamanATriggerFactoryInternal::main_hand_weapon_no_imbue;
         creators["off hand weapon no imbue"] = &ShamanATriggerFactoryInternal::off_hand_weapon_no_imbue;
         creators["water shield"] = &ShamanATriggerFactoryInternal::water_shield;
@@ -153,23 +157,13 @@ public:
         creators["party member cleanse spirit poison"] = &ShamanATriggerFactoryInternal::party_member_cleanse_poison;
         creators["party member cleanse spirit curse"] = &ShamanATriggerFactoryInternal::party_member_cleanse_curse;
         creators["party member cleanse spirit disease"] = &ShamanATriggerFactoryInternal::party_member_cleanse_disease;
-        creators["shock"] = &ShamanATriggerFactoryInternal::shock;
-        creators["frost shock snare"] = &ShamanATriggerFactoryInternal::frost_shock_snare;
         creators["heroism"] = &ShamanATriggerFactoryInternal::heroism;
         creators["bloodlust"] = &ShamanATriggerFactoryInternal::bloodlust;
         creators["elemental mastery"] = &ShamanATriggerFactoryInternal::elemental_mastery;
-        creators["wind shear on enemy healer"] = &ShamanATriggerFactoryInternal::wind_shear_on_enemy_healer;
         creators["earth shield on main tank"] = &ShamanATriggerFactoryInternal::earth_shield_on_main_tank;
-        creators["maelstrom weapon 3"] = &ShamanATriggerFactoryInternal::maelstrom_weapon_3;
-        creators["maelstrom weapon 4"] = &ShamanATriggerFactoryInternal::maelstrom_weapon_4;
-        creators["maelstrom weapon 5"] = &ShamanATriggerFactoryInternal::maelstrom_weapon_5;
-        creators["flame shock"] = &ShamanATriggerFactoryInternal::flame_shock;
         creators["fire elemental totem"] = &ShamanATriggerFactoryInternal::fire_elemental_totem;
         creators["earth shock execute"] = &ShamanATriggerFactoryInternal::earth_shock_execute;
         creators["spirit walk ready"] = &ShamanATriggerFactoryInternal::spirit_walk_ready;
-        creators["call of the elements and enemy within melee"] = &ShamanATriggerFactoryInternal::call_of_the_elements_and_enemy_within_melee;
-        creators["maelstrom weapon 5 and medium aoe"] = &ShamanATriggerFactoryInternal::maelstrom_weapon_5_and_medium_aoe;
-        creators["maelstrom weapon 4 and medium aoe"] = &ShamanATriggerFactoryInternal::maelstrom_weapon_4_and_medium_aoe;
         creators["call of the elements"] = &ShamanATriggerFactoryInternal::call_of_the_elements;
         creators["totemic recall"] = &ShamanATriggerFactoryInternal::totemic_recall;
         creators["no earth totem"] = &ShamanATriggerFactoryInternal::no_earth_totem;
@@ -196,9 +190,6 @@ public:
     }
 
 private:
-    static Trigger* maelstrom_weapon_3(PlayerbotAI* botAI) { return new MaelstromWeaponTrigger(botAI, 3); }
-    static Trigger* maelstrom_weapon_4(PlayerbotAI* botAI) { return new MaelstromWeaponTrigger(botAI, 4); }
-    static Trigger* maelstrom_weapon_5(PlayerbotAI* botAI) { return new MaelstromWeaponTrigger(botAI, 5); }
     static Trigger* heroism(PlayerbotAI* botAI) { return new HeroismTrigger(botAI); }
     static Trigger* bloodlust(PlayerbotAI* botAI) { return new BloodlustTrigger(botAI); }
     static Trigger* elemental_mastery(PlayerbotAI* botAI) { return new ElementalMasteryTrigger(botAI); }
@@ -212,23 +203,14 @@ private:
     static Trigger* water_walking(PlayerbotAI* botAI) { return new WaterWalkingTrigger(botAI); }
     static Trigger* water_breathing_on_party(PlayerbotAI* botAI) { return new WaterBreathingOnPartyTrigger(botAI); }
     static Trigger* water_walking_on_party(PlayerbotAI* botAI) { return new WaterWalkingOnPartyTrigger(botAI); }
-    static Trigger* wind_shear(PlayerbotAI* botAI) { return new WindShearInterruptSpellTrigger(botAI); }
-    static Trigger* purge(PlayerbotAI* botAI) { return new PurgeTrigger(botAI); }
     static Trigger* main_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new MainHandWeaponNoImbueTrigger(botAI); }
     static Trigger* off_hand_weapon_no_imbue(PlayerbotAI* botAI) { return new OffHandWeaponNoImbueTrigger(botAI); }
     static Trigger* water_shield(PlayerbotAI* botAI) { return new WaterShieldTrigger(botAI); }
     static Trigger* lightning_shield(PlayerbotAI* botAI) { return new LightningShieldTrigger(botAI); }
-    static Trigger* shock(PlayerbotAI* botAI) { return new ShockTrigger(botAI); }
-    static Trigger* frost_shock_snare(PlayerbotAI* botAI) { return new FrostShockSnareTrigger(botAI); }
-    static Trigger* wind_shear_on_enemy_healer(PlayerbotAI* botAI) { return new WindShearInterruptEnemyHealerSpellTrigger(botAI); }
     static Trigger* earth_shield_on_main_tank(PlayerbotAI* botAI) { return new EarthShieldOnMainTankTrigger(botAI); }
-    static Trigger* flame_shock(PlayerbotAI* botAI) { return new FlameShockTrigger(botAI); }
     static Trigger* fire_elemental_totem(PlayerbotAI* botAI) { return new FireElementalTotemTrigger(botAI); }
     static Trigger* earth_shock_execute(PlayerbotAI* botAI) { return new EarthShockExecuteTrigger(botAI); }
     static Trigger* spirit_walk_ready(PlayerbotAI* botAI) { return new SpiritWalkTrigger(botAI); }
-    static Trigger* call_of_the_elements_and_enemy_within_melee(PlayerbotAI* botAI) { return new CallOfTheElementsAndEnemyWithinMeleeTrigger(botAI); }
-    static Trigger* maelstrom_weapon_5_and_medium_aoe(PlayerbotAI* botAI) { return new MaelstromWeapon5AndMediumAoeTrigger(botAI); }
-    static Trigger* maelstrom_weapon_4_and_medium_aoe(PlayerbotAI* botAI) { return new MaelstromWeapon4AndMediumAoeTrigger(botAI); }
     static Trigger* call_of_the_elements(PlayerbotAI* botAI) { return new CallOfTheElementsTrigger(botAI); }
     static Trigger* totemic_recall(PlayerbotAI* botAI) { return new TotemicRecallTrigger(botAI); }
     static Trigger* no_earth_totem(PlayerbotAI* botAI) { return new NoEarthTotemTrigger(botAI); }

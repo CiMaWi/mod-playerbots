@@ -587,7 +587,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
 Engine* AiFactory::createCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* engine = new Engine(facade, aiObjectContext);
+    Engine* engine = new Engine(facade, aiObjectContext, BOT_STATE_COMBAT);
     AddDefaultCombatStrategies(player, facade, engine);
     engine->Init();
     return engine;
@@ -830,7 +830,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
 
 Engine* AiFactory::createNonCombatEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* aiObjectContext)
 {
-    Engine* nonCombatEngine = new Engine(facade, aiObjectContext);
+    Engine* nonCombatEngine = new Engine(facade, aiObjectContext, BOT_STATE_NON_COMBAT);
 
     AddDefaultNonCombatStrategies(player, facade, nonCombatEngine);
     nonCombatEngine->Init();
@@ -857,7 +857,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
 
 Engine* AiFactory::createDeadEngine(Player* player, PlayerbotAI* const facade, AiObjectContext* AiObjectContext)
 {
-    Engine* deadEngine = new Engine(facade, AiObjectContext);
+    Engine* deadEngine = new Engine(facade, AiObjectContext, BOT_STATE_DEAD);
     AddDefaultDeadStrategies(player, facade, deadEngine);
     deadEngine->Init();
     return deadEngine;
