@@ -36,7 +36,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),
     spec::Spender("victory rush").When(spec::Trigger("victory rush")), spec::Proc("shield slam", "sword and board"),
     spec::Renewal("commanding shout", spec::Subject::Self),
-    spec::Renewal("battle shout", spec::Subject::Self).Requires(spec::NotKnows("commanding shout")),
+    spec::Renewal("battle shout", spec::Subject::Self).When(spec::Lacks("commanding shout")),
     spec::Renewal("vigilance", spec::Subject::Party).Instead("vigilance"), SweepingStrikesAoe, BladestormAoe,
     ThunderClapAoe, ShockwaveOnSnareTarget, ShockwaveAoe, spec::Aoe("challenging shout", spec::Centre::Self, 4),
     spec::Recover("bloodrage").Instead("bloodrage"), spec::Spender("devastate").When(spec::Trigger("sunder armor")),

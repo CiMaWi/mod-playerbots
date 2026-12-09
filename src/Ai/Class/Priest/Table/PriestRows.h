@@ -17,7 +17,6 @@ namespace priest
 using spec::DispelOn;
 using spec::DispelType;
 using spec::HealthTier;
-using spec::NotKnows;
 
 // Survive: the shield on being attacked joins the bot's own survival; Fade drops threat
 inline constexpr auto SurviveRows = spec::Rows(
@@ -30,13 +29,9 @@ inline constexpr auto CureRows =
     spec::Rows(spec::Dispel("dispel magic", DispelOn::Self, DispelType::Magic).Option("cure"),
                spec::Dispel("dispel magic on party", DispelOn::Party, DispelType::Magic).Option("cure"),
                spec::Dispel("abolish disease", DispelOn::Self, DispelType::Disease).Option("cure"),
-               spec::Dispel("cure disease", DispelOn::Self, DispelType::Disease)
-                   .Option("cure")
-                   .Requires(NotKnows("abolish disease")),
+               spec::Dispel("cure disease", DispelOn::Self, DispelType::Disease).Option("cure"),
                spec::Dispel("abolish disease on party", DispelOn::Party, DispelType::Disease).Option("cure"),
-               spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease)
-                   .Option("cure")
-                   .Requires(NotKnows("abolish disease")));
+               spec::Dispel("cure disease on party", DispelOn::Party, DispelType::Disease).Option("cure"));
 
 // Rotation: the new pet's stance and spells, then the cooldowns and the fear ward
 inline constexpr auto RotationRows =

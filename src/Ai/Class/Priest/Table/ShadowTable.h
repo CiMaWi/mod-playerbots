@@ -42,9 +42,9 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Renewal("vampiric touch on attacker", spec::Subject::Target)
         .Instead("vampiric touch on attacker")
         .Option("shadow aoe"),
-    // Shadow Word: Death casts while moving; Smite only for a bot without Mind Flay, as the old fall-back chain had it
-    spec::Spender("mind blast"), spec::Spender("mind flay"), spec::Spender("shadow word: death"),
-    spec::Spender("smite").Requires(NotKnows("mind flay")),
+    // Smite is Mind Flay's fall-back (INTERFACE 15.22), refused in Shadowform; Shadow Word: Death casts while moving
+    spec::Spender("mind blast"), spec::Spender("mind flay"), spec::Spender("smite"),
+    spec::Spender("shadow word: death"),
     // Filler: the wand, then the staff or mace
     spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
 
