@@ -5,6 +5,8 @@
  */
 
 #include "FrostDKStrategy.h"
+
+#include "AiFactory.h"
 #include "Playerbots.h"
 
 class FrostDKStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
@@ -157,6 +159,11 @@ void FrostDKStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void FrostDKAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // A Frost tab plays from its table, whose row carries this strategy's name as option: the strategy stays on the
+    // engine, registered as before, and carries no combat node
+    if (AiFactory::GetPlayerSpecTab(botAI->GetBot()) == DEATH_KNIGHT_TAB_FROST)
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "medium aoe",

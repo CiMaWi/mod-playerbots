@@ -274,6 +274,8 @@ class CastUnbreakableArmorAction : public CastBuffSpellAction
 {
 public:
     CastUnbreakableArmorAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "unbreakable armor") {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastVampiricBloodAction : public CastBuffSpellAction

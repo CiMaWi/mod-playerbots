@@ -8,6 +8,7 @@
 #include "DKActions.h"
 #include "DKTriggers.h"
 #include "DeathKnightBloodTable.h"
+#include "DeathKnightFrostTable.h"
 #include "DeathKnightPullStrategy.h"
 #include "FrostDKStrategy.h"
 #include "GenericDKNonCombatStrategy.h"
@@ -42,14 +43,14 @@ public:
     {
         creators["tank"] = &DeathKnightCombatStrategyFactoryInternal::blood;
         creators["blood"] = &DeathKnightCombatStrategyFactoryInternal::blood;
-        creators["frost"] = &DeathKnightCombatStrategyFactoryInternal::frost_dps;
+        creators["frost"] = &DeathKnightCombatStrategyFactoryInternal::frost;
         creators["unholy"] = &DeathKnightCombatStrategyFactoryInternal::unholy_dps;
     }
 
 private:
     static Strategy* tank(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
     static Strategy* blood(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
-    static Strategy* frost_dps(PlayerbotAI* botAI) { return new FrostDKStrategy(botAI); }
+    static Strategy* frost(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::FrostTable.View()); }
     static Strategy* unholy_dps(PlayerbotAI* botAI) { return new UnholyDKStrategy(botAI); }
 };
 

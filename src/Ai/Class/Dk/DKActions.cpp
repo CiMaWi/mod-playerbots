@@ -31,6 +31,12 @@ bool CastStrangulateOnEnemyHealerAction::isUseful()
     return StrangulateIsWorthIt(botAI, GetTarget()) && CastSpellOnEnemyHealerAction::isUseful();
 }
 
+// Unbreakable Armor taps a blood rune first (the old Frost list's prerequisite, INTERFACE 15.22)
+std::vector<NextAction> CastUnbreakableArmorAction::getPrerequisites()
+{
+    return NextAction::merge({NextAction("blood tap")}, CastBuffSpellAction::getPrerequisites());
+}
+
 bool CastRaiseDeadAction::Execute(Event event)
 {
     const bool result = CastBuffSpellAction::Execute(event);
