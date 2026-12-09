@@ -6,7 +6,7 @@
 
 #include "ShamanAiObjectContext.h"
 #include "ElementalTable.h"
-#include "EnhancementShamanStrategy.h"
+#include "EnhancementTable.h"
 #include "GenericShamanStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
@@ -54,7 +54,7 @@ public:
 
 private:
     static Strategy* resto(PlayerbotAI* botAI) { return new RestoShamanStrategy(botAI); }
-    static Strategy* enh(PlayerbotAI* botAI) { return new EnhancementShamanStrategy(botAI); }
+    static Strategy* enh(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::EnhancementTable.View()); }
     static Strategy* ele(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, shaman::ElementalTable.View()); }
 };
 

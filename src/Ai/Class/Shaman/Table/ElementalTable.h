@@ -26,8 +26,7 @@ inline constexpr auto ElementalRows = spec::Rows(
     // Move
     spec::MoveTool("thunderstorm", spec::Purpose::Escape),
     // Rotation
-    spec::Pet("set pet stance").Instead("new pet"),
-    spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
+    PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
     spec::Cooldown("heroism").Instead("heroism").Option("boost"),
     spec::Cooldown("bloodlust").Instead("bloodlust").Option("boost"),
     spec::Cooldown("elemental mastery").When(spec::Trigger("elemental mastery")),

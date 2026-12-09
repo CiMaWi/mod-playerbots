@@ -125,8 +125,9 @@ void GenericShamanStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void ShamanCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
-    // Elemental plays these from its table (rows with the option "cure")
-    if (AiFactory::GetPlayerSpecTab(botAI->GetBot()) == SHAMAN_TAB_ELEMENTAL)
+    // Elemental and Enhancement play these from their tables (rows with the option "cure")
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT)
         return;
 
     triggers.push_back(new TriggerNode("cleanse spirit poison", { NextAction("cleanse spirit", 24.0f), }));
@@ -142,34 +143,16 @@ void ShamanBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
-    // Elemental plays these from its table (rows with the option "boost")
-    if (tab == SHAMAN_TAB_ELEMENTAL)
+    // Elemental and Enhancement play these from their tables (rows with the option "boost")
+    if (tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT)
         return;
 
     triggers.push_back(new TriggerNode("heroism", { NextAction("heroism", 30.0f), }));
     triggers.push_back(new TriggerNode("bloodlust", { NextAction("bloodlust", 30.0f), }));
-
-    if (tab == SHAMAN_TAB_ENHANCEMENT)
-    {
-        triggers.push_back(new TriggerNode("fire elemental totem", { NextAction("fire elemental totem melee", 24.0f), }));
-    }
 }
 
-void ShamanAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+void ShamanAoeStrategy::InitTriggers(std::vector<TriggerNode*>& /*triggers*/)
 {
-    Player* bot = botAI->GetBot();
-    int tab = AiFactory::GetPlayerSpecTab(bot);
-
-    // Elemental plays these from its table (rows with the option "aoe")
-    if (tab == SHAMAN_TAB_ELEMENTAL)
-        return;
-
-    if (tab == SHAMAN_TAB_ENHANCEMENT)
-    {
-        triggers.push_back(new TriggerNode("medium aoe",{ NextAction("fire nova", 23.0f), }));
-        triggers.push_back(new TriggerNode("maelstrom weapon 5 and medium aoe", { NextAction("chain lightning", 22.0f), }));
-        triggers.push_back(new TriggerNode("maelstrom weapon 4 and medium aoe", { NextAction("chain lightning", 21.0f), }));
-        triggers.push_back(new TriggerNode("enemy within melee", { NextAction("fire nova", 5.1f), }));
-    }
-    // Resto AoE handled by "Healer DPS" Strategy
+    // Elemental and Enhancement play these from their tables (rows with the option "aoe"); Restoration's AoE is the
+    // "healer dps" strategy's
 }

@@ -19,9 +19,13 @@ constexpr uint32 SPELL_WRATH_OF_AIR_TOTEM = 3738;
 constexpr uint32 SPELL_GROUNDING_TOTEM = 8177;
 constexpr uint32 SPELL_WINDFURY_TOTEM = 8512;
 
-// Elemental plays its totems from its table (rows with the totem strategy's name as option): the strategy stays on
-// the engine, registered in its sibling group, and carries no nodes
-bool PlaysFromTable(PlayerbotAI* botAI) { return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == SHAMAN_TAB_ELEMENTAL; }
+// Elemental and Enhancement play their totems from their tables (rows with the totem strategy's name as option): the
+// strategy stays on the engine, registered in its sibling group, and carries no nodes
+bool PlaysFromTable(PlayerbotAI* botAI)
+{
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == SHAMAN_TAB_ELEMENTAL || tab == SHAMAN_TAB_ENHANCEMENT;
+}
 }  // namespace
 
 // These combat strategies are used to set the corresponding totems on the bar, and cast the totem when it's missing.

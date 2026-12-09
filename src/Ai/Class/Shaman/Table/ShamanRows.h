@@ -18,6 +18,12 @@ using spec::DispelType;
 using spec::NotKnows;
 using spec::Subject;
 
+// The pet's rows, at the head of every shaman table's Rotation: a new pet gets its stance and its spells toggled, a
+// pet that stays keeps its spells toggled (the old generic nodes, INTERFACE 15.6)
+inline constexpr auto PetRows =
+    spec::Rows(spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),
+               spec::Pet("toggle pet spell").Instead("has pet"));
+
 // Option "cure": Cleanse Spirit (a Restoration talent) for poison, disease and curse, Cure Toxins right under the
 // poison and disease rows as its fall-back
 inline constexpr auto CureRows =
