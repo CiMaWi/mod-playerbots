@@ -68,13 +68,14 @@ constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 // stay; "team cc" casts them on the CC target.
 // G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
 // classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
-// CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction is named
-// "scare beast on cc" and CastFreezingTrap (made by both "freezing trap" and "freezing trap on cc") "freezing trap".
+// CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:
+// named by its spell, as its plain sibling) "scare beast" and CastFreezingTrap (made by both "freezing trap" and
+// "freezing trap on cc") "freezing trap".
 // The druid's plain CastHibernateAction and CastEntanglingRootsAction (balance, kiting) share the spell names of the
 // cc ones but are no CastCrowdControlSpellAction: they stay (CcOldActionName, IsOldCcAction)
 constexpr std::array<std::string_view, 6> OldCcSpellActions = {"polymorph",        "cyclone", "hibernate",
                                                                "entangling roots", "fear",    "banish"};
-constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast on cc", "freezing trap"};
+constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast", "freezing trap"};
 
 // Known at the bot's skill (the gate's KnownFrom; full ability knows every tactic), whatever this window's use roll
 bool CcKnownAtSkill(PlayerbotAI* botAI)

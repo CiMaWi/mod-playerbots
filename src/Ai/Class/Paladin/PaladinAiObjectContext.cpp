@@ -5,7 +5,6 @@
  */
 
 #include "PaladinAiObjectContext.h"
-#include "DpsPaladinStrategy.h"
 #include "GenericPaladinNonCombatStrategy.h"
 #include "HealPaladinStrategy.h"
 #include "NamedObjectContext.h"
@@ -16,6 +15,8 @@
 #include "PaladinPullStrategy.h"
 #include "PaladinTriggers.h"
 #include "Playerbots.h"
+#include "RetributionTable.h"
+#include "SpecTableStrategy.h"
 #include "TankPaladinStrategy.h"
 
 class PaladinStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -100,7 +101,7 @@ public:
 
 private:
     static Strategy* prot(PlayerbotAI* botAI) { return new TankPaladinStrategy(botAI); }
-    static Strategy* ret(PlayerbotAI* botAI) { return new DpsPaladinStrategy(botAI); }
+    static Strategy* ret(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, paladin::RetributionTable.View()); }
     static Strategy* holy(PlayerbotAI* botAI) { return new HealPaladinStrategy(botAI); }
     static Strategy* offheal(PlayerbotAI* botAI) { return new OffhealRetPaladinStrategy(botAI); }
 };

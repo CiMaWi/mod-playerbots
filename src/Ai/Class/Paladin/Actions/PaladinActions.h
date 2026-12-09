@@ -283,7 +283,7 @@ public:
 class CastTurnUndeadAction : public CastBuffSpellAction
 {
 public:
-    CastTurnUndeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "turn undead") {}
+    CastTurnUndeadAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "turn evil") {}
 
     Value<Unit*>* GetTargetValue() override;
 };

@@ -74,7 +74,7 @@ public:
 
 // The action name (Action::getName()) is one of the old "cc" strategies' actions that the Cc tactic mutes;
 // crowdControlAction: the action is a CastCrowdControlSpellAction (named by its spell), else the hunter's two (named
-// "scare beast on cc" and "freezing trap"). Pure, for the selftest.
+// "scare beast" and "freezing trap"). Pure, for the selftest.
 bool CcOldActionName(std::string_view name, bool crowdControlAction);
 
 // The Cc tactic is active (gate), the bot is not casting, a row is ready, the CC target is alive, not immune and not

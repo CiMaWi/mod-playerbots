@@ -7,6 +7,19 @@
 #include "GenericPaladinStrategy.h"
 #include "GenericPaladinStrategyActionNodeFactory.h"
 
+#include "AiFactory.h"
+#include "Playerbots.h"
+
+namespace
+{
+// A paladin tab that plays from its table (rows with these option strategies' names as option): the strategies stay
+// on the engine, registered as before, and carry no combat nodes
+bool PlaysFromTable(PlayerbotAI* botAI)
+{
+    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == PALADIN_TAB_RETRIBUTION;
+}
+}  // namespace
+
 GenericPaladinStrategy::GenericPaladinStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)
 {
     actionNodeFactories.Add(new GenericPaladinStrategyActionNodeFactory());
@@ -37,6 +50,10 @@ void GenericPaladinStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void PaladinCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The factory gives both engines "cure"; a tab on a table cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT && PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode(
         "cleanse cure disease", { NextAction("cleanse disease", ACTION_DISPEL + 2) }));
     triggers.push_back(
@@ -62,12 +79,18 @@ void PaladinBoostStrategy::InitTriggers(std::vector<TriggerNode*>& /*triggers*/)
 
 void PaladinCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode("turn undead", { NextAction("turn undead", ACTION_HIGH + 1) }));
 }
 
 void PaladinHealerDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode("healer should attack",
                         {

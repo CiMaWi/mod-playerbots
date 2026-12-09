@@ -169,7 +169,7 @@ public:
 class TurnUndeadTrigger : public HasCcTargetTrigger
 {
 public:
-    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn undead") {}
+    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn evil") {}
 };
 
 DEBUFF_TRIGGER(AvengerShieldTrigger, "avenger's shield");
