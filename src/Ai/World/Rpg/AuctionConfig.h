@@ -103,9 +103,9 @@ struct AuctionConfig
     AuctionImperfection Imperfect;
 };
 
-// The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back and the unsold reaction
-// (AH11d); the rows keep their defaults until the config walk. Bidders, holders, the mark-up and demand come on with
-// their steps
+// The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back, the unsold reaction (AH11d)
+// and the buyer's demand (AH11e); the rows keep their defaults until the config walk. Bidders, holders and the mark-up
+// come on with their steps
 inline AuctionConfig LiveAuctionConfig()
 {
     AuctionConfig config;
@@ -124,6 +124,7 @@ inline AuctionConfig LiveAuctionConfig()
     on.Unsold = true;
     on.LotSizes = true;
     on.NominalStart = true;
+    on.Demand = true;
     return config;
 }
 
@@ -190,14 +191,15 @@ enum class Reason : std::uint8_t
     // An unsold row's (AH11d): listed again a step lower, listed the same again, or sold to a vendor
     Lower,
     Same,
-    Vendor
+    Vendor,
+    OverLimit  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
 };
-constexpr std::size_t REASON_COUNT = 24;
+constexpr std::size_t REASON_COUNT = 25;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor", "below_floor",     "expired",       "no_offer", "over_ceiling", "budget",
-    "bid_cap",      "detour_too_long", "under_ceiling", "gone",     "own",          "restricted",
-    "purse",        "unanswered",      "undercut",      "join",     "above",        "unread",
-    "speculate",    "empty",           "rule",          "lower",    "same",         "vendor"};
+    "above_vendor",    "below_floor",   "expired", "no_offer",  "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",       "restricted",   "purse",  "unanswered",
+    "undercut",        "join",          "above",   "unread",    "speculate",    "empty",  "rule",
+    "lower",           "same",          "vendor",  "over_limit"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -212,7 +214,7 @@ constexpr std::string_view ReasonWord(Reason reason)
 }
 
 static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::Vendor) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Reason::OverLimit) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

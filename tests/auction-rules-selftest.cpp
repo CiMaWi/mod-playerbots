@@ -4666,6 +4666,58 @@ void CheckBuyer()
     BuyerShown(BidderLineAfterBids(wanted, led, 9, bidders).units == 1 &&
                    BidderLineAfterBids(wanted, led, 9, config).units == 3,
                "bidders: two units of a led lot are on their way; control: without bidders or bids by worth none");
+
+    // AH11e: the visit's choice (server and simulation) and its skip word over the drawn limit
+    using AuctionWords::Reason;
+    AuctionIndex::CurrentOffers const within = ShelfOf({StandingLot(63, 1, 1000)});
+    AuctionIndex::CurrentOffers const above = ShelfOf({StandingLot(64, 1, 1201)});
+    auto const skipped = [](BuyChoice const& choice, Reason reason)
+    { return choice.kind == BuyKind::Skip && choice.reason == reason; };
+    std::uint32_t overLimit = 0;
+    std::uint32_t boughtWithin = 0;
+    std::uint32_t controls = 0;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        std::uint64_t const limit = DemandLimit(use, REFERENCE, 1.0, bot, VISIT);
+        std::uint64_t const bagLimit = DemandLimit(bag, REFERENCE, 1.0, bot, VISIT);
+        std::uint64_t const unreferenced = DemandLimit(use, 0, 1.0, bot, VISIT);
+        BuyChoice const mid = ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, limit, true);
+        overLimit += limit < 1000 && skipped(mid, Reason::OverLimit);
+        boughtWithin += limit >= 1000 && mid.kind == BuyKind::Buyout;
+        controls += skipped(ChooseAtVisit(above, use, HOUSE_NEUTRAL, {}, purse, limit, true), Reason::OverCeiling) &&
+                    skipped(ChooseAtVisit(above, bag, HOUSE_NEUTRAL, {}, purse, bagLimit, true), Reason::OverCeiling) &&
+                    ChooseAtVisit(within, bag, HOUSE_NEUTRAL, {}, purse, bagLimit, true).kind == BuyKind::Buyout &&
+                    ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, unreferenced, true).kind == BuyKind::Buyout &&
+                    ChooseAtVisit(within, use, HOUSE_NEUTRAL, {}, purse, limit, false).kind == BuyKind::Buyout;
+    }
+    BuyerShown(overLimit > 0 && boughtWithin > 0 && overLimit + boughtWithin == 200 && controls == 200,
+               "demand: a lot of 1000 within the ceiling is skipped over_limit by " + std::to_string(overLimit) +
+                   " of 200 bots, bought by the others; controls: a lot over the ceiling stays over_ceiling, the bag "
+                   "and an item without a reference value buy it, without demand every bot buys");
+    std::uint32_t same = 0;
+    std::uint32_t cases = 0;
+    std::uint32_t renamed = 0;
+    for (BuyLine const& line : {use, gear, DrawnLine(use, 1.2), bag})
+        for (BuyInput const& wallet : {purse, short350})
+            for (std::uint32_t const price : PRICES)
+            {
+                AuctionIndex::CurrentOffers const shelf = ShelfOf({StandingLot(65, 1, price)});
+                for (std::uint64_t bot = 1; bot <= 50; ++bot)
+                {
+                    std::uint64_t const limit = DemandLimit(line, REFERENCE, 1.2, bot, VISIT);
+                    BuyChoice const visit = ChooseAtVisit(shelf, line, HOUSE_NEUTRAL, {}, wallet, limit, true);
+                    BuyChoice const rule = ChooseDemand(shelf, line, HOUSE_NEUTRAL, {}, wallet, limit);
+                    bool const word = visit.reason == rule.reason ||
+                                      (rule.reason == Reason::OverCeiling && visit.reason == Reason::OverLimit);
+                    same += visit.kind == rule.kind && visit.price == rule.price && visit.auctionId == rule.auctionId &&
+                            word;
+                    renamed += visit.reason == Reason::OverLimit;
+                    ++cases;
+                }
+            }
+    BuyerShown(same == cases && renamed > 0, "demand: the visit's choice is ChooseDemand's in " + std::to_string(same) +
+                                                 " of " + std::to_string(cases) + " cases, " + std::to_string(renamed) +
+                                                 " of its skips named over_limit");
 }
 
 // AH11c: the server's rule and the seller's builder. The live config is the queue rule with AH11c's switches; the
@@ -4676,14 +4728,14 @@ void CheckLiveSeller()
     using AuctionWords::Reason;
     AuctionConfig const live = LiveAuctionConfig();
     AuctionImperfection const& on = live.Imperfect;
-    Check(
-        live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
-            on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
-            on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && !on.Holders && !on.MarkUp &&
-            !on.Demand && !on.Bidders && !live.BidByWorth && AuctionConfig{}.ListingRule == AuctionListingRule::Today &&
-            !SellerChances(AuctionConfig{}.Imperfect),
-        "live config: the queue rule with AH11c's eleven switches and AH11d's way back and unsold reaction, the others "
-        "off; control: the struct's defaults are today's rule");
+    Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
+              on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
+              on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && !on.Holders && !on.MarkUp &&
+              on.Demand && !on.Bidders && !live.BidByWorth &&
+              AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect) &&
+              !AuctionConfig{}.Imperfect.Demand,
+          "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction and AH11e's "
+          "demand, the others off; control: the struct's defaults are today's rule");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;

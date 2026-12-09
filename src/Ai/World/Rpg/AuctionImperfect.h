@@ -721,6 +721,24 @@ inline BuyChoice ChooseDemand(AuctionIndex::CurrentOffers const& offers, BuyLine
     return ChooseBuy(OffersFor(offers, line, houseId, excluded), buyer);
 }
 
+// One line at the auctioneer as the server and the simulation decide it (AH11e): with demand ChooseDemand at the
+// visit's limit, and a lot the line's ceiling would take but the limit does not is skipped over_limit; without demand
+// ChooseLine at the ceiling
+inline BuyChoice ChooseAtVisit(AuctionIndex::CurrentOffers const& offers, BuyLine const& line, std::uint8_t houseId,
+                               std::vector<std::uint32_t> const& excluded, BuyInput const& buyer, std::uint64_t limit,
+                               bool demand)
+{
+    if (!demand)
+        return ChooseLine(offers, line, houseId, excluded, buyer);
+    BuyChoice choice = ChooseDemand(offers, line, houseId, excluded, buyer, limit);
+    if (choice.kind != BuyKind::Skip || choice.reason != AuctionWords::Reason::OverCeiling || limit >= CeilingOf(line))
+        return choice;
+    BuyChoice const atCeiling = ChooseLine(offers, line, houseId, excluded, buyer);
+    if (atCeiling.kind != BuyKind::Skip || atCeiling.reason != AuctionWords::Reason::OverCeiling)
+        choice.reason = AuctionWords::Reason::OverLimit;
+    return choice;
+}
+
 enum class BidderKind : std::uint8_t
 {
     LeastRaise,  // the least raise, as long as the line waits

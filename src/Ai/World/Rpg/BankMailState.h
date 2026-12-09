@@ -166,6 +166,9 @@ struct AuctionVisitData
     uint8 awaitKind{0};                   // AuctionRules::BuyKind
     uint8 awaitReason{0};                 // AuctionWords::Reason of a bid: why not the buyout
     uint32 awaitFactor{0};                // the line's need factor against the exchange, percent (the factor row, AH9)
+    uint8 awaitOwner{0};                  // AuctionRules::LineOwner (the factor row, AH11e)
+    uint32 awaitWorth{0};  // the drawn worth for the units the lot covers, copper at the neutral exchange
+    uint32 awaitUnits{0};  // the lot's units
     bool awaitBag{false};
     bool awaitGear{false};
     uint32 awaitAge{0};  // seconds since the index publication its offer came from (AH19)

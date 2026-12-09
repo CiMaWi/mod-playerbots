@@ -47,6 +47,7 @@
 #include "Map.h"
 #include "NewRpgErrandInternal.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexes.h"
@@ -632,13 +633,20 @@ void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason 
 
 // The `factor` row after a buy, bid or skip (AH9, PLAN 3.9): value = the line's need factor against the exchange in
 // percent (100 at the bot's reserve, more short of it, less above it: 10 flush at neutral greed), the row's reason and
-// item beside it. A line's ceiling factor is that share (AuctionBuyList.h: use, bag and path lines)
-void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, uint32 entry)
+// item beside it. A line's ceiling factor is that share (AuctionBuyList.h: use, bag and path lines). Beside it (AH11e)
+// the line's owner (AuctionRules::LineOwner), its drawn worth for the units the lot covers (copper at the neutral
+// exchange) and the lot's units (0 without an offer)
+void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, uint8 owner, uint64 worth, uint32 units,
+                    uint32 entry)
 {
     if (WorldLog::Active())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
                            AuctionWords::ChoiceWord(AuctionWords::Choice::Factor), AuctionWords::ReasonWord(reason),
-                           static_cast<float>(percent), {}, entry);
+                           static_cast<float>(percent),
+                           {{"owner", static_cast<float>(owner)},
+                            {"worth", static_cast<float>(worth)},
+                            {"units", static_cast<float>(units)}},
+                           entry);
 }
 
 // The `refused` row of a buyout or bid the core did not take (AH19): the reason is the core's answer, value = the
@@ -673,6 +681,14 @@ AuctionWords::Reason RefusalOf(uint32 error, bool purseShort)
 uint32 FactorPercent(AuctionRules::BuyLine const& line)
 {
     return static_cast<uint32>(std::lround(std::max(line.ceiling.factor, 0.0f) * 100.0f));
+}
+
+// A line's worth per unit as copper at the neutral exchange, as the market simulation's check reads it
+uint64 WorthPerUnit(AuctionRules::BuyLine const& line)
+{
+    double const worth = std::max(line.ceiling.worthValue, 0.0);
+    return worth >= static_cast<double>(AuctionRules::MAX_LOT_PRICE) ? AuctionRules::MAX_LOT_PRICE
+                                                                     : static_cast<uint64>(std::llround(worth));
 }
 
 // A listing or a purchase the core took renews the visit's limit
@@ -710,7 +726,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             buyout ? AuctionWords::Reason::UnderCeiling : static_cast<AuctionWords::Reason>(visit.awaitReason);
         WriteBuyRow(bot, buyout ? AuctionWords::Choice::Buy : AuctionWords::Choice::Bid, reason, visit.awaitPrice,
                     visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitingEntry);
-        WriteFactorRow(bot, reason, visit.awaitFactor, visit.awaitingEntry);
+        WriteFactorRow(bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
+                       visit.awaitingEntry);
     }
     else
     {
@@ -790,12 +807,22 @@ void RecordStep(std::string_view row, std::chrono::steady_clock::time_point star
         data->Record(static_cast<uint64>(std::max<long long>(us, 0)));
 }
 
+// What the buy step reads of the bot once per call (AH11e): its draw facts, the reference table and the visit's key,
+// which a refusal's retry keeps and the next visit renews
+struct BuyerAtVisit
+{
+    AuctionRules::SellerFacts facts;
+    std::shared_ptr<AuctionRules::Table const> reference;
+    uint64 visitKey{0};
+};
+
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions): ChooseLine's buyout or bid goes out as the core's bid packet and the step awaits its answer
-// (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse is read at every line, so
-// the gold spent counts
+// refused auctions): the line's worth carries the bot's estimate and its price limit is drawn for the visit (AH.34,
+// AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
+// the step awaits its answer (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse
+// is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
-                AuctionIndex::Snapshot const& index, AuctionRules::BuyLine const& line)
+                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
     uint64 const key = AuctionRules::DecidedKey(line);
@@ -814,11 +841,26 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     buyer.openBidsMax = sPlayerbotAIConfig.Auction.OpenBidsMax;
     buyer.now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
     buyer.ownGuid = bot->GetGUID().GetRawValue();
+    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
+    double factor = 1.0;
+    uint64 reference = 0;
+    if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
+    {
+        AuctionIndex::Evidence const evidence = index.EvidenceOf(
+            line.item, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+        factor = AuctionRules::BeliefDraw(at.facts.drawId, at.facts.greed, buyer.now, line.item, evidence.item,
+                                          AuctionRules::DrawSide::Buyer, config);
+        if (at.reference)
+            if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
+                reference = row->copper;
+    }
+    AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(line, factor);
+    uint64 const limit = AuctionRules::DemandLimit(drawn, reference, factor, at.facts.drawId, at.visitKey);
     AuctionIndex::CurrentOffers const none;
     AuctionIndex::ItemEntry const* entry = index.Find(line.item);
     AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
-    AuctionRules::BuyChoice const choice =
-        AuctionRules::ChooseLine(offers, line, houseId, visit.refusedAuctions, buyer);
+    AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions,
+                                                                       buyer, limit, config.Imperfect.Demand);
 
     // The chosen offer, or a skip's nearest, for the row's amounts
     AuctionRules::OfferInput offer;
@@ -833,12 +875,16 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     uint64 const price = choice.kind != AuctionRules::BuyKind::Skip ? choice.price
                          : found                                    ? AuctionRules::RankPrice(offer.line)
                                                                     : 0;
-    uint64 const ceiling = AuctionRules::CeilingOf(line) * (found ? AuctionRules::Covered(offer) : line.units);
+    uint64 const covered = found ? AuctionRules::Covered(offer) : line.units;
+    uint64 const ceiling = AuctionRules::CeilingOf(drawn) * covered;
+    uint64 const worth = WorthPerUnit(drawn) * covered;
+    uint32 const units = found ? AuctionRules::LotUnits(offer.line) : 0;
+    uint8 const owner = static_cast<uint8>(line.owner);
     uint64 const cost = found ? AuctionRules::LineCost(offer, price) : 0;
     if (choice.kind == AuctionRules::BuyKind::Skip)
     {
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
-        WriteFactorRow(bot, choice.reason, FactorPercent(line), line.item);
+        WriteFactorRow(bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
 
@@ -857,6 +903,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitKind = static_cast<uint8>(choice.kind);
     visit.awaitReason = static_cast<uint8>(choice.reason);
     visit.awaitFactor = FactorPercent(line);
+    visit.awaitOwner = owner;
+    visit.awaitWorth = Clamped(worth);
+    visit.awaitUnits = units;
     visit.awaitBag = bag;
     visit.awaitGear = gear;
     visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
@@ -905,18 +954,19 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     auto const started = std::chrono::steady_clock::now();
     std::vector<AuctionRules::BuyLine> const lines = Planner::BuyListOf(botAI);
     RecordStep("auction buy list", started);
+    BuyerAtVisit const at{AuctionSeller::FactsOf(botAI), AuctionReference::Current(), botAI->bankMail.visit.startedMs};
     for (AuctionRules::BuyLine const& line : lines)
     {
         if (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end())
             continue;
-        if (DecideLine(botAI, bot, auctioneer, houseId, *index, line))
+        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
     }
 
     if (!visit.gearBuilt)
         BuildGearLines(botAI, bot, *index, houseId);
     for (AuctionRules::BuyLine const& line : visit.gearLines)
-        if (DecideLine(botAI, bot, auctioneer, houseId, *index, line))
+        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }

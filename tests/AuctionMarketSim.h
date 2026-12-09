@@ -1522,10 +1522,8 @@ private:
             buyer = AuctionRules::RuleBuyer(buyer, line.owner, _market.fees, _market.config);
             if (_market.config.Imperfect.Bidders)
                 buyer = AuctionRules::BidderBuyer(buyer, kind, line.owner, _market.fees, _market.config);
-            AuctionRules::BuyChoice const choice =
-                _market.config.Imperfect.Demand
-                    ? AuctionRules::ChooseDemand(offers, bounded, _market.houseId, refused, buyer, limit)
-                    : AuctionRules::ChooseLine(offers, bounded, _market.houseId, refused, buyer);
+            AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(
+                offers, bounded, _market.houseId, refused, buyer, limit, _market.config.Imperfect.Demand);
             if (choice.kind == AuctionRules::BuyKind::Skip)
             {
                 ++Tally(now, line.item).skips[Slot(line.owner)][Slot(choice.reason)];
