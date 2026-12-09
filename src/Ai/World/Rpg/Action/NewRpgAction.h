@@ -136,6 +136,8 @@ protected:
     Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);
     void ClearTarget(NewRpgInfo::DoQuest& data);
     void PassOver(NewRpgInfo::DoQuest& data, char const* reason);
+    // awareness AW54d: an arrived order holds off after a look that left everything (NewRpgQuestWait.cpp)
+    bool WaitAside(NewRpgInfo::DoQuest& data);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);

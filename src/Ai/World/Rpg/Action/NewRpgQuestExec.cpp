@@ -601,6 +601,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
     }
     if (look)
         NoteEmptyLook(botAI, bot, data, yards);
+    // Awareness AW54d (DP.23): a look that left a creature and holds none waits aside or ends the order (awareness's
+    // NewRpgQuestWait.cpp); else nothing was left
+    if (WaitAside(data))
+        return true;
     // None in sight: to the aim (travel's walk), arrived or not (QS25a); only there the bot sits out the wait (QS7a;
     // the user, 2026-11-28). A node seen empty asks the planner at once (QT30); the order's dry end gives the choice
     // back to it where no plan answered or the wait it paid for brought nothing
@@ -757,32 +761,58 @@ bool NewRpgDoQuestAction::SeekTarget(NewRpgInfo::DoQuest& data, float maxYards, 
 
     float const range = std::min({maxYards, QUEST_SCAN_YARDS, sPlayerbotAIConfig.SightDistance});
     std::size_t candidates = 0;
-    // Questing-2 QS16a: of the valid ones, the nearest that awareness does not leave (Judge, asked nearest first)
+    // Questing-2 QS16a, awareness AW54 (AW.38): of the valid ones nearest first, one Judge does not ask about (Unasked:
+    // friendly, an idle critter) is taken as before when nothing nearer is asked; else awareness's pick over the asked
+    // ones nearer than it, at most PICK_CANDIDATES, one class and no wait. When the pick takes none, Judge on each
+    // keeps the left rows and the order's judgements, and the unasked one is taken
     std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;  // QS25a: once
     auto const valid = [this, &data, &nodes](Creature* creature) { return ValidTarget(data, creature, nodes.get()); };
-    auto const taken = [this, &data](Creature* creature)
+    std::vector<Creature*> asked;
+    Creature* unasked = nullptr;
+    auto const collect = [this, &asked, &unasked](Creature* creature)
     {
-        Planner::TargetJudgement const judged = Judge(data, creature);
-        return judged == Planner::TargetJudgement::Take || judged == Planner::TargetJudgement::Unasked;
+        if (bot->IsFriendlyTo(creature) || (creature->IsCritter() && !creature->IsInCombat()))
+        {
+            unasked = creature;
+            return true;
+        }
+        asked.push_back(creature);
+        return asked.size() >= AwarenessRules::PICK_CANDIDATES;
     };
-    Creature* nearest = SoughtTarget::Nearest(bot, entries, range, valid, taken, candidates);
-    if (!nearest)
+    SoughtTarget::Nearest(bot, entries, range, valid, collect, candidates);
+    Creature* target = nullptr;
+    if (!asked.empty())
+    {
+        std::vector<Awareness::TargetOffer> offers;
+        offers.reserve(asked.size());
+        for (Creature* creature : asked)
+            offers.push_back(Awareness::TargetOffer{creature->GetGUID().GetRawValue(), 0});
+        Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), offers.size(), false);
+        if (pick.answer.act == AwarenessRules::PickAct::Take)
+            target = asked[pick.answer.index];
+        else
+            for (Creature* creature : asked)
+                Judge(data, creature);
+    }
+    if (!target)
+        target = unasked;
+    if (!target)
         return false;
-    float const nearestYards = bot->GetDistance(nearest);
+    float const targetYards = bot->GetDistance(target);
 
-    data.targetGuid = nearest->GetGUID();
+    data.targetGuid = target->GetGUID();
     data.targetPos =
-        WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
+        WorldPosition(bot->GetMapId(), target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
     data.engagedMs = 0;
     data.ticking = false;
     data.traced = static_cast<uint8>(data.traced & ~TRACED_ATTACK);
     data.attackCalls = 0;
     data.attackedAt = 0;
-    bool const seen = bot->IsWithinLOSInMap(nearest);
+    bool const seen = bot->IsWithinLOSInMap(target);
     LOG_DEBUG("playerbots", "[New RPG] {} holds quest target {} ({} yd) for quest {} objective {}", bot->GetName(),
-              data.targetGuid.ToString(), nearestYards, data.questId, data.objectiveIdx);
-    Trace(bot, "hold", seen ? "los" : "no_los", nearestYards, data.questId,
-          {{"entry", static_cast<float>(nearest->GetEntry())}, {"candidates", static_cast<float>(candidates)}});
+              data.targetGuid.ToString(), targetYards, data.questId, data.objectiveIdx);
+    Trace(bot, "hold", seen ? "los" : "no_los", targetYards, data.questId,
+          {{"entry", static_cast<float>(target->GetEntry())}, {"candidates", static_cast<float>(candidates)}});
     return true;
 }
 

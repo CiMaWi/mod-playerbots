@@ -35,6 +35,8 @@ namespace Awareness
 constexpr std::size_t DEAD_KEPT = 32;
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
+// The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
+constexpr std::size_t NAMED_KEPT = 16;
 
 // The safe-point search's walkable tests, kept while the centre stays (AW7): the centre, the radius and per candidate
 // the result and the ground's height
@@ -148,6 +150,12 @@ struct Store
     float roseY = 0.0f;
     std::uint32_t row = 0;
     std::uint32_t died = 0;
+    // AW55: the last death's place outside a battleground (OnDeath), kept over the rise: the row's anchor and the
+    // careful stretch's (CareStretch). Reset by a new login only, never saved (AW.1: no memory of places)
+    bool deathPlaced = false;
+    std::uint32_t deathMap = 0;
+    float deathX = 0.0f;
+    float deathY = 0.0f;
     // AW7: created by the first FindSafePoint
     std::unique_ptr<WalkCache> walks;
     // AW8: the return from death under way
@@ -164,6 +172,38 @@ struct Store
     std::uint32_t selfRiseOrderedMs = 0;
     AwarenessRules::SelfRiseFacts selfRiseFacts;
     AwarenessRules::SelfRiseAct selfRiseAct = AwarenessRules::SelfRiseAct::Wait;
+    // AW54 (§3.9): the learned worth's sums, from the prior at each login (AW.40: a new store, no table)
+    AwarenessRules::Worth worth;
+    // The open fight as the worth reads it (OnFightOpen to OnFightClose): the enemies' strengths as each entered
+    // (thousandths), whether all were creatures, whether anyone stood beside the bot, its health at the start and the
+    // lowest an update saw
+    bool fightOpen = false;
+    std::uint32_t fightStrength = 0;
+    bool fightCreaturesOnly = true;
+    bool fightBeside = false;
+    float fightStartPct = 100.0f;
+    float fightLowestPct = 100.0f;
+    // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
+    // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
+    // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
+    // HoldOwner; the grind walks only to its own point, GrindWalks)
+    AwarenessRules::WaitClock waitClock;
+    std::uint32_t waitMapId = 0;
+    std::uint32_t waitInstanceId = 0;
+    bool waiting = false;
+    float waitX = 0.0f;
+    float waitY = 0.0f;
+    float waitZ = 0.0f;
+    bool waitRowed = false;
+    bool crowdedRowed = false;
+    std::uint32_t holdLook = 0;
+    std::uint32_t waitOwner = AwarenessRules::GRIND_WAIT;
+    // The last taken pick's target and the joiners `target` named for it; the fight that opens on that target marks
+    // them in its FightEnemy rows
+    std::uint64_t namedTarget = 0;
+    std::array<std::uint64_t, NAMED_KEPT> namedJoiners{};
+    std::uint8_t namedCount = 0;
+    bool fightNamed = false;
 };
 
 // What is around the bot now, both sides; rebuilt first when it is older than its age (AwarenessRules::IsFresh)
@@ -187,14 +227,65 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // `target` (AwarenessRules::JudgeTarget, INTERFACE.md §3.8): whether the bot takes the unit of this guid, on a picture
 // at most FRESH_IN_FIGHT_MS old with the engine's joiners on that same picture (JoinersIn: none for a player or a
 // pet). `joins` are slots of that picture, valid until the next Look. A unit not in the picture, or a bot that is not
-// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick
+// in the world, is left as unknown. The threads as JudgeSides; no row, no side effect; safe per candidate in one tick.
+// AW55: in the careful stretch after a death (CareStretch) the judgement is careful
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
+
+// AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch after a death now (AwarenessRules::InCareStretch
+// of the store's rise and last death's place, at the bot's place): `target`'s careful mode for the pick and the single
+// judgement alike. O(1): store fields and one distance; false without a store or out of the world
+bool CareStretch(PlayerbotAI* botAI);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
 // the centre's height, no water, a complete path at most WALK_DETOUR times the straight line plus WALK_DETOUR_YARDS),
 // its results kept while the centre stays; `from` is the bot's place. No row, no side effect
 AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius);
+
+// A candidate of a pick (AW54): the unit's guid and the caller's class for it (0 best)
+struct TargetOffer
+{
+    std::uint64_t guid = 0;
+    std::uint8_t tier = 0;
+};
+
+// A pick's live answer: the rules' (its `index` names the offer), whether the `wait` or `crowded` row is due (the
+// first of its kind since the wait's clock last changed), and the smallest fight judged with its reason (unknown when
+// none was known)
+struct TargetPick
+{
+    AwarenessRules::PickAnswer answer;
+    bool careful = false;  // AW55: judged in the careful stretch (CareStretch)
+    bool rowDue = false;
+    std::uint32_t smallest = 0;
+    AwarenessRules::TargetReason smallestReason = AwarenessRules::TargetReason::Unknown;
+};
+
+// `target`'s pick (AwarenessRules::PickTarget, INTERFACE.md §3.9 part 4) over the first PICK_CANDIDATES offers, judged
+// on one picture with the engine's joiners on it. `waits`: a `wait` at a clear point (FindSafePoint around where the
+// wait began, RISE_YARDS) under the store's clock; a caller that does not wait gets `take` or `crowded`, and its take
+// ends a wait the store holds (AW54d: the quest executor's seek is its take), else the clock stays as it is. A take
+// keeps its target's joiners for the FightEnemy rows. The threads as JudgeTarget; no row
+TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t count, bool waits);
+
+// The point of the wait the grind's last pick answered, while its clock runs on the bot's map (the grind's walk); a
+// hold's wait never (AwarenessRules::GrindWalks)
+bool WaitPoint(PlayerbotAI* botAI, Position& point);
+
+// AW54d (AW.42 (b), INTERFACE.md §3.9 part 4): the quest executor's hold off (AwarenessRules::HoldAnswer) on the
+// store's wait clock, the pick's. `left`: the order's latest look left a creature and none is held
+// (AwarenessRules::LeftInLatestLook); `look`: that look's ms stamp; `order`: the order's start stamp (the wait's
+// owner, AwarenessRules::HoldOwner). `wait`: `point` is the clear point within
+// RISE_YARDS of where the wait began, the bot walks there and looks on; `crowded` (the clock at TARGET_WAIT_SECONDS, or
+// no clear point): the order ends; `none`: the order goes on, a running wait ended. A look already answered gets its
+// point again while the clock is open, without a search. Rows `decision target wait|crowded order` (value: the
+// seconds the clock ran, ref the worth), once per clock and order (AwarenessRules::RowAfter: also on a clock the order
+// did not start); PerfMonitor row "awareness hold". The bot's map thread
+AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
+                                Position& point);
+
+// The bot's learned worth in hundredths (the `target` rows' ref); its start before the store exists
+std::uint32_t WorthHundredths(PlayerbotAI* botAI);
 
 // AW8: what this dead bot does next (AwarenessRules::NextOfDead): fills the facts once (own place and the search
 // around the corpse only within GHOST_LOOK_YARDS of it), asks the rule and keeps the step in the return's memo (its
@@ -337,7 +428,7 @@ bool HandleTermCommand(ChatHandler* handler, std::string_view rest);
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action);
 // The fight tally opened a fight (the core's enter edge): FightScene and a FightEnemy for each unit in the fight
 void OnFightOpen(PlayerbotAI* botAI);
-// The fight tally closed it (the leave edge): the note goes
+// The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
 // At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick
 void OnFightTick(PlayerbotAI* botAI);

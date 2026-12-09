@@ -79,7 +79,7 @@ inline Ground JudgeGround(CellFacts const& facts, std::uint8_t level, Condition 
         return Ground::Quiet;
     if (condition.sick)
         return Ground::Deadly;
-    std::uint32_t const bot = AwarenessRules::Strength(AwarenessRules::STRENGTH.player, 0, condition.healthPct);
+    std::uint32_t const bot = AwarenessRules::Strength(AwarenessRules::STRENGTH.otherPlayer, 0, condition.healthPct);
     for (std::size_t r = 0; r < RANK_COUNT; ++r)
         if (facts.count[r] &&
             AwarenessRules::Strength(AwarenessRules::STRENGTH.rank[r], facts.level[r] - level, 100.0f) > bot)
@@ -94,7 +94,7 @@ inline int TakenUpTo(std::size_t rank)
     static std::array<int, RANK_COUNT> const takenUpTo = []
     {
         std::array<int, RANK_COUNT> out{};
-        std::uint32_t const bot = AwarenessRules::Strength(AwarenessRules::STRENGTH.player, 0, 100.0f);
+        std::uint32_t const bot = AwarenessRules::Strength(AwarenessRules::STRENGTH.otherPlayer, 0, 100.0f);
         int const span = AwarenessRules::STRENGTH.levelSpan;
         for (std::size_t r = 0; r < RANK_COUNT; ++r)
         {
