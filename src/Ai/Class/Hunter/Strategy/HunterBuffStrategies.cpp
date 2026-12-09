@@ -11,11 +11,15 @@
 
 namespace
 {
-// The aspects are rows of the hunter tables in combat (INTERFACE 15.17, 15.25): a tab on its table keeps these
-// strategies' nodes for the non-combat engine only
+// The aspects are rows of the hunter tables in combat (INTERFACE 15.17, 15.25): every tab plays from its table and
+// keeps these strategies' nodes for the non-combat engine only
 bool TableHoldsCombatNodes(PlayerbotAI* botAI, BotState builtFor)
 {
-    return builtFor == BOT_STATE_COMBAT && AiFactory::GetPlayerSpecTab(botAI->GetBot()) == HUNTER_TAB_BEAST_MASTERY;
+    if (builtFor != BOT_STATE_COMBAT)
+        return false;
+
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == HUNTER_TAB_BEAST_MASTERY || tab == HUNTER_TAB_MARKSMANSHIP || tab == HUNTER_TAB_SURVIVAL;
 }
 }  // namespace
 

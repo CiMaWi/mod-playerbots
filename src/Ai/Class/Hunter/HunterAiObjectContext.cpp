@@ -11,11 +11,11 @@
 #include "HunterActions.h"
 #include "HunterBuffStrategies.h"
 #include "HunterTriggers.h"
-#include "MarksmanshipHunterStrategy.h"
+#include "MarksmanshipTable.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "SpecTableStrategy.h"
-#include "SurvivalHunterStrategy.h"
+#include "SurvivalTable.h"
 #include "TacticInterruptTrigger.h"
 
 class HunterStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -42,8 +42,11 @@ private:
     {
         return new SpecTableStrategy(botAI, hunter::BeastMasteryTable.View());
     }
-    static Strategy* marksmanship(PlayerbotAI* botAI) { return new MarksmanshipHunterStrategy(botAI); }
-    static Strategy* survival(PlayerbotAI* botAI) { return new SurvivalHunterStrategy(botAI); }
+    static Strategy* marksmanship(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, hunter::MarksmanshipTable.View());
+    }
+    static Strategy* survival(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, hunter::SurvivalTable.View()); }
     static Strategy* aoe(PlayerbotAI* botAI) { return new AoEHunterStrategy(botAI); }
 };
 

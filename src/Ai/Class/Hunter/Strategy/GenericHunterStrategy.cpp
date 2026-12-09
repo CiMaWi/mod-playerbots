@@ -11,11 +11,12 @@
 
 namespace
 {
-// A hunter tab that plays from its table (rows with these option strategies' names as option): the strategies stay
+// Every hunter tab plays from its table (rows with these option strategies' names as option): the strategies stay
 // on the engine, registered as before, and carry no nodes
 bool PlaysFromTable(PlayerbotAI* botAI)
 {
-    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == HUNTER_TAB_BEAST_MASTERY;
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == HUNTER_TAB_BEAST_MASTERY || tab == HUNTER_TAB_MARKSMANSHIP || tab == HUNTER_TAB_SURVIVAL;
 }
 }  // namespace
 
