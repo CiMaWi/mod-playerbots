@@ -471,10 +471,11 @@ inline std::vector<std::uint32_t> TakeCandidates(QuestIndex const& index, std::u
 }
 
 // WQ17b: every candidate quest the take rules allow the bot (Take::May with the game's answer, WQ41; no elite or group
-// quest: WQ.43 point 3) as a need at its givers on the map. A separate list from the log's Needs; a caller ranking both
-// concatenates them
-inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts, std::uint32_t mapId,
-                                   std::span<std::uint32_t const> candidates, Pricing const& pricing)
+// quest: WQ.43 point 3) as a need at its givers on the map (on every map when none: questing-3 QT2, the far lane). A
+// separate list from the log's Needs; a caller ranking both concatenates them
+inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts,
+                                   std::optional<std::uint32_t> mapId, std::span<std::uint32_t const> candidates,
+                                   Pricing const& pricing)
 {
     Take::Facts bot = facts;
     bot.eliteGroup = false;

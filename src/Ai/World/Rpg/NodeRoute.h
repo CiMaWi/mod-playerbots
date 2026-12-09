@@ -79,6 +79,9 @@ struct Ask
     // The stop under way (questing-3 QT36b; QT37: the planner job's, GoalRoute::Build), put after work at hand in the
     // tie's order (TieKey); node 0: none
     UnderWay underWay{};
+    // Questing-3 QT2 (QT.31, QT.32): a test input, as firstStops is: the far places Build gives a route of their own
+    // beside the near route; 0: none, the build of today (no wide search, the needs listed on the route's map only)
+    std::size_t farPlaces{0};
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -95,6 +98,9 @@ struct Plan
     // A search failed: at the first step the plan is empty, at a later one the route ends with the stops before it
     TravelRoute::Failure failure{TravelRoute::Failure::None};
     TieWord tie{TieWord::None};  // what the tie decided of the first stop (Build)
+    // Questing-3 QT2: the far places' routes (Ask::farPlaces), best first; each begins with its far stop, whose walk
+    // is the trip. Their searches are their own, not the plan's
+    std::vector<Plan> farRoutes;
 };
 
 // A candidate as the next stop: its worth per minute of the search's walk and its priced stay
@@ -182,6 +188,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.emptiedNodes = ask.emptiedNodes;
     offers.meter = ask.meter;
     offers.rough = ask.pricing.rough;
+    offers.everyMap = ask.farPlaces > 0;
     return offers;
 }
 
@@ -192,17 +199,22 @@ inline bool HandsIn(Offer const& offer, std::span<Need const> needs)
 }
 }  // namespace Detail
 
+// Questing-3 QT2 (QT.32): a node within the ask's bound on the route's map is near; another is far
+inline bool NearNode(Candidate const& candidate, Ask const& ask)
+{
+    return candidate.mapId == ask.mapId && candidate.seconds <= ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
+}
+
 // The choices for the next stop from one search's candidates: best worth per minute of walk and priced stay first,
-// ties by node id. None beyond the ask's bound, none the route used, none the bot's memory shuts (a dry node's field
-// work is left out by its offer: Offers::List)
+// ties by node id. None far (beyond the ask's bound or on another map: NearNode), none the route used, none the bot's
+// memory shuts (a dry node's field work is left out by its offer: Offers::List)
 inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask const& ask,
                                    std::span<std::uint32_t const> used = {})
 {
-    float const bound = ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
     std::vector<Choice> choices;
     for (Candidate const& candidate : candidates)
     {
-        if (!(candidate.seconds <= bound) || std::find(used.begin(), used.end(), candidate.node) != used.end() ||
+        if (!NearNode(candidate, ask) || std::find(used.begin(), used.end(), candidate.node) != used.end() ||
             std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
             continue;
         Offer const& offer = *candidate.offer;
@@ -494,7 +506,10 @@ struct Walk
 };
 
 // One build's searches. Its routes pass the same places (the bot's, a node two of them stop at) with the same bot and
-// bound, so a place asked before is read again. An answer is good until the next From
+// bound, so a place asked before is read again. An answer is good until the next From. Questing-3 QT2 (QT.31): with
+// the far lane the first search has no bound, the wide search that prices every node the bot can reach, on any map;
+// within the bound its seconds are those of the bounded search (TravelRoute::CostsFrom ends at the bound), so the
+// near steps that read it again see what they see today (Choices)
 class Searches
 {
 public:
@@ -502,6 +517,7 @@ public:
         : _search(search),
           _bound(ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE),
           _remember(ask.rememberSearches),
+          _wide(ask.farPlaces > 0),
           _meter(ask.meter)
     {
     }
@@ -518,7 +534,8 @@ public:
         {
             if (!_remember)
                 _seen.clear();
-            costs = &_seen.emplace_back(from, _search(from, _bound)).second;
+            costs = &_seen.emplace_back(from, _search(from, _wide ? TravelRoute::UNREACHED : _bound)).second;
+            _wide = false;
         }
         ++(read ? plan.remembered : plan.searches);
         if (_meter)
@@ -533,20 +550,26 @@ private:
     Search const& _search;
     float _bound;
     bool _remember;
+    bool _wide;  // the next search is the first, the wide one
     Meter* _meter;
     std::deque<std::pair<Place, TravelRoute::NodeCosts>> _seen;
 };
 
-// One step's look from where the route stands: its search, the offers it prices as the bot will find them, the choices
-inline std::vector<Choice> Look(Walk& walk, Searches& searches, Ask const& ask, TravelRoute::Failure& failure)
+// One step's look from where the route stands: its search, the offers it prices as the bot will find them, the
+// choices; `priced`, when asked, the candidates the choices came from (the far lane's, FarRoutes)
+inline std::vector<Choice> Look(Walk& walk, Searches& searches, Ask const& ask, TravelRoute::Failure& failure,
+                                std::vector<Candidate>* priced = nullptr)
 {
     TravelRoute::NodeCosts const& costs = searches.From(walk.from, walk.plan);
     failure = costs.failure;
     if (failure != TravelRoute::Failure::None)
         return {};
-    std::vector<Candidate> const candidates =
+    std::vector<Candidate> candidates =
         walk.offers.Priced(walk.log.needs, costs, walk.plan.minutes * QuestFields::SECONDS_PER_MINUTE);
-    return Choices(candidates, ask, walk.used);
+    std::vector<Choice> choices = Choices(candidates, ask, walk.used);
+    if (priced)
+        *priced = std::move(candidates);
+    return choices;
 }
 
 // The choice becomes the route's next stop: the log is advanced as the plan expects it, the offers of the needs it
@@ -589,6 +612,74 @@ inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Rout
         Take(walk, choices.front(), index, advance, ask);
     }
 }
+
+// Questing-3 QT2 (QT.31, QT.32): the far places of the first step's candidates and the route begun at each. A far
+// candidate is one Choices leaves out as far (NearNode) and would take otherwise: not shut, its ground not deadly (its
+// offer is the search's: Offers::Priced), worth something per minute of trip and stay. The far places are the best of
+// them by that value (ties by node id), each one not reached by an earlier far place's own search, so each lies in
+// another area. A far route is the trip there, the far stop (Take) and the route the bot would have on arrival: each
+// further stop its step's best choice on the far node's map within the bound, while the route is shorter than the
+// trip plus the horizon and its stops fewer than the limit (Extend). Its searches are its own (`searches`, bounded),
+// so the near routes' memo and counts stay today's
+inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, std::span<Candidate const> candidates,
+                                   Search const& search, QuestIndex const& index, Route::Ask const& advance,
+                                   Ask const& ask)
+{
+    std::vector<Plan> routes;
+    std::vector<Choice> farChoices;
+    for (Candidate const& candidate : candidates)
+    {
+        if (NearNode(candidate, ask) || std::binary_search(ask.shutNodes.begin(), ask.shutNodes.end(), candidate.node))
+            continue;
+        float const value =
+            Route::StopValue(candidate.offer->worth, candidate.seconds / QuestFields::SECONDS_PER_MINUTE,
+                             candidate.offer->pricedMinutes);
+        if (value > 0.0f)
+            farChoices.push_back({candidate, value});
+    }
+    if (farChoices.empty())
+        return routes;
+    std::sort(farChoices.begin(), farChoices.end(), ValueBefore);
+    // A print's meter lists every far candidate (Meter::farSeen), the far places marked taken
+    std::vector<ListedChoice>* const seen = ask.meter ? ask.meter->farSeen : nullptr;
+    if (seen)
+        for (Choice const& place : farChoices)
+            seen->push_back(ListedOf(place, base.log.needs, index, ask, false));
+    Ask farAsk = ask;
+    farAsk.farPlaces = 0;
+    Searches searches(search, farAsk);
+    float const bound = ask.boundMinutes * QuestFields::SECONDS_PER_MINUTE;
+    std::vector<bool> reached(graph.NodeCount(), false);
+    for (Choice const& place : farChoices)
+    {
+        if (routes.size() >= ask.farPlaces)
+            break;
+        if (place.candidate.index < reached.size() && reached[place.candidate.index])
+            continue;
+        float const trip = place.candidate.seconds / QuestFields::SECONDS_PER_MINUTE;
+        farAsk.mapId = place.candidate.mapId;
+        farAsk.x = place.candidate.x;
+        farAsk.y = place.candidate.y;
+        farAsk.z = place.candidate.z;
+        farAsk.horizonMinutes = trip + ask.horizonMinutes;
+        Walk walk = base;
+        walk.plan.searches = 0;
+        walk.plan.remembered = 0;
+        Take(walk, place, index, advance, farAsk);
+        // The far place's own search: what it reaches is no later far place
+        TravelRoute::NodeCosts const& costs = searches.From(walk.from, walk.plan);
+        for (std::size_t node = 0; node < costs.seconds.size() && node < reached.size(); ++node)
+            if (costs.seconds[node] <= bound)
+                reached[node] = true;
+        if (place.candidate.index < reached.size())
+            reached[place.candidate.index] = true;
+        Extend(walk, searches, index, advance, farAsk);
+        routes.push_back(std::move(walk.plan));
+        if (seen)
+            (*seen)[static_cast<std::size_t>(&place - farChoices.data())].taken = true;
+    }
+    return routes;
+}
 }  // namespace Detail
 
 // The route. Each step: one search from where the bot then is, the listed offers it prices, the choices by worth per
@@ -603,7 +694,10 @@ inline void Extend(Walk& walk, Searches& searches, QuestIndex const& index, Rout
 // stay has passed. The routes of one build read a search again for a place asked before (Detail::Searches). A failed
 // search at the first step gives an empty plan; at a later one its route ends with the stops found, whose walks their
 // own searches priced (QS24c), and the route taken names its own failure. No search function gives an empty plan. A
-// print's meter keeps the routes compared (Meter::compared)
+// print's meter keeps the routes compared (Meter::compared). Questing-3 QT2 (QT.31, QT.32): with Ask::farPlaces the
+// needs are listed on every map, the first search has no bound (Detail::Searches) and the plan carries, beside the
+// near route of today, the far places' routes (Detail::FarRoutes), built from the first step's candidates before the
+// near routes
 inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestIndex const& index,
                   std::span<Need const> needs, Ask const& ask, Search const& search)
 {
@@ -622,11 +716,13 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     std::vector<Detail::Walk> walks;
     Detail::Walk* taken = &base;
     TieWord tie = TieWord::None;
+    std::vector<Plan> farRoutes;
     if (ask.maxStops > 0 && ask.horizonMinutes > 0.0f)
     {
         TravelRoute::Failure failure = TravelRoute::Failure::None;
         // The first step's choices point into the base's offers, which no route begun from a copy changes
-        std::vector<Choice> choices = Detail::Look(base, searches, ask, failure);
+        std::vector<Candidate> priced;
+        std::vector<Choice> choices = Detail::Look(base, searches, ask, failure, ask.farPlaces ? &priced : nullptr);
         if (failure != TravelRoute::Failure::None)
         {
             Plan failed;
@@ -634,6 +730,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             failed.failure = failure;
             return failed;
         }
+        if (ask.farPlaces)
+            farRoutes = Detail::FarRoutes(graph, base, priced, search, index, advance, ask);
         if (!choices.empty())
         {
             Choice const* const atHand = AtHand(choices, base.log.needs, ask);
@@ -745,6 +843,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     }
     Plan plan = std::move(taken->plan);
     plan.tie = tie;
+    plan.farRoutes = std::move(farRoutes);
     if (ask.meter)
     {
         for (Route::Stop const& stop : plan.stops)

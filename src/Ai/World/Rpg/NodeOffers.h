@@ -116,6 +116,9 @@ struct Meter
     std::vector<ListedChoice>* choices{nullptr};
     // Asked by a print (questing-3 QT28): the whole routes compared for the first stop; null: none kept
     ComparedRoutes* compared{nullptr};
+    // Asked by a print (questing-3 QT2b): every far candidate of the far lane (NodeRoute::Detail::FarRoutes) by value,
+    // the far places marked taken; null: none listed
+    std::vector<ListedChoice>* farSeen{nullptr};
 
     void Start() { last = Clock::now(); }
 
@@ -142,6 +145,8 @@ struct OfferAsk
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: each offers what has respawned when the bot arrives
     Meter* meter{nullptr};                      // null: nothing is counted and no clock is read
     QuestFields::RoughFigures rough{};          // questing-3 QT33: the bench's test inputs (Pricing::rough)
+    // Questing-3 QT2 (QT.32): a need is listed at its nodes on every map, not only on the route's (the far lane)
+    bool everyMap{false};
 };
 
 // A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
@@ -521,6 +526,7 @@ struct Candidate
     float z{0.0f};
     float seconds{0.0f};          // the search's
     Offer const* offer{nullptr};  // kept by the Offers; good until its next List or Changed
+    std::uint32_t mapId{0};       // the node's
 };
 
 // The offers of one route, listed need-first. The needs are the route's log: List takes each need once, in the log's
@@ -538,8 +544,9 @@ public:
     {
     }
 
-    // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map, but
-    // field work not to a node the bot's memory holds dry (VisitAlone)
+    // Lists the needs not listed yet: each open need that is not wide adds itself to its nodes on the route's map (on
+    // every map for the far lane: OfferAsk::everyMap), but field work not to a node the bot's memory holds dry
+    // (VisitAlone)
     void List(std::span<Need const> needs)
     {
         for (std::uint32_t i = static_cast<std::uint32_t>(_needs.size()); i < needs.size(); ++i)
@@ -556,7 +563,8 @@ public:
                 for (std::uint32_t const id : found.nodes)
                 {
                     std::uint32_t const index = _graph->IndexOfId(id);
-                    if (index == TravelGraph::NO_NODE || _graph->GetNode(index).mapId != _ask.mapId ||
+                    if (index == TravelGraph::NO_NODE ||
+                        (!_ask.everyMap && _graph->GetNode(index).mapId != _ask.mapId) ||
                         (!VisitAlone(need.kind) && std::binary_search(_ask.dryNodes.begin(), _ask.dryNodes.end(), id)))
                         continue;
                     std::uint32_t const slot = SlotOf(id, index);
@@ -610,7 +618,8 @@ public:
             if (!(node.offer.worth > 0.0f) || DeadlyNode(node))
                 continue;
             TravelGraphNode const& at = _graph->GetNode(node.index);
-            candidates.push_back({node.id, node.index, at.x, at.y, at.z, costs.seconds[node.index], &node.offer});
+            candidates.push_back(
+                {node.id, node.index, at.x, at.y, at.z, costs.seconds[node.index], &node.offer, at.mapId});
         }
         std::sort(candidates.begin(), candidates.end(),
                   [](Candidate const& a, Candidate const& b) { return a.node < b.node; });
@@ -640,7 +649,7 @@ public:
         return gaps;
     }
 
-    // The needs listed at a node of the route's map, ascending
+    // The needs listed at a node (of the route's map; of any map with OfferAsk::everyMap), ascending
     std::vector<std::uint32_t> NeedsAt(std::uint32_t node) const
     {
         std::vector<std::uint32_t> needs;
@@ -669,7 +678,7 @@ private:
 
     struct Listed
     {
-        std::vector<std::uint32_t> slots;  // its nodes on the route's map, into _nodes
+        std::vector<std::uint32_t> slots;  // its listed nodes, into _nodes
         bool atPlaces{false};
         bool held{false};  // a node holds it, on any map
     };

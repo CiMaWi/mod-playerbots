@@ -36,7 +36,13 @@
 // over the error it may have (Switch below; repeatable); with a switch the round 4 marks are printed, not checked.
 // --tie sets the tie's margin (NodeRoute::Ask::tieMargin), a share of the best (0.1 for 10 %; 0: the larger figure by
 // any margin), at the first stop's choice and the whole routes' comparison; it counts as a switch. Without it the
-// route's own margin (NodeRoute::TIE_MARGIN, questing-3 QT34) holds
+// route's own margin (NodeRoute::TIE_MARGIN, questing-3 QT34) holds. questing-3 QT2b: --far N builds with N far places
+// (GoalRoute::Depth::farPlaces; not a switch, the near route is today's and round 4's marks are checked): each state's
+// near route is built once more without them and must be the same, stop by stop; --per-state's last column far lists
+// the far places as node:map:zone:zone_rank:trip:stops:worth:minutes:per_min joined by ';' ('-' for none), and the
+// print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
+// nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
+// QuestRecord::zoneOrSort) and how often its route is the best far route
 
 #include <algorithm>
 #include <array>
@@ -50,6 +56,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -107,6 +114,8 @@ constexpr std::uint32_t ROUND4_QUEST = 15;
 constexpr float GOLDSHIRE_X = -9465.0f;
 constexpr float GOLDSHIRE_Y = 62.0f;
 constexpr float GOLDSHIRE_YARDS = 300.0f;
+constexpr std::uint32_t NORTHREND_MAP = 571;  // questing-3 QT2b: its far places are counted by kind (sealed)
+constexpr std::size_t FAR_RANKS = 4;          // a far place's zone: the nearest far zone, 2nd or 3rd, later, none
 // questing-3 QT36b: the prototype's print; the verdicts say why the key kept the stop under way or not
 constexpr std::size_t UNDER_WAY_LAST_WORD = static_cast<std::size_t>(NodeRoute::TieWord::COUNT) - 1;
 enum class UnderWayVerdict : std::uint8_t
@@ -671,7 +680,18 @@ std::string Canon(Goals::RoutePlan const& plan)
     out << plan.worth << ' ' << plan.minutes << ' ' << plan.walkCalls << ' ' << plan.noWay << ' ' << plan.deadlyFields;
     for (QuestOrderNeed const& need : plan.unreached)
         out << " u(" << need.quest << ' ' << need.objective << ' ' << need.credits << ')';
+    for (Goals::RoutePlan const& far : plan.farRoutes)
+        out << "\nfar " << far.cutShort << '\n' << Canon(far);
     return out.str();
+}
+
+// questing-3 QT2b: the near route alone, as the bench without --far builds it: the far routes and the far takes no
+// node holds (unreached) are the far lane's
+std::string NearCanon(Goals::RoutePlan plan)
+{
+    plan.farRoutes.clear();
+    plan.unreached.clear();
+    return Canon(plan);
 }
 
 // The route's first stop: none, or its node
@@ -711,6 +731,61 @@ std::string PlanColumns(Goals::RoutePlan const& plan)
                    objective(order.expected[n].objective) + "/" + std::to_string(order.expected[n].credits);
     }
     return plan.orders.empty() ? out + "-" : out;
+}
+
+// questing-3 QT2b: a far candidate's map and zone (the zone of the quest with the most of its worth; 0 for a quest
+// sort or no quest known) and the zone's rank among the far zones by their nearest candidate's trip (1 the nearest;
+// 0 without a zone)
+struct FarZone
+{
+    std::uint32_t mapId{0};
+    std::int32_t zone{0};
+    std::size_t rank{0};
+};
+
+std::vector<FarZone> FarZones(TravelGraph const& graph, QuestIndex const& index,
+                              std::vector<NodeRoute::ListedChoice> const& seen)
+{
+    std::vector<FarZone> zones(seen.size());
+    std::map<std::pair<std::uint32_t, std::int32_t>, float> nearest;
+    for (std::size_t i = 0; i < seen.size(); ++i)
+    {
+        NodeRoute::ListedChoice const& choice = seen[i];
+        std::uint32_t const at = graph.IndexOfId(choice.node);
+        zones[i].mapId = at == TravelGraph::NO_NODE ? 0 : graph.GetNode(at).mapId;
+        auto const top = std::max_element(choice.quests.begin(), choice.quests.end(),
+                                          [](NodeRoute::QuestPart const& a, NodeRoute::QuestPart const& b)
+                                          { return a.worth < b.worth; });
+        if (top != choice.quests.end())
+            if (QuestRecord const* record = index.Find(top->quest))
+                zones[i].zone = std::max(record->zoneOrSort, 0);
+        if (!zones[i].zone)
+            continue;
+        auto const key = std::make_pair(zones[i].mapId, zones[i].zone);
+        auto const known = nearest.find(key);
+        if (known == nearest.end() || choice.walkMinutes < known->second)
+            nearest[key] = choice.walkMinutes;
+    }
+    std::vector<std::pair<float, std::pair<std::uint32_t, std::int32_t>>> order;
+    for (auto const& [key, trip] : nearest)
+        order.push_back({trip, key});
+    std::sort(order.begin(), order.end());
+    std::map<std::pair<std::uint32_t, std::int32_t>, std::size_t> rankOf;
+    for (std::size_t r = 0; r < order.size(); ++r)
+        rankOf[order[r].second] = r + 1;
+    for (FarZone& zone : zones)
+        if (zone.zone)
+            zone.rank = rankOf[{zone.mapId, zone.zone}];
+    return zones;
+}
+
+// The median and the 90th percentile of a list (0 for none)
+std::pair<float, float> MedianP90(std::vector<float> values)
+{
+    if (values.empty())
+        return {0.0f, 0.0f};
+    std::sort(values.begin(), values.end());
+    return {values[values.size() / 2], values[std::min(values.size() - 1, values.size() * 9 / 10)]};
 }
 
 struct Totals
@@ -827,6 +902,16 @@ struct Switches
         return true;
     }
 
+    // questing-3 QT2b: the far places asked (GoalRoute::Depth::farPlaces); no switch, the near route stays today's
+    bool Far(std::string const& value)
+    {
+        long const places = std::strtol(value.c_str(), nullptr, 10);
+        if (places < 1 || places > 9)
+            return false;
+        depth.farPlaces = static_cast<std::size_t>(places);
+        return true;
+    }
+
     // The fixture's spawns with a respawn time, scaled (at least a second); returns how many changed
     std::size_t Respawns(BenchFixture::Fixture& fixture) const
     {
@@ -884,6 +969,24 @@ struct Bench
     std::array<std::size_t, UNDER_WAY_VERDICTS> underWayCounts{};
     std::size_t underWayMarginZeroDiffer{0};  // the key at margin 0 changed the route
     std::size_t underWayNoOfferDiffer{0};     // a stop under way that is no candidate changed the route
+    // questing-3 QT2b: the far lane's figures (--far N), per far place in its order
+    struct FarPlace
+    {
+        std::vector<float> trips;
+        std::vector<float> rates;                    // its route's worth per minute
+        std::vector<float> farther;                  // its trip over the nearest far candidate's
+        std::array<std::size_t, FAR_RANKS> ranks{};  // its zone: the nearest far zone, 2nd or 3rd, later, none
+        std::size_t otherMap{0};
+        std::size_t northrend{0};
+        std::size_t best{0};  // its route the best far route by worth per minute
+    };
+    std::vector<FarPlace> farPlaces{};
+    std::vector<std::size_t> farCounts{};  // states by the far places they got
+    std::vector<float> farNearest{};       // per state with a far candidate: the nearest one's trip
+    std::vector<float> farZonesSeen{};     // per state with a far candidate: the far zones among the candidates
+    std::size_t farNearChecked{0};
+    std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
+    std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
 
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
@@ -982,10 +1085,12 @@ struct Bench
                 needsMicros = micros;
         };
         NodeRoute::ComparedRoutes compared;
+        std::vector<NodeRoute::ListedChoice> farSeen;
         for (int r = 0; r < repeats; ++r)
         {
             Meter meter;
             meter.compared = r ? nullptr : &compared;
+            meter.farSeen = r ? nullptr : &farSeen;
             needsMicros = 0;
             Timed const timed = Run(bot, needsTimer, &meter);
             Goals::RoutePlan const& plan = timed.plan;
@@ -1025,10 +1130,109 @@ struct Bench
                       static_cast<unsigned>(bot.level), bot.quests.size(), SIZES[state.size], stateMicros / repeats,
                       stateWorst);
         std::string const tie = NodeRoute::TIE_WORDS[std::min<std::size_t>(plainPlan.tie, UNDER_WAY_LAST_WORD)];
+        // questing-3 QT2b: the near route with the far lane is the one without, stop by stop
+        std::string farColumn = "-";
+        if (switches.depth.farPlaces)
+        {
+            GoalRoute::Depth nearDepth = switches.depth;
+            nearDepth.farPlaces = 0;
+            ++farNearChecked;
+            farNearDiffer += NearCanon(Run(bot, {}, nullptr, &nearDepth).plan) == NearCanon(plainPlan) ? 0 : 1;
+            farColumn = Far(bot, plainPlan, farSeen);
+        }
         perState.push_back(head + PlanColumns(plainPlan) + "\t" + ComparedColumns(compared) + "\t" + tie + "\t" +
                            (state.underWay.node ? UnderWayColumns(bot, state.underWay, plainPlan, plain)
-                                                : std::string("-\t-\t-\t-\t-\t-")));
+                                                : std::string("-\t-\t-\t-\t-\t-")) +
+                           "\t" + farColumn);
         Round4(bot, plainPlan);
+    }
+
+    // questing-3 QT2b: a state's far places counted and as the --per-state column far
+    std::string Far(Snapshot const& bot, Goals::RoutePlan const& plan, std::vector<NodeRoute::ListedChoice> const& seen)
+    {
+        std::size_t const asked = switches.depth.farPlaces;
+        farPlaces.resize(std::max(farPlaces.size(), asked));
+        farCounts.resize(std::max(farCounts.size(), asked + 1));
+        ++farCounts[std::min(plan.farRoutes.size(), asked)];
+        std::vector<FarZone> const zones = FarZones(graph, world.index, seen);
+        float nearest = 0.0f;
+        std::size_t ranked = 0;
+        for (std::size_t i = 0; i < seen.size(); ++i)
+        {
+            nearest = i ? std::min(nearest, seen[i].walkMinutes) : seen[i].walkMinutes;
+            ranked = std::max(ranked, zones[i].rank);
+        }
+        if (!seen.empty())
+        {
+            farNearest.push_back(nearest);
+            farZonesSeen.push_back(static_cast<float>(ranked));
+        }
+        std::string out;
+        float bestRate = -1.0f;
+        std::size_t bestAt = 0;
+        for (std::size_t k = 0; k < plan.farRoutes.size() && k < asked; ++k)
+        {
+            Goals::RoutePlan const& route = plan.farRoutes[k];
+            if (route.orders.empty())
+                continue;
+            QuestOrder const& stop = route.orders.front();
+            auto const at = std::find_if(seen.begin(), seen.end(), [&stop](NodeRoute::ListedChoice const& choice)
+                                         { return choice.taken && choice.node == stop.node; });
+            FarZone const zone =
+                at != seen.end() ? zones[static_cast<std::size_t>(at - seen.begin())] : FarZone{stop.mapId, 0, 0};
+            float const rate = RouteRate(route);
+            FarPlace& place = farPlaces[k];
+            place.trips.push_back(stop.walkMinutes);
+            place.rates.push_back(rate);
+            if (nearest > 0.0f)
+                place.farther.push_back(stop.walkMinutes / nearest);
+            ++place.ranks[zone.rank == 0 ? 3 : zone.rank == 1 ? 0 : zone.rank <= 3 ? 1 : 2];
+            place.otherMap += stop.mapId != bot.position.map ? 1 : 0;
+            place.northrend += stop.mapId == NORTHREND_MAP ? 1 : 0;
+            farPlaceNear += stop.mapId == bot.position.map && stop.walkMinutes <= switches.depth.boundMinutes ? 1 : 0;
+            if (rate > bestRate)
+            {
+                bestRate = rate;
+                bestAt = k;
+            }
+            char number[200];
+            std::snprintf(number, sizeof(number), "%s%u:%u:%d:%zu:%.2f:%zu:%.2f:%.2f:%.3f", out.empty() ? "" : ";",
+                          stop.node, stop.mapId, zone.zone, zone.rank, stop.walkMinutes, route.orders.size(),
+                          route.worth, route.minutes, rate);
+            out += number;
+        }
+        if (!out.empty())
+            ++farPlaces[bestAt].best;
+        return out.empty() ? "-" : out;
+    }
+
+    void PrintFar() const
+    {
+        if (!switches.depth.farPlaces)
+            return;
+        std::printf("far places asked %zu; states by far places got:", switches.depth.farPlaces);
+        for (std::size_t n = 0; n < farCounts.size(); ++n)
+            std::printf(" %zu: %zu", n, farCounts[n]);
+        auto const [nearMedian, nearP90] = MedianP90(farNearest);
+        auto const [zonesMedian, zonesP90] = MedianP90(farZonesSeen);
+        std::printf(
+            "\nfar candidates: in %zu states; the nearest one's trip median %.1f p90 %.1f min; far zones among "
+            "them median %.0f p90 %.0f\n",
+            farNearest.size(), nearMedian, nearP90, zonesMedian, zonesP90);
+        for (std::size_t k = 0; k < farPlaces.size(); ++k)
+        {
+            FarPlace const& place = farPlaces[k];
+            auto const [tripMedian, tripP90] = MedianP90(place.trips);
+            auto const [rateMedian, rateP90] = MedianP90(place.rates);
+            auto const [fartherMedian, fartherP90] = MedianP90(place.farther);
+            std::printf(
+                "far place %zu: %zu states; trip median %.1f p90 %.1f min (x%.2f p90 x%.2f the nearest far "
+                "candidate's); route worth per minute median %.2f p90 %.2f; zone the nearest far zone %zu, "
+                "2nd-3rd %zu, later %zu, none %zu; on another map %zu (Northrend %zu); best far route %zu\n",
+                k + 1, place.trips.size(), tripMedian, tripP90, fartherMedian, fartherP90, rateMedian, rateP90,
+                place.ranks[0], place.ranks[1], place.ranks[2], place.ranks[3], place.otherMap, place.northrend,
+                place.best);
+        }
     }
 
     // questing-3 QT36b: the state built again with the stop under way as the tie's key (QT.25): the first stop and its
@@ -1188,6 +1392,14 @@ struct Bench
                                                              ": the parts sum to the route's time within a tenth (" +
                                                              std::to_string(ratio) + ")");
         }
+        if (switches.depth.farPlaces)
+        {
+            Check(farNearChecked > 0 && farNearDiffer == 0,
+                  "far: the near route with the far lane is the one without, stop by stop (" +
+                      std::to_string(farNearDiffer) + " of " + std::to_string(farNearChecked) + " differ)");
+            Check(farPlaceNear == 0,
+                  "far: no far place lies within the bound on the bot's map (" + std::to_string(farPlaceNear) + " do)");
+        }
         Check(routesWithStops > 0, "some route has a stop");
         Check(routesWithFieldStops > 0, "some route has a field stop");
         if (round4Level4 && switches.names.empty())
@@ -1219,7 +1431,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1257,6 +1469,11 @@ int main(int argc, char** argv)
         else if (option == "--tie" && !switches.Tie(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: --tie wants a margin of at least 0 and below 1\n");
+            return 2;
+        }
+        else if (option == "--far" && !switches.Far(argv[i + 1]))
+        {
+            std::printf("quest-route-bench-selftest: --far wants 1 to 9 far places\n");
             return 2;
         }
     }
@@ -1361,7 +1578,8 @@ int main(int argc, char** argv)
     std::printf("switches:");
     for (std::string const& name : switches.names)
         std::printf(" %s", name.c_str());
-    std::printf("%s; spawn respawn times scaled %zu\n", switches.names.empty() ? " none" : "", respawnsScaled);
+    std::printf("%s; spawn respawn times scaled %zu; far places %zu\n", switches.names.empty() ? " none" : "",
+                respawnsScaled, switches.depth.farPlaces);
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     bench.switches = switches;
@@ -1370,13 +1588,14 @@ int main(int argc, char** argv)
     bench.Print();
     bench.PrintRound4();
     bench.PrintUnderWay();
+    bench.PrintFar();
     bench.Checks();
     if (!perStatePath.empty())
     {
         std::ofstream out(perStatePath, std::ios::binary);
         out << "bot\tlevel\theld\tsize\tus_mean\tus_worst\tstops\tworth\tminutes\troute_per_min\tfirst_per_min\tfirst_"
                "node\torders\tat_hand\tcompared\ttie\tunder_way\tuw_share\t"
-               "key_first\tkey_per_min\tkey_tie\tkey_verdict\n";
+               "key_first\tkey_per_min\tkey_tie\tkey_verdict\tfar\n";
         for (std::string const& line : bench.perState)
             out << line << '\n';
         Check(static_cast<bool>(out), "the per-state lines are written to " + perStatePath.string());
