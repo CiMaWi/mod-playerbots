@@ -15,7 +15,6 @@
 #include "PlayerbotAI.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
-#include "SpellAuras.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Value.h"
@@ -263,12 +262,11 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
         case spec::Atom::Combo:
             return combo->Get() >= term.number;
         case spec::Atom::Has:
-        {
+            // A stack count asks what HasAuraStackTrigger asks: a timed aura of the name with that many stacks, so a
+            // passive talent of the same name (Maelstrom Weapon) is passed over; without one any aura (INTERFACE §4)
             if (term.number <= 1)
                 return botAI->HasAura(termNames[t], bot);
-            Aura* const aura = botAI->GetAura(termNames[t], bot);
-            return aura && aura->GetStackAmount() >= term.number;
-        }
+            return botAI->GetAura(termNames[t], bot, false, true, static_cast<int>(term.number)) != nullptr;
         case spec::Atom::Lacks:
             return !botAI->HasAura(termNames[t], bot);
         case spec::Atom::TargetHas:
