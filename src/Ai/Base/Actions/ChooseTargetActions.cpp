@@ -101,6 +101,10 @@ bool DropTargetAction::Execute(Event /*event*/)
     }
     bot->AttackStop();
 
+    // A kill with no enemy left: the bot lets its last swing play out before it turns to the loot (QT39)
+    if (target && target->isDead())
+        botAI->HoldAfterKill(target->GetGUID());
+
     // if (Pet* pet = bot->GetPet())
     // {
     //     if (CreatureAI* creatureAI = ((Creature*)pet)->AI())

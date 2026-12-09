@@ -271,14 +271,14 @@ inline Situation Base(std::uint32_t level = 10)
     return situation;
 }
 
-// A circuit as PlanCircuit values it: XP + copper x the bot's need factor
+// A circuit as PlanCircuit values it: XP + copper x the band's exchange (CircuitWeightsFor; questing-3 QT.9)
 inline CircuitPlan Circuit(Snapshot const& bot, Situation const& situation, float xp, float copper, float minutes)
 {
     CircuitPlan plan;
     plan.ok = true;
     plan.start = bot.position;
     plan.returnTo = bot.position;
-    plan.value = xp + copper * Prepare(bot, situation).need.factor;
+    plan.value = xp + copper * CircuitWeightsFor(Prepare(bot, situation)).copper;
     plan.minutes = minutes;
     return plan;
 }
@@ -2472,6 +2472,30 @@ inline void Routes(std::vector<Check>& checks)
             option->expected == route.worth && option->minutes == route.minutes && option->crowd == 1.0f &&
             option->risk == 1.0f && option->place.x == route.orders.front().x,
         Summary(routed));
+    {
+        // Questing-3 QT8 (NR.4): a sick bot recover handed over takes a route built of safe hand-ins and takes
+        // (safeVisits) past the sick gate; a route with field work is dropped there (sick) and the bot rests
+        Snapshot sick = bot;
+        sick.sickMs = 60000;
+        sick.sickErrandOpen = true;
+        RoutePlan safe = route;
+        safe.safeVisits = true;
+        Situation sickSafe = questing;
+        sickSafe.sickSafeHere = true;
+        sickSafe.route = &safe;
+        Ranked const visits = Goals::Rank(sick, sickSafe);
+        Option const* visit = routeOf(visits);
+        Add(checks, "route: a sick bot's route of safe visits passes the sick gate, peaceful and in the safe area",
+            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::Rest), Summary(visits));
+        sickSafe.route = &route;
+        Ranked const field = Goals::Rank(sick, sickSafe);
+        bool const dropped = std::any_of(field.dropped.begin(), field.dropped.end(), [](Dropped const& one)
+                                         { return one.kind == GoalKind::Quest && one.reason == SICK_REASON; });
+        Add(checks,
+            "route: a sick bot's route built without the safe test is dropped (sick): it rests (mutant: "
+            "AddRoute marks every route)",
+            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::Rest, Summary(field));
+    }
     Add(checks,
         "route: with an order neither the circuit's option nor a delivery on the bot's map is offered (mutant: "
         "AddCircuit or AddDeliveries without the test)",
@@ -2522,12 +2546,12 @@ inline void Routes(std::vector<Check>& checks)
         ++builds;
         pricedCopper = context.weights.copper;
         RoutePlan made = SampleRoute(bot, 777.0f);
-        made.walkCalls = static_cast<std::uint32_t>(situation.closedCells.size());
+        made.walkCalls = static_cast<std::uint32_t>(situation.remembered.dry.size() + situation.remembered.shut.size());
         return made;
     };
     Situation job = Base();
     job.onCircuit = false;
-    job.closedCells = {7, 9};
+    job.remembered = {{7}, {9}, {}};
     GoalPlan const made = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     GoalPlan const again = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     std::uint32_t const builtTwice = builds;
@@ -2539,7 +2563,7 @@ inline void Routes(std::vector<Check>& checks)
     GoalPlan const heldPlan = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     Add(checks,
         "route: PlanGoals builds the route of a bot that is not held on the circuit, once, at the circuit's prices and "
-        "with the situation's closed cells, and the plan carries it",
+        "with the situation's remembered nodes, and the plan carries it",
         builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
             made.route.worth == 777.0f && made.route.orders.size() == 1 && madeOption && madeOption->expected == 777.0f,
         Summary(made.ranked));
@@ -2562,7 +2586,8 @@ inline void Routes(std::vector<Check>& checks)
             std::to_string(tally.differs) + ", beside " + std::to_string(tally.beside) + ", added " +
             std::to_string(tally.added) + (tally.first.empty() ? "" : "; first: " + tally.first));
 
-    // questing-2 QS5 (d): the route a poor bot is planned is priced with its need factor as the copper weight
+    // questing-3 QT26 (QT.9): the route of a poor bot and of a flush one weigh copper alike, at the band's exchange;
+    // the need factor stays with the options about money
     float routeCopper = 0.0f;
     RouteBuild const priceOnly =
         [&](Snapshot const& planned, CircuitContext const& context, Model const&, Situation const&)
@@ -2574,12 +2599,56 @@ inline void Routes(std::vector<Check>& checks)
     Situation poorJob = Base();
     poorJob.onCircuit = false;
     GoalPlan const poorPlan = Goals::PlanGoals(poor, CircuitContext{}, poorJob, priceOnly);
-    float const poorFactor = Prepare(poor, poorJob).need.factor;
+    float const poorCopper = routeCopper;
+    GoalPlan const flushPlan = Goals::PlanGoals(bot, CircuitContext{}, poorJob, priceOnly);
+    Model const poorModel = Prepare(poor, poorJob);
     float const flushFactor = Prepare(bot, poorJob).need.factor;
-    Add(checks, "route: a poor bot's route weighs copper by its need factor, above a flush bot's",
-        !poorPlan.route.orders.empty() && routeCopper == poorFactor && poorFactor > flushFactor,
-        "copper weight " + std::to_string(routeCopper) + ", need factor " + std::to_string(poorFactor) + " (flush " +
-            std::to_string(flushFactor) + ")");
+    Add(checks, "route: a poor and a flush bot's route weigh copper by the band's exchange, the same for both",
+        !poorPlan.route.orders.empty() && !flushPlan.route.orders.empty() && poorCopper == poorModel.need.exchange &&
+            routeCopper == poorCopper && poorModel.need.factor > flushFactor,
+        "copper weight " + std::to_string(poorCopper) + " and " + std::to_string(routeCopper) + ", need factor " +
+            std::to_string(poorModel.need.factor) + " (flush " + std::to_string(flushFactor) + ")");
+
+    // QT26's exit: a bot short of its reserve ranks a grind spot that earns money above the route of a quest that
+    // pays money, priced at the old copper weight (its need factor: before) and at the new one (the exchange: after).
+    // Short means a factor at or above the exchange, so the new weight does not raise the route's worth for it
+    QuestRecord paying;
+    paying.id = 1;
+    paying.level = 10;
+    paying.xpBase = 840;
+    paying.copperReward = 500;
+    auto const worthAt = [&](float copper)
+    {
+        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 1.0f, copper, 0,
+                           [](std::uint32_t) { return 0.0f; });
+    };
+    float const before = worthAt(poorModel.need.factor);
+    float const after = worthAt(CircuitWeightsFor(poorModel).copper);
+    constexpr std::uint32_t SHORT_SPOT = 31;
+    Situation spotJob = Base();
+    spotJob.onCircuit = false;
+    spotJob.spots = {Spot(SHORT_SPOT, 60.0f, 150.0f)};
+    RoutePlan const beforeRoute = SampleRoute(poor, before);
+    RoutePlan const afterRoute = SampleRoute(poor, after);
+    spotJob.route = &beforeRoute;
+    Ranked const beforeRanked = Goals::Rank(poor, spotJob);
+    spotJob.route = &afterRoute;
+    Ranked const afterRanked = Goals::Rank(poor, spotJob);
+    auto const spotAboveRoute = [&](Ranked const& ranked)
+    {
+        std::size_t const spot =
+            std::min(RankOf(ranked, GoalKind::Grind, SHORT_SPOT), RankOf(ranked, GoalKind::Money, SHORT_SPOT));
+        auto const route = std::find_if(ranked.options.begin(), ranked.options.end(), IsRoute);
+        return route != ranked.options.end() &&
+               spot < static_cast<std::size_t>(std::distance(ranked.options.begin(), route));
+    };
+    Add(checks,
+        "route: a bot short of its reserve ranks a money spot above a money quest's route, at the need factor's price "
+        "(before) and at the exchange's (after), and the route's worth does not rise for it",
+        poorModel.need.shortOfReserve && spotAboveRoute(beforeRanked) && spotAboveRoute(afterRanked) &&
+            after <= before && after > 0.0f,
+        "worth before " + std::to_string(before) + ", after " + std::to_string(after) +
+            "; before: " + Summary(beforeRanked) + "; after: " + Summary(afterRanked));
 }
 
 // A test bot held from quests (TestConstraints noquest, Situation::questsHeld) is offered no quest goal: the circuit

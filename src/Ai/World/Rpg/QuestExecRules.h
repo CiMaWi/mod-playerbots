@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "QuestIndex.h"
@@ -25,6 +27,36 @@ namespace Planner
 {
 namespace QuestExec
 {
+// A quest giver the bot skipped (given up on, stand point not carried) is offered again after this (questing-3 QT11)
+constexpr std::uint32_t GIVER_SKIP_MS = 5 * 60 * 1000;
+
+// Whether the giver is still skipped (skips: giver -> when it was skipped); an entry whose time ran out is dropped
+template <class Skips, class Id>
+bool GiverSkipped(Skips& skips, Id const& giver, std::uint32_t nowMs)
+{
+    auto const entry = skips.find(giver);
+    if (entry == skips.end())
+        return false;
+    if (nowMs - entry->second < GIVER_SKIP_MS)
+        return true;
+    skips.erase(entry);
+    return false;
+}
+
+// Takes into best (giver, yards) the nearest of the list's givers that offers something, over what best already holds
+// (questing-3 QT11). yardsTo answers none for a giver out of the question; offers, the dear check, is asked right after
+// it and only for a giver nearer than the best so far
+template <class Id, class Givers, class YardsTo, class Offers>
+void TakeNearer(Givers const& givers, std::optional<std::pair<Id, float>>& best, YardsTo yardsTo, Offers offers)
+{
+    for (Id const& giver : givers)
+    {
+        std::optional<float> const yards = yardsTo(giver);
+        if (yards && (!best || *yards < best->second) && offers(giver))
+            best.emplace(giver, *yards);
+    }
+}
+
 // The work an objective asks for, as the capability table names it
 enum class Work : std::uint8_t
 {
@@ -562,22 +594,43 @@ inline Pause Pursue(std::uint32_t& engagedMs, bool& ticking, bool inCombat, std:
 inline bool PursuitOver(std::uint32_t engagedMs) { return engagedMs >= PURSUIT_MS; }
 
 // One tick of a walk toward a held target or a place, `yards` from its end; `nearest` < 0 before its first tick.
-// A gain restarts its watch; after a pause the walk is measured from where the bot stands (the pause moved it), its
-// time held. True: the walk is given up (the target passed over, the place tried), before travel's give-up would end
-// the order
-inline bool WalkStalled(float& nearest, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs, float yards)
+// A gain restarts its watch. A tick after a pause (travel carries the walk, or a fight moved the bot) first counts a
+// gain over `best`, the nearest any gain has reached, so pacing between two points is none; then the walk is measured
+// from where the bot stands. True: the walk is given up (the target passed over, the place tried), before travel's
+// give-up would end the order
+inline bool WalkStalled(float& nearest, float& best, std::uint32_t& stalledMs, bool first, std::uint32_t sinceLastMs,
+                        float yards)
 {
-    if (!first && sinceLastMs > CLOCK_GAP_MS)
-        nearest = -1.0f;
+    bool const pause = !first && sinceLastMs > CLOCK_GAP_MS;
     stalledMs += Counted(first, sinceLastMs);
     if (nearest < 0.0f)
-        nearest = yards;
-    else if (yards + WALK_GAIN_YARDS < nearest)
+        nearest = best = yards;
+    else if (yards + WALK_GAIN_YARDS < (pause ? best : nearest))
     {
         nearest = yards;
+        best = std::min(best, yards);
         stalledMs = 0;
     }
+    else if (pause)
+        nearest = yards;
     return stalledMs >= WALK_STALL_MS;
+}
+
+// A quest's choice reward the item usage admits: its index among the choices, its score for the bot (which can be 0
+// or less) and what a vendor pays for it
+struct RewardChoice
+{
+    std::uint32_t index{0};
+    float score{0.0f};
+    std::uint32_t price{0};
+};
+
+// The reward to take: the highest score, among equal ones the highest price, then the first; 0 with none admitted
+inline std::uint32_t PickReward(std::vector<RewardChoice> const& choices)
+{
+    auto const best = std::max_element(choices.begin(), choices.end(), [](RewardChoice const& a, RewardChoice const& b)
+                                       { return a.score != b.score ? a.score < b.score : a.price < b.price; });
+    return best == choices.end() ? 0 : best->index;
 }
 
 // The targets passed over last, a ring of PASSED_TARGETS (an empty id is none)

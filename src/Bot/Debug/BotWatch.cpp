@@ -129,6 +129,21 @@ struct QuestProgress
 // Per watched bot (its guid counter), each compared only with itself; world thread only
 std::unordered_map<uint32, std::unordered_map<uint32, QuestProgress>> progress;
 
+// What rose at a tick, for the watchers' clients
+struct QuestRise
+{
+    enum class Kind : uint8
+    {
+        Target,  // a creature or object objective
+        Item,
+        Complete
+    };
+    Kind kind;
+    uint32 quest;
+    uint8 index;
+    uint16 count;
+};
+
 // The slots mirrored outside the bags' contents: equipment and the four bags, the backpack, keys and currencies
 struct SlotRange
 {
@@ -301,6 +316,21 @@ void MirrorQuests(Player* watcher, Player* bot)
             watcher->SetRewardedQuest(quest);
 }
 
+// The bot's kind of power bar, and its share of health and of that power. The watcher's class may have no pool of that
+// kind, so the bot's maximum goes with its value. Its own regeneration moves both until the next tick
+void MirrorVitals(Player* watcher, Player* bot)
+{
+    // A dead bot's watcher shows 1 health, never 0
+    uint64 const share = uint64(watcher->GetMaxHealth()) * bot->GetHealth() / std::max(1u, bot->GetMaxHealth());
+    watcher->SetHealth(bot->IsAlive() ? std::max(1u, uint32(share)) : 1u);
+
+    Powers const power = bot->getPowerType();
+    if (watcher->getPowerType() != power)
+        watcher->setPowerType(power);
+    watcher->SetMaxPower(power, bot->GetMaxPower(power));
+    watcher->SetPower(power, bot->GetPower(power));
+}
+
 void Mirror(Player* watcher, Player* bot)
 {
     if (watcher->GetLevel() != bot->GetLevel())
@@ -309,6 +339,8 @@ void Mirror(Player* watcher, Player* bot)
     watcher->SetMoney(bot->GetMoney());
     MirrorItems(watcher, bot);
     MirrorQuests(watcher, bot);
+    // After the level and the items, which both recompute the watcher's maxima
+    MirrorVitals(watcher, bot);
 }
 
 // A game master no one sees or attacks, flying; set again whenever a login dropped it. Not undone: a relog of a
@@ -477,16 +509,21 @@ std::string StateOf(Player* watcher, Player* bot)
     bool const sameMap = watcher->GetMap() == bot->GetMap();
     return Acore::StringFormat(
         " (level {} of {}, view {}, {}, items {} differing {}, quests {} of {}, credit {} of {}, money {} of {}, "
-        "lines {})",
+        "health {}/{} of {}/{}, power {} {}/{} of {} {}/{}, lines {})",
         watcher->GetLevel(), bot->GetLevel(), watcher->GetGuidValue(PLAYER_FARSIGHT) == bot->GetGUID() ? "yes" : "no",
         sameMap ? Acore::StringFormat("{:.0f} yd", watcher->GetDistance(bot)) : std::string("another map"), items,
-        differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), linesSent);
+        differing, shown, held, credit, botCredit, watcher->GetMoney(), bot->GetMoney(), watcher->GetHealth(),
+        watcher->GetMaxHealth(), bot->GetHealth(), bot->GetMaxHealth(), uint32(watcher->getPowerType()),
+        watcher->GetPower(watcher->getPowerType()), watcher->GetMaxPower(watcher->getPowerType()),
+        uint32(bot->getPowerType()), bot->GetPower(bot->getPowerType()), bot->GetMaxPower(bot->getPowerType()),
+        linesSent);
 }
 
 // One line per objective of a held quest that rose since the last tick, and one when the quest is complete. The mirror
-// writes the quest log's fields, which says nothing in the client: the server's progress notices go to the bot only.
-// A quest seen for the first time is only noted. Also a "[Watch]" line in Playerbots.log
-void ProgressLines(Player* bot, std::vector<std::string>& lines)
+// writes the quest log's fields, which says nothing in the client: the server's progress notices go to the bot only,
+// so the rises are also returned for SendRises. A quest seen for the first time is only noted. Also a "[Watch]" line
+// in Playerbots.log
+void ProgressLines(Player* bot, std::vector<std::string>& lines, std::vector<QuestRise>& rises)
 {
     std::unordered_map<uint32, QuestProgress>& last = progress[bot->GetGUID().GetCounter()];
     std::unordered_map<uint32, QuestProgress> now;
@@ -530,6 +567,7 @@ void ProgressLines(Player* bot, std::vector<std::string>& lines)
                 name = object ? object->name : "object";
             }
             say(Acore::StringFormat("{} {}/{}", name, mine.targets[i], need));
+            rises.push_back({QuestRise::Kind::Target, id, i, uint16(mine.targets[i])});
         }
 
         for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
@@ -542,14 +580,46 @@ void ProgressLines(Player* bot, std::vector<std::string>& lines)
             mine.items[i] = std::min(bot->GetItemCount(item), need);
             ItemTemplate const* const proto = sObjectMgr->GetItemTemplate(item);
             if (before && mine.items[i] > before->items[i] && proto)
+            {
                 say(Acore::StringFormat("{} {}/{}", proto->Name1, mine.items[i], need));
+                rises.push_back({QuestRise::Kind::Item, id, i, uint16(mine.items[i])});
+            }
         }
 
         mine.complete = (bot->GetQuestSlotState(slot) & QUEST_STATE_COMPLETE) != 0;
         if (before && mine.complete && !before->complete)
+        {
             say("complete");
+            rises.push_back({QuestRise::Kind::Complete, id, 0, 0});
+        }
     }
     last.swap(now);
+}
+
+// The notices the game sends its own player at a credit, so the watcher's client counts the quest on its tracker. Only
+// for quests the mirror put into the watcher's log: call after Mirror
+void SendRises(Player* watcher, std::vector<QuestRise> const& rises)
+{
+    for (QuestRise const& rise : rises)
+    {
+        Quest const* const quest = sObjectMgr->GetQuestTemplate(rise.quest);
+        if (!quest || watcher->FindQuestSlot(rise.quest) >= MAX_QUEST_LOG_SIZE)
+            continue;
+
+        switch (rise.kind)
+        {
+            case QuestRise::Kind::Target:
+                // The last argument is added to the watcher's own counter, which the mirror has set already: 0
+                watcher->SendQuestUpdateAddCreatureOrGo(quest, ObjectGuid::Empty, rise.index, rise.count, 0);
+                break;
+            case QuestRise::Kind::Item:
+                watcher->SendQuestUpdateAddItem(quest, rise.index, rise.count);
+                break;
+            case QuestRise::Kind::Complete:
+                watcher->SendQuestComplete(rise.quest);
+                break;
+        }
+    }
 }
 
 // The idle line: a watched bot that stands (alive, out of combat, no move, no cast, no flight) for IDLE_FIRST_S says
@@ -915,12 +985,13 @@ void BotWatch::Update(uint32 diff)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
 
     std::unordered_map<uint32, std::vector<std::string>> lines = TakeThoughts();
+    std::unordered_map<uint32, std::vector<QuestRise>> rises;
     for (uint32 const key : bots)
     {
         Player* bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(key));
         if (bot && bot->IsInWorld() && !bot->IsBeingTeleported())
         {
-            ProgressLines(bot, lines[key]);
+            ProgressLines(bot, lines[key], rises[key]);
             IdleLine(bot, lines[key]);
         }
     }
@@ -934,6 +1005,9 @@ void BotWatch::Update(uint32 diff)
         {
             Follow(watcher, bot);
             Mirror(watcher, bot);
+            auto const rose = rises.find(guid.GetCounter());
+            if (rose != rises.end())
+                SendRises(watcher, rose->second);
         }
 
         auto const said = lines.find(guid.GetCounter());

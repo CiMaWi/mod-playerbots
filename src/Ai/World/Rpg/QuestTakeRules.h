@@ -196,6 +196,12 @@ inline float RewardShare(QuestRecord const& quest, std::uint8_t level)
 // the bot's hub
 constexpr float CHAIN_SHARE = 0.25f;
 
+// questing-3 QT.13: what a quest's money and its reward item's upgrade add at most, as shares of the quest's base (its
+// XP at the bot's level, without the class quest's bonus) by its colour. The item at most doubles a quest, money lifts
+// it by a quarter at most: nothing about a single quest sways the choice by more than about a factor of 2 (QT.9)
+constexpr float MONEY_CAP_SHARE = 0.25f;
+constexpr float ITEM_CAP_SHARE = 1.0f;
+
 // The quest a quest's reward opens: the one offered right after it, else the one that needs it; nullptr: none known
 inline QuestRecord const* FollowUpOf(QuestIndex const& index, QuestRecord const& quest)
 {
@@ -235,34 +241,71 @@ inline std::uint32_t UpgradeOf(std::span<std::pair<std::uint32_t, std::uint32_t>
 // A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth) and the circuit (Circuit's
 // Value): its XP and money as RewardShare counts them, the class quest's bonus (bonusOf(id): its XP) by its colour,
 // weighted; plus CHAIN_SHARE of its follow-up's when the bot (race, cls) may work it (Follows). No index: no follow-up.
-// QS5 (d): plus its reward item's upgrade (upgradeCopper, GearWorth::Worth's copper: what the bot earns more while it
-// wears the item) at the copper weight and by the quest's colour, without the level factor: a higher quest's item is
-// better and lasts longer, so it is the one term that may lift an orange quest above a green one (the user, QS.6).
-// The item adds at most (1 - SIDE_COLOUR_SHARE) of the quest's full worth (its own as a yellow quest, without the
-// item and the follow-up): an upgrade lifts a green or orange quest at most to a yellow quest of its size, never
-// above it, and a yellow quest to at most 2 - SIDE_COLOUR_SHARE times its own (yellow stays the most valuable, QS.6)
+// questing-3 QT.9: the copper weight is the level band's fixed exchange (Goals::CircuitWeightsFor), never the bot's
+// need, so the worth does not depend on what the bot owns. A quest's money (its follow-up's too, against the
+// follow-up's own base) adds at most MONEY_CAP_SHARE of its base. QS5 (d): plus its reward item's upgrade
+// (upgradeCopper, GearWorth::Worth's copper: what the bot earns more while it wears the item) at the copper weight and
+// by the quest's colour, without the level factor: a higher quest's item is better and lasts longer, so it is the one
+// term that may lift an orange quest above a green one (the user, QS.6). QT.13: the item adds at most ITEM_CAP_SHARE
+// of the base by the quest's colour, so an upgrade at most doubles a quest and an orange quest with one reaches
+// 2 x SIDE_COLOUR_SHARE of a yellow quest of its size. The base is the game's XP only: a quest without XP gains
+// nothing from its money or item.
+// The worth is the sum of its parts (WorthParts): the one formula, which the route's print lists by term
+struct WorthParts
+{
+    float xp{0.0f};           // its XP and the class quest's bonus as a yellow quest, weighted
+    float money{0.0f};        // its money as a yellow quest, weighted and bounded
+    float colourShare{0.0f};  // ColourShare: the share of xp and money its colour gives
+    float followUp{0.0f};     // CHAIN_SHARE of the follow-up's own worth
+    float item{0.0f};         // the reward item's upgrade, bounded
+
+    float Sum() const { return colourShare * (xp + money) + followUp + item; }
+};
+
+// questing-3 QT33: moneyCap, itemCap and colourAlone are the bench's test inputs (QuestFields::RoughFigures); with
+// colourAlone every quest with XP has the base of a standard-size quest at the bot's level (LevelXp), whatever its
+// own XP and level
+template <typename BonusOf>
+WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race,
+                   std::uint8_t cls, float xpWeight, float copperWeight, std::uint32_t upgradeCopper,
+                   BonusOf const& bonusOf, float moneyCap = MONEY_CAP_SHARE, float itemCap = ITEM_CAP_SHARE,
+                   bool colourAlone = false)
+{
+    // its base (the game's XP), class bonus and money at the bot's level, as a yellow quest; ColourShare takes the
+    // colour's share. The money is bounded by the quest's own base
+    auto const baseOf = [&](QuestRecord const& record)
+    {
+        if (colourAlone)
+            return record.xpBase ? LevelXp(level) * xpWeight : 0.0f;
+        return static_cast<float>(record.xpBase) * LevelFactor(record, level) * xpWeight;
+    };
+    auto const xpOf = [&](QuestRecord const& record) { return baseOf(record) + bonusOf(record.id) * xpWeight; };
+    auto const moneyOf = [&](QuestRecord const& record)
+    {
+        float const money =
+            static_cast<float>(std::max(record.copperReward, 0)) * LevelFactor(record, level) * copperWeight;
+        return std::min(money, moneyCap * baseOf(record));
+    };
+    WorthParts parts;
+    parts.xp = xpOf(quest);
+    parts.money = moneyOf(quest);
+    parts.colourShare = ColourShare(ColourOf(quest, level));
+    QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
+    if (next && Follows(*next, race, cls))
+        parts.followUp = CHAIN_SHARE * (ColourShare(ColourOf(*next, level)) * (xpOf(*next) + moneyOf(*next)));
+    if (upgradeCopper)
+    {
+        float const item = static_cast<float>(upgradeCopper) * parts.colourShare * copperWeight;
+        parts.item = std::min(item, itemCap * parts.colourShare * baseOf(quest));
+    }
+    return parts;
+}
+
 template <typename BonusOf>
 float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race, std::uint8_t cls,
             float xpWeight, float copperWeight, std::uint32_t upgradeCopper, BonusOf const& bonusOf)
 {
-    // its XP, class bonus and money at the bot's level, as a yellow quest; ColourShare takes the colour's share
-    auto const full = [&](QuestRecord const& record)
-    {
-        float const size = LevelFactor(record, level);
-        return (static_cast<float>(record.xpBase) * size + bonusOf(record.id)) * xpWeight +
-               static_cast<float>(std::max(record.copperReward, 0)) * size * copperWeight;
-    };
-    auto const own = [&](QuestRecord const& record) { return ColourShare(ColourOf(record, level)) * full(record); };
-    float worth = own(quest);
-    QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
-    if (next && Follows(*next, race, cls))
-        worth += CHAIN_SHARE * own(*next);
-    if (upgradeCopper)
-    {
-        float const item = static_cast<float>(upgradeCopper) * ColourShare(ColourOf(quest, level)) * copperWeight;
-        worth += std::min(item, (1.0f - SIDE_COLOUR_SHARE) * full(quest));
-    }
-    return worth;
+    return PartsOf(index, quest, level, race, cls, xpWeight, copperWeight, upgradeCopper, bonusOf).Sum();
 }
 
 // The plan's own rules, without the game's answer: the circuit asks these alone of a quest its own turn-ins unlock,

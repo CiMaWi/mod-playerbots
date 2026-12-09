@@ -715,6 +715,8 @@ public:
     // action the engine ran in this pass
     void Notify(uint32 kinds) { events.fetch_or(kinds, std::memory_order_relaxed); }
     void NoteExecuted(Action* action) { chainRan = action; }
+    // After the kill of `killed` with no enemy left: the bot's next check waits BotEvents::KILL_HOLD_MS (QT39)
+    void HoldAfterKill(ObjectGuid killed);
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -886,6 +888,9 @@ protected:
     bool wasMoving = false;
     bool wasCasting = false;
     ObjectGuid lastVictim;
+    // The hold after a kill (HoldAfterKill) while it goes on, and when it began
+    bool killHold = false;
+    uint32 killHoldAtMs = 0;
     uint32 wokenBy = 0;
     uint32 lastWokenBy = 0;
     BotEvents::Cause sleepCause = BotEvents::Cause::Fallback;

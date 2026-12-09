@@ -53,6 +53,8 @@ struct Order
     std::string status;
     std::uint32_t entry{0};
     bool flush{false};
+    std::uint32_t rememberNode{0};
+    std::string remember;
 };
 
 enum class Status
@@ -656,6 +658,17 @@ void TestMerge()
     bits.Post(Aboard(20808));
     bits.Update();
     Check(bits.set == (HEARTH | NOFIGHT) && bits.aboard == 20808, "merge: constraints and aboard in one take");
+    // Questing-3 QT25b: `route remember` after a release in one take; the order applies it after the release
+    ModelBot remembering;
+    remembering.Post(Off(HOLD));
+    Order memory;
+    memory.rememberNode = 11990;
+    memory.remember = "dry";
+    remembering.Post(std::move(memory));
+    remembering.Post(On(NOFIGHT));
+    Check(remembering.pending->off == HOLD && remembering.pending->rememberNode == 11990 &&
+              remembering.pending->remember == "dry" && remembering.pending->on == NOFIGHT,
+          "merge: a release, a memory and a later constraint stay one order");
 }
 
 void TestTakeAtNextUpdate()

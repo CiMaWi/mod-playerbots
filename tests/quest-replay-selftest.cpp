@@ -8,7 +8,7 @@
 // (NodeRoute.h: NodeRoute::Build) have sent the user of the Westfall fixture
 // (tests/fixtures/quest-replay/westfall-3301, WQ15)? For every moment of the fixture it builds the needs from the log
 // as it stood and the route from the user's position, and prints its stops beside where the user went next, for stays
-// of 2, 5 and 10 minutes and for the route without its rate test (StopRule::HorizonOnly). Prints only: no share is a
+// of 2, 5 and 10 minutes (the slice a stop is offered for and bound by). Prints only: no share is a
 // pass mark (WQ.34, WQ.42). It fails on an unreadable fixture, a moment not processed or an internal sanity check.
 // Nothing here reads the census.
 //
@@ -483,8 +483,8 @@ bool MakeRouteWorld(Fixture const& f, RouteWorld& rw)
     build.build = "westfall-3301";
     build.graphNodes = static_cast<std::uint32_t>(rw.graph.NodeCount());
     rw.targets.emplace(NodeTargets::Build(build, rows, spawns));
-    std::string const refused = rw.targets->Refusal(
-        rw.graph.NodeCount(), [&rw](std::uint32_t id) { return rw.graph.IndexOfId(id) != TravelGraph::NO_NODE; });
+    std::string const refused = rw.targets->Refusal(rw.graph.NodeCount(), rw.graph.RoundName(), [&rw](std::uint32_t id)
+                                                    { return rw.graph.IndexOfId(id) != TravelGraph::NO_NODE; });
     if (!refused.empty())
     {
         Fail("the node targets are refused: " + refused);
@@ -598,12 +598,12 @@ NodeRoute::Ask AskAt(Moment const& m, RouteWorld const& rw, float stayMinutes)
     return ask;
 }
 
-// Sanity: one search a step at most, no node twice, no walk beyond the bound
+// Sanity: no more steps than the first and the whole routes' own, no node twice, no walk beyond the bound
 void CheckPlan(NodeRoute::Plan const& plan, NodeRoute::Ask const& ask, int moment, char const* which)
 {
     std::string const at = std::string(which) + ", moment " + std::to_string(moment);
-    if (plan.searches > plan.stops.size() + 1)
-        Fail("more searches than steps, " + at);
+    if (plan.searches + plan.remembered > 1 + Route::FIRST_STOPS * ask.maxStops)
+        Fail("more steps than the routes have, " + at);
     std::set<std::uint32_t> nodes;
     for (Route::Stop const& stop : plan.stops)
     {
@@ -617,20 +617,17 @@ void CheckPlan(NodeRoute::Plan const& plan, NodeRoute::Ask const& ask, int momen
 enum class RouteEnd
 {
     Empty,
-    Rule,
     Horizon,
     Stops,
     NoneLeft,
     Count
 };
-constexpr char const* ROUTE_END_NAMES[] = {"no route", "the rule", "the horizon", "the stop count", "none left"};
+constexpr char const* ROUTE_END_NAMES[] = {"no route", "the horizon", "the stop count", "none left"};
 
-RouteEnd EndOf(NodeRoute::Plan const& plan, NodeRoute::Plan const& longer, NodeRoute::Ask const& ask)
+RouteEnd EndOf(NodeRoute::Plan const& plan, NodeRoute::Ask const& ask)
 {
     if (plan.stops.empty())
         return RouteEnd::Empty;
-    if (longer.stops.size() > plan.stops.size())
-        return RouteEnd::Rule;
     if (plan.stops.size() >= ask.maxStops)
         return RouteEnd::Stops;
     return plan.minutes >= ask.horizonMinutes ? RouteEnd::Horizon : RouteEnd::NoneLeft;
@@ -685,8 +682,8 @@ std::string StopText(RouteWorld const& rw, Route::Stop const& stop, float yards)
                   "%s node %u (%.0f,%.0f) %.0f yd, walk %.1f min, stay %.2f min, worth %.1f, %.2f/min:",
                   QuestOrderWordName(order.word), order.node, static_cast<double>(order.x),
                   static_cast<double>(order.y), static_cast<double>(yards), static_cast<double>(order.walkMinutes),
-                  static_cast<double>(order.minutes), static_cast<double>(stop.worth),
-                  static_cast<double>(Route::StopValue(stop.worth, order.walkMinutes, order.minutes)));
+                  static_cast<double>(order.pricedMinutes), static_cast<double>(stop.worth),
+                  static_cast<double>(Route::StopValue(stop.worth, order.walkMinutes, order.pricedMinutes)));
     std::string text = line;
     for (QuestOrderNeed const& need : order.expected)
     {
@@ -711,7 +708,7 @@ struct RouteTally
     double minutes{0};
     int firstOther{0};  // routes whose first node is not the default route's
     std::uint32_t fieldStops{0};
-    std::uint32_t shortStays{0};  // field stops whose work ends before the stay
+    double fieldMinutes{0};  // their priced stays, summed
 };
 
 void Tally(RouteTally& t, NodeRoute::Plan const& plan, RouteEnd end, int hit, bool at)
@@ -722,7 +719,13 @@ void Tally(RouteTally& t, NodeRoute::Plan const& plan, RouteEnd end, int hit, bo
     t.at[hit] += at ? 1 : 0;
     t.minutes += static_cast<double>(plan.minutes);
     for (Route::Stop const& stop : plan.stops)
+    {
         t.handInStops += stop.order.word == QuestOrderWord::HandIn ? 1 : 0;
+        if (stop.order.word != QuestOrderWord::Field)
+            continue;
+        ++t.fieldStops;
+        t.fieldMinutes += static_cast<double>(stop.order.pricedMinutes);
+    }
 }
 
 void PrintTally(char const* name, RouteTally const& t, int moments)
@@ -746,8 +749,8 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
         "places; search = straight yards x %.1f at run speed to the nodes within %.0f min, no way to %s\n",
         rw.index.quests.size(), rw.index.places.size(), static_cast<double>(ROUTE_DETOUR),
         static_cast<double>(NodeRoute::BOUND_MINUTES), REFUSED_NAME);
-    RouteTally tally[SWEPT + 1];  // the stays swept, then the default stay without the rate test
-    RouteTally rounds[2];         // the default, horizon only
+    RouteTally tally[SWEPT];  // the stays swept
+    RouteTally rounds;        // the default stay at the hand-in rounds
     int roundMoments = 0;
     int processed = 0;
     int cheap = 0;
@@ -764,40 +767,19 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
         Held const held = HeldAt(f, m);
         int ready = 0;
         std::vector<Need> const needs = RouteNeeds(f, rw, m, held, ready);
-        // Each stay's route and its route without the rate test, which tells the rule's end apart
         NodeRoute::Plan plans[SWEPT];
-        NodeRoute::Plan longers[SWEPT];
         RouteEnd ends[SWEPT]{};
         for (std::size_t s = 0; s < SWEPT; ++s)
         {
-            NodeRoute::Meter meter;
-            NodeRoute::Ask ask = AskAt(m, rw, STAYS[s]);
-            ask.meter = &meter;
+            NodeRoute::Ask const ask = AskAt(m, rw, STAYS[s]);
             plans[s] = NodeRoute::Build(rw.graph, *rw.targets, rw.index, needs, ask, search);
-            ask.meter = nullptr;
-            ask.stopRule = Route::StopRule::HorizonOnly;
-            longers[s] = NodeRoute::Build(rw.graph, *rw.targets, rw.index, needs, ask, search);
             CheckPlan(plans[s], ask, m.n, "a stay's route");
-            CheckPlan(longers[s], ask, m.n, "a stay's route without the rate test");
-            bool prefix = longers[s].stops.size() >= plans[s].stops.size();
-            for (std::size_t k = 0; prefix && k < plans[s].stops.size(); ++k)
-                prefix = longers[s].stops[k].order.node == plans[s].stops[k].order.node;
-            if (!prefix)
-                Fail("the horizon-only route does not begin with the route, moment " + std::to_string(m.n));
-            ends[s] = EndOf(plans[s], longers[s], ask);
-            tally[s].fieldStops += meter.fieldStops;
-            tally[s].shortStays += meter.shortStays;
+            ends[s] = EndOf(plans[s], ask);
         }
-        NodeRoute::Ask alt = AskAt(m, rw, STAYS[DEFAULT_STAY]);
-        alt.stopRule = Route::StopRule::HorizonOnly;
         NodeRoute::Plan const& plan = plans[DEFAULT_STAY];
-        NodeRoute::Plan const& longer = longers[DEFAULT_STAY];
         RouteEnd const end = ends[DEFAULT_STAY];
-        RouteEnd const altEnd = longer.stops.empty() ? RouteEnd::Empty : EndOf(longer, longer, alt);
         bool at = false;
-        bool altAt = false;
         int const hit = HitOf(plan, m, at);
-        int const altHit = HitOf(longer, m, altAt);
         std::string sweep;
         for (std::size_t s = 0; s < SWEPT; ++s)
         {
@@ -810,13 +792,11 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
                 sweep += (sweep.empty() ? "" : ", ") + std::to_string(static_cast<int>(STAYS[s])) + " min " +
                          (other ? "another" : "the same");
         }
-        Tally(tally[SWEPT], longer, altEnd, altHit, altAt);
         bool const round = held.handIns >= HAND_IN_ROUND_MIN;
         if (round)
         {
             ++roundMoments;
-            Tally(rounds[0], plan, end, hit, at);
-            Tally(rounds[1], longer, altEnd, altHit, altAt);
+            Tally(rounds, plan, end, hit, at);
         }
         searches += plan.searches;
         unreached += plan.unreached.size();
@@ -836,12 +816,11 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
             plan.unreached.size(), left.size());
         float x = m.x;
         float y = m.y;
-        for (std::size_t k = 0; k < longer.stops.size(); ++k)
+        for (std::size_t k = 0; k < plan.stops.size(); ++k)
         {
-            Route::Stop const& stop = longer.stops[k];
+            Route::Stop const& stop = plan.stops[k];
             float const yards = std::hypot(stop.order.x - x, stop.order.y - y);
-            std::printf("    %s%zu %s\n", k < plan.stops.size() ? "" : "(alt) ", k + 1,
-                        StopText(rw, stop, yards).c_str());
+            std::printf("    %zu %s\n", k + 1, StopText(rw, stop, yards).c_str());
             x = stop.order.x;
             y = stop.order.y;
         }
@@ -866,14 +845,14 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
         }
         auto const walk = f.walkTo.find(m.stay);
         std::printf(
-            "    user: next stay %d at (%.0f,%.0f), %d hand-ins before it%s; first stop %s; default: %s, "
-            "horizon only: %s; the first stop with a stay of %s",
+            "    user: next stay %d at (%.0f,%.0f), %d hand-ins before it%s; first stop %s; default: %s; the first "
+            "stop with a stay of %s",
             m.stay, static_cast<double>(m.nextX), static_cast<double>(m.nextY), held.handIns,
             round ? " (a hand-in round)" : "",
             plan.stops.empty()
                 ? "none"
                 : (std::to_string(static_cast<int>(YardsTo(plan.stops.front(), m))) + " yd from it").c_str(),
-            HitText(hit, at).c_str(), HitText(altHit, altAt).c_str(), sweep.c_str());
+            HitText(hit, at).c_str(), sweep.c_str());
         if (walk != f.walkTo.end())
             std::printf("; the user's walk into it %.0f yd%s = %.1f min", walk->second.yards,
                         walk->second.taxiMin > 0 ? " with a flight" : "",
@@ -888,7 +867,7 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
         {
             ++cheap;
             cheapEnds += plan.stops.size() == 1 ? 1 : 0;
-            Route::Stop const* after = longer.stops.size() > 1 ? &longer.stops[1] : nullptr;
+            Route::Stop const* after = plan.stops.size() > 1 ? &plan.stops[1] : nullptr;
             cheapField += plan.stops.size() > 1 && plan.stops[1].order.word == QuestOrderWord::Field ? 1 : 0;
             char item[160];
             std::snprintf(
@@ -896,7 +875,7 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
                 static_cast<double>(Route::StopValue(first->worth, first->order.walkMinutes, first->order.minutes)),
                 after ? QuestOrderWordName(after->order.word) : "nothing",
                 after ? static_cast<double>(
-                            Route::StopValue(after->worth, after->order.walkMinutes, after->order.minutes))
+                            Route::StopValue(after->worth, after->order.walkMinutes, after->order.pricedMinutes))
                       : 0.0,
                 plan.stops.size() == 1 ? " (ends)" : "");
             cheapList += item;
@@ -907,23 +886,20 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
                 continue;
             char item[240];
             std::snprintf(item, sizeof(item),
-                          "  moment %d (%s): route %s, then %s, %zu stops (horizon only %zu); the user's next stay: "
-                          "default %s, horizon only %s\n",
-                          m.n, why, first ? QuestOrderWordName(first->order.word) : "none",
+                          "  moment %d (%s): route %s, then %s, %zu stops; the user's next stay: %s\n", m.n, why,
+                          first ? QuestOrderWordName(first->order.word) : "none",
                           plan.stops.size() > 1 ? QuestOrderWordName(plan.stops[1].order.word) : "the end",
-                          plan.stops.size(), longer.stops.size(), HitText(hit, at).c_str(),
-                          HitText(altHit, altAt).c_str());
+                          plan.stops.size(), HitText(hit, at).c_str());
             missList += item;
         }
         ++processed;
     }
     std::printf(
-        "\n== route shares over %d moments (default = a stay of %.0f min with the rate test; horizon only = no rate "
-        "test; at = the node within %.0f yd of the user's next stay, beside = within %.0f yd)\n",
+        "\n== route shares over %d moments (default = a stay of %.0f min; at = the node within %.0f yd of the user's "
+        "next stay, beside = within %.0f yd)\n",
         processed, static_cast<double>(STAYS[DEFAULT_STAY]), static_cast<double>(AT_YARDS),
         static_cast<double>(BESIDE_YARDS));
     PrintTally("default", tally[DEFAULT_STAY], processed);
-    PrintTally("horizon only", tally[SWEPT], processed);
     for (std::size_t s = 0; s < SWEPT; ++s)
     {
         if (s == DEFAULT_STAY)
@@ -935,14 +911,14 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
     for (std::size_t s = 0; s < SWEPT; ++s)
         if (s != DEFAULT_STAY)
             std::printf(" %d routes at %.0f min;", tally[s].firstOther, static_cast<double>(STAYS[s]));
-    std::printf(" field stops whose work ends before the stay:");
+    std::printf(" field stops and their priced minutes on average:");
     for (std::size_t s = 0; s < SWEPT; ++s)
-        std::printf(" %u of %u at %.0f min%s", tally[s].shortStays, tally[s].fieldStops, static_cast<double>(STAYS[s]),
-                    s + 1 < SWEPT ? "," : "\n");
+        std::printf(" %u, %.2f min at a stay of %.0f min%s", tally[s].fieldStops,
+                    tally[s].fieldStops ? tally[s].fieldMinutes / tally[s].fieldStops : 0.0,
+                    static_cast<double>(STAYS[s]), s + 1 < SWEPT ? "," : "\n");
     std::printf("== the hand-in rounds (%d moments with %lld or more hand-ins before the next stay)\n", roundMoments,
                 static_cast<long long>(HAND_IN_ROUND_MIN));
-    PrintTally("default", rounds[0], roundMoments);
-    PrintTally("horizon only", rounds[1], roundMoments);
+    PrintTally("default", rounds, roundMoments);
     std::printf(
         "== cheap first stop (hand_in under %.0f min): %d routes, of them end there %d, go on to a field %d;"
         " stop 1 against the next candidate:%s\n",

@@ -42,6 +42,9 @@ bool Allowed(Player* bot, Caller caller);
 // Lane 2's ready test (WI15a, ItemUsable): CheapCheck over the bot view Check takes, on the bot itself and with busy
 // left to Check; true when only target causes are left (ItemUsableRules.h ReadyCause). Writes no row; map thread
 bool ReadyNow(Player* bot, Record const& record, Item* item);
+// The cooldown left of a use, the one Check refuses as not_ready: the spell's, the item's and the own one, 0 when
+// ready. itemEntry 0: no item. Map thread
+std::uint32_t CooldownLeftMs(Player* bot, std::uint32_t spellId, std::uint32_t itemEntry);
 
 Request OnSelf(Item* item, Caller caller);
 Request OnUnit(Item* item, Unit* target, Caller caller);

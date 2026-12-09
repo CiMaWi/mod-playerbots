@@ -728,18 +728,16 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
             }
 
-    // WT35h: the sides a giver or ender creature is hostile to, once per template. Only a faction without reputation:
-    // with one the reaction is the player's standing (at war or not), which the runtime hand-in test reads
+    // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
+    // a faction with reputation too, by the sides' base standings, so the other side's city givers are hostile to a
+    // bot; a faction both sides earn standing with is left to the bot's standing, which the runtime hand-in test reads
     std::unordered_map<uint32, uint8> hostility;
-    auto const hostileTo = [&hostility, &sideFactions](uint32 entry)
+    auto const hostileTo = [&hostility](uint32 entry)
     {
         auto const [cached, added] = hostility.try_emplace(entry, uint8(0));
-        CreatureTemplate const* creature = added ? sObjectMgr->GetCreatureTemplate(entry) : nullptr;
-        FactionTemplateEntry const* faction = creature ? sFactionTemplateStore.LookupEntry(creature->faction) : nullptr;
-        FactionEntry const* reputation = faction ? sFactionStore.LookupEntry(faction->faction) : nullptr;
-        for (uint32 team = 0; faction && !(reputation && reputation->CanHaveReputation()) && team < 2; ++team)
-            if (sideFactions[team] && faction->IsHostileTo(*sideFactions[team]))
-                cached->second |= static_cast<uint8>(1u << team);
+        if (added)
+            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+                cached->second = GiverHostility(creature->faction);
         return cached->second;
     };
     auto const spawn =
@@ -1087,12 +1085,12 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
 
 Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<QuestProgress> const& progress,
                      Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
-                     SkillPath::PathInputs pathInputs)
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
     CircuitData data = CircuitDataNow();
     return [data = std::move(data), route = RouteCostInputsNow(), protectedQuests, progress, situation, rates,
-            pathInputs = std::move(pathInputs), pathData = PathDataNow(),
-            upkeep = CurrentUpkeepIndex()](Snapshot const& snapshot) -> std::optional<Payload>
+            pathInputs = std::move(pathInputs), pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
+            meter](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1149,9 +1147,10 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             if (PerfMonitor::IsEnabled())
                 timer = routePart;
             TravelGraph const& graph = TravelGraph::Instance();
-            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
-                snapshot, std::move(context), filled,
-                GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route), std::move(timer))));
+            plan = std::make_shared<Goals::GoalPlan const>(
+                Goals::PlanGoals(snapshot, std::move(context), filled,
+                                 GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route),
+                                                    std::move(timer), meter)));
         }
         catch (...)
         {

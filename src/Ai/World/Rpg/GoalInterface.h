@@ -558,7 +558,7 @@ struct RouteGoal
 {
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
-    bool replaced{false};               // the newest route begins with another order: the running one ends as replaced
+    bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
 };
 
 enum class RouteStep : std::uint8_t
@@ -574,7 +574,7 @@ struct RouteNext
 };
 
 // An interlude ended and the route goal it interrupted goes on: its executor did not end the order it ran, so the
-// route gives that order again (unless a newer route replaced it meanwhile)
+// route gives that order again (unless a newer route replaced it meanwhile, or waited behind it: RefreshRoute)
 inline void ResumeRoute(RouteGoal& goal)
 {
     if (goal.running && !goal.replaced && goal.next > 0)
@@ -636,33 +636,38 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 }
 
 // A route's own key is blocked only when its orders end in place (questing WQ42, EndInPlace; WQ18a, WQ.43 point 6):
-// what a route remembers is the cell of an order that ended dry, a block in the same list under a key of its own kind.
-// The tag is bit 63, which no other key sets: the square's key (FieldCellKeyAt) holds the map in bits 48 to 63 and
-// the game's map ids stay far below 32768, a goal's key holds its executor in bits 56 to 63, a circuit's key nothing
-// above bit 32
-constexpr std::uint64_t CELL_KEY = 1ULL << 63;
+// what a route remembers is the node of an order that failed, with the cause (questing-3 QT25, QT.11), a block in the
+// same list under a key of its own kind. Bit 63 tags it and bit 62 marks a node; an order at no node (a way, a test
+// order) keeps its square's key without those two bits, which no route reads. A goal's key holds its executor in bits
+// 56 to 63 (below 128: never bit 63), a circuit's key nothing above bit 32
+constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
+constexpr std::uint64_t NODE_KEY = 1ULL << 62;
 static_assert(static_cast<std::uint64_t>(Executor::Join) < 128);
 
 inline bool IsRouteKey(std::uint64_t key) { return (key >> 56) == static_cast<std::uint64_t>(Executor::Route); }
 
-inline std::uint64_t CellBlockKey(std::uint64_t cell) { return CELL_KEY | cell; }
-
-inline bool IsCellBlock(std::uint64_t key) { return (key & CELL_KEY) != 0; }
-
-inline std::uint64_t CellOfBlock(std::uint64_t key) { return key & ~CELL_KEY; }
-
-// The cell is closed to the bot: one of the closed cells or a neighbour of one, as the route's build leaves them out
-// (Route::Detail::NearClosed; tests/node-route-selftest.cpp holds the two together)
-inline bool CellClosed(std::span<std::uint64_t const> closed, std::uint64_t cell)
+inline std::uint64_t OrderBlockKey(QuestOrder const& order)
 {
-    return std::any_of(closed.begin(), closed.end(),
-                       [cell](std::uint64_t shut)
-                       {
-                           return FieldMapOf(shut) == FieldMapOf(cell) &&
-                                  std::abs(FieldCellXOf(shut) - FieldCellXOf(cell)) <= 1 &&
-                                  std::abs(FieldCellYOf(shut) - FieldCellYOf(cell)) <= 1;
-                       });
+    return order.node ? ORDER_KEY | NODE_KEY | order.node : ORDER_KEY | (order.cell & ~(ORDER_KEY | NODE_KEY));
 }
+
+inline bool IsOrderBlock(std::uint64_t key) { return (key & ORDER_KEY) != 0; }
+
+// The node an order's block remembers; 0: none (an order at no node, or a goal's block)
+inline std::uint32_t NodeOfBlock(std::uint64_t key)
+{
+    return IsOrderBlock(key) && (key & NODE_KEY) ? static_cast<std::uint32_t>(key) : 0;
+}
+
+// Why a route's order failed (questing-3 QT25): the place gave nothing (dry), its targets were all ones awareness
+// leaves (danger), or it was not reached (unreached). None: no failure, and every goal's block
+enum class OrderFail : std::uint8_t
+{
+    None,
+    Dry,
+    Danger,
+    Unreached
+};
 
 // The keys whose goals ended without progress or whose starts were refused, all for one log signature: a changed
 // signature lifts them all, and each block also ends by itself once the block time passed (questing WQ6b, the
@@ -696,8 +701,9 @@ struct InPlaceEnds
 
 struct Block
 {
-    std::uint64_t key{0};      // GoalKey
-    std::uint32_t sinceMs{0};  // set then
+    std::uint64_t key{0};              // GoalKey, or an order's (OrderBlockKey)
+    std::uint32_t sinceMs{0};          // set then
+    OrderFail cause{OrderFail::None};  // an order's: why it failed
 };
 
 struct Stalled
@@ -705,6 +711,15 @@ struct Stalled
     std::uint64_t log{0};
     std::vector<Block> blocks;  // oldest first
 };
+
+// Questing-3 QT30 (QT.12, QT.19): a node the bot saw empty and when (NoteEmpty). Times as a block's
+struct EmptySeen
+{
+    std::uint32_t node{0};
+    std::uint32_t sinceMs{0};
+};
+
+constexpr std::size_t MAX_EMPTIED = 8;
 
 // A block still holds at nowMs
 inline bool BlockHolds(Block const& block, std::uint32_t nowMs, std::uint32_t blockMs)
@@ -752,7 +767,8 @@ struct StallRow
     bool judged{false};
     StatusEnd::Outcome outcome{StatusEnd::Outcome::Finished};
     char const* note{""};
-    bool refused{false};  // the block of a start its executor refused: the row's word is "refused"
+    bool refused{false};    // the block of a start its executor refused: the row's word is "refused"
+    std::uint32_t node{0};  // a failed order's node (RememberOrder): the row's amount
 };
 
 constexpr std::uint32_t PAUSE_MS = 10 * 60 * 1000;  // a paused plan goes on by itself after this long
@@ -846,6 +862,7 @@ struct BotGoals
     InPlaceEnds inPlace;                                 // route orders ended in place, across goals (EndInPlace)
     Run run;                                             // the current goal's run (the stall rule)
     std::optional<Stalled> stalled;                      // keys blocked: no progress, or a refused start
+    std::vector<EmptySeen> emptied;                      // nodes seen empty, oldest first (NoteEmpty)
     bool circuitLogged{false};                           // this plan's circuit rows are written
     std::uint32_t dangerLoggedMs{0};                     // the last quest_field danger rows (QS16b, once a minute)
     bool inFallback{false};                              // the status is the idle step's fallback (NoteFallback)
@@ -933,29 +950,48 @@ struct PlanView
     bool paused{false};  // the bridge paused the bot's plan
 };
 
+// What the service knows of the running order when a plan is taken (questing-3 QT29; QT.12, QT.15)
+struct OrderAtPlan
+{
+    bool working{false};  // a field order that holds a target or found one lately (QuestFieldExec::Working)
+    // The first plan since a quest of the log turned complete on an order, or since the order reported its node as
+    // seen empty (questing-3 QT30)
+    bool readyAsked{false};
+};
+
 // A new plan's route replaces the held one (questing WQ18a). The order that is running goes on when the new route's
 // first order is it (SameOrder: its node, or its cell, and its word), and the walk goes on behind it: a refreshed route
-// never starts the running order again, which would begin its stay anew with every plan. Otherwise the running order is
-// replaced (the executor ends it by that word), and the bot's next order is the new route's first
-inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh)
+// never starts the running order again, which would begin its stay anew with every plan. It does take that first
+// order's needs (QT46: what has opened at its node since it started, so it does not end done before it; the
+// executor's copy follows, NewRpgInternal::MarkOrderNeeds). Otherwise the bot's next
+// order is the new route's first, and the running order is replaced (the executor ends it by that word), unless it is
+// a working field order (QT29): that one goes on to its own end, which every order has, and the new route waits behind
+// it. The first plan after a quest turned complete is not kept waiting (QT.15: its hand-in at hand is weighed at
+// once), nor is the first one after the order reported its node as seen empty (QT30, QT.12: that plan decides between
+// waiting there, KeptMinutes, and another stop). Each plan taken judges anew
+inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
+    bool const waits = at.working && !at.readyAsked;
+    if (same)
+        goal.running->expected = fresh->orders.front().expected;
     goal.next = same ? 1 : 0;
-    goal.replaced = goal.running.has_value() && !same;
+    goal.replaced = goal.running.has_value() && !same && !waits;
 }
 
 // A checked plan replaces the old one. The current goal's own progress (QuestGoal) stays, and a running circuit goal
 // keeps its own circuit: a plan for another circuit (the bot away on an interlude's trip to a far vendor or bank,
 // 3.19 (6)) does not replace it, a plan for the same circuit refreshes it. Its route replaces the held one
-// (RefreshRoute)
-inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> plan, std::uint32_t planMs)
+// (RefreshRoute; `at`: the running order as the service finds it)
+inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> plan, std::uint32_t planMs,
+                     OrderAtPlan const& at = {})
 {
     goals.lastRejected = false;
     goals.lastFailed = false;
     goals.lastPlanMs = goals.planMs;
     goals.plan = std::move(plan);
-    RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr);
+    RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     bool const ownRun = goals.run.running && goals.circuitPlan && goals.run.key == CircuitKey(*goals.circuitPlan);
     if (!ownRun || (goals.plan && CircuitKey(*goals.plan) == goals.run.key))
         goals.circuitPlan = goals.plan;
@@ -1003,8 +1039,10 @@ inline bool MayStart(BotGoals const& goals, std::uint64_t key, std::uint64_t log
 
 // Blocks the key from nowMs at this log (a changed log starts the list anew). The blocks that ended leave the list,
 // and the key's own older entry too, so a key blocked again after its block ended is blocked anew; when the list is
-// full its oldest entry goes. True when the key was not blocked: a new block, which gets its GoalStalled row
-inline bool BlockKey(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
+// full its oldest entry goes. True when the key was not blocked: a new block, which gets its GoalStalled row. An
+// order's block carries its cause; the newest end's cause wins
+inline bool BlockKey(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs,
+                     OrderFail cause = OrderFail::None)
 {
     if (!goals.stalled || goals.stalled->log != log)
         goals.stalled = Stalled{log, {}};
@@ -1019,97 +1057,164 @@ inline bool BlockKey(BotGoals& goals, std::uint64_t key, std::uint64_t log, std:
                   });
     if (blocks.size() >= MAX_STALLED)
         blocks.erase(blocks.begin());
-    blocks.push_back({key, nowMs});
+    blocks.push_back({key, nowMs, cause});
     return !held;
 }
 
-// The cells closed to the bot now, sorted (Situation::closedCells, AdvanceRoute): those of the orders that ended dry
-// at this log within the block time. A changed log opens them again, as it lifts every stall
-inline std::vector<std::uint64_t> ClosedCells(BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs,
-                                              std::uint32_t blockMs)
+// Questing-3 QT30 (QT.12, QT.19): the bot saw a node empty at nowMs (the executor's look at the node's point found no
+// target it may take, QuestFieldExec::SeesEmpty). The memory keeps the time and nothing else: it only ages, so the
+// route prices the node by what has respawned since (RememberedNodes), and it keeps the bot from nothing. A node seen
+// empty again counts from the newer look; of more than MAX_EMPTIED nodes the oldest goes. No change of the log lifts
+// it: the place is as empty for any log
+inline void NoteEmpty(BotGoals& goals, std::uint32_t node, std::uint32_t nowMs)
 {
-    std::vector<std::uint64_t> cells;
-    if (!goals.stalled || goals.stalled->log != log)
-        return cells;
-    for (Block const& block : goals.stalled->blocks)
-        if (IsCellBlock(block.key) && BlockHolds(block, nowMs, blockMs))
-            cells.push_back(CellOfBlock(block.key));
-    std::sort(cells.begin(), cells.end());
-    return cells;
+    if (!node)
+        return;
+    std::erase_if(goals.emptied, [node](EmptySeen const& seen) { return seen.node == node; });
+    if (goals.emptied.size() >= MAX_EMPTIED)
+        goals.emptied.erase(goals.emptied.begin());
+    goals.emptied.push_back({node, nowMs});
 }
 
-// A changed log lifts every stall. A cell closed at this very log (an order that ended dry while the goal ran)
-// stays closed: its block is newer than the change
+// The nodes the bot's failed orders keep it from now (Situation::remembered, AdvanceRoute): those remembered at this
+// log within the block time, by their cause. A changed log frees them, as it lifts every stall. With them the nodes
+// seen empty and the seconds since (QT30), at any log
+inline NodeMemory RememberedNodes(BotGoals const& goals, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
+{
+    constexpr float MS_PER_SECOND = 1000.0f;
+    NodeMemory memory;
+    for (EmptySeen const& seen : goals.emptied)
+        memory.emptied.push_back({seen.node, static_cast<float>(nowMs - seen.sinceMs) / MS_PER_SECOND});
+    std::sort(memory.emptied.begin(), memory.emptied.end(),
+              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
+    if (!goals.stalled || goals.stalled->log != log)
+        return memory;
+    for (Block const& block : goals.stalled->blocks)
+        if (std::uint32_t const node = NodeOfBlock(block.key); node && BlockHolds(block, nowMs, blockMs))
+            (block.cause == OrderFail::Dry ? memory.dry : memory.shut).push_back(node);
+    std::sort(memory.dry.begin(), memory.dry.end());
+    std::sort(memory.shut.begin(), memory.shut.end());
+    return memory;
+}
+
+// Questing-3 QT37: what the service knows of the running order when it asks a plan: whether its executor runs it,
+// has arrived at its aim (QuestOrderRun::arrivedAt; an order that walks on to its next NPC aims anew and has not,
+// QuestFieldExec::NewAim) and is working there (QuestFieldExec::Working)
+struct OrderWalk
+{
+    bool runs{false};
+    bool arrived{false};
+    bool working{false};
+};
+
+// Questing-3 QT37 (QT.25: a bot under way keeps its mind): the stop the bot is walking to (Situation::underWay), which
+// the route's tie puts after work at hand (NodeRoute::TieKey): the running order's word and node while its executor
+// runs it, has not arrived and is not working. None without a running order, while an interlude holds the bot (no
+// executor runs the order), at the place or working there. A kept order still ends: a stop the bot's memory closed is
+// offered by no route (RememberedNodes), so it holds no key, and the walk's own bound ends an order that never arrives
+inline UnderWay UnderWayOf(BotGoals const& goals, OrderWalk const& walk)
+{
+    if (!goals.route.running || !walk.runs || walk.arrived || walk.working)
+        return {};
+    return {goals.route.running->word, goals.route.running->node};
+}
+
+// A changed log lifts every stall. An order remembered at this very log (one that failed while the goal ran) stays
+// remembered: its block is newer than the change
 inline void LiftStalls(BotGoals& goals, std::uint64_t log)
 {
     if (goals.stalled && goals.stalled->log == log)
-        std::erase_if(goals.stalled->blocks, [](Block const& block) { return !IsCellBlock(block.key); });
+        std::erase_if(goals.stalled->blocks, [](Block const& block) { return !IsOrderBlock(block.key); });
     if (goals.stalled && (goals.stalled->log != log || goals.stalled->blocks.empty()))
         goals.stalled.reset();
 }
 
-// Whether an order's own end closes its cell (questing WQ18b part 3: the coordinator's ruling, which revises WQ.43
-// point 6 narrowly). One rule: the place gave nothing (dry; questing-2 QS16a: danger, its targets were all ones
-// awareness leaves, so the same order would only return) or could not be reached (`time` before the arrival: the
-// walk's bound passed). A stay that passed at the place, a done, a replaced, a no_ender and a bags end close nothing
-constexpr bool ClosesCell(QuestOrderEnd end, bool reached)
+// What an order's own end says of its place (questing WQ18b part 3, which revises WQ.43 point 6 narrowly; questing-3
+// QT25): dry, the place gave nothing; danger (questing-2 QS16a), its targets were all ones awareness leaves, so the
+// same order would only return; unreached, `time` before the arrival (the walk's bound passed). A stay that passed at
+// the place, a done, a replaced, a no_ender and a bags end are no failure
+constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
 {
-    return end == QuestOrderEnd::Dry || end == QuestOrderEnd::Danger || (end == QuestOrderEnd::Time && !reached);
+    if (end == QuestOrderEnd::Dry)
+        return OrderFail::Dry;
+    if (end == QuestOrderEnd::Danger)
+        return OrderFail::Danger;
+    return end == QuestOrderEnd::Time && !reached ? OrderFail::Unreached : OrderFail::None;
 }
 
-// The same rule for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,
-// abandoned by the walk's word, timed out by a walk) is a place that could not be reached, and so is one given up for
-// danger (AW38b: a risen bot left it). Any other end took the bot over (an interlude, a switch, a hold, sickness), and
-// the order is given again (NextOrder)
-constexpr bool FailsOrder(StatusEnd::Outcome outcome)
+// The same for a status end that is not the order's own: a judged failure of the order's walk or work (stuck,
+// abandoned by the walk's word, timed out by a walk or by the order's backstop, after the arrival too) is a place not
+// reached, and one given up for danger (AW38b: a risen bot left it) is danger. Any other end took the bot over (an
+// interlude, a switch, a hold, sickness), and the order is given again (NextOrder)
+constexpr OrderFail FailOfOutcome(StatusEnd::Outcome outcome)
 {
-    return outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Abandoned ||
-           outcome == StatusEnd::Outcome::TimedOut || outcome == StatusEnd::Outcome::Danger;
+    if (outcome == StatusEnd::Outcome::Danger)
+        return OrderFail::Danger;
+    bool const unreached = outcome == StatusEnd::Outcome::Stuck || outcome == StatusEnd::Outcome::Abandoned ||
+                           outcome == StatusEnd::Outcome::TimedOut;
+    return unreached ? OrderFail::Unreached : OrderFail::None;
 }
 
-// An order's cell closes, and with it the cell's neighbours (CellClosed), for the block time: a route's whole memory
-// until batch F3. True: a new block, which gets its one GoalStalled row (a quest goal's order, with the outcome and
-// the word of what ended it: timeout/dry, timeout/time, abandoned/no_walk)
-inline bool CloseOrderCell(BotGoals& goals, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note,
-                           std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
+constexpr bool FailsOrder(StatusEnd::Outcome outcome) { return FailOfOutcome(outcome) != OrderFail::None; }
+
+// A failed order's node is remembered with its cause for the block time, and nothing around it (QT.11): the route
+// leaves out a dry node's field work and a danger or unreached node whole (NodeRoute::Choices, Offers::List,
+// AdvanceRoute). True: a new memory, which gets its one GoalStalled row (a quest goal's order, with the outcome and
+// the word of what ended it: timeout/dry, timeout/time, abandoned/no_walk; its node as the amount)
+inline bool RememberOrder(BotGoals& goals, QuestOrder const& order, OrderFail cause, StatusEnd::Outcome outcome,
+                          char const* note, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
 {
-    if (!BlockKey(goals, CellBlockKey(order.cell), log, nowMs, blockMs))
+    if (!BlockKey(goals, OrderBlockKey(order), log, nowMs, blockMs, cause))
         return false;
-    goals.stallRow = StallRow{Goals::GoalKind::Quest, true, outcome, note};
+    goals.stallRow = StallRow{Goals::GoalKind::Quest, true, outcome, note, false, order.node};
     return true;
 }
 
 // The running order ended, by the executor's word for its end; `reached`: the bot had arrived at its place. An end
-// that closes the cell (ClosesCell) blocks it; no other end blocks anything, and the route itself is blocked only by
-// its orders' ends in place (EndInPlace; not by EndRun or StartActive). True: a new block
+// that says the order failed (FailOfEnd) remembers its node; no other end blocks anything, and the route itself is
+// blocked only by its orders' ends in place (EndInPlace; not by EndRun or StartActive). True: a new memory
 inline bool EndOrder(BotGoals& goals, QuestOrderEnd end, std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs,
                      bool reached = true)
 {
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
-    if (!order || !ClosesCell(end, reached))
+    OrderFail const cause = FailOfEnd(end, reached);
+    if (!order || cause == OrderFail::None)
         return false;
-    return CloseOrderCell(goals, *order, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), log, nowMs, blockMs);
+    return RememberOrder(goals, *order, cause, StatusEnd::Outcome::TimedOut, QuestOrderEndName(end), log, nowMs,
+                         blockMs);
 }
 
-// The running order's status ended by a failure that is not the order's own end (FailsOrder; `note`: a literal, null:
-// the outcome's word): the order is over, not given again, and its cell closes. True: a new block
+// The running order's status ended by a failure that is not the order's own end (FailOfOutcome; `note`: a literal,
+// null: the outcome's word): the order is over, not given again, and its node is remembered. True: a new memory
 inline bool FailOrder(BotGoals& goals, StatusEnd::Outcome outcome, char const* note, std::uint64_t log,
                       std::uint32_t nowMs, std::uint32_t blockMs)
 {
     std::optional<QuestOrder> const order = std::exchange(goals.route.running, std::nullopt);
     goals.route.replaced = false;
-    if (!order)
+    OrderFail const cause = FailOfOutcome(outcome);
+    if (!order || cause == OrderFail::None)
         return false;
-    return CloseOrderCell(goals, *order, outcome, note ? note : StatusEnd::Word(outcome), log, nowMs, blockMs);
+    return RememberOrder(goals, *order, cause, outcome, note ? note : StatusEnd::Word(outcome), log, nowMs, blockMs);
 }
 
-// The route goal's next order (questing WQ18a): the held route's next whose cell is not closed and one of whose
-// expected needs is still open (`open`, read from the bot's log on its map thread). An order with nothing open is
-// never started, so a way, which expects nothing, is no route's order until a batch plans one. None left: done; the
-// goal ends and the held plan starts nothing more (planUsed), so the idle step asks for a new one
+// An order the memory keeps the bot from: any at a shut node, a field order at a dry node. A held plan may predate the
+// memory: its field order at a dry node is passed over whole, also one that hands in there, and the next plan offers
+// that visit alone
+inline bool Remembered(NodeMemory const& memory, QuestOrder const& order)
+{
+    auto const holds = [&order](std::vector<std::uint32_t> const& nodes)
+    { return std::binary_search(nodes.begin(), nodes.end(), order.node); };
+    return order.node && (holds(memory.shut) || (order.word == QuestOrderWord::Field && holds(memory.dry)));
+}
+
+// The route goal's next order (questing WQ18a): the held route's next that the memory does not keep the bot from
+// (Remembered) and one of whose expected needs is still open (`open`, read from the bot's log on its map thread). An
+// order with nothing open is never started, so a way, which expects nothing, is no route's order until a batch plans
+// one. None left: done; the goal ends and the held plan starts nothing more (planUsed), so the idle step asks for a
+// new one
 inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                              std::span<std::uint64_t const> closed)
+                              NodeMemory const& memory)
 {
     RouteGoal& goal = goals.route;
     goal.running.reset();
@@ -1120,7 +1225,7 @@ inline RouteNext AdvanceRoute(BotGoals& goals, std::function<bool(QuestOrderNeed
         while (goal.next < orders.size())
         {
             QuestOrder const& order = orders[goal.next++];
-            if (CellClosed(closed, order.cell) || std::none_of(order.expected.begin(), order.expected.end(), open))
+            if (Remembered(memory, order) || std::none_of(order.expected.begin(), order.expected.end(), open))
                 continue;
             goal.running = order;
             return {RouteStep::Order, &order};
@@ -1137,7 +1242,7 @@ inline bool IsRouteOrder(BotGoals const& goals, QuestOrder const& order)
 }
 
 // The executor ended an order by its own end (Planner::OnOrderEnd, questing WQ18b). Only the route's running order
-// ends by it (IsRouteOrder). True: a new block (EndOrder)
+// ends by it (IsRouteOrder). True: a new memory (EndOrder)
 inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEnd end, std::uint64_t log,
                           std::uint32_t nowMs, std::uint32_t blockMs, bool reached = true)
 {
@@ -1147,7 +1252,7 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
 }
 
 // An order's status ended by a failure that is not its own end (Planner::OnOrderFailed, FailsOrder): the route's
-// running order only, as EndRouteOrder. True: a new block (FailOrder)
+// running order only, as EndRouteOrder. True: a new memory (FailOrder)
 inline bool FailRouteOrder(BotGoals& goals, QuestOrder const& ended, StatusEnd::Outcome outcome, char const* note,
                            std::uint64_t log, std::uint32_t nowMs, std::uint32_t blockMs)
 {
@@ -1163,7 +1268,7 @@ inline void NoteRouteStart(BotGoals& goals, BotSpot const& at, std::uint64_t log
         goals.inPlace = {at, log, 0, true};
 }
 
-// The route's running order ended by any end (after EndRouteOrder or FailRouteOrder and their cell's row), the bot
+// The route's running order ended by any end (after EndRouteOrder or FailRouteOrder and their memory's row), the bot
 // at `at` with this log. Another map, more than IN_PLACE_YD from where the first counted order began or another log
 // counts anew; the IN_PLACE_ENDS-th end in place ends the route's run, so the idle step ends its goal (no order
 // more), and blocks the route's key as EndRun blocks a goal's (WQ6b: until the block time passes or the log changes).
@@ -1197,7 +1302,7 @@ inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, st
 // (AdvanceRoute). A bot a test holds on the circuit (the constraint `circuit`, part 3) gets no order: a route goal it
 // held from before the hold ends at this order boundary, and the held plan starts nothing more
 inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                           std::span<std::uint64_t const> closed, bool heldOnCircuit = false)
+                           NodeMemory const& memory, bool heldOnCircuit = false)
 {
     if (heldOnCircuit)
     {
@@ -1207,16 +1312,55 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     }
     if (goals.route.running)
         ResumeRoute(goals.route);
-    return AdvanceRoute(goals, open, closed);
+    return AdvanceRoute(goals, open, memory);
 }
 
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
-// Whether the running order ends as replaced: the newest route begins with another order (RefreshRoute). The service
-// tells the executor at each plan taken (QuestOrderRun::replaced), in both directions: a later plan that begins with
-// the running order again lets it go on
+// Whether the running order ends as replaced: the newest route begins with another order and does not wait behind
+// it (RefreshRoute). The service tells the executor at each plan taken (QuestOrderRun::replaced), in both directions:
+// a later plan that begins with the running order again lets it go on
 inline bool OrderReplaced(BotGoals const& goals) { return goals.route.running && goals.route.replaced; }
+
+// Questing-3 QT30 (QT.12): the stay the newest plan prices its first order at, when that order is the running one
+// (RefreshRoute lets it go on). Where the order had reported its node as seen empty, the planner chose the wait
+// there, and this is the time it pays for (QuestFieldExec::BeginPaidWait): the new plan's price, not the one the
+// order started with. None: no running order, or a plan that begins elsewhere
+inline std::optional<float> KeptMinutes(BotGoals const& goals)
+{
+    if (!goals.route.running || !goals.plan || goals.plan->route.orders.empty())
+        return std::nullopt;
+    QuestOrder const& first = goals.plan->route.orders.front();
+    return SameOrder(first, *goals.route.running) ? std::optional<float>(first.pricedMinutes) : std::nullopt;
+}
+
+// Questing-3 QT13: how the newest plan keeps the running order (RefreshRoute): First, its route begins with it;
+// Working, a working field order goes on and the route's first stop waits behind it (QT29). None: no running order,
+// or the plan replaced it
+enum class OrderKept : std::uint8_t
+{
+    None,
+    First,
+    Working
+};
+
+inline OrderKept KeptBy(BotGoals const& goals)
+{
+    if (!goals.route.running || goals.route.replaced)
+        return OrderKept::None;
+    return KeptMinutes(goals) ? OrderKept::First : OrderKept::Working;
+}
+
+// Questing-3 QT13: whether a plan taken writes the route goal's row again (TakeGoals, after the plan's switch), for
+// the route that replaced the running order (WQ18b part 3): the plan replaced it and the one before had not, the slot
+// did not change since the plan was taken (a started option wrote its own row, StartOption) and the slot runs the
+// route goal (an interlude there is what the bot does). So one plan taken writes at most one goal row, and it names
+// the goal the slot holds
+inline bool RouteRowDue(bool replaced, bool wasReplaced, std::uint32_t changesAtPlan, Slot const& slot)
+{
+    return replaced && !wasReplaced && slot.Changes() == changesAtPlan && RunsRoute(slot.Query());
+}
 
 // A goal (no interlude) starts: its run and its circuit progress start anew
 inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint64_t xp = 0, bool xpCounts = false)
@@ -1421,9 +1565,8 @@ inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t 
 // did a gather or money goal that gained items or copper (gain: GainNow, WR20c): it does not stall, and the others
 // stay stalled (a kill on the way lifts nothing). A run ended from outside (NoteStatusEnd) closes without a stall; a
 // changed log still lifts every stall (LiftStalls). A run marked by Danger (AW38b) stalls whatever it gained and
-// whatever ended its later statuses, at the log of its end. A route's run never stalls here: its dry orders close
-// their cells (EndOrder), as an order ended by danger does (FailsOrder), and its orders' ends in place fail it
-// (EndInPlace)
+// whatever ended its later statuses, at the log of its end. A route's run never stalls here: its failed orders are
+// remembered by their nodes (EndOrder, FailOrder), and its orders' ends in place fail it (EndInPlace)
 inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::uint32_t nowMs, std::uint32_t blockMs,
                    std::uint64_t gain = 0)
 {
@@ -1454,11 +1597,13 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
 // released bot away from its fixture). A quest goal under a kept noquest is one such goal; the plans offer it none
 // (Goals::Situation::questsHeld). The bridge's goal stays. The stall list and the count of route orders ended in
 // place (EndInPlace) go too, also when no goal ended: a start
-// refused before the hold (a bot logged in flying) left nothing in the slot but its block. True when a goal ended
+// refused before the hold (a bot logged in flying) left nothing in the slot but its block. The nodes seen empty are
+// forgotten with the stalls. True when a goal ended
 inline bool Release(BotGoals& goals)
 {
     goals.planUsed = true;
     goals.stalled.reset();
+    goals.emptied.clear();
     goals.inPlace = {};
     if (!goals.slot.Cancel(Source::Planner))
         return false;

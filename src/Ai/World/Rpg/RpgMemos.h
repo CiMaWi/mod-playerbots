@@ -8,6 +8,7 @@
 #define PLAYERBOTS_RPGMEMOS_H
 
 #include <cfloat>
+#include <unordered_map>
 #include <vector>
 
 #include "Define.h"
@@ -36,7 +37,8 @@ struct RpgMemos
     ObjectGuid questGiver;  // giver the bot is walking to or talking with
     uint32 questGiverSince{0};
     uint32 questGiverLastTry{0};
-    GuidSet ignoredQuestGivers;  // skipped until the next IDLE
+    // Givers skipped -> when: until their time ran out (QuestExec::GiverSkipped) or the next IDLE
+    std::unordered_map<ObjectGuid, uint32> skippedQuestGivers;
     // END QUEST GIVER
 };
 

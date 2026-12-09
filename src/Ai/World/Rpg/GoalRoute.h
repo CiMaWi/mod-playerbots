@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -56,25 +57,58 @@ constexpr char const* PART_SEARCH = "planner route search";  // of the stops: th
 // (QuestIndex::GiversNear keeps to the map's giver bounds): the search's bound decides which of them are reached
 constexpr float WHOLE_MAP_YARDS = 40000.0f;
 
-// Questing-2 QS24d: the route's depth, today's constants unless the cost bench asks another to print what depth buys
-// (decision QS.17); the planner job hands in none
+// Questing-2 QS24d: the route's depth, today's constants unless a test asks another (decision QS.17); the planner job
+// hands in none
 struct Depth
 {
     std::size_t maxStops{Route::MAX_STOPS};
     float horizonMinutes{Route::HORIZON_MINUTES};  // a stop is added while the route before it is shorter
     float boundMinutes{NodeRoute::BOUND_MINUTES};  // each step's search
+    std::size_t firstStops{Route::FIRST_STOPS};    // questing-3 QT28 (QT.17): a whole route begun at each
+    QuestFields::RoughFigures rough{};             // questing-3 QT33: the bench's rough figures (Pricing::rough)
+    float tieMargin{NodeRoute::TIE_MARGIN};        // questing-3 QT34: a test input (NodeRoute::Ask::tieMargin)
+    UnderWay underWay{};       // questing-3 QT36b: the bench's stop under way; node 0: the situation's (QT37)
+    std::size_t farPlaces{0};  // questing-3 QT2: a test input (NodeRoute::Ask::farPlaces); 0: no far lane
+    // questing-3 QT45 (QT.35, QT.36): the zones' taste in the prices (QuestFields::Pricing::taste), a harness's until
+    // the user has set its numbers; null: none, today's prices. A bot without traits has none (neutral, as
+    // Goals::Weights)
+    FarTaste::Numbers const* taste{nullptr};
+    // questing-3 QT45b (QT.38): with the taste, the far places are picked by the bot's own factors (NodeRoute::FarPick)
+    // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
+    NodeZones const* zones{nullptr};
+    std::span<std::uint32_t const> seenZones{};
 };
+
+// The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
+inline QuestFields::Pricing PricingOf(Snapshot const& bot, CircuitContext const& context, Depth const& depth = {})
+{
+    float const questItemShare =  // questing WQ44
+        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
+    return {.weights = context.weights,
+            .unlockBonus = context.unlockBonus,
+            .questItemShare = questItemShare,
+            .level = bot.level,
+            .race = bot.race,
+            .cls = bot.cls,
+            .upgrades = bot.upgrades,
+            .rough = depth.rough,
+            .taste = bot.traits ? depth.taste : nullptr,
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
+}
 
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
-// quest given on its map (no radius and no far list: a node beyond each step's bound is no candidate). Each step's
-// search is the caller's, from the bot at its point and height, then from the stop before; the ask's run speed is the
-// one the search walks at, so the ender at place reads the search's seconds as yards (NodeSearchSpeed). The gap is
-// `unreached`; no risk is read (DP.23: the danger is the search's and awareness's). The meter, the caller's or one of
-// its own, counts the steps' loops, the takes asked and the nodes refused for their ground; with a timer the needs,
-// the search, the listing, the offers and the choice are timed and each reported once per build (this build's share
-// of a caller's meter). A failed first search or no search gives no route, a later failed search one cut short. The
-// depth is the stops, horizon and bound
+// quest given on its map (no radius: a node beyond each step's bound is no stop of the route). Questing-3 QT2 (QT.31,
+// QT.32): a depth with far places adds the takes of the game's answer given on other maps, at their givers there, and
+// the result carries the far places' routes; a sick bot gets none. Each step's search is the caller's, from the bot at
+// its point and height, then from the stop before; the ask's run speed is the one the search walks at, so the ender at
+// place reads the search's seconds as yards (NodeSearchSpeed). The gap is `unreached`; no risk is read (DP.23: the
+// danger is the search's and awareness's). The meter, the caller's or one of its own, counts the steps' loops, the
+// takes asked and the nodes refused for their ground; with a timer the needs, the search, the listing, the offers and
+// the choice are timed and each reported once per build (this build's share of a caller's meter). A failed first search
+// or no search gives no route, a later failed search one cut short. The depth is the stops, horizon, bound and first
+// stops. A sick bot's needs are its safe visits (QuestFields::SafeVisits). The situation's stop under way (questing-3
+// QT37) comes after work at hand in the tie's order (NodeRoute::TieKey)
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
                               Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
@@ -92,10 +126,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     if (timer)
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
-    QuestFields::Pricing const pricing{context.weights, context.unlockBonus, questItemShare, bot.level, bot.race,
-                                       bot.cls,         bot.upgrades};
+    QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
     std::vector<QuestFields::Need> needs =
         QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
 
@@ -104,8 +135,11 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         if (slot.quest)
             inLog.push_back(slot.quest);
     std::sort(inLog.begin(), inLog.end());
-    std::vector<std::uint64_t> closed = situation.closedCells;
-    std::sort(closed.begin(), closed.end());
+    NodeMemory remembered = situation.remembered;
+    std::sort(remembered.dry.begin(), remembered.dry.end());
+    std::sort(remembered.shut.begin(), remembered.shut.end());
+    std::sort(remembered.emptied.begin(), remembered.emptied.end(),
+              [](EmptiedNode const& a, EmptiedNode const& b) { return a.node < b.node; });
 
     NodeRoute::Ask ask;
     ask.mapId = bot.position.map;
@@ -118,12 +152,31 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
     ask.givenUp = situation.givenUpQuests;
-    ask.closed = closed;
+    ask.dryNodes = remembered.dry;
+    ask.shutNodes = remembered.shut;
+    ask.emptiedNodes = remembered.emptied;
     ask.pricing = pricing;
     ask.meter = meter;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
+    ask.firstStops = depth.firstStops;
+    ask.tieMargin = depth.tieMargin;
+    // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
+    ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
+    ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
+    // each zone other than its own (QT.39)
+    NodeRoute::FarPick farPick;
+    if (pricing.taste && depth.zones)
+    {
+        farPick = {.bot = pricing.tasteBot,
+                   .numbers = *pricing.taste,
+                   .zones = depth.zones,
+                   .seenZones = depth.seenZones,
+                   .zone = bot.zone};
+        ask.farPick = &farPick;
+    }
 
     Take::Facts const facts{.race = bot.race,
                             .level = bot.level,
@@ -137,6 +190,32 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, ask.mapId, candidates, pricing))
         needs.push_back(std::move(take));
     meter->takes += static_cast<std::uint32_t>(candidates.size());
+    // Questing-3 QT2: the far lane's takes are the quests of the game's answer that no giver of the bot's map gives
+    // (one given there is today's take, or none), at their givers on every map; after today's, so the near route's
+    // needs are today's
+    if (ask.farPlaces)
+    {
+        auto const givenHere = [&index, map = ask.mapId](QuestRecord const& quest)
+        {
+            return std::any_of(quest.givers.begin(), quest.givers.end(), [&index, map](std::uint32_t at)
+                               { return at < index.places.size() && index.places[at].mapId == map; });
+        };
+        std::vector<std::uint32_t> rest;
+        for (std::uint32_t const id : bot.takeable)
+            if (QuestRecord const* quest = index.Find(id))
+                if (!givenHere(*quest))
+                    rest.push_back(id);
+        for (QuestFields::Need& take : QuestFields::TakeNeeds(index, facts, std::nullopt, rest, pricing))
+            needs.push_back(std::move(take));
+        meter->takes += static_cast<std::uint32_t>(rest.size());
+    }
+    // Questing-3 QT8 (NR.4): a sick bot's route holds only what needs no fight in its safe area, the hand-ins and
+    // takes at givers and enders its walk reaches inside it (the situation's test); nothing left: no route
+    if (situation.sickSafePlace)
+    {
+        needs = QuestFields::SafeVisits(index, std::move(needs), bot.team, situation.sickSafePlace);
+        result.safeVisits = true;
+    }
     std::uint64_t needsMicros = 0;
     if (begun)
         needsMicros = static_cast<std::uint64_t>(std::max<long long>(
@@ -150,11 +229,22 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     result.minutes = plan.minutes;
     result.walkCalls = plan.searches;
     result.unreached = std::move(plan.unreached);
+    result.tie = static_cast<std::uint8_t>(plan.tie);
     // A failed first search leaves no stop; a later one keeps the stops found and marks the route cut short
     bool const failed = plan.failure != TravelRoute::Failure::None;
     result.noWay = failed && result.orders.empty();
     result.cutShort = failed && !result.orders.empty();
     result.deadlyFields = meter->deadlyNodes - deadlyBefore;
+    for (NodeRoute::Plan& farPlan : plan.farRoutes)
+    {
+        Goals::RoutePlan& farRoute = result.farRoutes.emplace_back();
+        for (Route::Stop& stop : farPlan.stops)
+            farRoute.orders.push_back(std::move(stop.order));
+        farRoute.worth = farPlan.worth;
+        farRoute.minutes = farPlan.minutes;
+        farRoute.walkCalls = farPlan.searches;
+        farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
+    }
     if (timer)
     {
         auto const micros = [&](Meter::Part part) { return (meter->nanos[part] - nanosBefore[part]) / 1000; };
