@@ -5,6 +5,8 @@
  */
 
 #include "UnholyDKStrategy.h"
+
+#include "AiFactory.h"
 #include "Playerbots.h"
 
 class UnholyDKStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
@@ -173,6 +175,11 @@ void UnholyDKStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void UnholyDKAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // An Unholy tab plays from its table, whose rows carry this strategy's name as option: the strategy stays on the
+    // engine, registered as before, and carries no combat node
+    if (AiFactory::GetPlayerSpecTab(botAI->GetBot()) == DEATH_KNIGHT_TAB_UNHOLY)
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "loot available",

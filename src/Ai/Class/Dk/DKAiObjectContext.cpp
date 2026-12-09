@@ -10,6 +10,7 @@
 #include "DeathKnightBloodTable.h"
 #include "DeathKnightFrostTable.h"
 #include "DeathKnightPullStrategy.h"
+#include "DeathKnightUnholyTable.h"
 #include "FrostDKStrategy.h"
 #include "GenericDKNonCombatStrategy.h"
 #include "GenericTriggers.h"
@@ -44,14 +45,17 @@ public:
         creators["tank"] = &DeathKnightCombatStrategyFactoryInternal::blood;
         creators["blood"] = &DeathKnightCombatStrategyFactoryInternal::blood;
         creators["frost"] = &DeathKnightCombatStrategyFactoryInternal::frost;
-        creators["unholy"] = &DeathKnightCombatStrategyFactoryInternal::unholy_dps;
+        creators["unholy"] = &DeathKnightCombatStrategyFactoryInternal::unholy;
     }
 
 private:
     static Strategy* tank(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
     static Strategy* blood(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::BloodTable.View()); }
     static Strategy* frost(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, deathknight::FrostTable.View()); }
-    static Strategy* unholy_dps(PlayerbotAI* botAI) { return new UnholyDKStrategy(botAI); }
+    static Strategy* unholy(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, deathknight::UnholyTable.View());
+    }
 };
 
 class DeathKnightTriggerFactoryInternal : public NamedObjectContext<Trigger>
