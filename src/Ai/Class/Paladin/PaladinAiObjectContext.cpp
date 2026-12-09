@@ -6,7 +6,6 @@
 
 #include "PaladinAiObjectContext.h"
 #include "GenericPaladinNonCombatStrategy.h"
-#include "GenericPaladinStrategy.h"
 #include "HolyTable.h"
 #include "NamedObjectContext.h"
 #include "OffhealTable.h"
@@ -38,10 +37,10 @@ private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericPaladinNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PaladinPullStrategy(botAI); }
     static Strategy* cure(PlayerbotAI* botAI) { return new PaladinCureStrategy(botAI); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new PaladinBoostStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new PaladinCcStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
+    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
     static Strategy* bthreat(PlayerbotAI* botAI) { return new PaladinBuffThreatStrategy(botAI); }
-    static Strategy* healer_dps(PlayerbotAI* botAI) { return new PaladinHealerDpsStrategy(botAI); }
+    static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
 };
 
 class PaladinResistanceStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -116,7 +115,6 @@ public:
         creators["judgement of wisdom"] = &PaladinTriggerFactoryInternal::judgement_of_wisdom;
         creators["judgement of light"] = &PaladinTriggerFactoryInternal::judgement_of_light;
         creators["seal"] = &PaladinTriggerFactoryInternal::seal;
-        creators["art of war"] = &PaladinTriggerFactoryInternal::art_of_war;
         creators["crusader aura"] = &PaladinTriggerFactoryInternal::crusader_aura;
         creators["retribution aura"] = &PaladinTriggerFactoryInternal::retribution_aura;
         creators["devotion aura"] = &PaladinTriggerFactoryInternal::devotion_aura;
@@ -126,7 +124,6 @@ public:
         creators["frost resistance aura"] = &PaladinTriggerFactoryInternal::frost_resistance_aura;
         creators["fire resistance aura"] = &PaladinTriggerFactoryInternal::fire_resistance_aura;
         creators["hammer of justice snare"] = &PaladinTriggerFactoryInternal::hammer_of_justice_snare;
-        creators["hammer of justice interrupt"] = &PaladinTriggerFactoryInternal::hammer_of_justice_interrupt;
         creators["cleanse cure disease"] = &PaladinTriggerFactoryInternal::CleanseCureDisease;
         creators["cleanse party member cure disease"] = &PaladinTriggerFactoryInternal::CleanseCurePartyMemberDisease;
         creators["cleanse cure poison"] = &PaladinTriggerFactoryInternal::CleanseCurePoison;
@@ -167,7 +164,6 @@ private:
     static Trigger* judgement_of_wisdom(PlayerbotAI* botAI) { return new JudgementOfWisdomTrigger(botAI); }
     static Trigger* judgement_of_light(PlayerbotAI* botAI) { return new JudgementOfLightTrigger(botAI); }
     static Trigger* seal(PlayerbotAI* botAI) { return new SealTrigger(botAI); }
-    static Trigger* art_of_war(PlayerbotAI* botAI) { return new ArtOfWarTrigger(botAI); }
     static Trigger* crusader_aura(PlayerbotAI* botAI) { return new CrusaderAuraTrigger(botAI); }
     static Trigger* retribution_aura(PlayerbotAI* botAI) { return new RetributionAuraTrigger(botAI); }
     static Trigger* devotion_aura(PlayerbotAI* botAI) { return new DevotionAuraTrigger(botAI); }
@@ -177,10 +173,6 @@ private:
     static Trigger* frost_resistance_aura(PlayerbotAI* botAI) { return new FrostResistanceAuraTrigger(botAI); }
     static Trigger* fire_resistance_aura(PlayerbotAI* botAI) { return new FireResistanceAuraTrigger(botAI); }
     static Trigger* hammer_of_justice_snare(PlayerbotAI* botAI) { return new HammerOfJusticeSnareTrigger(botAI); }
-    static Trigger* hammer_of_justice_interrupt(PlayerbotAI* botAI)
-    {
-        return new HammerOfJusticeInterruptSpellTrigger(botAI);
-    }
     static Trigger* CleanseCureDisease(PlayerbotAI* botAI) { return new CleanseCureDiseaseTrigger(botAI); }
     static Trigger* CleanseCurePartyMemberDisease(PlayerbotAI* botAI)
     {

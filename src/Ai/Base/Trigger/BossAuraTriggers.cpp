@@ -6,7 +6,7 @@
 
 #include "BossAuraTriggers.h"
 #include "GenericHunterNonCombatStrategy.h"
-#include "PaladinBuffStrategies.h"
+#include "GenericPaladinNonCombatStrategy.h"
 #include "Playerbots.h"
 #include "Unit.h"
 

@@ -1662,7 +1662,7 @@ namespace
 // Above the racials (+ 1: the old racial triggers' relevance, and the racials' share of cc matters, DT.3)
 constexpr float PvpTrinketRelevance = ACTION_EMERGENCY + 2.0f;
 constexpr float RacialBreakRelevance = ACTION_EMERGENCY + 1.0f;
-// Above the class cleanses (priest 40/41, paladin ACTION_DISPEL + 1/2, shaman 23/24) and the heals, below the breaks
+// Above the class cleanses (priest 40/41, the paladin cleanse rows, shaman 23/24) and the heals, below the breaks
 constexpr float DispelCcRelevance = ACTION_EMERGENCY;
 constexpr float CcDispelRangeYards = 30.0f;   // dispel magic, cleanse, cleanse spirit, cure toxins
 constexpr float CcPartnerRangeYards = 40.0f;  // a partner further away does not make the bot's CC matter

@@ -7,7 +7,7 @@
 #include "BossAuraActions.h"
 #include "BossAuraTriggers.h"
 #include "GenericHunterNonCombatStrategy.h"
-#include "PaladinBuffStrategies.h"
+#include "GenericPaladinNonCombatStrategy.h"
 #include "PlayerbotAI.h"
 
 const std::string ADD_STRATEGY_CHAR = "+";
