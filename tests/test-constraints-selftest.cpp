@@ -384,6 +384,11 @@ bool RowWorks(Row const& row)
     if (name == "joins")
         return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
                !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
+    // Only nomeet refuses the way to the party's meeting place (groups and guilds WS12d); nothing on the bot changes,
+    // the hold never sets it, it ends no status
+    if (name == "nomeet")
+        return untouched && MeetRefused(NOMEET) && MeetRefused(HOLD | NOMEET) && !MeetRefused(0) &&
+               !MeetRefused(STATES & ~NOMEET) && !MeetRefused(HOLD) && (NOMEET & HOLD) == 0 && !EndsStatus(0, NOMEET);
     // Only slowplan makes the bot's planner jobs late (planner-pool); nothing on the bot changes, the hold never sets
     // it, and it ends no status
     if (name == "slowplan")
@@ -470,7 +475,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

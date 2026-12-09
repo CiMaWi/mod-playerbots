@@ -1568,6 +1568,10 @@ int main()
         Check(IdleList(true, false, true) == restOnly && IdleList(true, true, true) == restOnly &&
                   IdleList(false, true, true).size() == 9 && IdleList(false, false, true).size() == 9,
               "questing only: the fallback list is rest alone, also past the bound; the weighted list is unchanged");
+        // A live group purpose (groups and guilds WS12d): the bot waits for its party, rest alone in either list
+        Check(IdleList(true, false, false, true) == restOnly && IdleList(true, true, false, true) == restOnly &&
+                  IdleList(false, false, false, true) == restOnly && IdleList(false, true, true, true) == restOnly,
+              "a live purpose: the fallback and the weighted list are rest alone, also past the bound");
 
         // One answer from every state: 2^5 inputs x 3 waits x counts 0..bound x 5 outcomes of an applied plan
         std::size_t states = 0;

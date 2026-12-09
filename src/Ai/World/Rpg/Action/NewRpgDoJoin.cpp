@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "AssemblyMgr.h"
+#include "AssemblyRules.h"
 #include "GameTime.h"
 #include "Group.h"
 #include "GroupPurposeMgr.h"
@@ -18,6 +19,8 @@
 #include "NewRpgStatusEnd.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "TestConstraints.h"
+#include "TravelMgr.h"
 
 namespace
 {
@@ -43,13 +46,24 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
     if (!data)
         return false;
 
+    // The asker's purpose, read by the asker: a groupless asker's too, and a member's whose group the purpose's end
+    // is still releasing (EndPurpose publishes before Release's leave packets), so a done purpose is not a leave
+    std::shared_ptr<GroupPurposeMgr::View const> const view = GroupPurposeMgr::Instance().CurrentView();
+    auto const found = view->byAsker.find(data->asker);
+    GroupPurposeMgr::ViewEntry const* const purpose = found != view->byAsker.end() ? &found->second : nullptr;
+    if (data->joined && !purpose)
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
+        return true;
+    }
+
     // The world thread seats the takers and joins them in the same pass that withdraws the step's offers, before it
     // publishes the inbox: a bot that sees its offer gone and is in no group of the asker was passed over
     Group const* const group = bot->GetGroup();
-    if (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker)))
+    bool const asker = data->asker == bot->GetGUID().GetCounter();
+    if (asker || (group && group->IsMember(ObjectGuid::Create<HighGuid::Player>(data->asker))))
     {
-        std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
-        if (!purpose || purpose->asker != data->asker)
+        if (!purpose || (!asker && purpose->group != group->GetGUID().GetCounter()))
         {
             RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "purpose_ended"});
             return true;
@@ -59,7 +73,15 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
             data->joined = true;
             data->deadline = purpose->deadline + JOIN_GRACE_SECONDS;
         }
-        return true;  // a member waits for its purpose (WS12d: the way to the meeting place and the wait there)
+        if (purpose->state == GroupPurposeRules::State::Ready)
+        {
+            // A purpose that goes on at Ready (not a meet): the party stands there, the goal is done
+            RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = "ready"});
+            return true;
+        }
+        if (purpose->state != GroupPurposeRules::State::Gathering)
+            return true;  // Assembling again (a member was lost): the bot waits for the slot's new member
+        return Gather(*data, purpose->map, purpose->x, purpose->y, purpose->z);
     }
     if (data->joined)
     {
@@ -73,6 +95,25 @@ bool NewRpgDoJoinAction::Execute(Event /*event*/)
         return true;
     }
     return true;  // the step has not ended yet
+}
+
+bool NewRpgDoJoinAction::Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z)
+{
+    // Within the meeting radius the bot waits; the world thread sees who stands there (AssemblyMgr's look)
+    if (bot->GetMapId() == map &&
+        AssemblyRules::AtMeeting(bot->GetPositionX() - x, bot->GetPositionY() - y, bot->GetPositionZ() - z))
+        return true;
+
+    // The way there, a trip like any other: refused or given up (death included), the bot cannot come. A test's
+    // nomeet refuses it before the walk
+    bool const refused = TestConstraints::MeetRefused(botAI->testConstraints) ||
+                         GoTo(WorldPosition(map, x, y, z), MEET_REACH_YARDS) == ::GoTo::Answer::Failed;
+    if (!refused)
+        return true;
+
+    AssemblyMgr::Instance().PushCannotCome(data.asker, bot->GetGUID().GetCounter());
+    RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "cannot_come"});
+    return true;
 }
 
 bool NewRpgDoJoinAction::PastDeadline(PlayerbotAI* botAI)

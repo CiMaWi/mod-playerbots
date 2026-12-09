@@ -824,6 +824,20 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         }
         case GoalApply::Executor::Join:
         {
+            // Its own purpose's way (groups and guilds WS12d): a bot whose purpose gathers, the asker or a member,
+            // walks to the meeting place; no offer stands behind it, so nothing is answered
+            if (std::optional<GroupPurposeMgr::ViewEntry> const purpose = GroupPurposeMgr::Instance().PurposeOf(bot);
+                purpose && purpose->asker == goal.target)
+            {
+                if (purpose->state != GroupPurposeRules::State::Gathering)
+                    return false;
+                NewRpgInfo::DoJoin join;
+                join.asker = purpose->asker;
+                join.deadline = purpose->deadline + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+                join.joined = true;
+                RpgStatus::Start(botAI, std::move(join), word);
+                return true;
+            }
             // The take (groups and guilds WS12c): the asker's offer still in the bot's inbox and not answered yet; the
             // world thread seats the takers at the step's end and joins them, DO_JOIN waits for that. The way the
             // take names is the yards to the meeting place (shorter is seated first); another map is farthest
@@ -2091,6 +2105,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
         snapshot.purposeKind = static_cast<uint8>(purpose->kind);
         snapshot.purposeState = static_cast<uint8>(purpose->state);
         snapshot.purposeAsked = purpose->asker == bot->GetGUID().GetCounter();
+        snapshot.purposeAsker = purpose->asker;
+        snapshot.purposePlace = Place{purpose->map, purpose->x, purpose->y, purpose->z};
     }
     FillUpkeep(bot, snapshot);
     // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone
@@ -2612,6 +2628,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         reason = goals.plan && !goals.plan->ranked.ok ? GoalApply::Fallback::Failed
                                                       : GoalApply::NotStartedReason(first.options, first.stalled);
     }
+    // A fallback the plan did not go through (groups and guilds WS12d): its offers are answered here, as ApplyPlan
+    // would, so no asker waits out the step for a bot that will not come
+    else if (goals.plan)
+        DeclineOffers(botAI, bot, goals.plan->ranked, false);
     // The no-option loop's bound (WN4): from its NO_OPTION_BOUND-th answer in a row the fallback leaves out rest
     reason = GoalApply::BoundNoOption(goals, reason);
     bool const noted = reason == GoalApply::Fallback::CannotStart || reason == GoalApply::Fallback::Stalled;
@@ -2630,7 +2650,7 @@ std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
 {
     std::vector<NewRpgStatus> statuses;
     for (uint32 const status :
-         GoalApply::IdleList(step.fallback, step.moving, sPlayerbotAIConfig.Lone.TestQuestingOnly))
+         GoalApply::IdleList(step.fallback, step.moving, sPlayerbotAIConfig.Lone.TestQuestingOnly, step.purpose))
         statuses.push_back(static_cast<NewRpgStatus>(status));
     return statuses;
 }

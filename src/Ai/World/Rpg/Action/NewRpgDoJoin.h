@@ -9,11 +9,16 @@
 
 #include "NewRpgBaseAction.h"
 
-// An assembly offer the bot took (groups and guilds WS12c, plan section 3.6): the take went to the world thread with
-// the Join goal's start (Planner's StartGoal), which seats takers at the step's end and adds them to the asker's group.
-// The status waits for that and ends by itself: passed over (the offer gone without a membership), the purpose ended,
-// the group left, or its deadline (PastDeadline: the step's end and a grace, once joined the purpose's deadline). The
-// way to the meeting place and the wait there are WS12d's
+// The goal Join (groups and guilds WS12c and WS12d, plan section 3.6). A taken assembly offer: the take went to the
+// world thread with the goal's start (Planner's StartGoal), which seats takers at the step's end and adds them to the
+// asker's group; the status waits for that. Its own purpose's way (serial 0, joined from the start): a bot whose
+// purpose gathers, the asker or a member, after a reset, relog or restart too. Once in the party: while the purpose
+// is Gathering the bot walks to the meeting place (the shared walker, GoTo) unless it stands within the meeting
+// radius, and waits there; while it is Assembling again (a member was lost) it waits. A refused or given up way (or
+// the test constraint nomeet) is cannot_come: reported to assembly (AssemblyMgr::PushCannotCome), which takes the bot
+// out of the group and seeks its slot again. The status ends by itself: passed over (the offer gone without a
+// membership), the purpose ended or Ready, the group left, cannot_come, or its deadline (PastDeadline: the step's end
+// and a grace, once joined the purpose's deadline and the grace)
 class NewRpgDoJoinAction : public NewRpgBaseAction
 {
 public:
@@ -24,6 +29,12 @@ public:
     static bool PastDeadline(PlayerbotAI* botAI);
     // The time the world thread has after the step's end to seat the takers and join them
     static constexpr uint32 JOIN_GRACE_SECONDS = 30;
+    // The walk to the meeting place ends this close to it, well inside the meeting radius (AssemblyRules::MEET_YARDS)
+    static constexpr float MEET_REACH_YARDS = 5.0f;
+
+private:
+    // In the party: the way to the meeting place and the wait there, by the purpose's state
+    bool Gather(NewRpgInfo::DoJoin const& data, uint32 map, float x, float y, float z);
 };
 
 #endif

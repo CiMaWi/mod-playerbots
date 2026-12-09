@@ -114,6 +114,9 @@ constexpr Set NOAUCTION = Set{1} << 36;
 // the bot takes every assembly offer it may take: the planner makes each a forced Join option (groups and guilds
 // WS12c; GoalBuilder::AddOffers), as no provider prices joining yet
 constexpr Set JOINS = Set{1} << 37;
+// the bot's way to its party's meeting place is refused, as a trip with no way would be: DO_JOIN answers cannot_come
+// (groups and guilds WS12d; NewRpgDoJoinAction), so its slot is sought again
+constexpr Set NOMEET = Set{1} << 38;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -192,6 +195,8 @@ constexpr Row ROWS[] = {
      "errand start: no auctioneer stop in the plan (an ordered auction visit stays)"},
     {"joins", Kind::Other, JOINS,
      "planner situation (PlannerService SituationOf): every offer the bot may take is a forced Join option"},
+    {"nomeet", Kind::Other, NOMEET,
+     "join wait (NewRpgDoJoinAction): the way to the party's meeting place is refused, the bot cannot come"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -397,6 +402,8 @@ inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)
 inline bool JoinsForced(Set set) { return (set & JOINS) != 0; }
+// nomeet, read where a member would walk to its party's meeting place (NewRpgDoJoin.cpp; nothing to apply or undo)
+inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 // passive, read by PlayerbotAI::DoNextAction before the engine's call (nothing to apply or undo): no combat, non-combat
 // or dead engine runs an action, so a test's patients and pullers stand while a script drives their health and threat
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }

@@ -416,10 +416,11 @@ constexpr std::array<std::uint32_t, 9> WEIGHTED_STATUSES = {
 
 // The fallback list; past the no-option bound (moving, WN4) without rest, so the bot walks on instead of resting at
 // the same spot again. With the questing test's setting (questing WQ37) a planner bot's fallback is a rest, past the
-// bound too: a wander serves no levelling, and the time it rests counts as the plan's fault
-inline std::vector<std::uint32_t> IdleList(bool fallback, bool moving, bool questingOnly = false)
+// bound too: a wander serves no levelling, and the time it rests counts as the plan's fault. A bot with a live group
+// purpose (groups and guilds WS12d, plan section 3.6) waits for its party: rest alone, in either list
+inline std::vector<std::uint32_t> IdleList(bool fallback, bool moving, bool questingOnly = false, bool purpose = false)
 {
-    if (fallback && questingOnly)
+    if (purpose || (fallback && questingOnly))
         return {StatusEnd::STATUS_REST};
     std::vector<std::uint32_t> list =
         fallback ? std::vector<std::uint32_t>(FALLBACK_STATUSES.begin(), FALLBACK_STATUSES.end())

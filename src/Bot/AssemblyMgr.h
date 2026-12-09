@@ -29,7 +29,11 @@ class Player;
 // its candidates once from the views (Planner::Who, Friends::View, the purpose view), files an offer for each in the
 // per-bot inbox and waits its time; an offer without an answer counts as declined. The candidates' answers come
 // from their planners (PushAnswer) and are counted at the next pass, which looks at the asker at once; at the step's
-// end its takers join the asker's group in the same pass that withdraws the step's offers (WS12c).
+// end its takers join the asker's group in the same pass that withdraws the step's offers (WS12c). Once every slot
+// has its member the purpose is Gathering (WS12d): each member's and the asker's goal Join is the way to the meeting
+// place (NewRpgDoJoinAction); the request is looked at every GATHER_LOOK_SECONDS for who stands within MEET_YARDS,
+// and all there moves the purpose to Ready (a meet ends done). A member that cannot come (PushCannotCome) or leaves
+// is lost: out of the group, its slot sought again from the first step while the deadline allows.
 // Every end of the purpose, whoever ends it, reaches OnPurposeEnded: the one place that drops the request and lets
 // the memory (AssemblyRules::FailedMemory) remember a failed one. Map threads read the inbox through its published
 // copy. The memory is in memory only; after a restart an Assembling request starts its current step again.

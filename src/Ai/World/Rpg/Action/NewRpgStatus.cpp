@@ -15,6 +15,7 @@
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
 #include "GroundRules.h"
+#include "GroupPurposeMgr.h"
 #include "ItemWorthRules.h"
 #include "Log.h"
 #include "Map.h"
@@ -155,6 +156,8 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
                 return true;
             if (step.wait || !gate.status)
                 return false;
+            // A bot with a live group purpose (groups and guilds WS12d) only rests while it waits for its party
+            step.purpose = GroupPurposeMgr::Instance().PurposeOf(bot).has_value();
             return RandomChangeStatus(Planner::IdleStatuses(step), step.reason, step.note);
         }
 
