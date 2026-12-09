@@ -12,6 +12,13 @@
 
 class PlayerbotAI;
 
+namespace mage
+{
+// A mage tab that plays from its table (rows with the option strategies' names as option): the strategies stay on the
+// engines, registered as before, and carry no combat nodes there
+bool PlaysFromTable(PlayerbotAI* botAI);
+}  // namespace mage
+
 class GenericMageStrategy : public RangedCombatStrategy
 {
 public:

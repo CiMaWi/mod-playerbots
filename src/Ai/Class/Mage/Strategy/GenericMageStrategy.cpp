@@ -21,6 +21,8 @@ constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
 constexpr uint32 SPELL_ICE_SHARDS = 15047;
 }
 
+bool mage::PlaysFromTable(PlayerbotAI* botAI) { return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == MAGE_TAB_FROST; }
+
 class GenericMageStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
 public:
@@ -128,12 +130,19 @@ void GenericMageStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void MageCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The factory gives both engines "cure"; a tab on a table cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT && mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("remove curse", { NextAction("remove curse", 41.0f) }));
     triggers.push_back(new TriggerNode("remove curse on party", { NextAction("remove curse on party", 40.0f) }));
 }
 
 void MageBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (mage::PlaysFromTable(botAI))
+        return;
+
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
@@ -167,11 +176,17 @@ void MageBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void MageCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("polymorph", { NextAction("polymorph", 30.0f) }));
 }
 
 void MageAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("blizzard channel check", { NextAction("cancel channel", 26.0f) }));
 
     Player* bot = botAI->GetBot();

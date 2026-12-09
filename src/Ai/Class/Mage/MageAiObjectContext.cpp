@@ -8,13 +8,14 @@
 #include "ArcaneMageStrategy.h"
 #include "FireMageStrategy.h"
 #include "FrostFireMageStrategy.h"
-#include "FrostMageStrategy.h"
 #include "GenericMageNonCombatStrategy.h"
 #include "MageActions.h"
+#include "MageFrostTable.h"
 #include "MageTriggers.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "PullStrategy.h"
+#include "SpecTableStrategy.h"
 #include "TacticInterruptTrigger.h"
 
 class MageStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -55,7 +56,7 @@ public:
     }
 
 private:
-    static Strategy* frost(PlayerbotAI* botAI) { return new FrostMageStrategy(botAI); }
+    static Strategy* frost(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, mage::FrostTable.View()); }
     static Strategy* fire(PlayerbotAI* botAI) { return new FireMageStrategy(botAI); }
     static Strategy* frostfire(PlayerbotAI* botAI) { return new FrostFireMageStrategy(botAI); }
     static Strategy* arcane(PlayerbotAI* botAI) { return new ArcaneMageStrategy(botAI); }

@@ -6,6 +6,7 @@
 
 #include "GenericMageNonCombatStrategy.h"
 #include "AiFactory.h"
+#include "GenericMageStrategy.h"
 #include "Playerbots.h"
 
 class GenericMageNonCombatStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
@@ -45,11 +46,19 @@ void GenericMageNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigg
 
 void MageBuffManaStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The factory gives both engines the armor strategy; a tab on a table renews it in combat by its rows (INTERFACE
+    // 15.17)
+    if (builtFor == BOT_STATE_COMBAT && mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("mage armor", { NextAction("mage armor", 19.0f) }));
 }
 
 void MageBuffDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (builtFor == BOT_STATE_COMBAT && mage::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("molten armor", { NextAction("molten armor", 19.0f) }));
 }
 
