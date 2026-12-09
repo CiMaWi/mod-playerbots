@@ -28,7 +28,9 @@
 // 3. the occupants on that floor (the bots and players standing or headed there) keep APART_YARDS: the search goes on
 //    to the next free point;
 // 4. a creature has a front: an end beside it costs BESIDE_PRICE_YARDS more, behind it BEHIND_PRICE_YARDS more; an
-//    object has none. A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
+//    object has none. The search's sectors lie SIDE_MARGIN_DEGREES inside the sides SideOf names (SEARCH_FRONT_DEGREES,
+//    SEARCH_BEHIND_DEGREES), so an end on a sector's bound stands inside the side its row names (pathing PA167).
+//    A visit draws its ring near the target (VisitDraw, TALK_YARDS: as a player walks up to talk);
 //    an approach's end needs sight of the target (AskInSight, pathing PA161): a blind end is kept free as an occupant
 //    (BLIND_APART_YARDS) and the region asked again, at most MAX_SIGHT_ASKS ends in all; with none in sight the first
 //    (the cheapest) is taken and its row says so (out_of_sight), since a refusal would lose a target a player uses;
@@ -103,9 +105,18 @@ constexpr float OBJECT_SIGHT_YARDS = 1.0f;
 constexpr float OBJECT_FLOOR_ACROSS_YARDS = 1.0f;
 // The visit's end turns the bot to its target (pathing PA161) when the target lies outside this arc of its facing
 constexpr float FACE_DEGREES = 30.0f;
-// The search's sectors (Acore::CornerPath::Region): in front within 45 degrees of the facing, behind beyond 135
+// The sides (SideOf): in front within 45 degrees of the facing, behind beyond 135
 constexpr float FRONT_DEGREES = 45.0f;
 constexpr float BEHIND_DEGREES = 135.0f;
+// The search's sectors (Acore::CornerPath::Region::frontDegrees, behindDegrees; pathing PA167): the sides' bounds
+// moved this far towards the front. A bot from the flank walks round to the nearest point of the front, which is the
+// sector's bound: with the sides' own bounds it stood on the edge, where rounding named the side (Laresuun, 45.0
+// degrees, "beside"). Now that end lies inside the front by the margin, wider than the bearing the arrival's half yard
+// (ARRIVE_YARDS) turns at a talk's distance (TALK_YARDS: 8 degrees), so its row, its place and a check agree; an end
+// on the bound to behind stands inside beside the same way
+constexpr float SIDE_MARGIN_DEGREES = 10.0f;
+constexpr float SEARCH_FRONT_DEGREES = FRONT_DEGREES - SIDE_MARGIN_DEGREES;
+constexpr float SEARCH_BEHIND_DEGREES = BEHIND_DEGREES - SIDE_MARGIN_DEGREES;
 
 constexpr float PI = 3.14159265358979f;
 
@@ -269,22 +280,26 @@ inline bool OnFloor(float ax, float ay, float az, float bx, float by, float bz)
     return std::fabs(az - bz) <= Distance(ax, ay, 0.0f, bx, by, 0.0f) * FLOOR_SLOPE + ARRIVE_HEIGHT_YARDS;
 }
 
-// Front within FRONT_DEGREES of the target's facing, behind beyond BEHIND_DEGREES, beside between (the search's
-// sectors); a target without a front is in front everywhere
-inline Side SideOf(Target const& target, float x, float y)
+// Degrees (0 to 180) between a creature's facing and the bearing from it to x, y; 0 without a front or at its place
+inline float OffFacing(Target const& target, float x, float y)
 {
-    if (!target.faced)
-        return Side::Front;
     float const dx = x - target.x;
     float const dy = y - target.y;
-    if (dx * dx + dy * dy < 1e-6f)
-        return Side::Front;
+    if (!target.faced || dx * dx + dy * dy < 1e-6f)
+        return 0.0f;
     float off = std::atan2(dy, dx) - target.facing;
     while (off > PI)
         off -= 2.0f * PI;
     while (off < -PI)
         off += 2.0f * PI;
-    float const degrees = std::fabs(off) * 180.0f / PI;
+    return std::fabs(off) * 180.0f / PI;
+}
+
+// Front within FRONT_DEGREES of the target's facing, behind beyond BEHIND_DEGREES, beside between (the search's
+// sectors lie inside these: SEARCH_FRONT_DEGREES); a target without a front is in front everywhere
+inline Side SideOf(Target const& target, float x, float y)
+{
+    float const degrees = OffFacing(target, x, y);
     if (degrees <= FRONT_DEGREES)
         return Side::Front;
     return degrees > BEHIND_DEGREES ? Side::Behind : Side::Beside;
