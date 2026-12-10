@@ -10,7 +10,7 @@
 // CanTakeQuest on the bot's map thread): a quest May allows is in it, and a quest in it is taken unless one of the
 // plan's own rules (rewarded, in the log, given up, listed, repeatable, refused for the side, red, grey, kind,
 // elite or group, a breadcrumb to an answered target) leaves it; the plan's own rules hold whatever the answer; the
-// same input gives the same answer; the circuit's skip for every reason. A quest that needs a skill the bot lacks is
+// same input gives the same answer. A quest that needs a skill the bot lacks is
 // not in the answer, and the plan holds no copy of the game's rule: a quest of a higher minimum level, another race or
 // class or a missing previous quest is taken when the game answers it. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel tests/quest-take-selftest.cpp
@@ -267,7 +267,6 @@ void GameAnswer()
     Check(none == Reason::Game, "answer: an empty answer, answer " + Answer(none));
 }
 
-// The circuit's skip for each reason: the words its log rows print
 std::vector<std::uint32_t> SomeQuests(std::mt19937& rng, std::uint32_t percent)
 {
     std::vector<std::uint32_t> ids;
@@ -466,7 +465,7 @@ void GeneratedCases(std::uint32_t seed)
 }  // namespace
 
 // QT26: the copper weight and the need factor of a bot of this level and money, as the goal model makes them (NeedFor,
-// RouteWeightsFor: the weights it sets on the route and the circuit)
+// RouteWeightsFor: the weights it sets on the route)
 Goals::Model ModelOf(std::uint8_t level, std::uint32_t money)
 {
     Snapshot bot;

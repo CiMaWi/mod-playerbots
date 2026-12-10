@@ -6,7 +6,7 @@
 
 // Offline proof of the quest log's needs and takes (questing WQ14, QuestFields.h) and a kill's worth (questing-2
 // QS24a, KillValues.h): generated logs (the seed is printed; argv[1] replays it) checked against the step's
-// invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
+// invariants, plus hand-built cases whose sums are worked by hand. Weights are the route's neutral ones
 // (RouteWeights{}). What a node offers the needs is node-route-selftest.cpp's.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness

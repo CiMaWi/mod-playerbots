@@ -951,24 +951,20 @@ void LogRouteGoal(Player* bot, Goals::GoalPlan const& plan, uint32 target)
 }
 
 // The quest places a plan left out because awareness calls their ground deadly for the bot (questing-2 QS16b): one
-// row for the fields and one for the hubs and camps, each with its count, at most once a minute per bot
+// row for the fields with their count, at most once a minute per bot (the hubs' and camps' row went with the circuit,
+// questing-3 QT6b)
 constexpr uint32 DANGER_ROW_MS = 60 * IN_MILLISECONDS;
 
 void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan const& plan)
 {
     std::uint32_t const fields = plan.route.deadlyFields;
-    std::uint32_t const hubs = plan.routeGaps.deadly;
-    if (!fields && !hubs)
+    if (!fields)
         return;
     uint32 const now = std::max<uint32>(getMSTime(), 1);
     if (goals.dangerLoggedMs && getMSTimeDiff(goals.dangerLoggedMs, now) < DANGER_ROW_MS)
         return;
     goals.dangerLoggedMs = now;
-    if (fields)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "field", "danger",
-                           static_cast<float>(fields));
-    if (hubs)
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "hub", "danger", static_cast<float>(hubs));
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "field", "danger", static_cast<float>(fields));
 }
 
 // Questing-2 QS24c: the quest route on nodes as an applied plan built it, one `route` row per plan whose build

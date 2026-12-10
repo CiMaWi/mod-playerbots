@@ -91,13 +91,6 @@ struct RouteGaps
 {
     std::array<std::uint16_t, static_cast<std::size_t>(RouteCaller::Count)> noRoute{};
     std::array<std::uint16_t, static_cast<std::size_t>(RouteCaller::Count)> capped{};
-    std::uint16_t deadly{0};  // hubs and camps left out, each once: their own ground is deadly for the bot (QS16b)
-
-    void NoteDeadly()
-    {
-        if (deadly < std::numeric_limits<std::uint16_t>::max())
-            ++deadly;
-    }
 
     void Note(RouteCaller caller, float seconds)
     {
@@ -105,19 +98,6 @@ struct RouteGaps
         std::uint16_t& count = counts[static_cast<std::size_t>(caller)];
         if (count < std::numeric_limits<std::uint16_t>::max())
             ++count;
-    }
-
-    void Add(RouteGaps const& other)
-    {
-        for (std::size_t i = 0; i < noRoute.size(); ++i)
-        {
-            noRoute[i] = static_cast<std::uint16_t>(
-                std::min<std::uint32_t>(noRoute[i] + other.noRoute[i], std::numeric_limits<std::uint16_t>::max()));
-            capped[i] = static_cast<std::uint16_t>(
-                std::min<std::uint32_t>(capped[i] + other.capped[i], std::numeric_limits<std::uint16_t>::max()));
-        }
-        deadly = static_cast<std::uint16_t>(
-            std::min<std::uint32_t>(deadly + other.deadly, std::numeric_limits<std::uint16_t>::max()));
     }
 };
 
@@ -154,7 +134,7 @@ struct RouteContext
     RouteWeights weights;
     std::vector<std::pair<std::uint32_t, float>> unlockBonus;  // (quest, bonus XP), sorted: class quests (WU20a)
     TravelCost travel;  // moving on; empty = straight yards at the run speed (same map only)
-    DeadlyAt deadly;    // the ground of the hubs, camps and fields offered (QS16b); empty = nothing is deadly
+    DeadlyAt deadly;    // the ground of the fields offered (QS16b); empty = nothing is deadly
 };
 
 namespace QuestPlan
