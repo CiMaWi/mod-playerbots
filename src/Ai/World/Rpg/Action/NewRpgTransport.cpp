@@ -469,6 +469,37 @@ void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::
     seen.leaveAt = crossings.At(leg.crossTo);
 }
 
+// Whether the bot's near followers stand at its boarding stop's dock (PA170, design case 3 rule 2;
+// Observation::followersAtDock): every live follower on the bot's map near the stop (TravelLegs::NearStop; further away
+// it travels) stands at one of the stop's boarding rows' dock points or rides the leg's vessel. Read only while the leg
+// walks to the dock or waits there, before the one car it lets go: a few group members, same map, same map thread
+void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen)
+{
+    if (!seen.boardAt || trip.carLetGo || trip.passengerGuid ||
+        (trip.boarding != TravelLegs::Boarding::Approach && trip.boarding != TravelLegs::Boarding::Wait))
+        return;
+    Group* const group = bot->GetGroup();
+    uint32 const entry = trip.legs[trip.legIdx].object;
+    for (GroupReference* ref = group ? group->GetFirstMember() : nullptr; ref; ref = ref->next())
+    {
+        Player* const member = ref->GetSource();
+        if (!member || member == bot || !member->IsAlive() || !member->IsInWorld() || member->GetMap() != bot->GetMap())
+            continue;
+        PlayerbotAI* const memberAI = GET_PLAYERBOT_AI(member);
+        if (!memberAI || memberAI->GetMaster() != bot)
+            continue;
+        if (member->GetTransport() && member->GetTransport()->GetEntry() == entry)
+            continue;
+        TravelRoute::Point const at{member->GetMapId(), member->GetPositionX(), member->GetPositionY(),
+                                    member->GetPositionZ()};
+        if (TravelLegs::NearStop(*seen.boardAt, at) && !TravelLegs::AtStopDock(*seen.boardAt, at))
+        {
+            seen.followersAtDock = false;
+            return;
+        }
+    }
+}
+
 // At its transport leg the bot goes on foot before it boards (WT54-7; TravelKeepsOnFoot keeps it so): a stop lasts
 // seconds, and a dismount at the crossing costs a tick of them. A flying mount's flag stays set on the ground
 // (WT54-11): only a bot in the air keeps its mount
@@ -1078,6 +1109,68 @@ bool MasterBack(Player* master, TravelCrossing::Stop const& from, TravelCrossing
            master->GetExactDist(farDock.x, farDock.y, farDock.z);
 }
 
+// A bot master on its way onto its transport leg's vessel (PA170, design case 3 rule 1): its leg while it walks to the
+// boarding stop's dock, waits there or crosses (not yet aboard), with the leg's vessel found in O(1) (a car by the
+// spawn its stop record names, a ship or zeppelin by the guid its scans saw; null: not found). A player has no leg
+struct MasterBoarding
+{
+    TravelRoute::Leg const* leg{nullptr};
+    TravelLegs::Boarding state{TravelLegs::Boarding::Approach};
+    Transport* car{nullptr};
+};
+
+MasterBoarding MasterBoardsAt(Player* master)
+{
+    MasterBoarding boarding;
+    PlayerbotAI* const masterAI = GET_PLAYERBOT_AI(master);
+    auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
+    if (!travel || !TravelLegs::PacesFollowers(travel->trip) || travel->trip.passengerGuid)
+        return boarding;
+    TravelLegs::Trip const& trip = travel->trip;
+    if (trip.boarding != TravelLegs::Boarding::Approach && trip.boarding != TravelLegs::Boarding::Wait &&
+        trip.boarding != TravelLegs::Boarding::Board)
+        return boarding;
+    TravelRoute::Leg const& leg = trip.legs[trip.legIdx];
+    TravelCrossing::Stop const* const record = TravelGraph::Instance().Crossings().At(leg.crossFrom);
+    if (!record)
+        return boarding;
+    boarding.leg = &leg;
+    boarding.state = trip.boarding;
+    Transport* const car = record->guid      ? CarBySpawn(*master->GetMap(), record->guid, leg.object)
+                           : trip.sight.guid ? master->GetMap()->GetTransport(ObjectGuid(trip.sight.guid))
+                                             : nullptr;
+    boarding.car = car && car->GetEntry() == leg.object ? car : nullptr;
+    return boarding;
+}
+
+// A follower ashore whose bot master heads for its boarding stop (PA170, design case 3 rule 1): that stop, Board, posed
+// unless the vessel stands there and the master crosses (the vessel returned then); no work for a master on no such leg
+// or a follower beyond TravelLegs::FOLLOWER_NEAR_YARDS of the stop (it follows or travels)
+Transport* MasterBoardingView(Player* bot, Player* master, TravelLegs::FollowView& view)
+{
+    MasterBoarding const boarding = MasterBoardsAt(master);
+    if (!boarding.leg)
+        return nullptr;
+    TravelCrossing::Stop const* const record = TravelGraph::Instance().Crossings().At(boarding.leg->crossFrom);
+    TravelRoute::Point const at{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (!record || !TravelLegs::NearStop(*record, at))
+        return nullptr;
+    view.stop = record;
+    view.stopIndex = boarding.leg->crossFrom;
+    view.direction = TravelCrossing::Direction::Board;
+    Transport* const car = boarding.car;
+    bool const stands = car && TransportGeometry::Available(*bot, *car) && StopStoodAt(*car) == record;
+    view.posed = !stands || boarding.state != TravelLegs::Boarding::Board;
+    if (!stands)
+        return nullptr;
+    uint32 periodMs = 0;
+    view.vessel = car->GetGUID().GetRawValue();
+    view.entry = car->GetEntry();
+    ReadProgress(car, periodMs, view.progressMs);
+    view.periodMs = periodMs;
+    return car;
+}
+
 // The vessel a follower works at and the direction: an owed ride's vessel (WT70e; by its guid on the bot's map, null
 // while it is on another), else the master aboard and the bot not, the master's vessel (Board); the bot aboard and its
 // master not, its own (Leave); else none. With it the stop the vessel stands at (one StopAt search), that record's
@@ -1116,7 +1209,7 @@ Transport* FollowVessel(Player* bot, Player* master, TravelLegs::FollowCrossing 
             !masterVessel && view.owedStop && view.owedLeave && MasterBack(master, *view.owedStop, *view.owedLeave);
     }
     if (!vessel)
-        return nullptr;
+        return follow.owed.vessel || ridden || masterVessel ? nullptr : MasterBoardingView(bot, master, view);
     view.vessel = vessel->GetGUID().GetRawValue();
     view.entry = vessel->GetEntry();
     view.aboard = ridden == vessel;
@@ -1136,6 +1229,13 @@ Transport* FollowVessel(Player* bot, Player* master, TravelLegs::FollowCrossing 
     {
         view.masterFrom = masterLeg->crossFrom;
         view.masterTo = masterLeg->crossTo;
+    }
+    // Aboard, the master crossing onto the same vessel at the stop it stands at (PA170): the bot stays aboard
+    if (view.aboard && !view.masterAboard && view.stop && !follow.owed.vessel)
+    {
+        MasterBoarding const boarding = MasterBoardsAt(master);
+        view.hold = boarding.leg && boarding.state == TravelLegs::Boarding::Board &&
+                    boarding.leg->object == vessel->GetEntry() && boarding.leg->crossFrom == view.stopIndex;
     }
     return vessel;
 }
@@ -1382,14 +1482,6 @@ void WakeFollowers(Player* bot, TravelLegs::Trip& trip)
     if (DebugLogged())
         LOG_DEBUG("playerbots", "[Route] followers_woken bot={} leg={} woken={}", bot->GetGUID().GetCounter(),
                   trip.legIdx, woken);
-}
-
-// The vessel has stop records (a ship or zeppelin by its entry, a car by its spawn): upstream's boarding assist is not
-// for it (WT.52)
-bool HasStopRecords(Transport const& transport)
-{
-    uint32 const car = transport.IsStaticTransport() ? transport.GetSpawnId() : 0;
-    return !TravelGraph::Instance().Crossings().StopsOf(transport.GetEntry(), car).empty();
 }
 
 bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data)

@@ -70,6 +70,7 @@ CrossingPlan IssueCrossing(Player& bot, std::optional<PassengerMotion>& slot, Tr
                            TravelCrossing::Row const& row, TravelCrossing::Direction direction);
 std::optional<Outcome> TakePassengerOutcome(Player& bot, HeldTrip& data);
 void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
+void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen);
 void KeepOnFootAtTransport(Player* bot, TravelLegs::Trip const& trip);
 bool DockPointGivenUp(Player* bot, HeldTrip& data);
 void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::Observation const& seen);
@@ -106,7 +107,6 @@ void TracePassengerEnd(PlayerbotAI* botAI, Player* bot, TravelLifecycle::Passeng
 bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yards, bool refused);
 // A bot whose transport leg starts wakes its followers once (TravelLegs::WakeFollowers, WT70d-b)
 void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
-bool HasStopRecords(Transport const& transport);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);

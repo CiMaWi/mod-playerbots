@@ -936,6 +936,7 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
     seen.boardMotion = ownsBoard;
     seen.passengerOutcome = TakePassengerOutcome(*bot, *data);
     FillCrossings(*bot, trip, seen);
+    FillFollowers(bot, trip, seen);
     KeepOnFootAtTransport(bot, trip);
     WatchDeckMove(bot, *data);
     // The transport scan (WT19): at the scan's pace while a transport leg is past its approach (ScanPaceMs: fast only
