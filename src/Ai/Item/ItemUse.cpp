@@ -287,7 +287,9 @@ TargetView ViewOfItem(Item* target)
 }
 
 // The engine's own CheckCast with the cast item and the target, as PlayerbotAI::CanCastSpell sets it up, without its
-// leniency (range and sight refuse here)
+// leniency (range and sight refuse here). The spell's scripts are loaded first, as prepare does, so their own checks
+// refuse here too (a rod's tame check refuses a hunter with a pet); a spell without one costs a lookup. A script
+// check may send its caster a failure packet, as it does on every refused cast.
 std::uint32_t EngineCheck(Player* bot, Found const& found, Target const& target)
 {
     Unit* oldSelection = bot->GetSelectedUnit();
@@ -303,6 +305,7 @@ std::uint32_t EngineCheck(Player* bot, Found const& found, Target const& target)
         spell->m_targets.SetGOTarget(found.object);
     if (found.spot)
         spell->m_targets.SetDst(target.x, target.y, target.z, bot->GetOrientation());
+    spell->LoadScripts();
     SpellCastResult const result = spell->CheckCast(true);
     delete spell;
     if (oldSelection)

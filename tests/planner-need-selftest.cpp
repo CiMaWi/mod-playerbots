@@ -9,7 +9,7 @@
 // options with the reasons: a bot 12 g short at 39 for journeyman riding earns, and quests again once the rank is
 // bought; a bot with its reserve covered quests on; a frugal bot saves earlier than a spendthrift; a sick bot rests.
 // Then an invariant search over generated snapshots (seed and count printed, the first counterexample shown):
-//  I1 lowering the gold never lowers an earning option's value per minute and never raises the circuit's; a broke bot
+//  I1 lowering the gold never lowers an earning option's value per minute and never raises the route's; a broke bot
 //     with a shortfall ranks the copper-heavy spot first as money-making, reason gold_short
 //  I2 a bot without a shortfall has no gold_short option and is not short of the reserve
 //  I3 a sick bot's first option is Rest, reason sick, and no option fights or walks to a fight
@@ -54,8 +54,8 @@ using Goals::Situation;
 
 constexpr std::uint32_t SPOT_XP = 11;
 constexpr std::uint32_t SPOT_GOLD = 12;
-constexpr float CIRCUIT_MINUTES = 20.0f;
-constexpr float CIRCUIT_XP_SHARE = 0.95f;       // the circuit's rate: this share of the band's XP per minute
+constexpr float ROUTE_MINUTES = 20.0f;
+constexpr float ROUTE_XP_SHARE = 0.95f;         // the route's rate: this share of the band's XP per minute
 constexpr float GOLD_SPOT_XP_SHARE = 0.3f;      // the copper-heavy spot: little XP ...
 constexpr float GOLD_SPOT_COPPER_SHARE = 0.6f;  // ... and copper worth 0.6 of the band rate at the reserve
 constexpr float XP_SPOT_XP_SHARE = 0.8f;
@@ -107,19 +107,17 @@ Goals::GrindSpot SpotFor(std::uint32_t id, std::uint8_t level, float xpShare, fl
     return spot;
 }
 
-// The situation every case ranks: an XP circuit at the bot's hub, an XP spot and a copper-heavy spot, the needs
+// The situation every case ranks: an XP near route, an XP spot and a copper-heavy spot, the needs
 // bridged in
 Ranked Plan(Snapshot const& bot, NeedList const& needs)
 {
     Situation situation = GoalHarness::Base();
-    situation.here.zoneLow = bot.level > 3 ? bot.level - 3u : 1u;
-    situation.here.zoneHigh = bot.level + 3u;
     NeedBridge::Fill(situation, NeedBridge::InputsOf(needs));
     situation.spots = {SpotFor(SPOT_XP, bot.level, XP_SPOT_XP_SHARE, XP_SPOT_COPPER_SHARE),
                        SpotFor(SPOT_GOLD, bot.level, GOLD_SPOT_XP_SHARE, GOLD_SPOT_COPPER_SHARE)};
-    CircuitPlan const circuit = GoalHarness::Circuit(
-        bot, situation, CIRCUIT_XP_SHARE * BandXp(bot.level) * CIRCUIT_MINUTES, 0.0f, CIRCUIT_MINUTES);
-    situation.circuit = &circuit;
+    Goals::RoutePlan const nearRoute =
+        GoalHarness::NearRoute(bot, situation, ROUTE_XP_SHARE * BandXp(bot.level) * ROUTE_MINUTES, 0.0f, ROUTE_MINUTES);
+    situation.route = &nearRoute;
     return Goals::Rank(bot, situation);
 }
 
@@ -155,7 +153,7 @@ Option const* Spot(Ranked const& ranked, std::uint32_t id)
 std::vector<std::uint32_t> const APPRENTICE = {SPELL_APPRENTICE};
 
 // 12 g short at 39 for journeyman riding: money-making first; at 40 with the rank bought and the reserve covered, the
-// circuit again
+// route again
 void ShortForRiding(UpkeepIndex const& index)
 {
     std::cout << "12 g short for riding at 39:\n";
@@ -179,8 +177,8 @@ void ShortForRiding(UpkeepIndex const& index)
     Ranked const quests = Plan(after, covered);
     Print("rank bought at 40", covered, quests);
     Check(covered.shortfall == 0 && covered.reserveRiding == 0, "the bought rank leaves no shortfall");
-    Check(GoalHarness::TopIs(quests, GoalKind::Quest, GoalHarness::HOME_HUB, Goals::CIRCUIT_REASON) &&
-              !HasReason(quests, "gold_short") && quests.shortText.empty(),
+    Check(GoalHarness::TopIs(quests, GoalKind::Quest, 0, Goals::ROUTE_REASON) && !HasReason(quests, "gold_short") &&
+              quests.shortText.empty(),
           "the bot quests again");
 }
 
@@ -208,8 +206,7 @@ void ReserveCovered(UpkeepIndex const& index)
     NeedList const needs = ComputeNeeds(bot, index, rates);
     Ranked const ranked = Plan(bot, needs);
     Print("twice the reserve", needs, ranked);
-    Check(GoalHarness::TopIs(ranked, GoalKind::Quest, GoalHarness::HOME_HUB, Goals::CIRCUIT_REASON) &&
-              !HasReason(ranked, "gold_short"),
+    Check(GoalHarness::TopIs(ranked, GoalKind::Quest, 0, Goals::ROUTE_REASON) && !HasReason(ranked, "gold_short"),
           "a covered bot quests on, no gold_short option");
 }
 
@@ -346,7 +343,7 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
             continue;
         }
 
-        // I1: half the gold never lowers an earning option and never raises the circuit
+        // I1: half the gold never lowers an earning option and never raises the route
         ++reached[0];
         Snapshot half = bot;
         half.money = bot.money / 2;

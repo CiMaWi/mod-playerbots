@@ -110,7 +110,8 @@ struct NewRpgInfo
         uint8 useTries{0};     // WT35b: the framework's retriable refusals at the held use target, the last ask
         uint32 useAskedAt{0};  // and whether a timed use at it runs (its row ends it)
         bool usePending{false};
-        uint32 useWaitMs{0};  // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
+        uint8 lastingPasses{0};  // questing-3 QT48 (LastingEnds): per order, so no ClearTarget resets it
+        uint32 useWaitMs{0};     // questing-3 QT9: the cooldown left at a not_ready refusal, waited out from useAskedAt
         // Questing-2 QS29 (QuestExec::AfterUseRefusal): the stand points where the held object's use was refused for
         // sight, the walk to the next one (its start, 0: none) and the objects left for sight in this status
         std::array<std::array<float, 3>, 3> sightRefused{};  // QuestExec::SIGHT_POINTS

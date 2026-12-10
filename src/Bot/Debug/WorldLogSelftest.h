@@ -439,7 +439,7 @@ inline void CheckDecisions(Checker& checker)
         kinds.append(DecisionKindWord(static_cast<DecisionKind>(kind))).push_back(' ');
     checker.Equal(
         kinds,
-        "rpg_status route trip errand inn upkeep death circuit goal fight_start fight_join mail bank "
+        "rpg_status route trip errand inn upkeep death route_gap goal fight_start fight_join mail bank "
         "quest_use fight_leave item_spend item_buff profession quest_exec combat_action combat_reject combat_known "
         "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
         "combat_offengine target auction gear way leave population quest_field assemble offer fight other ",

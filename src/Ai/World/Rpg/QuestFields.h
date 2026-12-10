@@ -20,9 +20,9 @@
 #include "FarTaste.h"
 #include "NodeTargets.h"
 #include "PlannerSnapshot.h"
-#include "QuestCircuit.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
+#include "QuestPlanTypes.h"
 #include "QuestTakeRules.h"
 
 // What the quest log needs (questing plan WQ14, PLAN 3.10 parts 2 and 3): one list of needs from the log and the two
@@ -46,7 +46,7 @@ constexpr float TAKE_SHARE = 0.1f;
 constexpr float HAND_IN_SHARE = 0.5f;
 constexpr float CREDITS_SHARE = 1.0f - TAKE_SHARE - HAND_IN_SHARE;
 static_assert(HAND_IN_SHARE > CREDITS_SHARE && TAKE_SHARE < HAND_IN_SHARE && CREDITS_SHARE > 0.0f);
-constexpr float TAKE_SECONDS = Circuit::TURNIN_SECONDS;  // at a giver, as a hand-in at an ender
+constexpr float TAKE_SECONDS = QuestPlan::TURNIN_SECONDS;  // at a giver, as a hand-in at an ender
 // questing WQ44 (WQ.46 item 6), a tuning value: until the planner weighs bag space, bags full of quest items raise
 // the worth of a hand-in and of a quest's only open objective by this share
 constexpr float QUEST_ITEM_PULL = 1.0f;
@@ -104,7 +104,7 @@ struct Need
     std::vector<NeedSource> sources;  // the spawns that give its credits
     std::uint32_t left{0};
     float worthPerCredit{0.0f};     // the credits' share of the quest's worth over them; a hand-in's or take's share
-    float seconds{0.0f};            // per credit: the circuit's fixed seconds
+    float seconds{0.0f};            // per credit: the plan's fixed seconds (QuestPlanTypes.h)
     std::vector<NeedPlace> places;  // WQ17b: the objective's places, used when no node holds a source's spawn
     bool wide{false};               // QS.24: a loot need with more than WIDE_SOURCES source creatures
 };
@@ -142,10 +142,10 @@ inline float SecondsFactor(RoughFigures const& rough, NeedKind kind)
     }
 }
 
-// A bot's prices: the circuit's weights (CircuitWeights; its defaults are neutral) and the class quests' unlock bonus
+// A bot's prices: the route's weights (RouteWeights; its defaults are neutral) and the class quests' unlock bonus
 struct Pricing
 {
-    CircuitWeights weights{};
+    RouteWeights weights{};
     std::span<std::pair<std::uint32_t, float> const> unlockBonus{};  // (quest, bonus XP), sorted
     float questItemShare{0.0f};  // questing WQ44: share of the general bag slots holding a quest item, 0 to 1
     std::uint8_t level{0};       // questing-2 QS.6: the bot's level, for the quests' colour; 0: no colour is asked
@@ -168,7 +168,7 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
     return it != pricing.unlockBonus.end() && it->first == quest ? it->second : 0.0f;
 }
 
-// The quest's worth as the circuit prices it (Take::Worth): its XP and money as the plan counts them for the bot
+// The quest's worth as the plan prices it (Take::Worth): its XP and money as the plan counts them for the bot
 // (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
 // by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5). Questing-3
 // QT45: each part times the bot's taste for the zone of its giver (TasteOf), so the sum and every reading of the parts
@@ -250,7 +250,7 @@ inline std::uint32_t ObjectiveCredits(QuestRecord const& quest)
 inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& slot)
 {
     if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) && objective.poiIndex >= 0 &&
-        objective.poiIndex < Circuit::KILL_SLOTS)
+        objective.poiIndex < QuestPlan::KILL_SLOTS)
     {
         std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
         return done >= objective.count ? 0 : objective.count - done;
@@ -265,8 +265,8 @@ inline std::uint32_t LeftOf(QuestObjective const& objective, QuestSlot const& sl
 
 inline float SecondsOf(QuestObjective const& objective)
 {
-    float const seconds = Circuit::ObjectiveSeconds(objective.kind);
-    return seconds > 0.0f ? seconds : Circuit::OBJECT_SECONDS;  // the event's use (kind Turnin)
+    float const seconds = QuestPlan::ObjectiveSeconds(objective.kind);
+    return seconds > 0.0f ? seconds : QuestPlan::OBJECT_SECONDS;  // the event's use (kind Turnin)
 }
 
 inline NeedKind KindOf(QuestExec::Work work)
@@ -443,11 +443,11 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
         if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, pricing.level))
             continue;
         QuestShares const shares = SharesOf(*quest, pricing, index);
-        if (slot.state & Circuit::SLOT_COMPLETE)
+        if (slot.state & QuestPlan::SLOT_COMPLETE)
         {
             if (Take::EndsInDungeonAlone(*quest, groupSize))
                 continue;
-            Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, Circuit::TURNIN_SECONDS, {}};
+            Need need{quest->id, HAND_IN, NeedKind::HandIn, {}, 1, shares.handIn * pull, QuestPlan::TURNIN_SECONDS, {}};
             for (std::uint32_t const at : quest->enders)
                 if (at < index.places.size() && EnderUsable(index.places[at], team))
                     Detail::AddSource(need.sources, index.places[at].isObject ? FieldKind::Object : FieldKind::Creature,

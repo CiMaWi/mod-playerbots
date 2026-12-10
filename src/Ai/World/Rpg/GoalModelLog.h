@@ -7,6 +7,7 @@
 #ifndef _PLAYERBOT_GOALMODELLOG_H
 #define _PLAYERBOT_GOALMODELLOG_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -19,7 +20,7 @@
 // plan. One row per ranking: the best option, its next ones as alt1..alt3 (their value per minute):
 //   choice  <kind>:<target>, e.g. grind:12, quest:30, money:spot_7, move_zone:camp_21, quest:quest_40, rest:0
 //           (kind words of KIND_WORDS; the target type of TARGET_WORDS where the kind does not say what the id is)
-//   reason  the option's reason word (gold_short, circuit_dry, delivery, class_quest ...), [a-z0-9_:]
+//   reason  the option's reason word (gold_short, route_far, class_quest ...), [a-z0-9_:]
 //   value   the option's value per minute (XP-equivalent units), 0 for an unusable number
 // A failed ranking gives none:0 with the failure as the reason. Trait numbers never appear (C4). With the questing
 // test's setting a second row may follow: skipped:questing_only (AddSkipped), the options the setting dropped.
@@ -85,6 +86,58 @@ inline std::vector<Row> Rows(Goals::Ranked const& ranked)
         row.alternatives.push_back({Goals::ChoiceWord(ranked.options[i]), Safe(ranked.options[i].valuePerMinute)});
     rows.push_back(std::move(row));
     AddSkipped(ranked, rows);
+    return rows;
+}
+// Questing-3 QT3c: what each route option of a ranking was worth, beside the goal row (which lists four options by
+// value only): `near` with its minutes, `far` with the move's counted trip, the content's minutes and the bot's taste
+// for the zone. Rows only for the route options the ranking holds. QT5a (QT.46, a reading only): `near` also gives the
+// best far place's worth per minute without the zone's factors (`far_plain`, 0 without far routes) and the race bias
+// of the zone the bot stands in (`stand_bias`), its zone that zone; a night check reads stays that cost much by them
+struct OptionRow
+{
+    char const* word{""};
+    float value{0.0f};  // the option's value per minute
+    std::vector<Alt> figures;
+    std::uint32_t zone{0};  // far: the move's zone; near: the zone the bot stands in (0 without far routes)
+};
+
+inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals::RoutePlan const& route)
+{
+    std::vector<OptionRow> rows;
+    for (Goals::Option const& option : ranked.options)
+    {
+        if (option.targetType != Goals::TargetType::Route)
+            continue;
+        if (!option.target)
+        {
+            float plain = 0.0f;
+            Goals::FarMove const* stand = nullptr;
+            for (Goals::RoutePlan const& candidate : route.farRoutes)
+            {
+                plain = std::max(plain, candidate.move.plainPerMinute);
+                if (!stand && candidate.move.standZone)
+                    stand = &candidate.move;
+            }
+            rows.push_back({"near",
+                            Safe(option.valuePerMinute),
+                            {{"minutes", Safe(option.minutes)},
+                             {"far_plain", Safe(plain)},
+                             {"stand_bias", stand ? Safe(stand->standBias) : 1.0f}},
+                            stand ? stand->standZone : 0});
+            continue;
+        }
+        for (Goals::RoutePlan const& candidate : route.farRoutes)
+            if (!candidate.orders.empty() && candidate.orders.front().node == option.target)
+            {
+                rows.push_back({"far",
+                                Safe(option.valuePerMinute),
+                                {{"trip_min", Safe(candidate.move.countedTrip)},
+                                 {"content_min", Safe(candidate.move.contentMinutes)},
+                                 {"taste", Safe(candidate.move.taste)}},
+                                candidate.move.zone});
+                break;
+            }
+    }
     return rows;
 }
 }  // namespace Planner::GoalLog

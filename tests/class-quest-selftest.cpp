@@ -28,7 +28,6 @@
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
 #include "GoalModelHarness.h"
-#include "QuestCircuitLog.h"
 #include "QuestFailBook.h"
 
 using namespace Planner::ClassQuests;
@@ -657,8 +656,6 @@ void Scenarios()
     Check(felhunter.next && felhunter.next->quest() == 1801,
           "an undead warlock's chain to 1795 starts at the Horde 1801: " +
               std::to_string(felhunter.next ? felhunter.next->quest() : 0));
-    Check(Protected(R(), {1498, 1505, 6082, 42}, fresh, noTrainer) == std::vector<std::uint32_t>{1498, 1505},
-          "protected: the doable class quest and its step in the log, not another class's quest or another quest");
 }
 
 // ---- WU39's invariant: no bot stalls on a class-quest spell ----
@@ -1083,18 +1080,29 @@ G::Situation GovernedAt()
     return situation;
 }
 
+// The route's takes: the quests its orders take at their givers
+std::vector<std::uint32_t> RouteTakes(G::RoutePlan const& route)
+{
+    std::vector<std::uint32_t> takes;
+    for (Planner::QuestOrder const& order : route.orders)
+        for (Planner::QuestOrderNeed const& need : order.expected)
+            if (need.objective == Planner::ORDER_TAKE)
+                takes.push_back(need.quest);
+    return takes;
+}
+
 std::string Ranked(G::GoalPlan const& plan)
 {
     std::string takes;
-    for (Planner::CircuitTake const& take : plan.circuit.take)
-        takes += " " + std::to_string(take.quest) + (take.classQuest ? "(class_quest)" : "");
-    return "[" + GH::Summary(plan.ranked) + "] takes:" + (takes.empty() ? " none" : takes);
+    for (std::uint32_t const quest : RouteTakes(plan.route))
+        takes += " " + std::to_string(quest);
+    return "[" + GH::Summary(plan.ranked) + "] route takes:" + (takes.empty() ? " none" : takes);
 }
 
 bool TakesClass(G::GoalPlan const& plan, std::uint32_t quest)
 {
-    return std::any_of(plan.circuit.take.begin(), plan.circuit.take.end(),
-                       [quest](Planner::CircuitTake const& take) { return take.quest == quest && take.classQuest; });
+    std::vector<std::uint32_t> const takes = RouteTakes(plan.route);
+    return std::find(takes.begin(), takes.end(), quest) != takes.end();
 }
 
 bool HasClassOption(G::Ranked const& ranked)
@@ -1110,10 +1118,33 @@ bool TopClassTrip(G::Ranked const& ranked)
            top->targetType == G::TargetType::Camp;
 }
 
-bool TopCircuitTaking(G::GoalPlan const& plan, std::uint32_t quest)
+G::Option const* RouteOption(G::Ranked const& ranked)
+{
+    auto const it = std::find_if(ranked.options.begin(), ranked.options.end(),
+                                 [](G::Option const& option) { return GH::IsRoute(option); });
+    return it == ranked.options.end() ? nullptr : &*it;
+}
+
+bool TopRouteTaking(G::GoalPlan const& plan, std::uint32_t quest)
 {
     G::Option const* top = GH::Top(plan.ranked);
-    return top && top->reason == G::CIRCUIT_REASON && TakesClass(plan, quest);
+    return top && GH::IsRoute(*top) && top->reason == G::ROUTE_REASON && TakesClass(plan, quest);
+}
+
+// The hub's near route (questing-3 QT6b: the route is the bot's quest goal): one order beside the bot, worth the
+// hub's quests; with `takesClass` an order takes 1498 too, as a route by the giver at the hub does
+G::RoutePlan HubRoute(Planner::Snapshot const& bot, bool takesClass)
+{
+    G::RoutePlan route = GH::NearRoute(bot, GH::Base(), 2500.0f, 0.0f, 20.0f);
+    if (takesClass)
+        route.orders.front().expected.push_back({CLASS_QUEST, Planner::ORDER_TAKE, 0});
+    return route;
+}
+
+G::Situation OnRoute(G::Situation situation, G::RoutePlan const& route)
+{
+    situation.route = &route;
+    return situation;
 }
 
 G::ReplanInput Interval(G::CurrentGoal const& current, G::GoalPlan const& plan)
@@ -1137,44 +1168,45 @@ void Wiring()
     Planner::Snapshot const bot = Orc();
     Planner::QuestIndex const far = World(false, bot);
     Planner::QuestIndex const near = World(true, bot);
-    Planner::CircuitContext farContext;
+    Planner::RouteContext farContext;
     farContext.quests = &far;
-    Planner::CircuitContext nearContext;
+    Planner::RouteContext nearContext;
     nearContext.quests = &near;
 
-    // A warrior at 10 with 1498 takeable: the lone trip over the ordinary circuit
-    G::GoalPlan const lone = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, GovernedAt());
+    // The hub's near route, without and with 1498 among its takes
+    G::RoutePlan const plain = HubRoute(bot, false);
+    G::RoutePlan const taking = HubRoute(bot, true);
+
+    // A warrior at 10 with 1498 takeable: the lone trip over the near route that does not take it
+    G::GoalPlan const lone =
+        G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, OnRoute(GovernedAt(), plain));
     std::printf("info: warrior 10, giver 1600 yd off: %s\n", Ranked(lone).c_str());
-    Check(TopClassTrip(lone.ranked) && GH::Find(lone.ranked, G::GoalKind::Quest, GH::HOME_HUB),
-          "wiring: a governed warrior 10 picks the lone trip to 1498 over its ordinary circuit");
+    Check(TopClassTrip(lone.ranked) && RouteOption(lone.ranked),
+          "wiring: a governed warrior 10 picks the lone trip to 1498 over its near route");
 
-    // The giver at the hub: the circuit takes 1498 with the quests near it, no lone trip
-    G::GoalPlan const circuit =
-        G::PlanGoals(Planner::TakeFixture::Answered(bot, nearContext), nearContext, GovernedAt());
-    std::printf("info: warrior 10, giver at the hub: %s\n", Ranked(circuit).c_str());
-    Check(TopCircuitTaking(circuit, CLASS_QUEST) && !HasClassOption(circuit.ranked) &&
-              Planner::CircuitLog::Rows(circuit.circuit).size() > 0,
-          "wiring: a circuit that takes 1498 with the quests near it stands for the class quest");
-    bool classRow = false;
-    for (auto const& row : Planner::CircuitLog::Rows(circuit.circuit))
-        classRow = classRow || (row.choice == "take:1498" && row.reason == std::string(REASON_WORD));
-    Check(classRow, "wiring: the circuit row of 1498 has the reason class_quest");
+    // The giver at the hub: the near route that takes 1498 with the quests near it carries it, no lone trip
+    G::GoalPlan const carried =
+        G::PlanGoals(Planner::TakeFixture::Answered(bot, nearContext), nearContext, OnRoute(GovernedAt(), taking));
+    std::printf("info: warrior 10, giver at the hub: %s\n", Ranked(carried).c_str());
+    Check(TopRouteTaking(carried, CLASS_QUEST) && !HasClassOption(carried.ranked),
+          "wiring: a near route that takes 1498 with the quests near it stands for the class quest");
 
-    // Mid-circuit: the circuit goes on (the stay test without the bonus keeps it), the trip comes when the circuit ends
+    // Mid-route: the route goes on (the stay test without the bonus keeps it), the trip comes when the route ends
     Planner::Snapshot running = bot;
-    running.currentGoal = {static_cast<std::uint32_t>(G::GoalKind::Quest), GH::HOME_HUB, 1};
-    G::GoalPlan const mid = G::PlanGoals(Planner::TakeFixture::Answered(running, farContext), farContext, GovernedAt());
-    G::CurrentGoal current{G::GoalKind::Quest, GH::HOME_HUB, 0.0f, false, false, G::TargetType::Default};
+    running.currentGoal = {static_cast<std::uint32_t>(G::GoalKind::Quest), 0, 1};
+    G::GoalPlan const mid =
+        G::PlanGoals(Planner::TakeFixture::Answered(running, farContext), farContext, OnRoute(GovernedAt(), plain));
+    G::CurrentGoal current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
     G::Replan const stays = G::ReplanDecision(Interval(current, mid));
     G::Replan const bare = G::DecideReplan(Interval(current, mid));
-    std::printf("info: mid-circuit: %s; with the bonus-less stay test: %s; without it: %s\n", Ranked(mid).c_str(),
+    std::printf("info: mid-route: %s; with the bonus-less stay test: %s; without it: %s\n", Ranked(mid).c_str(),
                 Verdict(stays).c_str(), Verdict(bare).c_str());
     Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay,
-          "wiring: a bot mid-circuit finishes its circuit first (" + Verdict(stays) + ")");
+          "wiring: a bot mid-route finishes its route first (" + Verdict(stays) + ")");
     current.ended = true;
     G::Replan const after = G::ReplanDecision(Interval(current, mid));
     Check(after.verdict == G::ReplanVerdict::Switch && after.chosen && after.chosen->reason == REASON_WORD,
-          "wiring: when the circuit ends the next decision takes the class trip (" + Verdict(after) + ")");
+          "wiring: when the route ends the next decision takes the class trip (" + Verdict(after) + ")");
 
     // A bridge goal outranks the class quest; a sick bot rests first
     G::GoalPlan const bridge = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, GovernedAt());
@@ -1199,7 +1231,7 @@ void Wiring()
 
     // No bonus: not governed, the spell known, given up
     G::GoalPlan const ungoverned =
-        G::PlanGoals(Planner::TakeFixture::Answered(bot, nearContext), nearContext, GH::Base());
+        G::PlanGoals(Planner::TakeFixture::Answered(bot, nearContext), nearContext, OnRoute(GH::Base(), taking));
     G::Situation known = GovernedAt();
     known.knownClassQuestSpells = {71};
     G::GoalPlan const knows = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, known);
@@ -1207,22 +1239,25 @@ void Wiring()
     givenUp.givenUpQuests = {CLASS_QUEST};
     G::GoalPlan const gaveUp = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, givenUp);
     std::printf("info: ungoverned at the hub: %s\n", Ranked(ungoverned).c_str());
-    Check(ungoverned.classBonus.empty() && !TakesClass(ungoverned, CLASS_QUEST) && knows.classBonus.empty() &&
-              !HasClassOption(knows.ranked) && gaveUp.classBonus.empty() && !HasClassOption(gaveUp.ranked),
-          "wiring: an ungoverned bot, a known spell and a given-up quest get no bonus and no trip");
+    G::Option const* const ungovernedRoute = RouteOption(ungoverned.ranked);
+    Check(ungoverned.classBonus.empty() && ungovernedRoute && ungovernedRoute->bonus == 0.0f &&
+              knows.classBonus.empty() && !HasClassOption(knows.ranked) && gaveUp.classBonus.empty() &&
+              !HasClassOption(gaveUp.ranked),
+          "wiring: an ungoverned bot (its route taking 1498 unlifted), a known spell and a given-up quest get no "
+          "bonus and no trip");
     // WU39: the route test tells a way, definitely no way, and a search cut short or no graph apart
     {
         G::Model const model{};
         Planner::RouteGaps gaps;
         std::optional<G::ClassTrip> best;
-        Planner::CircuitContext capped = farContext;
+        Planner::RouteContext capped = farContext;
         capped.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_CAPPED; };
-        Planner::CircuitContext none = farContext;
+        Planner::RouteContext none = farContext;
         none.travel = [](Planner::Place const&, Planner::Place const&) { return Planner::TRAVEL_NO_ROUTE; };
         Planner::QuestIndex otherMap = far;
         for (Planner::QuestPlace& place : otherMap.places)
             place.mapId += 1;
-        Planner::CircuitContext noGraph;
+        Planner::RouteContext noGraph;
         noGraph.quests = &otherMap;
         Route const walk = G::ClassQuestRoute(bot, farContext, model, CLASS_QUEST, gaps, best);
         bool const trip = best.has_value();
@@ -1256,17 +1291,19 @@ void Wiring()
               !HasClassOption(twice.ranked),
           "wiring: given up twice, the record's feed withholds the bonus and the trip");
 
-    // The 1795 gap: a quest opened only by another's NextQuestId waits for that one
+    // The 1795 gap: a quest opened only by another's NextQuestId waits for that one. The route takes what the
+    // snapshot's take answer allows (the core's CanTakeQuest; its fixture here) and prices the unlocks by the index
     Planner::Snapshot opened = bot;
     opened.rewardedQuests = {CLASS_PREV, GATE};
     std::sort(opened.rewardedQuests.begin(), opened.rewardedQuests.end());
-    G::GoalPlan const before = G::PlanGoals(Planner::TakeFixture::Answered(bot, nearContext), nearContext, GH::Base());
-    G::GoalPlan const afterGate =
-        G::PlanGoals(Planner::TakeFixture::Answered(opened, nearContext), nearContext, GH::Base());
+    Planner::Snapshot const gatedBot = Planner::TakeFixture::Answered(bot, nearContext);
+    Planner::Snapshot const openedBot = Planner::TakeFixture::Answered(opened, nearContext);
+    auto const takeable = [](Planner::Snapshot const& who, std::uint32_t quest)
+    { return std::binary_search(who.takeable.begin(), who.takeable.end(), quest); };
     std::vector<std::uint32_t> const& unlocks = near.Unlocks(GATE);
-    Check(!GH::Takes(before.circuit, GATED) && GH::Takes(before.circuit, GATE) && GH::Takes(afterGate.circuit, GATED) &&
+    Check(!takeable(gatedBot, GATED) && takeable(gatedBot, GATE) && takeable(openedBot, GATED) &&
               std::find(unlocks.begin(), unlocks.end(), GATED) != unlocks.end(),
-          "gap: a quest gated by another's NextQuestId is taken only after that one is rewarded");
+          "gap: a quest gated by another's NextQuestId is takeable only after that one is rewarded");
 }
 
 // J1 and J2 over generated quest logs and planner states, each planned by PlanGoals on the two hubs
@@ -1276,12 +1313,12 @@ void Decisions(std::uint32_t seed)
     Planner::Snapshot const base = Orc();
     Planner::QuestIndex const worlds[2] = {World(false, base), World(true, base)};
     int const STATES = 3000;
-    int j1 = 0, j1Flips = 0, j1Held = 0, j1Leaves = 0, j2 = 0, j2Trips = 0, j2Circuits = 0;
+    int j1 = 0, j1Flips = 0, j1Held = 0, j1Leaves = 0, j2 = 0, j2Trips = 0, j2Routes = 0;
     std::string first1, first2;
     for (int n = 0; n < STATES; ++n)
     {
         bool const atHub = rng() % 2;
-        Planner::CircuitContext context;
+        Planner::RouteContext context;
         context.quests = &worlds[atHub ? 1 : 0];
         Planner::Snapshot bot = base;
         bot.level = static_cast<std::uint8_t>(9 + rng() % 4);
@@ -1318,20 +1355,11 @@ void Decisions(std::uint32_t seed)
         situation.healthPercent = rng() % 5 == 0 ? static_cast<float>(20 + rng() % 60) : 100.0f;
         if (rng() % 2)
             situation.spots = {GH::Spot(21, static_cast<float>(40 + rng() % 200), 5.0f)};
-        if (rng() % 2)
-            situation.hubs = {
-                GH::Hub(31, bot.zone, static_cast<float>(50 + rng() % 400), static_cast<float>(2 + rng() % 20))};
-        int const goal = static_cast<int>(rng() % 4);  // none, the circuit, a move to hub 31, grinding spot 21
+        int const goal = static_cast<int>(rng() % 3);  // none, the near route, grinding spot 21
         G::CurrentGoal current;
         if (goal == 1)
-            current = {G::GoalKind::Quest, GH::HOME_HUB, 0.0f, false, false, G::TargetType::Default};
+            current = {G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
         else if (goal == 2)
-        {
-            if (situation.hubs.empty())
-                situation.hubs = {GH::Hub(31, bot.zone, 200.0f, 10.0f)};
-            current = {G::GoalKind::Quest, 31, 0.0f, false, true, G::TargetType::Default};
-        }
-        else if (goal == 3)
         {
             if (situation.spots.empty())
                 situation.spots = {GH::Spot(21, 120.0f, 5.0f)};
@@ -1340,7 +1368,12 @@ void Decisions(std::uint32_t seed)
         current.valuePerMinute = static_cast<float>(rng() % 600);
         if (goal)
             bot.currentGoal = {static_cast<std::uint32_t>(current.kind), current.target, 1};
-        G::GoalPlan const plan = G::PlanGoals(Planner::TakeFixture::Answered(bot, context), context, situation);
+        // The near route: by the giver at the hub it takes 1498 where the bot may take it
+        Planner::Snapshot const answered = Planner::TakeFixture::Answered(bot, context);
+        G::RoutePlan const route =
+            HubRoute(bot, atHub && std::binary_search(answered.takeable.begin(), answered.takeable.end(), CLASS_QUEST));
+        situation.route = &route;
+        G::GoalPlan const plan = G::PlanGoals(answered, context, situation);
         std::string const state = "state " + std::to_string(n) + " (class " + std::to_string(bot.cls) + ", race " +
                                   std::to_string(bot.race) + ", level " + std::to_string(bot.level) +
                                   (atHub ? ", giver at the hub" : ", giver far") + ", goal " + std::to_string(goal) +
@@ -1351,8 +1384,7 @@ void Decisions(std::uint32_t seed)
             // J1: what the plan without the bonus keeps, the bot keeps
             G::Situation plainSituation = situation;
             plainSituation.governed = false;
-            G::GoalPlan const without =
-                G::PlanGoals(Planner::TakeFixture::Answered(bot, context), context, plainSituation);
+            G::GoalPlan const without = G::PlanGoals(answered, context, plainSituation);
             G::ReplanInput in = Interval(current, plan);
             if (rng() % 3 == 0)
                 in.lastPlanMs = in.nowMs - 1000;  // no interval trigger
@@ -1387,24 +1419,24 @@ void Decisions(std::uint32_t seed)
         ++j2;
         bool const bonus = !plan.classBonus.empty() && plan.classBonus.front().first == CLASS_QUEST;
         bool const trip = TopClassTrip(plan.ranked);
-        bool const taking = TopCircuitTaking(plan, CLASS_QUEST);
+        bool const taking = TopRouteTaking(plan, CLASS_QUEST);
         j2Trips += trip ? 1 : 0;
-        j2Circuits += taking ? 1 : 0;
+        j2Routes += taking ? 1 : 0;
         if (!(bonus && (trip || taking)) && first2.empty())
             first2 = state + ": " + Ranked(plan);
     }
     std::printf(
         "info: invariant J1/J2 seed %u, %d states: J1 %d with a running goal (%d leave, %d kept only by the "
-        "bonus-less stay test), J2 %d (%d lone trips, %d circuits)\n",
-        seed + 1, STATES, j1, j1Leaves, j1Held, j2, j2Trips, j2Circuits);
-    // The stay test subtracts the bonus from the one plan; a plan without the bonus routes its circuit differently, so
+        "bonus-less stay test), J2 %d (%d lone trips, %d routes)\n",
+        seed + 1, STATES, j1, j1Leaves, j1Held, j2, j2Trips, j2Routes);
+    // The stay test subtracts the bonus from the one plan; a plan without the bonus may price its route otherwise, so
     // the bonus-less rate is an estimate and a flip can happen (WT65: 2 of 2255): allowed in at most 1% of the states
     Check(j1 > 0 && j1Flips * 100 <= j1,
-          "J1: the bonus rarely ends a running trip or circuit the bonus-less plan keeps (" + std::to_string(j1Flips) +
+          "J1: the bonus rarely ends a running trip or route the bonus-less plan keeps (" + std::to_string(j1Flips) +
               " of " + std::to_string(j1) + ")" +
               (first1.empty() ? std::string() : ": first counterexample " + first1));
-    Check(first2.empty() && j2 > 0 && j2Trips > 0 && j2Circuits > 0,
-          "J2: a governed bot with a takeable class quest picks it or a circuit that takes it" +
+    Check(first2.empty() && j2 > 0 && j2Trips > 0 && j2Routes > 0,
+          "J2: a governed bot with a takeable class quest picks it or a near route that takes it" +
               (first2.empty() ? std::string() : ": first counterexample " + first2));
 }
 }  // namespace

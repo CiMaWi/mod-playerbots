@@ -90,11 +90,13 @@ constexpr Set PASSIVE = 268435456;
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
 constexpr Set NOFACTORY = 536870912;
-// the planner holds the bot on the questing circuit: its plans build and offer no quest route (questing WQ18b; bit
-// 30). It goes with the circuit (WQ28)
-constexpr Set CIRCUIT = 1073741824;
+// upstream's grind pick "attack anything" takes no mob, as for a bot the planner leads while its goal is no chosen
+// grind (WQ.45): a case that orders a quest with the planner held keeps the planner's no-grinding rule (questing-3
+// QT48, QT.47; bit 30, questing's circuit until QT6b). Attackers, the executor's targets and every other pick are
+// unchanged
+constexpr Set NOGRIND = Set{1} << 30;
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
-// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's circuit)
+// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's nogrind)
 constexpr Set FREEWALK = 2147483648u;
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
@@ -196,9 +198,6 @@ constexpr Row ROWS[] = {
     {"nofactory", Kind::Other, NOFACTORY,
      "RandomPlayerbotMgr::Randomize and Refresh: return before they change the bot (gold, gear, level, revive); a dead "
      "bot stays dead"},
-    {"circuit", Kind::Other, CIRCUIT,
-     "planner situation (PlannerService SituationOf): the bot is held on the questing circuit, its plans build and "
-     "offer no quest route"},
     {"freewalk", Kind::Other, FREEWALK,
      "route follower: a walk leg's rest is one teleport to its last waypoint, its rows a walk's"},
     {"often", Kind::Other, OFTEN, "often trigger (OftenTrigger::IsActive): fires at every check, no roll, no delay"},
@@ -216,6 +215,8 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"nogrind", Kind::Other, NOGRIND,
+     "grind pick (NewRpgGrindMultiplier): attack anything picks no mob, as for a planner bot without a grind goal"},
     {"holder", Kind::Other, HOLDER,
      "auction stock (AuctionVisit.cpp HolderKeeps, DrawUnsold): the bot is a holder; its keeps stay drawn"},
     {"bidleast", Kind::Other, BIDLEAST,
@@ -345,6 +346,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
+// "attack anything" picks a mob only while this holds: not under nofight, nor under nogrind (the pick alone: the bot
+// still answers attackers and kills what its executor seeks)
+inline bool GrindPicks(Set set) { return !(set & (NOFIGHT | NOGRIND)); }
 // flyfail and flyabort, read by the fly leg's follower on a tick in the air (NewRpgRoute.cpp; nothing to apply or
 // undo): the leg fails as its timeout would, once the bot has flown half the leg's straight 2D length and is in the
 // air, so the failure lies where a test chose the leg's middle (over land, over water)
@@ -461,9 +465,6 @@ inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 // false: the random-bot manager's Randomize and Refresh leave the bot alone
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
-// circuit, read where the planner fills a goals job's situation (PlannerService.cpp SituationOf; nothing to apply or
-// undo): the bot is held on the questing circuit, so its plans build and offer no quest route (questing WQ18b)
-inline bool HeldOnCircuit(Set set) { return (set & CIRCUIT) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>
