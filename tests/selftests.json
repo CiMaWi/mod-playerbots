@@ -314,6 +314,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "threat-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "chest-rules-selftest.cpp",
             "includes": [
                 "src/Mgr/Item"
