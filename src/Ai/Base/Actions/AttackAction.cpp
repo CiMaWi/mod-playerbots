@@ -62,6 +62,12 @@ bool AttackAction::ExecuteExactTarget(Unit* target)
     return Attack(target, true, true);
 }
 
+bool AttackAction::EnterFight(Unit* target)
+{
+    verbose = false;
+    return Attack(target, true, false);
+}
+
 bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immediate)
 {
     if (!target)

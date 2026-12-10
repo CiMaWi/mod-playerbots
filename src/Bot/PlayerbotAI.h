@@ -21,6 +21,7 @@
 #include "ChatHelper.h"
 #include "CombatTallyState.h"
 #include "CreatureData.h"
+#include "EngineRules.h"
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
@@ -902,6 +903,19 @@ protected:
     void TakeEvents(bool isCasting);
     // The bot's reaction time to a surprise (0 where a reaction model or a real player's pace times it)
     uint32 EventReactMs();
+    // The engine rule (EngineRules.h, CF9e): its memory, the ask an event made due and when, the last ask, the victim
+    // whose health it watches, that health and when it last fell (or the victim was picked)
+    EngineRules::Memory engineMemory;
+    bool engineAskDue = false;
+    uint32 engineAskAtMs = 0;
+    uint32 engineAskedMs = 0;
+    ObjectGuid engineVictim;
+    uint32 engineVictimHealth = 0;
+    uint32 engineVictimFallMs = 0;
+    // An event makes the ask due in inMs (an earlier due time stays)
+    void DueEngineAsk(uint32 inMs);
+    // The ask, when due or once a second in combat: the rule's facts, its step and what the step does
+    void AskEngineRules();
     // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
     void Sleep();
     void SleepUntil(uint32 timerMs);

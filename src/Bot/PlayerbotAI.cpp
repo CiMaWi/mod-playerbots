@@ -545,6 +545,11 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     bool isCasting = bot->IsNonMeleeSpellCast(true);
     TakeEvents(isCasting);
 
+    // The engine rule (EngineRules.h, CF9e): an attacked bot enters its combat engine, waits or leaves, before the
+    // meal, the reaction, the action delay and the cast wait can hold it. Three loads while out of combat
+    if (engineAskDue || inCombat || currentState == BOT_STATE_COMBAT)
+        AskEngineRules();
+
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
     // is its longest time. Standing up ends the meal's aura
     if (holdDelay && !inCombat && bot->IsSitState())
