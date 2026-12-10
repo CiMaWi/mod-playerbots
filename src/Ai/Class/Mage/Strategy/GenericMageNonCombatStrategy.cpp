@@ -43,13 +43,30 @@ void GenericMageNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigg
     triggers.push_back(new TriggerNode("no food", { NextAction("conjure food", 15.0f) }));
 }
 
+void MageCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    // The factory gives both engines "cure"; every tab cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT)
+        return;
+
+    triggers.push_back(new TriggerNode("remove curse", { NextAction("remove curse", 41.0f) }));
+    triggers.push_back(new TriggerNode("remove curse on party", { NextAction("remove curse on party", 40.0f) }));
+}
+
 void MageBuffManaStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The factory gives both engines the armor strategy; every tab renews it in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT)
+        return;
+
     triggers.push_back(new TriggerNode("mage armor", { NextAction("mage armor", 19.0f) }));
 }
 
 void MageBuffDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (builtFor == BOT_STATE_COMBAT)
+        return;
+
     triggers.push_back(new TriggerNode("molten armor", { NextAction("molten armor", 19.0f) }));
 }
 

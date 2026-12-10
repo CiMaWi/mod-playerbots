@@ -72,11 +72,12 @@ enum class DecisionKind : uint8_t
                       // deletes at the ceiling (delete, ceiling) with the share numbers behind the choice
     QuestField,       // questing-2: quest places a plan left out for deadly ground (QS16b); the route on nodes (QS24c)
     Assemble,         // groups and guilds (WS12b): a step's offers, choice the step, value the bots offered
-    Offer             // groups and guilds (WS12c): a candidate's answer to an offer (take, decline), the reason and
+    Offer,            // groups and guilds (WS12c): a candidate's answer to an offer (take, decline), the reason and
                       // the worth, ref the asker
+    Fight             // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
 };
 
-constexpr size_t DECISION_KIND_COUNT = 40;
+constexpr size_t DECISION_KIND_COUNT = 41;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -86,9 +87,10 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_reject",   "combat_known",    "combat_table",    "combat_rows",     "combat_sample",
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
-    "leave",           "population",      "quest_field",     "assemble",        "offer"};
+    "leave",           "population",      "quest_field",     "assemble",        "offer",
+    "fight"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::Offer) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Fight) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;
 

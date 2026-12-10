@@ -156,6 +156,9 @@ struct KeepItemIn
     // NR.8's margin: its lot pays now but would not after one more failed auction (one relist step), so a bag stack of
     // it is not deposited; a banked one stays kept while its lot pays now
     bool thinMargin = false;
+    // Auction house AH11f: a holder keeps this sale stock in its bank (AuctionVisit.cpp, HolderKeeps): a banked stack
+    // is not fetched for an auction stop and no trip counts its gain; a carried one is deposited even before one
+    bool holderKeeps = false;
 };
 
 struct KeepBotIn
@@ -643,7 +646,7 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
             released.push_back({&item, answer});
         else if (IsDue(answer, in.bot))
             due.push_back({&item, answer});
-        else if (DueForAuction(answer, in.bot))
+        else if (DueForAuction(answer, in.bot) && !item.item.holderKeeps)
             forAuction.push_back({&item, answer});
         else
             waiting.push_back({&item, answer});
@@ -697,7 +700,7 @@ inline BankPlan PlanBankVisit(BankIn const& in, std::vector<uint32_t> const& set
             continue;
         if (IsDue(answer, in.bot))
             dueInBags.push_back({&item, answer});
-        else if (DueForAuction(answer, in.bot))
+        else if (DueForAuction(answer, in.bot) && !item.item.holderKeeps)
             forAuctionInBags.push_back({&item, answer});
         else
             deposit.push_back({&item, answer});
@@ -1017,7 +1020,7 @@ inline uint32_t BankedStockGain(BankIn const& in)
     {
         KeepAnswer const answer = DecideKeep(item.item, in.bot);
         if (answer.keeps && !IsDue(answer, in.bot) && std::string_view(answer.provider) == AUCTION_STOCK_PROVIDER &&
-            item.item.auctionWorth > item.item.vendorPayout)
+            !item.item.holderKeeps && item.item.auctionWorth > item.item.vendorPayout)
             gain += item.item.auctionWorth - item.item.vendorPayout;
     }
     return static_cast<uint32_t>(std::min<uint64_t>(gain, std::numeric_limits<uint32_t>::max()));

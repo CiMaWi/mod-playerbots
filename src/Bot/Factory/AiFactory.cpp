@@ -31,8 +31,6 @@
 
 namespace
 {
-constexpr uint32 SPELL_FROSTFIRE_BOLT = 44614;
-constexpr uint32 SPELL_ICE_SHARDS = 15047;
 constexpr uint32 SPELL_CAT_FORM = 768;
 constexpr uint32 SPELL_DRUID_THICK_HIDE = 16931;
 }
@@ -298,7 +296,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
     if (!player->InBattleground())
     {
-        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "duel", "world pvp", nullptr);
+        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "duel", "world pvp", "retreat",
+                                    nullptr);
         AddBoost(facade, engine);
     }
 
@@ -324,7 +323,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 engine->addStrategiesNoInit("arcane", "bdps", nullptr);
             else if (tab == MAGE_TAB_FIRE)
             {
-                if (player->HasSpell(SPELL_FROSTFIRE_BOLT) && player->HasAura(SPELL_ICE_SHARDS))
+                if (mage::PlaysFrostfire(player))
                     engine->addStrategiesNoInit("frostfire", "bdps", nullptr);
                 else
                     engine->addStrategiesNoInit("fire", "bdps", nullptr);
@@ -670,7 +669,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         // fleeing bot does, and its fight items still answer (its triggers ask for combat first)
         nonCombatEngine->addStrategiesNoInit("nc", "food", "use buffs", "chat", "follow", "default", "force rebuff",
                                              "quest", "loot", "gather", "duel", "pvp", "buff", "mount", "emote",
-                                             "world pvp", "item fight", nullptr);
+                                             "world pvp", "retreat", "item fight", nullptr);
     }
 
     if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true))

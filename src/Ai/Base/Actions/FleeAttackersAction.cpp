@@ -36,6 +36,8 @@ constexpr float STEP_DONE_YARDS = 2.0f;
 // A direction whose way ends this close is blocked, as is one whose path is this many times as long as it reaches
 constexpr float STEP_BLOCKED_YARDS = 3.0f;
 constexpr float STEP_DETOUR = 2.0f;
+// Off the navmesh, a step ends at most this far below the bot: a ledge hopped down, far short of fall damage
+constexpr float STEP_DROP_YARDS = 5.0f;
 constexpr float FAN_STEP = static_cast<float>(M_PI) / 8.0f;
 constexpr float FAN_LIMIT = static_cast<float>(M_PI) / 2.0f;
 // After a look round that took no direction the next one waits this long (a look is up to nine paths)
@@ -212,12 +214,18 @@ FleeAttackersAction::Step FleeAttackersAction::StepTo(FleeRules::Flight& flight,
     path.CalculatePath(botX, botY, botZ, x, y, z, false);
     Movement::PointsArray const& points = path.GetPath();
     endYards = 0.0f;
-    if (path.GetPathType() & PATHFIND_NOT_USING_PATH)
+    bool const offMesh = path.GetPathType() & PATHFIND_NOT_USING_PATH;
+    if (offMesh)
     {
         // Swimming, flying or no navmesh under the bot: the straight line, as far as nothing is hit
         bool const clear = bot->GetMap()->CheckCollisionAndGetValidCoords(bot, botX, botY, botZ, x, y, z);
         endYards = bot->GetExactDist2d(x, y);
         if (!clear || endYards < STEP_BLOCKED_YARDS)
+            return Step::Wall;
+        // The line may end over a drop with the bot's height kept: the ground at its end is read from the map
+        bool const grounded = !bot->IsFlying() && !bot->IsInWater();
+        float const endGroundZ = bot->GetMapHeight(x, y, std::max(botZ, z));
+        if (!FleeRules::StepKeepsGround(offMesh, grounded, botZ, endGroundZ, STEP_DROP_YARDS))
             return Step::Wall;
     }
     else

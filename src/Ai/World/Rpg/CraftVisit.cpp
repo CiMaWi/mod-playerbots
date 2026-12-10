@@ -38,6 +38,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "RandomPlayerbotMgr.h"
+#include "SkillPathLive.h"
 #include "SkillPathTypes.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -233,17 +234,6 @@ VisitEnd EndOfCastResult(int32 result)
     }
 }
 
-// The visit's profession decision row: made, or skipped with its cause
-// What a unit given up is worth, in copper: the skill path's cost of a material it uses (its cheapest source), else
-// what a vendor pays for it
-uint32 CopperEach(SkillPath::Path const* path, uint32 item)
-{
-    if (SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr)
-        return material->copperEach;
-    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
-    return proto ? proto->SellPrice : 0;
-}
-
 // The first reagent of the recipe the bot holds too few of for one cast (WR19c), else 0 (a tool it lacks)
 uint32 LackedReagent(Player* bot, Recipes::Recipe const& recipe)
 {
@@ -280,7 +270,7 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
     {
         uint64 const units =
             uint64(visit.made) * ConsumedBy(bot, *index, process->kind, sObjectMgr->GetItemTemplate(visit.source));
-        reagents = units * CopperEach(path, visit.source);
+        reagents = units * Planner::MaterialCopperEach(path, visit.source);
         if (units)
             EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", visit.source, static_cast<int64>(units));
         missing = visit.source;
@@ -292,7 +282,7 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
         for (Recipes::ItemCount const& reagent : recipe->reagents)
         {
             uint64 const units = uint64(visit.made) * reagent.count;
-            reagents += units * CopperEach(path, reagent.item);
+            reagents += units * Planner::MaterialCopperEach(path, reagent.item);
             if (units)
                 EventLog::Emit(bot, EventLog::EventType::ItemOut, "craft", reagent.item, static_cast<int64>(units));
         }
@@ -533,6 +523,8 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
+    if (visit.made > 0 && !ProcessOfSpell(visit.spell))
+        Planner::RememberMade(botAI, bot, visit.spell);
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
     LOG_DEBUG("playerbots",

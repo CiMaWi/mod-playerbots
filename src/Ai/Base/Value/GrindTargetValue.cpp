@@ -204,6 +204,10 @@ Unit* GrindTargetValue::FindTargetForGrinding(uint32 assistCount, bool& picked)
         offers[i] =
             Awareness::TargetOffer{found[i].unit->GetGUID().GetRawValue(), found[i].valued ? uint8(0) : uint8(1)};
     picked = true;
+    // Awareness AW18: off an order this pick, from where the bot stands, is what follows a left fight: heard here, so
+    // a later order does not end on it. On an order the executor reads it
+    if (!onOrder)
+        Awareness::LeftFight(botAI);
     Awareness::TargetPick const pick = Awareness::PickTarget(botAI, offers.data(), count, !onOrder);
     std::uint32_t const worth = Awareness::WorthHundredths(botAI);
     for (std::size_t i = 0; i < pick.answer.judged; ++i)

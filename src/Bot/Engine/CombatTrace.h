@@ -60,7 +60,9 @@ enum class RejectReason : uint8
 // The cast test's refusal as a reject reason (no refusal: impossible)
 RejectReason ReasonOf(CombatTally::CastRefusal refusal);
 
-constexpr std::size_t REJECTS_PER_TICK = 5;       // an idle, waiting or out-of-reach tick
+// an idle, waiting or out-of-reach tick; 12 reaches a melee table's builders and final filler under the moves and
+// renewals that fail above them on every tick (CFK11)
+constexpr std::size_t REJECTS_PER_TICK = 12;
 constexpr std::size_t REJECTS_BEFORE_ACTION = 3;  // a tick that acted: the abilities passed over
 
 struct Reject

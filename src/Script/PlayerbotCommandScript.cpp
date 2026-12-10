@@ -25,6 +25,7 @@
 #include "AuctionReference.h"
 #include "AuctionVisit.h"
 #include "Awareness.h"
+#include "AwarenessWalk.h"
 #include "BankCommands.h"
 #include "BattleGroundTactics.h"
 #include "BotKind.h"
@@ -360,6 +361,7 @@ public:
             {"way", HandleAwWayCommand, SEC_GAMEMASTER, Console::Yes},
             {"ways", HandleAwWaysCommand, SEC_GAMEMASTER, Console::Yes},
             {"term", HandleAwTermCommand, SEC_GAMEMASTER, Console::Yes},
+            {"walk", HandleAwWalkCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -798,6 +800,14 @@ public:
     static bool HandleAwTermCommand(ChatHandler* handler, Tail rest)
     {
         return Awareness::HandleTermCommand(handler, std::string_view(rest));
+    }
+
+    // `playerbots aw walk <bot> away <yd> | to <x> <y> <z>` (tests, AW16): the bot walks away from its fight under the
+    // constraint passive; its Mark rows walk_* say what its chasers did (AwarenessWalk.h)
+    static bool HandleAwWalkCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && AwarenessWalk::HandleCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots route stop <bot>`: ends the bot's trip (RPG_TRAVEL -> IDLE) at its next status update

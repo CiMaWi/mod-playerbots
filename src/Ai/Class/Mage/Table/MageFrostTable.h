@@ -1,0 +1,56 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_MAGEFROSTTABLE_H
+#define PLAYERBOTS_MAGEFROSTTABLE_H
+
+#include "MageRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Frost mage's combat (combat-foundation CFK9), one table at every level: rows in band order, the rotation in the
+// old list's order; a spell not learned yet stands unknown and the next row plays. The role's flee answers the dead
+// zone below Blink
+
+namespace mage
+{
+inline constexpr auto FrostRows = spec::Rows(
+    // Survive: Ice Barrier at medium health and while attacked
+    SurviveRows, spec::Defensive("ice barrier", HealthTier::Medium),
+    spec::Defensive("ice barrier", HealthTier::Medium).Instead("being attacked"),
+    // Dispel, Interrupt, Move
+    CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    // Rotation, at its head: the Water Elemental's spells and stance set, it summoned when missing (INTERFACE 15.6)
+    spec::Pet("toggle pet spell").Instead("has pet"), spec::Pet("set pet stance").Instead("new pet"),
+    spec::Pet("toggle pet spell").Instead("new pet"), spec::Pet("summon water elemental").Instead("no pet"),
+    // Rotation
+    ManaRows, CcRow,
+    // option "boost": Cold Snap while Icy Veins and Deep Freeze are cooling, then Icy Veins
+    spec::Cooldown("cold snap")
+        .When(spec::Trigger("icy veins on cd"), spec::Trigger("deep freeze on cd"))
+        .Option("boost"),
+    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"), ChannelRow,
+    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"), AoeRows,
+    spec::Aoe("cone of cold", spec::Centre::Self, 2).Option("aoe"),
+    // Brain Freeze: Frostfire Bolt, Fireball where it is not learned
+    spec::Proc("frostfire bolt", "fireball!"), spec::Proc("fireball", "fireball!"), ArmorRows,
+    // Deep Freeze and Frostbolt on Fingers of Frost or a frozen target
+    spec::Proc("deep freeze", "fingers of frost"),
+    spec::Cooldown("deep freeze").When(spec::TargetHas("frostbite", spec::Owner::Any)),
+    spec::Cooldown("deep freeze").When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    spec::Proc("frostbolt", "fingers of frost"),
+    spec::Spender("frostbolt").When(spec::TargetHas("frostbite", spec::Owner::Any)),
+    spec::Spender("frostbolt").When(spec::TargetHas("frost nova", spec::Owner::Any)),
+    // the old defaults; Ice Lance while moving
+    spec::Spender("frostbolt"), spec::Spender("ice lance"), spec::Spender("fire blast"), spec::Spender("fireball"),
+    // Filler
+    FillerRows);
+
+inline constexpr spec::Table FrostTable{"frost", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
+                                        FrostRows};
+}  // namespace mage
+
+#endif

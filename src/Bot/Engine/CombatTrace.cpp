@@ -113,20 +113,25 @@ namespace CombatTally
 {
 void OnEnter(Player* player)
 {
-    if (!player || !WorldLog::Active())
+    if (!player)
         return;
 
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
     if (!botAI)
         return;
 
+    // awareness AW5: the fight's picture at its start (FightScene, FightEnemy); AW57 (AW.55): its fight, worth and
+    // judgement with the log off too, so it opens by its own state, before the tally's gate (not twice: it resets the
+    // fight's enemies)
+    if (!botAI->awareness || !botAI->awareness->fightOpen)
+        Awareness::OnFightOpen(botAI);
+    if (!WorldLog::Active())
+        return;
+
     Group const* group = player->GetGroup();
     uint32 const now = getMSTime();
     bool const opens = !botAI->fightTally.IsOpen();
     botAI->fightTally.Open(now, group ? group->GetMembersCount() : 1, ReadingOf(player), PlayerbotAI::IsRanged(player));
-    // awareness AW5: the fight's picture at its start (FightScene, FightEnemy)
-    if (opens)
-        Awareness::OnFightOpen(botAI);
     if (botAI->combatRecord)
         botAI->combatRecord->NewFight();
     // casttrace: the state at the pull, and the sample clock starts; a fight that opens outside the combat engine
@@ -147,11 +152,12 @@ void OnLeave(Player* player, bool logout)
     if (!botAI)
         return;
 
+    // AW57 (AW.55): awareness's fight closes with the log off too, before the tally (a repeated edge closes nothing)
+    Awareness::OnFightClose(botAI);
     // Unit::ClearInCombat can repeat the leave edge, and a logout follows its own: the second close returns nothing
     std::optional<Summary> const fight = botAI->fightTally.Close(getMSTime());
     if (!fight)
         return;
-    Awareness::OnFightClose(botAI);
     // CF.30: a part under 0.1 s writes no row; its counts and damage table are cleared all the same
     bool const written = Written(fight->lengthMs);
     if (TestConstraints::CombatTraced(botAI->testConstraints))

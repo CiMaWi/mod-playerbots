@@ -1634,7 +1634,7 @@ void MarketSearch()
         {
             node.yields.push_back({static_cast<std::uint32_t>(1000 + at), range(1, 30) / 10.0,
                                    range(0, 2) ? 0u : range(1, 400), range(0, 200), 0});
-            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10)), range(0, 5)};
+            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10))};
             high[at] = low[at];
             high[at].unitPrice += range(1, 800);
         }
@@ -1643,7 +1643,7 @@ void MarketSearch()
             Node copy = node;
             for (std::size_t at = 0; at < copy.yields.size(); ++at)
                 copy.yields[at].otherCopper = static_cast<std::uint32_t>(
-                    Market::ProceedsEach(prices[at], {}, {}, copy.yields[at].vendorCopper, Market::MAX_LOT, {}, {}));
+                    Market::ProceedsEach(prices[at], {}, copy.yields[at].vendorCopper, Market::MAX_LOT, {}, {}));
             return copy;
         };
         Node const none = priced(std::vector<AuctionIndex::TypicalPrice>(count));
