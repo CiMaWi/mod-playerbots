@@ -240,10 +240,11 @@ inline AuctionConfig AtClock(AuctionConfig config, Fees const& fees)
 struct AskInput
 {
     std::uint32_t count{1};
-    std::uint32_t sellPrice{0};     // per unit, the template's
-    std::uint64_t vendorPayout{0};  // the lot, V: what a vendor pays for it now
-    std::uint64_t keepWorth{0};     // the lot, to the bot
-    std::uint64_t reference{0};     // per unit, ItemReference::copper; 0 none
+    std::uint32_t sellPrice{0};        // per unit, the template's
+    std::uint64_t vendorPayout{0};     // the lot, V: what a vendor pays for it now
+    std::uint64_t keepWorth{0};        // the lot, to the bot: a made lot's materials, at least its disenchant worth
+    std::uint64_t disenchantWorth{0};  // the lot: what its disenchant materials bring at auction (AH14c); 0 none
+    std::uint64_t reference{0};        // per unit, ItemReference::copper; 0 none
     AuctionIndex::TypicalPrice typical;
     AuctionIndex::Record itemRecord;      // the sale chance's evidence (Snapshot::EvidenceOf)
     std::uint32_t cheapestUnitBuyout{0};  // at the auctioneer only; 0 none seen
@@ -300,6 +301,14 @@ inline std::uint64_t SellTotal(AskInput const& in)
     return static_cast<std::uint64_t>(in.sellPrice) * Units(in.count);
 }
 
+// What the lot's disenchant materials bring at auction, one unit's `worthEach` (AH14c): a floor for every seller, so
+// it never lists under it (AH.45); set after AsMade, whose keep worth it raises
+inline void WithDisenchant(AskInput& in, std::uint64_t worthEach)
+{
+    in.disenchantWorth = std::min(worthEach * Units(in.count), MAX_LOT_PRICE);
+    in.keepWorth = std::max(in.keepWorth, in.disenchantWorth);
+}
+
 // The duration a listing wants: the first one, or the relist one after an expiry
 inline std::uint32_t ListingHours(AuctionConfig const& config, std::uint32_t expiredSteps)
 {
@@ -345,14 +354,38 @@ inline double UnprovenShare(AuctionIndex::Record const& item)
     return ESTIMATE_HALF_SALES / (ESTIMATE_HALF_SALES + std::max(item.sales, 0.0));
 }
 
-// The base; an expiry lowers it by a step, a quick sale raises it by one. With the estimate (AH14b) the step down
-// grows from the configured one towards UNPROVEN_STEP as the item is less proven
+// A price nobody has proven (AH14b): with the estimate, an item with neither a typical price nor a cost to make (a
+// crafter's own product keeps its marked-up cost, AH.17) asks a made-up price
+inline bool MadeUpPrice(AskInput const& in, AuctionConfig const& config)
+{
+    return config.Imperfect.Estimate && !in.typical.unitPrice && !in.costToMake;
+}
+
+// The share one unsold step lowers the lot by: the configured step, with the estimate (AH14b) growing towards
+// UNPROVEN_STEP as the item is less proven
+inline double UnsoldStep(AskInput const& in, AuctionConfig const& config)
+{
+    double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
+    return config.Imperfect.Estimate ? step + (std::max(step, UNPROVEN_STEP) - step) * UnprovenShare(in.itemRecord)
+                                     : step;
+}
+
+// A lot whose floor backs its price, so the queue rule lists it at its floor where its own price lies under it: a lot
+// made for sale where no lot stands ahead (AH.17), and a lot whose price lies under what its disenchant materials
+// bring until an unsold step: then it gives up (AH.45)
+inline bool ListsAtFloor(AskInput const& in, std::uint64_t belief, bool standing)
+{
+    if (in.madeForSale)
+        return !standing;
+    return in.disenchantWorth > belief && !in.expiredSteps;
+}
+
+// The base; an expiry lowers it by a step (UnsoldStep), a quick sale raises it by the configured one
 inline std::uint64_t EvidenceAsk(AskInput const& in, AuctionConfig const& config)
 {
     double lot = static_cast<double>(BaseAsk(in));
     double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
-    double const down =
-        config.Imperfect.Estimate ? step + (std::max(step, UNPROVEN_STEP) - step) * UnprovenShare(in.itemRecord) : step;
+    double const down = UnsoldStep(in, config);
     for (std::uint32_t n = std::min(in.expiredSteps, OUTCOME_STEPS_MAX); n; --n)
         lot *= 1.0 - down;
     if (in.quickSale)
@@ -473,14 +506,14 @@ inline std::uint32_t ListedWorth(AskResult const& result)
 
 // What listing a lot as stock is worth (PLAN 3.5): Ask's expected value, rounded up, when its evidence (the typical
 // price, else the reference value) is itself worth listing; 0 when the evidence lies below the floor, since Ask then
-// asks the floor, a price nothing backs, or when it holds. Under the queue rule a lot made for sale backs its floor
-// (AH.17: it lists there where no lot stands ahead)
+// asks the floor, a price nothing backs, or when it holds. Under the queue rule a lot whose floor backs its price
+// (ListsAtFloor, no shelf away) lists there
 inline std::uint32_t StockWorth(AskInput const& in, AuctionConfig const& config)
 {
     AskResult const result = Ask(in, config);
     bool const queue = config.ListingRule == AuctionListingRule::Queue;
     std::uint64_t const evidence = queue ? BeliefAsk(in, config) : EvidenceAsk(in, config);
-    if (evidence < result.floor && !(queue && in.madeForSale))
+    if (evidence < result.floor && !(queue && ListsAtFloor(in, evidence, false)))
         return 0;
     return ListedWorth(result);
 }
@@ -693,7 +726,7 @@ inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const
 // shortest listing) 12 h, plenty (a lone lot sells within 24 h) 24 h, slow 48 h. The floor is the listing's own, at
 // its length and its chance behind the lots ahead; a lot whose price falls under it is held and pays no deposit
 constexpr double EVEN_ODDS = 0.5;          // [E] a lot sells before its listing ends when it more likely does than not
-constexpr double ODDS_TOLERANCE = 1e-9;    // a kind never seen sells at exactly even odds in Chance.EvenHours
+constexpr double ODDS_TOLERANCE = 1e-9;    // an item without a record sells at exactly even odds in Chance.EvenHours
 constexpr double DRAW_TRAIT_SHARE = 0.25;  // [E] the greed trait's part of the belief draw, the rest the visit's
 constexpr std::uint64_t QUEUE_OPEN = std::numeric_limits<std::uint64_t>::max();  // every standing lot sells first
 constexpr std::uint32_t ITEM_CLASS_CONTAINER = 1;                                // the core's ItemClass
@@ -940,13 +973,22 @@ inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, Que
     result.state = view.state;
     result.hours = hours;
     result.ask = std::min(ask, MAX_LOT_PRICE);
-    result.p = QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, hours));
-    std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
-    result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
-    // A lot made for sale lists at its floor where no lot stands ahead (AH.17): there the chance, and so the floor,
-    // does not read the ask. Behind standing lots it is any lot (AH.36)
-    if (in.madeForSale && !view.queue.Standing() && result.floor != NEVER_LISTS && result.ask < result.floor)
+    auto const chanceAndFloor = [&]()
+    {
+        result.p =
+            QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, hours));
+        std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
+        result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
+    };
+    chanceAndFloor();
+    // A lot whose floor backs its price lists at its floor (ListsAtFloor). Behind standing lots the chance is read
+    // again at that price, and the lot holds where the floor at that chance lies above it (AH.36)
+    if (result.floor != NEVER_LISTS && result.ask < result.floor &&
+        ListsAtFloor(in, view.belief, view.queue.Standing()))
+    {
         result.ask = std::min(result.floor, MAX_LOT_PRICE);
+        chanceAndFloor();
+    }
     result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
     result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
     result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);

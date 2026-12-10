@@ -119,6 +119,15 @@ struct CraftVisitData
 // held twice, and the awaited listing, whose stack the next read no longer finds once the core took it. The buy step
 // after it (WA4b) keeps the lines decided, so each is decided once, the auctions the core refused, so a refused line is
 // decided again at the next offer (AH19), and the awaited bid or buyout.
+// What the rows of an ask say beside its terms (auction house AH14c): whether its price was made up, the percent one
+// unsold step lowers it by now and the lot's disenchant worth (copper)
+struct AuctionAskNotes
+{
+    bool madeUp{false};
+    uint32 stepPercent{0};
+    uint32 disenchant{0};
+};
+
 struct AuctionVisitData
 {
     uint32 stepTick{0};  // the world tick (game time ms) the awaited listing was queued in
@@ -131,6 +140,7 @@ struct AuctionVisitData
     uint32 listingsBefore{0};  // the add hook's count of the bot's listings when it was queued (AuctionMemory::Taken)
     uint32 moneyBefore{0};     // the bot's copper when it was queued
     bool relist{false};        // listed again after an expiry
+    AuctionAskNotes notes;     // its rows' notes
     // Its terms (AH11c, the terms row): the price's choice (AuctionWords::Reason), the start bid, the belief (copper,
     // the lot) and the state's nominal hours
     uint8 way{0};

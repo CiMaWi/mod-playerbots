@@ -43,6 +43,7 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Item.h"
+#include "ItemUsageValue.h"
 #include "Log.h"
 #include "Map.h"
 #include "NewRpgErrandInternal.h"
@@ -634,6 +635,7 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
     AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect);
+    AuctionRules::WithDisenchant(in, ItemUsageValue::DisenchantSaleWorthEach(proto));
     AuctionIndex::Evidence evidence;
     if (index)
     {
@@ -655,9 +657,10 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
 
 // The ask for the stack's listed units at this house (PLAN 3.4, 3.13): the seller's own (AuctionRules::SellerAsk,
 // AH11c) at the shelf the bot stands at, under the relist limit over all its unsold steps as the market simulation's
-// AskAt; `relist` whether the bot remembers an unsold step of the item. Without a snapshot there is no shelf: the
-// rule's
-AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 units, uint8 houseId, bool& relist)
+// AskAt; `relist` whether the bot remembers an unsold step of the item, `notes` what its rows say beside the terms.
+// Without a snapshot there is no shelf: the rule's
+AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 units, uint8 houseId, bool& relist,
+                               AuctionAskNotes& notes)
 {
     std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
     std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
@@ -665,15 +668,19 @@ AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 unit
         LiveAskOf(botAI, item->GetTemplate(), units, AuctionVendorPayout(item, std::max<uint32>(units, 1)),
                   AuctionReference::HouseFees(houseId), houseId, reference.get(), index.get(), true);
     relist = live.steps.all > 0;
+    notes.madeUp = AuctionRules::MadeUpPrice(live.in, live.config);
+    notes.stepPercent = static_cast<uint32>(std::lround(AuctionRules::UnsoldStep(live.in, live.config) * 100.0));
+    notes.disenchant = static_cast<uint32>(std::min(live.in.disenchantWorth, AuctionRules::MAX_LOT_PRICE));
     // `index` holds the shelf while the rule reads it
     AuctionRules::AskResult const ask = AuctionRules::SellerAsk(live.in, live.seller, live.config);
     return live.config.Imperfect.Unsold ? AuctionRules::WithinRelistLimit(ask, live.steps.all, live.config) : ask;
 }
 
 // The `auction` decision row of a stack: value = its ask, the floor and the deposit beside it, and for a stack posted
-// in part the units still to list (left); ref = the item entry
+// in part the units still to list (left), else the lot's disenchant worth where it has one (AH14c; an item that
+// disenchants does not stack); ref = the item entry
 void WriteRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason reason, uint64 ask, uint64 floor,
-              uint32 deposit, uint32 entry, uint32 left = 0)
+              uint32 deposit, uint32 entry, uint32 left = 0, uint32 disenchant = 0)
 {
     if (!WorldLog::Active())
         return;
@@ -681,18 +688,24 @@ void WriteRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason rea
                                          {"deposit", static_cast<float>(deposit)}};
     if (left)
         amounts.Add({"left", static_cast<float>(left)});
+    else if (disenchant)
+        amounts.Add({"disenchant", static_cast<float>(disenchant)});
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(choice),
                        AuctionWords::ReasonWord(reason), static_cast<float>(ask), amounts, entry);
 }
 
 // The second `auction` row of a post, relist or hold (AH6): value = the sale chance at the listing's duration in
-// permille, the duration beside it (hours); ref = the item entry. A row holds three alternatives, which the first row's
-// floor, deposit and left take
-void WriteChanceRow(Player* bot, AuctionWords::Reason reason, uint32 permille, uint32 hours, uint32 entry)
+// permille, the duration beside it (hours), whether the price was made up (madeup, 1 or 0) and the percent one unsold
+// step lowers it by now (step, AH14c); ref = the item entry. A row holds three alternatives, which the first row's
+// floor, deposit and left (or disenchant) take
+void WriteChanceRow(Player* bot, AuctionWords::Reason reason, uint32 permille, uint32 hours,
+                    AuctionAskNotes const& notes, uint32 entry)
 {
     if (!WorldLog::Active())
         return;
-    WorldLogFormat::Alternatives const amounts{{"hours", static_cast<float>(hours)}};
+    WorldLogFormat::Alternatives const amounts{{"hours", static_cast<float>(hours)},
+                                               {"madeup", notes.madeUp ? 1.0f : 0.0f},
+                                               {"step", static_cast<float>(notes.stepPercent)}};
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
                        AuctionWords::ChoiceWord(AuctionWords::Choice::Chance), AuctionWords::ReasonWord(reason),
                        static_cast<float>(permille), amounts, entry);
@@ -924,8 +937,9 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
         AuctionWords::Reason const reason =
             visit.relist ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
         WriteRow(bot, visit.relist ? AuctionWords::Choice::Relist : AuctionWords::Choice::Post, reason, visit.ask,
-                 visit.floor, deposit, visit.awaitingEntry, left ? ListUnits(botAI, left, visit.tried) : 0);
-        WriteChanceRow(bot, reason, visit.chance, visit.hours, visit.awaitingEntry);
+                 visit.floor, deposit, visit.awaitingEntry, left ? ListUnits(botAI, left, visit.tried) : 0,
+                 visit.notes.disenchant);
+        WriteChanceRow(bot, reason, visit.chance, visit.hours, visit.notes, visit.awaitingEntry);
         WriteTermsRow(bot, visit, taken.seconds);
     }
     else
@@ -1259,7 +1273,9 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         if (units >= listable)
             visit.tried.push_back(stack);
         bool relist = false;
-        AuctionRules::AskResult const ask = AskFor(botAI, item, units, static_cast<uint8>(house->houseId), relist);
+        AuctionAskNotes notes;
+        AuctionRules::AskResult const ask =
+            AskFor(botAI, item, units, static_cast<uint8>(house->houseId), relist, notes);
         bool const lists = units && ask.kind == AuctionRules::AskResult::Kind::List;
         uint32 const minutes = ask.hours * MINUTES_PER_HOUR;
         uint32 const deposit = lists ? AuctionHouseMgr::GetAuctionDeposit(house, minutes * MINUTE, item, units) : 0;
@@ -1269,8 +1285,9 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
             MarkEntryTried(bot, item->GetEntry(), visit.tried);
             AuctionMemory::Held(bot->GetGUID().GetCounter(), item->GetEntry());
             AuctionWords::Reason const reason = lists ? AuctionWords::Reason::Budget : ask.reason;
-            WriteRow(bot, AuctionWords::Choice::Hold, reason, ask.ask, ask.floor, deposit, item->GetEntry());
-            WriteChanceRow(bot, reason, Permille(ask.p), ask.hours, item->GetEntry());
+            WriteRow(bot, AuctionWords::Choice::Hold, reason, ask.ask, ask.floor, deposit, item->GetEntry(), 0,
+                     notes.disenchant);
+            WriteChanceRow(bot, reason, Permille(ask.p), ask.hours, notes, item->GetEntry());
             continue;
         }
 
@@ -1291,6 +1308,7 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         visit.chance = Permille(ask.p);
         visit.hours = ask.hours;
         visit.relist = relist;
+        visit.notes = notes;
         visit.way = static_cast<uint8>(ask.way);
         visit.startBid = Clamped(ask.startBid);
         visit.belief = Clamped(ask.belief);

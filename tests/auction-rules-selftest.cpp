@@ -4810,6 +4810,138 @@ void CheckUnsoldSteps()
               std::to_string(checked) + " bots, " + std::to_string(wrong) + " wrong)");
 }
 
+// AH14c, AH.45: a green whose own price lies under what its disenchant materials bring lists at that worth, never
+// under it, and gives up after an unsold listing: the step down holds it at the visit and away it is no stock, so the
+// stock judgement sends it to a vendor. Listing the same again tries the worth again; the relist limit stays the end
+void CheckDisenchantFloor()
+{
+    constexpr std::uint32_t ITEM = 2589;
+    constexpr std::uint32_t SELL_PRICE = 500;
+    constexpr std::uint64_t OWN_PRICE = 1200;
+    constexpr std::uint64_t WORTH = 3000;
+    constexpr std::uint32_t CHEAPER = 1000;
+    constexpr std::uint64_t BOTS = MADE_UP_BOTS;
+    std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
+    Fees const clock = ServerClockFees();
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AskInput green = Lot(1, SELL_PRICE, clock);
+    green.typical.unitPrice = OWN_PRICE;
+    green.typical.sample = 3;
+    green.reference = OWN_PRICE;
+    AskInput plain = green;
+    WithDisenchant(green, WORTH);
+    AuctionIndex::CurrentOffers const empty;
+    AuctionIndex::CurrentOffers const crowded =
+        ShelfOf({StandingLot(1, 1, CHEAPER), StandingLot(2, 1, CHEAPER), StandingLot(3, 1, CHEAPER)});
+    std::uint64_t firstListed = 0;
+    std::uint64_t atWorth = 0;
+    std::uint64_t crowdedListed = 0;
+    std::uint64_t under = 0;
+    std::uint64_t firstStock = 0;
+    std::uint64_t heldAfter = 0;
+    std::uint64_t givenUp = 0;
+    std::uint64_t sameListed = 0;
+    std::uint64_t sameStock = 0;
+    std::uint64_t pastLimit = 0;
+    std::uint64_t plainUnder = 0;
+    std::uint64_t plainUnderVendor = 0;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        Seller const seller = SellerOf(bot, {static_cast<double>(bot % 21) / 10.0 - 1.0, 0.0});
+        double const factor = SellerDraw(bot, SpreadGreed(bot, BOTS), start, ITEM, green, live);
+        auto const at =
+            [&](AskInput const& base, AuctionIndex::CurrentOffers const* shelf, std::uint32_t priced, std::uint32_t all)
+        {
+            AskInput lot = base;
+            lot.beliefFactor = factor;
+            lot.shelf = shelf;
+            lot.expiredSteps = priced;
+            AskResult const result = WithinRelistLimit(SellerAsk(lot, seller, live), all, live);
+            bool const lists = result.kind == AskResult::Kind::List;
+            under += lists && base.disenchantWorth && result.ask < base.disenchantWorth ? 1 : 0;
+            return result;
+        };
+        auto const stock = [&](std::uint32_t priced, std::uint32_t all)
+        {
+            AskInput away = green;
+            away.beliefFactor = factor;
+            away.expiredSteps = priced;
+            return StockWorthWithin(away, seller, all, live);
+        };
+        // The first listing: at the worth on an empty shelf and behind cheaper lots, stock away
+        AskResult const first = at(green, &empty, 0, 0);
+        if (first.kind == AskResult::Kind::List)
+        {
+            ++firstListed;
+            atWorth += first.ask == first.floor && first.floor >= WORTH ? 1 : 0;
+        }
+        crowdedListed += at(green, &crowded, 0, 0).kind == AskResult::Kind::List ? 1 : 0;
+        firstStock += stock(0, 0) > green.vendorPayout ? 1 : 0;
+        // Unsold, a step lower: held at the visit, no stock away (to a vendor)
+        heldAfter += at(green, &empty, 1, 1).kind != AskResult::Kind::List ? 1 : 0;
+        givenUp += stock(1, 1) == 0 ? 1 : 0;
+        // Unsold, listed the same: the worth again; past the relist limit neither
+        sameListed += at(green, &empty, 0, 1).kind == AskResult::Kind::List ? 1 : 0;
+        sameStock += stock(0, 1) > green.vendorPayout ? 1 : 0;
+        pastLimit += at(green, &empty, 0, live.RelistLimit + 1).kind != AskResult::Kind::List &&
+                             stock(0, live.RelistLimit + 1) == 0
+                         ? 1
+                         : 0;
+        // Control: without the materials' price the same green lists under that worth, never under the vendor's
+        AskResult const control = at(plain, &empty, 0, 0);
+        if (control.kind == AskResult::Kind::List)
+        {
+            plainUnder += control.ask < WORTH ? 1 : 0;
+            plainUnderVendor += control.ask < SellTotal(plain) ? 1 : 0;
+        }
+    }
+    Check(firstListed == BOTS && atWorth == BOTS && under == 0 && firstStock == BOTS,
+          "disenchant floor: of " + std::to_string(BOTS) + " bots, " + std::to_string(firstListed) +
+              " list a green priced " + std::to_string(OWN_PRICE) + " at its materials' worth " +
+              std::to_string(WORTH) + " (" + std::to_string(atWorth) + " at the floor), " +
+              std::to_string(crowdedListed) + " behind cheaper lots, " + std::to_string(under) +
+              " under it; stock away for " + std::to_string(firstStock));
+    Check(heldAfter == BOTS && givenUp == BOTS && sameListed == BOTS && sameStock == BOTS && pastLimit == BOTS,
+          "disenchant floor: after an unsold listing a step lower " + std::to_string(heldAfter) + " hold and " +
+              std::to_string(givenUp) + " give up (no stock, a vendor); listed the same " + std::to_string(sameListed) +
+              " try the worth again; past the relist limit " + std::to_string(pastLimit) + " give up");
+    Check(plainUnder > 0 && plainUnderVendor == 0, "disenchant floor: control: without the materials' price " +
+                                                       std::to_string(plainUnder) +
+                                                       " list under the worth, none under the vendor's pay (caught)");
+
+    // MadeUpPrice is where SellerDraw takes the made-up factor; UnsoldStep is EvidenceAsk's step
+    AskInput unpriced = Lot(1, SELL_PRICE, clock);
+    AskInput made = unpriced;
+    made.costToMake = OWN_PRICE;
+    AuctionConfig off = live;
+    off.Imperfect.Estimate = false;
+    std::uint64_t madeUpWrong = 0;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        double const greed = SpreadGreed(bot, BOTS);
+        double const madeUp = MadeUpFactor(bot, ITEM, start, ChoiceKey(start, ITEM, DrawSide::Seller), greed);
+        std::array<std::pair<AskInput const*, AuctionConfig const*>, 4> const cases{
+            {{&unpriced, &live}, {&green, &live}, {&made, &live}, {&unpriced, &off}}};
+        for (auto const& [lot, config] : cases)
+            madeUpWrong += MadeUpPrice(*lot, *config) != (SellerDraw(bot, greed, start, ITEM, *lot, *config) == madeUp);
+    }
+    auto const step = [&](double sales, AuctionConfig const& config)
+    {
+        AskInput lot = unpriced;
+        lot.itemRecord.sales = sales;
+        return UnsoldStep(lot, config);
+    };
+    Check(madeUpWrong == 0 && MadeUpPrice(unpriced, live) && !MadeUpPrice(green, live) && !MadeUpPrice(made, live) &&
+              !MadeUpPrice(unpriced, off) && std::abs(step(0.0, live) - 0.40) < 1e-9 &&
+              std::abs(step(4.0, live) - 0.25) < 1e-9 &&
+              std::abs(step(12.0, live) - (0.10 + 0.30 * 4.0 / 16.0)) < 1e-9 && std::abs(step(0.0, off) - 0.10) < 1e-9,
+          "rows: madeup where the seller draws the made-up factor (" + std::to_string(madeUpWrong) +
+              " wrong); one unsold step 0.40 at no sales, 0.25 at 4, the configured 0.10 with the estimate off");
+    std::cout << "disenchant floor (AH14c): " << firstListed << " of " << BOTS << " list at the worth, "
+              << crowdedListed << " behind cheaper lots, " << under << " under it; after an unsold step " << givenUp
+              << " give up, listed the same " << sameListed << " again; control " << plainUnder << " under the worth\n";
+}
+
 // A seller stock check with its numbers in the output
 void StockShown(bool ok, std::string const& what)
 {
@@ -5805,6 +5937,7 @@ int main(int argc, char** argv)
     CheckQueueRule();
     CheckEstimate();
     CheckMadeUp();
+    CheckDisenchantFloor();
     CheckMemories();
     CheckSellerChances();
     CheckLiveSeller();
