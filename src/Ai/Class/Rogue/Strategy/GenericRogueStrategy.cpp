@@ -5,13 +5,9 @@
  */
 
 #include "GenericRogueStrategy.h"
-#include "AiFactory.h"
 #include "Playerbots.h"
 
-bool rogue::PlaysFromTable(PlayerbotAI* botAI)
-{
-    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == ROGUE_TAB_COMBAT;
-}
+bool rogue::PlaysFromTable(PlayerbotAI* /*botAI*/) { return true; }
 
 class GenericRogueStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {

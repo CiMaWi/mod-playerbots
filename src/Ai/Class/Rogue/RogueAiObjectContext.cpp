@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "PullStrategy.h"
 #include "RogueActions.h"
+#include "RogueAssassinationTable.h"
 #include "RogueCombatTable.h"
 #include "RogueComboActions.h"
 #include "RogueFinishingActions.h"
@@ -57,7 +58,10 @@ public:
 
 private:
     static Strategy* combat(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, rogue::CombatTable.View()); }
-    static Strategy* assassin(PlayerbotAI* botAI) { return new AssassinationRogueStrategy(botAI); }
+    static Strategy* assassin(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, rogue::AssassinationTable.View());
+    }
     // static Strategy* subtlety(PlayerbotAI* botAI) { return new SubtletyRogueStrategy(botAI); }
 };
 
