@@ -596,7 +596,7 @@ X::Candidate WayCandidate(Gen& way, QuestOrderRun const& run, World const& w, fl
 float HarnessPerSecond(X::Candidate const& candidate, X::PickAsk const& ask)
 {
     float const seconds =
-        candidate.kind == FieldKind::Object ? Planner::Circuit::OBJECT_SECONDS : Planner::Circuit::KILL_SECONDS;
+        candidate.kind == FieldKind::Object ? Planner::QuestPlan::OBJECT_SECONDS : Planner::QuestPlan::KILL_SECONDS;
     return candidate.value /
            (std::hypot(candidate.x - ask.x, candidate.y - ask.y) / std::max(ask.runSpeed, 1.0f) + seconds);
 }

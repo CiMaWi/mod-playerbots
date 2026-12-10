@@ -38,7 +38,7 @@ enum class DecisionKind : uint8_t
     Inn,
     Upkeep,
     Death,
-    Circuit,
+    RouteGap,  // questing-3 QT6b: a plan's way gaps (QuestPlanTypes.h RouteGapRows); the circuit's kind before
     Goal,
     FightStart,  // world PvP (WP1): one row per meeting
     FightJoin,   // world PvP (WP5): one row per bystander and fight
@@ -81,7 +81,7 @@ constexpr size_t DECISION_KIND_COUNT = 41;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
-    "upkeep",          "death",           "circuit",         "goal",            "fight_start",
+    "upkeep",          "death",           "route_gap",       "goal",            "fight_start",
     "fight_join",      "mail",            "bank",            "quest_use",       "fight_leave",
     "item_spend",      "item_buff",       "profession",      "quest_exec",      "combat_action",
     "combat_reject",   "combat_known",    "combat_table",    "combat_rows",     "combat_sample",

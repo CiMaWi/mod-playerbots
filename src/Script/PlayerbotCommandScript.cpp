@@ -310,7 +310,6 @@ public:
             {"places", Planner::HandlePlacesCommand, SEC_PLAYER, Console::Yes},
             {"needs", Planner::HandleNeedsCommand, SEC_GAMEMASTER, Console::Yes},
             {"pet", Planner::HandlePetCommand, SEC_GAMEMASTER, Console::Yes},
-            {"circuit", Planner::HandleCircuitCommand, SEC_GAMEMASTER, Console::Yes},
             {"goals", Planner::HandleGoalsCommand, SEC_GAMEMASTER, Console::Yes},
             {"goal", Planner::HandleGoalCommand, SEC_GAMEMASTER, Console::Yes},
             {"benchfixture", Planner::HandleBenchFixtureCommand, SEC_GAMEMASTER, Console::Yes},

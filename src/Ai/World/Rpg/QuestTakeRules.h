@@ -17,7 +17,7 @@
 
 #include "QuestIndex.h"
 
-// Whether the plan takes a quest now (questing WQ17a, decisions WQ.21 and WQ.43): one rule set for the circuit and the
+// Whether the plan takes a quest now (questing WQ17a, decisions WQ.21 and WQ.43): one rule set for the route and the
 // plan's needs. The accept at a giver the bot stands at is the log's (QuestLogRules.h Accepts) and has no level rule:
 // a bot takes what it comes across, and this rule decides what it walks for (questing-2 QS.6). WQ41 (decision WQ.47):
 // the game decides what it allows (level, race, class, previous quests, exclusive groups, breadcrumbs, skills,
@@ -63,7 +63,7 @@ struct Facts
 {
     std::uint8_t race{0};  // its side, for the executor's refusals
     std::uint8_t level{0};
-    bool eliteGroup{false};  // elite and group quests allowed (the circuit: the bot is in a group)
+    bool eliteGroup{false};  // elite and group quests allowed (the bot is in a group)
     std::span<std::uint32_t const> rewarded;
     std::span<std::uint32_t const> inLog;
     std::span<std::uint32_t const> givenUp;
@@ -184,7 +184,7 @@ inline float LevelFactor(QuestRecord const& quest, std::uint8_t level)
 
 // What the plan counts of a quest's XP and money for a bot of this level: its size at the bot's level (LevelFactor)
 // by its colour (ColourShare). Every price of a quest's reward goes through it: the route's needs
-// (QuestFields::QuestWorth), the hub circuit (Circuit's Value), the goal model's deliveries and class trips
+// (QuestFields::QuestWorth) and the goal model's class trips
 inline float RewardShare(QuestRecord const& quest, std::uint8_t level)
 {
     return ColourShare(ColourOf(quest, level)) * LevelFactor(quest, level);
@@ -238,19 +238,18 @@ inline std::uint32_t UpgradeOf(std::span<std::pair<std::uint32_t, std::uint32_t>
     return it != upgrades.end() && it->first == quest ? it->second : 0;
 }
 
-// A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth) and the circuit (Circuit's
-// Value): its XP and money as RewardShare counts them, the class quest's bonus (bonusOf(id): its XP) by its colour,
-// weighted; plus CHAIN_SHARE of its follow-up's when the bot (race, cls) may work it (Follows). No index: no follow-up.
-// questing-3 QT.9: the copper weight is the level band's fixed exchange (Goals::CircuitWeightsFor), never the bot's
-// need, so the worth does not depend on what the bot owns. A quest's money (its follow-up's too, against the
-// follow-up's own base) adds at most MONEY_CAP_SHARE of its base. QS5 (d): plus its reward item's upgrade
-// (upgradeCopper, GearWorth::Worth's copper: what the bot earns more while it wears the item) at the copper weight and
-// by the quest's colour, without the level factor: a higher quest's item is better and lasts longer, so it is the one
-// term that may lift an orange quest above a green one (the user, QS.6). QT.13: the item adds at most ITEM_CAP_SHARE
-// of the base by the quest's colour, so an upgrade at most doubles a quest and an orange quest with one reaches
-// 2 x SIDE_COLOUR_SHARE of a yellow quest of its size. The base is the game's XP only: a quest without XP gains
-// nothing from its money or item.
-// The worth is the sum of its parts (WorthParts): the one formula, which the route's print lists by term
+// A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth): its XP and money as
+// RewardShare counts them, the class quest's bonus (bonusOf(id): its XP) by its colour, weighted; plus CHAIN_SHARE of
+// its follow-up's when the bot (race, cls) may work it (Follows). No index: no follow-up. questing-3 QT.9: the copper
+// weight is the level band's fixed exchange (Goals::RouteWeightsFor), never the bot's need, so the worth does not
+// depend on what the bot owns. A quest's money (its follow-up's too, against the follow-up's own base) adds at most
+// MONEY_CAP_SHARE of its base. QS5 (d): plus its reward item's upgrade (upgradeCopper, GearWorth::Worth's copper: what
+// the bot earns more while it wears the item) at the copper weight and by the quest's colour, without the level factor:
+// a higher quest's item is better and lasts longer, so it is the one term that may lift an orange quest above a green
+// one (the user, QS.6). QT.13: the item adds at most ITEM_CAP_SHARE of the base by the quest's colour, so an upgrade at
+// most doubles a quest and an orange quest with one reaches 2 x SIDE_COLOUR_SHARE of a yellow quest of its size. The
+// base is the game's XP only: a quest without XP gains nothing from its money or item. The worth is the sum of its
+// parts (WorthParts): the one formula, which the route's print lists by term
 struct WorthParts
 {
     float xp{0.0f};           // its XP and the class quest's bonus as a yellow quest, weighted
@@ -308,8 +307,8 @@ float Worth(QuestIndex const* index, QuestRecord const& quest, std::uint8_t leve
     return PartsOf(index, quest, level, race, cls, xpWeight, copperWeight, upgradeCopper, bonusOf).Sum();
 }
 
-// The plan's own rules, without the game's answer: the circuit asks these alone of a quest its own turn-ins unlock,
-// which the answer, taken before them, cannot hold (QuestCircuit.h Takeable)
+// The plan's own rules, without the game's answer: a plan asks these alone of a quest its own turn-ins unlock, which
+// the answer, taken before them, cannot hold
 inline std::optional<Reason> Own(QuestRecord const& quest, Facts const& bot)
 {
     if (Holds(bot.rewarded, quest.id))

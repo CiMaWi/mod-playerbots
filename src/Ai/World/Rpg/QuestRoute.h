@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "PlannerSnapshot.h"
-#include "QuestCircuit.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
 #include "QuestOrderTypes.h"
+#include "QuestPlanTypes.h"
 
 // What a quest route shares with its build on the travel graph's nodes (NodeRoute.h; questing plan WQ17c, WQ.40 to
 // WQ.43): the route's tuning values, the log as the plan expects it to be and its advance after a stop, a stop and its
@@ -78,7 +78,7 @@ inline std::vector<QuestFields::Need> NeedsOf(QuestIndex const& index, Ask const
 {
     QuestSlot slot;
     slot.quest = quest;
-    slot.state = ready ? Circuit::SLOT_COMPLETE : 0;
+    slot.state = ready ? QuestPlan::SLOT_COMPLETE : 0;
     return QuestFields::Needs(index, std::span<QuestSlot const>(&slot, 1), ask.team, ask.pricing, ask.groupSize,
                               ask.givenUp);
 }

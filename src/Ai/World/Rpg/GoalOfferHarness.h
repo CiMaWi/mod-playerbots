@@ -156,12 +156,12 @@ inline std::vector<Check> OfferChecks()
     float const unmeasured = std::numeric_limits<float>::quiet_NaN();
     Situation ways = OfferSituation({OfferOf(unmeasured), OfferOf(unmeasured), OfferOf(4.0f)}, false);
     ways.offers[1].place.map = EASTERN + 1;
-    CircuitContext costed;
+    RouteContext costed;
     costed.travel = [](Place const&, Place const& to) { return to.map == EASTERN ? 120.0f : -1.0f; };
     Situation costedWays = ways;
     FillOfferWays(bot, costed, 7.0f, costedWays);
     Situation straightWays = ways;
-    FillOfferWays(bot, CircuitContext{}, 7.0f, straightWays);
+    FillOfferWays(bot, RouteContext{}, 7.0f, straightWays);
     float const yards = std::hypot(-9300.0f - bot.position.x, 60.0f - bot.position.y);
     float const straight = straightWays.offers[0].walkMinutes;
     Ranked const noRoute = Rank(bot, costedWays);
@@ -220,7 +220,7 @@ inline std::vector<Check> OfferChecks()
     Snapshot seeking = asking;
     seeking.purposeAsked = true;
     seeking.cities = {{EASTERN, -8000.0f, 60.0f, 0.0f}, {EASTERN, -4900.0f, -990.0f, 0.0f}};
-    CircuitContext routes;
+    RouteContext routes;
     routes.travel = [](Place const&, Place const& to) { return to.x > -6000.0f ? 40.0f : 400.0f; };
     Situation way = hurt;
     FillCityWay(seeking, routes, 7.0f, way);
@@ -232,7 +232,7 @@ inline std::vector<Check> OfferChecks()
     deadWay.dead = true;
     Snapshot sickSeeking = seeking;
     sickSeeking.sickMs = 60000;
-    CircuitContext noWays;
+    RouteContext noWays;
     noWays.travel = [](Place const&, Place const&) { return -1.0f; };
     Situation noCity = hurt;
     FillCityWay(seeking, noWays, 7.0f, noCity);

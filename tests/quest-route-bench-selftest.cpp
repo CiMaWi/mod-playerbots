@@ -554,7 +554,7 @@ std::vector<State> GeneratedStates(Gen& gen, QuestIndex const& index)
             {
                 QuestSlot slot;
                 slot.quest = id;
-                slot.state = gen.Chance(0.25f) ? Circuit::SLOT_COMPLETE : 0;
+                slot.state = gen.Chance(0.25f) ? QuestPlan::SLOT_COMPLETE : 0;
                 for (std::uint16_t& counter : slot.counters)
                     counter = static_cast<std::uint16_t>(gen.Int(0, 3));
                 state.bot.quests.push_back(slot);
@@ -614,7 +614,7 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
                 QuestSlot slot;
                 slot.quest = static_cast<std::uint32_t>(std::stoul(f[0]));
                 std::uint32_t const status = static_cast<std::uint32_t>(std::stoul(f[1]));
-                slot.state = status == QUEST_STATUS_COMPLETE ? Circuit::SLOT_COMPLETE
+                slot.state = status == QUEST_STATUS_COMPLETE ? QuestPlan::SLOT_COMPLETE
                              : status == QUEST_STATUS_FAILED ? SLOT_FAIL
                                                              : 0;
                 for (std::size_t c = 0; c < QUEST_COUNTERS; ++c)
@@ -1007,12 +1007,11 @@ struct Bench
                 return costs;
             };
         Goals::Situation situation;
-        situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
         std::uint32_t awarenessAsks = 0;
-        CircuitContext context;
+        RouteContext context;
         context.quests = &world.index;
-        context.weights = Goals::CircuitWeightsFor(model);
+        context.weights = Goals::RouteWeightsFor(model);
         context.deadly = [&awarenessAsks](Place const&, std::uint8_t, std::uint8_t)
         {
             ++awarenessAsks;
@@ -1074,9 +1073,10 @@ struct Bench
         GoalRoute::PartTimer const named = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
         ++plansChecked;
         plansDiffer += Canon(Run(bot, named, nullptr).plan) == plain ? 0 : 1;
-        std::vector<std::string> const expected = {GoalRoute::PART_NEEDS,  GoalRoute::PART_STOPS,
-                                                   GoalRoute::PART_SEARCH, GoalRoute::PART_LIST,
-                                                   GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
+        std::vector<std::string> expected = {GoalRoute::PART_NEEDS, GoalRoute::PART_STOPS,  GoalRoute::PART_SEARCH,
+                                             GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
+        if (switches.depth.farPlaces)  // questing-3 QT3c: the far lane's part, timed only when far places are asked
+            expected.emplace_back(GoalRoute::PART_FAR);
         ++timersChecked;
         timersWrong += names == expected ? 0 : 1;
         std::uint64_t needsMicros = 0;
@@ -1379,7 +1379,8 @@ struct Bench
               "the plan is the same with and without a meter: " + std::to_string(plansDiffer) + " of " +
                   std::to_string(plansChecked) + " differ");
         Check(timersChecked > 0 && timersWrong == 0,
-              "a timer gets each of the six parts once per build: " + std::to_string(timersWrong) + " wrong");
+              "a timer gets each of the six parts (seven with --far) once per build: " + std::to_string(timersWrong) +
+                  " wrong");
         for (std::size_t size = 0; size < SIZE_COUNT; ++size)
         {
             Totals const& t = totals[size];

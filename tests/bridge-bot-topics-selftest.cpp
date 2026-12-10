@@ -56,7 +56,8 @@ Goals::Option OptionOf(Goals::GoalKind kind, std::uint32_t target, char const* r
     return option;
 }
 
-// A bot in scope with a plan: ten stops, stop i holds quest 100 + i (stop 2 also quest 50, closed), the bot at 0,0,0
+// A bot in scope with a plan: a route of ten orders, order i works quest 100 + i (order 2 also quest 50, closed; order
+// 0 also takes quest 160 and hands in quest 161, open but no tasks), the bot at 0,0,0
 PlanInput InScope()
 {
     PlanInput in;
@@ -64,18 +65,22 @@ PlanInput InScope()
     in.seen = true;
     in.nowMs = 200000;
     auto plan = std::make_shared<Goals::GoalPlan>();
-    plan->circuit.ok = true;
     for (std::uint32_t i = 0; i < 10; ++i)
     {
-        CircuitStop stop;
-        stop.x = 30.0f + static_cast<float>(i);
-        stop.y = 40.0f;
-        if (i == 2)
-            stop.tasks.push_back({50, 0, 0.0f, 0.0f, 0.0f});
-        stop.tasks.push_back({100 + i, 0, 0.0f, 0.0f, 0.0f});
+        QuestOrder order;
+        order.x = 30.0f + static_cast<float>(i);
+        order.y = 40.0f;
         if (i == 0)
-            stop.tasks.push_back({100, 1, 0.0f, 0.0f, 0.0f});
-        plan->circuit.stops.push_back(stop);
+            order.expected.push_back({160, ORDER_TAKE, 0});
+        if (i == 2)
+            order.expected.push_back({50, 0, 0});
+        order.expected.push_back({100 + i, 0, 0});
+        if (i == 0)
+        {
+            order.expected.push_back({100, 1, 0});
+            order.expected.push_back({161, ORDER_HAND_IN, 0});
+        }
+        plan->route.orders.push_back(order);
     }
     plan->ranked.ok = true;
     in.view.plan = plan;
@@ -126,7 +131,7 @@ int main()
     {
         PlanInput in = InScope();
         in.inScope = false;
-        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "circuit");
+        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "route");
         PlanItems(in, items);
         Check(items.size() == 2 && items[0].name == "none" && Is(items[0], PlanRow::Goal) &&
                   items[1].name == "not_planner" && Is(items[1], PlanRow::Reason),
@@ -153,17 +158,17 @@ int main()
               "plan: a paused bot shows none, paused (before planning)");
     }
 
-    // Plan: a circuit goal with its next stops, bounded
+    // Plan: a quest goal with the route's next orders, bounded
     {
         PlanInput in = InScope();
-        SetGoal(in, Goals::GoalKind::Quest, 7, GoalApply::Source::Bridge, "Circuit 0.75 curious");
+        SetGoal(in, Goals::GoalKind::Quest, 7, GoalApply::Source::Bridge, "Route 0.75 curious");
         PlanItems(in, items);
         Check(items.size() == Limit(BotStateTopic::Plan), "plan: ten open stops are cut to the plan limit");
         Check(items.size() >= 4 && items[0].name == "quest" && Is(items[0], PlanRow::Goal) && items[0].value == 90 &&
                   items[0].extra == 750,
               "plan: goal row kind word, 90 s in, 750 s planned");
         Check(items.size() >= 4 && items[1].name == "bridge" && Is(items[1], PlanRow::Source), "plan: source row");
-        Check(items.size() >= 4 && items[2].name == "circuit curious" && Is(items[2], PlanRow::Reason),
+        Check(items.size() >= 4 && items[2].name == "route curious" && Is(items[2], PlanRow::Reason),
               "plan: reason row as words, the trait number dropped");
         bool stops = items.size() == 8;
         for (std::size_t i = 3; i < items.size(); ++i)
@@ -171,7 +176,8 @@ int main()
         Check(stops, "plan: rows 4-8 are stops");
         Check(items.size() >= 6 && items[3].name == "Quest 100" && items[3].value == 2 && items[3].extra == 50 &&
                   items[5].name == "Quest 102" && items[5].value == 1,
-              "plan: a stop shows its first open quest, its open tasks and yards; closed tasks are not counted");
+              "plan: an order shows its first open quest, its open tasks and yards; closed tasks, takes and "
+              "hand-ins are not counted");
         bool clean = true;
         for (std::size_t i = 0; i < 3 && i < items.size(); ++i)
             clean = clean && !HasDigit(items[i].name);
@@ -217,35 +223,33 @@ int main()
         Check(items.empty(), "options: empty before a plan");
     }
 
-    // Quest plan: one row per quest in walking order, bounded
+    // Quest plan: one row per quest, takes, then tasks, then hand-ins, each in walking order, bounded
     {
         PlanInput in = InScope();
         Goals::GoalPlan& plan = PlanOf(in);
-        plan.circuit.stops.clear();
-        plan.circuit.take = {{1, 0, 0.0f, false}, {2, 0, 0.0f, true}};
-        CircuitStop first;
-        first.tasks = {{1, 0, 0.0f, 0.0f, 0.0f}, {3, 0, 0.0f, 0.0f, 0.0f}};
-        CircuitStop second;
-        second.tasks = {{1, 1, 0.0f, 0.0f, 0.0f}};
-        plan.circuit.stops = {first, second};
-        plan.circuit.turnIns = {{1, 0, 0}, {3, 0, 0}, {4, 0, 0}};
-        plan.circuit.carried = {5};
-        plan.circuit.deferred = {6, 1};
+        QuestOrder first;
+        first.expected = {{1, ORDER_TAKE, 0}, {3, 0, 0}, {5, 0, 0}};
+        QuestOrder second;
+        second.expected = {{2, ORDER_TAKE, 0}, {5, 2, 0}, {1, 0, 0}};
+        QuestOrder third;
+        third.expected = {{1, ORDER_HAND_IN, 0}, {3, ORDER_HAND_IN, 0}, {4, ORDER_HAND_IN, 0}};
+        plan.route.orders = {first, second, third};
         QuestPlanItems(in, items);
-        Check(items.size() == 6 && items[0].value == 1 && Is(items[0], QuestRow::Take) && items[1].value == 2 &&
-                  Is(items[1], QuestRow::Carried) && items[2].value == 3 && Is(items[2], QuestRow::Task) &&
-                  items[2].extra == 1 && items[3].value == 4 && Is(items[3], QuestRow::TurnIn) && items[4].value == 5 &&
-                  items[5].value == 6 && Is(items[5], QuestRow::Deferred),
-              "quest_plan: take, carried, task (its points), turn in, carried, deferred; each quest once");
-        Check(items.size() == 6 && items[0].name == "Quest 1", "quest_plan: the title names the quest");
+        Check(items.size() == 5 && items[0].value == 1 && Is(items[0], QuestRow::Take) && items[1].value == 2 &&
+                  Is(items[1], QuestRow::Take) && items[2].value == 3 && Is(items[2], QuestRow::Task) &&
+                  items[2].extra == 1 && items[3].value == 5 && Is(items[3], QuestRow::Task) && items[3].extra == 2 &&
+                  items[4].value == 4 && Is(items[4], QuestRow::TurnIn),
+              "quest_plan: takes, tasks (their points over the route), hand-ins; each quest once");
+        Check(items.size() == 5 && items[0].name == "Quest 1", "quest_plan: the title names the quest");
         for (std::uint32_t i = 0; i < 20; ++i)
-            plan.circuit.deferred.push_back(200 + i);
+            third.expected.push_back({200 + i, ORDER_HAND_IN, 0});
+        plan.route.orders = {first, second, third};
         QuestPlanItems(in, items);
         Check(items.size() == Limit(BotStateTopic::QuestPlan), "quest_plan: a long plan is cut to twelve");
-        plan.circuit.ok = false;
+        plan.route.orders.clear();
         QuestPlanItems(in, items);
-        Check(items.empty(), "quest_plan: empty without a circuit");
-        plan.circuit.ok = true;
+        Check(items.empty(), "quest_plan: empty without a route order");
+        plan.route.orders = {first};
         in.inScope = false;
         QuestPlanItems(in, items);
         Check(items.empty(), "quest_plan: empty out of scope");
@@ -658,9 +662,8 @@ int main()
                   words(std::vector<OptionRow>{OptionRow::Option, OptionRow::Current}, {"option", "current"}) &&
                   words(std::vector<RouteRow>{RouteRow::Total, RouteRow::Leg, RouteRow::Failed},
                         {"total", "leg", "failed"}) &&
-                  words(std::vector<QuestRow>{QuestRow::Take, QuestRow::Task, QuestRow::TurnIn, QuestRow::Carried,
-                                              QuestRow::Deferred},
-                        {"take", "task", "turn_in", "carried", "deferred"}) &&
+                  words(std::vector<QuestRow>{QuestRow::Take, QuestRow::Task, QuestRow::TurnIn},
+                        {"take", "task", "turn_in"}) &&
                   words(std::vector<BagRow>{BagRow::Free, BagRow::Sell, BagRow::Bag, BagRow::MailWaiting,
                                             BagRow::MailSeen, BagRow::MailExpected, BagRow::Kept, BagRow::BankFree},
                         {"free", "sell", "bag", "mail", "mail_seen", "mail_expected", "kept", "bank_free"}) &&
@@ -690,7 +693,7 @@ int main()
             return fine;
         };
         PlanInput in = InScope();
-        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "circuit");
+        SetGoal(in, Goals::GoalKind::Quest, 1, GoalApply::Source::Planner, "route");
         PlanItems(in, items);
         Check(wordy(items), "words: every plan row has a word");
         OptionsItems(in, items);

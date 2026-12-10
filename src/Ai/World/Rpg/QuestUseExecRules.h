@@ -168,6 +168,20 @@ inline Refusal AfterUseRefusal(ItemUse::Cause cause, std::uint8_t tries, bool ob
     return points + 1 < SIGHT_POINTS ? Refusal::Repoint : Refusal::PassOver;
 }
 
+// Questing-3 QT48: a refusal that waiting does not change (the game's own checks: engine, handler). An order that
+// passed over LASTING_TARGETS targets for one with no use between ends with that cause's word, so the planner's
+// memory of failed orders takes over
+constexpr std::uint8_t LASTING_TARGETS = 3;
+
+// A target is about to be passed over for `cause`: counts a lasting one in `targets` (0 again after a use); true:
+// the order ends instead
+inline bool LastingEnds(ItemUse::Cause cause, std::uint8_t& targets)
+{
+    if (cause != ItemUse::Cause::Engine && cause != ItemUse::Cause::Handler)
+        return false;
+    return ++targets >= LASTING_TARGETS;
+}
+
 // The objects left, a ring of LEFT_TARGETS apart from the passed ring (an empty id is none); Remembered reads it
 template <typename Id, std::size_t N>
 void Leave(std::array<Id, N>& left, std::uint8_t& next, Id const& id)

@@ -53,7 +53,12 @@ constexpr std::uint32_t INTERLUDE_SHIFT_MAX_MS = WorldTravel::ERRAND_DEADLINE_MS
 // A planned rest ends rested with health and mana at least here: the top of every bot's rest threshold
 // (Goals::RestThreshold), so the option that made the rest does not come back at once (WT.40)
 constexpr float RESTED_PERCENT = Goals::REST_MAX * Goals::PERCENT_F;
-constexpr float GIVER_YARDS = 40.0f;  // nearer than this to the circuit's start the bot looks for givers there
+constexpr float GIVER_YARDS = 40.0f;  // nearer than this to a goal's place the bot is there (Reach::there)
+// Questing-3 QT3b (NextFar): a far order's trip has arrived within this of the order's point, whose own walk does the
+// rest; a trip the bot was taken from is given again, at most this many trips in all; the remembered node's row word
+constexpr float FAR_ARRIVED_YARDS = 100.0f;
+constexpr std::uint8_t FAR_TRIPS = 3;
+constexpr char const* FAR_TRIP_WORD = "far_trip";
 
 // A planner bot (3.19): it keeps its possessions (the master term is the caller's, PlayerbotAI::KeepsPossessions)
 // and its planner is not held by a test (TestConstraints' planner row). Only the planner starts what such a bot does;
@@ -214,6 +219,17 @@ public:
         return false;
     }
 
+    // Questing-3 QT5a: the current goal goes on under another target and reason (a far route's goal that arrived is
+    // the near route's from then on, ArrivedAsNear); its clock, value and source stay
+    void Rekey(std::uint32_t target, std::string reason)
+    {
+        if (!_current.Is())
+            return;
+        _current.target = target;
+        _current.reason = std::move(reason);
+        ++_changes;
+    }
+
     // The last End resumed a goal whose interludes passed INTERLUDE_SHIFT_MAX_MS: part of this one counted against it
     bool Bounded() const { return _bounded; }
 
@@ -235,7 +251,6 @@ private:
 enum class Executor : std::uint8_t
 {
     None,
-    Circuit,  // the local circuit: its next task or turn-in to DO_QUEST, else its givers
     Deliver,  // DO_QUEST on the goal's complete quest: it walks to the ender
     Grind,
     Gather,
@@ -248,30 +263,28 @@ enum class Executor : std::uint8_t
     Join     // an assembly offer (groups and guilds WS12c): the take queued to the world thread, then the wait
 };
 
-// What a quest goal names (GoalModel): the circuit at the bot's own hub, a carried quest's delivery to its ender, a
-// move to another hub or camp in the bot's zone (how a starting area hands on to its next hub), or the quest route
-// on the bot's map (questing WQ18a)
+// What a quest goal names: a quest's delivery to its ender (an external goal's), a move to another camp (a class
+// quest's lone trip to its giver), or the quest route (questing WQ18a)
 enum class QuestRole : std::uint8_t
 {
-    Circuit,
     Delivery,
     Move,
     Route
 };
 
-inline QuestRole RoleOf(Goals::TargetType targetType, std::string const& reason)
+inline QuestRole RoleOf(Goals::TargetType targetType)
 {
     if (targetType == Goals::TargetType::Route)
         return QuestRole::Route;
     if (targetType == Goals::TargetType::Quest)
         return QuestRole::Delivery;
-    return reason == Goals::CIRCUIT_REASON ? QuestRole::Circuit : QuestRole::Move;
+    return QuestRole::Move;
 }
 
 // Where a goal's place and quest are for the bot, read on its map thread
 struct Reach
 {
-    bool deliverable{false};  // its quest is complete; on its map: the circuit's turn-in test (not low priority, a POI)
+    bool deliverable{false};  // its quest is complete; on its map: the turn-in test (not low priority, a POI)
     bool sameMap{false};      // its place is on the bot's map
     bool there{false};        // its place is within GIVER_YARDS
     bool workable{false};     // its quest is in the log and not complete yet
@@ -282,10 +295,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
     switch (goal.kind)
     {
         case Goals::GoalKind::Quest:
-            switch (RoleOf(goal.targetType, goal.reason))
+            switch (RoleOf(goal.targetType))
             {
-                case QuestRole::Circuit:
-                    return Executor::Circuit;
                 case QuestRole::Route:
                     return Executor::Route;
                 case QuestRole::Delivery:
@@ -293,7 +304,7 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
                     if (!reach.deliverable)
                         return IsExternal(goal.source) && reach.workable ? Executor::Deliver : Executor::None;
                     return reach.sameMap ? Executor::Deliver : Executor::Travel;
-                default:  // the next plan there offers its circuit
+                default:  // the next plan there offers its route
                     return reach.there ? Executor::None : Executor::Travel;
             }
         case Goals::GoalKind::Grind:
@@ -321,17 +332,14 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
     }
 }
 
-// The goal runs the local circuit (Executor::Circuit wherever the bot is)
-inline bool RunsCircuit(Active const& goal)
-{
-    return goal.kind == Goals::GoalKind::Quest && RoleOf(goal.targetType, goal.reason) == QuestRole::Circuit;
-}
-
 // The goal runs the quest route (Executor::Route wherever the bot is)
 inline bool RunsRoute(Active const& goal)
 {
-    return goal.kind == Goals::GoalKind::Quest && RoleOf(goal.targetType, goal.reason) == QuestRole::Route;
+    return goal.kind == Goals::GoalKind::Quest && RoleOf(goal.targetType) == QuestRole::Route;
 }
+
+// Questing-3 QT3b: a far route's goal (its target the far node; the near route's is 0), walked by NextFar
+inline bool IsFarRoute(Active const& goal) { return RunsRoute(goal) && goal.target != 0; }
 
 // The bot's goal is a chosen grind (questing WQ39, WQ.45): a grind goal, a money goal at a spot, from the planner or a
 // bridge order. Any other goal, an interlude in front of one and no goal at all are none (the reach is not read)
@@ -346,12 +354,12 @@ enum class GrindPick : std::uint8_t
 };
 
 // WQ.45: a bot the planner leads in the open world grinds only while its goal is a chosen grind; it fights what
-// attacks it and what its executor seeks (other actions). Every bot picks no mob under the test's nofight, with
-// resurrection sickness or on a trip (it fights its attackers, then its walk goes on: WT44)
-inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool startsFights, bool sick,
-                             bool travelling)
+// attacks it and what its executor seeks (other actions). Every bot picks no mob under the test's nofight or nogrind
+// (testAllows false: TestConstraints::GrindPicks), with resurrection sickness or on a trip (it fights its attackers,
+// then its walk goes on: WT44)
+inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool testAllows, bool sick, bool travelling)
 {
-    if (!startsFights || sick || travelling)
+    if (!testAllows || sick || travelling)
         return GrindPick::Drop;
     if (!led || !openWorld)
         return GrindPick::Upstream;
@@ -438,133 +446,27 @@ inline bool FallbackStatus(std::uint32_t status)
     return false;
 }
 
-// The plan's quests the bot keeps in its log, which the next plan's search protects (GoalsCompute's protectedQuests;
-// the log's one drop rule, QuestLogRules' Abandon, does not read it): taken, deferred, carried, worked or turned in on
-// this loop, minus its abandons; sorted. Follow-ups are not in it: the bot's givers logic takes them, not the plan
-inline std::vector<std::uint32_t> KeepList(CircuitPlan const& plan)
-{
-    std::vector<std::uint32_t> keep;
-    for (CircuitTake const& take : plan.take)
-        keep.push_back(take.quest);
-    keep.insert(keep.end(), plan.deferred.begin(), plan.deferred.end());
-    keep.insert(keep.end(), plan.carried.begin(), plan.carried.end());
-    for (CircuitStop const& stop : plan.stops)
-        for (CircuitTask const& task : stop.tasks)
-            keep.push_back(task.quest);
-    for (CircuitTurnIn const& turnIn : plan.turnIns)
-        keep.push_back(turnIn.quest);
-    std::sort(keep.begin(), keep.end());
-    keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
-    for (CircuitAbandon const& abandon : plan.abandon)
-    {
-        auto const it = std::lower_bound(keep.begin(), keep.end(), abandon.quest);
-        if (it != keep.end() && *it == abandon.quest)
-            keep.erase(it);
-    }
-    return keep;
-}
-
-inline bool Keeps(std::vector<std::uint32_t> const& keep, std::uint32_t quest)
-{
-    return std::binary_search(keep.begin(), keep.end(), quest);
-}
-
-// The circuit's next task in walking order whose quest the bot can work now
-inline CircuitTask const* NextTask(CircuitPlan const& plan, std::function<bool(std::uint32_t)> const& workable)
-{
-    for (CircuitStop const& stop : plan.stops)
-        for (CircuitTask const& task : stop.tasks)
-            if (workable(task.quest))
-                return &task;
-    return nullptr;
-}
-
-// Of the circuit's turn-ins whose quest is complete, the first in its ender camps' visiting order (enderCamps); a
-// camp not in that list comes last
-inline CircuitTurnIn const* NextTurnIn(CircuitPlan const& plan, std::function<bool(std::uint32_t)> const& complete)
-{
-    CircuitTurnIn const* best = nullptr;
-    std::size_t bestRank = 0;
-    for (CircuitTurnIn const& turnIn : plan.turnIns)
-    {
-        if (!complete(turnIn.quest))
-            continue;
-        std::size_t const rank = static_cast<std::size_t>(
-            std::find(plan.enderCamps.begin(), plan.enderCamps.end(), turnIn.camp) - plan.enderCamps.begin());
-        if (!best || rank < bestRank)
-        {
-            best = &turnIn;
-            bestRank = rank;
-        }
-    }
-    return best;
-}
-
-// A quest goal's own progress, kept across plans while the goal goes on: a plan comes at every idle (5 s apart at
-// least), so a per-plan limit would repeat its quests and its givers visit without end
-struct QuestGoal
-{
-    std::vector<std::uint32_t> started;  // quests it started, each once
-    bool giversVisited{false};           // it sent the bot to its circuit's givers (once)
-};
-
-enum class QuestStep : std::uint8_t
-{
-    Done,    // nothing left: the goal ends
-    Task,    // DO_QUEST on an incomplete quest's objective
-    TurnIn,  // DO_QUEST on a complete quest: it walks to the ender
-    Givers   // the circuit's start, to take its quests
-};
-
-struct QuestNext
-{
-    QuestStep step{QuestStep::Done};
-    std::uint32_t quest{0};
-};
-
-// A quest goal's next step: the circuit's next task in walking order, else a completed quest's turn-in in ender camp
-// order, else once per goal its givers (while the circuit has takes or turn-ins). Records what it starts
-inline QuestNext AdvanceQuest(QuestGoal& goal, CircuitPlan const& plan,
-                              std::function<bool(std::uint32_t)> const& workable,
-                              std::function<bool(std::uint32_t)> const& completed)
-{
-    auto const fresh = [&goal](std::uint32_t quest)
-    { return std::find(goal.started.begin(), goal.started.end(), quest) == goal.started.end(); };
-    if (CircuitTask const* task =
-            NextTask(plan, [&fresh, &workable](std::uint32_t quest) { return fresh(quest) && workable(quest); }))
-    {
-        goal.started.push_back(task->quest);
-        return {QuestStep::Task, task->quest};
-    }
-    if (CircuitTurnIn const* turnIn =
-            NextTurnIn(plan, [&fresh, &completed](std::uint32_t quest) { return fresh(quest) && completed(quest); }))
-    {
-        goal.started.push_back(turnIn->quest);
-        return {QuestStep::TurnIn, turnIn->quest};
-    }
-    if (goal.giversVisited || (plan.take.empty() && plan.turnIns.empty()))
-        return {};
-    goal.giversVisited = true;
-    return {QuestStep::Givers, 0};
-}
-
-// An interlude ended and the quest goal it interrupted goes on: the interlude may have cut the givers visit short and
-// taken the bot away (an errand trip to a far vendor or bank), so the resumed circuit may send it to its givers again
-inline void ResumeQuest(QuestGoal& goal) { goal.giversVisited = false; }
-
-// A route goal's own progress (questing WQ18a), kept across plans as the circuit's is: the order its executor runs
+// A route goal's own progress (questing WQ18a), kept across plans: the order its executor runs
 // and how far the held route (the newest plan's) is walked. A new goal starts it anew (StartActive)
 struct RouteGoal
 {
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
     bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
+    // Questing-3 QT3b: a far goal's order (NextFar), taken from the plan at its first start; set: the goal is far
+    std::optional<QuestOrder> farOrder;
+    std::uint8_t farTrips{0};  // the trips to it given
+    // Questing-3 QT5a: the far goal arrived and is the near route's (ArrivedAsNear); the order given at arrival is its
+    // running order and the plan the arrival asked for is not taken yet, so the held route, the zone left's, gives
+    // nothing (NextOrder). The next plan taken clears it (RefreshRoute)
+    bool awaits{false};
 };
 
 enum class RouteStep : std::uint8_t
 {
-    Done,  // no order left: the goal ends
-    Order  // DO_QUEST with this order
+    Done,   // no order left: the goal ends
+    Order,  // DO_QUEST with this order
+    Trip    // questing-3 QT3b: a far order's trip to its place (TripTo)
 };
 
 struct RouteNext
@@ -577,6 +479,11 @@ struct RouteNext
 // route gives that order again (unless a newer route replaced it meanwhile, or waited behind it: RefreshRoute)
 inline void ResumeRoute(RouteGoal& goal)
 {
+    if (goal.awaits)  // questing-3 QT5a: the order given at arrival lies in no held route; it is given again itself
+    {
+        goal.replaced = false;
+        return;
+    }
     if (goal.running && !goal.replaced && goal.next > 0)
         --goal.next;
     goal.running.reset();
@@ -606,7 +513,7 @@ inline std::uint64_t LogSignature(std::vector<QuestSlot> const& quests, std::uin
     return hash;
 }
 
-// The stall rule, one for every goal the planner starts (a circuit, a delivery, a move, a grind, any later kind) but
+// The stall rule, one for every goal the planner starts (a route, a delivery, a move, a grind, any later kind) but
 // the interludes, which hand the slot back to the goal they interrupted: a goal has a key; when its executor ends
 // with the log signature as it was at the goal's start, that key stalls until the signature changes or the block
 // time passed (WQ6b), and so does the key of a start its executor refused; options with a stalled key do not start,
@@ -614,23 +521,11 @@ inline std::uint64_t LogSignature(std::vector<QuestSlot> const& quests, std::uin
 // fail, start again" loop: takes the givers refuse, a delivery without a reward POI or one that failed at the ender,
 // a trip without a route, a move between two dry hubs. A run whose status was ended from outside (a planner switch,
 // an order, a hold, a pause, sickness: StatusEnd::Judged false) is not judged (NoteStatusEnd, consolidation CS14e).
-//
-// The local circuit's key: its hub, else its home camp (a circuit outside every hub's core), never equal to a hub's
-// key
-constexpr std::uint64_t CAMP_KEY = 1ULL << 32;
 
-inline std::uint64_t CircuitKey(Goals::GoalPlan const& plan)
+// A goal's key: its executor, kind, target type and target, so a delivery's trip to the ender's map and its turn-in
+// there stall apart
+inline std::uint64_t GoalKey(Active const& goal, Executor executor)
 {
-    return plan.hub != NO_HUB ? plan.hub : CAMP_KEY | plan.circuit.homeCamp;
-}
-
-// A goal's key: the local circuit's for every goal that runs it, whatever its option named; for any other goal its
-// executor, kind, target type and target, so a delivery's trip to the ender's map and its turn-in there stall apart.
-// Never equal to a circuit's key (its kind and executor sit at bit 48 and above)
-inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_t circuitKey)
-{
-    if (executor == Executor::Circuit)
-        return circuitKey;
     return (static_cast<std::uint64_t>(executor) << 56) | (static_cast<std::uint64_t>(goal.kind) << 48) |
            (static_cast<std::uint64_t>(goal.targetType) << 40) | goal.target;
 }
@@ -639,7 +534,7 @@ inline std::uint64_t GoalKey(Active const& goal, Executor executor, std::uint64_
 // what a route remembers is the node of an order that failed, with the cause (questing-3 QT25, QT.11), a block in the
 // same list under a key of its own kind. Bit 63 tags it and bit 62 marks a node; an order at no node (a way, a test
 // order) keeps its square's key without those two bits, which no route reads. A goal's key holds its executor in bits
-// 56 to 63 (below 128: never bit 63), a circuit's key nothing above bit 32
+// 56 to 63 (below 128: never bit 63)
 constexpr std::uint64_t ORDER_KEY = 1ULL << 63;
 constexpr std::uint64_t NODE_KEY = 1ULL << 62;
 static_assert(static_cast<std::uint64_t>(Executor::Join) < 128);
@@ -773,58 +668,6 @@ struct StallRow
 
 constexpr std::uint32_t PAUSE_MS = 10 * 60 * 1000;  // a paused plan goes on by itself after this long
 
-// Of the quest's points of interest the one nearest to any of the plan's tasks for it; -1 when the plan has none
-inline int NearestToTasks(CircuitPlan const& plan, std::uint32_t quest,
-                          std::vector<std::pair<float, float>> const& points)
-{
-    int best = -1;
-    float bestSquared = 0.0f;
-    for (CircuitStop const& stop : plan.stops)
-        for (CircuitTask const& task : stop.tasks)
-        {
-            if (task.quest != quest)
-                continue;
-            for (std::size_t i = 0; i < points.size(); ++i)
-            {
-                float const dx = points[i].first - task.x;
-                float const dy = points[i].second - task.y;
-                float const squared = dx * dx + dy * dy;
-                if (best < 0 || squared < bestSquared)
-                {
-                    best = static_cast<int>(i);
-                    bestSquared = squared;
-                }
-            }
-        }
-    return best;
-}
-
-// The quests in the log with the time they were first seen there (the accept time the snapshot lacks), sorted
-using SeenQuests = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
-
-inline void UpdateSeen(SeenQuests& seen, std::vector<std::uint32_t> log, std::uint32_t nowMs)
-{
-    std::sort(log.begin(), log.end());
-    SeenQuests next;
-    next.reserve(log.size());
-    for (std::uint32_t const quest : log)
-    {
-        auto const it = std::lower_bound(seen.begin(), seen.end(), std::make_pair(quest, std::uint32_t{0}));
-        next.emplace_back(quest, it != seen.end() && it->first == quest ? it->second : nowMs);
-    }
-    seen = std::move(next);
-}
-
-inline std::vector<QuestProgress> ProgressOf(SeenQuests const& seen, std::uint32_t nowMs)
-{
-    constexpr float MS_PER_MINUTE = 60000.0f;
-    std::vector<QuestProgress> progress;
-    progress.reserve(seen.size());
-    for (auto const& [quest, sinceMs] : seen)
-        progress.push_back({quest, static_cast<float>(nowMs - sinceMs) / MS_PER_MINUTE, 0});
-    return progress;
-}
-
 // The ranking with the started option first: the goal row's choice is what the bot does, the others its alternatives
 inline Goals::Ranked ChosenFirst(Goals::Ranked ranked, std::size_t index)
 {
@@ -851,23 +694,19 @@ struct Missed
 struct BotGoals
 {
     Slot slot;
-    std::shared_ptr<Goals::GoalPlan const> plan;         // the newest plan taken
-    std::shared_ptr<Goals::GoalPlan const> circuitPlan;  // the plan whose circuit the circuit goal runs (TakePlan)
-    std::uint32_t planMs{0};                             // its snapshot's time; 0 = none
-    std::uint32_t lastPlanMs{0};                         // the plan before it
-    bool planUsed{false};                                // a plan starts at most one new goal
-    std::vector<std::uint32_t> keep;                     // the plan's KeepList
-    QuestGoal quest;                                     // the current circuit goal's progress, across plans
-    RouteGoal route;                                     // the current route goal's progress, across plans
-    InPlaceEnds inPlace;                                 // route orders ended in place, across goals (EndInPlace)
-    Run run;                                             // the current goal's run (the stall rule)
-    std::optional<Stalled> stalled;                      // keys blocked: no progress, or a refused start
-    std::vector<EmptySeen> emptied;                      // nodes seen empty, oldest first (NoteEmpty)
-    bool circuitLogged{false};                           // this plan's circuit rows are written
-    std::uint32_t dangerLoggedMs{0};                     // the last quest_field danger rows (QS16b, once a minute)
-    bool inFallback{false};                              // the status is the idle step's fallback (NoteFallback)
-    bool jobOut{false};            // a job is out; Submit drops an older one, so its result is the one
-    std::uint32_t idleSinceMs{0};  // waiting for a plan since; 0 = not waiting
+    std::shared_ptr<Goals::GoalPlan const> plan;  // the newest plan taken
+    std::uint32_t planMs{0};                      // its snapshot's time; 0 = none
+    std::uint32_t lastPlanMs{0};                  // the plan before it
+    bool planUsed{false};                         // a plan starts at most one new goal
+    RouteGoal route;                              // the current route goal's progress, across plans
+    InPlaceEnds inPlace;                          // route orders ended in place, across goals (EndInPlace)
+    Run run;                                      // the current goal's run (the stall rule)
+    std::optional<Stalled> stalled;               // keys blocked: no progress, or a refused start
+    std::vector<EmptySeen> emptied;               // nodes seen empty, oldest first (NoteEmpty)
+    std::uint32_t dangerLoggedMs{0};              // the last quest_field danger rows (QS16b, once a minute)
+    bool inFallback{false};                       // the status is the idle step's fallback (NoteFallback)
+    bool jobOut{false};                           // a job is out; Submit drops an older one, so its result is the one
+    std::uint32_t idleSinceMs{0};                 // waiting for a plan since; 0 = not waiting
     bool waitCounted{false};
     bool lastRejected{false};
     bool lastFailed{false};
@@ -877,8 +716,7 @@ struct BotGoals
     std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
     bool situationChanged{false};  // level, zone, life or group changed since the last plan
     QuestLog::Round pickups;       // a bot on an order: the accepts since its last plan (NotePickup)
-    SeenQuests seen;
-    bool paused{false};  // the bridge paused the bot's plan (BridgePause)
+    bool paused{false};            // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
     std::uint32_t publishedChanges{0};  // the slot's change count and the pause as last published (MarkPublished)
     bool publishedPaused{false};
@@ -971,6 +809,12 @@ struct OrderAtPlan
 // waiting there, KeptMinutes, and another stop). Each plan taken judges anew
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
+    if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
+    {
+        goal.replaced = false;
+        return;
+    }
+    goal.awaits = false;  // questing-3 QT5a: the plan a far arrival asked for, or a later one, is taken
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
     bool const waits = at.working && !at.readyAsked;
@@ -980,9 +824,7 @@ inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAt
     goal.replaced = goal.running.has_value() && !same && !waits;
 }
 
-// A checked plan replaces the old one. The current goal's own progress (QuestGoal) stays, and a running circuit goal
-// keeps its own circuit: a plan for another circuit (the bot away on an interlude's trip to a far vendor or bank,
-// 3.19 (6)) does not replace it, a plan for the same circuit refreshes it. Its route replaces the held one
+// A checked plan replaces the old one. Its route replaces the held one
 // (RefreshRoute; `at`: the running order as the service finds it)
 inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> plan, std::uint32_t planMs,
                      OrderAtPlan const& at = {})
@@ -992,13 +834,8 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
     goals.lastPlanMs = goals.planMs;
     goals.plan = std::move(plan);
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
-    bool const ownRun = goals.run.running && goals.circuitPlan && goals.run.key == CircuitKey(*goals.circuitPlan);
-    if (!ownRun || (goals.plan && CircuitKey(*goals.plan) == goals.run.key))
-        goals.circuitPlan = goals.plan;
     goals.planMs = planMs;
     goals.planUsed = false;
-    goals.keep = goals.plan ? KeepList(goals.plan->circuit) : std::vector<std::uint32_t>();
-    goals.circuitLogged = false;
 }
 
 // NeedShort (upkeep §3.14): a taken plan's shortfall opens a window when there was none and closes it when it is back
@@ -1299,14 +1136,15 @@ inline bool EndInPlace(BotGoals& goals, BotSpot const& at, std::uint64_t log, st
 // The route goal's executor starts (questing WQ18b): a new goal, the continuation after its order's end, the goal
 // resumed after an interlude. An order its executor did not end (the bot was taken from it: an interlude, a status
 // ended from outside) is given again (ResumeRoute), unless a newer route replaced it; then the route's next order
-// (AdvanceRoute). A bot a test holds on the circuit (the constraint `circuit`, part 3) gets no order: a route goal it
-// held from before the hold ends at this order boundary, and the held plan starts nothing more
+// (AdvanceRoute)
 inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
-                           NodeMemory const& memory, bool heldOnCircuit = false)
+                           NodeMemory const& memory)
 {
-    if (heldOnCircuit)
+    if (goals.route.awaits)  // questing-3 QT5a: the order given at a far arrival, else nothing until the asked plan
     {
-        goals.route = {};
+        goals.route.replaced = false;
+        if (goals.route.running)
+            return {RouteStep::Order, &*goals.route.running};
         goals.planUsed = true;
         return {};
     }
@@ -1315,8 +1153,108 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
     return AdvanceRoute(goals, open, memory);
 }
 
+// Questing-3 QT5a: the route goal ran its far arrival's order, which ended before the plan the arrival asked for was
+// taken: the goal waits for that plan while one is coming (the service's idle step) instead of ending, so the plan's
+// switch weighs a move against the new zone's own route by the bot's margin
+inline bool AwaitsPlan(BotGoals const& goals) { return goals.route.awaits && !goals.route.running; }
+
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
+
+// The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
+// changed maps) is passed over, never given; each order is given at most once, so the walk ends
+inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
+                                NodeMemory const& memory, std::uint32_t mapId)
+{
+    RouteNext next = NextOrder(goals, open, memory);
+    while (next.step == RouteStep::Order && next.order->mapId != mapId)
+    {
+        if (goals.route.awaits)  // questing-3 QT5a: the held route is the zone left's
+        {
+            goals.route.running.reset();
+            goals.planUsed = true;
+            return {};
+        }
+        next = AdvanceRoute(goals, open, memory);
+    }
+    return next;
+}
+
+// Questing-3 QT5a (QT.31 point 5): a far route's goal that arrived (RouteGoal::awaits) is the near route's goal from
+// then on: the slot's goal and its run take the near route's key (target 0), so the next ranking's route_0 is the
+// current goal, a move must beat it by the bot's margin (ReplanDecision) and an interlude resumes it as any route
+// goal. Called where the arrival's order starts (NextFar) and after a far goal's slot is set (the bot already there
+// at its start); nothing else is kept of the arrival
+inline void ArrivedAsNear(BotGoals& goals, std::uint32_t node)
+{
+    Active const& current = goals.slot.Query();
+    if (!goals.route.awaits || !IsFarRoute(current) || current.target != node)
+        return;
+    goals.slot.Rekey(0, Goals::ROUTE_REASON);
+    goals.run.key = GoalKey(goals.slot.Query(), Executor::Route);
+}
+
+// The plan's far route whose far stop is at this node: its first order. None: no such route
+inline QuestOrder const* FarOrderOf(Goals::GoalPlan const* plan, std::uint32_t node)
+{
+    if (!plan || !node)
+        return nullptr;
+    for (Goals::RoutePlan const& route : plan->route.farRoutes)
+        if (!route.orders.empty() && route.orders.front().node == node)
+            return &route.orders.front();
+    return nullptr;
+}
+
+// Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's next step. Its order is its far route's first, taken
+// from the plan at the goal's first start (a later plan's routes do not change it; one without it, or whose node the
+// memory keeps the bot from, starts nothing). Not there (`arrived`, read on the bot's map thread): the trip to its
+// place, given again only after the bot was taken from it (Run::outside: an interlude, a status ended from outside),
+// at most FAR_TRIPS trips; a trip that ended by itself short of the place failed, and its node is remembered as not
+// reached (the memory read above), so no route offers it for the block time and the goal cannot loop. There: the
+// order, the running order of the goal (EndRouteOrder); never one of another map. The goal is then the near route's
+// (questing-3 QT5a, ArrivedAsNear): its next orders come from the plan the arrival asked for (the far route's later
+// stops are not kept), and StartRoute no longer calls this
+inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& memory,
+                         std::function<bool(QuestOrder const&)> const& arrived, std::uint64_t log, std::uint32_t nowMs,
+                         std::uint32_t blockMs)
+{
+    RouteGoal& goal = goals.route;
+    if (!goal.farOrder)
+    {
+        QuestOrder const* const order = FarOrderOf(goals.plan.get(), node);
+        if (!order || Remembered(memory, *order))
+            return {};
+        goal = {};
+        goal.farOrder = *order;
+    }
+    QuestOrder const& order = *goal.farOrder;
+    if (arrived(order))
+    {
+        goal.running = order;
+        goal.farOrder.reset();
+        goal.farTrips = 0;
+        goal.replaced = false;
+        goal.awaits = true;
+        ArrivedAsNear(goals, node);
+        return {RouteStep::Order, &*goal.running};
+    }
+    if (goal.farTrips > 0 && (!goals.run.outside || goal.farTrips >= FAR_TRIPS))
+    {
+        StatusEnd::Outcome const outcome = goals.run.judged ? goals.run.lastOutcome : StatusEnd::Outcome::Abandoned;
+        RememberOrder(goals, order, OrderFail::Unreached, outcome, FAR_TRIP_WORD, log, nowMs, blockMs);
+        goal = {};
+        return {};
+    }
+    ++goal.farTrips;
+    return {RouteStep::Trip, &order};
+}
+
+// The trip NextFar gave could not start (the bot dead, in flight or in an instance): not counted
+inline void FarTripNotStarted(BotGoals& goals)
+{
+    if (goals.route.farTrips)
+        --goals.route.farTrips;
+}
 
 // Whether the running order ends as replaced: the newest route begins with another order and does not wait behind
 // it (RefreshRoute). The service tells the executor at each plan taken (QuestOrderRun::replaced), in both directions:
@@ -1329,7 +1267,7 @@ inline bool OrderReplaced(BotGoals const& goals) { return goals.route.running &&
 // order started with. None: no running order, or a plan that begins elsewhere
 inline std::optional<float> KeptMinutes(BotGoals const& goals)
 {
-    if (!goals.route.running || !goals.plan || goals.plan->route.orders.empty())
+    if (!goals.route.running || goals.route.farOrder || !goals.plan || goals.plan->route.orders.empty())
         return std::nullopt;
     QuestOrder const& first = goals.plan->route.orders.front();
     return SameOrder(first, *goals.route.running) ? std::optional<float>(first.pricedMinutes) : std::nullopt;
@@ -1347,9 +1285,19 @@ enum class OrderKept : std::uint8_t
 
 inline OrderKept KeptBy(BotGoals const& goals)
 {
-    if (!goals.route.running || goals.route.replaced)
+    if (!goals.route.running || goals.route.replaced || goals.route.farOrder)  // a far order is no plan's to keep
         return OrderKept::None;
     return KeptMinutes(goals) ? OrderKept::First : OrderKept::Working;
+}
+
+// Questing-3 QT3b: the ranked option of the route goal the slot holds (its target: 0 the near route, else the far
+// node), for its goal row again. None: the options' count
+inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t target)
+{
+    for (std::size_t index = 0; index < ranked.options.size(); ++index)
+        if (ranked.options[index].targetType == Goals::TargetType::Route && ranked.options[index].target == target)
+            return index;
+    return ranked.options.size();
 }
 
 // Questing-3 QT13: whether a plan taken writes the route goal's row again (TakeGoals, after the plan's switch), for
@@ -1362,10 +1310,9 @@ inline bool RouteRowDue(bool replaced, bool wasReplaced, std::uint32_t changesAt
     return replaced && !wasReplaced && slot.Changes() == changesAtPlan && RunsRoute(slot.Query());
 }
 
-// A goal (no interlude) starts: its run and its circuit progress start anew
+// A goal (no interlude) starts: its run and its route progress start anew
 inline void BeginRun(BotGoals& goals, std::uint64_t key, std::uint64_t log, std::uint64_t xp = 0, bool xpCounts = false)
 {
-    goals.quest = {};
     goals.route = {};
     goals.run = {key, log, xp, xpCounts, true, false};
 }
@@ -1397,7 +1344,7 @@ inline void NoteStatusEnd(BotGoals& goals, StatusEnd::Outcome outcome, bool toId
     }
 }
 
-// The running goal's executor starts again (the circuit's next step, the goal resumed after an interlude): the end
+// The running goal's executor starts again (the route's next order, the goal resumed after an interlude): the end
 // of what it starts now is judged again
 inline void ContinueRun(BotGoals& goals) { goals.run.outside = false; }
 
@@ -1615,7 +1562,7 @@ inline bool Release(BotGoals& goals)
 enum class StartResult : std::uint8_t
 {
     Started,
-    NoExecutor,  // nothing starts it from here (Executor::None, a circuit without a plan)
+    NoExecutor,  // nothing starts it from here (Executor::None)
     Stalled,     // its key stalled at this log (MayStart)
     Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
     Retry        // its kind failed as an interlude within the retry time (RetryWaits)
@@ -1653,11 +1600,9 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
     }
     if (facts.stallRule && !MayStart(goals, facts.key, facts.log, facts.nowMs, facts.blockMs))
         return StartResult::Stalled;
-    QuestGoal progress = std::exchange(goals.quest, {});  // a goal's circuit progress starts anew
-    RouteGoal route = std::exchange(goals.route, {});     // and its route progress
+    RouteGoal route = std::exchange(goals.route, {});  // a goal's route progress starts anew
     if (!start())
     {
-        goals.quest = std::move(progress);
         goals.route = std::move(route);
         if (facts.stallRule && !IsRouteKey(facts.key) &&
             BlockKey(goals, facts.key, facts.log, facts.nowMs, facts.blockMs))

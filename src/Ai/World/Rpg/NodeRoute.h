@@ -18,10 +18,10 @@
 #include "NodeOffers.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
-#include "QuestCircuit.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
 #include "QuestOrderTypes.h"
+#include "QuestPlanTypes.h"
 #include "QuestRoute.h"
 #include "RouteRules.h"
 #include "TravelGraph.h"
@@ -70,7 +70,7 @@ struct Ask
     std::uint8_t level{1};
     std::uint8_t team{0};             // 0 Alliance, 1 Horde
     DeadlyAt const* deadly{nullptr};  // awareness's ground at a node's point and height; null: none is deadly
-    float runSpeed{0.0f};             // yards per second for the ender at place; 0: Circuit::DEFAULT_RUN_SPEED
+    float runSpeed{0.0f};             // yards per second for the ender at place; 0: QuestPlan::DEFAULT_RUN_SPEED
     std::uint8_t groupSize{0};
     std::span<std::uint32_t const> givenUp;  // sorted: the bot's given-up quests, which give no need
     float stayMinutes{Route::STAY_MINUTES};
@@ -246,7 +246,7 @@ inline std::vector<Choice> Choices(std::span<Candidate const> candidates, Ask co
 // speed, or none
 inline Choice const* AtHand(std::span<Choice const> choices, std::span<Need const> needs, Ask const& ask)
 {
-    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
+    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : QuestPlan::DEFAULT_RUN_SPEED;
     float const within = AT_PLACE_YARDS / speed;
     for (Choice const& choice : choices)
         if (choice.candidate.seconds <= within && Detail::HandsIn(*choice.candidate.offer, needs))
@@ -305,7 +305,7 @@ inline bool IsUnderWay(Choice const& choice, Ask const& ask)
 
 inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
 {
-    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : Circuit::DEFAULT_RUN_SPEED;
+    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : QuestPlan::DEFAULT_RUN_SPEED;
     bool const inReach = choice.candidate.seconds <= AT_PLACE_YARDS / speed;
     TieKey key;
     key.walkSeconds = choice.candidate.seconds;
@@ -775,7 +775,13 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             return failed;
         }
         if (ask.farPlaces)
+        {
+            Meter::Clock::time_point const begun = ask.meter ? Meter::Clock::now() : Meter::Clock::time_point{};
             farRoutes = Detail::FarRoutes(graph, base, priced, search, index, advance, ask);
+            if (ask.meter)
+                ask.meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - begun).count(), 0));
+        }
         if (!choices.empty())
         {
             Choice const* const atHand = AtHand(choices, base.log.needs, ask);
