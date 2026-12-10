@@ -3159,6 +3159,191 @@ void RulesReport(MarketStates::Arm const& arm, MarketStates::Overrides const& ov
     }
 }
 
+// AH14b's cold starts: the material's sellers read these shares of the goods' reference value, demand keeps its
+// anchor; the first is the paired run
+constexpr std::array<double, 3> COLD_SHARES = {1.0, 4.0, 0.25};  // [E] Do 4's arms: 4 times and a quarter
+
+// An item's band: its lowest and highest typical price over the run's second half; none 0 and 0
+std::pair<double, double> BandOf(Result const& result, std::uint32_t item)
+{
+    std::vector<double> const prices = MarketStates::PricesFrom(result, item, result.hours.size() / 2);
+    if (prices.empty())
+        return {0.0, 0.0};
+    auto const [low, high] = std::minmax_element(prices.begin(), prices.end());
+    return {*low, *high};
+}
+
+bool Inside(Result const& result, std::size_t hour, std::uint32_t item, std::pair<double, double> const& band)
+{
+    auto const found = result.hours[hour].prices.find(item);
+    return found != result.hours[hour].prices.end() && found->second.unitPrice &&
+           found->second.unitPrice >= band.first && found->second.unitPrice <= band.second;
+}
+
+// The first model hour, 1 on, whose typical price lies in the band; 0 none
+std::size_t ReachOf(Result const& result, std::uint32_t item, std::pair<double, double> const& band)
+{
+    for (std::size_t hour = 0; hour < result.hours.size(); ++hour)
+        if (Inside(result, hour, item, band))
+            return hour + 1;
+    return 0;
+}
+
+// An item's first typical price and its model hour; - none
+std::string FirstPrice(Result const& result, std::uint32_t item)
+{
+    for (std::size_t hour = 0; hour < result.hours.size(); ++hour)
+        if (auto const found = result.hours[hour].prices.find(item);
+            found != result.hours[hour].prices.end() && found->second.unitPrice)
+            return std::to_string(found->second.unitPrice) + " (" + std::to_string(hour + 1) + ")";
+    return "-";
+}
+
+// A class's expiries and lots vendored over the run's first hours
+std::pair<std::uint64_t, std::uint64_t> UnsoldOf(Result const& result, std::uint32_t classId, std::size_t hours)
+{
+    std::pair<std::uint64_t, std::uint64_t> unsold{};
+    for (std::size_t hour = 0; hour < std::min(hours, result.hours.size()); ++hour)
+        if (auto const found = result.hours[hour].kinds.find(classId); found != result.hours[hour].kinds.end())
+        {
+            unsold.first += found->second.expiries;
+            unsold.second += found->second.vendored;
+        }
+    return unsold;
+}
+
+// AH14b's cold starts (Do 4), printed, never judged: the material starts without a price in an empty house and its
+// sellers read COLD_SHARES of its reference value, each seed paired with the same seed at 1. Per balanced market and
+// share, each seed's first model hour whose typical price lies in the paired run's band, the material's expiries and
+// vendored lots up to it, the trend from then on beside the paired run's from the same hour, and a summary
+void MadeUpReport(MarketStates::Arm const& arm, MarketStates::Overrides const& overrides, std::uint32_t seedCount)
+{
+    using namespace MarketStates;
+    std::array<std::string_view, 2> const markets = {"balanced-flush", "balanced-poor"};
+    auto const paramsOf = [&](std::string_view market, double share)
+    {
+        auto const preset = std::find_if(STATE_PRESETS.begin(), STATE_PRESETS.end(),
+                                         [market](StatePreset const& row) { return row.name == market; });
+        Params params = preset->params;
+        params.arm = arm;
+        params = Applied(params, overrides);
+        params.arm.sellerReference = share;
+        return params;
+    };
+    Good const& material = GOODS[0];
+    Params const shown = paramsOf(markets[0], COLD_SHARES[0]);
+    std::size_t const third = (static_cast<std::size_t>(shown.hours) + 2) / 3;
+    std::cout << "# Made-up price: cold starts (AH14b)\n\nRule: " << ArmWords(shown.arm) << ". Clock rate "
+              << shown.clockRate << ", " << shown.visitsPerHour << " visits per bot hour, " << shown.hours
+              << " model hours, seeds 1 to " << seedCount << ".\n\nThe material (" << material.goods.item
+              << ", reference value " << material.goods.reference << ", sell price " << material.goods.sellPrice
+              << ") starts without a price in an empty house; its sellers read the share times the reference value "
+              << "demand anchors on, and each seed is paired with the same seed at share 1. Band: the paired run's "
+              << "lowest to highest typical price over its second half. Reached: the first model hour whose typical "
+              << "price lies in it; inside after: the share of the hours from then on that do. Expiries and vendored: "
+              << "the material's lots up to that hour (the whole run when not reached), the paired run's over the "
+              << "same hours in brackets. Trend: AH.33's fit from the later of that hour and the first third (hour "
+              << third << "), % a day, beside the paired run's from the same hour; - fewer than " << TREND_POINTS
+              << " daily prices. Late price: the mean typical price over the last quarter. First price: the first "
+              << "typical price and its hour.\n";
+    std::vector<std::vector<std::vector<Result>>> runs(markets.size(),
+                                                       std::vector<std::vector<Result>>(COLD_SHARES.size()));
+    for (std::uint32_t seed = 1; seed <= seedCount; ++seed)
+        for (std::size_t market = 0; market < markets.size(); ++market)
+            for (std::size_t share = 0; share < COLD_SHARES.size(); ++share)
+            {
+                Result result = Sim(StateMarket(paramsOf(markets[market], COLD_SHARES[share]), seed)).Run();
+                CheckClean(result, "made-up, " + std::string(markets[market]) + " share " +
+                                       Hundredths(COLD_SHARES[share]) + " seed " + std::to_string(seed));
+                runs[market][share].push_back(std::move(result));
+            }
+    auto const median = [](std::vector<double> const& values, bool sign)
+    { return values.empty() ? std::string("-") : Tenths(RangeOf(values).median, sign); };
+    for (std::size_t market = 0; market < markets.size(); ++market)
+    {
+        std::cout << "\n## " << markets[market] << "\n\n| share | seed | first price (h) | band | reached, h | "
+                  << "inside after % | expiries | vendored | late price | trend from, h | trend % a day | paired | "
+                  << "difference |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
+        std::string summary;
+        for (std::size_t share = 0; share < COLD_SHARES.size(); ++share)
+        {
+            std::vector<double> reaches;
+            std::vector<double> insides;
+            std::vector<double> expiries;
+            std::vector<double> vendored;
+            std::vector<double> lates;
+            std::vector<double> differences;
+            std::size_t higher = 0;
+            for (std::size_t at = 0; at < seedCount; ++at)
+            {
+                Result const& paired = runs[market][0][at];
+                Result const& result = runs[market][share][at];
+                std::pair<double, double> const band = BandOf(paired, material.goods.item);
+                std::size_t const reach = ReachOf(result, material.goods.item, band);
+                std::size_t inside = 0;
+                for (std::size_t hour = reach ? reach - 1 : result.hours.size(); hour < result.hours.size(); ++hour)
+                    inside += Inside(result, hour, material.goods.item, band) ? 1 : 0;
+                double const insideShare =
+                    reach ? 100.0 * static_cast<double>(inside) / static_cast<double>(result.hours.size() - reach + 1)
+                          : 0.0;
+                std::size_t const until = reach ? reach : result.hours.size();
+                auto const unsold = UnsoldOf(result, material.goods.classId, until);
+                auto const pairedUnsold = UnsoldOf(paired, material.goods.classId, until);
+                double const late = LatePrice(result, material.goods.item);
+                std::size_t const from = std::max(reach, third);
+                Trend const trend = TrendFrom(result, material.goods.item, from);
+                Trend const pairedTrend = TrendFrom(paired, material.goods.item, from);
+                auto const beside = [share](std::string const& own, std::string const& other)
+                { return share ? own + " (" + other + ")" : own; };
+                std::string difference = "-";
+                if (share && trend.fitted && pairedTrend.fitted)
+                {
+                    differences.push_back(trend.perDay - pairedTrend.perDay);
+                    difference = Tenths(differences.back(), true);
+                    higher += differences.back() > 0.0 ? 1 : 0;
+                }
+                if (reach)
+                {
+                    reaches.push_back(static_cast<double>(reach));
+                    insides.push_back(insideShare);
+                }
+                expiries.push_back(static_cast<double>(unsold.first));
+                vendored.push_back(static_cast<double>(unsold.second));
+                if (late)
+                    lates.push_back(late);
+                std::cout << "| " << Hundredths(COLD_SHARES[share]) << " | " << at + 1 << " | "
+                          << FirstPrice(result, material.goods.item) << " | " << MarketStates::Whole(band.first)
+                          << " to " << MarketStates::Whole(band.second) << " | "
+                          << (reach ? std::to_string(reach) : "not reached") << " | "
+                          << (reach ? Tenths(insideShare) : "-") << " | "
+                          << beside(std::to_string(unsold.first), std::to_string(pairedUnsold.first)) << " | "
+                          << beside(std::to_string(unsold.second), std::to_string(pairedUnsold.second)) << " | "
+                          << beside(MarketStates::Whole(late),
+                                    MarketStates::Whole(LatePrice(paired, material.goods.item)))
+                          << " | " << from << " | " << (trend.fitted ? Tenths(trend.perDay, true) : "-") << " | "
+                          << (share ? (pairedTrend.fitted ? Tenths(pairedTrend.perDay, true) : "-") : "-") << " | "
+                          << difference << " |\n";
+            }
+            std::sort(reaches.begin(), reaches.end());
+            summary += "| " + Hundredths(COLD_SHARES[share]) + " | " + std::to_string(reaches.size()) + " of " +
+                       std::to_string(seedCount) + " | " + median(reaches, false) + " | " +
+                       (reaches.empty() ? std::string("-") : MarketStates::Whole(reaches.back())) + " | " +
+                       median(insides, false) + " | " + median(expiries, false) + " | " + median(vendored, false) +
+                       " | " + median(lates, false) + " | " +
+                       (share ? median(differences, true) + " | " + std::to_string(higher) + " of " +
+                                    std::to_string(differences.size())
+                              : std::string("- | -")) +
+                       " |\n";
+        }
+        std::cout << "\n### Summary, " << markets[market] << "\n\nMedians over the seeds (reach and inside after over "
+                  << "the seeds that reached); seeds higher: the seeds whose trend lies above the paired run's.\n\n"
+                  << "| share | seeds reached | median reach, h | latest reach, h | inside after % | expiries | "
+                  << "vendored | late price | trend difference % a day | seeds higher |\n"
+                  << "|---|---|---|---|---|---|---|---|---|---|\n"
+                  << summary;
+    }
+}
+
 // The crafter: profession coverage's sale crafts make bolts where they sell dear and none where they sell under the
 // vendor
 void CheckCrafter(std::string const& repo)
@@ -3320,6 +3505,8 @@ int main(int argc, char** argv)
             overrides.flippers = static_cast<std::uint32_t>(std::stoul(argv[++index]));
         else if (arg == "--anchor" && valued)
             overrides.demandAnchor = std::stod(argv[++index]);
+        else if (arg == "--seller-reference" && valued)
+            overrides.sellerReference = std::stod(argv[++index]);
         else if (arg == "--seeds" && valued)
         {
             seedCount = static_cast<std::uint32_t>(std::stoul(argv[++index]));
@@ -3376,6 +3563,8 @@ int main(int argc, char** argv)
         ModelControls();
         RulesReport(MarketStates::PROPOSAL, overrides, seedCount, imperfection);
     }
+    else if (preset == "made-up")
+        MadeUpReport(MarketStates::PROPOSAL, overrides, seedCount);
     else
         RunPreset(repo, preset, hours, seed, print, overrides, arm, traceHour);
     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

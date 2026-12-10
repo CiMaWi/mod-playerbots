@@ -225,6 +225,8 @@ struct Market
     std::vector<Shock> shocks;
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
+    // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
+    std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
     std::function<void(std::string const&)> trace;
     std::int64_t traceHour{0};
@@ -982,6 +984,16 @@ private:
             std::llround(static_cast<double>(GoodsOf(item).reference) * std::max(_market.demandAnchor, 0.0)));
     }
 
+    // The item's reference value as its sellers read it: the goods', times the arm's share (AH14b's cold starts)
+    std::uint64_t SellerReference(std::uint32_t item) const
+    {
+        auto const share = _market.sellerReference.find(item);
+        if (share == _market.sellerReference.end())
+            return GoodsOf(item).reference;
+        return static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(GoodsOf(item).reference) * std::max(share->second, 0.0)));
+    }
+
     // The ask's input as the server builds it (AuctionVisit.cpp AskFor at the auctioneer; BankRulesInput.cpp
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
     // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
@@ -997,7 +1009,7 @@ private:
         in.count = std::max<std::uint32_t>(lot.units, 1);
         in.sellPrice = goods.sellPrice;
         in.vendorPayout = AuctionRules::VendorPayout(goods.sellPrice, in.count, 0, 0, 1.0f);
-        in.reference = goods.reference;
+        in.reference = SellerReference(lot.item);
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
         in.typical = ExpectedOf(bot, evidence);
         in.itemRecord = evidence.item;
