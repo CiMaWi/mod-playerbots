@@ -1437,19 +1437,23 @@ void MoveRules()
             Near(per(60.0f, 360.0f, least, true).perMinute, 2.0 * 180.0 / 240.0) &&
             Near(per(60.0f, 360.0f, neutral, true).perMinute, 2.0 * 180.0 / 225.0),
         "move: an unseen zone counts 30 % more for the most curious bot, nothing more for a neutral or incurious one");
-    Check(Near(per(0.0f, 360.0f, explorer).perMinute, 2.0) &&
-              Near(per(30.0f, 360.0f, explorer).perMinute, 2.0 * 1.15) &&
-              Near(per(60.0f, 360.0f, explorer).perMinute, 2.0 * 1.3) &&
-              Near(per(120.0f, 360.0f, explorer).perMinute, 2.0 * 1.3) &&
-              per(120.0f, 360.0f, explorer).countedTrip == 0.0f,
+    Check(Near(per(0.0f, 360.0f, explorer).explorer, 1.0) && Near(per(30.0f, 360.0f, explorer).explorer, 1.15) &&
+              Near(per(60.0f, 360.0f, explorer).explorer, 1.3) && Near(per(120.0f, 360.0f, explorer).explorer, 1.3) &&
+              per(120.0f, 360.0f, explorer).countedTrip == 0.0f && per(60.0f, 360.0f, most).explorer == 1.0f,
           "move: an explorer counts no trip, and a zone up to 30 % more, in full from an hour's trip");
+    Check(Near(per(0.0f, 360.0f, explorer).perMinute, 2.0) && Near(per(60.0f, 360.0f, explorer).perMinute, 2.0) &&
+              Near(per(120.0f, 360.0f, explorer).perMinute, 2.0),
+          "move (QT5a, QT.46 b): the explorer's factor picks where to go, it is not in the worth against the stay "
+          "(mutant: perMinute times the explorer factor)");
     Check(per(30.0f, 0.0f, most).perMinute == 0.0f &&
               WorthOfMove(Move{.content = 360.0f, .tripMinutes = 30.0f}, most, numbers).perMinute == 0.0f,
           "move: no content or no rate, no worth");
     MoveWorth const parts = per(45.0f, 300.0f, most, true);
     Check(parts.countedTrip == CountedTrip(45.0f, most, numbers) &&
-              parts.zoneFactor == ZoneFactor(0, 45.0f, true, most, numbers),
-          "move: its counted trip and zone factor are the rules a far place's choice can read");
+              parts.zoneFactor == ZoneFactor(0, 45.0f, true, most, numbers) &&
+              Near(parts.plainPerMinute * parts.zoneFactor, parts.perMinute) && parts.plainPerMinute < parts.perMinute,
+          "move: its counted trip and zone factor are the rules a far place's choice can read; its worth without the "
+          "zone's factors times them is its worth");
     Check(Near(RateOf(60.0f, 40.0f, 10.0f), 2.0) && RateOf(10.0f, 10.0f, 10.0f) == 0.0f,
           "move: the rate is the far route's worth over its minutes after the trip");
     TraitRules::BotTraits traits;
@@ -1538,6 +1542,23 @@ void RaceBiasRules()
     Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 4.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
               WorthOfMove(move, dwarf, Flat(numbers)).perMinute == WorthOfMove(move, raceless, Flat(numbers)).perMinute,
           "race bias: in a move's worth; with flat numbers the worth is today's");
+    // QT5a (QT.46 a): a move counts its destination's bias over the bias of the zone the bot stands in
+    Bot const human{.guid = 9, .race = HUMAN, .level = 12};
+    auto const from = [&](std::uint32_t stand, std::uint32_t to)
+    {
+        return WorthOfMove({.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = to, .standZone = stand},
+                           human, numbers);
+    };
+    Check(
+        Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 1.45) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 1.0 / 1.45) &&
+            Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 1.45) && Near(from(WESTFALL, DARKSHORE).standBias, 1.45) &&
+            Near(from(ELWYNN, WESTFALL).zoneFactor, 1.45) && from(ELWYNN, DARKSHORE).zoneFactor == 1.0f &&
+            Near(from(0, WESTFALL).zoneFactor, 1.45) && from(0, DARKSHORE).standBias == 1.0f &&
+            Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
+            Near(from(WESTFALL, DARKSHORE).perMinute * 1.45, from(ELWYNN, DARKSHORE).perMinute),
+        "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x1/1.45 and Duskwood x1.35/1.45; "
+        "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
+        "(mutant: no divisor)");
     std::vector<std::uint32_t> zones;
     bool rows = true;
     for (ZoneTie const& tie : ZONE_TIES)

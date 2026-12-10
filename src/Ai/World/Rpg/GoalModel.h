@@ -795,17 +795,23 @@ struct RiskInput
 // Questing-3 QT3a (QT.31, QT.36, PLAN 3.2 point 10): a far route's move as the bot counts it (FarTaste::WorthOfMove),
 // GoalRoute::Build's: the zone of its far stop's node (NodeZones), the trip (the far stop's walk), whether the bot has
 // not seen the zone, the zone's content in worth (QuestFields::ZoneContents), the bot's taste for the zone, and the
-// move's figures. perMinute 0: a move worth nothing (no zone, no content or no stay), no option
+// move's figures. perMinute 0: a move worth nothing (no zone, no content or no stay), no option. QT5a (QT.46): the zone
+// the bot stands in and its race bias (the divisor of the destination's), the explorer's factor (the choice's only)
+// and the worth per minute without the zone's factors (the `near` option row's reading)
 struct FarMove
 {
     std::uint32_t zone{0};
+    std::uint32_t standZone{0};
     float tripMinutes{0.0f};
     float countedTrip{0.0f};  // the trip as the bot counts it (FarTaste::CountedTrip)
     float content{0.0f};
     float contentMinutes{0.0f};  // T: the minutes the content lasts at the route's rate, capped
     float taste{1.0f};
-    float zoneFactor{1.0f};  // FarTaste::ZoneFactor: unseen, explorer, race
+    float zoneFactor{1.0f};  // FarTaste::MoveFactor: unseen, the race biases of the destination over the stand
+    float explorer{1.0f};    // FarTaste::ExplorerFactor: AddFarRoute's choice, not the worth
+    float standBias{1.0f};
     bool unseen{false};
+    float plainPerMinute{0.0f};
     float perMinute{0.0f};
 };
 
@@ -1190,9 +1196,11 @@ private:
     }
 
     // A class quest a governed bot lacks (upkeep WU20a, §3.11): worth what the best other activity earns over its
-    // minutes, plus its reward and unlock bonus, so the spell is worth the way. A circuit that takes the quest stands
-    // for it, with the quests near it; otherwise a lone trip to the giver's camp. Sick bots drop both (Add). While the
-    // far route is the way on (questing-3 QT3a) the circuit stands for none: each class quest is a lone trip
+    // minutes, plus its reward and unlock bonus, so the spell is worth the way. The option that owns the bot's map
+    // carries the class quests it takes, with the quests near it: the near route when it is kept (questing-3 QT5a
+    // part D: an order expects the quest's take), else the circuit; a quest it does not take is a lone trip to the
+    // giver's camp. Sick bots drop both (Add). While the far route is the way on (questing-3 QT3a) the circuit
+    // carries none: without a kept route each class quest is a lone trip
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
@@ -1204,17 +1212,33 @@ private:
                     return bonus;
             return 0.0f;
         };
-        CircuitPlan const* plan = MovesRouted() ? nullptr : _situation.circuit;
-        auto const takes = [plan](std::uint32_t quest)
+        RoutePlan const* route = _routed ? _situation.route : nullptr;
+        CircuitPlan const* plan = route || MovesRouted() ? nullptr : _situation.circuit;
+        auto const takes = [plan, route](std::uint32_t quest)
         {
+            if (route)
+                return std::any_of(route->orders.begin(), route->orders.end(),
+                                   [quest](QuestOrder const& order)
+                                   {
+                                       return std::any_of(
+                                           order.expected.begin(), order.expected.end(),
+                                           [quest](QuestOrderNeed const& need)
+                                           { return need.quest == quest && need.objective == ORDER_TAKE; });
+                                   });
             return plan && std::any_of(plan->take.begin(), plan->take.end(),
                                        [quest](CircuitTake const& take) { return take.quest == quest; });
         };
-        Option* circuit = nullptr;
+        auto const isCarrier = [plan, route](Option const& option)
+        {
+            if (route)
+                return option.kind == GoalKind::Quest && option.targetType == TargetType::Route && option.target == 0;
+            return plan && option.kind == GoalKind::Quest && option.reason == CIRCUIT_REASON;
+        };
+        Option* circuit = nullptr;  // the carrier
         float base = 0.0f;
         for (Option& option : _options)
         {
-            if (plan && option.kind == GoalKind::Quest && option.reason == CIRCUIT_REASON)
+            if (isCarrier(option))
                 circuit = &option;
             else if (!IsInterlude(option.kind))
                 base = std::max(base, option.valuePerMinute);
@@ -1226,6 +1250,10 @@ private:
             for (CircuitTake const& take : plan->take)
                 if (take.classQuest)
                     taken += bonusOf(take.quest);
+        if (route)
+            for (auto const& [id, bonus] : _situation.classBonus)
+                if (takes(id))
+                    taken += bonus;
         if (circuit && (taken > 0.0f || (plan && plan->unlockValue > 0.0f)))
         {
             float const minutes = std::max(circuit->minutes, MIN_OPTION_MINUTES);
@@ -1356,13 +1384,15 @@ private:
     // near route. Its target is its far node, so the replan's margin is the only rule between the two (IsCurrent);
     // its minutes are the content's and the trip as counted and its worth those minutes at the move's worth per
     // minute, so the option's worth per minute is the move's. None worth anything: no option. The near route owns the
-    // bot's map (_routed), the far one nothing
+    // bot's map (_routed), the far one nothing. QT5a (QT.46 b): the far route is picked by its worth times the
+    // explorer's factor; the option's worth leaves that factor out
     void AddFarRoute(RoutePlan const& route)
     {
+        auto const pick = [](RoutePlan const& candidate) { return candidate.move.perMinute * candidate.move.explorer; };
         RoutePlan const* best = nullptr;
         for (RoutePlan const& candidate : route.farRoutes)
             if (!candidate.orders.empty() && candidate.orders.front().node && candidate.move.perMinute > 0.0f &&
-                (!best || candidate.move.perMinute > best->move.perMinute))
+                (!best || pick(candidate) > pick(*best)))
                 best = &candidate;
         if (!best)
             return;

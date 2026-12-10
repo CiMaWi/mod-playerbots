@@ -744,8 +744,9 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
 }
 
 // Questing-3 QT3b (PLAN 4 point 2): the far goal's step (GoalApply::NextFar): the trip to its order's place (TripTo,
-// over ships and zeppelins as any trip; refused as ApplyTravelOrder refuses), else on arrival its order once, and the
-// arrival asks for a plan, which decides on the new zone's own route. A failed trip's remembered node writes its row
+// over ships and zeppelins as any trip; refused as ApplyTravelOrder refuses), else on arrival its order, and the
+// arrival asks for a plan, which decides on the new zone's own route; from then on the goal is the near route's
+// (questing-3 QT5a, GoalApply::ArrivedAsNear). A failed trip's remembered node writes its row
 bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 node, NodeMemory const& memory,
               bool held, uint64 log, uint32 now, char const* word)
 {
@@ -1101,6 +1102,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
     goals.slot.Set(std::move(goal));
+    GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
     if (goals.plan)
         LogGoal(bot, GoalApply::ChosenFirst(goals.plan->ranked, index), goals.plan->route);
     if (circuit)
@@ -2805,6 +2807,12 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
             Publish(bot, goals);
             return {true, false, nullptr};
         }
+        // Questing-3 QT5a: a far goal that arrived is the near route's; its arrival's order ended before the plan it
+        // asked for came: the goal waits for that plan while one is coming (a job out or due), so the plan's switch
+        // weighs a move against it by the bot's margin. No job coming: it ends as any goal
+        if (goals.run.running && GoalApply::RunsRoute(current) && GoalApply::AwaitsPlan(goals) &&
+            (state.pending || state.snapshotDue))
+            return {false, true, nullptr};
         if (goals.run.running && !Goals::IsInterlude(current.kind))
             GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
         NoteStalled(bot, goals);

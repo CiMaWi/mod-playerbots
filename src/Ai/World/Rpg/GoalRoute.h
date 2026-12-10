@@ -124,10 +124,11 @@ inline std::vector<QuestFields::ZoneWorth> HeldByZone(TravelGraph const& graph, 
 // Questing-3 QT3a (QT.31, QT.36, design 4): each far route's move (Goals::FarMove): the zone of its far stop's node,
 // the trip (that stop's walk), whether the bot has not seen the zone, the zone's content (ZoneContents with the held
 // needs), the bot's taste for the zone and FarTaste::WorthOfMove at the route's rate from arrival (RateOf), by the
-// depth's numbers (the first ones without) and the bot's factors. Without the nodes' zones no move is worth anything
+// depth's numbers (the first ones without) and the bot's factors. Without the nodes' zones no move is worth anything.
+// QT5a (QT.46 a): the zone the bot stands in (`standZone`, the snapshot's; 0 unknown) divides the destination's bias
 inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph const& graph, NodeTargets const& targets,
                        QuestIndex const& index, Take::Facts const& facts, QuestFields::Pricing const& pricing,
-                       std::span<QuestFields::Need const> needs, Depth const& depth)
+                       std::span<QuestFields::Need const> needs, Depth const& depth, std::uint32_t standZone)
 {
     if (farRoutes.empty() || !depth.zones)
         return;
@@ -150,11 +151,16 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
                                    .content = move.content,
                                    .tripMinutes = move.tripMinutes,
                                    .unseen = move.unseen,
-                                   .zone = move.zone},
+                                   .zone = move.zone,
+                                   .standZone = standZone},
                                   pricing.tasteBot, numbers);
+        move.standZone = standZone;
         move.countedTrip = worth.countedTrip;
         move.contentMinutes = worth.contentMinutes;
         move.zoneFactor = worth.zoneFactor;
+        move.explorer = worth.explorer;
+        move.standBias = worth.standBias;
+        move.plainPerMinute = worth.plainPerMinute;
         move.perMinute = worth.perMinute;
     }
 }
@@ -316,7 +322,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     std::optional<Meter::Clock::time_point> pricingMoves;
     if (timer && ask.farPlaces)
         pricingMoves = Meter::Clock::now();
-    PriceMoves(result.farRoutes, graph, targets, index, facts, pricing, needs, depth);
+    PriceMoves(result.farRoutes, graph, targets, index, facts, pricing, needs, depth, bot.zone);
     if (pricingMoves)
         meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - *pricingMoves).count(), 0));

@@ -2597,6 +2597,20 @@ inline void Routes(std::vector<Check>& checks)
             !has(aloneRanked, [](Option const& one) { return IsRoute(one) && one.target == 0; }) &&
             has(aloneRanked, OwnMapQuesting) && !farOf(noMoveRanked) && routeOf(noMoveRanked),
         Summary(aloneRanked) + " / " + Summary(noMoveRanked));
+    // QT5a (QT.46 b): the explorer's factor picks the far route (400 x 1.6 over 600 x 1), the option's worth is the
+    // move's without it
+    RoutePlan explored = route;
+    explored.farRoutes = {farRoute(FAR_NODE_A, 400.0f, 120.0f, 15.0f), farRoute(FAR_NODE_B, 600.0f, 60.0f, 10.0f)};
+    explored.farRoutes[0].move.explorer = 1.6f;
+    Situation exploring = questing;
+    exploring.route = &explored;
+    Ranked const exploredRanked = Goals::Rank(bot, exploring);
+    Add(checks,
+        "far route (QT5a): the explorer's factor chooses the far route, its option is worth the move's worth per "
+        "minute without it (mutant: the pick by worth alone, or the worth times the factor)",
+        farOf(exploredRanked) && farOf(exploredRanked)->target == FAR_NODE_A &&
+            std::abs(farOf(exploredRanked)->valuePerMinute - 400.0f) < 0.01f,
+        Summary(exploredRanked));
     if (farOption && nearOption)
     {
         // The margin is the only rule between the two (IsCurrent tells them apart by the far node), and another
@@ -2702,6 +2716,100 @@ inline void Routes(std::vector<Check>& checks)
             "it, the circuit's option then without a class bonus (mutant: AddClassQuests keeps the circuit's half)",
             !has(ungated, lone) && circuitBonus(ungated) > 0.0f && has(gated, lone) && circuitBonus(gated) == 0.0f,
             Summary(ungated) + " / " + Summary(gated));
+
+        // Questing-3 QT5a part D (QT5-pingpong.md section 10): under routes the kept near route carries the class
+        // quests its orders take: no trip for them, its rate lifted above the best other option as a bonus (a
+        // gather worth far more than the route's own rate, as at the giver's camp), which never makes a running
+        // bot leave its goal; a route that does not take the quest leaves the trip, which wins
+        Situation routed = Base();
+        routed.onCircuit = false;
+        routed.routeMoves = true;
+        routed.classBonus = {{CLASS_QUEST, 3000.0f}};
+        routed.classTrips = {trip};
+        routed.spots = {Spot(11, 75.0f, 10.0f)};
+        RoutePlan taking = SampleRoute(bot, 120.0f);
+        taking.orders.front().expected.push_back({CLASS_QUEST, ORDER_TAKE, 0});
+        routed.route = &taking;
+        Ranked const carried = Goals::Rank(bot, routed);
+        RoutePlan const notTaking = SampleRoute(bot, 120.0f);
+        routed.route = &notTaking;
+        Ranked const tripRanked = Goals::Rank(bot, routed);
+        auto const spotOf = [](Ranked const& ranked) -> Option const*
+        {
+            for (Option const& one : ranked.options)
+                if (one.kind == GoalKind::Grind || one.kind == GoalKind::Money)
+                    return &one;
+            return nullptr;
+        };
+        Option const* const nearFirst = carried.options.empty() ? nullptr : &carried.options.front();
+        Option const* const spot = spotOf(carried);
+        Option const* const plainSpot = spotOf(tripRanked);
+        Option const* const plainRoute = routeOf(tripRanked);
+        bool replanStays = false;
+        if (spot)
+        {
+            ReplanInput in;
+            in.current = {spot->kind, spot->target, spot->valuePerMinute, false, false, spot->targetType};
+            in.fresh = &carried;
+            in.delta.situation = true;
+            replanStays = Goals::ReplanDecision(in).verdict == ReplanVerdict::Stay;
+        }
+        Add(checks,
+            "class quest (QT5a D): under routes the near route that takes it carries it, first with its lift as its "
+            "bonus and no trip beside it, though a grind earns more than its own rate; a bot running the grind "
+            "stays (bonus rule); a route that does not take it leaves the trip, which is first (mutants: the "
+            "MovesRouted gate kept, takes() reading only the circuit)",
+            nearFirst && IsRoute(*nearFirst) && nearFirst->target == 0 && nearFirst->bonus > 0.0f &&
+                !has(carried, lone) && spot && plainSpot && plainRoute &&
+                plainSpot->valuePerMinute > plainRoute->valuePerMinute && replanStays && has(tripRanked, lone) &&
+                lone(tripRanked.options.front()) && plainRoute->bonus == 0.0f,
+            Summary(carried) + " / " + Summary(tripRanked));
+    }
+
+    // Questing-3 QT5a part A (QT5-pingpong.md section 1): the six rankings of round 2's zone ping-pong with the near
+    // route current (the far goal re-keyed on arrival): each stays at the default margin; with no current goal
+    // (ApplyPlan's pick, before QT5a) five of them moved
+    {
+        struct Row
+        {
+            float stay;
+            float move;
+        };
+        std::array<Row, 6> const rows{{{171.35f, 142.83f},
+                                       {113.31f, 138.89f},
+                                       {165.08f, 201.80f},
+                                       {141.21f, 146.44f},
+                                       {118.27f, 146.42f},
+                                       {179.49f, 206.70f}}};
+        std::size_t stays = 0;
+        std::size_t frontMoves = 0;
+        for (Row const& row : rows)
+        {
+            Option nearOption;
+            nearOption.kind = GoalKind::Quest;
+            nearOption.targetType = TargetType::Route;
+            nearOption.valuePerMinute = row.stay;
+            nearOption.minutes = 16.0f;
+            Option farOption = nearOption;
+            farOption.target = 4242;
+            farOption.valuePerMinute = row.move;
+            farOption.minutes = 90.0f;
+            Ranked ranked;
+            ranked.ok = true;
+            ranked.options = row.move > row.stay ? std::vector<Option>{farOption, nearOption}
+                                                 : std::vector<Option>{nearOption, farOption};
+            frontMoves += ranked.options.front().target != 0 ? 1 : 0;
+            ReplanInput in;
+            in.current = {GoalKind::Quest, 0, row.stay, false, false, TargetType::Route};
+            in.fresh = &ranked;
+            in.delta.situation = true;
+            stays += Goals::ReplanDecision(in).verdict == ReplanVerdict::Stay ? 1 : 0;
+        }
+        Add(checks,
+            "far route (QT5a A): round 2's six rankings after arrival stay at the default margin with the near route "
+            "current; ApplyPlan's pick without a current goal moved in five (mutant: the margin not applied)",
+            stays == rows.size() && frontMoves == 5,
+            std::to_string(stays) + " stay, " + std::to_string(frontMoves) + " front moves");
     }
 
     // PlanGoals: the build function for a bot not held on the circuit; a route handed in is taken as it is
