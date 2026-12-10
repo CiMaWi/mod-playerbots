@@ -354,12 +354,12 @@ enum class GrindPick : std::uint8_t
 };
 
 // WQ.45: a bot the planner leads in the open world grinds only while its goal is a chosen grind; it fights what
-// attacks it and what its executor seeks (other actions). Every bot picks no mob under the test's nofight, with
-// resurrection sickness or on a trip (it fights its attackers, then its walk goes on: WT44)
-inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool startsFights, bool sick,
-                             bool travelling)
+// attacks it and what its executor seeks (other actions). Every bot picks no mob under the test's nofight or nogrind
+// (testAllows false: TestConstraints::GrindPicks), with resurrection sickness or on a trip (it fights its attackers,
+// then its walk goes on: WT44)
+inline GrindPick GrindPickOf(bool led, bool openWorld, Active const& goal, bool testAllows, bool sick, bool travelling)
 {
-    if (!startsFights || sick || travelling)
+    if (!testAllows || sick || travelling)
         return GrindPick::Drop;
     if (!led || !openWorld)
         return GrindPick::Upstream;

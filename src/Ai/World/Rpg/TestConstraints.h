@@ -90,8 +90,13 @@ constexpr Set PASSIVE = 268435456;
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
 constexpr Set NOFACTORY = 536870912;
+// upstream's grind pick "attack anything" takes no mob, as for a bot the planner leads while its goal is no chosen
+// grind (WQ.45): a case that orders a quest with the planner held keeps the planner's no-grinding rule (questing-3
+// QT48, QT.47; bit 30, questing's circuit until QT6b). Attackers, the executor's targets and every other pick are
+// unchanged
+constexpr Set NOGRIND = Set{1} << 30;
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
-// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 was questing's circuit, free since QT6b)
+// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's nogrind)
 constexpr Set FREEWALK = 2147483648u;
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
@@ -197,6 +202,8 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"nogrind", Kind::Other, NOGRIND,
+     "grind pick (NewRpgGrindMultiplier): attack anything picks no mob, as for a planner bot without a grind goal"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -312,6 +319,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
+// "attack anything" picks a mob only while this holds: not under nofight, nor under nogrind (the pick alone: the bot
+// still answers attackers and kills what its executor seeks)
+inline bool GrindPicks(Set set) { return !(set & (NOFIGHT | NOGRIND)); }
 // flyfail and flyabort, read by the fly leg's follower on a tick in the air (NewRpgRoute.cpp; nothing to apply or
 // undo): the leg fails as its timeout would, once the bot has flown half the leg's straight 2D length and is in the
 // air, so the failure lies where a test chose the leg's middle (over land, over water)

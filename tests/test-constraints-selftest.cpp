@@ -386,6 +386,12 @@ bool RowWorks(Row const& row)
     if (name == "joins")
         return untouched && JoinsForced(JOINS) && JoinsForced(HOLD | JOINS) && !JoinsForced(0) &&
                !JoinsForced(STATES & ~JOINS) && !JoinsForced(HOLD) && (JOINS & HOLD) == 0 && !EndsStatus(0, JOINS);
+    // Only nogrind (and nofight) hold the grind pick (questing-3 QT48, QT.47): nogrind starts no other gate's fight
+    // refusal, nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "nogrind")
+        return untouched && !GrindPicks(NOGRIND) && !GrindPicks(HOLD | NOGRIND) && !GrindPicks(NOFIGHT) &&
+               GrindPicks(0) && GrindPicks(HOLD) && GrindPicks(STATES & ~(NOGRIND | NOFIGHT)) &&
+               StartsFights(NOGRIND) && (NOGRIND & HOLD) == 0 && !EndsStatus(0, NOGRIND);
     // Only nomeet refuses the way to the party's meeting place (groups and guilds WS12d); nothing on the bot changes,
     // the hold never sets it, it ends no status
     if (name == "nomeet")
@@ -477,7 +483,7 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
