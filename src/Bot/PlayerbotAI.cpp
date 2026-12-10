@@ -169,6 +169,13 @@ float LogNearTeleport(Player* bot, HeldTrip const& travel)
               travel.walkOrderAt.GetPositionY(), travel.walkOrderAt.GetPositionZ(), orderYards, travel.walkStill);
     return orderYards;
 }
+
+// casttrace: combat_offengine's return row of an open fight (CFM13b; one relaxed load while nothing is traced)
+inline void NoteReturn(PlayerbotAI* botAI, std::string_view word)
+{
+    if (CombatRecord::Any() && botAI->fightTally.IsOpen())
+        CombatTrace::OffEngineReturn(botAI, word);
+}
 }  // namespace
 
 std::vector<std::string> PlayerbotAI::dispel_whitelist = {
@@ -383,6 +390,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (HasPendingDismount())
             EndWork(BotWork::Dismount);
         botTravel->ForgetMountTrace();
+        NoteReturn(this, "invalid_state");
         return;
     }
 
@@ -422,13 +430,17 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
         // engine's one point move is all the bot does until it ends
         if (TravelOrders::CornerWalking(this))
+        {
+            NoteReturn(this, "corner_walk");
             return;
+        }
 
         // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which TakeAndApply
         // above clears when no order waits, so the walk keeps it; the walk is all the bot does until it ends
         if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
         {
             AddWork(BotWork::Order);
+            NoteReturn(this, "aw_walk");
             return;
         }
 
@@ -488,6 +500,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if ((late & (BotWork::PreGateStep | BotWork::JumpTest)) && tactics->PreGate(late))
     {
         botTravel->RequestRecheck();
+        NoteReturn(this, "pregate");
         return;
     }
 
@@ -507,6 +520,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         if (traceTravel)
             LogTravelGate(*bot, *traceTravel, maintenanceMs, "falling");
+        NoteReturn(this, "falling");
         return;
     }
 
@@ -551,6 +565,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         if (traceTravel)
             LogTravelGate(*bot, *traceTravel, maintenanceMs,
                           doMinimalReaction ? "reaction_minimal" : "reaction_active");
+        NoteReturn(this, "reaction");
         return;
     }
 
@@ -558,6 +573,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         if (traceTravel)
             LogTravelGate(*bot, *traceTravel, maintenanceMs, "action_delay");
+        NoteReturn(this, "action_delay");
         return;
     }
 
@@ -628,6 +644,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 spellInterruptRequested = false;
                 bot->InterruptSpell(currentSpell->GetCurrentContainer());
                 YieldThread(bot, GetReactDelay());
+                NoteReturn(this, "cast_interrupt");
                 return;
             }
 
@@ -640,6 +657,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 {
                     bot->InterruptSpell(currentSpell->GetCurrentContainer());
                     YieldThread(bot, GetReactDelay());
+                    NoteReturn(this, "cast_target_dead");
                     return;
                 }
 
@@ -649,6 +667,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 {
                     bot->InterruptSpell(currentSpell->GetCurrentContainer());
                     YieldThread(bot, GetReactDelay());
+                    NoteReturn(this, "cast_go_gone");
                     return;
                 }
 
@@ -681,6 +700,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 {
                     bot->InterruptSpell(currentSpell->GetCurrentContainer());
                     YieldThread(bot, GetReactDelay());
+                    NoteReturn(this, "cast_full_health");
                     return;
                 }
 
@@ -708,6 +728,13 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                     else
                         SleepUntil(ownLeft);
 
+                    // casttrace: the cast wait's row of an open fight (one relaxed load while nothing is traced)
+                    if (CombatRecord::Any() && fightTally.IsOpen())
+                        CombatTrace::OffEngineCastWait(this,
+                                                       busyModel                ? "queued"
+                                                       : tactics->cadenceCombat ? "yield"
+                                                                                : "sleep",
+                                                       spellInfo->Id, spellTarget, ownLeft);
                     return;
                 }
             }
@@ -719,12 +746,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             if (NewRpgErrandsAction::HoldTameChannel(this) || NewRpgDoQuestAction::HoldUseChannel(this))
             {
                 YieldThread(bot, GetReactDelay());
+                NoteReturn(this, "channel_hold");
                 return;
             }
             // A fishing trip's channel: the bobber watched at its own short tick (professions WR16b)
             if (NewRpgDoFishAction::HoldFishChannel(this))
             {
                 YieldThread(bot, NewRpgDoFishAction::WATCH_TICK_MS);
+                NoteReturn(this, "fish_hold");
                 return;
             }
             currentSpell = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -736,6 +765,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     {
         // Tame Beast cast again in the fight of the beast that broke its channel (its stun or knockback, WU21b-2)
         YieldThread(bot, GetReactDelay());
+        NoteReturn(this, "tame_recast");
         return;
     }
 
@@ -754,6 +784,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             spellInterruptRequested = false;
             bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
             YieldThread(bot, GetReactDelay());
+            NoteReturn(this, "channel_interrupt");
             return;
         }
 
@@ -906,15 +937,12 @@ void PlayerbotAI::UpdateAIGroupMaster()
 
 void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal)
 {
-
-    if (!bot || !bot->GetSession())
+    if (!bot || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() || bot->IsDuringRemoveFromWorld() ||
+        !bot->GetMap())  // instances are created and destroyed on demand
+    {
+        NoteReturn(this, "no_map");
         return;
-
-    if (!bot->IsInWorld() || bot->IsBeingTeleported() || bot->IsDuringRemoveFromWorld())
-        return;
-
-    if (!bot->GetMap())
-        return; // instances are created and destroyed on demand
+    }
 
     if (TestProbe::On(testConstraints))
         TestProbe::Internal(this);
@@ -990,6 +1018,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             if (pmo)
                 pmo->finish();
 
+            NoteReturn(this, "logout");
             return;
         }
 
@@ -997,6 +1026,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
         if (pmo)
             pmo->finish();
 
+        NoteReturn(this, "logout");
         return;
     }
 
@@ -2040,6 +2070,7 @@ void PlayerbotAI::DoNextAction(bool min)
     if (!bot->IsInWorld() || bot->IsBeingTeleported() || (GetMaster() && GetMaster()->IsBeingTeleported()))
     {
         SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
+        NoteReturn(this, "do_teleport");
         return;
     }
 
@@ -2069,6 +2100,7 @@ void PlayerbotAI::DoNextAction(bool min)
                 aiObjectContext->GetValue<WsgRouteState>("wsg route")->Reset();
 
         ChangeEngine(BOT_STATE_DEAD);
+        NoteReturn(this, "to_dead");
         return;
     }
 
@@ -2078,6 +2110,7 @@ void PlayerbotAI::DoNextAction(bool min)
         bot->SendMovementFlagUpdate();
 
         ChangeEngine(BOT_STATE_NON_COMBAT);
+        NoteReturn(this, "to_alive");
         return;
     }
 
@@ -2111,6 +2144,7 @@ void PlayerbotAI::DoNextAction(bool min)
         if ((arenaOnlyState == ArenaOnlyState::Waiting) == onMatchMap)
         {
             ResetStrategies();
+            NoteReturn(this, "arena_reset");
             return;
         }
     }
@@ -2128,7 +2162,10 @@ void PlayerbotAI::DoNextAction(bool min)
     bool minimal = !this->AllowActivity();
     if (botTravel->LootInteractionExpired() && !minimal && !min && currentState == BOT_STATE_NON_COMBAT &&
         !HasStrategy("new rpg", BOT_STATE_NON_COMBAT) && botTravel->ConsumeLootExpiry())
+    {
+        NoteReturn(this, "loot_expiry");
         return;
+    }
 
     if (auto const trace = TravelTraceFor(botTravel->Trip()))
         LogTravelGate(*bot, *trace, getMSTime(), minimal || min ? "action_minimal" : "action_full");
@@ -2138,6 +2175,7 @@ void PlayerbotAI::DoNextAction(bool min)
     if (!TestConstraints::ActsOnItsOwn(testConstraints))
     {
         SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
+        NoteReturn(this, "passive");
         return;
     }
 

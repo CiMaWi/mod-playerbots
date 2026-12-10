@@ -443,9 +443,9 @@ public:
     }
 
     // Real edges only (CombatManager::UpdateOwnerCombatState); Unit::ClearInCombat can repeat the end
-    void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
+    void OnPlayerEnterCombat(Player* player, Unit* enemy) override
     {
-        CombatTally::OnEnter(player);
+        CombatTally::OnEnter(player, enemy);
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatEnter(player);
     }

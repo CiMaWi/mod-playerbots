@@ -724,7 +724,12 @@ std::uint32_t PowerOf(Unit const* unit)
     return CombatKinds::Points(power, unit->GetPower(power));
 }
 
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share) { StateOf(botAI).lastShare = share; }
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share)
+{
+    State& state = StateOf(botAI);
+    state.lastShare = share;
+    state.combatTickMs = getMSTime();
+}
 
 void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
 {
@@ -734,12 +739,14 @@ void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
     PerfMonitorScope scope(RecordPerf());
     Sample(botAI->GetBot(), state, state.lastShare);
     CombatTrace::OffEngineStill(botAI);
+    CombatTrace::OffEngineUnits(botAI, nowMs);
 }
 
 void OnEnter(PlayerbotAI* botAI, uint32 nowMs)
 {
     State& state = StateOf(botAI);
     state.sample.Start(nowMs);
+    state.combatTickMs = nowMs;
     {
         std::lock_guard<std::mutex> guard(state.lock);
         state.takenAtSample = state.dealt.totals.taken;
