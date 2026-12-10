@@ -2936,6 +2936,95 @@ void NodeGoods(Table const& table, RecipeIndex const& index)
     Check(nodeAtFloor == 0, "the real table: no node good among the shaped rows at their sell price");
 }
 
+// The economy reference's production lots (craft_processing.json, read 2026-12-10): per cast the units made and the
+// reagents consumed, each the case's expected count over its three casts. Never taken from the index under test.
+// A varying yield (3950: 2 to 4) is a range: the index keeps one roll of it
+struct LotCase
+{
+    std::uint32_t spell;
+    std::uint32_t product;
+    std::uint32_t yieldLeast;
+    std::uint32_t yieldMost;
+    std::array<std::pair<std::uint32_t, std::uint32_t>, 4> reagents;  // item, count; unused slots zero
+};
+
+constexpr LotCase LOT_CASES[] = {
+    {2152, 2304, 1, 1, {{{2318, 1}}}},
+    {2167, 2315, 1, 1, {{{2319, 4}, {2321, 2}, {4340, 1}}}},
+    {2329, 2454, 1, 1, {{{2449, 1}, {765, 1}, {3371, 1}}}},
+    {2330, 118, 1, 1, {{{2447, 1}, {765, 1}, {3371, 1}}}},
+    {2657, 2840, 1, 1, {{{2770, 1}}}},
+    {2659, 2841, 2, 2, {{{2840, 1}, {3576, 1}}}},
+    {2660, 2862, 1, 1, {{{2835, 1}}}},
+    {2881, 2318, 1, 1, {{{2934, 3}}}},
+    {2963, 2996, 1, 1, {{{2589, 2}}}},
+    {3275, 1251, 1, 1, {{{2589, 1}}}},
+    {3276, 2581, 1, 1, {{{2589, 2}}}},
+    {3307, 3575, 1, 1, {{{2772, 1}}}},
+    {3447, 929, 1, 1, {{{2453, 1}, {2450, 1}, {3372, 1}}}},
+    {3501, 3835, 1, 1, {{{3575, 6}, {2605, 1}}}},
+    {3755, 4238, 1, 1, {{{2996, 3}, {2320, 3}}}},
+    {3813, 4245, 1, 1, {{{4305, 3}, {4234, 2}, {2321, 3}}}},
+    {3839, 4305, 1, 1, {{{4306, 4}}}},
+    {3918, 4357, 1, 1, {{{2835, 1}}}},
+    {3922, 4359, 1, 1, {{{2840, 1}}}},
+    {3923, 4360, 2, 2, {{{2840, 1}, {4359, 1}, {4357, 2}, {2589, 1}}}},
+    {3950, 4380, 2, 4, {{{4377, 2}, {2841, 3}, {4404, 1}}}},
+    {3973, 4404, 5, 5, {{{2842, 1}}}},
+    {7421, 6218, 1, 1, {{{6217, 1}, {10940, 1}, {10938, 1}}}},
+    {7751, 6290, 1, 1, {{{6291, 1}}}},
+    {7928, 6450, 1, 1, {{{4306, 1}}}},
+    {25255, 20816, 1, 1, {{{2840, 2}}}},
+    {25618, 20966, 1, 1, {{{1529, 1}, {20963, 2}}}},
+    {52843, 39469, 1, 1, {{{39151, 2}}}},
+    {53462, 39774, 1, 1, {{{39334, 2}}}},
+    {53831, 39900, 1, 1, {{{36917, 1}}}},
+    {56955, 40913, 1, 1, {{{39774, 1}, {39354, 1}}}},
+};
+
+// exchange-cash-vs-opportunity: six owned Linen Cloth forgo 78 copper at a vendor, so the bag counts them at no less
+constexpr std::uint32_t ITEM_LINEN_CLOTH = 2589;
+constexpr std::uint32_t ITEM_LINEN_BAG = 4238;
+constexpr std::uint32_t ITEM_GREATER_MAGIC_ESSENCE = 10939;  // exchange-essence's join
+constexpr std::uint32_t BAG_CLOTH = 6;
+constexpr std::uint64_t BAG_CLOTH_VENDOR = 78;
+
+void EconomyCases(Table const& table, RecipeIndex const& index)
+{
+    std::size_t met = 0;
+    for (LotCase const& lot : LOT_CASES)
+    {
+        std::map<std::uint32_t, std::uint32_t> expected;
+        for (auto const& [item, count] : lot.reagents)
+            if (item)
+                expected[item] = count;
+        bool ok = false;
+        for (std::size_t const at : index.MadeBy(lot.product))
+        {
+            Recipes::Recipe const& recipe = index.Recipes()[at];
+            if (recipe.spell != lot.spell)
+                continue;
+            std::map<std::uint32_t, std::uint32_t> counted;
+            for (Recipes::ItemCount const& reagent : recipe.reagents)
+                counted[reagent.item] += reagent.count;
+            std::uint32_t const yield = std::max<std::uint32_t>(recipe.productCount, 1);
+            ok = counted == expected && yield >= lot.yieldLeast && yield <= lot.yieldMost;
+        }
+        Check(ok, "craft_processing.recipe_" + std::to_string(lot.spell) + ": the case's reagents and yield per cast");
+        met += ok ? 1 : 0;
+    }
+    ItemReference const* cloth = table.Find(ITEM_LINEN_CLOTH);
+    ItemReference const* bag = table.Find(ITEM_LINEN_BAG);
+    bool const counted = cloth && bag && bag->basis == Basis::Made &&
+                         static_cast<std::uint64_t>(cloth->copper) * BAG_CLOTH >= BAG_CLOTH_VENDOR &&
+                         bag->copper >= static_cast<std::uint64_t>(cloth->copper) * BAG_CLOTH;
+    Check(counted, "exchange-cash-vs-opportunity: the bag counts its owned cloth at the cloth's reference");
+    std::cout << "\neconomy cases: " << met << " of " << std::size(LOT_CASES) << " production lots met; linen cloth "
+              << (cloth ? cloth->copper : 0) << ", linen bag " << (bag ? bag->copper : 0) << "; recipes making item "
+              << ITEM_GREATER_MAGIC_ESSENCE
+              << " (exchange-essence): " << index.MadeBy(ITEM_GREATER_MAGIC_ESSENCE).size() << '\n';
+}
+
 // Every row as `id basis copper`, for a before/after comparison of the rule (asked with --rows)
 void RowsDump(Table const& table)
 {
@@ -3009,6 +3098,7 @@ void Tables(std::string const& root, bool rowsDump)
     std::cout << "<!-- /table -->\n";
     Decisions(table);
     NodeGoods(table, index);
+    EconomyCases(table, index);
     if (rowsDump)
         RowsDump(table);
 }
