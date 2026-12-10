@@ -1157,7 +1157,6 @@ void CheckFirstLot()
         if (!kindRecord.Empty())
             snapshot->kinds[kind.code] = kindRecord;
         Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
-        view.config.ListingRule = AuctionListingRule::Queue;
         view.config.Imperfect.MarkUp = true;
         view.config.Imperfect.WayBack = true;
         return view;

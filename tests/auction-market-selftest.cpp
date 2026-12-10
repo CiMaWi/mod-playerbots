@@ -26,10 +26,10 @@
 // within the run, the price returns after a shock) each have a hand-made input that must meet it and ones that must
 // fail it, plus model controls (a buyer type shut out, an expiry skipped, a market against itself). A crafter calls
 // profession coverage's sale crafts: it must craft where its product sells dear and not where it sells under the
-// vendor. --preset today runs the invented markets over eight seeds under the invariants and prints, as markdown,
-// each property's verdict on today's rules (met on every seed, failed on none, else unstable, with its measure's
+// vendor. --preset queue runs the invented markets over the seeds under the invariants and prints, as markdown,
+// each property's verdict on the queue rule (met on every seed, failed on none, else unstable, with its measure's
 // spread; printed, not required) and each market's typical price per model hour. Usage: auction-market-selftest <repo>
-// [--preset NAME|today] [--hours H] [--seed S] [--print] [--rate R]
+// [--preset NAME|queue|made-up] [--hours H] [--seed S] [--print] [--rate R]
 // [--visits V] [--buyers none|sponsor,bought-profession,resale]. Exit code 1 on a failed check. A preset's print:
 // `<exe> <repo> --preset night --print` (server-tools.md, Market simulation).
 #include <algorithm>
@@ -126,8 +126,9 @@ struct Dice
 };
 
 // ---- the hand market ----
-// Ten band-0 bots over 30 hours with a stream of five goods: a cloth everyone lists in stacks of ten, which two bots
-// buy out and two more and a path line want at less; a weapon nobody wants within its ask (a gear line under it); a
+// Ten band-0 bots over 30 hours with a stream of five goods: a glut of cloth everyone lists in stacks of ten, which two
+// bots buy out and two more and a path line want at less, so a lot behind the standing ones holds where its floor at
+// that chance lies above its price (AH.36); a weapon nobody wants within its ask (a gear line under it); a
 // grey item that is no stock; two bags, one under the bag lines' ceilings of bots with few free slots and one above
 // them. Two band-1 bots with no stream: one carries a lone recipe, the other wants it above its start bid and under
 // its ask, so it bids once the auction nears its end. Planted so the run sells, bids, wins, expires, holds, skips and
@@ -157,7 +158,7 @@ MarketSim::Market HandMarket(std::uint32_t seed)
     band.lotsPerHour = 0.6;
     band.mix = {{HAND_BIG_BAG, 1, 0.5},
                 {HAND_SMALL_BAG, 1, 1.0},
-                {HAND_CLOTH, 10, 3.0},
+                {HAND_CLOTH, 10, 12.0},
                 {HAND_WEAPON, 1, 1.0},
                 {HAND_GREY, 1, 1.0}};
     band.incomePerHour = 3000.0;
@@ -192,7 +193,7 @@ MarketSim::Market HandMarket(std::uint32_t seed)
     bidder.money = 50000;
     bidder.reserve = 10000;
     bidder.smallestBag = 16;
-    bidder.lines.push_back(AuctionRules::UseLine(HAND_RECIPE, 1, 4500, 0, 1000, {}));
+    bidder.lines.push_back(AuctionRules::UseLine(HAND_RECIPE, 1, 5250, 0, 1000, {}));
     market.bots.push_back(bidder);
     return market;
 }
@@ -273,11 +274,8 @@ MarketSim::Market RandomMarket(std::uint32_t seed)
     }
     if (dice.Pick(60))
     {
-        market.config.UndercutPercent = dice.Range(0, 10);
         market.config.RelistStepPercent = dice.Range(1, 30);
         market.config.RelistLimit = dice.Range(0, 4);
-        market.config.FirstDurationHours = AuctionRules::LISTING_HOURS[dice.Range(0, 2)];
-        market.config.RelistDurationHours = AuctionRules::LISTING_HOURS[dice.Range(0, 2)];
         market.config.OpenBidsMax = dice.Range(0, 4);
         market.config.HistoryDays = dice.Range(1, 7);
     }
@@ -2218,8 +2216,11 @@ std::array<Preset, 6> const PRESETS = {
      {"cold-start", "gathered trade goods in an empty house, with assumed sellers and path buyers", &ColdStartPreset}}};
 
 // [E] The default run's invented markets: the shock and two days after it. The invariants, the digest and the
-// controls need no settled market; the verdicts' long runs are --preset today's
+// controls need no settled market; the verdicts' long runs are --preset queue's
 constexpr double CHECK_HOURS = MarketStates::SHOCK_HOUR + 48.0;
+// [E] The default run's cold start: its first day. With every switch off its lots relist often under the queue rule,
+// and the house's work grows with the lots standing; the invariants need no second day
+constexpr double COLD_CHECK_HOURS = COLD_RUN_HOURS / 2.0;
 
 MarketSim::Market StateOf(std::string_view name, std::uint32_t seed, MarketStates::Arm const& arm = {})
 {
@@ -2229,31 +2230,6 @@ MarketSim::Market StateOf(std::string_view name, std::uint32_t seed, MarketState
     params.hours = CHECK_HOURS;
     params.arm = arm;
     return MarketStates::StateMarket(params, seed);
-}
-
-// The invented markets (AH21): each keeps the invariants and trades, the same seed gives the same run, and a shock
-// takes place
-void CheckStates()
-{
-    for (MarketStates::StatePreset const& preset : MarketStates::STATE_PRESETS)
-    {
-        MarketSim::Market const market = StateOf(preset.name, 1);
-        Result const first = Sim(market).Run();
-        Result const again = Sim(market).Run();
-        std::string const what = "preset " + std::string(preset.name);
-        CheckClean(first, what);
-        Check(first.Total().sales > 0, what + ": the market trades");
-        Check(Digest(first) == Digest(again), what + ": the same seed gives the same run");
-        if (preset.params.shock == MarketStates::ShockKind::ShelfBuy)
-            Check(first.shelfLots > 0 && first.shelfRelisted > 0, what + ": the shelf is bought and listed again (" +
-                                                                      std::to_string(first.shelfLots) + " bought, " +
-                                                                      std::to_string(first.shelfRelisted) + " listed)");
-        if (preset.params.shock == MarketStates::ShockKind::Flood)
-            Check(first.floodUnits > 0, what + ": the flood comes");
-        std::cout << what << ": " << market.bots.size() << " bots, " << first.visits << " visits, "
-                  << first.Total().posts + first.Total().relists << " listings, " << first.Total().sales
-                  << " sales, digest " << Digest(first) << '\n';
-    }
 }
 
 // Why a run's lots never listed: its visits, the units a vendor took and the holds by reason
@@ -2268,8 +2244,9 @@ std::string NeverListed(Result const& result)
     return words;
 }
 
-// The invented markets under the proposal (AH10): each keeps the invariants and trades, the same seed gives the same
-// run; the maker's first lot of a product nobody listed starts at its cost to make (AH.17)
+// The invented markets (AH21) under the queue rule (AH10): each keeps the invariants and trades, the same seed gives
+// the same run, and a shock takes place; the maker's first lot of a product nobody listed starts at its cost to make
+// (AH.17)
 void CheckProposal()
 {
     using namespace MarketStates;
@@ -2280,11 +2257,16 @@ void CheckProposal()
         std::string const what = "proposal, preset " + std::string(preset.name);
         CheckClean(first, what);
         Check(first.Total().sales > 0, what + ": the market trades");
-        if (preset.name == "balanced-flush")
-            Check(Digest(first) == Digest(Sim(market).Run()), what + ": the same seed gives the same run");
-        std::cout << what << ": " << first.Total().posts + first.Total().relists << " listings, " << first.Total().sales
-                  << " sales, " << first.Total().bids << " bids, " << first.Total().won << " won, digest "
-                  << Digest(first) << '\n';
+        Check(Digest(first) == Digest(Sim(market).Run()), what + ": the same seed gives the same run");
+        if (preset.params.shock == ShockKind::ShelfBuy)
+            Check(first.shelfLots > 0 && first.shelfRelisted > 0, what + ": the shelf is bought and listed again (" +
+                                                                      std::to_string(first.shelfLots) + " bought, " +
+                                                                      std::to_string(first.shelfRelisted) + " listed)");
+        if (preset.params.shock == ShockKind::Flood)
+            Check(first.floodUnits > 0, what + ": the flood comes");
+        std::cout << what << ": " << market.bots.size() << " bots, " << first.visits << " visits, "
+                  << first.Total().posts + first.Total().relists << " listings, " << first.Total().sales << " sales, "
+                  << first.Total().bids << " bids, " << first.Total().won << " won, digest " << Digest(first) << '\n';
     }
     Arm undrawn = PROPOSAL;
     undrawn.drawPercent = 0;
@@ -2935,7 +2917,7 @@ void PrintImperfection(std::vector<std::map<std::string, Result, std::less<>>> c
             }
 }
 
-// A listing rule over the invented markets (AH21 today's, AH10 the proposal), as markdown: each property's verdict per
+// The queue rule over the invented markets (AH10), as markdown: each property's verdict per
 // seed, printed, not required (met on every seed, failed on none, else unstable, with the spread of its measure over
 // the seeds); the runs keep the invariants (required). Then each market's late price and trade over the seeds, a
 // product nobody listed (AH.17), and each market's typical price per model hour; with `imperfection` the market's
@@ -3382,8 +3364,7 @@ void CheckCrafter(std::string const& repo)
 }
 
 void RunPreset(std::string const& repo, std::string const& name, double hours, std::uint32_t seed, bool print,
-               MarketStates::Overrides const& overrides = {}, MarketStates::Arm const& arm = {},
-               std::int64_t traceHour = -1)
+               MarketStates::Overrides const& overrides = {}, std::int64_t traceHour = -1)
 {
     auto const preset =
         std::find_if(PRESETS.begin(), PRESETS.end(), [&name](Preset const& row) { return row.name == name; });
@@ -3393,7 +3374,7 @@ void RunPreset(std::string const& repo, std::string const& name, double hours, s
     Check(known || state != MarketStates::STATE_PRESETS.end(), "the preset " + name + " exists");
     if (!known && state == MarketStates::STATE_PRESETS.end())
         return;
-    if (known && (overrides.Any() || arm.rule != AuctionListingRule::Today))
+    if (known && overrides.Any())
         Check(false, "--rate, --visits, --buyers and the rule's flags apply to the invented markets only");
     auto const setup = std::chrono::steady_clock::now();
     Built built;
@@ -3401,9 +3382,7 @@ void RunPreset(std::string const& repo, std::string const& name, double hours, s
         built = preset->make(repo, seed);
     else
     {
-        MarketStates::Params params = state->params;
-        params.arm = arm;
-        params = MarketStates::Applied(params, overrides);
+        MarketStates::Params params = MarketStates::Applied(state->params, overrides);
         if (hours > 0.0)
             params.hours = hours;
         built.market = MarketStates::StateMarket(params, seed);
@@ -3450,7 +3429,6 @@ int main(int argc, char** argv)
     std::uint32_t seedCount = static_cast<std::uint32_t>(MarketStates::SEEDS.size());
     bool imperfection = false;
     MarketStates::Overrides overrides;
-    MarketStates::Arm arm;
     for (int index = 1; index < argc; ++index)
     {
         std::string const arg = argv[index];
@@ -3483,12 +3461,6 @@ int main(int argc, char** argv)
                     Check(false, "unknown buyer " + word);
             }
             overrides.buyers = buyers;
-        }
-        else if (arg == "--arm" && valued)
-        {
-            std::string const word = argv[++index];
-            Check(word == "today" || word == "queue", "--arm is today or queue");
-            arm = word == "queue" ? MarketStates::PROPOSAL : MarketStates::Arm{};
         }
         else if (arg == "--draw" && valued)
             overrides.drawPercent = static_cast<std::uint32_t>(std::stoul(argv[++index]));
@@ -3550,8 +3522,7 @@ int main(int argc, char** argv)
         Controls();
         CheckRace();
         RunPreset(repo, "night", 0.0, 1, false);
-        RunPreset(repo, "cold-start", 0.0, 1, false);
-        CheckStates();
+        RunPreset(repo, "cold-start", COLD_CHECK_HOURS, 1, false);
         CheckProposal();
         CheckImperfectMarket();
         CheckWayBack();
@@ -3564,13 +3535,6 @@ int main(int argc, char** argv)
         ModelControls();
         CheckCrafter(repo);
     }
-    else if (preset == "today")
-    {
-        PropertyControls();
-        ModelControls();
-        RulesReport({}, overrides, seedCount, imperfection);
-        CheckCrafter(repo);
-    }
     else if (preset == "queue")
     {
         PropertyControls();
@@ -3580,7 +3544,7 @@ int main(int argc, char** argv)
     else if (preset == "made-up")
         MadeUpReport(MarketStates::PROPOSAL, overrides, seedCount);
     else
-        RunPreset(repo, preset, hours, seed, print, overrides, arm, traceHour);
+        RunPreset(repo, preset, hours, seed, print, overrides, traceHour);
     double const ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     std::cout << "time: " << static_cast<long>(ms) << " ms\n";
     std::cout << "auction-market: " << passed << " passed, " << failed << " failed\n";

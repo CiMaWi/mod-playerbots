@@ -473,6 +473,53 @@ struct Result
     }
 };
 
+// The shock's scripted reseller is an outside player, not a bot, so it lists by terms of its own [E]: its floor is
+// the lowest buyout that beats a vendor at the shorter listing (ListFloor), its keep worth or the sell price; the
+// listing runs RESELLER_FIRST_HOURS, RESELLER_RELIST_HOURS after an expiry where that one pays; the start bid a share
+// of the buyout. Past the relist limit it keeps the lot
+constexpr std::uint32_t RESELLER_FIRST_HOURS = 24;
+constexpr std::uint32_t RESELLER_RELIST_HOURS = 48;
+constexpr std::uint32_t RESELLER_START_PERCENT = 80;
+
+inline AuctionRules::AskResult ResellerTerms(AuctionRules::AskInput const& in, AuctionConfig const& config,
+                                             std::uint64_t wanted)
+{
+    using AuctionRules::AskResult;
+    std::uint32_t const units = AuctionRules::Units(in.count);
+    auto const floorAt = [&in, &config, units](std::uint32_t hours)
+    {
+        double const standing = static_cast<double>(AuctionRules::ExpirySeconds(in.fees, hours)) /
+                                static_cast<double>(AuctionRules::SECONDS_PER_HOUR);
+        double const p = AuctionRules::SaleChance(in.itemRecord, standing, config);
+        return std::pair{p, AuctionRules::ListFloor(in.fees, p, in.sellPrice, units, in.vendorPayout, hours)};
+    };
+    AskResult result;
+    std::uint64_t const listing = floorAt(RESELLER_FIRST_HOURS).second;
+    if (listing == AuctionRules::NEVER_LISTS)
+        return result;
+    result.floor = std::max({listing, in.keepWorth, AuctionRules::SellTotal(in)});
+    result.ask = std::min(std::max(wanted, result.floor), AuctionRules::MAX_LOT_PRICE);
+    std::uint32_t const longer = in.expiredSteps ? RESELLER_RELIST_HOURS : RESELLER_FIRST_HOURS;
+    auto const [longerP, longerFloor] = floorAt(longer);
+    result.hours = longer == RESELLER_FIRST_HOURS || longerFloor <= result.ask ? longer : RESELLER_FIRST_HOURS;
+    result.p = result.hours == longer ? longerP : floorAt(RESELLER_FIRST_HOURS).first;
+    result.deposit = AuctionRules::Deposit(in.fees, in.sellPrice, units, result.hours * AuctionRules::SECONDS_PER_HOUR);
+    result.cut = AuctionRules::Cut(in.fees, static_cast<std::uint32_t>(result.ask));
+    result.expected = AuctionRules::ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
+    result.startBid = std::clamp<std::uint64_t>(std::max(result.ask * RESELLER_START_PERCENT / 100, result.floor), 1,
+                                                std::max<std::uint64_t>(result.ask, 1));
+    if (result.ask < result.floor)
+        return result;
+    if (in.expiredSteps > config.RelistLimit)
+    {
+        result.reason = AuctionWords::Reason::Expired;
+        return result;
+    }
+    result.kind = AskResult::Kind::List;
+    result.reason = in.expiredSteps ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
+    return result;
+}
+
 class Sim
 {
 public:
@@ -843,7 +890,7 @@ private:
     // The scripted player at the auctioneer sees the whole house: every standing auction of the item that is not its
     // own, cheapest unit buyout first, bought out through the core's handler on one line whose ceiling is the dearest
     // unit buyout (so the ceiling invariant still holds); each bought lot is then listed again at the shock's multiple
-    // of its price, never under the ask's floor, with the rule's duration, deposit and start bid (ListingTerms)
+    // of its price by the reseller's own terms (ResellerTerms)
     bool ShelfBuy(Shock const& shock, std::int64_t now)
     {
         if (shock.bot >= _bots.size())
@@ -885,13 +932,12 @@ private:
         {
             Lot const& lot = bought[index];
             AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
-            std::uint64_t const floor = AuctionRules::AskFloor(in, _market.config);
             AuctionRules::AskResult ask;
-            if (floor != AuctionRules::NEVER_LISTS && index < paid.size())
+            if (index < paid.size())
             {
                 auto const wanted = static_cast<std::uint64_t>(
                     std::llround(static_cast<double>(paid[index]) * std::max(shock.relistFactor, 0.0)));
-                ask = AuctionRules::ListingTerms(in, _market.config, floor, std::max(wanted, floor), false);
+                ask = ResellerTerms(in, _market.config, wanted);
             }
             if (ask.kind != AuctionRules::AskResult::Kind::List || bot.money < ask.deposit)
             {
@@ -1763,14 +1809,12 @@ private:
             _market.paths->Weigh(_snapshot);
     }
 
-    // The next lower ask under the lot's: today's undercut step, the queue rule's copper under a level (AH10)
+    // The next lower ask under the lot's: the queue rule's copper under a level (AH10)
     std::uint64_t UnderAsk(AuctionIndex::AuctionFacts const& facts) const
     {
         std::uint32_t const units = AuctionRules::Units(facts.count);
         std::uint32_t const unit = facts.buyout / units;
-        if (_market.config.ListingRule == AuctionListingRule::Queue)
-            return static_cast<std::uint64_t>(unit ? unit - 1 : 0) * units;
-        return AuctionRules::UndercutAsk(unit, facts.count, _market.config.UndercutPercent);
+        return static_cast<std::uint64_t>(unit ? unit - 1 : 0) * units;
     }
 
     void Standing(std::int64_t hour)

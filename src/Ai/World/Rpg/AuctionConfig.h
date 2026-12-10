@@ -93,7 +93,7 @@ struct AuctionConfig
     // and how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
     // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
     // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time); the imperfect actors
-    AuctionListingRule ListingRule = AuctionListingRule::Today;
+    AuctionListingRule ListingRule = AuctionListingRule::Queue;
     AuctionStateBy StateBy = AuctionStateBy::Queue;
     bool BidByWorth = false;
     std::uint32_t DrawPercent = 0;

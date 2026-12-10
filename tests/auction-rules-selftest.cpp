@@ -1169,9 +1169,18 @@ AuctionIndex::Record ChanceRecord(double p, double hours, AuctionConfig const& c
 // 311 less the cut 15; unsold: the vendor's 260 less the deposit 100): above the vendor's 260 from the break-even
 // p = 25/34. p from the records (AH5): none gives 1/2, two recent sales of the item lift it above the break-even, a
 // record planted at the break-even gives it
+// Today's listing rule (AuctionRules::Ask's own branch), which the checks written for it pin: the struct's default is
+// the queue rule
+AuctionConfig TodayConfig()
+{
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Today;
+    return config;
+}
+
 void CheckStockWorth()
 {
-    AuctionConfig const config;
+    AuctionConfig const config = TodayConfig();
     auto lot = [](AuctionIndex::Record const& item)
     {
         AskInput in = Lot(1, 260);
@@ -1302,7 +1311,7 @@ bool Equal(BuyChoice const& a, BuyChoice const& b)
 
 void CheckPricingHand()
 {
-    AuctionConfig const config;
+    AuctionConfig const config = TodayConfig();
     Check(OutBid(0) == 1 && OutBid(19) == 1 && OutBid(100) == 5 && OutBid(1501) == 75, "the outbid step");
     Check(DurationHours(1) == 12 && DurationHours(12) == 12 && DurationHours(24) == 24 && DurationHours(47) == 24 &&
               DurationHours(48) == 48 && DurationHours(100) == 48,
@@ -1447,7 +1456,7 @@ Fees RandomFees(Dice& dice)
 
 AuctionConfig RandomConfig(Dice& dice)
 {
-    AuctionConfig config;
+    AuctionConfig config = TodayConfig();
     if (dice.Pick(50))
         return config;
     config.UndercutPercent = dice.Range(0, 10);
@@ -3565,7 +3574,7 @@ AuctionIndex::CurrentOffers ShelfOf(std::vector<AuctionIndex::OfferLine> const& 
 // Planted markets for each part of the queue rule, each with a control the check must tell apart
 void CheckQueueRule()
 {
-    AuctionConfig today;
+    AuctionConfig today = TodayConfig();
     AuctionConfig config;
     config.ListingRule = AuctionListingRule::Queue;
 
@@ -5792,11 +5801,11 @@ void CheckLiveSeller()
     Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
               on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
               on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders && on.MarkUp &&
-              on.Demand && on.Bidders && !live.BidByWorth && AuctionConfig{}.ListingRule == AuctionListingRule::Today &&
+              on.Demand && on.Bidders && !live.BidByWorth && AuctionConfig{}.ListingRule == AuctionListingRule::Queue &&
               !SellerChances(AuctionConfig{}.Imperfect) && !AuctionConfig{}.Imperfect.Demand,
           "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
           "demand, AH11f's holders, AH11g's mark-up and AH22's bidders, the others off; control: the struct's "
-          "defaults are today's rule");
+          "defaults are the queue rule with the switches off");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;

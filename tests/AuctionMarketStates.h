@@ -80,14 +80,16 @@ constexpr std::uint32_t BUYER_RESALE = 4;
 constexpr std::array<std::pair<std::string_view, std::uint32_t>, 3> BUYER_BITS = {
     {{"sponsor", BUYER_SPONSOR}, {"bought-profession", BUYER_PROFESSION}, {"resale", BUYER_RESALE}}};
 
-// The listing rule a market runs under (AH10): today's or the queue rule with its alternatives, set in the market's
-// AuctionConfig fields the simulation alone sets (no server option)
+constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
+
+// The queue rule's alternatives a market runs under (AH10), set in the market's AuctionConfig fields the simulation
+// alone sets (no server option); the defaults are the proposal's
 struct Arm
 {
-    AuctionListingRule rule{AuctionListingRule::Today};
+    AuctionListingRule rule{AuctionListingRule::Queue};
     AuctionStateBy stateBy{AuctionStateBy::Queue};
-    bool bidByWorth{false};
-    std::uint32_t drawPercent{0};
+    bool bidByWorth{true};
+    std::uint32_t drawPercent{PROPOSAL_DRAW};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
     AuctionImperfection imperfect{};                // the imperfect actors' switches (AH26 to AH30)
     double demandAnchor{1.0};   // the reference value demand reads, a share of the goods' (AH29b's arms: 0.8, 1, 1.2)
@@ -123,8 +125,7 @@ inline bool AnyOn(AuctionImperfection const& imperfect)
                        [&imperfect](auto const& row) { return imperfect.*row.second; });
 }
 
-constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, percent; its size is asked at the gate
-constexpr Arm PROPOSAL{AuctionListingRule::Queue, AuctionStateBy::Queue, true, PROPOSAL_DRAW, {}};
+constexpr Arm PROPOSAL{};
 
 struct Params
 {
@@ -479,8 +480,6 @@ inline std::string ImperfectWords(Arm const& arm)
 
 inline std::string ArmWords(Arm const& arm)
 {
-    if (arm.rule == AuctionListingRule::Today)
-        return "today's listing rule" + ImperfectWords(arm);
     std::string words = std::string("the queue rule, state by ") +
                         (arm.stateBy == AuctionStateBy::Queue ? "the queue" : "the item class") + ", bids " +
                         (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
@@ -563,8 +562,10 @@ struct Verdict
     bool decided{true};   // false where a condition of the property did not occur (a shock that moved nothing)
 };
 
-// Two prices within one undercut step are level: an ask moves by that step (AuctionConfig Post.UndercutPercent)
-inline double Resolution() { return AuctionConfig{}.UndercutPercent / 100.0; }
+// [E] Two prices within this share of each other are level: the simulation's measure of a move, not a rule's step
+constexpr double LEVEL_SHARE = 0.03;
+
+inline double Resolution() { return LEVEL_SHARE; }
 
 inline std::string Whole(double value) { return std::to_string(std::llround(value)); }
 
