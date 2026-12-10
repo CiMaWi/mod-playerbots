@@ -52,6 +52,7 @@ constexpr char const* PART_LIST = "planner route list";      // of the stops: th
 constexpr char const* PART_OFFERS = "planner route offers";  // of the stops: the nodes' offers
 constexpr char const* PART_CHOOSE = "planner route choose";  // of the stops: the choice and the log advanced
 constexpr char const* PART_SEARCH = "planner route search";  // of the stops: the steps' searches (QS24c)
+constexpr char const* PART_FAR = "planner route far";        // the far lane's routes and moves (questing-3 QT3c)
 
 // Questing-2 QS24c: on nodes the takes are listed from every giver of the bot's map, more yards than a map spans
 // (QuestIndex::GiversNear keeps to the map's giver bounds): the search's bound decides which of them are reached
@@ -183,6 +184,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     if (!meter)
         meter = &own;
     std::array<std::uint64_t, Meter::PARTS> const nanosBefore = meter->nanos;
+    std::uint64_t const farBefore = meter->farNanos;
     std::uint32_t const deadlyBefore = meter->deadlyNodes;
     std::optional<Meter::Clock::time_point> begun;
     if (timer)
@@ -311,7 +313,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         farRoute.walkCalls = farPlan.searches;
         farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
     }
+    std::optional<Meter::Clock::time_point> pricingMoves;
+    if (timer && ask.farPlaces)
+        pricingMoves = Meter::Clock::now();
     PriceMoves(result.farRoutes, graph, targets, index, facts, pricing, needs, depth);
+    if (pricingMoves)
+        meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - *pricingMoves).count(), 0));
     if (timer)
     {
         auto const micros = [&](Meter::Part part) { return (meter->nanos[part] - nanosBefore[part]) / 1000; };
@@ -321,6 +329,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         timer(PART_LIST, micros(Meter::LIST));
         timer(PART_OFFERS, micros(Meter::OFFERS));
         timer(PART_CHOOSE, micros(Meter::CHOOSE));
+        if (ask.farPlaces)
+            timer(PART_FAR, (meter->farNanos - farBefore) / 1000);
     }
     return result;
 }

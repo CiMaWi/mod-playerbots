@@ -1588,6 +1588,32 @@ void FarRoute()
         TakePlan(there, farPlan({a}), 1000);
         bot = {1, f.x, f.y};
         bool const atOnce = is(step(there, f.node, none, false), RouteStep::Order, f);
+        {
+            Goals::Ranked ranked;
+            ranked.ok = true;
+            Goals::Option nearOption;
+            nearOption.targetType = Goals::TargetType::Route;
+            nearOption.minutes = 12.0f;
+            nearOption.valuePerMinute = 40.0f;
+            Goals::Option farOption = nearOption;
+            farOption.target = f.node;
+            farOption.valuePerMinute = 55.0f;
+            ranked.options = {farOption, Goals::Option{}, nearOption};
+            Goals::RoutePlan route;
+            route.farRoutes.resize(2);
+            route.farRoutes[0].orders = {g};
+            route.farRoutes[1].orders = {f};
+            route.farRoutes[1].move = {.zone = 12, .countedTrip = 3.0f, .contentMinutes = 90.0f, .taste = 1.1f};
+            std::vector<GoalLog::OptionRow> const rows = GoalLog::RouteOptionRows(ranked, route);
+            Check(rows.size() == 2 && std::string(rows[0].word) == "far" && rows[0].zone == 12 &&
+                      rows[0].value == 55.0f && rows[0].figures.size() == 3 && rows[0].figures[0].value == 3.0f &&
+                      rows[0].figures[1].value == 90.0f && std::string(rows[1].word) == "near" &&
+                      rows[1].value == 40.0f && rows[1].figures.size() == 1 && rows[1].figures[0].value == 12.0f &&
+                      GoalLog::RouteOptionRows(Goals::Ranked{}, route).empty(),
+                  "far (QT3c): the option rows name each route option's worth per minute and minutes, the far one with "
+                  "its own move's zone, trip and content (mutant: the first far route's figures)");
+        }
+
         Check(trip && order && done && atOnce,
               "far (QT3b): the far goal's order is a trip to its place first and runs once on arrival (at once for a "
               "bot already there); then the goal is done, the far route's later stops not given and the plan left "

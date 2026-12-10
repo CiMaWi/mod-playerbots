@@ -775,7 +775,13 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             return failed;
         }
         if (ask.farPlaces)
+        {
+            Meter::Clock::time_point const begun = ask.meter ? Meter::Clock::now() : Meter::Clock::time_point{};
             farRoutes = Detail::FarRoutes(graph, base, priced, search, index, advance, ask);
+            if (ask.meter)
+                ask.meter->farNanos += static_cast<std::uint64_t>(std::max<long long>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(Meter::Clock::now() - begun).count(), 0));
+        }
         if (!choices.empty())
         {
             Choice const* const atHand = AtHand(choices, base.log.needs, ask);

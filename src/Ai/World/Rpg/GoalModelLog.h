@@ -87,6 +87,43 @@ inline std::vector<Row> Rows(Goals::Ranked const& ranked)
     AddSkipped(ranked, rows);
     return rows;
 }
+// Questing-3 QT3c: what each route option of a ranking was worth, beside the goal row (which lists four options by
+// value only): `near` with its minutes, `far` with the move's counted trip, the content's minutes and the bot's taste
+// for the zone. Rows only for the route options the ranking holds
+struct OptionRow
+{
+    char const* word{""};
+    float value{0.0f};  // the option's value per minute
+    std::vector<Alt> figures;
+    std::uint32_t zone{0};  // far: the move's zone
+};
+
+inline std::vector<OptionRow> RouteOptionRows(Goals::Ranked const& ranked, Goals::RoutePlan const& route)
+{
+    std::vector<OptionRow> rows;
+    for (Goals::Option const& option : ranked.options)
+    {
+        if (option.targetType != Goals::TargetType::Route)
+            continue;
+        if (!option.target)
+        {
+            rows.push_back({"near", Safe(option.valuePerMinute), {{"minutes", Safe(option.minutes)}}, 0});
+            continue;
+        }
+        for (Goals::RoutePlan const& candidate : route.farRoutes)
+            if (!candidate.orders.empty() && candidate.orders.front().node == option.target)
+            {
+                rows.push_back({"far",
+                                Safe(option.valuePerMinute),
+                                {{"trip_min", Safe(candidate.move.countedTrip)},
+                                 {"content_min", Safe(candidate.move.contentMinutes)},
+                                 {"taste", Safe(candidate.move.taste)}},
+                                candidate.move.zone});
+                break;
+            }
+    }
+    return rows;
+}
 }  // namespace Planner::GoalLog
 
 #endif

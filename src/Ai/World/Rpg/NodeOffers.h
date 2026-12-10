@@ -98,6 +98,7 @@ struct Meter
     };
 
     std::array<std::uint64_t, PARTS> nanos{};
+    std::uint64_t farNanos{0};  // questing-3 QT3c: the far lane's time, also counted in the parts above
     Clock::time_point last{};
     std::uint32_t searches{0};     // asked of the search: one per step of every route built, less those read again
     std::uint32_t remembered{0};   // steps that read a search of the same build again (questing-3 QT28)
