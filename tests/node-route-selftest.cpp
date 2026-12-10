@@ -3788,14 +3788,15 @@ void GoalRouteTakes()
     context.quests = &index;
     Goals::Situation situation;
     situation.onCircuit = false;
-    Goals::RouteBuild const build = GoalRoute::Builder(world.graph, targets, NodeSearch(world.graph, bot.route, {}));
+    Goals::RouteBuild const build =
+        GoalRoute::Builder(world.graph, targets, nullptr, NodeSearch(world.graph, bot.route, {}));
 
     std::vector<std::string> names;
     GoalRoute::PartTimer const timer = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
     NodeRoute::Meter meter;
     Goals::GoalPlan const plan = Goals::PlanGoals(
         TakeFixture::Answered(bot, context), context, situation,
-        GoalRoute::Builder(world.graph, targets, NodeSearch(world.graph, bot.route, {}), timer, &meter));
+        GoalRoute::Builder(world.graph, targets, nullptr, NodeSearch(world.graph, bot.route, {}), timer, &meter));
     std::vector<QuestOrder> const& orders = plan.route.orders;
     Check(orders.size() >= 2 && orders[0].word == QuestOrderWord::Field && orders[0].node == 1 &&
               Expects(orders[0], 90, 0) && orders[1].word == QuestOrderWord::HandIn && orders[1].node == 2 &&
@@ -3837,8 +3838,9 @@ void GoalRouteTakes()
             "goals: a log of " + std::to_string(held) + " quests takes as the bot's own (" + std::to_string(own) + ")");
     }
     TravelGraph const unready;
-    Check(!GoalRoute::Builder(world.graph, nullptr, NodeSearch(world.graph, bot.route, {})) &&
-              !GoalRoute::Builder(world.graph, targets, NodeRoute::Search{}) && !NodeSearch(unready, bot.route, {}) &&
+    Check(!GoalRoute::Builder(world.graph, nullptr, nullptr, NodeSearch(world.graph, bot.route, {})) &&
+              !GoalRoute::Builder(world.graph, targets, nullptr, NodeRoute::Search{}) &&
+              !NodeSearch(unready, bot.route, {}) &&
               Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation, Goals::RouteBuild{})
                   .route.orders.empty(),
           "goals: no node targets, no search or a graph not ready: no build and no route");
@@ -3857,7 +3859,7 @@ void GoalItems()
     situation.onCircuit = false;
     auto const targets = std::make_shared<NodeTargets const>(TargetsOf(f.p, f.p.rows, f.p.spawns));
     Goals::RouteBuild const build =
-        GoalRoute::Builder(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}));
+        GoalRoute::Builder(f.world.graph, targets, nullptr, NodeSearch(f.world.graph, bot.route, {}));
     Snapshot laden = bot;
     laden.questItemSlots = 16;
     Goals::GoalPlan const light = Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation, build);

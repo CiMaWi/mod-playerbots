@@ -833,6 +833,7 @@ CircuitData CircuitDataNow()
     data.stats = QuestStats();
     data.crowding = Crowding();
     data.nodes = Nodes();
+    data.zones = Zones();
     return data;
 }
 
@@ -972,7 +973,8 @@ void StartQuestIndex()
                 }
                 questBook.Publish(std::move(index));
                 questState.store(QuestIndexState::Ready, std::memory_order_release);
-                StartDropRows();  // WR20a: the recipe index's drop rows read the source index
+                PublishNodeZones();  // questing-3 QT3b: when the node targets came first
+                StartDropRows();     // WR20a: the recipe index's drop rows read the source index
             }
             catch (std::exception const& e)
             {
@@ -1105,6 +1107,9 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             // The needs list on the worker: its reserve and shortfall feed the need factor (upkeep WU16, §3.10); the
             // skill path between the needs without it and with its recipes and ranks (professions WR11)
             Goals::Situation filled = situation;
+            // Questing-3 QT3b (design 8): the far route is the bot's way on once the nodes' zones are published,
+            // which needs the quest index and the node targets (PublishNodeZones)
+            filled.routeMoves = data.zones != nullptr;
             if (upkeep && filled.governed)
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
             // The way's price from the bot's route snapshot, this job's own (planning WN1a)
@@ -1147,10 +1152,10 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             if (PerfMonitor::IsEnabled())
                 timer = routePart;
             TravelGraph const& graph = TravelGraph::Instance();
-            plan = std::make_shared<Goals::GoalPlan const>(
-                Goals::PlanGoals(snapshot, std::move(context), filled,
-                                 GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route),
-                                                    std::move(timer), meter)));
+            plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
+                snapshot, std::move(context), filled,
+                GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
+                                   std::move(timer), meter)));
         }
         catch (...)
         {

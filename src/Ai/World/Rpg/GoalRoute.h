@@ -327,16 +327,31 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
 
 // Questing-2 QS24c: Goals::PlanGoals' build function over the travel graph's node targets, each step's search the
 // job's (PlannerRouteCost.h's NodeSearch over the bot's route snapshot); none while the targets are not published or
-// there is no search (the graph not ready). The graph and a meter handed in outlive the build function
+// there is no search (the graph not ready). The graph and a meter handed in outlive the build function. Questing-3
+// QT3b (design 1): with the nodes' zones, a bot whose far route is its way on (Situation::routeMoves) gets the far
+// lane: LIVE_FAR_PLACES places by its own factors, the taste's first numbers and the zones it has seen
+constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
+
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
-                                 NodeRoute::Search search, PartTimer timer = {}, NodeRoute::Meter* meter = nullptr)
+                                 std::shared_ptr<NodeZones const> zones, NodeRoute::Search search, PartTimer timer = {},
+                                 NodeRoute::Meter* meter = nullptr)
 {
     if (!targets || !search)
         return {};
-    return
-        [&graph, targets = std::move(targets), search = std::move(search), timer = std::move(timer), meter](
-            Snapshot const& bot, CircuitContext const& context, Goals::Model const&, Goals::Situation const& situation)
-    { return Build(graph, *targets, search, bot, context, situation, timer, meter); };
+    return [&graph, targets = std::move(targets), zones = std::move(zones), search = std::move(search),
+            timer = std::move(timer), meter](Snapshot const& bot, CircuitContext const& context, Goals::Model const&,
+                                             Goals::Situation const& situation)
+    {
+        Depth depth;
+        if (zones && situation.routeMoves)
+        {
+            depth.farPlaces = LIVE_FAR_PLACES;
+            depth.taste = &FarTaste::FIRST_NUMBERS;
+            depth.zones = zones.get();
+            depth.seenZones = situation.seenZones;
+        }
+        return Build(graph, *targets, search, bot, context, situation, timer, meter, depth);
+    };
 }
 }  // namespace GoalRoute
 }  // namespace Planner

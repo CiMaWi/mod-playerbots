@@ -30,6 +30,7 @@ struct GameObjectData;
 
 namespace Planner
 {
+class NodeZones;
 class UpkeepIndex;
 
 // Awareness's ground at a place for a healthy bot of the level and side (Awareness::GroundAt, lock-free, any thread):
@@ -45,6 +46,8 @@ struct CircuitData
     std::shared_ptr<CrowdingSnapshot const> crowding;
     // Questing-2 QS24c: the route's node targets, held by the job (null until published, or refused)
     std::shared_ptr<NodeTargets const> nodes;
+    // Questing-3 QT3b: each travel node's zone (NodeZones), published with the node targets and the quest index
+    std::shared_ptr<NodeZones const> zones;
 
     // The pointers stay valid while this data (or a copy of its shared pointers) lives; travel: the way's price
     // (a goals job's JobTravel), empty = straight yards
@@ -94,6 +97,10 @@ void PostNodeTargetsBuild(std::shared_ptr<std::vector<FieldSpawn>> spawns);
 // QS23, PlannerNodes.cpp: on a planner worker: the loaded node target rows joined to the gathered spawns; published
 // once the travel graph is ready too. Nothing without loaded rows; never throws
 void BuildNodeTargets(std::vector<FieldSpawn> const& spawns);
+// Questing-3 QT3b, PlannerNodes.cpp: the nodes' zones, built and published once from the graph, the node targets and
+// the quest index by whichever of the two publishes comes last (each calls it after its own); null until then
+void PublishNodeZones();
+std::shared_ptr<NodeZones const> Zones();
 // QS24d, PlannerNodes.cpp: the node targets' two tables as they stand, read synchronously on the world thread (the
 // startup load and the lab's `planner benchfixture`); byKind counts the rows per kind, the last an unknown kind
 struct NodeTargetTables

@@ -1529,11 +1529,219 @@ void RouteInPlace()
     }
 }
 
+// Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's walk (NextFar): a trip to its order's place first, the
+// order once on arrival and never from another map, then done; a trip that ended short is remembered and not given
+// again; newer plans leave its order alone; the near route passes over an order of another map; the keys, the goal
+// row's option and the replan tell near and far apart
+void FarRoute()
+{
+    constexpr std::uint32_t BLOCK_MS = 10 * 60 * 1000;
+    constexpr std::uint64_t LOG0 = 11;
+    constexpr std::uint32_t NOW = 5000;
+    using Word = QuestOrderWord;
+    NodeMemory const none;
+    auto const anyOpen = [](QuestOrderNeed const&) { return true; };
+    QuestOrder const a = OrderAt(0, 0, Word::Field, {{1, 0, 3}});
+    QuestOrder const b = OrderAt(5, 0, Word::HandIn, {{2, ORDER_HAND_IN, 1}});
+    QuestOrder const f = OrderAt(3, 3, Word::Field, {{7, 0, 2}}, 1);                // the far stop, another map
+    QuestOrder const f2 = OrderAt(4, 3, Word::HandIn, {{8, ORDER_HAND_IN, 1}}, 1);  // the far route's later stop
+    QuestOrder const g = OrderAt(-20, 9, Word::Field, {{9, 0, 2}}, 1);              // another far place's stop
+    auto const farPlan = [&](std::vector<QuestOrder> near)
+    {
+        auto plan = std::make_shared<Goals::GoalPlan>();
+        plan->route.orders = std::move(near);
+        plan->route.farRoutes.resize(2);
+        plan->route.farRoutes[0].orders = {f, f2};
+        plan->route.farRoutes[1].orders = {g};
+        return std::shared_ptr<Goals::GoalPlan const>(std::move(plan));
+    };
+    struct Spot
+    {
+        std::uint32_t map;
+        float x;
+        float y;
+    };
+    Spot bot{0, 0.0f, 0.0f};
+    auto const arrived = [&bot](QuestOrder const& order)
+    {
+        float const dx = order.x - bot.x;
+        float const dy = order.y - bot.y;
+        return order.mapId == bot.map && dx * dx + dy * dy <= FAR_ARRIVED_YARDS * FAR_ARRIVED_YARDS;
+    };
+    auto const step = [&](BotGoals& goals, std::uint32_t node, NodeMemory const& memory, bool held)
+    { return NextFar(goals, node, memory, arrived, held, LOG0, NOW, BLOCK_MS); };
+    auto const is = [](RouteNext const& next, RouteStep kind, QuestOrder const& order)
+    { return next.step == kind && next.order && SameOrder(*next.order, order); };
+    auto const shut = [](NodeMemory const& memory, std::uint32_t node)
+    { return std::binary_search(memory.shut.begin(), memory.shut.end(), node); };
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a, b}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        bool const trip = is(step(goals, f.node, none, false), RouteStep::Trip, f) && !goals.route.running;
+        bot = {1, f.x + 30.0f, f.y};  // the trip's own end, short of the point by less than the arrival's yards
+        bool const order = is(step(goals, f.node, none, false), RouteStep::Order, f) && goals.route.running &&
+                           SameOrder(*goals.route.running, f);
+        bool const done = step(goals, f.node, none, false).step == RouteStep::Done && !goals.planUsed;
+        BotGoals there;
+        TakePlan(there, farPlan({a}), 1000);
+        bot = {1, f.x, f.y};
+        bool const atOnce = is(step(there, f.node, none, false), RouteStep::Order, f);
+        Check(trip && order && done && atOnce,
+              "far (QT3b): the far goal's order is a trip to its place first and runs once on arrival (at once for a "
+              "bot already there); then the goal is done, the far route's later stops not given and the plan left "
+              "to the ask at the arrival (mutants: the order given before the trip, given twice, the later stop)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, f.x, f.y};  // the far stop's point, on the bot's own map
+        bool const trip = is(step(goals, f.node, none, false), RouteStep::Trip, f);
+        goals.run.outside = false;  // the trip ended by itself
+        bool const failed = step(goals, f.node, none, false).step == RouteStep::Done && !goals.route.running;
+        NodeMemory const memory = RememberedNodes(goals, LOG0, NOW + 1000, BLOCK_MS);
+        bool const remembered = shut(memory, f.node) && goals.stallRow.has_value();
+        goals.route = {};  // the next far goal (StartActive)
+        bool const notAgain = step(goals, f.node, memory, false).step == RouteStep::Done;
+        goals.route = {};
+        bool const another = is(step(goals, g.node, memory, false), RouteStep::Trip, g);
+        Check(trip && failed && remembered && notAgain && another,
+              "far (QT3b): an order of another map is never given: a trip that ended by itself short of the place "
+              "(here at its point on the wrong map) ends the goal and remembers the node as not reached, so the same "
+              "far order is not given again while another far place's is (mutants: the map unread, the memory "
+              "unread)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        std::uint32_t trips = 0;
+        RouteNext next = step(goals, f.node, none, false);
+        while (next.step == RouteStep::Trip && trips <= FAR_TRIPS)
+        {
+            ++trips;
+            goals.run.outside = true;  // an interlude took the bot from its trip
+            next = step(goals, f.node, none, false);
+        }
+        bool const bounded = trips == FAR_TRIPS && next.step == RouteStep::Done &&
+                             shut(RememberedNodes(goals, LOG0, NOW + 1000, BLOCK_MS), f.node);
+        BotGoals resumed;
+        TakePlan(resumed, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        step(resumed, f.node, none, false);
+        resumed.run.outside = true;
+        bool const again = is(step(resumed, f.node, none, false), RouteStep::Trip, f);
+        bot = {1, f.x, f.y};
+        bool const then = is(step(resumed, f.node, none, false), RouteStep::Order, f);
+        Check(bounded && again && then,
+              "far (QT3b): a trip the bot was taken from is given again and then its order on arrival, at most "
+              "FAR_TRIPS trips in all, after which the goal ends with the node remembered (mutant: no bound)");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, RouteOf({a}), 1000);  // a plan without that far route
+        bool const noFar = step(goals, f.node, none, false).step == RouteStep::Done && !goals.route.farOrder;
+        BotGoals held;
+        TakePlan(held, farPlan({a}), 1000);
+        bool const heldDone = step(held, f.node, none, true).step == RouteStep::Done && held.planUsed;
+        Check(noFar && heldDone,
+              "far (QT3b): a plan without the far node's route and a bot a test holds on the circuit start nothing");
+    }
+
+    {
+        BotGoals goals;
+        TakePlan(goals, farPlan({a}), 1000);
+        bot = {0, 0.0f, 0.0f};
+        step(goals, f.node, none, false);
+        TakePlan(goals, RouteOf({a, b}), 2000);  // a plan without the far route, under way
+        bot = {1, f.x, f.y};
+        bool const kept = is(step(goals, f.node, none, false), RouteStep::Order, f);
+        TakePlan(goals, RouteOf({f, a}), 3000);  // a near route that begins with the far order
+        bool const sameFirst = !OrderReplaced(goals) && !KeptMinutes(goals) && KeptBy(goals) == OrderKept::None;
+        TakePlan(goals, RouteOf({a}), 4000);  // one that begins elsewhere
+        bool const otherFirst =
+            !OrderReplaced(goals) && goals.route.running && SameOrder(*goals.route.running, f) && goals.route.next == 0;
+        Check(kept && sameFirst && otherFirst,
+              "far (QT3b): plans taken under way and at the far order leave it alone: it is not replaced, not kept "
+              "by the near route's price or row, and the near route's walk does not mistake it for its own (mutants: "
+              "RefreshRoute, KeptMinutes and KeptBy unaware of the far order)");
+    }
+
+    {
+        QuestOrder const otherMap = OrderAt(2, 2, Word::Field, {{5, 0, 1}}, 1);
+        BotGoals goals;
+        TakePlan(goals, RouteOf({otherMap, a}), 1000);
+        RouteNext const next = NextOrderOnMap(goals, anyOpen, none, false, 0);
+        bool const passed = is(next, RouteStep::Order, a);
+        BotGoals only;
+        TakePlan(only, RouteOf({otherMap}), 1000);
+        bool const nothing = NextOrderOnMap(only, anyOpen, none, false, 0).step == RouteStep::Done && only.planUsed;
+        Check(passed && nothing,
+              "far (QT3b): the near route passes over an order of another map, which it never gives");
+    }
+
+    {
+        Active near = GoalOf(Goals::GoalKind::Quest, 0, Source::Planner);
+        near.targetType = Goals::TargetType::Route;
+        Active farGoal = GoalOf(Goals::GoalKind::Quest, f.node, Source::Planner);
+        farGoal.targetType = Goals::TargetType::Route;
+        farGoal.reason = Goals::ROUTE_FAR_REASON;
+        std::uint64_t const nearKey = GoalKey(near, Executor::Route, 0);
+        std::uint64_t const farKey = GoalKey(farGoal, Executor::Route, 0);
+        Goals::Ranked ranked;
+        ranked.ok = true;
+        Goals::Option farOption;
+        farOption.kind = Goals::GoalKind::Quest;
+        farOption.targetType = Goals::TargetType::Route;
+        farOption.target = f.node;
+        farOption.valuePerMinute = 12.0f;
+        farOption.minutes = 60.0f;
+        Goals::Option nearOption = farOption;
+        nearOption.target = 0;
+        nearOption.valuePerMinute = 10.0f;
+        nearOption.minutes = 20.0f;
+        ranked.options = {farOption, nearOption};
+        Check(nearKey != farKey && IsRouteKey(nearKey) && IsRouteKey(farKey) && IsFarRoute(farGoal) &&
+                  !IsFarRoute(near) && ExecutorFor(farGoal, Reach{}) == Executor::Route &&
+                  RouteOptionOf(ranked, 0) == 1 && RouteOptionOf(ranked, f.node) == 0 &&
+                  RouteOptionOf(ranked, g.node) == ranked.options.size(),
+              "far (QT3b): near and far route goals run the route's executor under keys of their own, and the goal "
+              "row names the option the slot holds (mutant: the first route option)");
+
+        // Design 7: a plan whose best is the far goal under way keeps it; another node of equal worth (the zone's
+        // best node changed) does not restart the trip; a near route worth more than the margin takes over
+        Goals::ReplanInput in;
+        in.current = {Goals::GoalKind::Quest, f.node, 12.0f, false, true, Goals::TargetType::Route};
+        in.nowMs = Goals::REPLAN_INTERVAL_MS + 1;
+        in.fresh = &ranked;
+        bool const stays = Goals::ReplanDecision(in).verdict != Goals::ReplanVerdict::Switch;
+        Goals::Ranked moved = ranked;
+        moved.options[0].target = g.node;
+        in.fresh = &moved;
+        bool const noRestart = Goals::ReplanDecision(in).verdict != Goals::ReplanVerdict::Switch;
+        Goals::Ranked better = ranked;
+        better.options[1].valuePerMinute = 30.0f;
+        std::swap(better.options[0], better.options[1]);
+        in.fresh = &better;
+        Goals::Replan const over = Goals::ReplanDecision(in);
+        bool const nearWins = over.verdict == Goals::ReplanVerdict::Switch && over.chosen && over.chosen->target == 0;
+        Check(stays && noRestart && nearWins,
+              "far (QT3b, design 7): the far goal under way stays at every plan whose far option is it or another "
+              "node of equal worth, and a near route above the margin replaces it (mutant: IsCurrent without the "
+              "target)");
+    }
+}
+
 int main()
 {
     SquareKeys();
     RouteRules();
     RouteSwitch();
+    FarRoute();
     SeenEmpty();
     RouteInPlace();
     GrindRules();

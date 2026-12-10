@@ -54,6 +54,11 @@ constexpr std::uint32_t INTERLUDE_SHIFT_MAX_MS = WorldTravel::ERRAND_DEADLINE_MS
 // (Goals::RestThreshold), so the option that made the rest does not come back at once (WT.40)
 constexpr float RESTED_PERCENT = Goals::REST_MAX * Goals::PERCENT_F;
 constexpr float GIVER_YARDS = 40.0f;  // nearer than this to the circuit's start the bot looks for givers there
+// Questing-3 QT3b (NextFar): a far order's trip has arrived within this of the order's point, whose own walk does the
+// rest; a trip the bot was taken from is given again, at most this many trips in all; the remembered node's row word
+constexpr float FAR_ARRIVED_YARDS = 100.0f;
+constexpr std::uint8_t FAR_TRIPS = 3;
+constexpr char const* FAR_TRIP_WORD = "far_trip";
 
 // A planner bot (3.19): it keeps its possessions (the master term is the caller's, PlayerbotAI::KeepsPossessions)
 // and its planner is not held by a test (TestConstraints' planner row). Only the planner starts what such a bot does;
@@ -333,6 +338,9 @@ inline bool RunsRoute(Active const& goal)
     return goal.kind == Goals::GoalKind::Quest && RoleOf(goal.targetType, goal.reason) == QuestRole::Route;
 }
 
+// Questing-3 QT3b: a far route's goal (its target the far node; the near route's is 0), walked by NextFar
+inline bool IsFarRoute(Active const& goal) { return RunsRoute(goal) && goal.target != 0; }
+
 // The bot's goal is a chosen grind (questing WQ39, WQ.45): a grind goal, a money goal at a spot, from the planner or a
 // bridge order. Any other goal, an interlude in front of one and no goal at all are none (the reach is not read)
 inline bool GrindChosen(Active const& goal) { return goal.Is() && ExecutorFor(goal, Reach{}) == Executor::Grind; }
@@ -559,12 +567,17 @@ struct RouteGoal
     std::optional<QuestOrder> running;  // the order the executor runs
     std::size_t next{0};                // into the held route's orders: those before it lie behind the bot
     bool replaced{false};               // the newest route ends the running order as replaced (RefreshRoute)
+    // Questing-3 QT3b: a far goal's order (NextFar), taken from the plan at its first start; set: the goal is far
+    std::optional<QuestOrder> farOrder;
+    std::uint8_t farTrips{0};  // the trips to it given
+    bool farGiven{false};      // its order was given (or its trip failed): nothing more
 };
 
 enum class RouteStep : std::uint8_t
 {
-    Done,  // no order left: the goal ends
-    Order  // DO_QUEST with this order
+    Done,   // no order left: the goal ends
+    Order,  // DO_QUEST with this order
+    Trip    // questing-3 QT3b: a far order's trip to its place (TripTo)
 };
 
 struct RouteNext
@@ -971,6 +984,11 @@ struct OrderAtPlan
 // waiting there, KeptMinutes, and another stop). Each plan taken judges anew
 inline void RefreshRoute(RouteGoal& goal, Goals::RoutePlan const* fresh, OrderAtPlan const& at = {})
 {
+    if (goal.farOrder)  // questing-3 QT3b: a far goal's order is no near route's; the plan's switch decides on it
+    {
+        goal.replaced = false;
+        return;
+    }
     bool const same =
         goal.running && fresh && !fresh->orders.empty() && SameOrder(fresh->orders.front(), *goal.running);
     bool const waits = at.working && !at.readyAsked;
@@ -1318,6 +1336,82 @@ inline RouteNext NextOrder(BotGoals& goals, std::function<bool(QuestOrderNeed co
 // The order NextOrder gave could not start (its executor refused): the route gives it again at its next start
 inline void OrderNotStarted(BotGoals& goals) { ResumeRoute(goals.route); }
 
+// The near route's next order on the bot's map (StartRoute): an order of another map (a plan from before the bot
+// changed maps) is passed over, never given; each order is given at most once, so the walk ends
+inline RouteNext NextOrderOnMap(BotGoals& goals, std::function<bool(QuestOrderNeed const&)> const& open,
+                                NodeMemory const& memory, bool heldOnCircuit, std::uint32_t mapId)
+{
+    RouteNext next = NextOrder(goals, open, memory, heldOnCircuit);
+    while (next.step == RouteStep::Order && next.order->mapId != mapId)
+        next = AdvanceRoute(goals, open, memory);
+    return next;
+}
+
+// The plan's far route whose far stop is at this node: its first order. None: no such route
+inline QuestOrder const* FarOrderOf(Goals::GoalPlan const* plan, std::uint32_t node)
+{
+    if (!plan || !node)
+        return nullptr;
+    for (Goals::RoutePlan const& route : plan->route.farRoutes)
+        if (!route.orders.empty() && route.orders.front().node == node)
+            return &route.orders.front();
+    return nullptr;
+}
+
+// Questing-3 QT3b (PLAN 4 point 2, design 6): the far goal's next step. Its order is its far route's first, taken
+// from the plan at the goal's first start (a later plan's routes do not change it; one without it, or whose node the
+// memory keeps the bot from, starts nothing). Not there (`arrived`, read on the bot's map thread): the trip to its
+// place, given again only after the bot was taken from it (Run::outside: an interlude, a status ended from outside),
+// at most FAR_TRIPS trips; a trip that ended by itself short of the place failed, and its node is remembered as not
+// reached, so no route offers it for the block time and the goal cannot loop. There: the order, once, the running
+// order of the goal (EndRouteOrder); never one of another map. Then done: the goal ends and the plan the arrival asked
+// for decides (the far route's later stops are not kept). A bot a test holds on the circuit gets nothing (NextOrder)
+inline RouteNext NextFar(BotGoals& goals, std::uint32_t node, NodeMemory const& memory,
+                         std::function<bool(QuestOrder const&)> const& arrived, bool heldOnCircuit, std::uint64_t log,
+                         std::uint32_t nowMs, std::uint32_t blockMs)
+{
+    RouteGoal& goal = goals.route;
+    if (heldOnCircuit)
+    {
+        goal = {};
+        goals.planUsed = true;
+        return {};
+    }
+    if (!goal.farOrder)
+    {
+        QuestOrder const* const order = FarOrderOf(goals.plan.get(), node);
+        if (!order || Remembered(memory, *order))
+            return {};
+        goal = {};
+        goal.farOrder = *order;
+    }
+    if (goal.farGiven)
+        return {};
+    QuestOrder const& order = *goal.farOrder;
+    if (arrived(order))
+    {
+        goal.farGiven = true;
+        goal.running = order;
+        return {RouteStep::Order, &order};
+    }
+    if (goal.farTrips > 0 && (!goals.run.outside || goal.farTrips >= FAR_TRIPS))
+    {
+        goal.farGiven = true;
+        StatusEnd::Outcome const outcome = goals.run.judged ? goals.run.lastOutcome : StatusEnd::Outcome::Abandoned;
+        RememberOrder(goals, order, OrderFail::Unreached, outcome, FAR_TRIP_WORD, log, nowMs, blockMs);
+        return {};
+    }
+    ++goal.farTrips;
+    return {RouteStep::Trip, &order};
+}
+
+// The trip NextFar gave could not start (the bot dead, in flight or in an instance): not counted
+inline void FarTripNotStarted(BotGoals& goals)
+{
+    if (goals.route.farTrips)
+        --goals.route.farTrips;
+}
+
 // Whether the running order ends as replaced: the newest route begins with another order and does not wait behind
 // it (RefreshRoute). The service tells the executor at each plan taken (QuestOrderRun::replaced), in both directions:
 // a later plan that begins with the running order again lets it go on
@@ -1329,7 +1423,7 @@ inline bool OrderReplaced(BotGoals const& goals) { return goals.route.running &&
 // order started with. None: no running order, or a plan that begins elsewhere
 inline std::optional<float> KeptMinutes(BotGoals const& goals)
 {
-    if (!goals.route.running || !goals.plan || goals.plan->route.orders.empty())
+    if (!goals.route.running || goals.route.farOrder || !goals.plan || goals.plan->route.orders.empty())
         return std::nullopt;
     QuestOrder const& first = goals.plan->route.orders.front();
     return SameOrder(first, *goals.route.running) ? std::optional<float>(first.pricedMinutes) : std::nullopt;
@@ -1347,9 +1441,19 @@ enum class OrderKept : std::uint8_t
 
 inline OrderKept KeptBy(BotGoals const& goals)
 {
-    if (!goals.route.running || goals.route.replaced)
+    if (!goals.route.running || goals.route.replaced || goals.route.farOrder)  // a far order is no plan's to keep
         return OrderKept::None;
     return KeptMinutes(goals) ? OrderKept::First : OrderKept::Working;
+}
+
+// Questing-3 QT3b: the ranked option of the route goal the slot holds (its target: 0 the near route, else the far
+// node), for its goal row again. None: the options' count
+inline std::size_t RouteOptionOf(Goals::Ranked const& ranked, std::uint32_t target)
+{
+    for (std::size_t index = 0; index < ranked.options.size(); ++index)
+        if (ranked.options[index].targetType == Goals::TargetType::Route && ranked.options[index].target == target)
+            return index;
+    return ranked.options.size();
 }
 
 // Questing-3 QT13: whether a plan taken writes the route goal's row again (TakeGoals, after the plan's switch), for

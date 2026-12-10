@@ -587,6 +587,8 @@ struct Situation
     // the bot's way on: the circuit's move, the hubs and the deliveries add nothing and a class quest's lone trip is
     // its own goal, the circuit's share of it gone. A bot held on the circuit keeps them (onCircuit)
     bool routeMoves{false};
+    // Questing-3 QT3b (QT.38): the zones the bot has seen (its explore bits), sorted, for its far places' pick
+    std::vector<std::uint32_t> seenZones;
     // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
     NodeMemory remembered;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none

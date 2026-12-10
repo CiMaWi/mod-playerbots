@@ -22,6 +22,7 @@
 
 #include "Log.h"
 #include "NodeTargets.h"
+#include "NodeZones.h"
 #include "PlannerIndexes.h"
 #include "PlannerQuestInternal.h"
 #include "PlannerService.h"
@@ -58,6 +59,8 @@ std::atomic<NodeTargetsState> nodeState{NodeTargetsState::NotLoaded};
 std::atomic<bool> graphFailed{false};  // the travel graph's load failed: the targets never publish
 NodeTargetsLatch nodeLatch;
 SharedSlot<NodeTargets> nodeBook;
+SharedSlot<NodeZones> zoneBook;  // questing-3 QT3b (PublishNodeZones)
+std::mutex zoneLock;             // one build of the zones
 
 std::mutex nodeLock;                         // guards everything below
 std::unique_ptr<LoadedRows> loaded;          // from the load to the build
@@ -110,6 +113,7 @@ void FinishNodeTargets()
              static_cast<double>(nodes->ApproxBytes()) / BYTES_PER_MB);
     nodeBook.Publish(std::move(nodes));
     nodeState.store(NodeTargetsState::Ready, std::memory_order_release);
+    PublishNodeZones();  // questing-3 QT3b: when the quest index came first
 }
 }  // namespace
 
@@ -241,6 +245,34 @@ void NodeTargetsGraphReady()
 }
 
 std::shared_ptr<NodeTargets const> Nodes() { return nodeBook.Current(); }
+
+void PublishNodeZones()
+{
+    std::lock_guard<std::mutex> lock(zoneLock);
+    if (zoneBook.Current())
+        return;
+    std::shared_ptr<NodeTargets const> const nodes = Nodes();
+    std::shared_ptr<QuestIndex const> const quests = Quests();
+    if (!nodes || !quests)
+        return;
+    auto const start = std::chrono::steady_clock::now();
+    try
+    {
+        auto zones = std::make_shared<NodeZones const>(NodeZones::Build(TravelGraph::Instance(), *nodes, *quests));
+        NodeZoneStats const& s = zones->Stats();
+        LOG_INFO("playerbots",
+                 "Node zones published: {} nodes, {} by their quest places, {} by the nearest zoned node, {} on a map "
+                 "without one; built in {} ms. The planner's far routes are on",
+                 s.nodes, s.fromPlaces, s.fromNearest, s.without, MsSince(start));
+        zoneBook.Publish(std::move(zones));
+    }
+    catch (std::exception const& e)
+    {
+        LOG_ERROR("playerbots", "Node zones: the build failed: {}; the planner offers no far route", e.what());
+    }
+}
+
+std::shared_ptr<NodeZones const> Zones() { return zoneBook.Current(); }
 
 bool NodeTargetsPending()
 {
