@@ -96,6 +96,68 @@ inline QuestFields::Pricing PricingOf(Snapshot const& bot, CircuitContext const&
             .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
 }
 
+// Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
+// take), each in every zone of the nodes that list it, once per zone (ZoneContents' `held`)
+inline std::vector<QuestFields::ZoneWorth> HeldByZone(TravelGraph const& graph, NodeTargets const& targets,
+                                                      NodeZones const& zones, std::span<QuestFields::Need const> needs)
+{
+    std::vector<QuestFields::ZoneWorth> held;
+    std::vector<std::uint32_t> needZones;
+    for (QuestFields::Need const& need : needs)
+    {
+        float const worth = need.worthPerCredit * static_cast<float>(need.left);
+        if (need.objective == QuestFields::TAKE || worth <= 0.0f)
+            continue;
+        needZones.clear();
+        for (std::uint32_t const id : NodeRoute::NodesOfNeed(targets, need).nodes)
+            if (std::uint32_t const zone = zones.ZoneOf(graph.IndexOfId(id)))
+                needZones.push_back(zone);
+        std::sort(needZones.begin(), needZones.end());
+        needZones.erase(std::unique(needZones.begin(), needZones.end()), needZones.end());
+        for (std::uint32_t const zone : needZones)
+            held.push_back({zone, worth});
+    }
+    return held;
+}
+
+// Questing-3 QT3a (QT.31, QT.36, design 4): each far route's move (Goals::FarMove): the zone of its far stop's node,
+// the trip (that stop's walk), whether the bot has not seen the zone, the zone's content (ZoneContents with the held
+// needs), the bot's taste for the zone and FarTaste::WorthOfMove at the route's rate from arrival (RateOf), by the
+// depth's numbers (the first ones without) and the bot's factors. Without the nodes' zones no move is worth anything
+inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph const& graph, NodeTargets const& targets,
+                       QuestIndex const& index, Take::Facts const& facts, QuestFields::Pricing const& pricing,
+                       std::span<QuestFields::Need const> needs, Depth const& depth)
+{
+    if (farRoutes.empty() || !depth.zones)
+        return;
+    FarTaste::Numbers const& numbers = depth.taste ? *depth.taste : FarTaste::FIRST_NUMBERS;
+    std::vector<QuestFields::ZoneWorth> const held = HeldByZone(graph, targets, *depth.zones, needs);
+    std::vector<QuestFields::ZoneWorth> const contents = QuestFields::ZoneContents(index, facts, pricing, held);
+    for (Goals::RoutePlan& route : farRoutes)
+    {
+        if (route.orders.empty())
+            continue;
+        QuestOrder const& first = route.orders.front();
+        Goals::FarMove& move = route.move;
+        move.zone = first.node ? depth.zones->ZoneOf(graph.IndexOfId(first.node)) : 0;
+        move.tripMinutes = first.walkMinutes;
+        move.unseen = move.zone && !std::binary_search(depth.seenZones.begin(), depth.seenZones.end(), move.zone);
+        move.content = QuestFields::ContentOf(contents, move.zone);
+        move.taste = pricing.taste ? FarTaste::Taste(pricing.tasteBot, move.zone, *pricing.taste) : 1.0f;
+        FarTaste::MoveWorth const worth =
+            FarTaste::WorthOfMove({.rate = FarTaste::RateOf(route.worth, route.minutes, move.tripMinutes),
+                                   .content = move.content,
+                                   .tripMinutes = move.tripMinutes,
+                                   .unseen = move.unseen,
+                                   .zone = move.zone},
+                                  pricing.tasteBot, numbers);
+        move.countedTrip = worth.countedTrip;
+        move.contentMinutes = worth.contentMinutes;
+        move.zoneFactor = worth.zoneFactor;
+        move.perMinute = worth.perMinute;
+    }
+}
+
 // Questing-2 QS24c: the route of the bot on its map over the travel graph's nodes (NodeRoute::Build; decisions QS.16,
 // QS.17). The needs are the log's open objectives and ready quests and the takes the take rules allow the bot of every
 // quest given on its map (no radius: a node beyond each step's bound is no stop of the route). Questing-3 QT2 (QT.31,
@@ -192,13 +254,17 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     meter->takes += static_cast<std::uint32_t>(candidates.size());
     // Questing-3 QT2: the far lane's takes are the quests of the game's answer that no giver of the bot's map gives
     // (one given there is today's take, or none), at their givers on every map; after today's, so the near route's
-    // needs are today's
+    // needs are today's. QT3a: a giver the bot's side cannot use gives nothing (EnderUsable, as TakeNeed)
     if (ask.farPlaces)
     {
-        auto const givenHere = [&index, map = ask.mapId](QuestRecord const& quest)
+        auto const givenHere = [&index, map = ask.mapId, team = bot.team](QuestRecord const& quest)
         {
-            return std::any_of(quest.givers.begin(), quest.givers.end(), [&index, map](std::uint32_t at)
-                               { return at < index.places.size() && index.places[at].mapId == map; });
+            return std::any_of(quest.givers.begin(), quest.givers.end(),
+                               [&index, map, team](std::uint32_t at)
+                               {
+                                   return at < index.places.size() && index.places[at].mapId == map &&
+                                          EnderUsable(index.places[at], team);
+                               });
         };
         std::vector<std::uint32_t> rest;
         for (std::uint32_t const id : bot.takeable)
@@ -245,6 +311,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         farRoute.walkCalls = farPlan.searches;
         farRoute.cutShort = farPlan.failure != TravelRoute::Failure::None;
     }
+    PriceMoves(result.farRoutes, graph, targets, index, facts, pricing, needs, depth);
     if (timer)
     {
         auto const micros = [&](Meter::Part part) { return (meter->nanos[part] - nanosBefore[part]) / 1000; };

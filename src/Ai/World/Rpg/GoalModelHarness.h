@@ -2537,6 +2537,173 @@ inline void Routes(std::vector<Check>& checks)
     Add(checks, "route: a dry hub's move stays offered beside the route",
         routeOf(dryRanked) && Find(dryRanked, GoalKind::MoveZone, DRY_CAMP), Summary(dryRanked));
 
+    // Questing-3 QT3a (QT.31): the far route is an option of its own beside the near route, named by its far node, at
+    // its move's worth per minute; of the far routes the best move is the one, a move worth nothing is none
+    constexpr std::uint32_t FAR_NODE_A = 9101;
+    constexpr std::uint32_t FAR_NODE_B = 9102;
+    constexpr std::uint32_t FAR_NODE_C = 9103;
+    auto const farRoute = [&bot](std::uint32_t node, float perMinute, float contentMinutes, float countedTrip)
+    {
+        RoutePlan plan = SampleRoute(bot, 900.0f);
+        plan.orders.front().node = node;
+        plan.orders.front().mapId = KALIMDOR;
+        plan.orders.front().z = 12.0f;
+        plan.move.zone = DARKSHORE;
+        plan.move.tripMinutes = countedTrip * 2.0f;
+        plan.move.countedTrip = countedTrip;
+        plan.move.contentMinutes = contentMinutes;
+        plan.move.perMinute = perMinute;
+        return plan;
+    };
+    auto const isFar = [](Option const& one) { return IsRoute(one) && one.target != 0; };
+    auto const farOf = [&isFar](Ranked const& ranked) -> Option const*
+    {
+        auto const it = std::find_if(ranked.options.begin(), ranked.options.end(), isFar);
+        return it == ranked.options.end() ? nullptr : &*it;
+    };
+    RoutePlan withFar = route;
+    withFar.farRoutes = {farRoute(FAR_NODE_A, 400.0f, 120.0f, 15.0f), farRoute(FAR_NODE_B, 600.0f, 60.0f, 10.0f),
+                         farRoute(FAR_NODE_C, 0.0f, 0.0f, 5.0f)};
+    Situation both = questing;
+    both.route = &withFar;
+    Ranked const bothRanked = Goals::Rank(bot, both);
+    Option const* farOption = farOf(bothRanked);
+    Option const* nearOption = routeOf(bothRanked);
+    auto const farCount = std::count_if(bothRanked.options.begin(), bothRanked.options.end(), isFar);
+    Add(checks,
+        "far route (QT3a): one option of its own beside the near route, the best move's, named route_<node>, "
+        "route_far on another map, its minutes the content's and the counted trip's at the move's worth per minute "
+        "(mutant: the first far route, or none)",
+        farOption && nearOption && nearOption->target == 0 && farCount == 1 &&
+            ChoiceWord(*farOption) == "quest:route_9102" &&
+            farOption->reason == std::string(ROUTE_FAR_REASON) + "_other_map" &&
+            std::abs(farOption->minutes - 70.0f) < 0.01f && std::abs(farOption->valuePerMinute - 600.0f) < 0.01f &&
+            farOption->place.map == KALIMDOR && farOption->place.z == 12.0f && !has(bothRanked, OwnMapQuesting),
+        Summary(bothRanked));
+    RoutePlan farOnly;
+    farOnly.farRoutes = withFar.farRoutes;
+    Situation alone = questing;
+    alone.route = &farOnly;
+    Ranked const aloneRanked = Goals::Rank(bot, alone);
+    RoutePlan worthless = route;
+    worthless.farRoutes = {farRoute(FAR_NODE_C, 0.0f, 0.0f, 5.0f)};
+    Situation noMove = questing;
+    noMove.route = &worthless;
+    Ranked const noMoveRanked = Goals::Rank(bot, noMove);
+    Add(checks,
+        "far route (QT3a): without a near order the far option stands alone and owns no map (the circuit is offered); "
+        "a far route whose move is worth nothing gives none (mutant: AddRoute returns before the far option)",
+        farOf(aloneRanked) && farOf(aloneRanked)->target == FAR_NODE_B &&
+            !has(aloneRanked, [](Option const& one) { return IsRoute(one) && one.target == 0; }) &&
+            has(aloneRanked, OwnMapQuesting) && !farOf(noMoveRanked) && routeOf(noMoveRanked),
+        Summary(aloneRanked) + " / " + Summary(noMoveRanked));
+    if (farOption && nearOption)
+    {
+        // The margin is the only rule between the two (IsCurrent tells them apart by the far node), and another
+        // far node is another goal: a current far goal missing from the ranking keeps its last rate
+        CurrentGoal const onFar{GoalKind::Quest, FAR_NODE_B, farOption->valuePerMinute, false, true, TargetType::Route};
+        CurrentGoal const onNear{GoalKind::Quest, 0, nearOption->valuePerMinute, false, false, TargetType::Route};
+        Ranked same;
+        same.ok = true;
+        Option sameFar = *farOption;
+        Option slightly = *farOption;
+        slightly.target = FAR_NODE_A;
+        slightly.valuePerMinute = farOption->valuePerMinute * 1.1f;
+        same.options = {slightly, sameFar};
+        Ranked moved = same;
+        moved.options = {slightly};
+        Ranked better = same;
+        Option twice = slightly;
+        twice.valuePerMinute = farOption->valuePerMinute * 2.0f;
+        better.options = {twice};
+        auto const decide = [](CurrentGoal const& current, Ranked const& fresh)
+        {
+            ReplanInput in;
+            in.current = current;
+            in.fresh = &fresh;
+            in.delta.situation = true;
+            return ReplanDecision(in);
+        };
+        Replan const keeps = decide(onFar, same);
+        Replan const keepsMissing = decide(onFar, moved);
+        Replan const leaves = decide(onFar, better);
+        Replan const nearToFar = decide(onNear, bothRanked);
+        Add(checks,
+            "far route (QT3a): IsCurrent tells the near and the far route apart; a far goal stays against a far node "
+            "worth 10 % more, present or missing from the ranking, and leaves for one worth twice; the near route "
+            "worth more is no switch to the far one",
+            IsCurrent(*farOption, onFar) && !IsCurrent(*nearOption, onFar) && IsCurrent(*nearOption, onNear) &&
+                !IsCurrent(*farOption, onNear) && keeps.verdict == ReplanVerdict::Stay &&
+                keepsMissing.verdict == ReplanVerdict::Stay && leaves.verdict == ReplanVerdict::Switch &&
+                leaves.chosen && leaves.chosen->target == FAR_NODE_A && nearToFar.verdict == ReplanVerdict::Stay,
+            std::string(ReplanWord(keeps.verdict)) + " " + ReplanWord(keepsMissing.verdict) + " " +
+                ReplanWord(leaves.verdict) + " " + ReplanWord(nearToFar.verdict));
+    }
+
+    // QT3a (QT.33): while the far route is the way on, the circuit's move, the hubs and the deliveries add nothing, on
+    // any map; a bot held on the circuit keeps them
+    Situation moves = questing;
+    moves.routeMoves = true;
+    Ranked const movesRanked = Goals::Rank(bot, moves);
+    Situation movesAlone = alone;
+    movesAlone.routeMoves = true;
+    Ranked const movesAloneRanked = Goals::Rank(bot, movesAlone);
+    Situation dryMoves = drySituation;
+    dryMoves.routeMoves = true;
+    Ranked const dryMovesRanked = Goals::Rank(bot, dryMoves);
+    Situation heldMoves = held;
+    heldMoves.routeMoves = true;
+    auto const anyDelivery = [](Option const& one)
+    { return one.targetType == TargetType::Quest && one.reason.rfind("delivery", 0) == 0; };
+    Add(checks,
+        "far route (QT3a): with the gate no hub, no delivery and no dry move is offered, the far option and the "
+        "circuit are; a bot held on the circuit gets the options of before (mutant: a gate unread or ignoring "
+        "onCircuit)",
+        !has(movesRanked, otherHub) && !has(movesRanked, anyDelivery) && routeOf(movesRanked) &&
+            !has(movesAloneRanked, otherHub) && !has(movesAloneRanked, anyDelivery) && farOf(movesAloneRanked) &&
+            has(movesAloneRanked, OwnMapQuesting) && routeOf(dryMovesRanked) &&
+            !Find(dryMovesRanked, GoalKind::MoveZone, DRY_CAMP) &&
+            SameRanked(Goals::Rank(bot, held), Goals::Rank(bot, heldMoves)),
+        Summary(movesRanked) + " / " + Summary(dryMovesRanked));
+
+    // QT3a (QT.36): a class quest the circuit takes is no lone trip without the gate; with it the trip is its own goal
+    // and the circuit carries no share of it
+    {
+        constexpr std::uint32_t CLASS_QUEST = 630;
+        constexpr std::uint32_t CLASS_CAMP = 77;
+        Situation classes = Base();
+        CircuitPlan classCircuit = Circuit(bot, classes, 1500.0f, 200.0f, 20.0f);
+        classCircuit.take.push_back({CLASS_QUEST, 0, 50.0f, false, true});
+        classes.circuit = &classCircuit;
+        classes.onCircuit = false;
+        classes.classBonus = {{CLASS_QUEST, 3000.0f}};
+        ClassTrip trip;
+        trip.quest = CLASS_QUEST;
+        trip.camp = CLASS_CAMP;
+        trip.place = {EASTERN, bot.position.x + 400.0f, bot.position.y, bot.position.z};
+        trip.travelMinutes = 4.0f;
+        trip.xp = 300.0f;
+        trip.bonus = 3000.0f;
+        classes.classTrips = {trip};
+        auto const lone = [](Option const& one)
+        { return one.targetType == TargetType::Camp && one.target == CLASS_CAMP; };
+        auto const circuitBonus = [](Ranked const& ranked)
+        {
+            for (Option const& one : ranked.options)
+                if (one.reason == CIRCUIT_REASON)
+                    return one.bonus;
+            return -1.0f;
+        };
+        Ranked const ungated = Goals::Rank(bot, classes);
+        classes.routeMoves = true;
+        Ranked const gated = Goals::Rank(bot, classes);
+        Add(checks,
+            "far route (QT3a): a class quest the circuit takes is no lone trip without the gate and its own trip with "
+            "it, the circuit's option then without a class bonus (mutant: AddClassQuests keeps the circuit's half)",
+            !has(ungated, lone) && circuitBonus(ungated) > 0.0f && has(gated, lone) && circuitBonus(gated) == 0.0f,
+            Summary(ungated) + " / " + Summary(gated));
+    }
+
     // PlanGoals: the build function for a bot not held on the circuit; a route handed in is taken as it is
     std::uint32_t builds = 0;
     float pricedCopper = 0.0f;

@@ -583,6 +583,10 @@ struct Situation
     // built or offered; the service clears it for the bots it puts on a route (WQ18b), until then every bot is held
     bool onCircuit{true};
     RoutePlan const* route{nullptr};  // PlanGoals builds it (its build function); a harness hands one in
+    // Questing-3 QT3a (QT.31, QT.33): the quest index and the node targets are published, so the route's far option is
+    // the bot's way on: the circuit's move, the hubs and the deliveries add nothing and a class quest's lone trip is
+    // its own goal, the circuit's share of it gone. A bot held on the circuit keeps them (onCircuit)
+    bool routeMoves{false};
     // The nodes the bot's failed orders keep it from, and those it saw empty (GoalApply::RememberedNodes)
     NodeMemory remembered;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
@@ -725,6 +729,8 @@ struct Option : Goal
 // names a delivery or a move to another hub or camp in the zone (GoalApply::RoleOf)
 constexpr char const* CIRCUIT_REASON = "circuit";
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
+// Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
+constexpr char const* ROUTE_FAR_REASON = "route_far";
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)
@@ -784,6 +790,23 @@ struct RiskInput
     float enemyShare{0.0f};
 };
 
+// Questing-3 QT3a (QT.31, QT.36, PLAN 3.2 point 10): a far route's move as the bot counts it (FarTaste::WorthOfMove),
+// GoalRoute::Build's: the zone of its far stop's node (NodeZones), the trip (the far stop's walk), whether the bot has
+// not seen the zone, the zone's content in worth (QuestFields::ZoneContents), the bot's taste for the zone, and the
+// move's figures. perMinute 0: a move worth nothing (no zone, no content or no stay), no option
+struct FarMove
+{
+    std::uint32_t zone{0};
+    float tripMinutes{0.0f};
+    float countedTrip{0.0f};  // the trip as the bot counts it (FarTaste::CountedTrip)
+    float content{0.0f};
+    float contentMinutes{0.0f};  // T: the minutes the content lasts at the route's rate, capped
+    float taste{1.0f};
+    float zoneFactor{1.0f};  // FarTaste::ZoneFactor: unseen, explorer, race
+    bool unseen{false};
+    float perMinute{0.0f};
+};
+
 // The quest route beside the circuit (questing WQ18a): NodeRoute.h's plan as a plan of goals carries it, plain data
 // (GoalRoute.h makes the one from the other). Its orders in walk order; none: no route, and the circuit plans as before
 struct RoutePlan
@@ -808,6 +831,7 @@ struct RoutePlan
     // empty macro of the Windows headers), best first; each one's first order is its far stop, whose walk is the trip.
     // Only a test's depth asks for them (GoalRoute::Depth::farPlaces)
     std::vector<RoutePlan> farRoutes;
+    FarMove move;  // a far route's (QT3a); the near route's stays empty
 };
 
 // QS24d: the world log's word for the route of a plan whose build searched (decision `quest_field`, choice `route`),
@@ -1121,7 +1145,10 @@ private:
             return;
         }
 
-        // A dry circuit: its move becomes the way on, to the target camp's hub or, without one, to the camp itself
+        // A dry circuit: its move becomes the way on, to the target camp's hub or, without one, to the camp itself;
+        // the far route's while it is the way on (QT3a)
+        if (MovesRouted())
+            return;
         CircuitMove const& move = plan->moveOn;
         if (move.reason == MoveReason::None || move.reason == MoveReason::Nowhere)
             return;
@@ -1162,7 +1189,8 @@ private:
 
     // A class quest a governed bot lacks (upkeep WU20a, §3.11): worth what the best other activity earns over its
     // minutes, plus its reward and unlock bonus, so the spell is worth the way. A circuit that takes the quest stands
-    // for it, with the quests near it; otherwise a lone trip to the giver's camp. Sick bots drop both (Add)
+    // for it, with the quests near it; otherwise a lone trip to the giver's camp. Sick bots drop both (Add). While the
+    // far route is the way on (questing-3 QT3a) the circuit stands for none: each class quest is a lone trip
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
@@ -1174,7 +1202,7 @@ private:
                     return bonus;
             return 0.0f;
         };
-        CircuitPlan const* plan = _situation.circuit;
+        CircuitPlan const* plan = MovesRouted() ? nullptr : _situation.circuit;
         auto const takes = [plan](std::uint32_t quest)
         {
             return plan && std::any_of(plan->take.begin(), plan->take.end(),
@@ -1184,7 +1212,7 @@ private:
         float base = 0.0f;
         for (Option& option : _options)
         {
-            if (option.kind == GoalKind::Quest && option.reason == CIRCUIT_REASON)
+            if (plan && option.kind == GoalKind::Quest && option.reason == CIRCUIT_REASON)
                 circuit = &option;
             else if (!IsInterlude(option.kind))
                 base = std::max(base, option.valuePerMinute);
@@ -1246,6 +1274,8 @@ private:
 
     void AddHubs()
     {
+        if (MovesRouted())
+            return;
         for (HubOption const& hub : _situation.hubs)
         {
             if (hub.hub == _situation.here.hub && _situation.circuit)
@@ -1267,9 +1297,12 @@ private:
     }
 
     // A carried quest turned in elsewhere: its reward over the journey, so a rich delivery close by goes first and a
-    // poor one far away waits until the bot moves there anyway
+    // poor one far away waits until the bot moves there anyway. While the far route is the way on (questing-3 QT3a) the
+    // routes hand in: a far hand-in is a need at its far node
     void AddDeliveries()
     {
+        if (MovesRouted())
+            return;
         for (Delivery const& delivery : _situation.deliveries)
         {
             if (_routed && !delivery.otherMap)
@@ -1294,7 +1327,10 @@ private:
     void AddRoute()
     {
         RoutePlan const* route = _situation.onCircuit ? nullptr : _situation.route;
-        if (!route || route->orders.empty())
+        if (!route)
+            return;
+        AddFarRoute(*route);
+        if (route->orders.empty())
             return;
         QuestOrder const& first = route->orders.front();
         Option option;
@@ -1313,6 +1349,36 @@ private:
         Add(std::move(option), RiskInput{});
         _routed = _options.size() > before;
     }
+
+    // Questing-3 QT3a (QT.31): the far route whose move is worth the most per minute, an option of its own beside the
+    // near route. Its target is its far node, so the replan's margin is the only rule between the two (IsCurrent);
+    // its minutes are the content's and the trip as counted and its worth those minutes at the move's worth per
+    // minute, so the option's worth per minute is the move's. None worth anything: no option. The near route owns the
+    // bot's map (_routed), the far one nothing
+    void AddFarRoute(RoutePlan const& route)
+    {
+        RoutePlan const* best = nullptr;
+        for (RoutePlan const& candidate : route.farRoutes)
+            if (!candidate.orders.empty() && candidate.orders.front().node && candidate.move.perMinute > 0.0f &&
+                (!best || candidate.move.perMinute > best->move.perMinute))
+                best = &candidate;
+        if (!best)
+            return;
+        QuestOrder const& first = best->orders.front();
+        Option option;
+        option.kind = GoalKind::Quest;
+        option.targetType = TargetType::Route;
+        option.target = first.node;
+        option.place = {first.mapId, first.x, first.y, first.z};
+        option.minutes = std::max(best->move.contentMinutes + best->move.countedTrip, MIN_OPTION_MINUTES);
+        option.expected = best->move.perMinute * option.minutes;
+        option.reason = ROUTE_FAR_REASON;
+        MarkOtherMap(option);
+        Add(std::move(option), RiskInput{});
+    }
+
+    // Questing-3 QT3a: the far route is the way on, for a bot not held on the circuit (Situation::routeMoves)
+    bool MovesRouted() const { return _situation.routeMoves && !_situation.onCircuit; }
 
     void AddSpots()
     {

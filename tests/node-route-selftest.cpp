@@ -4405,6 +4405,142 @@ void GoalFarTakes()
     Check(sickRoute.safeVisits && sickRoute.farRoutes.empty(), "far takes: a sick bot gets no far route");
 }
 
+// Questing-3 QT3a (design 4, 5): the far route's move in the far world with the nodes' zones (node 11 in zone 50 and
+// node 12 with it, the bot's node 4 in zone 70 and nodes 1 to 3 with it). Quest 95 is given at node 11, quest 96 at
+// node 11 and by a giver at node 2 hostile to the bot's side. The far route's move has node 11's zone, its walk as the
+// trip, the zone's content (both quests' worth) and WorthOfMove's worth per minute at the route's rate from arrival;
+// the plan offers it as quest:route_11 at that worth per minute. A seen zone is not unseen; without the zones no move
+// is worth anything. Quest 96's hostile giver gives no take (QT2's gap): it is taken at node 11, and once the giver is
+// friendly at node 2. The held needs count in every zone of their nodes, a take in none
+void GoalFarMoves()
+{
+    constexpr std::uint32_t BOTH_SIDES = 96;
+    constexpr std::uint32_t HOSTILE_GIVER = 849;
+    constexpr std::uint32_t FAR_ZONE = 50;
+    constexpr std::uint32_t HOME_ZONE = 70;
+    Fixed f;
+    FarPlanting(f);
+    std::uint32_t const at11 = f.p.Spawn(11, FieldKind::Object, FAR_MARK_B);
+    std::uint32_t const at4 = f.p.Spawn(4, FieldKind::Object, FAR_MARK_C);
+    f.p.Spawn(2, FieldKind::Creature, HOSTILE_GIVER);
+    PlantFixed(f, "far moves world");
+    TravelGraph const& graph = f.world.graph;
+    QuestGather gather;
+    gather.quests = {MakeQuest(95, 500, {MakeObjective(ObjectiveKind::Kill, ACROSS, 4, 0)}),
+                     MakeQuest(BOTH_SIDES, 500, {MakeObjective(ObjectiveKind::Kill, ACROSS, 4, 0)})};
+    gather.places = {PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f), PlaceAt(HOSTILE_GIVER, MAP_A, 1000.0f, 0.0f)};
+    gather.relations = {{95, FAR_GIVER, false, false},
+                        {BOTH_SIDES, FAR_GIVER, false, false},
+                        {BOTH_SIDES, HOSTILE_GIVER, false, false}};
+    f.index = QuestIndex::Build(gather);
+    for (QuestPlace& place : f.index.places)
+    {
+        place.zoneId = place.mapId == MAP_B ? FAR_ZONE : HOME_ZONE;
+        if (place.entry == HOSTILE_GIVER)
+            place.hostileTo = 1u << 0;
+    }
+    QuestIndex zoneIndex;
+    QuestPlace markB;
+    markB.spawn = at11;
+    markB.isObject = true;
+    markB.zoneId = FAR_ZONE;
+    QuestPlace markC = markB;
+    markC.spawn = at4;
+    markC.zoneId = HOME_ZONE;
+    zoneIndex.places = {markB, markC};
+    NodeZones const zones = NodeZones::Build(graph, *f.world.targets, zoneIndex);
+    CircuitContext context;
+    context.quests = &f.index;
+    Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
+    bot.route.allowTransport = true;
+    Goals::Situation situation;
+    situation.onCircuit = false;
+    auto const build = [&](NodeZones const* with, std::span<std::uint32_t const> seen)
+    {
+        GoalRoute::Depth depth;
+        depth.farPlaces = 2;
+        depth.zones = with;
+        depth.seenZones = seen;
+        return GoalRoute::Build(graph, *f.world.targets, NodeSearch(graph, bot.route, {}), bot, context, situation, {},
+                                nullptr, depth);
+    };
+    auto const takes = [](Goals::RoutePlan const& route, std::uint32_t quest)
+    {
+        return std::any_of(route.orders.begin(), route.orders.end(),
+                           [quest](QuestOrder const& order) { return Expects(order, quest, TAKE); });
+    };
+
+    Goals::RoutePlan const plan = build(&zones, {});
+    bool const farTaken = plan.farRoutes.size() == 1 && !plan.farRoutes[0].orders.empty() &&
+                          plan.farRoutes[0].orders[0].node == 11 && Expects(plan.farRoutes[0].orders[0], 95, TAKE) &&
+                          Expects(plan.farRoutes[0].orders[0], BOTH_SIDES, TAKE);
+    Check(farTaken && !takes(plan, BOTH_SIDES),
+          "far moves: a quest whose giver on the bot's map is hostile to its side is taken at its far giver: " +
+              (plan.farRoutes.empty() ? std::string("none") : GoalText(plan.farRoutes[0], {})));
+    for (QuestPlace& place : f.index.places)
+        place.hostileTo = 0;
+    Goals::RoutePlan const friendly = build(&zones, {});
+    Check(takes(friendly, BOTH_SIDES),
+          "far moves: with the giver friendly it is a near take: " + GoalText(friendly, {}));
+    for (QuestPlace& place : f.index.places)
+        if (place.entry == HOSTILE_GIVER)
+            place.hostileTo = 1u << 0;
+
+    if (!farTaken)
+        return;
+    Goals::RoutePlan const& route = plan.farRoutes[0];
+    Goals::FarMove const& move = route.move;
+    GoalRoute::Depth const plainDepth;
+    QuestFields::Pricing const pricing = GoalRoute::PricingOf(bot, context, plainDepth);
+    float const content =
+        QuestWorth(*f.index.Find(95), pricing, f.index) + QuestWorth(*f.index.Find(BOTH_SIDES), pricing, f.index);
+    float const trip = route.orders[0].walkMinutes;
+    FarTaste::MoveWorth const expected =
+        FarTaste::WorthOfMove({.rate = FarTaste::RateOf(route.worth, route.minutes, trip),
+                               .content = content,
+                               .tripMinutes = trip,
+                               .unseen = true,
+                               .zone = FAR_ZONE},
+                              pricing.tasteBot, FarTaste::FIRST_NUMBERS);
+    Check(move.zone == FAR_ZONE && trip > 0.0f && move.tripMinutes == trip && move.unseen &&
+              Near(move.content, content) && move.perMinute > 0.0f && Near(move.perMinute, expected.perMinute) &&
+              Near(move.countedTrip, expected.countedTrip) && Near(move.contentMinutes, expected.contentMinutes) &&
+              move.taste == 1.0f,
+          "far moves: the far route's move has its far node's zone, its walk as the trip, the zone's content and "
+          "WorthOfMove's worth per minute: zone " +
+              std::to_string(move.zone) + " trip " + std::to_string(move.tripMinutes) + " content " +
+              std::to_string(move.content) + "/" + std::to_string(content) + " per minute " +
+              std::to_string(move.perMinute) + "/" + std::to_string(expected.perMinute));
+    std::vector<std::uint32_t> const seenFar{FAR_ZONE};
+    Goals::RoutePlan const seen = build(&zones, seenFar);
+    Goals::RoutePlan const zoneless = build(nullptr, {});
+    Check(!seen.farRoutes.empty() && !seen.farRoutes[0].move.unseen && !zoneless.farRoutes.empty() &&
+              zoneless.farRoutes[0].move.perMinute == 0.0f && zoneless.farRoutes[0].move.zone == 0,
+          "far moves: a zone the bot has seen is not unseen; without the nodes' zones no move is worth anything");
+
+    Goals::Situation offered = situation;
+    offered.route = &plan;
+    Goals::Ranked const ranked = Goals::Rank(bot, offered);
+    auto const it = std::find_if(ranked.options.begin(), ranked.options.end(), [](Goals::Option const& one)
+                                 { return one.targetType == Goals::TargetType::Route && one.target == 11; });
+    Check(it != ranked.options.end() && Goals::ChoiceWord(*it) == "quest:route_11" &&
+              it->reason == std::string(Goals::ROUTE_FAR_REASON) + "_other_map" &&
+              Near(it->valuePerMinute, move.perMinute),
+          "far moves: the plan offers the far route as quest:route_11 at its move's worth per minute");
+
+    std::vector<Need> const needs = {
+        KillNeed(81, ACROSS, 4, 30.0f), KillNeed(82, BESIDE, 2, 20.0f), KillNeed(80, NEAR_KILL, 2, 10.0f),
+        Need{95, TAKE, NeedKind::Take, {{FieldKind::Creature, FAR_GIVER, 1.0f}}, 1, 50.0f, TAKE_SECONDS, {}}};
+    std::vector<ZoneWorth> const held = GoalRoute::HeldByZone(graph, *f.world.targets, zones, needs);
+    float farHeld = 0.0f;
+    float homeHeld = 0.0f;
+    for (ZoneWorth const& one : held)
+        (one.zone == FAR_ZONE ? farHeld : homeHeld) += one.worth;
+    Check(held.size() == 3 && Near(farHeld, 160.0) && Near(homeHeld, 20.0),
+          "far moves: the held needs count in the zones of their nodes, the take in none: " + std::to_string(farHeld) +
+              " " + std::to_string(homeHeld));
+}
+
 // QS24b review, finding 2: the ender at place is read at the speed the search walks. A ready quest worth little has its
 // ender 200 yd from the bot, a rich node 300 yd the other way. On a mount (14 yd/s) the search walks to the ender in
 // 14 s, which the snapshot's own 7 yd/s would read as 100 yd and at place; at the search's speed it is 200 yd, so the
@@ -4678,6 +4814,7 @@ int main(int argc, char** argv)
     FarPlaces();
     FarPickOf();
     GoalFarTakes();
+    GoalFarMoves();
     AtHandMounted();
     GoalRoutes(seed);
     NodeZonesOf();
