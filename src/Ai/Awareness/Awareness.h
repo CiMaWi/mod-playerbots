@@ -209,6 +209,8 @@ struct Store
     // until the caller hears (LeftFight), `leftCare` while it is the careful stretch's newest start (a rise ends that)
     float takeX = 0.0f;
     float takeY = 0.0f;
+    // LT1b: the way the bot came (KeepTrail), a flight's fallback point
+    AwarenessRules::Trail trail;
     bool leftFight = false;
     bool leftCare = false;
     std::uint32_t leftMs = 0;
@@ -487,6 +489,9 @@ bool LeftFight(PlayerbotAI* botAI);
 // (`stay`, scope Fled); a `Retreat take` row, and the take's own step (Cornered: no usable point, or the walk
 // refused). False: no open fight, or one fled
 bool TakeFlight(PlayerbotAI* botAI);
+// LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
+// flee, fly or ride a transport and has a store. O(1)
+void KeepTrail(PlayerbotAI* botAI);
 // AW17, the flight's step (§3.10 part 4), at each AI update of a fleeing bot before its engine, a dead one too:
 // Died, Reset, Bound, else the walk ordered again when it stopped short of the point, and the three moments from the
 // bot's auras by type and its chasers' reach. An end writes its `Retreat` row and gives the held stances back.
