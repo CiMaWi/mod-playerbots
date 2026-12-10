@@ -120,6 +120,9 @@ constexpr Set NOMEET = Set{1} << 38;
 // the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
 // off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
 constexpr Set LEAVEHOLD = Set{1} << 39;
+// the bot holds auction stock in its bank whatever its money sense (AuctionRules::Holder): a case's holder is certain,
+// its keeps and sales stay drawn (auction house 2, AH11f)
+constexpr Set HOLDER = Set{1} << 40;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -203,6 +206,8 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"holder", Kind::Other, HOLDER,
+     "auction stock (AuctionVisit.cpp HolderKeeps, DrawUnsold): the bot is a holder; its keeps stay drawn"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -361,6 +366,9 @@ inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }
 // undo): the plan gets no auctioneer stop and no offer for one (stock, wanted lines, banked stock); an ordered
 // `playerbots auction visit` is another path and stays
 inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }
+// holder, read where a holder's stock is judged (AuctionVisit.cpp, the unsold reaction and the stack's keep; nothing
+// to apply or undo): the bot holds stock in its bank whatever its money sense
+inline bool HolderForced(Set set) { return (set & HOLDER) != 0; }
 // walkflush, read where a walk is ordered and where it ends (TravelOrders::FlushWalk: `route start` ahead of the
 // order's Status row, a held trip's end after its Travel row, the end of GoTo's local piece; nothing to apply or
 // undo): the bot's MeshMiss rows are written there and not at the travel block's interval, so a test reads a walk's

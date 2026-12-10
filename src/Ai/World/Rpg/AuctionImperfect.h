@@ -638,14 +638,49 @@ inline double BankSellChance(double toMemory, std::size_t banked)
 }
 
 // A holder's draws per lot of a visit (the glue's listing key names the lot): keep it in the bank, take it out
+inline double KeepDraw(Seller const& seller) { return DrawShare(seller.bot, SALT_BANK_KEEP ^ seller.listing); }
+
+inline double SellDraw(Seller const& seller) { return DrawShare(seller.bot, SALT_BANK_SELL ^ seller.listing); }
+
 inline bool KeepsInBank(Seller const& seller, std::size_t banked)
 {
-    return DrawShare(seller.bot, SALT_BANK_KEEP ^ seller.listing) < KeepChance(PriceToMemory(seller), banked);
+    return KeepDraw(seller) < KeepChance(PriceToMemory(seller), banked);
 }
 
 inline bool SellsFromBank(Seller const& seller, std::size_t banked)
 {
-    return DrawShare(seller.bot, SALT_BANK_SELL ^ seller.listing) < BankSellChance(PriceToMemory(seller), banked);
+    return SellDraw(seller) < BankSellChance(PriceToMemory(seller), banked);
+}
+
+// The glue the server and the market simulation share (AH11f, R4); `holds` is Holder's answer (a test may force it)
+// and `banked` the holder's stock lots in its bank. The unsold reaction's room (ChooseUnsold): the free share with the
+// lot in it, none for a bot that holds no stock or a full bank
+inline double UnsoldRoom(bool holds, std::size_t banked, bool bankFull)
+{
+    return holds && !bankFull ? 1.0 - BankFill(banked + 1) : 0.0;
+}
+
+// A holder banks a lot it carries instead of listing it
+inline bool BanksCarried(bool holds, Seller const& seller, std::size_t banked)
+{
+    return holds && KeepsInBank(seller, banked);
+}
+
+// A holder leaves a banked lot in the bank instead of taking it out to list
+inline bool KeepsBanked(bool holds, Seller const& seller, std::size_t banked)
+{
+    return holds && !SellsFromBank(seller, banked);
+}
+
+// The server's listing key for a holder's draws on a stack (the simulation's names the lot's place in the visit): its
+// item guid and the period, so a trip's bank stop and auction stop draw alike and a later period anew
+constexpr std::int64_t HOLD_PERIOD = 3 * 3600;  // [E] seconds of game time
+
+inline std::int64_t HoldPeriod(std::int64_t now) { return std::max<std::int64_t>(now, 0) / HOLD_PERIOD; }
+
+inline std::uint64_t HoldKey(std::uint64_t itemGuid, std::int64_t now)
+{
+    return (static_cast<std::uint64_t>(HoldPeriod(now)) << 32) ^ itemGuid;
 }
 
 // A bot's habit (AH.32, idea 9): the units of its lots of a good, a share of the units the good comes by in, at least

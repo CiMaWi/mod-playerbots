@@ -436,6 +436,8 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
             got = std::to_string(entry.typical.expiries);
         else if (key == "unit")
             got = std::to_string(entry.typical.unitPrice);
+        else if (key == "recent")
+            got = std::to_string(entry.recent.unitPrice);
         else if (key == "basis")
             got = std::string(AuctionIndex::BasisWord(entry.typical.basis));
         else if (key == "bid")
@@ -445,7 +447,7 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
         else
             return Fail(handler, scene,
                         "no key '" + key +
-                            "' (offers, sales, expiries, unit, basis, bid, bidder, itemsales, itemhours, "
+                            "' (offers, sales, expiries, unit, recent, basis, bid, bidder, itemsales, itemhours, "
                             "kindsales, kindhours, p12, p24, p48)");
         if (got != want)
             differs += (differs.empty() ? "" : "; ") + key + " " + got + " not " + want;
@@ -595,7 +597,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (!bot || !bot->IsInWorld() || !GET_PLAYERBOT_AI(bot))
         return Fail(handler, scene,
                     "no bot online by that name; usage: playerbots auction fixture post|bid|buyout|"
-                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|forget|reserve "
+                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|aged|forget|"
+                    "reserve "
                     "<bot> <item> ..");
     scene.bot = bot;
     if (!sObjectMgr->GetItemTemplate(scene.item))
@@ -628,6 +631,16 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return Ok(handler, scene,
                   std::to_string(moved) + " offers taken " + words[0] + " s earlier, published; standing time " +
                       std::to_string(sPlayerbotAIConfig.Auction.StandingSeconds) + " s");
+    }
+    if (scene.verb == "aged")
+    {
+        long long const seconds = words.empty() ? 0 : std::strtoll(words[0].c_str(), nullptr, 10);
+        if (seconds <= 0)
+            return Fail(handler, scene, "no seconds; usage: aged <bot> <item> <seconds>");
+        std::size_t const moved = AuctionIndex::AgeSales(scene.item, static_cast<std::int64_t>(seconds));
+        if (!moved)
+            return Fail(handler, scene, "the item has no sale");
+        return Ok(handler, scene, std::to_string(moved) + " sales taken " + words[0] + " s earlier, published");
     }
     if (scene.verb == "forget")
     {

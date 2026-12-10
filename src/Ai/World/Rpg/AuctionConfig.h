@@ -125,6 +125,7 @@ inline AuctionConfig LiveAuctionConfig()
     on.LotSizes = true;
     on.NominalStart = true;
     on.Demand = true;
+    on.Holders = true;
     return config;
 }
 
@@ -192,14 +193,15 @@ enum class Reason : std::uint8_t
     Lower,
     Same,
     Vendor,
-    OverLimit  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
+    OverLimit,  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
+    Bank        // an unsold row's and a hold's (AH11f): a holder keeps the lot in its bank
 };
-constexpr std::size_t REASON_COUNT = 25;
+constexpr std::size_t REASON_COUNT = 26;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor",    "below_floor",   "expired", "no_offer",  "over_ceiling", "budget", "bid_cap",
-    "detour_too_long", "under_ceiling", "gone",    "own",       "restricted",   "purse",  "unanswered",
-    "undercut",        "join",          "above",   "unread",    "speculate",    "empty",  "rule",
-    "lower",           "same",          "vendor",  "over_limit"};
+    "above_vendor",    "below_floor",   "expired", "no_offer",   "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",        "restricted",   "purse",  "unanswered",
+    "undercut",        "join",          "above",   "unread",     "speculate",    "empty",  "rule",
+    "lower",           "same",          "vendor",  "over_limit", "bank"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -214,7 +216,7 @@ constexpr std::string_view ReasonWord(Reason reason)
 }
 
 static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::OverLimit) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Reason::Bank) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

@@ -4194,6 +4194,59 @@ void CheckSellerStock()
                    " of " + std::to_string(BANK_SLOTS) + " slots; control: the fill ignored, " +
                    std::to_string(unbounded));
 
+    // AH11f, the glue the server and the simulation share: no room for a bot that holds no stock or a full bank; a
+    // carried lot never banked into the last slot, kept under the memory; a banked lot never kept over it by HOLD_SPAN;
+    // the server's key the same within a hold period and new across, one per stack
+    Seller under = SellerOf(7, {0.0, 0.8});
+    under.longPrice = 100;
+    under.shortPrice = 85;
+    Seller over = under;
+    over.shortPrice = 100 + static_cast<std::uint32_t>(std::lround(100.0 * HOLD_SPAN));
+    bool intoLast = false;
+    bool carriedKept = false;
+    bool keptOver = false;
+    bool keptUnder = false;
+    for (std::uint64_t key = 1; key <= 2000; ++key)
+    {
+        under.listing = HoldKey(key, 0);
+        over.listing = HoldKey(key, 0);
+        intoLast = intoLast || BanksCarried(true, under, BANK_SLOTS - 1);
+        carriedKept = carriedKept || BanksCarried(true, under, 0);
+        keptOver = keptOver || KeepsBanked(true, over, 0);
+        keptUnder = keptUnder || KeepsBanked(true, under, 0);
+    }
+    StockShown(UnsoldRoom(false, 0, false) == 0.0 && UnsoldRoom(true, 0, true) == 0.0 &&
+                   UnsoldRoom(true, 3, false) == 1.0 - BankFill(4) && !BanksCarried(false, under, 0) &&
+                   !KeepsBanked(false, under, 0) && !intoLast && carriedKept && !keptOver && keptUnder,
+               "holders' glue: no room without a holder or with a full bank; a carried lot banked under the memory, "
+               "never into the last slot; a banked lot kept under it, never over it by the hold span");
+    StockShown(HoldKey(41, 0) == HoldKey(41, HOLD_PERIOD - 1) && HoldKey(41, HOLD_PERIOD) != HoldKey(41, 0) &&
+                   HoldKey(41, HOLD_PERIOD) == HoldKey(41, 2 * HOLD_PERIOD - 1) && HoldKey(42, 0) != HoldKey(41, 0) &&
+                   HoldPeriod(-5) == 0,
+               "holders' key: one draw per stack within a hold period (" + std::to_string(HOLD_PERIOD) +
+                   " s), a new one across");
+    // Part 2's probe: the unsold reaction's bank share of a certain holder with an empty bank, and the listings a case
+    // needs for one bank choice but with a chance under 1/1000
+    auto const bankShare = [](auto const& traitsOf)
+    {
+        return ShareOfBots(
+            [&traitsOf](std::uint64_t bot)
+            { return ChooseUnsold(SellerOf(bot, traitsOf(bot)), UnsoldRoom(true, 0, false)) == UnsoldChoice::Bank; });
+    };
+    auto const listings = [](double share)
+    { return share > 0.0 ? static_cast<long>(std::ceil(std::log(0.001) / std::log(1.0 - share))) : -1L; };
+    double const spread =
+        bankShare([](std::uint64_t bot) { return SellerTraits{DrawUnit(bot, 0x9A11), DrawUnit(bot, 0x9A12)}; });
+    double const neutral = bankShare([](std::uint64_t) { return SellerTraits{}; });
+    double const fullSense = bankShare([](std::uint64_t) { return SellerTraits{0.0, 1.0}; });
+    double const keen = bankShare([](std::uint64_t) { return SellerTraits{-1.0, 1.0}; });
+    StockShown(spread > 0.0 && neutral > 0.0 && fullSense > neutral && keen > fullSense,
+               "probe: a holder's unsold lots to the bank, empty bank: traits spread " + Percent(spread) + " (K " +
+                   std::to_string(listings(spread)) + "), neutral " + Percent(neutral) + " (K " +
+                   std::to_string(listings(neutral)) + "), full money sense " + Percent(fullSense) + " (K " +
+                   std::to_string(listings(fullSense)) + "), and impatient " + Percent(keen) + " (K " +
+                   std::to_string(listings(keen)) + ")");
+
     std::map<std::uint32_t, std::uint32_t> sizes;
     bool single = true;
     for (std::uint64_t bot = 1; bot <= 200; ++bot)
@@ -4730,12 +4783,12 @@ void CheckLiveSeller()
     AuctionImperfection const& on = live.Imperfect;
     Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
               on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
-              on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && !on.Holders && !on.MarkUp &&
+              on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders && !on.MarkUp &&
               on.Demand && !on.Bidders && !live.BidByWorth &&
               AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect) &&
               !AuctionConfig{}.Imperfect.Demand,
-          "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction and AH11e's "
-          "demand, the others off; control: the struct's defaults are today's rule");
+          "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
+          "demand and AH11f's holders, the others off; control: the struct's defaults are today's rule");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;

@@ -96,6 +96,14 @@ std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seco
 // The bot's map thread (a stack read for the auction): first draws the reactions to its unsold listings (AH11d), then
 // whether this stack is a lot it chose to sell to a vendor, which is no auction stock
 bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item);
+// The bot's map thread, a stack of sale stock read in the bags or the bank (AH11f): whether a holder keeps it in its
+// bank. A carried stack the unsold reaction or the visit marked for the bank is kept while the bank has room; else one
+// judgement per stack, side and hold period (AuctionRules::BanksCarried, KeepsBanked; AuctionRules::HOLD_PERIOD) with
+// its `auction` row `chance` `bank`, and a carried stack the bank gave out to list in the period is not banked again.
+// A read in the bank clears the stack's mark
+bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank);
+// The bot's map thread: the auction visit held a carried stack for the bank, kept for the next bank stop
+void MarkToBank(PlayerbotAI* botAI, Item const* item);
 }  // namespace AuctionMemory
 
 #endif

@@ -1249,7 +1249,7 @@ private:
         if (!_market.config.Imperfect.Holders)
             return false;
         AuctionRules::Seller const seller = LotSeller(bot, lot.item, at, now);
-        return AuctionRules::Holder(seller) && AuctionRules::KeepsInBank(seller, BankedOf(bot)) && ToBank(bot, lot);
+        return AuctionRules::BanksCarried(AuctionRules::Holder(seller), seller, BankedOf(bot)) && ToBank(bot, lot);
     }
 
     // The lot into the bank; a full bank takes none
@@ -1276,7 +1276,7 @@ private:
         AuctionRules::Seller seller = SellerOf(bot, lot.item, now);
         seller.listing = id;
         bool const holds = _market.config.Imperfect.Holders && AuctionRules::Holder(seller);
-        double const room = holds ? 1.0 - AuctionRules::BankFill(BankedOf(bot) + 1) : 0.0;
+        double const room = AuctionRules::UnsoldRoom(holds, BankedOf(bot), false);
         AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, room);
         ++_result.unsold[Slot(choice)];
         if (choice == AuctionRules::UnsoldChoice::Same)

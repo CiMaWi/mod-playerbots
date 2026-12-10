@@ -57,6 +57,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SkillPathLive.h"
+#include "TestConstraints.h"
 #include "Timer.h"
 #include "Transport.h"
 #include "UpkeepNeedRules.h"
@@ -93,6 +94,19 @@ constexpr std::size_t UNSOLD_LOTS_MAX = 16;  // [E] the lots a seller keeps per 
 // a vendor until the item's next unsold step or sale
 std::unordered_map<uint32, std::vector<UnsoldLot>> unsoldByBot;
 std::unordered_map<uint32, std::vector<UnsoldLot>> toVendorByBot;
+// By the guid's counter, under sellersLock (AH11f): lots a holder keeps in its bank, the unsold reaction's and the
+// visit's holds, until the bank reads them or the item's next unsold step or sale; and the holder's judgement of each
+// stack it read, one per stack, side and hold period (HolderKeeps), the newest last
+std::unordered_map<uint32, std::vector<UnsoldLot>> toBankByBot;
+struct HoldJudgement
+{
+    uint32 itemGuid{0};
+    std::int64_t period{0};
+    bool inBank{false};
+    bool keeps{false};
+};
+constexpr std::size_t HOLD_JUDGEMENTS_MAX = 64;  // [E] the judgements a seller keeps; the oldest goes first
+std::unordered_map<uint32, std::vector<HoldJudgement>> holdsByBot;
 
 void Keep(std::vector<UnsoldLot>& lots, UnsoldLot const& lot)
 {
@@ -101,28 +115,64 @@ void Keep(std::vector<UnsoldLot>& lots, UnsoldLot const& lot)
     lots.push_back(lot);
 }
 
-// Under sellersLock
-void ClearToVendor(uint32 sellerLow, uint32 entry)
+// Under sellersLock: the seller's lots that match leave the list
+template <typename Match>
+void ClearMarked(std::unordered_map<uint32, std::vector<UnsoldLot>>& marked, uint32 sellerLow, Match const& match)
 {
-    auto const found = toVendorByBot.find(sellerLow);
-    if (found == toVendorByBot.end())
+    auto const found = marked.find(sellerLow);
+    if (found == marked.end())
         return;
-    std::erase_if(found->second, [entry](UnsoldLot const& lot) { return lot.entry == entry; });
+    std::erase_if(found->second, match);
     if (found->second.empty())
-        toVendorByBot.erase(found);
+        marked.erase(found);
 }
 
-// Under sellersLock: before an unsold step of the item (AuctionRules::BeforeStep); a lot marked for a vendor is
-// stock again
+// Under sellersLock: the item's lots marked for a vendor or the bank are stock again
+void ClearMarks(uint32 sellerLow, uint32 entry)
+{
+    auto const ofEntry = [entry](UnsoldLot const& lot) { return lot.entry == entry; };
+    ClearMarked(toVendorByBot, sellerLow, ofEntry);
+    ClearMarked(toBankByBot, sellerLow, ofEntry);
+}
+
+// Under sellersLock: before an unsold step of the item (AuctionRules::BeforeStep)
 void Step(uint32 sellerLow, SellerMemory& memory, uint32 entry)
 {
     AuctionRules::BeforeStep(memory, entry, GameNow(), sellerLow, sPlayerbotAIConfig.Auction.Imperfect);
-    ClearToVendor(sellerLow, entry);
+    ClearMarks(sellerLow, entry);
+}
+
+// A holder's view of an item (AH11f): the seller with its two memories of the index as LiveAskOf reads them (R11),
+// whether it holds stock (Holder; the `holder` test constraint makes it certain) and its bank as the bot last read it
+// (BankKnowledge: the stock's stacks, no room when no slot is free)
+struct HolderView
+{
+    AuctionRules::Seller seller;
+    bool holds{false};
+    std::size_t banked{0};
+    bool bankFull{true};
+};
+
+HolderView HolderOf(PlayerbotAI* botAI, AuctionRules::SellerFacts const& facts, uint32 entry, std::int64_t now)
+{
+    HolderView view;
+    AuctionIndex::Evidence evidence;
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    if (ItemTemplate const* proto = index ? sObjectMgr->GetItemTemplate(entry) : nullptr)
+        evidence = index->EvidenceOf(
+            entry, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+    view.seller = AuctionRules::SellerOf(facts, evidence, entry, now);
+    view.holds = sPlayerbotAIConfig.Auction.Imperfect.Holders &&
+                 (TestConstraints::HolderForced(botAI->testConstraints) || AuctionRules::Holder(view.seller));
+    BankMail::BankKnowledge const& bank = botAI->bankMail.bank;
+    view.banked = bank.stockLots;
+    view.bankFull = !bank.freeSlots;
+    return view;
 }
 
 // The bot's map thread: the reactions to its unsold lots not drawn yet (AuctionRules::ChooseUnsold, one draw per
-// listing as the market simulation's Unsold), each with its `auction` row `unsold`. A holder's bank is AH11f's: with
-// no room the bank's share goes to a step lower
+// listing as the market simulation's Unsold), each with its `auction` row `unsold`. A holder's bank choice marks the
+// lot for its next bank stop (AH11f); with no room the bank's share goes to a step lower
 void DrawUnsold(PlayerbotAI* botAI, uint32 botLow)
 {
     {
@@ -143,9 +193,11 @@ void DrawUnsold(PlayerbotAI* botAI, uint32 botLow)
     std::int64_t const now = GameNow();
     for (UnsoldLot const& lot : lots)
     {
-        AuctionRules::Seller seller = AuctionRules::SellerOf(facts, AuctionIndex::Evidence{}, lot.entry, now);
+        HolderView const view = HolderOf(botAI, facts, lot.entry, now);
+        AuctionRules::Seller seller = view.seller;
         seller.listing = lot.auctionId;
-        AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, 0.0);
+        AuctionRules::UnsoldChoice const choice =
+            AuctionRules::ChooseUnsold(seller, AuctionRules::UnsoldRoom(view.holds, view.banked, view.bankFull));
         AuctionWords::Reason reason = AuctionWords::Reason::Lower;
         {
             std::unique_lock<std::shared_mutex> const guard(sellersLock);
@@ -160,6 +212,11 @@ void DrawUnsold(PlayerbotAI* botAI, uint32 botLow)
             {
                 reason = AuctionWords::Reason::Vendor;
                 Keep(toVendorByBot[botLow], lot);
+            }
+            else if (choice == AuctionRules::UnsoldChoice::Bank)
+            {
+                reason = AuctionWords::Reason::Bank;
+                Keep(toBankByBot[botLow], lot);
             }
         }
         // The `auction` row `unsold`: value = the auction's id, ref = the item entry
@@ -218,7 +275,7 @@ void Sold(AuctionEntry const* auction)
         auto const found = sellers.find(auction->owner.GetCounter());
         if (found != sellers.end())
             found->second.Sold(auction->Id, auction->item_template, GameNow());
-        ClearToVendor(auction->owner.GetCounter(), auction->item_template);
+        ClearMarks(auction->owner.GetCounter(), auction->item_template);
     }
     if (Player* seller = OnlineSeller(auction))
         EventLog::Emit(seller, EventLog::EventType::AuctionSale,
@@ -295,6 +352,81 @@ bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item)
     return found != toVendorByBot.end() &&
            std::any_of(found->second.begin(), found->second.end(),
                        [itemGuid](UnsoldLot const& lot) { return lot.itemGuid == itemGuid; });
+}
+
+bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank)
+{
+    if (!sPlayerbotAIConfig.Auction.Imperfect.Holders)
+        return false;
+    Player* bot = botAI->GetBot();
+    uint32 const botLow = bot->GetGUID().GetCounter();
+    uint32 const itemGuid = item->GetGUID().GetCounter();
+    std::int64_t const now = GameNow();
+    std::int64_t const period = AuctionRules::HoldPeriod(now);
+    bool const bankFull = !botAI->bankMail.bank.freeSlots;
+    auto const ofStack = [itemGuid](UnsoldLot const& lot) { return lot.itemGuid == itemGuid; };
+    {
+        std::unique_lock<std::shared_mutex> const guard(sellersLock);
+        if (inBank)
+            ClearMarked(toBankByBot, botLow, ofStack);
+        else if (auto const marked = toBankByBot.find(botLow);
+                 marked != toBankByBot.end() && std::any_of(marked->second.begin(), marked->second.end(), ofStack))
+            return !bankFull;
+        // The newest judgement of the stack in this period: its own side's, and a carried stack the bank gave out to
+        // list is not banked again
+        if (auto const known = holdsByBot.find(botLow); known != holdsByBot.end())
+            for (auto judged = known->second.rbegin(); judged != known->second.rend(); ++judged)
+                if (judged->itemGuid == itemGuid && judged->period == period)
+                {
+                    if (judged->inBank == inBank)
+                        return judged->keeps && (inBank || !bankFull);
+                    if (!inBank && !judged->keeps)
+                        return false;
+                }
+    }
+
+    HolderView view = HolderOf(botAI, AuctionSeller::FactsOf(botAI), item->GetEntry(), now);
+    view.seller.listing = AuctionRules::HoldKey(itemGuid, now);
+    double const toMemory = AuctionRules::PriceToMemory(view.seller);
+    bool const keeps = inBank ? AuctionRules::KeepsBanked(view.holds, view.seller, view.banked)
+                              : !view.bankFull && AuctionRules::BanksCarried(view.holds, view.seller, view.banked);
+    {
+        std::unique_lock<std::shared_mutex> const guard(sellersLock);
+        std::vector<HoldJudgement>& judged = holdsByBot[botLow];
+        std::erase_if(judged, [period](HoldJudgement const& old) { return old.period != period; });
+        if (judged.size() >= HOLD_JUDGEMENTS_MAX)
+            judged.erase(judged.begin());
+        judged.push_back({itemGuid, period, inBank, keeps});
+    }
+    // A holder's `auction` row `chance` `bank`, once per stack, side and period: value = the chance in permille, of
+    // keeping a carried lot or of selling a banked one; the draw beside it (kept: under the chance in the bags, not
+    // under it in the bank), the stock lots banked and the side (1 the bank); ref = the item entry
+    if (view.holds && WorldLog::Active())
+    {
+        double const chance = inBank          ? AuctionRules::BankSellChance(toMemory, view.banked)
+                              : view.bankFull ? 0.0
+                                              : AuctionRules::KeepChance(toMemory, view.banked);
+        double const draw = inBank ? AuctionRules::SellDraw(view.seller) : AuctionRules::KeepDraw(view.seller);
+        auto const permille = [](double share) { return static_cast<float>(std::lround(share * 1000.0)); };
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Auction, AuctionWords::ChoiceWord(AuctionWords::Choice::Chance),
+            AuctionWords::ReasonWord(AuctionWords::Reason::Bank), permille(chance),
+            WorldLogFormat::Alternatives{
+                {"draw", permille(draw)}, {"banked", static_cast<float>(view.banked)}, {"side", inBank ? 1.0f : 0.0f}},
+            item->GetEntry());
+    }
+    return keeps;
+}
+
+void MarkToBank(PlayerbotAI* botAI, Item const* item)
+{
+    uint32 const botLow = botAI->GetBot()->GetGUID().GetCounter();
+    uint32 const itemGuid = item->GetGUID().GetCounter();
+    std::unique_lock<std::shared_mutex> const guard(sellersLock);
+    std::vector<UnsoldLot>& marked = toBankByBot[botLow];
+    if (std::none_of(marked.begin(), marked.end(),
+                     [itemGuid](UnsoldLot const& lot) { return lot.itemGuid == itemGuid; }))
+        Keep(marked, {item->GetEntry(), 0, itemGuid});
 }
 
 void Removed(AuctionEntry const* auction)
@@ -987,6 +1119,16 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
 
     while (Item* item = NextStock(botAI, bot, visit.tried))
     {
+        // A carried stack a holder keeps in its bank (AH11f): a hold of this stack alone with no unsold step (the
+        // market simulation's Bank), marked for the next bank stop; a stack partly listed goes on in lots
+        if (visit.lotStack != item->GetGUID().GetCounter() && AuctionMemory::HolderKeeps(botAI, item, false))
+        {
+            visit.tried.push_back(item->GetGUID().GetCounter());
+            ++visit.held;
+            AuctionMemory::MarkToBank(botAI, item);
+            WriteRow(bot, AuctionWords::Choice::Hold, AuctionWords::Reason::Bank, 0, 0, 0, item->GetEntry());
+            continue;
+        }
         // A stack goes in lots of the bot's size for the item (AH.32 idea 9), one a turn, the last the rest; it stays
         // untried until its last lot is asked
         uint32 const listable = ListUnits(botAI, item, visit.tried);

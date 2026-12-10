@@ -434,6 +434,19 @@ public:
         return it->second.offers.size();
     }
 
+    // The test seam (AuctionFixture `aged`, AH11f): the item's sales taken that many seconds earlier, so a case sets
+    // the long memory apart from the short one without waiting. The sales moved
+    std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
+    {
+        auto const it = _items.find(item);
+        if (it == _items.end())
+            return 0;
+        for (SaleRecord& sale : it->second.history.sales)
+            sale.time -= seconds;
+        _historyDirty = _historyDirty || !it->second.history.sales.empty();
+        return it->second.history.sales.size();
+    }
+
     // History older than the window goes, then items with nothing left (no offer, no history, a forgotten record) and
     // forgotten kinds; an outcome whose Remove never came is forgotten (the core removes right after the outcome hook,
     // so none is pending between two publications)

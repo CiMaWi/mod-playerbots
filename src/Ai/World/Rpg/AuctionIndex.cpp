@@ -424,6 +424,14 @@ std::size_t Backdate(std::uint32_t item, std::int64_t seconds)
     return moved;
 }
 
+std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AuctionIndex::AgeSales");
+    std::size_t const moved = book.AgeSales(item, seconds);
+    Publish();
+    return moved;
+}
+
 bool HandleIndexCommand(ChatHandler* handler, char const* args)
 {
     std::string text = args ? args : "";

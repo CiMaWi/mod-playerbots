@@ -57,6 +57,7 @@ struct BankKnowledge
     uint16 freeSlots{0};         // free bank slots: the 28 item slots and the plain bank bags' slots (WR17)
     uint16 slots{0};             // the bank's 28 item slots and its plain bags' slots
     uint32 stockGain{0};         // NR12b: the banked sale stock's listing worth above a vendor's payout, copper
+    uint16 stockLots{0};         // AH11f: the bank's stacks of sale stock, a holder's banked lots
     bool built{false};           // set at login (BuildBankKnowledge)
 };
 
