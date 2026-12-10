@@ -181,6 +181,42 @@ constexpr std::uint32_t BLOOD_ELF = RaceBit(10);
 constexpr std::uint32_t DRAENEI = RaceBit(11);
 }  // namespace Races
 
+// LT1a (the user, 2026-12-10): below this level a bot is in its first zone, its race's start zone, where its quests
+// pay what it needs: it quests and does not farm (Goals::Prepare, AddNodes, AddSpots) and moves to no other zone
+// (FarDestination). The second zones' quests open at 10. Level 0 is unknown: no first zone
+constexpr std::uint8_t FIRST_ZONE_END_LEVEL = 10;
+
+constexpr bool InFirstZone(std::uint32_t level) { return level && level < FIRST_ZONE_END_LEVEL; }
+
+// The eight start zones (AreaTable.dbc) and the races that start there; a death knight's start is none of them
+struct StartZone
+{
+    std::uint32_t zone{0};
+    std::uint32_t races{0};
+};
+
+inline constexpr std::array<StartZone, 8> RACE_START_ZONES{{
+    {12, Races::HUMAN},                // Elwynn Forest
+    {1, Races::DWARF | Races::GNOME},  // Dun Morogh
+    {141, Races::NIGHT_ELF},           // Teldrassil
+    {3524, Races::DRAENEI},            // Azuremyst Isle
+    {14, Races::ORC | Races::TROLL},   // Durotar
+    {215, Races::TAUREN},              // Mulgore
+    {85, Races::UNDEAD},               // Tirisfal Glades
+    {3430, Races::BLOOD_ELF},          // Eversong Woods
+}};
+
+// LT1a: whether a far route may go to the zone. A start zone only for the races that start there, at every level (no
+// human moves to Teldrassil); any other zone, a capital too, only from the second zone on, so a bot in its first zone
+// moves only home to its own start zone
+constexpr bool FarDestination(std::uint32_t zone, std::uint8_t race, std::uint32_t level)
+{
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.zone == zone)
+            return (start.races & RaceBit(race)) != 0;
+    return !InFirstZone(level);
+}
+
 inline constexpr std::array<ZoneTie, 25> ZONE_TIES{{
     // Tier 1: the race's next zone
     {38, Races::DWARF | Races::GNOME, 1, 10, 20, 3.0f},          // Loch Modan, +300 % (QT.41)
