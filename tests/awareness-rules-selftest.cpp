@@ -23,6 +23,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <queue>
 #include <sstream>
@@ -10039,6 +10040,831 @@ void TestAw55Care()
                seed);
 }
 
+// AW56: the retreat's rules (INTERFACE.md §3.10). Each generated invariant searches a counterexample over at least
+// INVARIANT_CASES cases and prints its name and its number of cases
+void ReportAw56(char const* name, int cases, int counterexamples, std::uint32_t seed)
+{
+    std::printf("AW56 invariant %s: %d cases, %d counterexamples (seed %u)\n", name, cases, counterexamples, seed);
+    Check(cases >= INVARIANT_CASES && counterexamples == 0, name);
+}
+
+// A creature that fights the bot: 5 levels below to 8 above (one in sixteen 15 to 25 away, past the table's span),
+// one in four not normal, 1 to 100 % health, a home up to 40 yd from the bot on each axis
+FightUnit RandomFightUnit(Generator& generator, std::uint64_t guid)
+{
+    FightUnit unit;
+    unit.guid = guid;
+    int diff = static_cast<int>(generator.Next() % 14) - 5;
+    if (generator.Next() % 16 == 0)
+        diff = (generator.Next() % 2 ? 1 : -1) * static_cast<int>(15 + generator.Next() % 11);
+    unit.levelDiff = static_cast<std::int16_t>(diff);
+    unit.rank = generator.Next() % 4 == 0 ? static_cast<Rank>(1 + generator.Next() % 3) : Rank::Normal;
+    unit.healthPct = generator.Range(1.0f, 100.0f);
+    unit.homeX = generator.Range(-40.0f, 40.0f);
+    unit.homeY = generator.Range(-40.0f, 40.0f);
+    return unit;
+}
+
+// A fight in scope: 1 to 100 % health, a worth within its bounds, any class id, level 1 to 80, `least` to 6 units
+FightInput RandomFightInput(Generator& generator, std::uint64_t& guid, int least = 0)
+{
+    FightInput fight;
+    fight.why = static_cast<FightWhy>(generator.Next() % static_cast<std::uint32_t>(FightWhy::Count));
+    fight.healthPct = generator.Range(1.0f, 100.0f);
+    fight.worth = generator.Range(static_cast<float>(WORTH_FLOOR), static_cast<float>(WORTH_TOP));
+    fight.playerClass = static_cast<std::uint8_t>(generator.Next() % 12);
+    fight.level = static_cast<std::uint8_t>(1 + generator.Next() % 80);
+    fight.count = static_cast<std::uint8_t>(least + static_cast<int>(generator.Next() % (7 - least)));
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+        fight.units[i] = RandomFightUnit(generator, guid++);
+    return fight;
+}
+
+// §3.10 part 1 written out again: the class's rate by name, the timer, the ends in doubles
+struct FightReference
+{
+    std::uint32_t theirs = 0;
+    std::uint32_t ours = 0;
+    std::uint32_t timer = 0;
+    double stayEnd = 0.0;
+    double leaveEnd = 0.0;
+    bool leave = false;
+};
+
+FightReference ReferenceFight(FightInput const& fight)
+{
+    FightReference ref;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const h = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    std::uint64_t full = 0;
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        ref.theirs += CreatureStrength(unit.rank, unit.levelDiff, unit.healthPct);
+        full += CreatureStrength(unit.rank, unit.levelDiff);
+        int const level = std::max(1, fight.level + unit.levelDiff);
+        ref.timer = std::max<std::uint32_t>(ref.timer, static_cast<std::uint32_t>(11 + std::max(0, level / 10 - 2)));
+    }
+    // Warrior, paladin, death knight; rogue, druid; hunter, shaman; the cloth classes and any other id
+    double rate = 19.4;
+    if (fight.playerClass == 1 || fight.playerClass == 2 || fight.playerClass == 6)
+        rate = 7.7;
+    else if (fight.playerClass == 4 || fight.playerClass == 11)
+        rate = 8.9;
+    else if (fight.playerClass == 3 || fight.playerClass == 7)
+        rate = 6.0;
+    double const stay = (ref.theirs / 1000.0 / worth) * (ref.theirs / 1000.0 / worth);
+    double const cost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
+    ref.stayEnd = h - stay;
+    ref.leaveEnd = h - cost;
+    ref.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    bool const scoped = fight.player || fight.helped || fight.instanced || fight.fled;
+    ref.leave =
+        !scoped && fight.count > 0 && ref.ours < ref.theirs && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
+    return ref;
+}
+
+// The fight as `target` sees it: the bot at its health and worth, each unit fighting it, the first its target
+Picture FightPicture(FightInput const& fight)
+{
+    std::vector<Seen> units;
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+    {
+        Seen unit = At(2.0f + static_cast<float>(i), 1.0f, 0.0f, 10.0f);
+        unit.guid = fight.units[i].guid;
+        unit.side = Side::Enemy;
+        unit.type = UnitType::Creature;
+        unit.levelDiff = fight.units[i].levelDiff;
+        unit.rank = fight.units[i].rank;
+        unit.healthPct = fight.units[i].healthPct;
+        unit.busy = Busy::Fighting;
+        unit.fightsGuid = BOT;
+        unit.fightsIndex = THE_BOT;
+        units.push_back(unit);
+    }
+    Picture picture = Pictured(units);
+    picture.self.worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    picture.self.healthPct = fight.healthPct;
+    picture.self.fightsGuid = fight.count ? fight.units[0].guid : 0;
+    picture.self.fightsIndex = fight.count ? 0 : NOT_IN_PICTURE;
+    return picture;
+}
+
+FightInput ShuffledFight(FightInput fight, Generator& generator)
+{
+    std::vector<FightUnit> units(fight.units.begin(), fight.units.begin() + fight.count);
+    Shuffle(units, generator);
+    std::copy(units.begin(), units.end(), fight.units.begin());
+    return fight;
+}
+
+// Named cases (§3.10 part 1): one creature of the warrior's level at W 2.0 costs 25 % to kill and 8.5 % to flee
+void TestAw56Named()
+{
+    Check(AllWordsDistinct<FightVerdict>() && AllWordsDistinct<FightWhy>() && AllWordsDistinct<FightScope>() &&
+              AllWordsDistinct<FlightEnd>(),
+          "AW56 values: every verdict, moment, scope and flight end has its own word");
+    FightInput fight;
+    fight.worth = 2.0;
+    fight.playerClass = 1;
+    fight.level = 20;
+    fight.count = 1;
+    fight.units[0].guid = 7;
+    FightAnswer answer = JudgeFight(fight);
+    Check(answer.verdict == FightVerdict::Stay && std::fabs(answer.stayEnd - 0.75) < 1e-9 &&
+              std::fabs(answer.leaveEnd - (1.0 - 0.0077 * 11)) < 1e-9 && answer.timerSeconds == 11 &&
+              answer.chaserCount == 1 && answer.chasers[0] == 7 && answer.theirs == 1000,
+          "AW56 named: a warrior at full health stays against one creature of its level (25 % to kill, 8.5 % to flee)");
+    fight.healthPct = 40.0f;
+    answer = JudgeFight(fight);
+    Check(answer.verdict == FightVerdict::Leave && answer.scope == FightScope::Judged,
+          "AW56 named: at 40 % `target` would not take it, and a flight keeps 32 % against staying's 15 %");
+    fight.healthPct = 20.0f;
+    fight.units[0].levelDiff = 3;
+    fight.units[0].rank = Rank::Elite;
+    answer = JudgeFight(fight);
+    Check(answer.verdict == FightVerdict::Stay && answer.stayEnd < 0.0 && answer.leaveEnd < 0.0,
+          "AW56 named: two deaths are equal, a flight expected to kill is not taken");
+    fight.level = 60;
+    fight.units[0].levelDiff = 2;
+    Check(FlightTimerSeconds(fight) == 15 && LeashTimerSeconds(0) == 11 && LeashTimerSeconds(29) == 11 &&
+              LeashTimerSeconds(83) == 17 && FlightBoundMs(15) == 30000,
+          "AW56 named: the leash timer by level, the bound twice it");
+    Check(FallJudged(80.0f, 75.0f) && !FallJudged(80.0f, 75.5f) && !FallJudged(80.0f, 85.0f),
+          "AW56 named: a fall of 5 points is a new moment");
+    std::array<Spot, RETREAT_CANDIDATES> spots{};
+    std::size_t const count =
+        RingSpots(10.0f, 20.0f, RETREAT_RING_LAST * RING_STEP_YARDS, spots.data(), spots.size(), RETREAT_RING_FIRST);
+    std::array<Spot, CANDIDATES_MAX> all{};
+    Check(count == RETREAT_CANDIDATES && std::fabs(spots[0].x - 48.75f) < 1e-4f &&
+              std::fabs(spots[0].y - 20.0f) < 1e-4f &&
+              RingSpots(0.0f, 0.0f, 3 * RING_STEP_YARDS, all.data(), all.size()) == 37 && all[0].x == 0.0f,
+          "AW56 named: rings 5 to 7 hold 108 candidates from 38.75 yd; the search's rings keep their centre");
+}
+
+// The ends, the line, better, the scope, order and flips
+void TestAw56Fight()
+{
+    constexpr std::uint32_t seed = SEED + 56;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 56000;
+
+    int bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightAnswer const before = JudgeFight(fight);
+        auto lower = [&before](FightAnswer const& after)
+        { return after.stayEnd <= before.stayEnd && after.leaveEnd <= before.leaveEnd; };
+        std::size_t const j = generator.Next() % fight.count;
+        FightInput more = fight;
+        more.units[more.count++] = RandomFightUnit(generator, guid++);
+        FightInput higher = fight;
+        higher.units[j].levelDiff = static_cast<std::int16_t>(higher.units[j].levelDiff + 1 + generator.Next() % 3);
+        FightInput ranked = fight;
+        int const rank = static_cast<int>(fight.units[j].rank);
+        ranked.units[j].rank =
+            static_cast<Rank>(rank + (rank < 3 ? 1 + static_cast<int>(generator.Next() % (3 - rank)) : 0));
+        FightInput healthier = fight;
+        healthier.units[j].healthPct = generator.Range(fight.units[j].healthPct, 100.0f);
+        FightInput stronger = fight;
+        stronger.healthPct = std::min(100.0f, fight.healthPct + generator.Range(0.0f, 100.0f - fight.healthPct));
+        bad += !lower(JudgeFight(more)) || !lower(JudgeFight(higher)) || !lower(JudgeFight(ranked));
+        FightAnswer const healed = JudgeFight(healthier);
+        bad += healed.stayEnd > before.stayEnd || healed.leaveEnd != before.leaveEnd;
+        double const gain = (static_cast<double>(stronger.healthPct) - static_cast<double>(fight.healthPct)) / 100.0;
+        FightAnswer const raised = JudgeFight(stronger);
+        bad += std::fabs(raised.stayEnd - before.stayEnd - gain) > 1e-9 ||
+               std::fabs(raised.leaveEnd - before.leaveEnd - gain) > 1e-9;
+    }
+    ReportAw56(
+        "fight-ends: one more enemy, a higher level or rank never raise either end, an enemy's health never "
+        "the stay end, the bot's health raises both alike",
+        INVARIANT_CASES, bad, seed);
+
+    bad = 0;
+    int leaves = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid, 1);
+        FightAnswer const answer = JudgeFight(fight);
+        Picture const picture = FightPicture(fight);
+        TargetAnswer const take = JudgeTarget(picture, THE_BOT, 0, UnitList{});
+        TargetAnswer const careful = JudgeTarget(picture, THE_BOT, 0, UnitList{}, true);
+        bool const leave = answer.verdict == FightVerdict::Leave;
+        bad += (leave && (take.take || careful.take)) || take.ours != answer.ours || take.weight != answer.theirs;
+        leaves += leave;
+    }
+    std::printf("AW56 reading: line %d of %d fights left\n", leaves, INVARIANT_CASES);
+    Check(leaves > 0 && leaves < INVARIANT_CASES, "AW56 line: the draws leave and stay");
+    ReportAw56(
+        "fight-line: never left where `target` (RESERVE, or the careful CARE_RESERVE) takes the same units at "
+        "the same health; one predicate for both",
+        INVARIANT_CASES, bad, seed);
+
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const answer = JudgeFight(fight);
+        FightReference const ref = ReferenceFight(fight);
+        bool const leave = answer.verdict == FightVerdict::Leave;
+        bad += leave && !(std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd));
+        bad += leave != ref.leave || std::fabs(answer.stayEnd - ref.stayEnd) > 1e-9 ||
+               std::fabs(answer.leaveEnd - ref.leaveEnd) > 1e-9 || answer.theirs != ref.theirs ||
+               answer.ours != ref.ours || answer.timerSeconds != ref.timer || answer.why != fight.why;
+        bad += fight.count == 0 && leave;
+    }
+    ReportAw56(
+        "fight-better: leave exactly when `target` would not take it and max(0, h - C) > max(0, h - S); no "
+        "unit, stay",
+        INVARIANT_CASES, bad, seed);
+
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput fight = RandomFightInput(generator, guid, 1);
+        std::uint32_t const flags = 1 + generator.Next() % 15;
+        fight.player = flags & 1;
+        fight.helped = flags & 2;
+        fight.instanced = flags & 4;
+        fight.fled = flags & 8;
+        FightScope const first = fight.player      ? FightScope::Player
+                                 : fight.helped    ? FightScope::Helped
+                                 : fight.instanced ? FightScope::Instance
+                                                   : FightScope::Fled;
+        FightAnswer const answer = JudgeFight(fight);
+        bad += answer.verdict != FightVerdict::Stay || answer.scope != first;
+        FightInput alone = fight;
+        alone.player = alone.helped = alone.instanced = alone.fled = false;
+        FightInput helped = alone;
+        helped.helped = true;
+        bad += JudgeFight(alone).verdict == FightVerdict::Stay && JudgeFight(helped).verdict == FightVerdict::Leave;
+    }
+    ReportAw56(
+        "fight-scope: a player, a helper, an instanced map or a flight taken give stay (no flight on an "
+        "instanced map); one more helper never turns stay into leave",
+        INVARIANT_CASES, bad, seed);
+
+    bad = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FightInput const fight = RandomFightInput(generator, guid);
+        FightAnswer const answer = JudgeFight(fight);
+        bad += !(answer == JudgeFight(ShuffledFight(fight, generator))) || !(answer == JudgeFight(fight));
+        bad += !std::is_sorted(answer.chasers.begin(), answer.chasers.begin() + answer.chaserCount) ||
+               answer.chaserCount != fight.count;
+        FightInput fled = fight;
+        fled.fled = true;
+        FightAnswer const held = JudgeFight(fled);
+        bad += held.verdict != FightVerdict::Stay || held.scope != FightScope::Fled;
+    }
+    ReportAw56("fight-order: the answer does not depend on the units' order, repeats itself, and is held after a take",
+               INVARIANT_CASES, bad, seed);
+}
+
+// A retreat's picture: the bot at 0 0 0, 1 to 4 chasers within 5 yd fighting it (their homes the fight's), 0 to 12
+// generated enemies around; a walkable test by a salted hash (three in four walkable), sometimes a smaller budget
+struct RetreatCase
+{
+    std::vector<Seen> units;
+    std::uint16_t leftOut = 0;
+    FightInput fight;
+    std::uint32_t salt = 0;
+    std::uint32_t testsMax = WALK_TESTS_MAX;
+};
+
+RetreatCase RandomRetreatCase(Generator& generator, std::uint64_t& guid)
+{
+    RetreatCase c;
+    c.fight = RandomFightInput(generator, guid, 1);
+    c.fight.count = std::min<std::uint8_t>(c.fight.count, 4);
+    for (std::uint8_t i = 0; i < c.fight.count; ++i)
+    {
+        FightUnit const& chaser = c.fight.units[i];
+        Seen unit = At(generator.Range(-5.0f, 5.0f), generator.Range(-5.0f, 5.0f), 0.0f, generator.Range(5.0f, 45.0f));
+        unit.guid = chaser.guid;
+        unit.side = Side::Enemy;
+        unit.type = UnitType::Creature;
+        unit.levelDiff = chaser.levelDiff;
+        unit.rank = chaser.rank;
+        unit.healthPct = chaser.healthPct;
+        unit.busy = Busy::Fighting;
+        unit.fightsGuid = BOT;
+        unit.fightsIndex = THE_BOT;
+        unit.homeX = chaser.homeX;
+        unit.homeY = chaser.homeY;
+        c.units.push_back(unit);
+    }
+    // The others stand up to 8 yd above or below the bot, so the way's second judgement at the ground's height counts
+    for (Seen unit : RandomEnemies(generator, guid))
+    {
+        unit.z = generator.Range(-8.0f, 8.0f);
+        unit.homeZ = unit.z;
+        c.units.push_back(unit);
+    }
+    c.leftOut = RandomLeftOut(generator);
+    c.salt = generator.Next();
+    c.testsMax = generator.Next() % 4 == 0 ? generator.Next() % WALK_TESTS_MAX : WALK_TESTS_MAX;
+    return c;
+}
+
+WalkAnswer RetreatWalk(std::uint32_t salt, std::size_t index, bool mayTest)
+{
+    if (!mayTest)
+        return WalkAnswer{};
+    std::uint32_t hash = salt ^ (static_cast<std::uint32_t>(index) * 2654435761u);
+    hash ^= hash >> 15;
+    hash *= 2246822519u;
+    hash ^= hash >> 13;
+    // The ground 6 yd below to 6 above the bot
+    float const ground = static_cast<float>(static_cast<int>((hash >> 8) % 13) - 6);
+    return WalkAnswer{hash % 4 ? Walk::Yes : Walk::No, true, ground};
+}
+
+RetreatGoal SearchRetreat(RetreatCase const& c)
+{
+    return RetreatGoalOf(
+        Pictured(c.units, c.leftOut), c.fight, 1000,
+        [&c](std::size_t index, Spot const&, bool mayTest) { return RetreatWalk(c.salt, index, mayTest); }, c.testsMax);
+}
+
+bool IsChaser(RetreatCase const& c, std::uint64_t guid)
+{
+    for (std::uint8_t j = 0; j < c.fight.count; ++j)
+        if (c.fight.units[j].guid == guid)
+            return true;
+    return false;
+}
+
+// §3.10 part 3 written out again over the candidates computed here: the usable ones (beyond every chaser's home, in
+// view of the whole picture, clear and with a clear way on the picture without the chasers) in Safer's order, then
+// the walkable test within the budget and the way judged again at the ground's height; `groundRefused` counts the
+// walkable candidates that second judgement turned down
+RetreatGoal ReferenceRetreat(RetreatCase const& c, int* groundRefused = nullptr)
+{
+    Picture const picture = Pictured(c.units, c.leftOut);
+    std::vector<Seen> others;
+    for (Seen const& unit : c.units)
+        if (!IsChaser(c, unit.guid))
+            others.push_back(unit);
+    Picture const without = Pictured(others, c.leftOut);
+    struct Usable
+    {
+        std::size_t index;
+        Spot spot;
+        PointAnswer answer;
+        float yards;
+    };
+    std::vector<Usable> usable;
+    std::size_t index = 0;
+    for (int k = 5; k <= 7; ++k)
+    {
+        float const yards = static_cast<float>(k) * 7.75f;
+        for (int j = 0; j < 6 * k; ++j, ++index)
+        {
+            double const angle = 6.283185307179586 * j / (6.0 * k);
+            Spot const spot{static_cast<float>(yards * std::cos(angle)), static_cast<float>(yards * std::sin(angle))};
+            bool ok = true;
+            for (std::uint8_t h = 0; h < c.fight.count; ++h)
+                ok = ok && PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, spot.x, spot.y) >= 35.0f;
+            PointAnswer const answer = JudgePoint(without, spot.x, spot.y);
+            ok = ok && answer.clear && JudgePoint(picture, spot.x, spot.y).inView;
+            Approach const way{0.0f, 0.0f, 0.0f, spot.x, spot.y, 0.0f};
+            for (Seen const& unit : others)
+                ok = ok && !JoinsOnApproach(unit, way);
+            if (ok)
+                usable.push_back(Usable{index, spot, answer, PlanarDistance(0.0f, 0.0f, spot.x, spot.y)});
+        }
+    }
+    std::sort(usable.begin(), usable.end(), [](Usable const& a, Usable const& b)
+              { return Safer(a.answer, a.yards, a.index, b.answer, b.yards, b.index); });
+    RetreatGoal goal;
+    goal.usable = static_cast<std::uint16_t>(usable.size());
+    for (Usable const& u : usable)
+    {
+        WalkAnswer const walk = RetreatWalk(c.salt, u.index, goal.tests < c.testsMax);
+        goal.tests += walk.tested;
+        if (walk.walk == Walk::Unknown)
+        {
+            goal.outOfTests = true;
+            break;
+        }
+        if (walk.walk == Walk::No)
+            continue;
+        Approach const ground{0.0f, 0.0f, 0.0f, u.spot.x, u.spot.y, walk.z};
+        bool wayClear = true;
+        for (Seen const& unit : others)
+            wayClear = wayClear && !JoinsOnApproach(unit, ground);
+        if (!wayClear)
+        {
+            if (groundRefused)
+                ++*groundRefused;
+            continue;
+        }
+        goal.found = true;
+        goal.index = static_cast<std::int16_t>(u.index);
+        goal.x = u.spot.x;
+        goal.y = u.spot.y;
+        goal.z = walk.z;
+        break;
+    }
+    return goal;
+}
+
+void TestAw56Point()
+{
+    constexpr std::uint32_t seed = SEED + 57;
+    Generator generator;
+    generator.state = seed;
+    std::uint64_t guid = 57000;
+    int bad = 0;
+    int found = 0;
+    int cornered = 0;
+    int groundRefused = 0;
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        RetreatCase c = RandomRetreatCase(generator, guid);
+        RetreatGoal const goal = SearchRetreat(c);
+        RetreatGoal const ref = ReferenceRetreat(c, &groundRefused);
+        bad += goal.found != ref.found || goal.usable != ref.usable || goal.tests != ref.tests ||
+               goal.outOfTests != ref.outOfTests;
+        bad += goal.found && (goal.index != ref.index || goal.x != ref.x || goal.y != ref.y || goal.z != ref.z);
+        bad += goal.takeMs != 1000 || goal.leashYards != RETREAT_LEASH_YARDS ||
+               goal.timerSeconds != FlightTimerSeconds(c.fight) || goal.boundMs != 2 * 1000 * goal.timerSeconds ||
+               goal.chaserCount != c.fight.count;
+        if (goal.found)
+        {
+            // The point itself: beyond every chaser's home, clear of every other unit, its way too, in view, walkable
+            ++found;
+            std::vector<Seen> others;
+            for (Seen const& unit : c.units)
+                if (!IsChaser(c, unit.guid))
+                    others.push_back(unit);
+            for (std::uint8_t h = 0; h < c.fight.count; ++h)
+                bad += PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, goal.x, goal.y) < 35.0f;
+            bad += !JudgePoint(Pictured(others, c.leftOut), goal.x, goal.y).clear ||
+                   !JudgePoint(Pictured(c.units, c.leftOut), goal.x, goal.y).inView ||
+                   RetreatWalk(c.salt, static_cast<std::size_t>(goal.index), true).walk != Walk::Yes;
+            Approach const way{0.0f, 0.0f, 0.0f, goal.x, goal.y, goal.z};
+            for (Seen const& unit : others)
+                bad += JoinsOnApproach(unit, way);
+        }
+        else
+            ++cornered;
+        // Neither the units' order nor the chasers' changes the point
+        Shuffle(c.units, generator);
+        c.fight = ShuffledFight(c.fight, generator);
+        RetreatGoal const again = SearchRetreat(c);
+        bad += again.found != goal.found || again.index != goal.index || again.chasers != goal.chasers;
+    }
+    std::printf("AW56 reading: point %d found, %d cornered, %d walkable candidates refused by the way at the ground\n",
+                found, cornered, groundRefused);
+    Check(found > 0 && cornered > 0 && groundRefused > 0,
+          "AW56 point: the draws find points, corner bots and refuse a way at the ground's height");
+    ReportAw56(
+        "retreat-point: a returned point is a candidate beyond the leash, clear, with a clear way, in view and "
+        "walkable, the first such in Safer's order within the budget; Cornered only when none; the units' "
+        "order changes nothing",
+        INVARIANT_CASES, bad, seed);
+}
+
+// Every flight ends within its bound by exactly one end, Cornered only at the take; the moments are false outside
+void TestAw56Flight()
+{
+    constexpr std::uint32_t seed = SEED + 58;
+    Generator generator;
+    generator.state = seed;
+    int bad = 0;
+    std::array<int, static_cast<std::size_t>(FlightEnd::Count)> ends{};
+    for (int i = 0; i < INVARIANT_CASES; ++i)
+    {
+        FlightFacts facts;
+        facts.takeMs = generator.Next();
+        facts.nowMs = facts.takeMs;
+        facts.boundMs = FlightBoundMs(LeashTimerSeconds(1 + static_cast<int>(generator.Next() % 83)));
+        facts.atTake = true;
+        facts.pointFound = generator.Next() % 8 != 0;
+        facts.walkStarted = generator.Next() % 20 != 0;
+        facts.fighting = static_cast<std::uint8_t>(1 + generator.Next() % 4);
+        facts.dead = generator.Next() % 100 == 0;
+        FlightEnd end = FlightStep(facts);
+        bad += (end == FlightEnd::Cornered) != (!facts.dead && (!facts.pointFound || !facts.walkStarted));
+        bad += end == FlightEnd::Died && !facts.dead;
+        facts.atTake = false;
+        int steps = 0;
+        while (end == FlightEnd::On && steps < 1000)
+        {
+            facts.nowMs += generator.Next() % 3000;
+            std::uint32_t const roll = generator.Next() % 20;
+            if (roll == 0)
+                facts.fighting = 0;
+            else if (roll == 1 && facts.fighting < 30)
+                ++facts.fighting;  // a creature joins: one more chaser, the same bound
+            facts.dead = generator.Next() % 200 == 0;
+            end = FlightStep(facts);
+            std::uint32_t const elapsed = facts.nowMs - facts.takeMs;
+            bad += end == FlightEnd::Cornered || (end == FlightEnd::On && elapsed >= facts.boundMs) ||
+                   (end == FlightEnd::Bound && elapsed < facts.boundMs) || (end == FlightEnd::Died && !facts.dead) ||
+                   (end == FlightEnd::Reset && (facts.fighting != 0 || facts.dead));
+            ++steps;
+        }
+        bad += end == FlightEnd::On;
+        ++ends[static_cast<std::size_t>(end) % ends.size()];
+        FleeFacts flee{false, generator.Next() % 2 == 0, generator.Next() % 2 == 0, generator.Next() % 2 == 0};
+        bad += !(MomentsOf(flee) == FleeMoments{});
+        flee.fleeing = true;
+        FleeMoments const moments = MomentsOf(flee);
+        bad += !moments.fleeing || moments.caught != flee.chaserInReach ||
+               moments.held != (flee.heldAura && !flee.atPoint);
+    }
+    std::printf("AW56 reading: flights ended reset %d, cornered %d, died %d, bound %d\n",
+                ends[static_cast<std::size_t>(FlightEnd::Reset)], ends[static_cast<std::size_t>(FlightEnd::Cornered)],
+                ends[static_cast<std::size_t>(FlightEnd::Died)], ends[static_cast<std::size_t>(FlightEnd::Bound)]);
+    ReportAw56(
+        "flight: every flight ends within FLIGHT_BOUND by one of Reset, Cornered, Died, Bound, Cornered only at "
+        "the take; the moments are false outside a flight",
+        INVARIANT_CASES, bad, seed);
+}
+
+// AW15's replay (§3.10 *The replay*), retreat.py's staged row with the take at 0 s, rule `paid`, health by `damage`,
+// line RESERVE: each bot's fights in time order, its worth from the earlier ones (Learned); retreat.py's estimates
+// (kill_k, trajectory, maybe_left) here only, and the real JudgeFight at each moment
+struct RetreatEnemy
+{
+    int diff = 0;
+    Rank rank = Rank::Normal;
+    int utype = 0;
+    double secs = 0.0;
+};
+
+struct RetreatRow
+{
+    long long bot = 0;
+    long long t = 0;
+    bool alive = false;
+    bool died = false;
+    double length = 0.0;
+    int level = 0;
+    int playerClass = 0;
+    double hp = 0.0;
+    bool helped = false;
+    double lowest = 0.0;
+    std::vector<RetreatEnemy> enemies;
+    double worth = 0.0;
+};
+
+// worth.py's unit() at full health, retreat.py's full(): what a creature's blows weigh
+double RetreatFull(RetreatEnemy const& enemy)
+{
+    return STRENGTH.rank[static_cast<std::size_t>(enemy.rank)] * std::pow(1.2, std::clamp(enemy.diff, -20, 20));
+}
+
+double RetreatMedian(std::vector<double> values)
+{
+    std::sort(values.begin(), values.end());
+    std::size_t const n = values.size();
+    return n % 2 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) / 2.0;
+}
+
+// retreat.py's trajectory and decide: the fight's moments (the open, each join, each fall of FIGHT_JUDGE_STEP) under
+// the health spread over the enemies' damage seconds and the kill order of K; the answer at the first moment the rule
+// leaves, else a stay
+FightAnswer RetreatDecide(RetreatRow const& row, double k)
+{
+    constexpr double DT = 0.25;
+    std::vector<RetreatEnemy> en = row.enemies;
+    std::stable_sort(en.begin(), en.end(),
+                     [](RetreatEnemy const& a, RetreatEnemy const& b) { return a.secs < b.secs; });
+    double const length = std::max(DT, row.length);
+    std::vector<double> u0;
+    double total = 0.0;
+    for (RetreatEnemy const& enemy : en)
+    {
+        u0.push_back(RetreatFull(enemy));
+        total += u0.back() * u0.back();
+    }
+    if (total > 0.0)
+        k = row.died ? std::max(k, 1.2 * length / total) : std::min(k, length / total);
+    std::vector<double> life;
+    for (double u : u0)
+        life.push_back(k * u * u);
+    std::vector<double> rem = life;
+    struct Step
+    {
+        double t;
+        double a;
+        std::vector<std::pair<std::size_t, double>> here;  // an enemy and its health share
+    };
+    std::vector<Step> steps;
+    double a = 0.0;
+    for (double t = 0.0; t < length + 1e-9; t += DT)
+    {
+        Step step{t, a, {}};
+        for (std::size_t i = 0; i < en.size(); ++i)
+            if (en[i].secs <= t + 1e-9 && rem[i] > 0.0)
+                step.here.emplace_back(i, life[i] > 0.0 ? std::max(0.0, rem[i]) / life[i] : 0.0);
+        if (!step.here.empty())
+        {
+            rem[step.here[0].first] -= DT;
+            double sum = 0.0;
+            for (auto const& [i, share] : step.here)
+                sum += RetreatFull(en[i]);
+            a += DT * sum;
+        }
+        steps.push_back(step);
+    }
+    double const h0 = row.hp / 100.0;
+    double const hEnd = row.died ? 0.0 : std::max(0.0, row.lowest) / 100.0;
+    double const aEnd = std::max(a, 1e-9);
+    double lastH = 0.0;
+    bool any = false;
+    std::size_t seen = 0;
+    for (Step const& step : steps)
+    {
+        double const h = h0 - (h0 - hEnd) * (step.a / aEnd);
+        std::size_t joined = 0;
+        for (RetreatEnemy const& enemy : en)
+            joined += enemy.secs <= step.t + 1e-9;
+        if (any && joined <= seen && lastH - h < FIGHT_JUDGE_STEP)
+            continue;
+        FightInput fight;
+        fight.why = !any ? FightWhy::Open : joined > seen ? FightWhy::Joined : FightWhy::Hurt;
+        any = true;
+        lastH = h;
+        seen = joined;
+        fight.healthPct = static_cast<float>(h * 100.0);
+        fight.worth = row.worth;
+        fight.playerClass = static_cast<std::uint8_t>(row.playerClass);
+        fight.level = static_cast<std::uint8_t>(row.level);
+        for (auto const& [i, share] : step.here)
+        {
+            if (fight.count >= FIGHT_UNITS_MAX)
+                break;
+            FightUnit& unit = fight.units[fight.count++];
+            unit.guid = i + 1;
+            unit.levelDiff = static_cast<std::int16_t>(en[i].diff);
+            unit.rank = en[i].rank;
+            unit.healthPct = static_cast<float>(share * 100.0);
+        }
+        FightAnswer const answer = JudgeFight(fight);
+        if (answer.verdict == FightVerdict::Leave)
+            return answer;
+    }
+    return FightAnswer{};
+}
+
+void TestAw56Replay(char const* file)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        Check(false, "AW56 replay: tests/data/aw-fights.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    std::array<char const*, 11> const names{"bot",        "t",           "outcome",   "length_s",   "level", "class",
+                                            "group_size", "scene_group", "lowest_hp", "enemy_list", "hp"};
+    std::array<std::size_t, 11> col{};
+    for (std::size_t k = 0; k < names.size(); ++k)
+    {
+        int const at = ColumnOf(head, names[k]);
+        if (at < 0)
+        {
+            Check(false, "AW56 replay: the fixture names the columns the replay reads");
+            return;
+        }
+        col[k] = static_cast<std::size_t>(at);
+    }
+    std::vector<RetreatRow> rows;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cells = Cells(line, '\t');
+        if (cells.size() != head.size())
+            continue;
+        RetreatRow row;
+        row.bot = std::atoll(cells[col[0]].c_str());
+        row.t = std::atoll(cells[col[1]].c_str());
+        row.alive = cells[col[2]] == "alive";
+        row.died = cells[col[2]] == "died";
+        row.length = std::atof(cells[col[3]].c_str());
+        row.level = std::atoi(cells[col[4]].c_str());
+        row.playerClass = std::atoi(cells[col[5]].c_str());
+        row.helped = std::atoi(cells[col[7]].c_str()) > 0 || std::atoi(cells[col[6]].c_str()) > 1;
+        row.lowest = std::atof(cells[col[8]].c_str());
+        row.hp = std::atof(cells[col[10]].c_str());
+        for (std::string const& cell : Cells(cells[col[9]], ';'))
+        {
+            std::vector<std::string> const field = Cells(cell, ':');
+            if (field.size() != 7)
+                continue;
+            RetreatEnemy enemy;
+            enemy.diff = std::atoi(field[0].c_str());
+            enemy.rank = static_cast<Rank>(std::clamp(std::atoi(field[1].c_str()), 0, 3));
+            enemy.utype = std::atoi(field[4].c_str());
+            enemy.secs = std::atof(field[6].c_str());
+            row.enemies.push_back(enemy);
+        }
+        rows.push_back(row);
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](RetreatRow const& a, RetreatRow const& b)
+                     { return a.bot != b.bot ? a.bot < b.bot : a.t < b.t; });
+
+    // kill_k: seconds a unit of strength 1 lasts, from won fights alone against one creature, by class and level band
+    using Band = std::pair<int, int>;
+    std::map<Band, std::vector<double>> byBand;
+    for (RetreatRow const& row : rows)
+        if (row.alive && row.enemies.size() == 1 && !row.helped && row.hp >= 90.0 && row.enemies[0].utype == 0 &&
+            row.length > 0.0)
+        {
+            double const u = RetreatFull(row.enemies[0]);
+            for (Band const& key : {Band{row.playerClass, row.level / 10}, Band{row.playerClass, -1}, Band{-1, -1}})
+                byBand[key].push_back(row.length / (u * u));
+        }
+    std::map<Band, double> ks;
+    for (auto const& [key, values] : byBand)
+        if (values.size() >= 20)
+            ks[key] = RetreatMedian(values);
+    auto kOf = [&ks](RetreatRow const& row)
+    {
+        for (Band const& key : {Band{row.playerClass, row.level / 10}, Band{row.playerClass, -1}})
+            if (auto const it = ks.find(key); it != ks.end())
+                return it->second;
+        return ks.at(Band{-1, -1});
+    };
+
+    // The worth before each fight, the fights in scope kept
+    std::vector<RetreatRow> keep;
+    Worth worth;
+    long long bot = -1;
+    for (RetreatRow const& row : rows)
+    {
+        if (row.bot != bot)
+        {
+            worth = Worth{};
+            bot = row.bot;
+        }
+        bool creatures = !row.enemies.empty();
+        std::uint32_t whole = 0;
+        for (RetreatEnemy const& enemy : row.enemies)
+        {
+            creatures = creatures && enemy.utype == 0;
+            whole += Strength(STRENGTH.rank[static_cast<std::size_t>(enemy.rank)], enemy.diff, 100.0f);
+        }
+        if ((row.alive || row.died) && creatures && !row.helped && (row.died || row.lowest >= 0.0))
+        {
+            keep.push_back(row);
+            keep.back().worth = WorthOf(worth);
+        }
+        FightLesson fight;
+        fight.closed = row.alive || row.died;
+        fight.died = row.died;
+        fight.startPct = static_cast<float>(row.hp);
+        fight.lowestPct = static_cast<float>(row.lowest);
+        fight.beside = row.helped;
+        fight.enemies = static_cast<std::uint8_t>(std::min<std::size_t>(255, row.enemies.size()));
+        fight.creaturesOnly = creatures;
+        fight.strength = whole;
+        worth = Learned(worth, fight);
+    }
+
+    int lost = 0;
+    int lostLeft = 0;
+    int wonLeft = 0;
+    double survived = 0.0;
+    constexpr double REFUSED = 7.0 / 156.0;  // AW16: walks MoveTo refused, fought on as recorded
+    for (RetreatRow const& row : keep)
+    {
+        lost += row.died;
+        survived += row.alive;
+        if (row.alive)
+        {
+            // maybe_left: a won fight whose lowest health less the whole fight's stay loss holds is never left
+            double sum = 0.0;
+            for (RetreatEnemy const& enemy : row.enemies)
+                sum += RetreatFull(enemy);
+            if (row.lowest / 100.0 - (sum / row.worth) * (sum / row.worth) >= RESERVE)
+                continue;
+        }
+        FightAnswer const answer = RetreatDecide(row, kOf(row));
+        if (answer.verdict != FightVerdict::Leave)
+            continue;
+        ++(row.alive ? wonLeft : lostLeft);
+        survived += (1.0 - REFUSED) * (answer.leaveEnd > 0.0) + REFUSED * row.alive - row.alive;
+    }
+    int const n = static_cast<int>(keep.size());
+    double const share = 100.0 * survived / std::max(1, n);
+    std::printf(
+        "AW56 replay: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, take 0: "
+        "9174 (222), 170, 495, 99.35)\n",
+        n, lost, lostLeft, wonLeft, share);
+    Check(n == 9174 && lost == 222 && lostLeft == 170 && wonLeft == 495 && std::fabs(share - 99.35) < 0.005,
+          "AW56 replay: the staged record's row equals AW15's (170 of 222 lost fights left, 495 of 8,952 won ones, "
+          "99.35 % survived)");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -10102,6 +10928,11 @@ int main(int argc, char** argv)
     TestAw55RiseLine();
     TestAw55Row();
     TestAw55Care();
+    TestAw56Named();
+    TestAw56Fight();
+    TestAw56Point();
+    TestAw56Flight();
+    TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
