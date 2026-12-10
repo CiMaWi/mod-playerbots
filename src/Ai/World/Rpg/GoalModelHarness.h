@@ -317,6 +317,133 @@ inline void Broke(std::vector<Check>& checks)
     }
 }
 
+// LT1a (the user's rules, 2026-12-10): below level 10 a bot is in its first zone. It quests and does not farm: broke,
+// with an unfunded need, a kill circuit, a herb node of its skill and a grind spot beside its quest route, at 1 and 5
+// it takes the route, is offered no money option, the circuit and the spot are dropped `first_zone` and the herb node
+// stays; at 12 the same bot farms for money as before. It moves only home: a human at 3 gets no far option to
+// Stormwind, Teldrassil or Westfall, and standing in Stormwind one to Elwynn; at 12 Westfall and Stormwind stay
+// candidates, Teldrassil and Dun Morogh do not, and a night elf of 12 may go to Teldrassil
+inline void FirstZone(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t STORMWIND = 1519;
+    constexpr std::uint32_t TELDRASSIL = 141;
+    constexpr std::uint32_t DUN_MOROGH = 1;
+    constexpr std::uint8_t NIGHT_ELF = 4;
+    constexpr std::uint8_t GNOME = 7;
+    constexpr std::uint8_t TROLL = 8;
+    constexpr std::uint32_t KILLS = Gather::CREATURE_STOP | 80013u;
+    constexpr std::uint32_t HERB_NODE = 82;
+    constexpr std::uint32_t GRIND_SPOT = 13;
+    auto const dropped = [](Ranked const& ranked, GoalKind kind, std::uint32_t target)
+    {
+        return std::any_of(ranked.dropped.begin(), ranked.dropped.end(), [kind, target](Dropped const& drop)
+                           { return drop.kind == kind && drop.target == target && drop.reason == FIRST_ZONE_REASON; });
+    };
+    auto const farOf = [](Ranked const& ranked) -> Option const*
+    {
+        auto const it = std::find_if(ranked.options.begin(), ranked.options.end(),
+                                     [](Option const& one) { return IsRoute(one) && one.target != 0; });
+        return it == ranked.options.end() ? nullptr : &*it;
+    };
+
+    bool quests = true;
+    bool farms = false;
+    std::string text;
+    for (std::uint8_t const level : {1, 5, 12})
+    {
+        Snapshot bot = Bot(level, 0);
+        bot.skills = {{HERBALISM, 75, 75}};  // no skill points: the node is worth its herbs
+        Situation situation = Base(level);
+        situation.shortfallCopper = 40;
+        situation.shortKind = "Food";
+        RoutePlan const nearRoute = NearRoute(bot, situation, 100.0f * level, 50.0f, 15.0f);
+        situation.route = &nearRoute;
+        GatherNode kills;
+        kills.id = KILLS;
+        kills.place = {EASTERN, -9420.0f, 60.0f, 0.0f};
+        kills.gatherMinutes = 10.0f;
+        kills.copperWorth = 5000.0f;
+        kills.xpWorth = 20.0f * level;
+        kills.stops = {KILLS, KILLS + 1};
+        kills.fightMinutes = 4.0f;
+        GatherNode herb;
+        herb.id = HERB_NODE;
+        herb.skill = HERBALISM;
+        herb.required = 25;
+        herb.walkMinutes = 0.5f;
+        herb.copperWorth = 2.0f;  // offered, worth less than the route
+        situation.nodes = {kills, herb};
+        situation.spots = {Spot(GRIND_SPOT, 75.0f, 10.0f, level, level + 1u)};
+        Ranked const ranked = Rank(bot, situation);
+        text += "level " + std::to_string(level) + ": " + Summary(ranked) + " | ";
+        Need const& need = ranked.need;
+        if (FarTaste::InFirstZone(level))
+            quests = quests && Top(ranked) && IsRoute(*Top(ranked)) && Top(ranked)->target == 0 &&
+                     !Has(ranked, GoalKind::Money) && !Has(ranked, GoalKind::Grind) &&
+                     !Find(ranked, GoalKind::Gather, KILLS) && dropped(ranked, GoalKind::Gather, KILLS) &&
+                     dropped(ranked, GoalKind::Grind, GRIND_SPOT) && Find(ranked, GoalKind::Gather, HERB_NODE) &&
+                     !need.shortOfReserve &&
+                     std::abs(need.factor - need.exchange * NeedShare(need.reserve, need.reserve, need.flush)) <=
+                         1e-4f * need.exchange;
+        else
+            farms = Has(ranked, GoalKind::Money) && need.shortOfReserve && !dropped(ranked, GoalKind::Gather, KILLS);
+    }
+    Add(checks,
+        "first zone (LT1a): a broke bot at 1 and 5 takes its quest route, no money option, its kill circuit and grind "
+        "spot dropped first_zone, its herb node kept, a copper at the reserve's weight; at 12 it farms for money",
+        quests && farms, text);
+
+    auto const farTo = [](Snapshot const& bot, std::uint32_t node, std::uint32_t zone, float perMinute)
+    {
+        RoutePlan plan = SampleRoute(bot, 900.0f);
+        plan.orders.front().node = node;
+        plan.move.zone = zone;
+        plan.move.contentMinutes = 60.0f;
+        plan.move.countedTrip = 10.0f;
+        plan.move.perMinute = perMinute;
+        return plan;
+    };
+    Snapshot young = Bot(3, FLUSH);
+    Situation home = Base(3);
+    RoutePlan homeRoute = NearRoute(young, home, 300.0f, 50.0f, 15.0f);
+    homeRoute.farRoutes = {farTo(young, 9201, STORMWIND, 900.0f), farTo(young, 9202, TELDRASSIL, 800.0f),
+                           farTo(young, 9203, WESTFALL, 700.0f)};
+    home.route = &homeRoute;
+    Ranked const stays = Rank(young, home);
+    Snapshot displaced = young;
+    displaced.zone = STORMWIND;
+    Situation away = Base(3);
+    RoutePlan awayRoute = NearRoute(displaced, away, 300.0f, 50.0f, 15.0f);
+    awayRoute.farRoutes = {farTo(displaced, 9202, TELDRASSIL, 800.0f), farTo(displaced, 9204, ELWYNN, 500.0f)};
+    away.route = &awayRoute;
+    Ranked const returns = Rank(displaced, away);
+    Add(checks,
+        "first zone (LT1a): a human at 3 gets no far option to Stormwind, Teldrassil or Westfall; standing in "
+        "Stormwind it gets the one home to Elwynn",
+        !farOf(stays) && farOf(returns) && farOf(returns)->target == 9204, Summary(stays) + " | " + Summary(returns));
+
+    Snapshot const grown = Bot(12, FLUSH);
+    RoutePlan wide;
+    wide.farRoutes = {farTo(grown, 9202, TELDRASSIL, 900.0f), farTo(grown, 9205, DUN_MOROGH, 850.0f),
+                      farTo(grown, 9201, STORMWIND, 800.0f), farTo(grown, 9203, WESTFALL, 700.0f)};
+    RoutePlan noCapital;
+    noCapital.farRoutes = {wide.farRoutes[0], wide.farRoutes[1], wide.farRoutes[3]};
+    auto const nodeOf = [](RoutePlan const* plan) { return plan ? plan->orders.front().node : 0u; };
+    std::uint32_t const human = nodeOf(BestFarRoute(wide, HUMAN, 12));
+    std::uint32_t const humanNoCapital = nodeOf(BestFarRoute(noCapital, HUMAN, 12));
+    std::uint32_t const nightElf = nodeOf(BestFarRoute(wide, NIGHT_ELF, 12));
+    bool const table = FarTaste::FarDestination(ELWYNN, HUMAN, 3) && !FarTaste::FarDestination(STORMWIND, HUMAN, 3) &&
+                       !FarTaste::FarDestination(WESTFALL, HUMAN, 9) && FarTaste::FarDestination(WESTFALL, HUMAN, 10) &&
+                       FarTaste::FarDestination(DUN_MOROGH, GNOME, 3) && FarTaste::FarDestination(14, TROLL, 60) &&
+                       !FarTaste::FarDestination(215, HUMAN, 60) && FarTaste::FarDestination(ELWYNN, HUMAN, 55);
+    Add(checks,
+        "first zone (LT1a): at 12 a human may move to Stormwind or Westfall, never to Teldrassil or Dun Morogh; a "
+        "night elf may go home to Teldrassil; the start zone table",
+        human == 9201 && humanNoCapital == 9203 && nightElf == 9202 && table,
+        std::to_string(human) + " " + std::to_string(humanNoCapital) + " " + std::to_string(nightElf) + " table " +
+            std::to_string(table));
+}
+
 inline void Errands(std::vector<Check>& checks)
 {
     Snapshot bot = Bot(10, FLUSH);
@@ -2776,6 +2903,7 @@ inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
     Broke(checks);
+    FirstZone(checks);
     Errands(checks);
     Careful(checks);
     MidTrip(checks);

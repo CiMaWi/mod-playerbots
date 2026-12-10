@@ -483,11 +483,15 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
 
 // WQ17b: the take of a quest as a need at its givers (on that map, any map when none): one credit worth the take's
 // share. None for a quest without a giver there (one only an item starts) or whose givers are hostile to the side or
-// spawned outside the default phase. Not asked whether the bot may take it (TakeNeeds is)
+// spawned outside the default phase. Not asked whether the bot may take it (TakeNeeds is). LT1a2: `onlyZone` (0: any)
+// bounds the givers to that zone (FarTaste::TakeZone): a giver whose template the quest also names at a place outside
+// it gives nothing, so any node the route picks for the take lies inside (as SafeVisits)
 inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& quest, std::uint8_t team,
-                                    Pricing const& pricing, std::optional<std::uint32_t> mapId = std::nullopt)
+                                    Pricing const& pricing, std::optional<std::uint32_t> mapId = std::nullopt,
+                                    std::uint32_t onlyZone = 0)
 {
     Need need{quest.id, TAKE, NeedKind::Take, {}, 1, SharesOf(quest, pricing, index).take, TAKE_SECONDS, {}};
+    std::vector<std::uint32_t> outside;  // LT1a2: the templates the quest names at a usable giver outside `onlyZone`
     for (std::uint32_t const at : quest.givers)
     {
         if (at >= index.places.size())
@@ -495,8 +499,15 @@ inline std::optional<Need> TakeNeed(QuestIndex const& index, QuestRecord const& 
         QuestPlace const& place = index.places[at];
         if ((mapId && place.mapId != *mapId) || !EnderUsable(place, team))
             continue;
-        Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry, 1.0f);
+        if (onlyZone && place.zoneId != onlyZone)
+            outside.push_back(place.entry);
+        else
+            Detail::AddSource(need.sources, place.isObject ? FieldKind::Object : FieldKind::Creature, place.entry,
+                              1.0f);
     }
+    if (!outside.empty())
+        std::erase_if(need.sources, [&outside](NeedSource const& source)
+                      { return std::find(outside.begin(), outside.end(), source.entry) != outside.end(); });
     if (need.sources.empty())
         return std::nullopt;
     return need;
@@ -518,7 +529,8 @@ inline std::vector<std::uint32_t> TakeCandidates(QuestIndex const& index, std::u
 
 // WQ17b: every candidate quest the take rules allow the bot (Take::May with the game's answer, WQ41; no elite or group
 // quest: WQ.43 point 3) as a need at its givers on the map (on every map when none: questing-3 QT2, the far lane). A
-// separate list from the log's Needs; a caller ranking both concatenates them
+// separate list from the log's Needs; a caller ranking both concatenates them. LT1a2: a bot in its first zone takes
+// only at givers in its race's start zone (FarTaste::TakeZone), a class quest anywhere; held quests' needs are Needs'
 inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& facts,
                                    std::optional<std::uint32_t> mapId, std::span<std::uint32_t const> candidates,
                                    Pricing const& pricing)
@@ -526,6 +538,7 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
     Take::Facts bot = facts;
     bot.eliteGroup = false;
     std::uint8_t const team = SideOfRace(facts.race);
+    std::uint32_t const takeZone = FarTaste::TakeZone(facts.race, facts.level);
     std::vector<std::uint32_t> ids(candidates.begin(), candidates.end());
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
@@ -535,7 +548,7 @@ inline std::vector<Need> TakeNeeds(QuestIndex const& index, Take::Facts const& f
         QuestRecord const* quest = index.Find(id);
         if (!quest || Take::May(*quest, bot))
             continue;
-        if (std::optional<Need> need = TakeNeed(index, *quest, team, pricing, mapId))
+        if (std::optional<Need> need = TakeNeed(index, *quest, team, pricing, mapId, quest->classMask ? 0 : takeZone))
             needs.push_back(std::move(*need));
     }
     return needs;

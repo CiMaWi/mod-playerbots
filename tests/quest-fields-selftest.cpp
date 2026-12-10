@@ -13,9 +13,11 @@
 //     tests/quest-fields-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -903,7 +905,9 @@ void GeneratedSteps(std::uint32_t seed)
     Invariant sums{"the shares of every quest sum to its worth (take, credits, hand-in)"};
     Invariant handIn{"a ready quest's hand-in is worth more than one of its credits was"};
     Invariant takeLog{"a quest in the log gives no take"};
-    Invariant takeRule{"a quest Take::May refuses gives no need, one it allows with a giver on the map exactly one"};
+    Invariant takeRule{
+        "a quest Take::May refuses gives no need, one it allows with a giver on the map it takes at (LT1a2) exactly "
+        "one"};
     std::size_t takeCount = 0;
     std::size_t refusedCount = 0;
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
@@ -992,7 +996,10 @@ void GeneratedSteps(std::uint32_t seed)
             for (std::uint32_t const at : quest.givers)
             {
                 QuestPlace const& place = w.index.places[at];
-                giver = giver || (place.mapId == w.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)));
+                // LT1a2: below 10 only a giver in the race's start zone, a class quest's anywhere (the generated
+                // places have no zone: none counts then)
+                giver = giver || (place.mapId == w.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)) &&
+                                  FarTaste::TakesIn(place.zoneId, facts.race, facts.level, quest.classMask != 0));
             }
             std::optional<Take::Reason> const why = Take::May(quest, strict);
             refusedCount += why ? 1 : 0;
@@ -1404,6 +1411,105 @@ void ZoneContent()
           "zone content: a giver hostile to the other side counts for this one");
 }
 
+// LT1a2 (the user, 2026-12-10): below 10 a bot takes quests only at givers in its race's start zone. Givers in Elwynn
+// Forest (12) and Stormwind City (1519): at 1 and 9 a human's takes are Elwynn's and the class quest's in Stormwind; a
+// held quest's hand-in in Stormwind stays; a giver template the quest also names in Stormwind gives nothing; at 10
+// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn
+void FirstZoneTakes()
+{
+    constexpr std::uint32_t ELWYNN = 12;
+    constexpr std::uint32_t STORMWIND = 1519;
+    constexpr std::uint32_t HOME_GIVER = 760;
+    constexpr std::uint32_t CITY_GIVER = 761;
+    constexpr std::uint32_t TRAINER = 762;
+    constexpr std::uint32_t CITY_ENDER = 763;
+    constexpr std::uint32_t BOTH_GIVER = 764;
+    constexpr std::uint32_t WARRIOR = 1;
+    auto const place = [](std::uint32_t entry, std::uint32_t zone, float x)
+    {
+        QuestPlace at;
+        at.mapId = MAP_A;
+        at.x = x;
+        at.y = Mid(0);
+        at.entry = entry;
+        at.zoneId = zone;
+        return at;
+    };
+    auto const build = [&](std::uint8_t level)
+    {
+        auto const quest = [level](std::uint32_t id, std::vector<std::uint32_t> givers)
+        {
+            QuestRecord record = MakeQuest(id, static_cast<std::uint32_t>(Take::LevelXp(level)), {});
+            record.level = level;
+            record.givers = std::move(givers);
+            return record;
+        };
+        QuestRecord classQuest = quest(122, {2});
+        classQuest.classMask = 1u << (WARRIOR - 1);
+        QuestRecord held = quest(123, {0});
+        held.enders = {3};
+        QuestIndex index =
+            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5})}, SourceGather{});
+        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)), place(CITY_GIVER, STORMWIND, Mid(9)),
+                        place(TRAINER, STORMWIND, Mid(9)), place(CITY_ENDER, STORMWIND, Mid(9)),
+                        place(BOTH_GIVER, ELWYNN, Mid(1)), place(BOTH_GIVER, STORMWIND, Mid(9))};
+        return index;
+    };
+    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124};
+    std::array<std::uint32_t, 1> const inLog = {123};
+    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124};
+    auto const takes = [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds)
+    {
+        QuestIndex const index = build(level);
+        Take::Facts facts;
+        facts.race = HUMAN;
+        facts.level = level;
+        if (holds)
+            facts.inLog = inLog;
+        facts.takeable = takeable;
+        std::string ids;
+        for (Need const& need : TakeNeeds(index, facts, mapId, candidates, Pricing{}))
+            ids += std::to_string(need.quest) + ":" + std::to_string(need.sources.size()) + ":" +
+                   std::to_string(need.sources.empty() ? 0u : need.sources[0].entry) + " ";
+        return ids;
+    };
+    std::string const one = takes(1, MAP_A, true);
+    std::string const nine = takes(9, MAP_A, true);
+    std::string const ten = takes(10, MAP_A, true);
+    std::string const home = "120:1:760 122:1:762 ";
+    Check(one == home && nine == home,
+          "first zone takes (LT1a2): at 1 and 9 a human takes only at its Elwynn giver and the class quest's in "
+          "Stormwind; a giver it shares with Stormwind none (" +
+              one + "| " + nine + ")");
+    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 ",
+          "first zone takes (LT1a2): at 10 every take counts (" + ten + ")");
+
+    QuestIndex const nineIndex = build(9);
+    std::vector<QuestSlot> const log = {{123, QuestPlan::SLOT_COMPLETE, {}}};
+    std::vector<Need> const handIn = Needs(nineIndex, log, 0, Pricing{}, ALONE);
+    Check(handIn.size() == 1 && handIn[0].kind == NeedKind::HandIn && handIn[0].sources.size() == 1 &&
+              handIn[0].sources[0].entry == CITY_ENDER,
+          "first zone takes (LT1a2): a held quest's hand-in at its ender in Stormwind stays at 9");
+
+    std::string const near = takes(3, MAP_A, false);
+    std::string const far = takes(3, std::nullopt, false);
+    Check(near == home && far == home,
+          "first zone takes (LT1a2): a human at 3 in Stormwind with nothing held takes, on its map or on every map, "
+          "only in Elwynn and the class quest (" +
+              near + "| " + far + ")");
+
+    using FarTaste::TakesIn;
+    bool const table = FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 &&
+                       FarTaste::StartZoneOf(0) == 0 && TakesIn(ELWYNN, HUMAN, 1, false) &&
+                       !TakesIn(STORMWIND, HUMAN, 9, false) && TakesIn(STORMWIND, HUMAN, 9, true) &&
+                       TakesIn(STORMWIND, HUMAN, 10, false) && TakesIn(STORMWIND, HUMAN, 0, false) &&
+                       TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
+                       TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false);
+    Check(table,
+          "first zone takes (LT1a2): the start zone table, class quests, level 0 and a race without a start "
+          "zone unbound, an unknown giver zone outside");
+}
+
 // Questing-3 QT45 (PLAN 3.2 points 10 and 11, QT.36): a move's worth per minute is the far route's rate times
 // T / (T + trip), T the minutes the zone's content lasts at it up to 4 hours; curiosity counts the trip between in
 // full and by half, an unseen zone up to 30 % more for a curious bot; an explorer counts no trip and a zone up to 30 %
@@ -1617,6 +1723,7 @@ int main(int argc, char** argv)
     TasteOfZone();
     TasteInPrices();
     ZoneContent();
+    FirstZoneTakes();
     MoveRules();
     RaceBiasRules();
     std::printf("%d passed, %d failed\n", passed, failed);

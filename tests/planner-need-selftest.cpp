@@ -371,7 +371,11 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
         {
             ++brokeCases;
             Ranked const brokeRanked = Plan(broke, brokeNeeds);
-            if (!GoalHarness::TopIs(brokeRanked, GoalKind::Money, SPOT_GOLD, "gold_short"))
+            // LT1a: in its first zone a broke bot farms no money, its quests pay
+            bool const earns = FarTaste::InFirstZone(broke.level)
+                                   ? !GoalHarness::Has(brokeRanked, GoalKind::Money)
+                                   : GoalHarness::TopIs(brokeRanked, GoalKind::Money, SPOT_GOLD, "gold_short");
+            if (!earns)
                 fail(0, "broke: " + Dump(broke, brokeNeeds, brokeRanked));
         }
 
@@ -385,7 +389,8 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
     }
     std::cout << "  reached: I1 " << reached[0] << " (broke with a shortfall " << brokeCases << "), I2 " << reached[1]
               << ", I3 " << reached[2] << ", I4 " << reached[3] << "\n";
-    Check(violations[0] == 0 && brokeCases > 0, "I1 the gold's worth is monotone; a broke short bot earns first");
+    Check(violations[0] == 0 && brokeCases > 0,
+          "I1 the gold's worth is monotone; a broke short bot earns first (below 10: no money goal)");
     Check(violations[1] == 0 && reached[1] > 0, "I2 no shortfall, no gold_short");
     Check(violations[2] == 0 && reached[2] > 0, "I3 a sick bot rests first and nothing fights");
     Check(violations[3] == 0, "I4 reasons, finite values, a deterministic ranking");
