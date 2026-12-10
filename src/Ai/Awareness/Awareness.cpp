@@ -2500,6 +2500,7 @@ bool TakeFlight(PlayerbotAI* botAI)
         return AwarenessRules::WalkAnswer{ok ? AwarenessRules::Walk::Yes : AwarenessRules::Walk::No, true, ground};
     };
     store->flight = AwarenessRules::RetreatGoalOf(picture, input, getMSTime(), walkable);
+    AwarenessRules::TrailFallback(store->flight, store->trail, bot->GetMapId(), input, walkable);
     AwarenessRules::RetreatGoal const& goal = store->flight;
     store->fleeing = true;
     store->fled = true;
@@ -2546,6 +2547,16 @@ bool TakeFlight(PlayerbotAI* botAI)
     if (pmo)
         pmo->finish();
     return true;
+}
+
+void KeepTrail(PlayerbotAI* botAI)
+{
+    Store* store = botAI ? botAI->awareness.get() : nullptr;
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!store || !bot || store->fleeing || !bot->IsInWorld() || !bot->IsAlive() || bot->IsInFlight() ||
+        bot->GetTransport())
+        return;
+    AwarenessRules::KeepOnTrail(store->trail, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), getMSTime());
 }
 
 void OnFlightTick(PlayerbotAI* botAI)
