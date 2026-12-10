@@ -1302,7 +1302,11 @@ void PlayerbotAI::HandleTeleportAck()
         // PA17d: a near teleport during a trip says where from and where to (the bot still stands where it was)
         // A landing beyond a direct walk from the walk's last order ends the leg as a replan, with no order from where
         // it lands (pathing PA115e; NewRpgTravelAction::MoveFarTo reads it)
-        if (HeldTrip* trip = botTravel->Trip())
+        // PA186: only a living bot's trip answers a near teleport. A dead bot or a ghost is moved by the core's repop
+        // or by awareness' dead rule (honesty rows `repop_graveyard`, `spirit_healer_fallback`), never by the trip's
+        // follower (it yields at once, NewRpgTravelAction::Execute); a trip row for it would name the walk for a
+        // jump it did not make, and the trip ends at the revive (`abort:death`)
+        if (HeldTrip* trip = bot->IsAlive() ? botTravel->Trip() : nullptr)
             if (LogNearTeleport(bot, *trip) > TravelRoute::DIRECT_YARDS)
                 trip->walkRefused = TravelLegs::FailReason::Moved;
 
