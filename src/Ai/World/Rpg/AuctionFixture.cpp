@@ -373,7 +373,7 @@ bool RecordKey(std::string const& key, AuctionIndex::Evidence const& evidence, d
     else if (key == "p12" || key == "p24" || key == "p48")
     {
         double const hours = key == "p12" ? 12.0 : key == "p24" ? 24.0 : 48.0;
-        value = 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, hours, config);
+        value = 1000.0 * AuctionRules::SaleChance(evidence.item, hours, config);
         tolerance = 1.0;
     }
     else
@@ -397,16 +397,15 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
     AuctionConfig const& config = sPlayerbotAIConfig.Auction;
 
     std::ostringstream have;
-    have << "offers " << entry.offers.auctions << " sales " << entry.typical.sample << " expiries "
-         << entry.typical.expiries << " unit " << entry.typical.unitPrice << " basis "
-         << AuctionIndex::BasisWord(entry.typical.basis) << " bid " << bid << " bidder " << bidder << " (seq "
-         << snapshot->sequence << ", since start " << snapshot->sales << " sales " << snapshot->expiries << " expiries "
-         << snapshot->cancels << " cancels)" << std::fixed << std::setprecision(3) << "; records item "
-         << evidence.item.sales << " sales " << evidence.item.hours << " hours, kind " << evidence.kind.sales
-         << " sales " << evidence.kind.hours << " hours; p12 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 12.0, config) << " p24 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config) << " p48 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 48.0, config);
+    have << "offers " << entry.offers.auctions << " sales " << entry.typical.sample << " unit "
+         << entry.typical.unitPrice << " basis " << AuctionIndex::BasisWord(entry.typical.basis) << " bid " << bid
+         << " bidder " << bidder << " (seq " << snapshot->sequence << ", since start " << snapshot->sales << " sales "
+         << snapshot->expiries << " expiries " << snapshot->cancels << " cancels)" << std::fixed << std::setprecision(3)
+         << "; records item " << evidence.item.sales << " sales " << evidence.item.hours << " hours, kind "
+         << evidence.kind.sales << " sales " << evidence.kind.hours << " hours; p12 "
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config) << " p24 "
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config) << " p48 "
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config);
     std::string differs;
     for (size_t i = 0; i + 1 < words.size(); i += 2)
     {
@@ -432,10 +431,10 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
             got = std::to_string(entry.offers.auctions);
         else if (key == "sales")
             got = std::to_string(entry.typical.sample);
-        else if (key == "expiries")
-            got = std::to_string(entry.typical.expiries);
         else if (key == "unit")
             got = std::to_string(entry.typical.unitPrice);
+        else if (key == "recent")
+            got = std::to_string(entry.recent.unitPrice);
         else if (key == "basis")
             got = std::string(AuctionIndex::BasisWord(entry.typical.basis));
         else if (key == "bid")
@@ -445,7 +444,7 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
         else
             return Fail(handler, scene,
                         "no key '" + key +
-                            "' (offers, sales, expiries, unit, basis, bid, bidder, itemsales, itemhours, "
+                            "' (offers, sales, unit, recent, basis, bid, bidder, itemsales, itemhours, "
                             "kindsales, kindhours, p12, p24, p48)");
         if (got != want)
             differs += (differs.empty() ? "" : "; ") + key + " " + got + " not " + want;
@@ -595,7 +594,8 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (!bot || !bot->IsInWorld() || !GET_PLAYERBOT_AI(bot))
         return Fail(handler, scene,
                     "no bot online by that name; usage: playerbots auction fixture post|bid|buyout|"
-                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|forget|reserve "
+                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|aged|forget|"
+                    "reserve "
                     "<bot> <item> ..");
     scene.bot = bot;
     if (!sObjectMgr->GetItemTemplate(scene.item))
@@ -628,6 +628,16 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return Ok(handler, scene,
                   std::to_string(moved) + " offers taken " + words[0] + " s earlier, published; standing time " +
                       std::to_string(sPlayerbotAIConfig.Auction.StandingSeconds) + " s");
+    }
+    if (scene.verb == "aged")
+    {
+        long long const seconds = words.empty() ? 0 : std::strtoll(words[0].c_str(), nullptr, 10);
+        if (seconds <= 0)
+            return Fail(handler, scene, "no seconds; usage: aged <bot> <item> <seconds>");
+        std::size_t const moved = AuctionIndex::AgeSales(scene.item, static_cast<std::int64_t>(seconds));
+        if (!moved)
+            return Fail(handler, scene, "the item has no sale");
+        return Ok(handler, scene, std::to_string(moved) + " sales taken " + words[0] + " s earlier, published");
     }
     if (scene.verb == "forget")
     {

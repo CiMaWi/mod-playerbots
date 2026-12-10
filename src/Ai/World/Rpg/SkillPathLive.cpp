@@ -12,9 +12,12 @@
 
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "AuctionSeller.h"
+#include "AuctionVisit.h"
 #include "BotProfessionMgr.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "GatherLive.h"
 #include "GoalInterface.h"
 #include "ItemDemand.h"
@@ -284,6 +287,22 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
     }
     return uses;
 }
+
+// The bot's own listings and unsold steps its crafts for sale read (AH11g): its seller memory copied under the lock on
+// the bot's thread, so the goals job reads no shared state
+SkillPath::OwnSales OwnSalesOf(Player const* bot)
+{
+    SkillPath::OwnSales own;
+    own.drawId = AuctionSeller::DrawIdOf(bot);
+    AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+    for (AuctionMemory::Listing const& listing : memory.listings)
+        own.standing.push_back(listing.entry);
+    for (AuctionMemory::ItemMemory const& item : memory.items)
+        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId, sPlayerbotAIConfig.Auction.Imperfect).all)
+            own.unsold[item.entry] = steps;
+    return own;
+}
 }  // namespace
 
 SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
@@ -295,6 +314,7 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
     inputs.uses = UpgradeUsesOf(botAI);
+    inputs.own = OwnSalesOf(botAI->GetBot());
     return inputs;
 }
 
@@ -302,6 +322,43 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
 {
     GoalApply::BotGoals const* goals = botAI ? botAI->planner.goals.get() : nullptr;
     return goals ? goals->path.get() : nullptr;
+}
+
+std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
+{
+    if (SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr)
+        return material->copperEach;
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? proto->SellPrice : 0;
+}
+
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(spell) : nullptr;
+    if (!recipe || !recipe->product)
+        return;
+    SkillPath::Path const* path = KeptPath(botAI);
+    SkillPath::Craft const* craft = nullptr;
+    if (path)
+        for (SkillPath::Craft const& queued : path->queue)
+            if (queued.spell == spell && !queued.source)
+            {
+                craft = &queued;
+                break;
+            }
+    bool const forSale = craft && craft->forSale && craft->copperEach;
+    uint64 copperEach = forSale ? craft->copperEach : 0;
+    if (!forSale)
+    {
+        uint64 perCast = 0;
+        for (Recipes::ItemCount const& reagent : recipe->reagents)
+            perCast += uint64(reagent.count) * MaterialCopperEach(path, reagent.item);
+        uint32 const products = std::max<uint32>(recipe->productCount, 1);
+        copperEach = (perCast + products - 1) / products;
+    }
+    if (copperEach)
+        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
 }
 
 std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, UpkeepIndex const& upkeep,
@@ -341,7 +398,8 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      SkillPath::Fault::None,
                                      ToolSources(),
                                      std::move(market),
-                                     data.gatherRates};
+                                     data.gatherRates,
+                                     inputs.own};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));
