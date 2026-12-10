@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 // The plain result of the skill path (professions plan WR10, PLAN 3.8): the stretches a bot weighed for its
@@ -148,8 +149,9 @@ struct Craft
     std::uint32_t spell{0};
     std::uint32_t casts{0};
     bool forSkill{false};
-    std::uint32_t source{0};  // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
-    bool forSale{false};      // auction house WA7b: products the bot sells, from what nothing else claims
+    std::uint32_t source{0};      // a prospect or mill cast's item (spell: the processing spell); 0 = a recipe
+    bool forSale{false};          // auction house WA7b: products the bot sells, from what nothing else claims
+    std::uint64_t copperEach{0};  // a sale's materials' cost per product unit, the made lot's (AH11g); 0 otherwise
 };
 
 // The second main profession when it is due (WR11, PLAN 3.2, 3.3): the person's craft once a stretch of it from its
@@ -251,11 +253,21 @@ struct UseWant
 
 // What the bot's thread copies into a goals job for the path besides the snapshot (WR11): item use's answer is a
 // map-thread cache, so the worker never reads it
+// The bot's own listings a path's crafts for sale read (auction house AH11g): the seller's memory as the bot's thread
+// copied it
+struct OwnSales
+{
+    std::uint64_t drawId{0};                        // the bot's draws (its guid's counter)
+    std::vector<std::uint32_t> standing;            // the items of its listings standing
+    std::map<std::uint32_t, std::uint32_t> unsold;  // per item the unsold steps it still counts (StepsOf's all)
+};
+
 struct PathInputs
 {
     std::vector<ConsumableWant> consumables;
     std::vector<UseWant> uses;
     bool anyStretch{false};  // a test's constraint anypath (TestConstraints.h): PathBot::anyStretch
+    OwnSales own{};
 };
 }  // namespace SkillPath
 

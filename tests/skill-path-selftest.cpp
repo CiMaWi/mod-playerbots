@@ -14,7 +14,7 @@
 // with the fourteenth invariant (higher rates never make a stretch dearer); argv[3] "ours" prints the fixture's
 // decisions and paths at our rates (the skill-gain step and chances; the yields stay those the fixture was dumped at).
 // Auction house WA7b: the crafts for sale, the last claim (a hand case, and invariants 15-17 of the search under a
-// market for each random world's items).
+// market for each random world's items). AH11g: a product nobody lists priced by its first lot (CheckFirstLot).
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1115,6 +1115,193 @@ void CheckSaleClaim()
           "control sale_at_loss: a chain for sale where the bars fetch more (caught)");
 }
 
+// AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
+// at the empty shelf's chance from its kind's record: the materials' cost raised by the crafter's mark-up is its first
+// ask. Eight bars held, a ring of one bar listed in lots of five. (a) one lot of rings for sale, the same under another
+// draw; none where its kind does not sell. (b) none while a lot of it stands or a ring is held. (c) none past the
+// relist limit, again once the way back forgot the steps. (d) none where its floor (the vendor) lies above the first
+// ask. (e) a priced ring follows its proceeds: none in a glut. (f) the skill casts and the uses claim before it
+void CheckFirstLot()
+{
+    constexpr std::uint32_t RING = 9304;
+    constexpr std::uint32_t R_RING = 9303;
+    AuctionIndex::KindKey const kind = AuctionIndex::KindOf(4, 2, 20, 25);
+    World world = HandWorld();
+    world.recipes.push_back(MakeRecipe(SMITH, R_RING, RING, {{BAR, 1}}, 15, 50, 1000));
+    world.items.push_back(Fact(RING));
+    world.sell[RING] = 5;
+    world.sell[BAR] = 2;
+    World dearVendor = world;
+    dearVendor.sell[RING] = 100000;
+    RecipeIndex const index = world.Index();
+    PathBot bot = HandBot();
+    bot.knownRecipes = {R_RING};
+    bot.held = {{BAR, 8}};
+    auto const marketOf = [&](std::uint32_t ring, AuctionIndex::Record const& kindRecord)
+    {
+        auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
+        for (auto const& [item, price] : {std::pair{BAR, 100u}, std::pair{RING, ring}})
+            if (price)
+            {
+                AuctionIndex::TypicalPrice& typical = snapshot->items[item].typical;
+                typical.unitPrice = price;
+                typical.sample = 10;
+                typical.weight = 10.0;
+                snapshot->items[item].record = {10.0, 24.0};
+            }
+        if (!kindRecord.Empty())
+            snapshot->kinds[kind.code] = kindRecord;
+        Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
+        view.config.ListingRule = AuctionListingRule::Queue;
+        view.config.Imperfect.MarkUp = true;
+        view.config.Imperfect.WayBack = true;
+        view.kindOf = [kind](std::uint32_t) { return kind; };
+        return view;
+    };
+    auto const queueOf =
+        [&](World const& facts, Market::View const& market, OwnSales const& own, PathBot const& who, Path path)
+    {
+        PathWorld paths = WorldOf(index, facts);
+        paths.market = market;
+        paths.own = own;
+        Weigher const weigher(who, paths);
+        weigher.TakeClaims(path, weigher.Claim(path));
+        return path.queue;
+    };
+    auto const ringOf = [](std::vector<Craft> const& queue, bool forSale) -> Craft const*
+    {
+        for (Craft const& craft : queue)
+            if (craft.spell == R_RING && craft.forSale == forSale)
+                return &craft;
+        return nullptr;
+    };
+    AuctionIndex::Record const sells{10.0, 24.0};    // AH5's record: 10 sales in 24 listing hours
+    AuctionIndex::Record const unsold{0.0, 2000.0};  // no sale in 2000 listing hours
+    Market::View const market = marketOf(0, sells);
+    std::uint32_t const limit = market.config.RelistLimit;
+    OwnSales own;
+    own.drawId = 1;
+    OwnSales otherDraw = own;
+    otherDraw.drawId = 2;
+    OwnSales standing = own;
+    standing.standing = {RING};
+    OwnSales atLimit = own;
+    atLimit.unsold[RING] = limit;
+    OwnSales pastLimit = own;
+    pastLimit.unsold[RING] = limit + 1;
+    PathBot holder = bot;
+    holder.held.push_back({RING, 1});
+
+    // (a) to (d)
+    std::vector<Craft> const first = queueOf(world, market, own, bot, {});
+    std::vector<Craft> const drawn = queueOf(world, market, otherDraw, bot, {});
+    std::vector<Craft> const slow = queueOf(world, marketOf(0, unsold), own, bot, {});
+    std::vector<Craft> const noRecord = queueOf(world, marketOf(0, {}), own, bot, {});
+    Craft const* const made = ringOf(first, true);
+    std::uint64_t const copper = made ? made->copperEach : 0;
+    double const each = market.FirstLotOf(RING, 5, copper, own.drawId);
+    double const markUp = AuctionRules::MarkUp(own.drawId, RING);
+    double const otherMarkUp = AuctionRules::MarkUp(otherDraw.drawId, RING);
+    std::cout << "first lot (AH11g): " << QueueText(first) << ", materials " << copper << " each, first lot " << each
+              << " each, mark-up " << markUp << "; other draw " << QueueText(drawn) << " (mark-up " << otherMarkUp
+              << "); a kind that does not sell " << QueueText(slow) << "; no kind record (the start rate) "
+              << QueueText(noRecord) << "\n";
+    Check(made && made->casts == 5 && !made->forSkill && copper > 0 && each > static_cast<double>(copper) &&
+              first.size() == 1,
+          "first lot (a): one lot of five rings for sale from the eight bars, its first lot beats the materials");
+    Craft const* const madeDrawn = ringOf(drawn, true);
+    Check(madeDrawn && madeDrawn->casts == 5 && madeDrawn->copperEach == copper && markUp >= 0.2 && markUp <= 0.6 &&
+              otherMarkUp >= 0.2 && otherMarkUp <= 0.6 && markUp != otherMarkUp,
+          "first lot (a) control: another crafter's mark-up (20-60 %) keeps the decision and the materials' cost");
+    Check(!ringOf(slow, true), "first lot (a) control: no ring for sale where its kind does not sell");
+
+    std::vector<Craft> const whileStanding = queueOf(world, market, standing, bot, {});
+    std::vector<Craft> const whileHeld = queueOf(world, market, own, holder, {});
+    std::cout << "first lot (b): a lot standing " << QueueText(whileStanding) << "; a ring held "
+              << QueueText(whileHeld) << "\n";
+    Check(!ringOf(whileStanding, true), "first lot (b): no ring for sale while a lot of it stands");
+    Check(!ringOf(whileHeld, true), "first lot (b): no ring for sale while the bot holds one");
+
+    AuctionMemory::ItemMemory memory{RING, limit + 1, false, 0, 0};
+    std::int64_t const forget = AuctionRules::ForgetSeconds(own.drawId);
+    OwnSales remembered = own;
+    remembered.unsold[RING] = AuctionRules::StepsOf(memory, forget - 1, own.drawId, market.config.Imperfect).all;
+    OwnSales forgotten = own;
+    forgotten.unsold[RING] = AuctionRules::StepsOf(memory, forget, own.drawId, market.config.Imperfect).all;
+    std::vector<Craft> const pastQueue = queueOf(world, market, pastLimit, bot, {});
+    std::vector<Craft> const atQueue = queueOf(world, market, atLimit, bot, {});
+    std::vector<Craft> const rememberedQueue = queueOf(world, market, remembered, bot, {});
+    std::vector<Craft> const forgottenQueue = queueOf(world, market, forgotten, bot, {});
+    std::cout << "first lot (c): " << limit + 1 << " unsold steps " << QueueText(pastQueue) << "; " << limit << " "
+              << QueueText(atQueue) << "; a second before the forget (" << remembered.unsold[RING] << " steps) "
+              << QueueText(rememberedQueue) << "; at the forget (" << forgotten.unsold[RING] << ") "
+              << QueueText(forgottenQueue) << "\n";
+    Check(!ringOf(pastQueue, true) && ringOf(atQueue, true),
+          "first lot (c): no ring for sale past the relist limit; control: at the limit it is made");
+    Check(!ringOf(rememberedQueue, true) && ringOf(forgottenQueue, true),
+          "first lot (c): the way back makes it again once the steps are forgotten, not a second before");
+
+    std::vector<Craft> const vendorQueue = queueOf(dearVendor, market, own, bot, {});
+    double const vendorEach = market.FirstLotOf(RING, 100000, copper, own.drawId);
+    std::cout << "first lot (d): the vendor pays 100000 " << QueueText(vendorQueue) << " (first lot " << vendorEach
+              << ")\n";
+    Check(!ringOf(vendorQueue, true) && vendorEach == 0.0,
+          "first lot (d): no ring for sale where its floor (the vendor) lies above its first ask");
+
+    // (e) a priced ring: its proceeds, not a first lot
+    auto const half = static_cast<std::uint32_t>(std::max<std::uint64_t>(copper / 2, 6));
+    Market::View const glut = marketOf(half, sells);
+    Market::View const cheap = marketOf(1, sells);
+    Market::View const dear = marketOf(static_cast<std::uint32_t>(copper * 4), sells);
+    double const glutEach = glut.ProceedsOf(RING, 5);
+    double const cheapEach = cheap.ProceedsOf(RING, 5);
+    std::vector<Craft> const glutQueue = queueOf(world, glut, own, bot, {});
+    std::vector<Craft> const cheapQueue = queueOf(world, cheap, own, bot, {});
+    std::vector<Craft> const dearQueue = queueOf(world, dear, own, bot, {});
+    std::cout << "first lot (e): priced at " << half << " (proceeds " << glutEach << ") " << QueueText(glutQueue)
+              << "; at 1 (proceeds " << cheapEach << ") " << QueueText(cheapQueue) << "; at " << copper * 4 << " "
+              << QueueText(dearQueue) << "\n";
+    Check(glutEach > 0.0 && glutEach < static_cast<double>(copper) && !ringOf(glutQueue, true),
+          "first lot (e): a priced ring whose proceeds lie under the materials is not made for sale");
+    Check(cheapEach == 0.0 && !ringOf(cheapQueue, true),
+          "first lot (e): a priced ring the vendor pays more for is no first lot");
+    Craft const* const dearRing = ringOf(dearQueue, true);
+    Check(dearRing && dearRing->casts == 8,
+          "first lot (e) control: a priced ring that pays is made from all eight "
+          "bars, not one lot");
+
+    // (f) the skill casts and the uses claim first; own sales bind only the crafts for sale
+    OwnSales blocking = pastLimit;
+    blocking.standing = {RING};
+    Path skillPath;
+    Stretch stretch;
+    stretch.skill = SMITH;
+    PathStep step;
+    step.kind = StepKind::Craft;
+    step.id = R_RING;
+    step.from = 1;
+    step.to = 3;
+    step.casts = 3.0;
+    stretch.steps.push_back(step);
+    skillPath.weighed.push_back(stretch);
+    skillPath.chosen = 0;
+    std::vector<Craft> const skillQueue = queueOf(world, market, blocking, bot, skillPath);
+    Craft const* const skillCast = ringOf(skillQueue, false);
+    PathBot user = bot;
+    user.consumables = {{RING, 1, 0, 100.0f}};
+    PathBot upgrader = bot;
+    upgrader.uses = {{RING, 0, 100.0f, 1}};
+    std::vector<Craft> const useQueue = queueOf(world, market, own, user, {});
+    std::vector<Craft> const upgradeQueue = queueOf(world, market, own, upgrader, {});
+    std::cout << "first lot (f): skill stretch with the ring's sale blocked " << QueueText(skillQueue)
+              << "; the ring a consumable want " << QueueText(useQueue) << "; an upgrade " << QueueText(upgradeQueue)
+              << "\n";
+    Check(skillCast && skillCast->forSkill && skillCast->casts == 3 && !ringOf(skillQueue, true),
+          "first lot (f1): the stretch's skill casts of an unpriced ring stand while its sale is blocked");
+    Check(ringOf(useQueue, false) && !ringOf(useQueue, true) && !ringOf(upgradeQueue, true),
+          "first lot (f2): a ring the bot keeps for use or upgrade is never a craft for sale");
+}
+
 // Auction item 10 (profession coverage WPC11): a held food the bot keeps for its own use is also a recipe's reagent;
 // neither the skill casts nor the crafts for sale take the units it keeps, nor is it a path material (item use keeps
 // it); the control without the want shows the crafts take them
@@ -1638,10 +1825,6 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                     skill = level.value;
             Materials::Bot const bot = reference.MaterialBot(recipe->skill, skill);
             Materials::Pricer const pricer(index, bot);
-            double const vendor = marketWorld.sellCopper(recipe->product);
-            double const proceeds =
-                market.ProceedsOf(recipe->product, static_cast<std::uint32_t>(std::max(vendor, 0.0))) *
-                std::max<std::uint32_t>(recipe->productCount, 1);
             double inputs = 0.0;
             for (ItemCount const& reagent : recipe->reagents)
             {
@@ -1650,6 +1833,7 @@ void CheckCase(Case const& one, Fault fault, std::mt19937& rng, Tally& tally, in
                 inputs +=
                     std::max(cost, market.SaleOf(reagent.item, marketWorld.sellCopper(reagent.item))) * reagent.count;
             }
+            double const proceeds = reference.SaleProceeds(*recipe, inputs);
             bool wrong = !(proceeds > inputs) || craft.casts * std::max<std::uint32_t>(recipe->productCount, 1) >
                                                      std::max<std::uint32_t>(Market::MAX_LOT, recipe->productCount);
             for (Material const& material : materials)
@@ -2301,6 +2485,7 @@ int main(int argc, char** argv)
     CheckDisenchantOutlet();
     CheckProcessingClaims();
     CheckSaleClaim();
+    CheckFirstLot();
     CheckKeptReagent();
     std::ostringstream search;
     Search(search);
