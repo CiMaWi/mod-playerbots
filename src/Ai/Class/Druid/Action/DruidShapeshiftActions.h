@@ -11,6 +11,13 @@
 
 class PlayerbotAI;
 
+namespace druid
+{
+// The step out of the bot's form that a spell needs (combat-foundation INTERFACE 15.37): none where the form allows
+// the spell (the game's own test), `cancel tree form` in tree form, `caster form` in any other form
+std::vector<NextAction> LeaveFormFor(PlayerbotAI* botAI, std::string const& spell);
+}  // namespace druid
+
 class CastBearFormAction : public CastBuffSpellAction
 {
 public:
@@ -46,6 +53,8 @@ class CastMoonkinFormAction : public CastBuffSpellAction
 {
 public:
     CastMoonkinFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "moonkin form") {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastAquaticFormAction : public CastBuffSpellAction

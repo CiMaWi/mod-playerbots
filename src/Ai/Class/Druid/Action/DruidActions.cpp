@@ -6,6 +6,7 @@
 
 #include "DruidActions.h"
 #include "AoeValues.h"
+#include "DruidShapeshiftActions.h"
 #include "Event.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
@@ -142,6 +143,36 @@ Value<Unit*>* CastHibernateCcAction::GetTargetValue() { return context->GetValue
 
 Value<Unit*>* CastCycloneCcAction::GetTargetValue() { return context->GetValue<Unit*>("rti cc target"); }
 
+std::vector<NextAction> CastEntanglingRootsCcAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastHibernateCcAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastCycloneCcAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastCrowdControlSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastCurePoisonOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastAbolishPoisonOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastDruidRemoveCurseOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CurePartyMemberAction::getPrerequisites());
+}
+
 bool CastTyphoonAction::isUseful()
 {
     if (!CastKnockbackSpellAction::isUseful())
@@ -202,8 +233,7 @@ std::vector<NextAction> CastReviveAction::getPrerequisites()
 
 std::vector<NextAction> CastRebirthAction::getPrerequisites()
 {
-    return NextAction::merge({ NextAction("caster form") },
-                             ResurrectPartyMemberAction::getPrerequisites());
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), ResurrectPartyMemberAction::getPrerequisites());
 }
 
 bool CastRebirthAction::isUseful()

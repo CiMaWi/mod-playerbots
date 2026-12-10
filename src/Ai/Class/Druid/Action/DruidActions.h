@@ -206,6 +206,7 @@ class CastEntanglingRootsCcAction : public CastCrowdControlSpellAction
 public:
     CastEntanglingRootsCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "entangling roots") {}
     Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHibernateAction : public CastSpellAction
@@ -219,6 +220,7 @@ class CastHibernateCcAction : public CastCrowdControlSpellAction
 public:
     CastHibernateCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "hibernate") {}
     Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastCycloneCcAction : public CastCrowdControlSpellAction
@@ -226,6 +228,7 @@ class CastCycloneCcAction : public CastCrowdControlSpellAction
 public:
     CastCycloneCcAction(PlayerbotAI* botAI) : CastCrowdControlSpellAction(botAI, "cyclone") {}
     Value<Unit*>* GetTargetValue() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastNaturesGraspAction : public CastBuffSpellAction
@@ -244,6 +247,8 @@ class CastCurePoisonOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastCurePoisonOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "cure poison", DISPEL_POISON) {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastAbolishPoisonAction : public CastCureSpellAction
@@ -260,6 +265,7 @@ public:
     {
     }
 
+    std::vector<NextAction> getPrerequisites() override;
     std::vector<NextAction> getAlternatives() override;
 };
 
@@ -330,6 +336,8 @@ class CastDruidRemoveCurseOnPartyAction : public CurePartyMemberAction
 {
 public:
     CastDruidRemoveCurseOnPartyAction(PlayerbotAI* botAI) : CurePartyMemberAction(botAI, "remove curse", DISPEL_CURSE) {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastInsectSwarmOnAttackerAction : public CastDebuffSpellOnAttackerAction

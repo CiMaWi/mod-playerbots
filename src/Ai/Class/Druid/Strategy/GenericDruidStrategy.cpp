@@ -9,6 +9,11 @@
 #include "FeralDruidStrategy.h"
 #include "Playerbots.h"
 
+bool druid::PlaysFromTable(PlayerbotAI* botAI)
+{
+    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == DRUID_TAB_BALANCE;
+}
+
 class GenericDruidStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
 public:
@@ -82,6 +87,10 @@ void GenericDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // The factory gives both engines "cure"; a tab on a table cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT && druid::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode("party member cure poison",
                         { NextAction("abolish poison on party", 51.0f) }));
@@ -94,6 +103,9 @@ void DruidCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
@@ -112,6 +124,9 @@ void DruidBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
@@ -161,6 +176,9 @@ void DruidHealerDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     Player* bot = botAI->GetBot();
     int tab = AiFactory::GetPlayerSpecTab(bot);
 

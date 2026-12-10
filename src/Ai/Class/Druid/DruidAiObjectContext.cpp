@@ -5,10 +5,10 @@
  */
 
 #include "DruidAiObjectContext.h"
-#include "BalanceDruidStrategy.h"
 #include "BearDruidStrategy.h"
 #include "CatDruidStrategy.h"
 #include "DruidActions.h"
+#include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
 #include "DruidCatActions.h"
 #include "DruidPullStrategy.h"
@@ -18,6 +18,7 @@
 #include "GenericDruidStrategy.h"
 #include "Playerbots.h"
 #include "RestoDruidStrategy.h"
+#include "SpecTableStrategy.h"
 
 class DruidStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -70,7 +71,7 @@ public:
 private:
     static Strategy* bear(PlayerbotAI* botAI) { return new BearDruidStrategy(botAI); }
     static Strategy* cat(PlayerbotAI* botAI) { return new CatDruidStrategy(botAI); }
-    static Strategy* balance(PlayerbotAI* botAI) { return new BalanceDruidStrategy(botAI); }
+    static Strategy* balance(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::BalanceTable.View()); }
     static Strategy* resto(PlayerbotAI* botAI) { return new RestoDruidStrategy(botAI); }
 };
 
