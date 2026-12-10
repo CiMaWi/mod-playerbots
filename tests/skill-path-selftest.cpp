@@ -1231,7 +1231,7 @@ void CheckFirstLot()
     Check(!ringOf(whileStanding, true), "first lot (b): no ring for sale while a lot of it stands");
     Check(!ringOf(whileHeld, true), "first lot (b): no ring for sale while the bot holds one");
 
-    AuctionMemory::ItemMemory memory{RING, limit + 1, false, 0, 0};
+    AuctionMemory::ItemMemory memory{RING, limit + 1, 0, 0};
     std::int64_t const forget = AuctionRules::ForgetSeconds(own.drawId);
     OwnSales remembered = own;
     remembered.unsold[RING] = AuctionRules::StepsOf(memory, forget - 1, own.drawId, market.config.Imperfect).all;

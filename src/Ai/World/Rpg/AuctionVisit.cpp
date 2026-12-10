@@ -295,7 +295,7 @@ void Sold(AuctionEntry const* auction)
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         auto const found = sellers.find(auction->owner.GetCounter());
         if (found != sellers.end())
-            found->second.Sold(auction->Id, auction->item_template, GameNow());
+            found->second.Sold(auction->Id, auction->item_template);
         ClearMarks(auction->owner.GetCounter(), auction->item_template);
     }
     if (Player* seller = OnlineSeller(auction))
@@ -620,7 +620,6 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     in.vendorPayout = vendorPayout;
     in.fees = fees;
     in.houseId = houseId;
-    in.itemClass = proto->Class;
     live.config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, in.fees);
     if (reference)
         if (AuctionRules::ItemReference const* row = reference->Find(proto->ItemId))
@@ -631,7 +630,6 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botLow, proto->ItemId);
     live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
     in.expiredSteps = live.steps.priced;
-    in.quickSale = memory.quickSale;
     // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's
     AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
     AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect);
@@ -643,7 +641,6 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
             proto->ItemId, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
         if (atAuctioneer)
         {
-            in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
             AuctionIndex::ItemEntry const* entry = index->Find(proto->ItemId);
             in.shelf = entry ? &entry->offers : &noOffers;
         }
@@ -1149,7 +1146,6 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
         return;
     auto const started = std::chrono::steady_clock::now();
     AuctionRules::ResaleKindSet const kinds = AuctionRules::ResaleKinds(at.facts.drawId);
-    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
     for (auto const& [item, entry] : index.items)
     {
         bool const ordered = std::find(visit.only.begin(), visit.only.end(), item) != visit.only.end();
@@ -1174,7 +1170,7 @@ void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, u
             lot.units = AuctionRules::LotUnits(offer);
             lot.auctionId = offer.id;
             AuctionRules::BuyLine const line =
-                AuctionRules::ResaleLine(lot, entry.typical.unitPrice, proto->SellPrice, at.fees, config);
+                AuctionRules::ResaleLine(lot, entry.typical.unitPrice, proto->SellPrice, at.fees);
             if (AuctionRules::NextBid(offer) < AuctionRules::CeilingOf(line) * lot.units)
             {
                 visit.resaleLines.push_back(line);
@@ -1459,7 +1455,6 @@ uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, ui
 {
     LiveAsk live = LiveAskOf(botAI, proto, units, vendorPayout, fees, 0, reference, index, false);
     live.in.expiredSteps = live.steps.priced + extraSteps;
-    live.in.quickSale = live.in.quickSale && !extraSteps;
     uint32 const steps = live.config.Imperfect.Unsold ? live.steps.all + extraSteps : 0;
     return AuctionRules::StockWorthWithin(live.in, live.seller, steps, live.config);
 }

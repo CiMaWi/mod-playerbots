@@ -86,8 +86,6 @@ constexpr std::uint32_t PROPOSAL_DRAW = 10;  // [E] the proposal's belief draw, 
 // alone sets (no server option); the defaults are the proposal's
 struct Arm
 {
-    AuctionListingRule rule{AuctionListingRule::Queue};
-    AuctionStateBy stateBy{AuctionStateBy::Queue};
     bool bidByWorth{true};
     std::uint32_t drawPercent{PROPOSAL_DRAW};
     std::array<std::uint32_t, 3> runningSeconds{};  // 0: nominal x the clock rate
@@ -147,7 +145,6 @@ struct Overrides
     std::optional<double> clockRate;
     std::optional<double> visitsPerHour;
     std::optional<std::uint32_t> buyers;
-    std::optional<AuctionStateBy> stateBy;
     std::optional<bool> bidByWorth;
     std::optional<std::uint32_t> drawPercent;
     std::optional<std::array<std::uint32_t, 3>> runningSeconds;
@@ -160,8 +157,8 @@ struct Overrides
 
     bool Any() const
     {
-        return clockRate || visitsPerHour || buyers || stateBy || bidByWorth || drawPercent || runningSeconds ||
-               flippers || demandAnchor || depositRate || nominalChance || sellerReference || AnyOn(imperfect);
+        return clockRate || visitsPerHour || buyers || bidByWorth || drawPercent || runningSeconds || flippers ||
+               demandAnchor || depositRate || nominalChance || sellerReference || AnyOn(imperfect);
     }
 };
 
@@ -276,7 +273,6 @@ inline Params Applied(Params params, Overrides const& overrides)
     params.clockRate = overrides.clockRate.value_or(params.clockRate);
     params.visitsPerHour = overrides.visitsPerHour.value_or(params.visitsPerHour);
     params.buyers = overrides.buyers.value_or(params.buyers);
-    params.arm.stateBy = overrides.stateBy.value_or(params.arm.stateBy);
     params.arm.bidByWorth = overrides.bidByWorth.value_or(params.arm.bidByWorth);
     params.arm.drawPercent = overrides.drawPercent.value_or(params.arm.drawPercent);
     params.arm.runningSeconds = overrides.runningSeconds.value_or(params.arm.runningSeconds);
@@ -310,8 +306,6 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.seed = seed;
     market.hours = params.hours;
     market.fees.rates.time = static_cast<float>(params.clockRate);
-    market.config.ListingRule = params.arm.rule;
-    market.config.StateBy = params.arm.stateBy;
     market.config.BidByWorth = params.arm.bidByWorth;
     market.config.DrawPercent = params.arm.drawPercent;
     market.config.RunningSeconds = params.arm.runningSeconds;
@@ -480,8 +474,7 @@ inline std::string ImperfectWords(Arm const& arm)
 
 inline std::string ArmWords(Arm const& arm)
 {
-    std::string words = std::string("the queue rule, state by ") +
-                        (arm.stateBy == AuctionStateBy::Queue ? "the queue" : "the item class") + ", bids " +
+    std::string words = std::string("the queue rule, state by the queue, bids ") +
                         (arm.bidByWorth ? "by worth" : "today's least raise") + ", belief draw " +
                         std::to_string(arm.drawPercent) + " %";
     if (arm.runningSeconds != std::array<std::uint32_t, 3>{})
@@ -1057,8 +1050,6 @@ inline MarketSim::Market FirstProductMarket(Arm const& arm, std::uint32_t seed, 
     market.seed = seed;
     market.hours = PRODUCT_HOURS;
     market.fees.rates.time = 0.5f;
-    market.config.ListingRule = arm.rule;
-    market.config.StateBy = arm.stateBy;
     market.config.BidByWorth = arm.bidByWorth;
     market.config.DrawPercent = arm.drawPercent;
     market.config.RunningSeconds = arm.runningSeconds;

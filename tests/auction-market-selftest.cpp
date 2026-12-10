@@ -3464,12 +3464,6 @@ int main(int argc, char** argv)
         }
         else if (arg == "--draw" && valued)
             overrides.drawPercent = static_cast<std::uint32_t>(std::stoul(argv[++index]));
-        else if (arg == "--state" && valued)
-        {
-            std::string const word = argv[++index];
-            Check(word == "queue" || word == "class", "--state is queue or class");
-            overrides.stateBy = word == "class" ? AuctionStateBy::ItemClass : AuctionStateBy::Queue;
-        }
         else if (arg == "--bids" && valued)
         {
             std::string const word = argv[++index];

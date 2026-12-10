@@ -77,7 +77,7 @@ struct View
 {
     std::shared_ptr<AuctionIndex::Snapshot const> snapshot;  // null: no market
     AuctionRules::Fees fees;  // the house a bot would sell at: the shared house's row (7, WA.9)
-    AuctionConfig config;     // the poster's durations and steps
+    AuctionConfig config;     // the poster's steps, limit and chances
     std::function<std::uint32_t(std::uint32_t)> lotOf;  // the units of an item listed at once (its stack); empty: 1
     std::function<bool(std::uint32_t)> vendorOnly{};    // an item never listed (AuctionRules::IsWhiteGear); empty: none
 

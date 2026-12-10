@@ -444,7 +444,7 @@ inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionCon
 inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config)
 {
     AuctionImperfection const& on = config.Imperfect;
-    if (config.ListingRule != AuctionListingRule::Queue || !in.shelf || !SellerChances(on))
+    if (!in.shelf || !SellerChances(on))
         return Ask(in, config);
     QueueView view = ViewQueue(in, config);
     std::uint32_t const stateHours = view.hours;
@@ -457,7 +457,7 @@ inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConf
         result = DrawnTerms(in, seller, config, view);
     }
     if (!AtOrOverFloor(result))
-        result = QueueAsk(in, config);
+        result = Ask(in, config);
     result.belief = view.belief;
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
     std::uint64_t const buyout = std::max<std::uint64_t>(result.ask, 1);
@@ -600,7 +600,7 @@ inline std::uint32_t StockWorthWithin(AskInput const& in, Seller const& seller, 
 {
     if (steps > config.RelistLimit)
         return 0;
-    if (config.ListingRule != AuctionListingRule::Queue || !SellerChances(config.Imperfect))
+    if (!SellerChances(config.Imperfect))
         return StockWorth(in, config);
     AskInput away = in;
     away.shelf = nullptr;
@@ -939,14 +939,13 @@ inline bool InResaleView(ResaleKindSet const& kinds, ResaleItem const& item, boo
     return ordered || std::find(kinds.begin(), kinds.end(), ResaleKind{item.itemClass, item.subClass}) != kinds.end();
 }
 
-// A flipper's line for a lot (AH.26, AH.35): its units at the typical unit price less the cut, the deposit of the first
+// A flipper's line for a lot (AH.26, AH.35): its units at the typical unit price less the cut, the deposit of a day's
 // listing and the margin (ResaleCeiling); no typical price, no ceiling. Built at the visit, never away (R1)
-inline BuyLine ResaleLine(BuyLine line, std::uint64_t typicalUnit, std::uint32_t sellPrice, Fees const& fees,
-                          AuctionConfig const& config)
+inline BuyLine ResaleLine(BuyLine line, std::uint64_t typicalUnit, std::uint32_t sellPrice, Fees const& fees)
 {
     std::uint32_t const units = Units(line.units);
     line.owner = LineOwner::Resale;
-    line.ceiling = ResaleCeiling(fees, typicalUnit * units, units, sellPrice, ListingHours(config, 0), RESALE_MARGIN);
+    line.ceiling = ResaleCeiling(fees, typicalUnit * units, units, sellPrice, LISTING_HOURS[1], RESALE_MARGIN);
     return line;
 }
 }  // namespace AuctionRules

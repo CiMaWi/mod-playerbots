@@ -991,7 +991,7 @@ private:
     {
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(line.item);
         return AuctionRules::ResaleLine(line, entry ? entry->typical.unitPrice : 0, GoodsOf(line.item).sellPrice,
-                                        _market.fees, _market.config);
+                                        _market.fees);
     }
 
     // The belief draw's decision and factor, the expected price: the server's (AuctionSeller.h)
@@ -1061,16 +1061,13 @@ private:
         in.itemRecord = evidence.item;
         if (atAuctioneer)
         {
-            in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
             AuctionIndex::ItemEntry const* entry = _snapshot.Find(lot.item);
             in.shelf = entry ? &entry->offers : &_noOffers;
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
         in.expiredSteps = AuctionRules::StepsOf(memory, now, bot.drawId, _market.config.Imperfect).priced;
-        in.quickSale = memory.quickSale;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
-        in.itemClass = goods.classId;
         // every made lot here is a sale craft's
         AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item, _market.config.Imperfect);
         in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in, _market.config);
@@ -1166,10 +1163,9 @@ private:
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(lot.item);
         std::string line =
             "trace | " + std::to_string(static_cast<double>(now) / HOUR_SECONDS) + " | " + std::string(where) +
-            " | bot " + std::to_string(&bot - _bots.data()) + " item " + std::to_string(lot.item) + " class " +
-            std::to_string(away.itemClass) + " units " + std::to_string(lot.units) + " listed " +
-            std::to_string(lot.listed) + " | expired " + std::to_string(away.expiredSteps) + " quick " +
-            std::to_string(away.quickSale) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
+            " | bot " + std::to_string(&bot - _bots.data()) + " item " + std::to_string(lot.item) + " units " +
+            std::to_string(lot.units) + " listed " + std::to_string(lot.listed) + " | expired " +
+            std::to_string(away.expiredSteps) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
             std::to_string(away.typical.unitPrice) + " reference " + std::to_string(away.reference) + " item " +
             std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " | rate " +
             std::to_string(view.rate) + " state " + std::to_string(static_cast<int>(view.state)) + " belief " +
@@ -1681,7 +1677,7 @@ private:
         _feesKept += cut;
         _book.Sale(auction.facts, now);
         _book.Remove(id);
-        seller.memory.Sold(id, auction.facts.item, now);
+        seller.memory.Sold(id, auction.facts.item);
         Bot& buyer = _bots[BotOf(auction.facts.bidder)];
         ++_result.bandBuys[buyer.band];
         TypeTally& type = _result.types[Slot(buyer.type)];

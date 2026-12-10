@@ -12,8 +12,8 @@
 #include <cstdint>
 #include <vector>
 
-// A seller's memory of its own listings (auction house WA3b): per item, the expiries since its last sale and whether
-// that sale came quickly (AuctionRules::AskInput's expiredSteps and quickSale), its open listings' items and times,
+// A seller's memory of its own listings (auction house WA3b): per item, the expiries since its last sale
+// (AuctionRules::AskInput's expiredSteps), its open listings' items and times,
 // and the materials' cost of the products it made (AH11g). Fed by the core's auction hooks on the world thread and the
 // craft visit's end (AuctionVisit.cpp keeps one per bot); in memory only, so a restart forgets it and a relist starts
 // again at step 0. Std only, so the selftests include it as it is.
@@ -23,7 +23,6 @@ struct ItemMemory
 {
     std::uint32_t entry{0};
     std::uint32_t expiredSteps{0};
-    bool quickSale{false};
     std::int64_t lastStepAt{0};  // game time of its last unsold step (a hold or an expiry): the way back's clock (AH28)
     std::uint32_t kept{0};       // the unsold steps after which the bot listed it the same again (AH28b)
 };
@@ -45,14 +44,12 @@ struct MadeLot
     bool forSale{false};
 };
 
-// A sale is quick when it came within this share of its listing's time (one quarter)
-constexpr std::int64_t QUICK_SALE_DIVISOR = 4;
 // The items a seller remembers at most; the oldest goes first (a bounded memory over a long run)
 constexpr std::size_t ITEMS_MAX = 64;
 
 struct SellerMemory
 {
-    std::vector<ItemMemory> items;  // items with an expiry or a quick sale to remember
+    std::vector<ItemMemory> items;  // items with an unsold step to remember
     std::vector<Listing> listings;  // the seller's open listings
     std::vector<MadeLot> made;      // per item its last made lot, kept through its sales and expiries
 
@@ -84,38 +81,25 @@ struct SellerMemory
         return found != made.end() ? *found : MadeLot{entry};
     }
 
-    // A listing ended unsold: one step more, and its quick sale is forgotten
+    // A listing ended unsold: one step more
     void Expired(std::uint32_t auctionId, std::uint32_t entry)
     {
         Drop(auctionId);
-        ItemMemory& item = Item(entry);
-        ++item.expiredSteps;
-        item.quickSale = false;
+        ++Item(entry).expiredSteps;
     }
 
     // The visit held the stack (its ask under the floor, or no deposit): the market had no room for it, a step as an
     // expiry is, so an item held again and again leaves the stock past the relist limit instead of drawing a trip
     // to the auctioneer at every plan
-    void Held(std::uint32_t entry)
-    {
-        ItemMemory& item = Item(entry);
-        ++item.expiredSteps;
-        item.quickSale = false;
-    }
+    void Held(std::uint32_t entry) { ++Item(entry).expiredSteps; }
 
-    // A listing sold: the steps start again, quick when it sold within its time's first share
-    void Sold(std::uint32_t auctionId, std::uint32_t entry, std::int64_t now)
+    // A listing sold: the steps start again
+    void Sold(std::uint32_t auctionId, std::uint32_t entry)
     {
-        auto listing = std::find_if(listings.begin(), listings.end(),
-                                    [auctionId](Listing const& open) { return open.auctionId == auctionId; });
-        bool const quick = listing != listings.end() && listing->endsAt > listing->listedAt &&
-                           (now - listing->listedAt) * QUICK_SALE_DIVISOR < listing->endsAt - listing->listedAt;
         Drop(auctionId);
         items.erase(
             std::remove_if(items.begin(), items.end(), [entry](ItemMemory const& item) { return item.entry == entry; }),
             items.end());
-        if (quick)
-            items.push_back({entry, 0, true});
     }
 
     // Cancelled, or the end after a sale or an expiry
