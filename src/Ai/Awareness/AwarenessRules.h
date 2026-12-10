@@ -734,6 +734,7 @@ struct EnemyRow
     UnitType type = UnitType::Creature;
     Motion motion = Motion::Standing;  // its kind of movement as it joined
     bool named = false;                // AW54: among the joiners `target` named at the pull for this fight's target
+    std::uint32_t botPct = 0;          // AW57: the bot's health % as the unit joined
 };
 
 // The kind of movement an enemy joins a fight with: the engine's live kind, unless that is already the chase; then the
@@ -744,8 +745,8 @@ constexpr Motion MotionAtJoin(Motion live, Seen const* pictured, std::uint32_t p
 }
 
 // FightEnemy amount: tenths | level diff + 64 << 15 | rank << 22 | casts << 25 | creature type << 26 | health % << 31 |
-// unit type << 38 | motion + 1 << 40 | named at the pull << 43 (15, 7, 3, 1, 5, 7, 2, 3, 1 bits; a motion of 0 is a
-// row of an older build)
+// unit type << 38 | motion + 1 << 40 | named at the pull << 43 | the bot's health % << 44 (15, 7, 3, 1, 5, 7, 2, 3, 1,
+// 7 bits; a motion of 0 is a row of an older build, and so is, before AW57, a bot's health of 0)
 constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
 {
     constexpr std::uint64_t lastMotion = static_cast<std::uint64_t>(Motion::Count) - 1;
@@ -753,7 +754,8 @@ constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
            Capped(static_cast<std::uint64_t>(row.rank), 7) << 22 | std::uint64_t{row.casts} << 25 |
            Capped(row.creatureType, 31) << 26 | Capped(row.healthPct, PERCENT_MAX) << 31 |
            Capped(static_cast<std::uint64_t>(row.type), 3) << 38 |
-           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40 | std::uint64_t{row.named} << 43;
+           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40 | std::uint64_t{row.named} << 43 |
+           Capped(row.botPct, PERCENT_MAX) << 44;
 }
 
 // A death: the killer, the fight and the nearest helper

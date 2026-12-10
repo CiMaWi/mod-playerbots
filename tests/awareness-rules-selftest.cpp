@@ -1378,6 +1378,19 @@ void TestRows()
           "rows: FightEnemy named at the pull is bit 43, beside a full motion field, nothing above it");
     plain.named = false;
     Check((EnemyAmount(plain) >> 43) == 0, "rows: FightEnemy not named leaves bit 43 clear");
+    // AW57: the bot's health % at the join, 7 bits from bit 44, above the named bit
+    plain.named = true;
+    plain.botPct = 64;
+    amount = EnemyAmount(plain);
+    Check(((amount >> 44) & 127) == 64 && (amount >> 51) == 0 && ((amount >> 43) & 1) == 1 &&
+              ((amount >> 40) & 7) == static_cast<std::uint64_t>(Motion::Other) + 1 && ((amount >> 31) & 127) == 100,
+          "rows: FightEnemy the bot's health << 44, beside the named bit, the motion and the unit's health");
+    plain.named = false;
+    plain.botPct = 150;
+    amount = EnemyAmount(plain);
+    Check(((amount >> 44) & 127) == 100 && (amount >> 51) == 0 && ((amount >> 43) & 1) == 0,
+          "rows: FightEnemy the bot's health capped at 100, nothing above bit 50");
+    plain.botPct = 0;
 
     // AW32b: the kind an enemy joins with: live, unless the chase; then the last picture's, when it is fresh
     Seen wandered;

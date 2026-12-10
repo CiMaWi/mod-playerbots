@@ -183,6 +183,11 @@ struct Store
     bool fightBeside = false;
     float fightStartPct = 100.0f;
     float fightLowestPct = 100.0f;
+    // AW57 (§3.10 part 1): the fight judgement's last answer (stay at the open, before the first), the bot's health it
+    // was judged at, and the combat references counted at the last tick (a join past the kept enemies raises it)
+    AwarenessRules::FightAnswer fightAnswer;
+    float fightJudgedPct = 100.0f;
+    std::uint32_t fightRefs = 0;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
     // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
     // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
@@ -354,7 +359,9 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
 // `playerbots aw judge <bot> point <x> <y> <z> | from <unit> <how> [expect=<word,..>]`: the point judgement as a line;
 // with expect= a test's verdict line (FIXTURE check), the words clear, reached, inview, outview, takeable, untakeable,
 // supported (support above weight), unsupported (support 0). `sides <unit>` (holds, outweighed) and `target <unit>`
-// (take, leave, none, strong, many, unknown, joins0) ask JudgeSides and JudgeTarget about a unit named first by name
+// (take, leave, none, strong, many, unknown, joins0) ask JudgeSides and JudgeTarget about a unit named first by name;
+// `fight` (AW57) reads the open fight's stored judgement (stay, leave, none; the scope words judged, player, helped,
+// instance, fled)
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
 // `playerbots aw safe <bot> <radius> [expect=<word,..>]`: the safe-point search around the bot; the words found, none,
 // clear, reached
@@ -430,8 +437,15 @@ void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view a
 void OnFightOpen(PlayerbotAI* botAI);
 // The fight tally closed it (the leave edge): the note goes, and the worth learns from it (AW54, §3.9 part 1)
 void OnFightClose(PlayerbotAI* botAI);
-// At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick
+// At the start of an engine tick of an open fight: a FightEnemy for each unit that entered since the last tick; a join
+// asks the fight judgement (AW57)
 void OnFightTick(PlayerbotAI* botAI);
+// AW57: the scheduler saw a hit on the bot in an open fight; the fight judgement asks again once the bot's health fell
+// by FIGHT_JUDGE_STEP since the last judgement. Map thread
+void OnFightHurt(PlayerbotAI* botAI);
+// AW57 (§3.10 part 1): the open fight's current judgement, read in constant time (asked at the open, at each join and
+// at each fall of FIGHT_JUDGE_STEP, never per tick); null outside a fight. Nothing acts on it before AW17
+AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 // A bot came back to life here (the Resurrect hook; `how` is the Resurrect row's word): the Rise row (AW8), the
 // return's memo cleared, the store's rise (AW9: for every bot, whether or not a row is wanted)
 void OnRise(Player* bot, std::string_view how);

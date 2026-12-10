@@ -1006,8 +1006,8 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     // awareness AW5: a FightEnemy row for each unit that entered the open fight since the last update, before this
     // update's actions (an attack the bot makes on it now is no cause of its entry); here, not in the engine, so a
-    // test's passive bot (no engine runs) records its joiners too
-    if (fightTally.IsOpen())
+    // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
+    if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
 
     DoNextAction(minimal);
