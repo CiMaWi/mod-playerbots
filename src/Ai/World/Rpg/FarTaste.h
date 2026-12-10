@@ -217,6 +217,31 @@ constexpr bool FarDestination(std::uint32_t zone, std::uint8_t race, std::uint32
     return !InFirstZone(level);
 }
 
+// LT1a2: the race's start zone (RACE_START_ZONES); 0: none
+constexpr std::uint32_t StartZoneOf(std::uint8_t race)
+{
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.races & RaceBit(race))
+            return start.zone;
+    return 0;
+}
+
+// LT1a2 (the user, 2026-12-10): the one zone a bot takes quests in, its race's start zone while it is in its first
+// zone (a giver's or the bot's parent zone; Northshire Valley is Elwynn Forest, Stormwind City is not); 0: any zone
+// (from 10, the level unknown, a race without a start zone). It bounds takes only: objectives and hand-ins stay where
+// they are, and a class quest (a class mask) is not bound, its giver may stand in a capital (the callers ask)
+constexpr std::uint32_t TakeZone(std::uint8_t race, std::uint32_t level)
+{
+    return InFirstZone(level) ? StartZoneOf(race) : 0;
+}
+
+// LT1a2: whether a quest given in the zone may be taken by the bot (TakeZone); a class quest anywhere
+constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest)
+{
+    std::uint32_t const home = TakeZone(race, level);
+    return classQuest || !home || zone == home;
+}
+
 inline constexpr std::array<ZoneTie, 25> ZONE_TIES{{
     // Tier 1: the race's next zone
     {38, Races::DWARF | Races::GNOME, 1, 10, 20, 3.0f},          // Loch Modan, +300 % (QT.41)
