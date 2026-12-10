@@ -202,9 +202,18 @@ bool FollowAction::Execute(Event /*event*/)
     // end unified transport handling
 
     bool moved = false;
+    float offsetYards = 0.f;
+    float offsetAngle = 0.f;
     if (!target.empty())
     {
         moved = Follow(AI_VALUE(Unit*, target));
+    }
+    else if (master && master->IsInWorld() && master->GetMap() == bot->GetMap() &&
+             formation->GetFollowOffset(offsetYards, offsetAngle))
+    {
+        // A point round the master is the follow generator's to place (pathing PA170): never a point move to an
+        // unchecked point, which over a shaft or below a ledge led the follower the long way round
+        moved = Follow(master, offsetYards, offsetAngle);
     }
     else
     {
