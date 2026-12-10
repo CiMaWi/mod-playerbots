@@ -13,6 +13,9 @@ TankWarlockStrategy::TankWarlockStrategy(PlayerbotAI* botAI) : GenericWarlockStr
 
 std::vector<NextAction> TankWarlockStrategy::getDefaultActions()
 {
+    if (warlock::PlaysFromTable(botAI))
+        return {};
+
     return {
         NextAction("shadow ward", 27.5f),
         NextAction("searing pain", 27.0f)

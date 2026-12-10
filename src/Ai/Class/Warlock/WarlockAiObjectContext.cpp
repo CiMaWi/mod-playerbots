@@ -5,7 +5,6 @@
  */
 
 #include "WarlockAiObjectContext.h"
-#include "AfflictionWarlockStrategy.h"
 #include "DemonologyWarlockStrategy.h"
 #include "DestructionWarlockStrategy.h"
 #include "GenericTriggers.h"
@@ -13,10 +12,12 @@
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "PullStrategy.h"
+#include "SpecTableStrategy.h"
 #include "Strategy.h"
 #include "TankWarlockStrategy.h"
 #include "UseItemAction.h"
 #include "WarlockActions.h"
+#include "WarlockAfflictionTable.h"
 #include "WarlockTriggers.h"
 
 class WarlockStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -56,7 +57,10 @@ public:
     }
 
 private:
-    static Strategy* affliction(PlayerbotAI* botAI) { return new AfflictionWarlockStrategy(botAI); }
+    static Strategy* affliction(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::AfflictionTable.View());
+    }
     static Strategy* demonology(PlayerbotAI* botAI) { return new DemonologyWarlockStrategy(botAI); }
     static Strategy* destruction(PlayerbotAI* botAI) { return new DestructionWarlockStrategy(botAI); }
 };

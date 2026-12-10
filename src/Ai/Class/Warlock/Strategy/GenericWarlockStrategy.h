@@ -11,6 +11,13 @@
 
 class PlayerbotAI;
 
+namespace warlock
+{
+// A warlock tab that plays from its table (rows with the option strategies' names as option): the strategies stay on
+// the engines, registered as before, and carry no combat nodes there
+bool PlaysFromTable(PlayerbotAI* botAI);
+}  // namespace warlock
+
 class GenericWarlockStrategy : public CombatStrategy
 {
 public:

@@ -6,6 +6,14 @@
 
 #include "GenericWarlockStrategy.h"
 
+#include "AiFactory.h"
+#include "Playerbots.h"
+
+bool warlock::PlaysFromTable(PlayerbotAI* botAI)
+{
+    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == WARLOCK_TAB_AFFLICTION;
+}
+
 GenericWarlockStrategy::GenericWarlockStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)
 {
     // No custom ActionNodeFactory needed
@@ -82,6 +90,9 @@ void GenericWarlockStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void AoEWarlockStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "medium aoe",
@@ -117,6 +128,9 @@ void WarlockPetStrategy::InitTriggers(std::vector<TriggerNode*>& /*triggers*/)
 
 void WarlockCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "banish",
@@ -141,6 +155,9 @@ void WarlockCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 // To disable, type "co -curse of agony"
 void WarlockCurseOfAgonyStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of agony on attacker",
@@ -165,6 +182,9 @@ void WarlockCurseOfAgonyStrategy::InitTriggers(std::vector<TriggerNode*>& trigge
 // To disable, type "co -curse of elements"
 void WarlockCurseOfTheElementsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of the elements",
@@ -181,6 +201,9 @@ void WarlockCurseOfTheElementsStrategy::InitTriggers(std::vector<TriggerNode*>& 
 // To disable, type "co -curse of doom"
 void WarlockCurseOfDoomStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of doom",
@@ -197,6 +220,9 @@ void WarlockCurseOfDoomStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
 // To disable, type "co -curse of exhaustion"
 void WarlockCurseOfExhaustionStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of exhaustion",
@@ -213,6 +239,9 @@ void WarlockCurseOfExhaustionStrategy::InitTriggers(std::vector<TriggerNode*>& t
 // To disable, type "co -curse of tongues"
 void WarlockCurseOfTonguesStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of tongues",
@@ -229,6 +258,9 @@ void WarlockCurseOfTonguesStrategy::InitTriggers(std::vector<TriggerNode*>& trig
 // To disable, type "co -curse of weakness"
 void WarlockCurseOfWeaknessStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "curse of weakness",
