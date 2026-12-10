@@ -1016,7 +1016,7 @@ private:
         in.itemClass = goods.classId;
         // every made lot here is a sale craft's
         AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item, _market.config.Imperfect);
-        in.beliefFactor = Draw(bot, now, lot.item, AuctionRules::DrawSide::Seller);
+        in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in, _market.config);
         return in;
     }
 

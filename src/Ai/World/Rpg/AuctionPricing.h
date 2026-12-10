@@ -190,6 +190,8 @@ inline std::uint64_t ListFloor(Fees const& fees, double p, std::uint32_t sellPri
 // ---- the ask ----
 constexpr std::uint32_t START_BID_PERCENT = 80;  // [E] the start bid's share of the buyout, never below the floor
 constexpr std::uint32_t OUTCOME_STEPS_MAX = 64;  // expiries counted for the step down; more change nothing
+constexpr double ESTIMATE_HALF_SALES = 4.0;      // [E] recent lots sold at which an item lies halfway to well known
+constexpr double UNPROVEN_STEP = 0.40;           // [E] the step down where the house never saw the item sell
 
 // ---- the sale chance (PLAN 3.3, AH.4) ----
 // Rates are sales (lots) per lot hour listed. A kind never listed sells at the starting rate, chosen so that a listing
@@ -349,13 +351,22 @@ inline std::uint64_t BaseAsk(AskInput const& in)
     return std::min(unit * Units(in.count), MAX_LOT_PRICE);
 }
 
-// The base; an expiry lowers it by a step, a quick sale raises it by one
+// How little the house has seen an item sell, in (0, 1]: 1 never, a half at ESTIMATE_HALF_SALES recent sales
+inline double UnprovenShare(AuctionIndex::Record const& item)
+{
+    return ESTIMATE_HALF_SALES / (ESTIMATE_HALF_SALES + std::max(item.sales, 0.0));
+}
+
+// The base; an expiry lowers it by a step, a quick sale raises it by one. With the estimate (AH14b) the step down
+// grows from the configured one towards UNPROVEN_STEP as the item is less proven
 inline std::uint64_t EvidenceAsk(AskInput const& in, AuctionConfig const& config)
 {
     double lot = static_cast<double>(BaseAsk(in));
     double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
+    double const down =
+        config.Imperfect.Estimate ? step + (std::max(step, UNPROVEN_STEP) - step) * UnprovenShare(in.itemRecord) : step;
     for (std::uint32_t n = std::min(in.expiredSteps, OUTCOME_STEPS_MAX); n; --n)
-        lot *= 1.0 - step;
+        lot *= 1.0 - down;
     if (in.quickSale)
         lot *= 1.0 + step;
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);

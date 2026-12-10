@@ -649,8 +649,7 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
     in.typical = AuctionRules::ExpectedOf(facts.drawId, evidence, live.config);
     in.itemRecord = evidence.item;
     in.kindRecord = evidence.kind;
-    in.beliefFactor = AuctionRules::BeliefDraw(facts.drawId, facts.greed, now, proto->ItemId, evidence.item,
-                                               AuctionRules::DrawSide::Seller, live.config);
+    in.beliefFactor = AuctionRules::SellerDraw(facts.drawId, facts.greed, now, proto->ItemId, in, live.config);
     live.seller = AuctionRules::SellerOf(facts, evidence, proto->ItemId, now);
     return live;
 }

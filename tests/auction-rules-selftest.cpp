@@ -2967,11 +2967,44 @@ struct FirstLot
     char const* cause{"-"};  // the floor term that won when the lot is no stock
 };
 
-FirstLot FirstLotOf(ItemReference const& row, ItemInput const& item)
+// The faction houses' fees at the server's time and deposit rates
+Fees ServerClockFees()
 {
     Fees clock = FACTION_FEES;
     clock.rates.time = SERVER_CLOCK_RATE;
     clock.rates.deposit = SERVER_CLOCK_RATE;
+    return clock;
+}
+
+// Bot `bot` of `bots`'s greed, spread evenly over [-1, 1] as the market simulation spreads it
+double SpreadGreed(std::uint64_t bot, std::uint64_t bots)
+{
+    return -1.0 + 2.0 * static_cast<double>(bot - 1) / static_cast<double>(bots - 1);
+}
+
+// AH14b: of 1,000 bots, those whose first lot of the good is stock at the made-up price (SellerDraw's factor)
+constexpr std::uint64_t MADE_UP_BOTS = 1000;
+constexpr std::int64_t MADE_UP_NOW = 1796840915;
+
+std::uint32_t MadeUpStockOf(ItemReference const& row, ItemInput const& item)
+{
+    Fees const clock = ServerClockFees();
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
+    in.reference = row.copper;
+    in.itemClass = item.classId;
+    std::uint32_t stock = 0;
+    for (std::uint64_t bot = 1; bot <= MADE_UP_BOTS; ++bot)
+    {
+        in.beliefFactor = SellerDraw(bot, SpreadGreed(bot, MADE_UP_BOTS), MADE_UP_NOW, item.id, in, live);
+        stock += StockWorth(in, live) > in.vendorPayout ? 1 : 0;
+    }
+    return stock;
+}
+
+FirstLot FirstLotOf(ItemReference const& row, ItemInput const& item)
+{
+    Fees const clock = ServerClockFees();
     AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
     AskInput in = Lot(FIRST_LOT_UNITS, item.sellPrice, clock);
     in.reference = row.copper;
@@ -3007,6 +3040,7 @@ void NodeGoods(Table const& table, RecipeIndex const& index)
     std::uint32_t goods = 0;
     std::uint32_t stock = 0;
     std::uint32_t under = 0;
+    std::uint32_t everyBot = 0;
     std::ostringstream rows;
     for (ItemReference const& row : table.rows)
     {
@@ -3015,22 +3049,27 @@ void NodeGoods(Table const& table, RecipeIndex const& index)
             continue;
         FirstLot const lot = FirstLotOf(row, item);
         bool const isStock = lot.worth > lot.payout;
+        std::uint32_t const madeUp = MadeUpStockOf(row, item);
         ++goods;
         stock += isStock ? 1 : 0;
         under += row.copper > item.sellPrice ? 0 : 1;
+        everyBot += madeUp == MADE_UP_BOTS ? 1 : 0;
         rows << "| " << item.id << " | " << item.name << " | " << row.copper << " | " << BasisWord(row.basis) << " | "
              << item.sellPrice << " | " << item.buyPrice
              << (item.buyCount > 1 ? "/" + std::to_string(item.buyCount) : "") << " | " << lot.worth << " | "
-             << lot.payout << " | " << (isStock ? "yes" : "no") << " | " << lot.cause << " |\n";
+             << lot.payout << " | " << (isStock ? "yes" : "no") << " | " << lot.cause << " | " << madeUp << " |\n";
     }
     std::cout << "\n<!-- node goods -->\n# The node goods and a first lot (auction house AH14a)\n\n";
     std::cout << "- A node good: a kept row a gathering node of the recipe index yields (sources & nodes), item class "
               << CLASS_TRADE << ". " << goods << " node goods, " << stock << " stock at a first lot.\n";
     std::cout << "- A first lot: " << FIRST_LOT_UNITS
               << " units at the reference value, the starting sale chance, faction fees at time and deposit rates "
-                 "1/6; stock when StockWorth beats the vendor payout.\n\n";
-    std::cout << "| id | name | copper | basis | sell | buy | StockWorth | payout | stock | cause |\n";
-    std::cout << "|---|---|---|---|---|---|---|---|---|---|\n" << rows.str() << "<!-- /node goods -->\n";
+                 "1/6; stock when StockWorth beats the vendor payout.\n";
+    std::cout << "- made-up: of " << MADE_UP_BOTS
+              << " bots (greed spread over [-1, 1]), those whose first lot is stock at the made-up price (AH14b); "
+              << everyBot << " node goods stock for every bot.\n\n";
+    std::cout << "| id | name | copper | basis | sell | buy | StockWorth | payout | stock | cause | made-up |\n";
+    std::cout << "|---|---|---|---|---|---|---|---|---|---|---|\n" << rows.str() << "<!-- /node goods -->\n";
     Check(goods > 0 && under == 0, "the real table: every node good above its sell price");
 
     // The rows the shape values (no recipe, no vendor stock, not poor) that still lie at their sell price: listed
@@ -3887,6 +3926,146 @@ void CheckEstimate()
           "estimate: the error narrows as the item's sales grow (mean deviation " + std::to_string(wide) + ", " +
               std::to_string(middle) + ", " + std::to_string(narrow) + " at 0, 4, 48 sales)");
     Check(spread(4.0) == middle, "estimate: control: the same record, the same spread");
+}
+
+// AH14b: a seller's made-up price for an item with neither a sale nor a standing price, and the step down after an
+// unsold listing by how well the house knows the item
+void CheckMadeUp()
+{
+    constexpr std::uint32_t ITEM = 2589;
+    constexpr std::uint32_t SELL_PRICE = 13;
+    constexpr std::uint32_t UNITS = 20;
+    constexpr std::uint64_t REFERENCE = 200;
+    constexpr std::uint64_t BOTS = MADE_UP_BOTS;
+    constexpr double MEDIAN_TOLERANCE = 0.05;
+    constexpr double STEP_BASE = 100000.0;
+    std::int64_t const start = 10 * ESTIMATE_PERIOD_SECONDS;
+    Fees const clock = ServerClockFees();
+    AuctionConfig const live = AtClock(LiveAuctionConfig(), clock);
+    AuctionConfig off = live;
+    off.Imperfect.Estimate = false;
+    AskInput in = Lot(UNITS, SELL_PRICE, clock);
+    in.reference = REFERENCE;
+    std::uint64_t const floorAtOne = Ask(in, live).floor;
+    double const lotAtReference = static_cast<double>(REFERENCE * UNITS);
+    double const copper = 1.0 / lotAtReference;
+    std::vector<double> ratios;
+    std::uint64_t outside = 0;
+    std::uint64_t listed = 0;
+    std::uint64_t underFloor = 0;
+    std::uint64_t floorMoved = 0;
+    std::uint64_t scaledMoved = 0;
+    std::uint64_t stayed = 0;
+    std::uint64_t changedInHour = 0;
+    std::uint64_t renewed = 0;
+    std::uint64_t madeUpDiffers = 0;
+    std::uint64_t asTypical = 0;
+    std::uint64_t asMade = 0;
+    std::uint64_t asOff = 0;
+    for (std::uint64_t bot = 1; bot <= BOTS; ++bot)
+    {
+        double const greed = SpreadGreed(bot, BOTS);
+        AskInput drawn = in;
+        drawn.beliefFactor = SellerDraw(bot, greed, start, ITEM, in, live);
+        double const ratio = static_cast<double>(BeliefAsk(drawn, live)) / lotAtReference;
+        ratios.push_back(ratio);
+        outside += ratio < MADE_UP_LEAST - copper || ratio > MADE_UP_MOST ? 1 : 0;
+        AskResult const result = Ask(drawn, live);
+        if (result.kind == AskResult::Kind::List)
+        {
+            ++listed;
+            underFloor += result.ask < result.floor ? 1 : 0;
+        }
+        floorMoved += result.floor != floorAtOne ? 1 : 0;
+        auto const scaled = static_cast<std::uint64_t>(static_cast<double>(floorAtOne) * drawn.beliefFactor);
+        scaledMoved += scaled != floorAtOne ? 1 : 0;
+
+        // The visit's key held: the same within the bot's period, new in the next
+        std::uint64_t const visit = ChoiceKey(start, ITEM, DrawSide::Seller);
+        double const first = MadeUpFactor(bot, ITEM, start, visit, greed);
+        std::int64_t const later = start + 3600;
+        if (EstimatePeriod(bot, ITEM, later) == EstimatePeriod(bot, ITEM, start))
+            stayed += MadeUpFactor(bot, ITEM, later, visit, greed) == first ? 1 : 0;
+        else
+            ++changedInHour;
+        renewed += MadeUpFactor(bot, ITEM, start + ESTIMATE_PERIOD_SECONDS, visit, greed) != first ? 1 : 0;
+
+        // Controls: a typical price or a cost to make keeps the estimate's draw, the estimate off BeliefFactor's
+        double const belief = BeliefDraw(bot, greed, start, ITEM, in.itemRecord, DrawSide::Seller, live);
+        madeUpDiffers += drawn.beliefFactor != belief ? 1 : 0;
+        AskInput priced = in;
+        priced.typical.unitPrice = REFERENCE;
+        asTypical += SellerDraw(bot, greed, start, ITEM, priced, live) == belief ? 1 : 0;
+        AskInput made = in;
+        made.costToMake = REFERENCE;
+        asMade += SellerDraw(bot, greed, start, ITEM, made, live) == belief ? 1 : 0;
+        asOff += SellerDraw(bot, greed, start, ITEM, in, off) ==
+                         BeliefFactor(off.DrawPercent, bot, visit, greed, DrawSide::Seller)
+                     ? 1
+                     : 0;
+    }
+    std::sort(ratios.begin(), ratios.end());
+    double const median = ratios[ratios.size() / 2];
+    Check(outside == 0 && std::abs(median - 1.0) < MEDIAN_TOLERANCE && ratios.front() < 0.7 && ratios.back() > 1.4,
+          "made-up price: of " + std::to_string(BOTS) + " bots' asks of an unpriced lot, " + std::to_string(outside) +
+              " outside half to twice the reference value; median " + std::to_string(median) + ", least " +
+              std::to_string(ratios.front()) + ", most " + std::to_string(ratios.back()));
+    Check(listed > 0 && underFloor == 0 && floorMoved == 0 && scaledMoved > 0,
+          "made-up price: " + std::to_string(listed) +
+              " listed, none under its floor, the floor the factor 1's for "
+              "every bot; control: a floor scaled by the factor moves for " +
+              std::to_string(scaledMoved) + " (caught)");
+    Check(stayed + changedInHour == BOTS && changedInHour < BOTS / 20 && renewed == BOTS,
+          "made-up price: a bot's factor stays within its period and is new in the next (" +
+              std::to_string(changedInHour) + " periods change within an hour)");
+    Check(madeUpDiffers == BOTS && asTypical == BOTS && asMade == BOTS && asOff == BOTS,
+          "made-up price: control: a typical price, a cost to make and the estimate off keep the belief draw; the "
+          "unpriced lot's factor differs for every bot (caught)");
+
+    // The step down after an unsold listing, by the item's sales on record
+    auto stepped = [&](double sales, std::uint32_t expiries, bool quick, AuctionConfig const& config)
+    {
+        AskInput lot = Lot(1, SELL_PRICE, clock);
+        lot.reference = static_cast<std::uint64_t>(STEP_BASE);
+        lot.itemRecord.sales = sales;
+        lot.expiredSteps = expiries;
+        lot.quickSale = quick;
+        return static_cast<double>(EvidenceAsk(lot, config)) / STEP_BASE;
+    };
+    double const never = stepped(0.0, 1, false, live);
+    double const few = stepped(4.0, 1, false, live);
+    double const many = stepped(1000.0, 1, false, live);
+    bool monotone = true;
+    double previous = 0.0;
+    for (double sales = 0.0; sales <= 48.0; sales += 1.0)
+    {
+        double const now = stepped(sales, 1, false, live);
+        monotone = monotone && now >= previous;
+        previous = now;
+    }
+    Check(std::abs(never - 0.60) < 1e-3 && std::abs(few - 0.75) < 1e-3 && std::abs(many - 0.90) < 2e-3 && monotone,
+          "unproven step: one expiry leaves " + std::to_string(never) + ", " + std::to_string(few) + ", " +
+              std::to_string(many) + " of the ask at 0, 4, 1,000 sales, rising with the sales");
+    AuctionConfig wide = live;
+    wide.RelistStepPercent = 50;
+    double const quick = stepped(0.0, 0, true, live);
+    double const plain = stepped(0.0, 1, false, off);
+    double const configured = stepped(0.0, 1, false, wide);
+    Check(std::abs(quick - 1.10) < 1e-3 && std::abs(plain - 0.90) < 1e-3 && std::abs(configured - 0.50) < 1e-3,
+          "unproven step: control: a quick sale raises by the plain step (" + std::to_string(quick) +
+              "), the estimate off steps by it (" + std::to_string(plain) + "), a configured 50 % stays (" +
+              std::to_string(configured) + ")");
+    double const fromFour = 4.0 * stepped(0.0, 3, false, live);
+    double const plainFromFour = 4.0 * stepped(0.0, 3, false, off);
+    Check(fromFour < 1.0 && plainFromFour > 1.0,
+          "unproven step: three steps from 4 times a price end at " + std::to_string(fromFour) +
+              " of it; control: the plain step stays above (" + std::to_string(plainFromFour) + ", caught)");
+    std::cout << "made-up price (AH14b): " << BOTS << " bots' asks / reference value: median " << median << ", least "
+              << ratios.front() << ", most " << ratios.back() << "; " << listed << " listed, " << underFloor
+              << " under the floor, " << scaledMoved << " a scaled floor would move; " << changedInHour
+              << " periods change within an hour. One expiry leaves " << never << ", " << few << ", " << many
+              << " at 0, 4, 1,000 sales (estimate off " << plain << ", quick sale " << quick << ", configured 50 % "
+              << configured << "); three from 4 times end at " << fromFour << " (plain " << plainFromFour << ")\n";
 }
 
 // The two memories (AH26, AH.32): the expected price blends the long and the short memory by the bot's weight
@@ -5012,8 +5191,7 @@ void ProbeUnsoldStock()
                     in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
                     in.itemRecord = evidence.item;
                     in.kindRecord = evidence.kind;
-                    in.beliefFactor = AuctionRules::BeliefDraw(seller.drawId, seller.greed, NOW, ITEM, evidence.item,
-                                                               DrawSide::Seller, live);
+                    in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
                     bool const state = StockWorth(in, live) > in.vendorPayout;
                     bool const drawn = StockWorthWithin(in, AuctionRules::SellerOf(seller, evidence, ITEM, NOW), 0,
                                                         live) > in.vendorPayout;
@@ -5649,6 +5827,7 @@ int main(int argc, char** argv)
     CheckRateCases();
     CheckQueueRule();
     CheckEstimate();
+    CheckMadeUp();
     CheckMemories();
     CheckSellerChances();
     CheckLiveSeller();

@@ -53,6 +53,16 @@ inline double BeliefDraw(std::uint64_t drawId, double greed, std::int64_t now, s
     return BeliefFactor(config.DrawPercent, drawId, ChoiceKey(now, item, side), greed, side);
 }
 
+// The factor on a seller's belief of a lot: with the estimate, an item with neither a typical price nor a cost to make
+// (a crafter's own product keeps its marked-up cost, AH.17) asks a made-up price (AH14b); else BeliefDraw's
+inline double SellerDraw(std::uint64_t drawId, double greed, std::int64_t now, std::uint32_t item, AskInput const& in,
+                         AuctionConfig const& config)
+{
+    if (config.Imperfect.Estimate && !in.typical.unitPrice && !in.costToMake)
+        return MadeUpFactor(drawId, item, now, ChoiceKey(now, item, DrawSide::Seller), greed);
+    return BeliefDraw(drawId, greed, now, item, in.itemRecord, DrawSide::Seller, config);
+}
+
 // The expected price a bot reads of the house: the typical price, with the memories (AH26) its blend of the long and
 // the short memory
 inline AuctionIndex::TypicalPrice ExpectedOf(std::uint64_t drawId, AuctionIndex::Evidence const& evidence,

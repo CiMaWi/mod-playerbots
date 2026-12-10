@@ -25,11 +25,12 @@
 // choice, by bot alone a habit
 namespace AuctionRules
 {
-constexpr double ESTIMATE_NARROW = 0.05;     // [E] the error's size on an item that sells often
-constexpr double ESTIMATE_WIDE = 0.30;       // [E] the error's size on an item the house never saw sell
-constexpr double ESTIMATE_HALF_SALES = 4.0;  // [E] recent lots sold at which the size lies halfway between
+constexpr double ESTIMATE_NARROW = 0.05;  // [E] the error's size on an item that sells often
+constexpr double ESTIMATE_WIDE = 0.30;    // [E] the error's size on an item the house never saw sell
 constexpr std::int64_t ESTIMATE_PERIOD_SECONDS = 3 * 24 * 3600;  // [E] how long an error stays: a few game days
 constexpr double ESTIMATE_VISIT_SHARE = 0.1;                     // [E] the visit's part of the error
+constexpr double MADE_UP_LEAST = 0.5;  // [E] the least factor of a made-up price on the reference value
+constexpr double MADE_UP_MOST = 2.0;   // [E] the most
 
 constexpr std::uint64_t SALT_ESTIMATE = 0xA5E7000000000000ull;
 constexpr std::uint64_t SALT_ESTIMATE_PHASE = 0x3C91000000000000ull;
@@ -38,8 +39,7 @@ constexpr std::uint64_t SALT_MEMORY_WEIGHT = 0x7D2B000000000000ull;
 // The error's size from the item's record: narrow where many lots sold lately, wide where few did
 inline double EstimateSize(AuctionIndex::Record const& item)
 {
-    double const sales = std::max(item.sales, 0.0);
-    return ESTIMATE_NARROW + (ESTIMATE_WIDE - ESTIMATE_NARROW) * ESTIMATE_HALF_SALES / (ESTIMATE_HALF_SALES + sales);
+    return ESTIMATE_NARROW + (ESTIMATE_WIDE - ESTIMATE_NARROW) * UnprovenShare(item);
 }
 
 // The estimate's period for a bot and an item; each pair's periods start at an offset of their own, so a bot's
@@ -57,17 +57,31 @@ inline double EstimateUnit(std::uint64_t bot, std::uint32_t item, std::int64_t n
     return DrawUnit(bot, SALT_ESTIMATE ^ (EstimatePeriod(bot, item, now) << 32) ^ item);
 }
 
-// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer), in place of BeliefFactor's draw
-// (R11: on the belief, never on a floor): 1 + the record's size x the lasting error, a small part of it the visit's,
-// and the greed trait's part as in BeliefFactor. Neutral in the mean over bots
-inline double EstimateFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit,
-                             AuctionIndex::Record const& record, double greed, DrawSide side)
+// A bot's draw on an item in [-1, 1]: the lasting error, a small part of it the visit's, and the greed trait's part
+// as in BeliefFactor
+inline double EstimateDraw(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit, double greed,
+                           DrawSide side)
 {
     double const error =
         (1.0 - ESTIMATE_VISIT_SHARE) * EstimateUnit(bot, item, now) + ESTIMATE_VISIT_SHARE * DrawUnit(bot, visit);
     double const trait = std::clamp(greed, -1.0, 1.0) * (side == DrawSide::Seller ? 1.0 : -1.0);
-    double const draw = (1.0 - DRAW_TRAIT_SHARE) * error + DRAW_TRAIT_SHARE * trait;
-    return std::max(0.0, 1.0 + EstimateSize(record) * draw);
+    return (1.0 - DRAW_TRAIT_SHARE) * error + DRAW_TRAIT_SHARE * trait;
+}
+
+// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer), in place of BeliefFactor's draw
+// (R11: on the belief, never on a floor): 1 + the record's size x the draw. Neutral in the mean over bots
+inline double EstimateFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit,
+                             AuctionIndex::Record const& record, double greed, DrawSide side)
+{
+    return std::max(0.0, 1.0 + EstimateSize(record) * EstimateDraw(bot, item, now, visit, greed, side));
+}
+
+// The factor of a seller's made-up price (AH14b), for an item with neither a sale nor a standing price: the same draw,
+// even in the logarithm between MADE_UP_LEAST and MADE_UP_MOST, so the median at the reference value
+inline double MadeUpFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit, double greed)
+{
+    double const draw = EstimateDraw(bot, item, now, visit, greed, DrawSide::Seller);
+    return std::sqrt(MADE_UP_LEAST * MADE_UP_MOST) * std::pow(MADE_UP_MOST / MADE_UP_LEAST, draw / 2.0);
 }
 
 // A bot's habit: the weight it gives the short memory over the long one, in [0, 1]
