@@ -5,7 +5,13 @@
  */
 
 #include "GenericRogueStrategy.h"
+#include "AiFactory.h"
 #include "Playerbots.h"
+
+bool rogue::PlaysFromTable(PlayerbotAI* botAI)
+{
+    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == ROGUE_TAB_COMBAT;
+}
 
 class GenericRogueStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -141,6 +147,9 @@ StealthedRogueStrategy::StealthedRogueStrategy(PlayerbotAI* botAI) : Strategy(bo
 
 std::vector<NextAction> StealthedRogueStrategy::getDefaultActions()
 {
+    if (rogue::PlaysFromTable(botAI))
+        return {};
+
     return {
         NextAction("ambush", ACTION_NORMAL + 4),
         NextAction("backstab", ACTION_NORMAL + 3),
@@ -152,6 +161,9 @@ std::vector<NextAction> StealthedRogueStrategy::getDefaultActions()
 
 void StealthedRogueStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (rogue::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "combo points 5 available",
@@ -229,6 +241,9 @@ void StealthedRogueStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void StealthStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (rogue::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "stealth",
@@ -241,6 +256,9 @@ void StealthStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void RogueAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (rogue::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "light aoe",
@@ -261,6 +279,9 @@ void RogueAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void RogueBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (rogue::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "adrenaline rush",
@@ -282,6 +303,9 @@ void RogueBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void RogueCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (rogue::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "sap",

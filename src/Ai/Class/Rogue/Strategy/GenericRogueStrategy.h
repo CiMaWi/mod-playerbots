@@ -11,6 +11,13 @@
 
 class PlayerbotAI;
 
+namespace rogue
+{
+// A rogue tab that plays from its table (rows with the option strategies' names as option): the strategies stay on the
+// engines, registered as before, and carry no combat nodes there; a hand-set "stealthed" adds nothing, so no swap
+bool PlaysFromTable(PlayerbotAI* botAI);
+}  // namespace rogue
+
 class GenericRogueStrategy : public CombatStrategy
 {
 public:

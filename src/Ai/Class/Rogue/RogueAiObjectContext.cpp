@@ -14,10 +14,12 @@
 #include "Playerbots.h"
 #include "PullStrategy.h"
 #include "RogueActions.h"
+#include "RogueCombatTable.h"
 #include "RogueComboActions.h"
 #include "RogueFinishingActions.h"
 #include "RogueOpeningActions.h"
 #include "RogueTriggers.h"
+#include "SpecTableStrategy.h"
 
 class RogueStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -54,7 +56,7 @@ public:
     }
 
 private:
-    static Strategy* combat(PlayerbotAI* botAI) { return new CombatRogueStrategy(botAI); }
+    static Strategy* combat(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, rogue::CombatTable.View()); }
     static Strategy* assassin(PlayerbotAI* botAI) { return new AssassinationRogueStrategy(botAI); }
     // static Strategy* subtlety(PlayerbotAI* botAI) { return new SubtletyRogueStrategy(botAI); }
 };
