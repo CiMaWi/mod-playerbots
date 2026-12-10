@@ -129,6 +129,11 @@ struct QuestProgress
 // Per watched bot (its guid counter), each compared only with itself; world thread only
 std::unordered_map<uint32, std::unordered_map<uint32, QuestProgress>> progress;
 
+// Per watcher (its guid counter) the bot its mirror was last made whole for. A watcher not in the map, or whose bot
+// is another, is mirrored from nothing (Mirror's `whole`): a login, a next, a bot gone, a named watch. World thread
+// only
+std::unordered_map<uint32, ObjectGuid> mirrored;
+
 // What rose at a tick, for the watchers' clients
 struct QuestRise
 {
@@ -192,11 +197,12 @@ Item* CopyOf(Item const* source, Player* watcher)
     return copy;
 }
 
-// One slot of the watcher made the bot's. A bag that differs goes with what it holds
-void MirrorSlot(Player* watcher, uint8 bag, uint8 slot, Item const* theirs)
+// One slot of the watcher made the bot's. A bag that differs goes with what it holds. `force`: whatever is there is
+// replaced by a copy, equal or not
+void MirrorSlot(Player* watcher, uint8 bag, uint8 slot, Item const* theirs, bool force)
 {
     Item* mine = watcher->GetItemByPos(bag, slot);
-    if (SameItem(mine, theirs))
+    if (!force && SameItem(mine, theirs))
         return;
 
     if (mine)
@@ -226,11 +232,11 @@ void MirrorSlot(Player* watcher, uint8 bag, uint8 slot, Item const* theirs)
     }
 }
 
-void MirrorItems(Player* watcher, Player* bot)
+void MirrorItems(Player* watcher, Player* bot, bool force)
 {
     for (SlotRange const& range : MIRRORED_SLOTS)
         for (uint8 slot = range.from; slot < range.to; ++slot)
-            MirrorSlot(watcher, INVENTORY_SLOT_BAG_0, slot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+            MirrorSlot(watcher, INVENTORY_SLOT_BAG_0, slot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), force);
 
     for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
     {
@@ -239,14 +245,15 @@ void MirrorItems(Player* watcher, Player* bot)
             continue;
 
         for (uint32 i = 0; i < theirs->GetBagSize(); ++i)
-            MirrorSlot(watcher, bagSlot, uint8(i), theirs->GetItemByPos(uint8(i)));
+            MirrorSlot(watcher, bagSlot, uint8(i), theirs->GetItemByPos(uint8(i)), force);
     }
 }
 
 // The client's 25 slots get the bot's held quests, of more than 25 those the planner's worth ranks highest (neutral
 // weights), in the bot's own order. The status map and the rewarded quests follow, so the quest givers' marks and
-// menus answer the watcher nearly as they answer the bot
-void MirrorQuests(Player* watcher, Player* bot)
+// menus answer the watcher nearly as they answer the bot. `whole`: every slot, the status map and the rewarded quests
+// are rewritten whatever they hold, and the client's quest givers are asked again
+void MirrorQuests(Player* watcher, Player* bot, bool whole)
 {
     struct Held
     {
@@ -287,7 +294,7 @@ void MirrorQuests(Player* watcher, Player* bot)
             counts[i] = filled ? bot->GetQuestSlotCounter(from, i) : 0;
             same = same && watcher->GetQuestSlotCounter(slot, i) == counts[i];
         }
-        if (same)
+        if (same && !whole)
             continue;
 
         watcher->SetQuestSlot(slot, quest, filled ? bot->GetQuestSlotTime(from) : 0);
@@ -300,9 +307,13 @@ void MirrorQuests(Player* watcher, Player* bot)
     }
 
     RewardedQuestSet const& rewarded = bot->getRewardedQuests();
-    if (!changed && rewarded == watcher->getRewardedQuests())
+    if (!changed && !whole && rewarded == watcher->getRewardedQuests())
         return;
 
+    // The timers of a bot watched before run on in the watcher: they would fail its quests
+    if (whole)
+        for (auto const& entry : watcher->getQuestStatusMap())
+            watcher->RemoveTimedQuest(entry.first);
     watcher->getQuestStatusMap() = bot->getQuestStatusMap();
     // A bot watched before (the rotation): its rewarded quests go
     std::vector<uint32> extra;
@@ -314,6 +325,14 @@ void MirrorQuests(Player* watcher, Player* bot)
     for (uint32 quest : rewarded)
         if (!watcher->getRewardedQuests().count(quest))
             watcher->SetRewardedQuest(quest);
+
+    if (whole)
+    {
+        // The quest givers around the watcher show the new bot's marks
+        watcher->UpdateForQuestWorldObjects();
+        WorldPacket asked;
+        watcher->GetSession()->HandleQuestgiverStatusMultipleQuery(asked);
+    }
 }
 
 // The bot's kind of power bar, and its share of health and of that power. The watcher's class may have no pool of that
@@ -331,14 +350,17 @@ void MirrorVitals(Player* watcher, Player* bot)
     watcher->SetPower(power, bot->GetPower(power));
 }
 
-void Mirror(Player* watcher, Player* bot)
+// `whole`: the watcher is made the bot's from nothing in this call, not only where it differs (the first mirror of a
+// bot: a login with the last watch's leftovers, a next, a bot gone, a named watch). Level and XP are set in either
+// case; the money too; items and quests are then replaced as a whole, so the client gets the updates of a real change
+void Mirror(Player* watcher, Player* bot, bool whole)
 {
     if (watcher->GetLevel() != bot->GetLevel())
         watcher->GiveLevel(bot->GetLevel());
     watcher->SetUInt32Value(PLAYER_XP, bot->GetUInt32Value(PLAYER_XP));
     watcher->SetMoney(bot->GetMoney());
-    MirrorItems(watcher, bot);
-    MirrorQuests(watcher, bot);
+    MirrorItems(watcher, bot, whole);
+    MirrorQuests(watcher, bot, whole);
     // After the level and the items, which both recompute the watcher's maxima
     MirrorVitals(watcher, bot);
 }
@@ -937,6 +959,7 @@ void BotWatch::Update(uint32 diff)
         decided.clear();
         nextAsked.clear();
         waiting.clear();
+        mirrored.clear();
         return;
     }
 
@@ -981,6 +1004,11 @@ void BotWatch::Update(uint32 diff)
     anyWatch.store(!bots.empty(), std::memory_order_relaxed);
     for (auto it = idles.begin(); it != idles.end();)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? idles.erase(it) : std::next(it);
+    for (auto it = mirrored.begin(); it != mirrored.end();)
+    {
+        bool const gone = std::find(watcherIds.begin(), watcherIds.end(), it->first) == watcherIds.end();
+        it = gone ? mirrored.erase(it) : std::next(it);
+    }
     for (auto it = progress.begin(); it != progress.end();)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
 
@@ -1004,7 +1032,9 @@ void BotWatch::Update(uint32 diff)
         if (bot && bot->IsInWorld() && !bot->IsBeingTeleported())
         {
             Follow(watcher, bot);
-            Mirror(watcher, bot);
+            ObjectGuid& last = mirrored[watcher->GetGUID().GetCounter()];
+            Mirror(watcher, bot, last != guid);
+            last = guid;
             auto const rose = rises.find(guid.GetCounter());
             if (rose != rises.end())
                 SendRises(watcher, rose->second);
