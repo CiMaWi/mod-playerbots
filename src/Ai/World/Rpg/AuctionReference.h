@@ -28,8 +28,8 @@ struct Table;
 // recipe index, right after it, and published immutable. No reader yet besides the command (WA2b, WA7a read it).
 namespace AuctionReference
 {
-// Startup, world thread, before Planner::StartRecipeIndex: the item templates, the vendors' stock and the bands' rates;
-// also the houses' fee rows and the auction rates (WA2b)
+// Startup, world thread, before Planner::StartRecipeIndex: the item templates and the vendors' stock; also the houses'
+// fee rows and the auction rates (WA2b)
 void Gather();
 
 // The fee row of the house an auctioneer of houseId (2, 6, 7) uses and the config's auction rates, as read at startup

@@ -1491,7 +1491,7 @@ Built NightPreset(std::string const& repo, std::uint32_t seed)
         rung.stocked = found != templates.end() && found->second.vendorStocked;
     }
     // The reference value as AuctionRules::Tables builds it (auction-rules-selftest.cpp Tables)
-    AuctionRules::Table const table = AuctionRules::Build(inputs, *index, WorldTravel::DEFAULT_SLOT_BANDS);
+    AuctionRules::Table const table = AuctionRules::Build(inputs, *index);
     std::set<std::uint32_t> items;
     for (BagRung const& rung : night->ladder)
         items.insert(rung.item);
@@ -2153,7 +2153,7 @@ Built ColdStartPreset(std::string const& repo, std::uint32_t seed)
             bot.skills.resize(1);  // the craft without its gatherer
             bot.anyStretch = true;
         }
-    AuctionRules::Table const table = AuctionRules::Build(inputs, index, WorldTravel::DEFAULT_SLOT_BANDS);
+    AuctionRules::Table const table = AuctionRules::Build(inputs, index);
     std::uint32_t const units = TradeLotUnits(market, *trade);
     std::set<std::uint32_t> known;
     for (Goods const& goods : market.goods)
