@@ -70,9 +70,9 @@ struct AuctionConfig
     std::uint32_t ChanceItemPriorHours = 48;
 
     // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. A bid of the
-    // bot's worth less a margin, waiting as long as the need allows (else the
-    // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
-    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time); the imperfect actors
+    // bot's worth less a margin, waiting as long as the need allows (else the least raise within two hours); the
+    // belief draw's size in percent of the belief (0: off); the running seconds of a 12, 24 and 48 h listing (0: the
+    // nominal hours scaled by Rate.Auction.Time); the imperfect actors
     bool BidByWorth = false;
     std::uint32_t DrawPercent = 0;
     std::array<std::uint32_t, 3> RunningSeconds{};
