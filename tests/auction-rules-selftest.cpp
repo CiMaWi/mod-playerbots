@@ -2769,18 +2769,18 @@ void Tables(std::string const& root)
 void CheckMemory()
 {
     AuctionMemory::SellerMemory memory;
-    memory.Listed(1, 1000, 1000 + 24 * 3600);
+    memory.Listed(1, 77, 1000, 1000 + 24 * 3600);
     memory.Expired(1, 77);
     memory.Drop(1);
-    memory.Listed(2, 90000, 90000 + 48 * 3600);
+    memory.Listed(2, 77, 90000, 90000 + 48 * 3600);
     memory.Expired(2, 77);
     Check(memory.Of(77).expiredSteps == 2 && !memory.Of(77).quickSale && memory.listings.empty(),
           "memory: two expiries are two steps, their listings gone");
     Check(memory.Of(78).expiredSteps == 0, "memory: an item never expired has no step");
-    memory.Listed(3, 200000, 200000 + 48 * 3600);
+    memory.Listed(3, 77, 200000, 200000 + 48 * 3600);
     memory.Sold(3, 77, 200000 + 3600);
     Check(memory.Of(77).expiredSteps == 0 && memory.Of(77).quickSale, "memory: a sale in its first quarter is quick");
-    memory.Listed(4, 400000, 400000 + 12 * 3600);
+    memory.Listed(4, 77, 400000, 400000 + 12 * 3600);
     memory.Sold(4, 77, 400000 + 11 * 3600);
     Check(!memory.Of(77).quickSale && memory.Empty(), "memory: a late sale clears the item; nothing is left");
     memory.Sold(9, 78, 500000);
@@ -2791,6 +2791,39 @@ void CheckMemory()
         memory.Held(entry);
     Check(memory.items.size() == AuctionMemory::ITEMS_MAX && memory.Of(79).expiredSteps == 0,
           "memory: bounded, the oldest item goes first");
+
+    // AH11g: a listing is found by its item until it sells, expires or goes; a made lot survives its sale and a newer
+    // cast replaces it
+    AuctionMemory::SellerMemory own;
+    auto const standing = [&own](std::uint32_t entry)
+    {
+        return std::any_of(own.listings.begin(), own.listings.end(),
+                           [entry](AuctionMemory::Listing const& listing) { return listing.entry == entry; });
+    };
+    own.Listed(11, 81, 1000, 1000 + 24 * 3600);
+    own.Listed(12, 81, 1000, 1000 + 24 * 3600);
+    own.Listed(13, 82, 1000, 1000 + 24 * 3600);
+    bool const listedBoth = standing(81) && standing(82) && !standing(83);
+    own.Sold(11, 81, 2000);
+    bool const oneLeft = standing(81);
+    own.Expired(12, 81);
+    own.Drop(13);
+    Check(listedBoth && oneLeft && !standing(81) && !standing(82),
+          "memory: a listing stands by its item until its sale, expiry or removal; control: another item's not");
+    own.Made(81, 120, true);
+    own.Listed(14, 81, 3000, 3000 + 24 * 3600);
+    own.Sold(14, 81, 3600);
+    AuctionMemory::MadeLot const kept = own.MadeOf(81);
+    own.Made(81, 90, false);
+    AuctionMemory::MadeLot const newer = own.MadeOf(81);
+    Check(kept.copperEach == 120 && kept.forSale && newer.copperEach == 90 && !newer.forSale && !own.Empty() &&
+              own.MadeOf(83).copperEach == 0,
+          "memory: a made lot's cost survives its sale and a newer cast replaces it; control: an item never made has "
+          "none");
+    for (std::uint32_t entry = 2000; entry < 2000 + AuctionMemory::ITEMS_MAX; ++entry)
+        own.Made(entry, 10, true);
+    Check(own.made.size() == AuctionMemory::ITEMS_MAX && own.MadeOf(81).copperEach == 0,
+          "memory: made lots bounded, the oldest goes first");
 
     // The ask reads it: an expiry lowers the ask by a step, past the relist limit the stock is held
     AskInput in;
@@ -4220,6 +4253,8 @@ void CheckSellerStock()
                    !KeepsBanked(false, under, 0) && !intoLast && carriedKept && !keptOver && keptUnder,
                "holders' glue: no room without a holder or with a full bank; a carried lot banked under the memory, "
                "never into the last slot; a banked lot kept under it, never over it by the hold span");
+    StockShown(!BankHasRoom(0) && !BankHasRoom(1) && BankHasRoom(2),
+               "stock never takes the bank's last free slot; control: the old rule (freeSlots != 0) gave room at 1");
     StockShown(HoldKey(41, 0) == HoldKey(41, HOLD_PERIOD - 1) && HoldKey(41, HOLD_PERIOD) != HoldKey(41, 0) &&
                    HoldKey(41, HOLD_PERIOD) == HoldKey(41, 2 * HOLD_PERIOD - 1) && HoldKey(42, 0) != HoldKey(41, 0) &&
                    HoldPeriod(-5) == 0,
@@ -4549,13 +4584,18 @@ void CheckMadeLot()
                   std::to_string(stock) + "); control: not made for sale it holds");
 
     constexpr std::uint64_t MATERIALS = 400;
+    AuctionImperfection markUp;
+    markUp.MarkUp = true;
     AskInput skill = Lot(1, 10);
     skill.kindRecord = KindAtRate(1.0, config);
-    skill.costToMake = MATERIALS;
     AskInput sale = skill;
-    sale.costToMake = MarkedUpCost(MATERIALS, 11, 3004);
-    sale.keepWorth = MadeKeepWorth(MATERIALS, 1);
-    sale.madeForSale = true;
+    AsMade(skill, MATERIALS, false, 11, 3004, markUp);
+    AsMade(sale, MATERIALS, true, 11, 3004, markUp);
+    RuleShown(skill.costToMake == MATERIALS && !skill.madeForSale && !skill.keepWorth &&
+                  sale.costToMake == MarkedUpCost(MATERIALS, 11, 3004) && sale.madeForSale &&
+                  sale.keepWorth == MadeKeepWorth(MATERIALS, 1),
+              "made: a lot made for sale carries its marked-up cost and keep worth; one made for skill its materials' "
+              "cost alone, unmarked");
     std::uint64_t skillLowest = MATERIALS;
     std::uint32_t skillUnderAt = 0;
     std::uint64_t saleLowest = std::numeric_limits<std::uint64_t>::max();
@@ -4783,12 +4823,13 @@ void CheckLiveSeller()
     AuctionImperfection const& on = live.Imperfect;
     Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
               on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
-              on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders && !on.MarkUp &&
+              on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders && on.MarkUp &&
               on.Demand && !on.Bidders && !live.BidByWorth &&
               AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect) &&
               !AuctionConfig{}.Imperfect.Demand,
           "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
-          "demand and AH11f's holders, the others off; control: the struct's defaults are today's rule");
+          "demand, AH11f's holders and AH11g's mark-up, the others off; control: the struct's defaults are "
+          "today's rule");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;

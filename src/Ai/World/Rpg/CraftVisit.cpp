@@ -10,6 +10,7 @@
 #include <memory>
 #include <vector>
 
+#include "AuctionVisit.h"
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -308,6 +309,38 @@ void WriteCraftRow(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit,
                        visit.spell);
 }
 
+// A made product's materials' cost per unit in the seller's memory (AH11g, AH.17), what its listing reads: a craft for
+// sale's as the path priced it, the lot made for sale; another cast's from its reagents' copper, a belief only
+void RememberMade(PlayerbotAI* botAI, Player* bot, CraftVisitData const& visit)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index && !ProcessOfSpell(visit.spell) ? RecipeOf(*index, visit.spell) : nullptr;
+    if (!recipe || !recipe->product)
+        return;
+    Planner::GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    SkillPath::Path const* path = goals ? goals->path.get() : nullptr;
+    SkillPath::Craft const* craft = nullptr;
+    if (path)
+        for (SkillPath::Craft const& queued : path->queue)
+            if (queued.spell == visit.spell && !queued.source)
+            {
+                craft = &queued;
+                break;
+            }
+    bool const forSale = craft && craft->forSale && craft->copperEach;
+    uint64 copperEach = forSale ? craft->copperEach : 0;
+    if (!forSale)
+    {
+        uint64 perCast = 0;
+        for (Recipes::ItemCount const& reagent : recipe->reagents)
+            perCast += uint64(reagent.count) * CopperEach(path, reagent.item);
+        uint32 const products = std::max<uint32>(recipe->productCount, 1);
+        copperEach = (perCast + products - 1) / products;
+    }
+    if (copperEach)
+        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
+}
+
 uint32 StepBoundMs(uint32 spell)
 {
     uint32 castMs = 0;
@@ -533,6 +566,8 @@ bool WriteCraftEnd(PlayerbotAI* botAI, Player* bot, VisitState const& state, Vis
     uint32 const freeAfter = WorldTravel::FreeGeneralSlots(bot);
     if (WorldLog::Active())
         WriteCraftRow(botAI, bot, visit, end);
+    if (visit.made > 0)
+        RememberMade(botAI, bot, visit);
     EventLog::Emit(bot, EventLog::EventType::CraftVisit, how,
                    WorldLogFormat::PackVisitCounts(visit.made, visit.refused), freeAfter);
     LOG_DEBUG("playerbots",

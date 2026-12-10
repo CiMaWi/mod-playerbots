@@ -660,6 +660,9 @@ inline double UnsoldRoom(bool holds, std::size_t banked, bool bankFull)
     return holds && !bankFull ? 1.0 - BankFill(banked + 1) : 0.0;
 }
 
+// The bank has room for a stock lot: a stock lot never takes the bank's last free slot (the server's bankFull)
+inline bool BankHasRoom(std::size_t freeSlots) { return freeSlots > 1; }
+
 // A holder banks a lot it carries instead of listing it
 inline bool BanksCarried(bool holds, Seller const& seller, std::size_t banked)
 {
@@ -715,6 +718,23 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
 {
     double const worth = static_cast<double>(materials) * static_cast<double>(Units(units));
     return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
+}
+
+// A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
+// `materials` per unit (0: not made). Made for sale, the mark-up raises it to the least price and the lot is worth its
+// materials to the crafter; made for skill or use, the cost is a belief only and steps down past it
+inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
+                   AuctionImperfection const& on)
+{
+    if (!materials)
+        return;
+    in.costToMake = materials;
+    in.madeForSale = forSale;
+    if (forSale && on.MarkUp)
+    {
+        in.costToMake = MarkedUpCost(materials, bot, item);
+        in.keepWorth = MadeKeepWorth(materials, in.count);
+    }
 }
 
 // ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----

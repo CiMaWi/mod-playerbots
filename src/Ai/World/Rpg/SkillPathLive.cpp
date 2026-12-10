@@ -12,9 +12,12 @@
 
 #include "AuctionIndex.h"
 #include "AuctionReference.h"
+#include "AuctionSeller.h"
+#include "AuctionVisit.h"
 #include "BotProfessionMgr.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "GatherLive.h"
 #include "GoalInterface.h"
 #include "ItemDemand.h"
@@ -188,7 +191,9 @@ void RecordMicros(char const* name, uint64 micros)
 Market::View MarketView()
 {
     AuctionRules::Fees const fees = AuctionReference::HouseFees(AuctionRules::HOUSE_NEUTRAL);
-    return {AuctionIndex::Current(), fees, AuctionRules::AtClock(sPlayerbotAIConfig.Auction, fees),
+    return {AuctionIndex::Current(),
+            fees,
+            AuctionRules::AtClock(sPlayerbotAIConfig.Auction, fees),
             [](std::uint32_t item)
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
@@ -198,7 +203,8 @@ Market::View MarketView()
             {
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
                 return proto && AuctionRules::IsWhiteGear(proto->Class, proto->Quality, proto->InventoryType);
-            }};
+            },
+            AuctionIndex::KindOfEntry};
 }
 
 std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item)
@@ -284,6 +290,22 @@ std::vector<SkillPath::UseWant> UpgradeUsesOf(PlayerbotAI* botAI)
     }
     return uses;
 }
+
+// The bot's own listings and unsold steps its crafts for sale read (AH11g): its seller memory copied under the lock on
+// the bot's thread, so the goals job reads no shared state
+SkillPath::OwnSales OwnSalesOf(Player const* bot)
+{
+    SkillPath::OwnSales own;
+    own.drawId = AuctionSeller::DrawIdOf(bot);
+    AuctionMemory::SellerMemory const memory = AuctionMemory::MemoryOf(bot->GetGUID().GetCounter());
+    std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+    for (AuctionMemory::Listing const& listing : memory.listings)
+        own.standing.push_back(listing.entry);
+    for (AuctionMemory::ItemMemory const& item : memory.items)
+        if (uint32 const steps = AuctionRules::StepsOf(item, now, own.drawId, sPlayerbotAIConfig.Auction.Imperfect).all)
+            own.unsold[item.entry] = steps;
+    return own;
+}
 }  // namespace
 
 SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
@@ -295,6 +317,7 @@ SkillPath::PathInputs PathInputsOf(PlayerbotAI* botAI)
     if (ItemUse::DemandAnswers(botAI))
         inputs.consumables = SkillPathBridge::ConsumablesOf(ItemUse::DemandOf(botAI));
     inputs.uses = UpgradeUsesOf(botAI);
+    inputs.own = OwnSalesOf(botAI->GetBot());
     return inputs;
 }
 
@@ -341,7 +364,8 @@ std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, U
                                      SkillPath::Fault::None,
                                      ToolSources(),
                                      std::move(market),
-                                     data.gatherRates};
+                                     data.gatherRates,
+                                     inputs.own};
     SkillPathBridge::Computed computed =
         SkillPathBridge::Compute(snapshot, upkeep, rates, inputs, world, BracketsOf(data.indexes.get(), snapshot.team),
                                  CategoriesOf(snapshot.toolsHeld));

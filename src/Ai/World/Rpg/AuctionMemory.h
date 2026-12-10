@@ -13,9 +13,10 @@
 #include <vector>
 
 // A seller's memory of its own listings (auction house WA3b): per item, the expiries since its last sale and whether
-// that sale came quickly (AuctionRules::AskInput's expiredSteps and quickSale), and its open listings' times. Fed by
-// the core's auction hooks on the world thread (AuctionVisit.cpp keeps one per bot); in memory only, so a restart
-// forgets it and a relist starts again at step 0. Std only, so the selftests include it as it is.
+// that sale came quickly (AuctionRules::AskInput's expiredSteps and quickSale), its open listings' items and times,
+// and the materials' cost of the products it made (AH11g). Fed by the core's auction hooks on the world thread and the
+// craft visit's end (AuctionVisit.cpp keeps one per bot); in memory only, so a restart forgets it and a relist starts
+// again at step 0. Std only, so the selftests include it as it is.
 namespace AuctionMemory
 {
 struct ItemMemory
@@ -30,8 +31,18 @@ struct ItemMemory
 struct Listing
 {
     std::uint32_t auctionId{0};
+    std::uint32_t entry{0};
     std::int64_t listedAt{0};  // game time, seconds
     std::int64_t endsAt{0};
+};
+
+// A product the seller made (AH11g, AH.17): its materials' cost per unit, and whether a craft for sale made it (the
+// listing's made lot, AuctionRules::AsMade); copperEach 0: none remembered
+struct MadeLot
+{
+    std::uint32_t entry{0};
+    std::uint64_t copperEach{0};
+    bool forSale{false};
 };
 
 // A sale is quick when it came within this share of its listing's time (one quarter)
@@ -43,6 +54,7 @@ struct SellerMemory
 {
     std::vector<ItemMemory> items;  // items with an expiry or a quick sale to remember
     std::vector<Listing> listings;  // the seller's open listings
+    std::vector<MadeLot> made;      // per item its last made lot, kept through its sales and expiries
 
     ItemMemory Of(std::uint32_t entry) const
     {
@@ -51,9 +63,25 @@ struct SellerMemory
         return found != items.end() ? *found : ItemMemory{entry};
     }
 
-    void Listed(std::uint32_t auctionId, std::int64_t now, std::int64_t endsAt)
+    void Listed(std::uint32_t auctionId, std::uint32_t entry, std::int64_t now, std::int64_t endsAt)
     {
-        listings.push_back({auctionId, now, endsAt});
+        listings.push_back({auctionId, entry, now, endsAt});
+    }
+
+    // A craft made units of the item: a newer cast replaces the item's cost, the oldest item goes first
+    void Made(std::uint32_t entry, std::uint64_t copperEach, bool forSale)
+    {
+        made.erase(std::remove_if(made.begin(), made.end(), [entry](MadeLot const& lot) { return lot.entry == entry; }),
+                   made.end());
+        if (made.size() >= ITEMS_MAX)
+            made.erase(made.begin());
+        made.push_back({entry, copperEach, forSale});
+    }
+
+    MadeLot MadeOf(std::uint32_t entry) const
+    {
+        auto found = std::find_if(made.begin(), made.end(), [entry](MadeLot const& lot) { return lot.entry == entry; });
+        return found != made.end() ? *found : MadeLot{entry};
     }
 
     // A listing ended unsold: one step more, and its quick sale is forgotten
@@ -115,7 +143,7 @@ struct SellerMemory
             items.end());
     }
 
-    bool Empty() const { return items.empty() && listings.empty(); }
+    bool Empty() const { return items.empty() && listings.empty() && made.empty(); }
 
     // The item's memory, made when new
     ItemMemory& Item(std::uint32_t entry)

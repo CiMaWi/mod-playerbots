@@ -1019,13 +1019,8 @@ private:
         in.fees = _market.fees;
         in.houseId = _market.houseId;
         in.itemClass = goods.classId;
-        in.costToMake = lot.costToMake;
-        in.madeForSale = lot.costToMake != 0;  // every made lot here is a sale craft's
-        if (_market.config.Imperfect.MarkUp && lot.costToMake)
-        {
-            in.costToMake = AuctionRules::MarkedUpCost(lot.costToMake, bot.drawId, lot.item);
-            in.keepWorth = AuctionRules::MadeKeepWorth(lot.costToMake, in.count);
-        }
+        // every made lot here is a sale craft's
+        AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item, _market.config.Imperfect);
         in.beliefFactor = Draw(bot, now, lot.item, AuctionRules::DrawSide::Seller);
         return in;
     }
@@ -1357,7 +1352,7 @@ private:
             ++_result.secondDeposits;
         _house[facts.id] = {facts, index, ask.deposit, ask, lot.listed + 1, lot.costToMake};
         _book.Add(facts, LevelKindOf(lot.item));
-        bot.memory.Listed(facts.id, now, facts.endTime);
+        bot.memory.Listed(facts.id, lot.item, now, facts.endTime);
         _endings.push({facts.endTime, facts.id});
         KindTally& tally = Tally(now, lot.item);
         ++(relist ? tally.relists : tally.posts);

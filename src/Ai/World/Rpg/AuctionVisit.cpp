@@ -166,7 +166,7 @@ HolderView HolderOf(PlayerbotAI* botAI, AuctionRules::SellerFacts const& facts, 
                  (TestConstraints::HolderForced(botAI->testConstraints) || AuctionRules::Holder(view.seller));
     BankMail::BankKnowledge const& bank = botAI->bankMail.bank;
     view.banked = bank.stockLots;
-    view.bankFull = !bank.freeSlots;
+    view.bankFull = !AuctionRules::BankHasRoom(bank.freeSlots);
     return view;
 }
 
@@ -235,6 +235,26 @@ ItemMemory Of(uint32 sellerLow, uint32 entry)
     return found != sellers.end() ? found->second.Of(entry) : ItemMemory{entry};
 }
 
+MadeLot MadeOf(uint32 sellerLow, uint32 entry)
+{
+    std::shared_lock<std::shared_mutex> const guard(sellersLock);
+    auto const found = sellers.find(sellerLow);
+    return found != sellers.end() ? found->second.MadeOf(entry) : MadeLot{entry};
+}
+
+SellerMemory MemoryOf(uint32 sellerLow)
+{
+    std::shared_lock<std::shared_mutex> const guard(sellersLock);
+    auto const found = sellers.find(sellerLow);
+    return found != sellers.end() ? found->second : SellerMemory{};
+}
+
+void Made(uint32 sellerLow, uint32 entry, uint64 copperEach, bool forSale)
+{
+    std::unique_lock<std::shared_mutex> const guard(sellersLock);
+    sellers[sellerLow].Made(entry, copperEach, forSale);
+}
+
 Taken TakenOf(uint32 botLow)
 {
     std::shared_lock<std::shared_mutex> const guard(sellersLock);
@@ -253,7 +273,7 @@ void Listed(AuctionEntry const* auction)
     {
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         SellerMemory& memory = sellers[auction->owner.GetCounter()];
-        memory.Listed(auction->Id, GameNow(), static_cast<std::int64_t>(auction->expire_time));
+        memory.Listed(auction->Id, auction->item_template, GameNow(), static_cast<std::int64_t>(auction->expire_time));
         steps = AuctionRules::StepsOf(memory.Of(auction->item_template), GameNow(), auction->owner.GetCounter(),
                                       sPlayerbotAIConfig.Auction.Imperfect)
                     .all;
@@ -363,7 +383,7 @@ bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank)
     uint32 const itemGuid = item->GetGUID().GetCounter();
     std::int64_t const now = GameNow();
     std::int64_t const period = AuctionRules::HoldPeriod(now);
-    bool const bankFull = !botAI->bankMail.bank.freeSlots;
+    bool const bankFull = !AuctionRules::BankHasRoom(botAI->bankMail.bank.freeSlots);
     auto const ofStack = [itemGuid](UnsoldLot const& lot) { return lot.itemGuid == itemGuid; };
     {
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
@@ -606,10 +626,14 @@ LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, u
             in.reference = row->copper;
     AuctionRules::SellerFacts const facts = AuctionSeller::FactsOf(botAI);
     std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
-    AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botAI->GetBot()->GetGUID().GetCounter(), proto->ItemId);
+    uint32 const botLow = botAI->GetBot()->GetGUID().GetCounter();
+    AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botLow, proto->ItemId);
     live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
     in.expiredSteps = live.steps.priced;
     in.quickSale = memory.quickSale;
+    // A product the bot made carries its materials' cost (AH11g): a made lot's as the market simulation's
+    AuctionMemory::MadeLot const made = AuctionMemory::MadeOf(botLow, proto->ItemId);
+    AuctionRules::AsMade(in, made.copperEach, made.forSale, facts.drawId, proto->ItemId, live.config.Imperfect);
     AuctionIndex::Evidence evidence;
     if (index)
     {
