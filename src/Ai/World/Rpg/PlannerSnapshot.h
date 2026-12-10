@@ -23,7 +23,7 @@
 // snapshot contract: a step that gives the planner a new fact adds its field here.
 namespace Planner
 {
-// A client's quest log. Only the circuit's room rules count with it, for a snapshot without noLogLimit (WQ40)
+// A client's quest log. Only the route's room rules count with it, for a snapshot without noLogLimit (WQ40)
 constexpr std::size_t QUEST_LOG_SLOTS = 25;
 constexpr std::size_t QUEST_COUNTERS = 4;
 constexpr std::size_t QUEST_ITEMS = 6;  // the core's item objectives per quest

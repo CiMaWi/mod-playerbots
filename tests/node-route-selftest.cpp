@@ -286,12 +286,12 @@ TravelRoute::NodeCosts CostsAt(TravelGraph const& graph, Place const& from, floa
 
 Need KillNeed(std::uint32_t quest, std::uint32_t entry, std::uint32_t left, float worth)
 {
-    return {quest, 0, NeedKind::Kill, {{FieldKind::Creature, entry, 1.0f}}, left, worth, Circuit::KILL_SECONDS, {}};
+    return {quest, 0, NeedKind::Kill, {{FieldKind::Creature, entry, 1.0f}}, left, worth, QuestPlan::KILL_SECONDS, {}};
 }
 
 Need LootNeed(std::uint32_t quest, std::vector<NeedSource> sources, std::uint32_t left, float worth, bool wide = false)
 {
-    return {quest, 0, NeedKind::Loot, std::move(sources), left, worth, Circuit::ITEM_SECONDS, {}, wide};
+    return {quest, 0, NeedKind::Loot, std::move(sources), left, worth, QuestPlan::ITEM_SECONDS, {}, wide};
 }
 
 Need VisitNeed(std::uint32_t quest, NeedKind kind, std::uint32_t entry, float worth)
@@ -302,7 +302,7 @@ Need VisitNeed(std::uint32_t quest, NeedKind kind, std::uint32_t entry, float wo
             {{FieldKind::Creature, entry, 1.0f}},
             1,
             worth,
-            Circuit::TURNIN_SECONDS,
+            QuestPlan::TURNIN_SECONDS,
             {}};
 }
 
@@ -314,7 +314,7 @@ Need PlaceNeed(std::uint32_t quest, NeedKind kind, std::uint32_t left, float wor
             {},
             left,
             worth,
-            kind == NeedKind::Explore ? Circuit::EXPLORE_SECONDS : Circuit::KILL_SECONDS,
+            kind == NeedKind::Explore ? QuestPlan::EXPLORE_SECONDS : QuestPlan::KILL_SECONDS,
             {std::move(place)}};
 }
 
@@ -847,7 +847,7 @@ void Kinds()
     place.mapId = MAP_A;
     place.entry = ENDER;
     index.places.push_back(place);
-    std::vector<QuestSlot> const log = {{70, 0, {}}, {73, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}}};
+    std::vector<QuestSlot> const log = {{70, 0, {}}, {73, QuestPlan::SLOT_COMPLETE, {3, 0, 0, 0}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, 1);
     Check(needs.size() == 3 && needs[0].kind == NeedKind::Explore && needs[1].kind == NeedKind::Talk &&
               needs[2].kind == NeedKind::HandIn,
@@ -868,7 +868,7 @@ void Kinds()
               Near(talker->offer->minutes, STAY),
           "kinds: the explore without a place is unreached; the talk is one credit at its talker's node, no kill");
     Check(ender && Near(CreditsOf(*ender->offer, 2), 1.0) && Near(ender->offer->worth, 150.0) &&
-              ender->offer->visitOnly && Near(ender->offer->seconds, Circuit::TURNIN_SECONDS) &&
+              ender->offer->visitOnly && Near(ender->offer->seconds, QuestPlan::TURNIN_SECONDS) &&
               Near(ender->offer->minutes, Route::STAY_FLOOR_MINUTES),
           "kinds: the hand-in is one credit at its ender's node, a visit of its own seconds");
 }
@@ -932,9 +932,9 @@ void PlacesAndTakes()
     NodeRoute::Candidate const* giverAt = Find(found, 4);
     // The kill no spawn places: 4 credits at its own 30 s each
     Check(found.size() == 3 && floor && explore && offers.Unreached(needs).empty() &&
-              Near(CreditsOf(*floor->offer, 0), 4.0) && Near(floor->offer->seconds, 4.0 * Circuit::KILL_SECONDS) &&
+              Near(CreditsOf(*floor->offer, 0), 4.0) && Near(floor->offer->seconds, 4.0 * QuestPlan::KILL_SECONDS) &&
               floor->offer->kills.empty() && Near(CreditsOf(*explore->offer, 1), 1.0) &&
-              Near(explore->offer->seconds, Circuit::EXPLORE_SECONDS) && !explore->offer->visitOnly,
+              Near(explore->offer->seconds, QuestPlan::EXPLORE_SECONDS) && !explore->offer->visitOnly,
           "place keys: a need no spawn places is worked at the node that holds one of its floors, the explore at its "
           "trigger's node");
     Check(giverAt && Near(CreditsOf(*giverAt->offer, 2), 1.0) && giverAt->offer->visitOnly &&
@@ -1082,7 +1082,7 @@ Made Generate(Gen& gen)
                                       {{FieldKind::Object, gen.Pick(FIRST_OBJECT, OBJECTS), 1.0f}},
                                       left,
                                       worth,
-                                      Circuit::OBJECT_SECONDS,
+                                      QuestPlan::OBJECT_SECONDS,
                                       {}});
                 break;
             case 4:
@@ -1096,7 +1096,7 @@ Made Generate(Gen& gen)
                                       {{FieldKind::Creature, gen.Pick(FIRST_NPC, NPCS), 1.0f}},
                                       std::min<std::uint32_t>(left, 1),
                                       worth,
-                                      Circuit::KILL_SECONDS,
+                                      QuestPlan::KILL_SECONDS,
                                       {}});
                 break;
             case 6:
@@ -1677,7 +1677,7 @@ void RememberedNodes()
     small.enders = {0};
     f.index = FixedIndex({small, MakeQuest(93, 2000, {MakeObjective(ObjectiveKind::Kill, WOLF, 10, 0)})});
     f.index.places.push_back(PlaceAt(CLERK, MAP_A, 0.0f, 0.0f));
-    std::vector<QuestSlot> const log = {{92, Circuit::SLOT_COMPLETE, {1, 0, 0, 0}}, {93, 0, {}}};
+    std::vector<QuestSlot> const log = {{92, QuestPlan::SLOT_COMPLETE, {1, 0, 0, 0}}, {93, 0, {}}};
     f.needs = Needs(f.index, log, 0, Pricing{}, 1);
     f.ask = RouteAsk(f.p.PlaceOf(3));
     f.ask.firstStops = 1;  // the route of the best single stops: the first stop tells the memory's effect
@@ -1778,7 +1778,7 @@ void HandInHere()
     small.enders = {0};
     f.index = FixedIndex({small, MakeQuest(93, 2000, {MakeObjective(ObjectiveKind::Kill, WOLF, 10, 0)})});
     f.index.places.push_back(PlaceAt(CLERK, MAP_A, Mid(0), Mid(0)));
-    std::vector<QuestSlot> const log = {{92, Circuit::SLOT_COMPLETE, {1, 0, 0, 0}}, {93, 0, {}}};
+    std::vector<QuestSlot> const log = {{92, QuestPlan::SLOT_COMPLETE, {1, 0, 0, 0}}, {93, 0, {}}};
     f.needs = Needs(f.index, log, 0, Pricing{}, 1);
     f.ask = RouteAsk(f.p.PlaceOf(1));
     NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
@@ -1814,7 +1814,7 @@ void HandInBeside()
         letter.enders = {0};
         f.index = FixedIndex({letter, MakeQuest(97, 4000, {MakeObjective(ObjectiveKind::Kill, WOLF, 8, 0)})});
         f.index.places.push_back(PlaceAt(CLERK, MAP_A, off, 0.0f));
-        std::vector<QuestSlot> const log = {{96, Circuit::SLOT_COMPLETE, {0, 0, 0, 0}}, {97, 0, {}}};
+        std::vector<QuestSlot> const log = {{96, QuestPlan::SLOT_COMPLETE, {0, 0, 0, 0}}, {97, 0, {}}};
         f.needs = Needs(f.index, log, 0, Pricing{}, 1);
         f.ask = RouteAsk(f.p.PlaceOf(1));
         NodeRoute::Offers offers(*f.world.targets, f.world.graph, NodeRoute::Detail::OfferAskOf(f.ask));
@@ -1870,7 +1870,7 @@ void ItemsPreferHandIn()
 {
     Fixed f;
     HandInOrTake(f);
-    std::vector<QuestSlot> const log = {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}};
+    std::vector<QuestSlot> const log = {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}};
     NodeRoute::Plan const empty = PlanWithItems(f, log, 0.0f, 91);
     NodeRoute::Plan const full = PlanWithItems(f, log, 1.0f, 91);
     Check(!empty.stops.empty() && Expects(empty.stops[0].order, 91, TAKE) && Near(empty.stops[0].worth, 80.0),
@@ -3018,7 +3018,7 @@ Routed GenerateRoute(Gen& gen)
         {
             QuestSlot slot;
             slot.quest = quest.id;
-            slot.state = gen.Chance(0.25f) ? Circuit::SLOT_COMPLETE : 0;
+            slot.state = gen.Chance(0.25f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 14));
             r.log.push_back(slot);
@@ -3784,10 +3784,9 @@ void GoalRouteTakes()
     gather.relations = {{90, CLERK, false, true}, {91, CLERK, false, false}};
     QuestIndex const index = QuestIndex::Build(gather);
     Snapshot const bot = GoalBot(10, 0, p.PlaceOf(1), {{90, 0, {}}});
-    CircuitContext context;
+    RouteContext context;
     context.quests = &index;
     Goals::Situation situation;
-    situation.onCircuit = false;
     Goals::RouteBuild const build =
         GoalRoute::Builder(world.graph, targets, nullptr, NodeSearch(world.graph, bot.route, {}));
 
@@ -3851,12 +3850,11 @@ void GoalItems()
 {
     Fixed f;
     HandInOrTake(f);
-    Snapshot bot = GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}});
+    Snapshot bot = GoalBot(10, 0, f.p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}});
     bot.bagSlots = 16;
-    CircuitContext context;
+    RouteContext context;
     context.quests = &f.index;
     Goals::Situation situation;
-    situation.onCircuit = false;
     auto const targets = std::make_shared<NodeTargets const>(TargetsOf(f.p, f.p.rows, f.p.spawns));
     Goals::RouteBuild const build =
         GoalRoute::Builder(f.world.graph, targets, nullptr, NodeSearch(f.world.graph, bot.route, {}));
@@ -3875,11 +3873,10 @@ void GoalNoWay()
 {
     Fixed f;
     HandInOrTake(f);
-    Snapshot const bot = GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}});
-    CircuitContext context;
+    Snapshot const bot = GoalBot(10, 0, f.p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}});
+    RouteContext context;
     context.quests = &f.index;
     Goals::Situation situation;
-    situation.onCircuit = false;
     NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
     NodeRoute::Search const failing = [](Place const&, float)
     {
@@ -3924,13 +3921,12 @@ void GoalUnderWay()
     gather.quests = {MakeQuest(94, 1000, {MakeObjective(ObjectiveKind::Kill, WOLF, 4, 0)}),
                      MakeQuest(95, 1000, {MakeObjective(ObjectiveKind::Kill, BOAR, 4, 0)})};
     QuestIndex const index = QuestIndex::Build(gather);
-    CircuitContext context;
+    RouteContext context;
     context.quests = &index;
     Snapshot const bot = TakeFixture::Answered(GoalBot(10, 0, p.PlaceOf(1), {{94, 0, {}}, {95, 0, {}}}), context);
     auto const first = [&](UnderWay const& walking, UnderWay const& bench)
     {
         Goals::Situation situation;
-        situation.onCircuit = false;
         situation.underWay = walking;
         GoalRoute::Depth depth;
         depth.underWay = bench;
@@ -3964,11 +3960,11 @@ void GoalSickVisits()
     gather.places = {PlaceAt(ENDER, MAP_A, Mid(3), Mid(0)), PlaceAt(CLERK, MAP_A, Mid(-3), Mid(0))};
     gather.relations = {{90, ENDER, false, true}, {91, CLERK, false, false}, {92, CLERK, false, true}};
     f.index = QuestIndex::Build(gather);
-    CircuitContext context;
+    RouteContext context;
     context.quests = &f.index;
     NodeTargets const targets = TargetsOf(f.p, f.p.rows, f.p.spawns);
     Snapshot const bot = TakeFixture::Answered(
-        GoalBot(10, 0, f.p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}}), context);
+        GoalBot(10, 0, f.p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}, {92, 0, {}}}), context);
     auto const build = [&](Goals::Situation const& situation)
     {
         return GoalRoute::Build(f.world.graph, targets, NodeSearch(f.world.graph, bot.route, {}), bot, context,
@@ -3985,7 +3981,6 @@ void GoalSickVisits()
                            [&](QuestOrder const& order) { return Expects(order, quest, objective); });
     };
     Goals::Situation healthy;
-    healthy.onCircuit = false;
     Goals::RoutePlan const free = build(healthy);
     Check(fields(free) > 0 && has(free, 90, HAND_IN) && !free.safeVisits,
           "sick visits: a healthy bot's route works the boars and hands in: " + GoalText(free, {}));
@@ -4376,7 +4371,7 @@ void GoalFarTakes()
     gather.places = {PlaceAt(FAR_GIVER, MAP_B, 300.0f, 0.0f)};
     gather.relations = {{95, FAR_GIVER, false, false}};
     f.index = QuestIndex::Build(gather);
-    CircuitContext context;
+    RouteContext context;
     context.quests = &f.index;
     Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
     bot.route.allowTransport = true;
@@ -4388,7 +4383,6 @@ void GoalFarTakes()
                                 situation, {}, meter, depth);
     };
     Goals::Situation healthy;
-    healthy.onCircuit = false;
     NodeRoute::Meter todayMeter;
     Goals::RoutePlan const today = build(healthy, 0, &todayMeter);
     NodeRoute::Meter farMeter;
@@ -4451,12 +4445,11 @@ void GoalFarMoves()
     markC.zoneId = HOME_ZONE;
     zoneIndex.places = {markB, markC};
     NodeZones const zones = NodeZones::Build(graph, *f.world.targets, zoneIndex);
-    CircuitContext context;
+    RouteContext context;
     context.quests = &f.index;
     Snapshot bot = TakeFixture::Answered(GoalBot(10, 0, f.p.PlaceOf(1), {}), context);
     bot.route.allowTransport = true;
     Goals::Situation situation;
-    situation.onCircuit = false;
     auto const build = [&](NodeZones const* with, std::span<std::uint32_t const> seen)
     {
         GoalRoute::Depth depth;
@@ -4569,12 +4562,11 @@ void AtHandMounted()
         gather.places = {PlaceAt(ENDER, MAP_A, enderX, Mid(0))};
         gather.relations = {{90, ENDER, false, true}};
         QuestIndex const index = QuestIndex::Build(gather);
-        Snapshot bot = GoalBot(10, 0, p.PlaceOf(1), {{90, Circuit::SLOT_COMPLETE, {2, 0, 0, 0}}, {94, 0, {}}});
+        Snapshot bot = GoalBot(10, 0, p.PlaceOf(1), {{90, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}, {94, 0, {}}});
         bot.route.runSpeed = MOUNTED_SPEED;
-        CircuitContext context;
+        RouteContext context;
         context.quests = &index;
         Goals::Situation situation;
-        situation.onCircuit = false;
         Goals::RoutePlan const route =
             GoalRoute::Build(world.graph, *world.targets, NodeSearch(world.graph, bot.route, {}),
                              TakeFixture::Answered(bot, context), context, situation, {}, nullptr, GoalRoute::Depth{1});
@@ -4589,7 +4581,7 @@ void AtHandMounted()
 }
 
 // Questing WQ18a on nodes: the generated routes' worlds as a bot's snapshot, at times mounted. Not through PlanGoals: a
-// generated world's index is filled by hand, without the lookups PlanCircuit reads and without a giver grid, so its
+// generated world's index is filled by hand, without the index lookups and without a giver grid, so its
 // build lists no take (GoalRouteTakes plans over a built index)
 void GoalRoutes(std::uint32_t seed)
 {
@@ -4598,8 +4590,6 @@ void GoalRoutes(std::uint32_t seed)
     Invariant twice{"goals: the same bot and situation give the same route and the same options"};
     Invariant farNear{"goals: with the far lane on (2 far places) the near route is the same, order by order"};
     Invariant shut{"goals: no order the situation's memory keeps out (GoalApply::Remembered, the map thread's test)"};
-    Invariant held{
-        "goals: a bot held on the circuit is offered no route: its options are those of a situation without one"};
     Invariant owner{"goals: a route is offered as the route's option when it has an order, and only then"};
     Invariant searches{
         "goals: each step searched once by the job's search; the deadly nodes are the route's; no take "
@@ -4625,12 +4615,11 @@ void GoalRoutes(std::uint32_t seed)
         bot.route.runSpeed = onMount ? MOUNTED_SPEED : RUN_SPEED;
         mounted += onMount ? 1 : 0;
         Goals::Situation situation;
-        situation.onCircuit = false;
         situation.remembered = r.memory;
         Goals::Model const model = Goals::Prepare(bot, situation);
-        CircuitContext context;
+        RouteContext context;
         context.quests = &r.index;
-        context.weights = Goals::CircuitWeightsFor(model);
+        context.weights = Goals::RouteWeightsFor(model);
         if (made.deadly)
             context.deadly = *made.deadly;
         Snapshot const answered = TakeFixture::Answered(bot, context);
@@ -4691,19 +4680,10 @@ void GoalRoutes(std::uint32_t seed)
 
         bool const offered = std::any_of(ranked.options.begin(), ranked.options.end(), IsRouteOption);
         owner.Note(ranked.ok && offered == !route.orders.empty(), w, text);
-
-        Goals::Situation onCircuit = situation;
-        onCircuit.onCircuit = true;
-        Goals::Situation without = onCircuit;
-        without.route = nullptr;
-        Goals::Ranked const heldRanked = Goals::Rank(bot, onCircuit);
-        held.Note(GoalText({}, heldRanked) == GoalText({}, Goals::Rank(bot, without)) &&
-                      std::none_of(heldRanked.options.begin(), heldRanked.options.end(), IsRouteOption),
-                  w, text);
     }
     std::printf("goal routes: seed=%u worlds=%zu skipped=%zu routes=%zu mounted=%zu unreached=%zu\n", seed, worlds,
                 skipped, routes, mounted, gapCount);
-    for (Invariant const* inv : {&carried, &twice, &shut, &held, &owner, &searches, &farNear})
+    for (Invariant const* inv : {&carried, &twice, &shut, &owner, &searches, &farNear})
     {
         std::string what = inv->name;
         if (inv->broken)

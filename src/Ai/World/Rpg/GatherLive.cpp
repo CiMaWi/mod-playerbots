@@ -290,7 +290,7 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
     std::vector<GatherNodeSpawn> const none;
     std::vector<GatherNodeSpawn> const* found = ZoneSpawns(mapId, zone);
     std::vector<GatherNodeSpawn> const& spawns = found ? *found : none;
-    Planner::Circuit::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    Planner::QuestPlan::Point const here{bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     std::vector<Gather::Node> nodes = NodesOf(spawns, zone, snapshot.level, path.get(), data);
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
     std::unordered_map<uint32, GatherNodeSpawn const*> spawnOf;
@@ -306,8 +306,8 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
     std::sort(nodes.begin(), nodes.end(),
               [&here](Gather::Node const& a, Gather::Node const& b)
               {
-                  float const ya = Planner::Circuit::Yards(here, a.at);
-                  float const yb = Planner::Circuit::Yards(here, b.at);
+                  float const ya = Planner::QuestPlan::Yards(here, a.at);
+                  float const yb = Planner::QuestPlan::Yards(here, b.at);
                   return ya != yb ? ya < yb : a.id < b.id;
               });
 
@@ -322,7 +322,7 @@ bool HandleNodesCommand(ChatHandler* handler, std::string name)
     for (std::size_t at = 0; at < nodes.size(); ++at)
     {
         Gather::Node const& node = nodes[at];
-        float const yards = Planner::Circuit::Yards(here, node.at);
+        float const yards = Planner::QuestPlan::Yards(here, node.at);
         Gather::Seen const seen{node, yards * DETOUR_FACTOR};
         if (yards <= PASS_BY_YARDS)
             inReach.push_back(seen);
@@ -434,7 +434,7 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     }
     Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
     Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
-    Planner::Circuit::Point const here{snapshot.position.x, snapshot.position.y, snapshot.position.z};
+    Planner::QuestPlan::Point const here{snapshot.position.x, snapshot.position.y, snapshot.position.z};
     Gather::Circuit const circuit = Gather::BuildCircuit(here, nodes, gatherer);
     Goals::GatherNode option = Gather::CircuitOption(circuit, nodes, gatherer, snapshot.position.map);
     if (!option.id)

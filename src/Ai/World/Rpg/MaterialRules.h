@@ -166,7 +166,7 @@ struct Rates
     float minuteValue{0.0f};  // what a minute is worth (the planner's reference rate)
     float cautionWeight{1.0f};
     std::uint8_t groupSize{1};
-    float runSpeed{Planner::Circuit::DEFAULT_RUN_SPEED};  // yards per second
+    float runSpeed{Planner::QuestPlan::DEFAULT_RUN_SPEED};  // yards per second
 };
 
 struct Bot

@@ -15,7 +15,7 @@
 // class or a missing previous quest is taken when the game answers it. Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel tests/quest-take-selftest.cpp
 // Questing-3 QT26 (QT.9, QT.13): a quest's worth (Take::Worth) at the weights the goal model gives (NeedFor,
-// CircuitWeightsFor) is one for a bot at 0 copper and at 100 gold; an upgrade at most doubles a quest, money lifts it
+// RouteWeightsFor) is one for a bot at 0 copper and at 100 gold; an upgrade at most doubles a quest, money lifts it
 // by a quarter at most, and an orange quest with both stays below a yellow quest of its size.
 
 #include <algorithm>
@@ -29,7 +29,7 @@
 #include <vector>
 
 #include "GoalModel.h"
-#include "QuestCircuit.h"
+#include "QuestPlanTypes.h"
 #include "QuestTakeRules.h"
 
 using namespace Planner;
@@ -268,32 +268,6 @@ void GameAnswer()
 }
 
 // The circuit's skip for each reason: the words its log rows print
-void Skips()
-{
-    struct Row
-    {
-        Reason reason;
-        char const* name;
-    };
-    std::array<Row, static_cast<std::size_t>(Reason::Count)> const rows = {{
-        {Reason::Done, "rewarded"},
-        {Reason::InLog, "in log"},
-        {Reason::GivenUp, "refused"},
-        {Reason::Impossible, "refused"},
-        {Reason::Repeatable, "repeatable"},
-        {Reason::Unsupported, "refused"},
-        {Reason::Red, "red"},
-        {Reason::Grey, "grey"},
-        {Reason::Kind, "instance"},
-        {Reason::EliteGroup, "elite/group solo"},
-        {Reason::Game, "game"},
-        {Reason::Breadcrumb, "breadcrumb"},
-    }};
-    for (Row const& row : rows)
-        Check(std::string(SkipName(SkipOf(row.reason))) == row.name,
-              std::string("skip of ") + Take::Word(row.reason) + ": " + SkipName(SkipOf(row.reason)));
-}
-
 std::vector<std::uint32_t> SomeQuests(std::mt19937& rng, std::uint32_t percent)
 {
     std::vector<std::uint32_t> ids;
@@ -492,7 +466,7 @@ void GeneratedCases(std::uint32_t seed)
 }  // namespace
 
 // QT26: the copper weight and the need factor of a bot of this level and money, as the goal model makes them (NeedFor,
-// CircuitWeightsFor: the weights it sets on the route and the circuit)
+// RouteWeightsFor: the weights it sets on the route and the circuit)
 Goals::Model ModelOf(std::uint8_t level, std::uint32_t money)
 {
     Snapshot bot;
@@ -505,7 +479,7 @@ Goals::Model ModelOf(std::uint8_t level, std::uint32_t money)
 
 float CopperWeight(std::uint8_t level, std::uint32_t money)
 {
-    return Goals::CircuitWeightsFor(ModelOf(level, money)).copper;
+    return Goals::RouteWeightsFor(ModelOf(level, money)).copper;
 }
 
 // QT26: a quest's worth without the bot's purse; an upgrade at most doubles it, money lifts it by a quarter at most;
@@ -610,7 +584,6 @@ int main(int argc, char** argv)
     if (argc > 1)
         seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     Table();
-    Skips();
     GameAnswer();
     Colours();
     GeneratedCases(seed);

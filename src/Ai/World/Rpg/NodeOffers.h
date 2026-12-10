@@ -24,9 +24,9 @@
 
 #include "KillValues.h"
 #include "NodeTargets.h"
-#include "QuestCircuit.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
+#include "QuestPlanTypes.h"
 #include "QuestRoute.h"
 #include "RouteRules.h"
 #include "TravelGraph.h"

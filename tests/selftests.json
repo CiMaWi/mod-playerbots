@@ -719,15 +719,6 @@
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
-            "file": "quest-circuit-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel"
-            ],
-            "success": "\\d+ passed, 0 failed"
-        },
-        {
             "file": "quest-fields-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

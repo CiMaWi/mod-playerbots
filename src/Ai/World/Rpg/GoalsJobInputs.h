@@ -21,10 +21,7 @@ namespace Planner
 // planner's print (`playerbots planner goals <bot>`), which runs the job's compute on these inputs
 struct GoalsInputs
 {
-    Snapshot snapshot;                // with the current goal; no hearthstone while a test keeps the hearth off
-    std::vector<std::uint32_t> keep;  // the plan's kept quests, protected
-    GoalApply::SeenQuests seen;       // the log's quests with their first sighting, as of now: SubmitGoals keeps it
-    std::vector<QuestProgress> progress;
+    Snapshot snapshot;           // with the current goal; no hearthstone while a test keeps the hearth off
     Goals::Situation situation;  // with the cells a dry order closed to the bot
     UpkeepNeeds::NeedRates rates;
     SkillPath::PathInputs pathInputs;

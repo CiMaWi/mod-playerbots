@@ -554,7 +554,7 @@ std::vector<State> GeneratedStates(Gen& gen, QuestIndex const& index)
             {
                 QuestSlot slot;
                 slot.quest = id;
-                slot.state = gen.Chance(0.25f) ? Circuit::SLOT_COMPLETE : 0;
+                slot.state = gen.Chance(0.25f) ? QuestPlan::SLOT_COMPLETE : 0;
                 for (std::uint16_t& counter : slot.counters)
                     counter = static_cast<std::uint16_t>(gen.Int(0, 3));
                 state.bot.quests.push_back(slot);
@@ -614,7 +614,7 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
                 QuestSlot slot;
                 slot.quest = static_cast<std::uint32_t>(std::stoul(f[0]));
                 std::uint32_t const status = static_cast<std::uint32_t>(std::stoul(f[1]));
-                slot.state = status == QUEST_STATUS_COMPLETE ? Circuit::SLOT_COMPLETE
+                slot.state = status == QUEST_STATUS_COMPLETE ? QuestPlan::SLOT_COMPLETE
                              : status == QUEST_STATUS_FAILED ? SLOT_FAIL
                                                              : 0;
                 for (std::size_t c = 0; c < QUEST_COUNTERS; ++c)
@@ -1007,12 +1007,11 @@ struct Bench
                 return costs;
             };
         Goals::Situation situation;
-        situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
         std::uint32_t awarenessAsks = 0;
-        CircuitContext context;
+        RouteContext context;
         context.quests = &world.index;
-        context.weights = Goals::CircuitWeightsFor(model);
+        context.weights = Goals::RouteWeightsFor(model);
         context.deadly = [&awarenessAsks](Place const&, std::uint8_t, std::uint8_t)
         {
             ++awarenessAsks;

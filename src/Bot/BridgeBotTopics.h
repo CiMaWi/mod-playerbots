@@ -52,9 +52,7 @@ enum class QuestRow : std::uint8_t
 {
     Take,
     Task,
-    TurnIn,
-    Carried,
-    Deferred
+    TurnIn
 };
 enum class BagRow : std::uint8_t
 {
@@ -100,7 +98,7 @@ inline char const* RowWord(OptionRow row)
 inline char const* RowWord(QuestRow row)
 {
     namespace L = BridgeTexts::Lookups;
-    static constexpr char const* words[] = {L::ROW_TAKE, L::ROW_TASK, L::ROW_TURN_IN, L::ROW_CARRIED, L::ROW_DEFERRED};
+    static constexpr char const* words[] = {L::ROW_TAKE, L::ROW_TASK, L::ROW_TURN_IN};
     return words[static_cast<std::size_t>(row)];
 }
 inline char const* RowWord(BagRow row)
@@ -179,7 +177,7 @@ struct PlanInput
     bool seen{false};     // the planner published the bot
     GoalApply::PlanView view;
     std::uint32_t nowMs{0};
-    float x{0.0f};  // the bot, for the stops' yards (a circuit lies on its map)
+    float x{0.0f};  // the bot, for the orders' yards
     float y{0.0f};
     float z{0.0f};
     std::function<bool(std::uint32_t)> open;          // the quest is in the log and not complete
@@ -194,9 +192,16 @@ inline bool IsCurrent(Goals::Option const& option, GoalApply::Active const& goal
            option.targetType == goal.targetType;
 }
 
-// Goal (kind word, seconds in, seconds planned: left = extra - value), source, reason, then the circuit's next stops
-// with a task of an incomplete log quest (first such quest's title, its open tasks there, yards from the bot). Without
-// a goal: "none" and why (not_planner, paused, planning, the last fallback word or idle)
+// An order's need that is a task: neither a take at a giver nor a hand-in
+inline bool IsTask(Planner::QuestOrderNeed const& need)
+{
+    return need.objective != Planner::ORDER_TAKE && need.objective != Planner::ORDER_HAND_IN;
+}
+
+// Goal (kind word, seconds in, seconds planned: left = extra - value), source, reason, then the quest route's next
+// orders with a task of an incomplete log quest (first such quest's title, its open tasks there, yards from the bot;
+// questing-3 QT6b: the circuit's stops before). Without a goal: "none" and why (not_planner, paused, planning, the
+// last fallback word or idle)
 inline void PlanItems(PlanInput const& in, std::vector<BotStateItem>& items)
 {
     items.clear();
@@ -219,20 +224,20 @@ inline void PlanItems(PlanInput const& in, std::vector<BotStateItem>& items)
     items.push_back(Item(GoalApply::SourceWord(goal.source), 0, 0, PlanRow::Source));
     items.push_back(Item(Words(goal.reason), 0, 0, PlanRow::Reason));
     if (goal.kind == Goals::GoalKind::Quest && in.view.plan && in.open)
-        for (Planner::CircuitStop const& stop : in.view.plan->circuit.stops)
+        for (Planner::QuestOrder const& order : in.view.plan->route.orders)
         {
             if (items.size() >= Limit(BotStateTopic::Plan))
                 break;
             std::uint32_t openTasks = 0;
             std::uint32_t first = 0;
-            for (Planner::CircuitTask const& task : stop.tasks)
-                if (in.open(task.quest) && !openTasks++)
-                    first = task.quest;
+            for (Planner::QuestOrderNeed const& need : order.expected)
+                if (IsTask(need) && in.open(need.quest) && !openTasks++)
+                    first = need.quest;
             if (!openTasks)
                 continue;
-            float const dx = stop.x - in.x;
-            float const dy = stop.y - in.y;
-            float const dz = stop.z - in.z;
+            float const dx = order.x - in.x;
+            float const dy = order.y - in.y;
+            float const dz = order.z - in.z;
             items.push_back(Item(in.title ? in.title(first) : std::string(), openTasks,
                                  Rounded(std::sqrt(dx * dx + dy * dy + dz * dz)), PlanRow::Stop));
         }
@@ -258,14 +263,15 @@ inline void OptionsItems(PlanInput const& in, std::vector<BotStateItem>& items)
     }
 }
 
-// The circuit's quests, one row each in walking order: taken at a giver, with tasks (extra = task points), turned in,
-// carried to another hub, deferred; name = title, value = quest id. Empty out of scope or without a circuit
+// The quest route's quests (questing-3 QT6b: the circuit's before), one row each, in walking order within each kind:
+// taken at a giver, with tasks (extra = task points: the route's task needs of the quest), turned in; name = title,
+// value = quest id. Empty out of scope or without a route order
 inline void QuestPlanItems(PlanInput const& in, std::vector<BotStateItem>& items)
 {
     items.clear();
-    if (!Planned(in) || !in.view.plan->circuit.ok)
+    if (!Planned(in))
         return;
-    Planner::CircuitPlan const& circuit = in.view.plan->circuit;
+    std::vector<Planner::QuestOrder> const& orders = in.view.plan->route.orders;
     std::vector<std::uint32_t> listed;
     auto const add = [&](std::uint32_t quest, QuestRow row, std::uint32_t extra)
     {
@@ -275,24 +281,26 @@ inline void QuestPlanItems(PlanInput const& in, std::vector<BotStateItem>& items
         listed.push_back(quest);
         items.push_back(Item(in.title ? in.title(quest) : std::string(), quest, extra, row));
     };
-    for (Planner::CircuitTake const& take : circuit.take)
-        add(take.quest, take.carried ? QuestRow::Carried : QuestRow::Take, 0);
-    for (Planner::CircuitStop const& stop : circuit.stops)
-        for (Planner::CircuitTask const& task : stop.tasks)
+    for (Planner::QuestOrder const& order : orders)
+        for (Planner::QuestOrderNeed const& need : order.expected)
+            if (need.objective == Planner::ORDER_TAKE)
+                add(need.quest, QuestRow::Take, 0);
+    for (Planner::QuestOrder const& order : orders)
+        for (Planner::QuestOrderNeed const& need : order.expected)
         {
+            if (!IsTask(need))
+                continue;
             std::uint32_t points = 0;
-            for (Planner::CircuitStop const& other : circuit.stops)
-                points += static_cast<std::uint32_t>(std::count_if(other.tasks.begin(), other.tasks.end(),
-                                                                   [&task](Planner::CircuitTask const& t)
-                                                                   { return t.quest == task.quest; }));
-            add(task.quest, QuestRow::Task, points);
+            for (Planner::QuestOrder const& other : orders)
+                points += static_cast<std::uint32_t>(std::count_if(other.expected.begin(), other.expected.end(),
+                                                                   [&need](Planner::QuestOrderNeed const& n)
+                                                                   { return IsTask(n) && n.quest == need.quest; }));
+            add(need.quest, QuestRow::Task, points);
         }
-    for (Planner::CircuitTurnIn const& turnIn : circuit.turnIns)
-        add(turnIn.quest, QuestRow::TurnIn, 0);
-    for (std::uint32_t const quest : circuit.carried)
-        add(quest, QuestRow::Carried, 0);
-    for (std::uint32_t const quest : circuit.deferred)
-        add(quest, QuestRow::Deferred, 0);
+    for (Planner::QuestOrder const& order : orders)
+        for (Planner::QuestOrderNeed const& need : order.expected)
+            if (need.objective == Planner::ORDER_HAND_IN)
+                add(need.quest, QuestRow::TurnIn, 0);
 }
 
 // One item the bank rule keeps for a later level, its name resolved by the gather

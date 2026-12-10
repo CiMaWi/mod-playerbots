@@ -147,7 +147,7 @@ struct Node
     std::uint32_t id{0};  // the spawn id (gameobject or creature, by kind); a stop is known by its key (Key)
     std::uint16_t skill{0};
     std::uint32_t required{0};
-    Planner::Circuit::Point at;
+    Planner::QuestPlan::Point at;
     std::uint32_t respawnSecs{0};
     float share{1.0f};  // PoolShare: how often the spawn point holds a node; a creature's: 1 unless seen dead
     Materials::PlaceRisk risk;
@@ -676,7 +676,7 @@ inline double FactorOf(Factors const& factors, GatherRate::Way way)
     return way == GatherRate::Way::None ? 1.0 : factors[static_cast<std::size_t>(way)];
 }
 
-inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> const& nodes, Gatherer const& bot,
+inline Circuit Loop(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes, Gatherer const& bot,
                     float radius, float sessionMinutes, bool creatures, bool& wanted, Factors const& factors)
 {
     struct Candidate
@@ -695,7 +695,7 @@ inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> con
         Node const& node = nodes[at];
         if (!creatures && node.kind == StopKind::Creature)
             continue;
-        float const yards = Planner::Circuit::Yards(anchor, node.at);
+        float const yards = Planner::QuestPlan::Yards(anchor, node.at);
         double const minuteCost = Materials::MinuteCost(node.risk, bot.rates);
         double const share = std::clamp(node.share, 0.0f, 1.0f);
         double const expected = NodeWorth(node, bot) * share;
@@ -711,11 +711,11 @@ inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> con
 
     auto const ordered = [&](std::vector<Candidate> const& kept)
     {
-        std::vector<Planner::Circuit::Point> points;
+        std::vector<Planner::QuestPlan::Point> points;
         for (Candidate const& candidate : kept)
             points.push_back(nodes[candidate.at].at);
         std::vector<Candidate> walk;
-        for (std::uint32_t const i : Planner::Circuit::OrderStops(anchor, points, anchor))
+        for (std::uint32_t const i : Planner::QuestPlan::OrderStops(anchor, points, anchor))
             walk.push_back(kept[i]);
         return walk;
     };
@@ -728,11 +728,11 @@ inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> con
         double worstNet = 0.0;
         for (std::size_t i = 0; i < walk.size(); ++i)
         {
-            Planner::Circuit::Point const& before = i ? nodes[walk[i - 1].at].at : anchor;
-            Planner::Circuit::Point const& after = i + 1 < walk.size() ? nodes[walk[i + 1].at].at : anchor;
-            Planner::Circuit::Point const& here = nodes[walk[i].at].at;
-            float const saving = Planner::Circuit::Yards(before, here) + Planner::Circuit::Yards(here, after) -
-                                 Planner::Circuit::Yards(before, after);
+            Planner::QuestPlan::Point const& before = i ? nodes[walk[i - 1].at].at : anchor;
+            Planner::QuestPlan::Point const& after = i + 1 < walk.size() ? nodes[walk[i + 1].at].at : anchor;
+            Planner::QuestPlan::Point const& here = nodes[walk[i].at].at;
+            float const saving = Planner::QuestPlan::Yards(before, here) + Planner::QuestPlan::Yards(here, after) -
+                                 Planner::QuestPlan::Yards(before, after);
             double const net = walk[i].expected - (WalkMinutes(saving, bot.rates) + walk[i].stopMinutes) *
                                                       walk[i].factor * walk[i].minuteCost;
             if (net < worstNet || (net == worstNet && worst < walk.size() && net < 0.0 &&
@@ -752,7 +752,7 @@ inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> con
     Circuit circuit;
     if (walk.empty())
         return circuit;
-    std::vector<Planner::Circuit::Point> points;
+    std::vector<Planner::QuestPlan::Point> points;
     std::vector<std::uint32_t> order;
     double stopping = 0.0;
     double takes = 0.0;
@@ -773,7 +773,7 @@ inline Circuit Loop(Planner::Circuit::Point const& anchor, std::vector<Node> con
             circuit.wayTakes[static_cast<std::size_t>(way)] += candidate.take;
     }
     circuit.rateFactor = static_cast<float>(takes > 0.0 ? scaledTakes / takes : 1.0);
-    circuit.lapYards = Planner::Circuit::PathYards(anchor, points, order, anchor);
+    circuit.lapYards = Planner::QuestPlan::PathYards(anchor, points, order, anchor);
     circuit.lapMinutes = static_cast<float>((WalkMinutes(circuit.lapYards, bot.rates) + stopping) * circuit.rateFactor);
     circuit.once = !(circuit.lapMinutes > 0.0f) || circuit.lapMinutes * Planner::Goals::SECONDS_PER_MINUTE <
                                                        static_cast<float>(circuit.longestRespawnSecs);
@@ -807,8 +807,8 @@ inline Factors FactorsOf(Circuit const& circuit, Gatherer const& bot, bool& obse
 }
 }  // namespace Detail
 
-inline Circuit BuildCircuit(Planner::Circuit::Point const& anchor, std::vector<Node> const& nodes, Gatherer const& bot,
-                            float radius = CIRCUIT_YARDS, float sessionMinutes = SESSION_MINUTES)
+inline Circuit BuildCircuit(Planner::QuestPlan::Point const& anchor, std::vector<Node> const& nodes,
+                            Gatherer const& bot, float radius = CIRCUIT_YARDS, float sessionMinutes = SESSION_MINUTES)
 {
     bool wanted = false;
     bool creatures = true;
@@ -948,7 +948,7 @@ inline Planner::Goals::GatherNode CircuitOption(Circuit const& circuit, std::vec
 // share. The planner is offered the circuit built at the best camp (BuildCircuit from its anchor)
 struct Camp
 {
-    Planner::Circuit::Point anchor;
+    Planner::QuestPlan::Point anchor;
     Node creature;             // a creature stop standing for the kind; its risk is the camp's place
     float spacingYards{0.0f};  // the walk from one spawn to the next (Recipes::DropRow::spacing)
 };

@@ -9,7 +9,7 @@
 
 // What the quest index's server side (PlannerQuests.cpp) shares with its GM commands and harnesses
 // (PlannerQuestCommands.cpp), the spawn gather's (PlannerFields.cpp) and the quest statistics (PlannerQuestStats.cpp):
-// the circuit job's published data, the node targets' spawns and build, and a few statistics and census helpers.
+// the goals job's published data, the node targets' spawns and build, and a few statistics and census helpers.
 // Included by those .cpp files only, never by a header
 
 #include <array>
@@ -22,7 +22,7 @@
 #include "Define.h"
 #include "NodeTargets.h"
 #include "ObjectGuid.h"
-#include "QuestCircuit.h"
+#include "QuestPlanTypes.h"
 
 class ChatHandler;
 struct CreatureData;
@@ -37,8 +37,8 @@ class UpkeepIndex;
 // the planner's DeadlyAt (questing-2 QS16b)
 bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side);
 
-// The published data a circuit job reads, taken on the calling thread with the core's grey level difference
-struct CircuitData
+// The published data a goals job reads, taken on the calling thread with the core's grey level difference
+struct QuestJobData
 {
     std::shared_ptr<PlannerIndexes const> indexes;
     std::shared_ptr<QuestIndex const> quests;
@@ -51,9 +51,9 @@ struct CircuitData
 
     // The pointers stay valid while this data (or a copy of its shared pointers) lives; travel: the way's price
     // (a goals job's JobTravel), empty = straight yards
-    CircuitContext Context(TravelCost travel = {}) const
+    RouteContext Context(TravelCost travel = {}) const
     {
-        CircuitContext context;
+        RouteContext context;
         context.travel = std::move(travel);
         context.deadly = DeadlyByAwareness;
         context.quests = quests.get();
@@ -65,7 +65,7 @@ struct CircuitData
 };
 
 // Taken on the calling thread: the published indexes, quests, statistics and crowding, each null while not built
-CircuitData CircuitDataNow();
+QuestJobData QuestJobDataNow();
 
 // The class-quest table's spells the bot's class trainer teaches (upkeep WU20a): their quests are ordinary ones
 std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls);

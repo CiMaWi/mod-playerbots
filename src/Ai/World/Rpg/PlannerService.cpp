@@ -68,7 +68,6 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
-#include "QuestCircuitLog.h"
 #include "QuestFailRecord.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
@@ -451,7 +450,7 @@ Snapshot TimedSnapshot(Player* bot, uint32 stateVersion, GoalApply::BotGoals& go
 }
 
 std::atomic<uint64> goalsApplied{0};      // a new goal started from a plan
-std::atomic<uint64> goalsContinued{0};    // the circuit's next task started from the same plan
+std::atomic<uint64> goalsContinued{0};    // the route's next order started from the same plan
 std::atomic<uint64> goalsResumed{0};      // an interlude ended and the goal it interrupted went on
 std::atomic<uint64> goalSwitches{0};      // a replan left the current goal
 std::atomic<uint64> planWaits{0};         // idle stretches that waited for a coming plan
@@ -478,7 +477,6 @@ struct GoalView
     std::string failure;
     uint32 planMs{0};
     bool jobOut{false};
-    std::size_t questsStarted{0};
     GoalApply::Fallback lastFallback{GoalApply::Fallback::None};
     uint32 lastFallbackMs{0};
     bool paused{false};
@@ -548,17 +546,12 @@ void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind 
     EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, word, static_cast<uint32>(kind));
 }
 
-// An interlude ended and the goal it interrupted could not go on: why (its circuit had nothing left, no executor,
-// refused), its kind, and 1 when the newest plan is for another circuit than the goal's own
-void NoteResumeNotStarted(Player* bot, GoalApply::BotGoals const& goals, GoalApply::Active const& goal,
-                          GoalApply::Executor executor)
+// An interlude ended and the goal it interrupted could not go on: why (no executor, refused) and its kind; the amount
+// is 0 (it was 1 for a goal of another circuit than the newest plan's, before questing-3 QT6b)
+void NoteResumeNotStarted(Player* bot, GoalApply::Active const& goal, GoalApply::Executor executor)
 {
-    char const* const word = executor == GoalApply::Executor::None      ? "no_executor"
-                             : executor == GoalApply::Executor::Circuit ? "circuit_done"
-                                                                        : "refused";
-    bool const away = goals.plan && goals.circuitPlan &&
-                      GoalApply::CircuitKey(*goals.plan) != GoalApply::CircuitKey(*goals.circuitPlan);
-    EventLog::Emit(bot, EventLog::EventType::ResumeNotStarted, word, static_cast<uint32>(goal.kind), away ? 1 : 0);
+    char const* const word = executor == GoalApply::Executor::None ? "no_executor" : "refused";
+    EventLog::Emit(bot, EventLog::EventType::ResumeNotStarted, word, static_cast<uint32>(goal.kind), 0);
 }
 
 std::string ChoiceOf(GoalApply::Active const& goal)
@@ -585,7 +578,6 @@ void Publish(Player* bot, GoalApply::BotGoals& goals)
     }
     view.planMs = goals.planMs;
     view.jobOut = goals.jobOut;
-    view.questsStarted = goals.quest.started.size();
     view.lastFallback = goals.lastFallback;
     view.lastFallbackMs = goals.lastFallbackMs;
     view.paused = goals.paused;
@@ -615,18 +607,15 @@ bool Placed(Player* bot, Place const& place, bool sameMap)
     return Goals::Finite(place) && (place.x != 0.0f || place.y != 0.0f) && (!sameMap || place.map == bot->GetMapId());
 }
 
-// The bot's log quests a quest goal may start DO_QUEST on: incomplete ones to work, complete ones to turn in
+// The bot's log quests a delivery may start DO_QUEST on: complete ones to turn in
 struct QuestTests
 {
-    std::function<bool(uint32)> work;
     std::function<bool(uint32)> turnIn;
 };
 
 QuestTests TestsOf(Player* bot, std::function<bool(uint32)> const& workable)
 {
     return {[bot, &workable](uint32 quest)
-            { return bot->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE && workable(quest); },
-            [bot, &workable](uint32 quest)
             { return bot->GetQuestStatus(quest) == QUEST_STATUS_COMPLETE && workable(quest); }};
 }
 
@@ -666,7 +655,7 @@ uint64 GainNow(Player* bot)
 }
 
 // Where the goal's place and quest are for the bot (GoalApply::ExecutorFor). A delivery on the bot's map passes the
-// circuit's turn-in test: no reward POI here or a turn-in that failed there (low priority) does not start
+// turn-in test: no reward POI here or a turn-in that failed there (low priority) does not start
 GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests const& tests)
 {
     GoalApply::Reach reach;
@@ -679,59 +668,24 @@ GoalApply::Reach ReachOf(Player* bot, GoalApply::Active const& goal, QuestTests 
     return reach;
 }
 
-// The goal's own circuit (BotGoals::circuitPlan, GoalApply::AdvanceQuest): its next task or a completed quest's
-// turn-in to DO_QUEST; without one, once per goal, its givers (walking to its start when far, else looking for them
-// around). False when the circuit has nothing left
-bool StartQuest(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, QuestTests const& tests,
-                char const* word = WorldLog::STATUS_REASON_OTHER)
-{
-    if (!goals.circuitPlan)
-        return false;
-    CircuitPlan const& circuit = goals.circuitPlan->circuit;
-    for (;;)  // ends: each quest starts at most once per goal
-    {
-        GoalApply::QuestNext const next = GoalApply::AdvanceQuest(goals.quest, circuit, tests.work, tests.turnIn);
-        if (next.step == GoalApply::QuestStep::Done)
-            return false;
-        if (next.step == GoalApply::QuestStep::Givers)
-            break;
-        if (Quest const* quest = sObjectMgr->GetQuestTemplate(next.quest))
-        {
-            RpgStatus::Start(botAI, NewRpgInfo::DoQuest{quest, next.quest}, word);
-            return true;
-        }
-    }
-    if (Placed(bot, circuit.start, true) &&
-        bot->GetDistance2d(circuit.start.x, circuit.start.y) > GoalApply::GIVER_YARDS)
-        RpgStatus::Start(botAI, NewRpgInfo::GoCamp{PositionOf(circuit.start)}, word);
-    else
-        RpgStatus::Start(botAI, NewRpgInfo::WanderNpc{}, word);
-    return true;
-}
-
 // The route goal's next order (questing WQ18b; GoalApply::NextOrder over the newest plan's route) to DO_QUEST in
 // order mode. An order its executor did not end (an interlude, a status ended from outside) is given again; an order
 // of another map than the bot's is passed over. False when the route has no order left (the goal ends and the plan
 // starts nothing more: GoalApply::AdvanceRoute) or the executor refuses (the quest index is building), which gives
-// the order again at the next start. A bot a test holds on the circuit (constraint `circuit`, part 3) starts none: a
-// route goal held from before the hold ends here, and a plan is asked for, which has no route (SituationOf). A far
-// goal (target: its far node; questing-3 QT3b) is StartFar's
+// the order again at the next start. A far goal (target: its far node; questing-3 QT3b) is StartFar's
 bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 node, NodeMemory const& memory,
-              bool held, uint64 log, uint32 now, char const* word);
+              uint64 log, uint32 now, char const* word);
 
 bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 target,
                 char const* word = WorldLog::STATUS_REASON_OTHER)
 {
-    bool const held = TestConstraints::HeldOnCircuit(botAI->testConstraints);
-    if (held)
-        botAI->planner.AskPlan(ASK_OTHER);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
     NodeMemory const memory = GoalApply::RememberedNodes(goals, log, now, BlockMs());
     if (target)
-        return StartFar(botAI, bot, goals, target, memory, held, log, now, word);
+        return StartFar(botAI, bot, goals, target, memory, log, now, word);
     std::function<bool(QuestOrderNeed const&)> const open = NewRpgInternal::OrderNeedOpen(botAI, bot);
-    GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, held, bot->GetMapId());
+    GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId());
     if (next.step == GoalApply::RouteStep::Done)
         return false;
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
@@ -748,11 +702,11 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
 // arrival asks for a plan, which decides on the new zone's own route; from then on the goal is the near route's
 // (questing-3 QT5a, GoalApply::ArrivedAsNear). A failed trip's remembered node writes its row
 bool StartFar(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 node, NodeMemory const& memory,
-              bool held, uint64 log, uint32 now, char const* word)
+              uint64 log, uint32 now, char const* word)
 {
     auto const arrived = [bot](QuestOrder const& order)
     { return order.mapId == bot->GetMapId() && bot->GetDistance2d(order.x, order.y) <= GoalApply::FAR_ARRIVED_YARDS; };
-    GoalApply::RouteNext const next = GoalApply::NextFar(goals, node, memory, arrived, held, log, now, BlockMs());
+    GoalApply::RouteNext const next = GoalApply::NextFar(goals, node, memory, arrived, log, now, BlockMs());
     NoteStalled(bot, goals);
     if (next.step == GoalApply::RouteStep::Trip)
     {
@@ -805,8 +759,6 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
     NewRpgInfo& info = botAI->rpgInfo;
     switch (executor)
     {
-        case GoalApply::Executor::Circuit:
-            return StartQuest(botAI, bot, goals, tests, word);
         case GoalApply::Executor::Route:
             return StartRoute(botAI, bot, goals, goal.target, word);
         case GoalApply::Executor::Deliver:
@@ -1054,17 +1006,8 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
 // (questing-2 QS24c: the job waits for them as for the indexes; until then the bot takes the fallback's pick)
 bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPending(); }
 
-void LogCircuit(Player* bot, GoalApply::BotGoals& goals)
-{
-    if (goals.circuitLogged || !goals.plan || !WorldLog::Active())
-        return;
-    goals.circuitLogged = true;
-    for (CircuitLog::Row const& row : CircuitLog::Rows(goals.plan->circuit))
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Circuit, row.choice, row.reason, row.value);
-}
-
 // One option started as the bot's goal (GoalApply::StartActive); its row shows the ranking with it first. A goal (no
-// interlude) starts its run, with its circuit progress anew, and does not start while its key stalled (log: the
+// interlude) starts its run anew, and does not start while its key stalled (log: the
 // signature at this plan). An interlude keeps the run and progress of the goal it interrupts
 GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                                    Goals::Option const& option, std::size_t index, uint32 now, uint64 log,
@@ -1078,14 +1021,8 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         retrySkips.fetch_add(1, std::memory_order_relaxed);
         return GoalApply::StartResult::Retry;
     }
-    GoalApply::Executor executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
-    bool const circuit = executor == GoalApply::Executor::Circuit;
-    if (circuit && !goals.plan)
-        executor = GoalApply::Executor::None;
-    uint64 const key = GoalApply::GoalKey(goal, executor, goals.plan ? GoalApply::CircuitKey(*goals.plan) : 0);
-    std::shared_ptr<Goals::GoalPlan const> held = goals.circuitPlan;  // a new circuit goal runs this plan's circuit
-    if (circuit)
-        goals.circuitPlan = goals.plan;
+    GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
+    uint64 const key = GoalApply::GoalKey(goal, executor);
     GoalApply::StartResult const result =
         GoalApply::StartActive(goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot)},
                                [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
@@ -1095,18 +1032,13 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (result == GoalApply::StartResult::Refused)
         GoalApply::NoteRefused(goals, goal, bot->GetLevel(), now);
     if (result != GoalApply::StartResult::Started)
-    {
-        goals.circuitPlan = std::move(held);
         return result;
-    }
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
     goals.slot.Set(std::move(goal));
     GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
     if (goals.plan)
         LogGoal(bot, GoalApply::ChosenFirst(goals.plan->ranked, index), goals.plan->route);
-    if (circuit)
-        LogCircuit(bot, goals);
     return result;
 }
 
@@ -1324,8 +1256,8 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
         botAI->DoSpecificAction("use random recipe", Event(), true);
     if (WorldLog::Active())
     {
-        for (CircuitLog::Row const& row : CircuitLog::PlanRows(answer->plan->routeGaps))
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Circuit, row.choice, row.reason, row.value);
+        for (GapRow const& row : RouteGapRows(answer->plan->routeGaps))
+            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::RouteGap, row.choice, row.reason, row.value);
         LogDangerLeft(bot, goals, *answer->plan);
         LogRoute(bot, *answer->plan);
     }
@@ -1705,14 +1637,9 @@ std::vector<uint32> SeenZones(Player* bot)
 Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
 {
     Goals::Situation situation;
-    situation.here.hub = NO_HUB;  // the job finds it from its circuit (Goals::CircuitHub)
-    // Every planner bot gets its quest route, and the circuit only while the route has no order (questing WQ18b); a
-    // test holds a bot on the circuit (constraint circuit)
-    situation.onCircuit = TestConstraints::HeldOnCircuit(botAI->testConstraints);
     // Questing-3 QT3b: the far route is the way on once the nodes' zones are published (index and node targets: the
     // job sets Situation::routeMoves from its data); its pick reads the zones the bot has seen
-    if (!situation.onCircuit)
-        situation.seenZones = SeenZones(bot);
+    situation.seenZones = SeenZones(bot);
     situation.healthPercent = bot->GetHealthPct();
     uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
     situation.manaPercent = maxMana > 0 ? static_cast<float>(PERCENT) * static_cast<float>(bot->GetPower(POWER_MANA)) /
@@ -1793,9 +1720,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // row only at its end)
     if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
         WriteSickArea(botAI);
-    goals.seen = std::move(inputs.seen);
-    Compute compute =
-        GoalsCompute(inputs.keep, inputs.progress, inputs.situation, inputs.rates, std::move(inputs.pathInputs));
+    Compute compute = GoalsCompute(inputs.situation, inputs.rates, std::move(inputs.pathInputs));
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
         compute = [inner = std::move(compute)](Snapshot const& taken)
@@ -1830,14 +1755,6 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         inputs.snapshot.hasHearthstone = false;
     GoalApply::Active const& current = goals.slot.Query();
     inputs.snapshot.currentGoal = {static_cast<uint32>(current.kind), current.target, current.startedMs};
-    std::vector<uint32> log;
-    log.reserve(inputs.snapshot.quests.size());
-    for (QuestSlot const& slot : inputs.snapshot.quests)
-        log.push_back(slot.quest);
-    inputs.seen = goals.seen;
-    GoalApply::UpdateSeen(inputs.seen, std::move(log), now);
-    inputs.progress = GoalApply::ProgressOf(inputs.seen, now);
-    inputs.keep = goals.keep;
     // The needs rates read the bot's slot measure here; the job computes the needs list from them (upkeep WU16)
     // Item use's answer is a map-thread cache: the path's share of it is copied into the job here (WR11)
     inputs.situation = SituationOf(botAI, bot);
@@ -2779,7 +2696,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     if (GoalApply::StillPaused(goals, now))
         return {false, true, nullptr};
 
-    // The current goal goes on: the circuit's next task or turn-in, the route's next order (questing WQ18b: StartRoute
+    // The current goal goes on: the route's next order (questing WQ18b: StartRoute
     // gives the order again when its executor did not end it), or the goal an interlude interrupted. A goal whose
     // executor ended ends its run (GoalApply::EndRun): its key stalls for the block time (BlockMs) when the log is as
     // it was at its start, unless its status was ended from outside (GoalApply::NoteStatusEnd); its executor starting
@@ -2788,8 +2705,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     {
         GoalApply::Active const current = goals.slot.Query();
         bool const goesOn =
-            goals.run.running && ((GoalApply::RunsCircuit(current) && StartQuest(botAI, bot, goals, tests)) ||
-                                  (GoalApply::RunsRoute(current) && StartRoute(botAI, bot, goals, current.target)));
+            goals.run.running && GoalApply::RunsRoute(current) && StartRoute(botAI, bot, goals, current.target);
         if (goesOn)
         {
             // The bot holds its next order, and the status's end alone asked for a plan: counted, for the question
@@ -2823,7 +2739,6 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 LOG_INFO("playerbots", "[Probe] {} resumes kind {}: its order counts {:.1f} of {:.1f} min{}",
                          bot->GetName(), static_cast<int>(resumed.kind), goals.slot.MinutesSince(now), resumed.minutes,
                          goals.slot.Bounded() ? " (interludes over the bound)" : "");
-            GoalApply::ResumeQuest(goals.quest);
             GoalApply::Executor const executor = GoalApply::ExecutorFor(resumed, ReachOf(bot, resumed, tests));
             if (StartGoal(botAI, bot, goals, resumed, executor, tests,
                           goals.slot.Bounded() ? RESUME_BOUND_WORD : RESUME_WORD))
@@ -2833,7 +2748,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 Publish(bot, goals);
                 return {true, false, nullptr};
             }
-            NoteResumeNotStarted(bot, goals, resumed, executor);
+            NoteResumeNotStarted(bot, resumed, executor);
             if (goals.run.running)
                 GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
             NoteStalled(bot, goals);
@@ -2907,14 +2822,6 @@ std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step)
     return statuses;
 }
 
-int PlannedPoi(PlayerbotAI* botAI, uint32 quest, std::vector<std::pair<float, float>> const& points)
-{
-    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
-    if (!goals || !goals->plan)
-        return -1;
-    return GoalApply::NearestToTasks(goals->plan->circuit, quest, points);
-}
-
 bool HasExternalGoal(uint64 bot)
 {
     std::lock_guard<std::mutex> lock(viewsMutex);
@@ -2977,7 +2884,7 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
     // The bridge's order is the partner's wish: no stall check (GoalApply::MayStart), but its run is judged at its end.
     // Its errands and its set-hearth go through their entries as an order, an interlude that keeps the interrupted
     // goal's run; one the entry refuses finds nothing to do here
-    QuestTests const tests{[](uint32) { return false; }, [](uint32) { return false; }};
+    QuestTests const tests{[](uint32) { return false; }};
     GoalApply::Reach reach;
     reach.sameMap = true;
     reach.deliverable = status == QUEST_STATUS_COMPLETE;
@@ -2988,7 +2895,7 @@ GoalApply::BridgeAnswer BridgeGoal(PlayerbotAI* botAI, Player* bot, GoalApply::B
                                                                : WorldLog::STATUS_REASON_OTHER;
     GoalApply::StartResult const result =
         GoalApply::StartActive(goals, goal.kind, executor,
-                               {GoalApply::GoalKey(goal, executor, 0), LogNow(bot), XpNow(bot), false, now, BlockMs()},
+                               {GoalApply::GoalKey(goal, executor), LogNow(bot), XpNow(bot), false, now, BlockMs()},
                                [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     NoteStalled(bot, goals);
     if (result != GoalApply::StartResult::Started)
@@ -3051,11 +2958,9 @@ bool HandleGoalCommand(ChatHandler* handler, char const* args)
     auto const seconds = [now](uint32 ms) { return static_cast<float>(getMSTimeDiff(ms, now)) / IN_MILLISECONDS; };
     GoalApply::Active const& goal = view.goal;
     if (goal.Is())
-        handler->PSendSysMessage(
-            "GOAL {}: goal {} from {} ({}), {:.1f} min in, {:.1f}/min over {:.1f} min, "
-            "{} quests started by the goal",
-            player->GetName(), ChoiceOf(goal), GoalApply::SourceWord(goal.source), goal.reason,
-            seconds(goal.startedMs) / MINUTE, goal.valuePerMinute, goal.minutes, view.questsStarted);
+        handler->PSendSysMessage("GOAL {}: goal {} from {} ({}), {:.1f} min in, {:.1f}/min over {:.1f} min",
+                                 player->GetName(), ChoiceOf(goal), GoalApply::SourceWord(goal.source), goal.reason,
+                                 seconds(goal.startedMs) / MINUTE, goal.valuePerMinute, goal.minutes);
     else
         handler->PSendSysMessage("GOAL {}: no goal", player->GetName());
     if (view.planMs)

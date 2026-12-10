@@ -25,14 +25,14 @@
 #include "NodeTargets.h"
 #include "PlannerRouteCost.h"
 #include "PlannerSnapshot.h"
-#include "QuestCircuit.h"
 #include "QuestFields.h"
 #include "QuestIndex.h"
+#include "QuestPlanTypes.h"
 #include "QuestRoute.h"
 #include "QuestTakeRules.h"
 
 // The quest route for a plan of goals (questing plan WQ18a, WQ.43 point 4): what Goals::PlanGoals calls to build the
-// route of a bot that is not held on the circuit. It stands after GoalModel.h and NodeRoute.h, which the goal model
+// route. It stands after GoalModel.h and NodeRoute.h, which the goal model
 // cannot include. From the snapshot's log and the quests the take rules allow the bot on its map it asks
 // NodeRoute::Build over the travel graph's node targets (questing-2 QS24c), each step's search the job's, and hands the
 // plan on as the goal model's plain data; the planner job calls it and the cost bench times it (QS24d). Pure rules for
@@ -81,7 +81,7 @@ struct Depth
 };
 
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
-inline QuestFields::Pricing PricingOf(Snapshot const& bot, CircuitContext const& context, Depth const& depth = {})
+inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& context, Depth const& depth = {})
 {
     float const questItemShare =  // questing WQ44
         bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
@@ -179,7 +179,7 @@ inline void PriceMoves(std::vector<Goals::RoutePlan>& farRoutes, TravelGraph con
 // stops. A sick bot's needs are its safe visits (QuestFields::SafeVisits). The situation's stop under way (questing-3
 // QT37) comes after work at hand in the tie's order (NodeRoute::TieKey)
 inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targets, NodeRoute::Search const& search,
-                              Snapshot const& bot, CircuitContext const& context, Goals::Situation const& situation,
+                              Snapshot const& bot, RouteContext const& context, Goals::Situation const& situation,
                               PartTimer const& timer = {}, NodeRoute::Meter* meter = nullptr, Depth const& depth = {})
 {
     using Meter = NodeRoute::Meter;
@@ -355,7 +355,7 @@ inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeT
     if (!targets || !search)
         return {};
     return [&graph, targets = std::move(targets), zones = std::move(zones), search = std::move(search),
-            timer = std::move(timer), meter](Snapshot const& bot, CircuitContext const& context, Goals::Model const&,
+            timer = std::move(timer), meter](Snapshot const& bot, RouteContext const& context, Goals::Model const&,
                                              Goals::Situation const& situation)
     {
         Depth depth;

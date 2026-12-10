@@ -273,12 +273,12 @@ std::vector<Need> NeedsOf(Fixture const& f, int moment)
         if (r[1] == "npc")
         {
             need.kind = NeedKind::Kill;
-            need.seconds = Circuit::KILL_SECONDS;
+            need.seconds = QuestPlan::KILL_SECONDS;
             need.sources.push_back({FieldKind::Creature, entry, 1.0f});
         }
         else
         {
-            need.seconds = Circuit::ITEM_SECONDS;
+            need.seconds = QuestPlan::ITEM_SECONDS;
             bool corpses = false;
             for (SourceRow const& s : f.sources)
                 corpses |= s.kind == 'c' && s.item == entry && s.chance >= SOURCE_CHANCE_FLOOR;
@@ -554,7 +554,7 @@ std::vector<Need> RouteNeeds(Fixture const& f, RouteWorld const& rw, Moment cons
             continue;
         QuestSlot slot;
         slot.quest = id;
-        slot.state = Circuit::SLOT_COMPLETE;
+        slot.state = QuestPlan::SLOT_COMPLETE;
         for (Need& need : Needs(rw.index, std::span<QuestSlot const>(&slot, 1), 0, rw.pricing, 1))
             needs.push_back(std::move(need));
         ++ready;
@@ -578,7 +578,8 @@ TravelRoute::NodeCosts SearchFrom(TravelGraph const& graph, Place const& from, f
         TravelGraphNode const& node = graph.GetNode(i);
         if (node.mapId != from.map || std::hypot(node.x - REFUSED_X, node.y - REFUSED_Y) < REFUSED_YARDS)
             continue;
-        float const seconds = std::hypot(node.x - from.x, node.y - from.y) * ROUTE_DETOUR / Circuit::DEFAULT_RUN_SPEED;
+        float const seconds =
+            std::hypot(node.x - from.x, node.y - from.y) * ROUTE_DETOUR / QuestPlan::DEFAULT_RUN_SPEED;
         if (seconds <= boundSeconds)
             costs.seconds[i] = seconds;
     }
@@ -858,8 +859,8 @@ int RouteReplay(Fixture const& f, RouteWorld const& rw)
                         walk->second.taxiMin > 0 ? " with a flight" : "",
                         walk->second.taxiMin > 0
                             ? walk->second.taxiMin +
-                                  walk->second.straight / (static_cast<double>(Circuit::DEFAULT_RUN_SPEED) * 60.0)
-                            : walk->second.yards / (static_cast<double>(Circuit::DEFAULT_RUN_SPEED) * 60.0));
+                                  walk->second.straight / (static_cast<double>(QuestPlan::DEFAULT_RUN_SPEED) * 60.0)
+                            : walk->second.yards / (static_cast<double>(QuestPlan::DEFAULT_RUN_SPEED) * 60.0));
         std::printf("\n");
 
         Route::Stop const* first = plan.stops.empty() ? nullptr : &plan.stops.front();

@@ -299,7 +299,7 @@ inline bool SafeLeg(SafeLegKind kind, SafeAreas const& from, SafeAreas const& to
 // its duration ms), FlightFall
 // Batch G (class quests, WU20a-WU21c), registered at once so later steps touch no wide header
 constexpr char const* SOURCE_CLASS_QUEST_FAILED = "class_quest_failed";  // a grant after the bot failed the quest
-constexpr char const* REASON_CLASS_QUEST = "class_quest";  // a goal or circuit row the class-quest bonus decided
+constexpr char const* REASON_CLASS_QUEST = "class_quest";                // a goal row the class-quest bonus decided
 }  // namespace Upkeep
 
 #endif

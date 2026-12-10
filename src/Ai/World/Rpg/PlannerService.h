@@ -212,8 +212,6 @@ struct IdleStep
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
 std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step);
-// The bot's map thread: of a log quest's points of interest (x, y) the one nearest the plan's tasks for it; -1 = none
-int PlannedPoi(PlayerbotAI* botAI, std::uint32_t quest, std::vector<std::pair<float, float>> const& points);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves
 // it alone
 bool HasExternalGoal(std::uint64_t bot);
@@ -393,9 +391,8 @@ bool HandlePetCommand(ChatHandler* handler, char const* args);
 // its creature_template_spell spells and its SmartAI's casts); such a beast is no tame target (WU.4): the index
 // gathers no spawn of it and the search for a beast at the stop passes it over. Reads the core's loaded stores only
 bool BreaksTameChannel(CreatureTemplate const& beast);
-// The questing circuit (WT13b, PlannerQuests.cpp; the planner in QuestCircuit.h)
-struct CircuitWeights;
-struct QuestProgress;
+// The goals job (PlannerQuests.cpp)
+struct RouteWeights;
 namespace Goals
 {
 struct InnSeen;
@@ -409,10 +406,9 @@ struct Meter;
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
 // Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
-// print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the kept quests, the log's
-// progress, the situation with what is closed, the need rates and the skill path's inputs. Map thread, or the world
-// thread while no map updates. It creates the bot's goals on first use and caches the game's answers there, as the
-// job does; the log's sightings it returns are the caller's to keep
+// print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the situation with what is
+// closed, the need rates and the skill path's inputs. Map thread, or the world thread while no map updates. It
+// creates the bot's goals on first use and caches the game's answers there, as the job does
 struct GoalsInputs;
 GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
@@ -422,22 +418,17 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
 // `playerbots planner inns <bot>`: the old inn list (TravelMgr::GetInns) against the index's innkeepers, the nearest
 // of each at every hub of every map, the differences with their causes (the WT63d lookup harness). World thread
 bool HandleInnsCommand(ChatHandler* handler, char const* args);
-// World thread: the real-place scenarios (Goldshire, the Crossroads, Grom'gol, each also with a dry hub); true = pass
-bool RunCircuitHarness(ChatHandler* handler);
-// `playerbots planner circuit selftest | <player name>`: the harness, or the plan for an online player (read only)
-bool HandleCircuitCommand(ChatHandler* handler, char const* args);
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (the circuit harness's places, synthetic spots)
+// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
+// spots)
 bool RunGoalsHarness(ChatHandler* handler);
-// The calling thread: a goals job (PlanGoals) over the published data, with the plan's kept quests protected and the
-// log quests' progress. Answers a GoalsAnswer, also for a failed ranking; none when the quest index was not ready.
-// The rates (BotNeedRates, map thread) let the job compute the needs list for the need factor (upkeep WU16)
-// The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are copied in on the map thread too.
-// A meter (QT24, the print's) gets the route build's counts and, when it asks, the first step's choices; it must
-// outlive the compute
-Compute GoalsCompute(std::vector<std::uint32_t> const& protectedQuests, std::vector<QuestProgress> const& progress,
-                     Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
+// The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
+// ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
+// list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are
+// copied in on the map thread too. A meter (QT24, the print's) gets the route build's counts and, when it asks, the
+// first step's choices; it must outlive the compute
+Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter = nullptr);
 // `playerbots planner goals selftest | <player name>`: the harness, or the ranked goals of an online player (read
 // only; writes a `goal` decision row when the world log is on)

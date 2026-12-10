@@ -90,11 +90,8 @@ constexpr Set PASSIVE = 268435456;
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
 constexpr Set NOFACTORY = 536870912;
-// the planner holds the bot on the questing circuit: its plans build and offer no quest route (questing WQ18b; bit
-// 30). It goes with the circuit (WQ28)
-constexpr Set CIRCUIT = 1073741824;
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
-// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's circuit)
+// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 was questing's circuit, free since QT6b)
 constexpr Set FREEWALK = 2147483648u;
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
@@ -183,9 +180,6 @@ constexpr Row ROWS[] = {
     {"nofactory", Kind::Other, NOFACTORY,
      "RandomPlayerbotMgr::Randomize and Refresh: return before they change the bot (gold, gear, level, revive); a dead "
      "bot stays dead"},
-    {"circuit", Kind::Other, CIRCUIT,
-     "planner situation (PlannerService SituationOf): the bot is held on the questing circuit, its plans build and "
-     "offer no quest route"},
     {"freewalk", Kind::Other, FREEWALK,
      "route follower: a walk leg's rest is one teleport to its last waypoint, its rows a walk's"},
     {"often", Kind::Other, OFTEN, "often trigger (OftenTrigger::IsActive): fires at every check, no roll, no delay"},
@@ -417,9 +411,6 @@ inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 // false: the random-bot manager's Randomize and Refresh leave the bot alone
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
-// circuit, read where the planner fills a goals job's situation (PlannerService.cpp SituationOf; nothing to apply or
-// undo): the bot is held on the questing circuit, so its plans build and offer no quest route (questing WQ18b)
-inline bool HeldOnCircuit(Set set) { return (set & CIRCUIT) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

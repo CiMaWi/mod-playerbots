@@ -88,23 +88,6 @@ struct Check
     std::string text;
 };
 
-// Questing WQ18a: every Rank and PlanGoals call of this harness runs again with the route's inputs, and Routes() reads
-// the tally. With the circuit flag set (over a route worth taking), or the flag clear and no route (none, or one
-// without an order), the result is the plain one; with a route its option never stands beside the circuit's option
-// or a delivery on the bot's map. The two objects below hide Goals::Rank and Goals::PlanGoals from the cases
-struct RouteTally
-{
-    std::uint32_t cases{0};
-    std::uint32_t differs{0};   // a result that must equal the plain one does not
-    std::uint32_t offered{0};   // cases whose route option was kept
-    std::uint32_t beside{0};    // of them with the circuit's option or a same-map delivery beside it
-    std::uint32_t replaced{0};  // of them whose plain result had the circuit's option or such a delivery
-    std::uint32_t added{0};     // of them with a quest or move option the plain result lacks
-    std::string first;          // the first fault
-};
-
-inline thread_local RouteTally routeTally;
-
 // A route worth taking: one field order 150 yd from the bot
 inline RoutePlan SampleRoute(Snapshot const& bot, float worth = 50000.0f)
 {
@@ -127,13 +110,6 @@ inline bool IsRoute(Option const& option)
     return option.kind == GoalKind::Quest && option.targetType == TargetType::Route;
 }
 
-// The circuit's option or a delivery on the bot's map: what a route replaces
-inline bool OwnMapQuesting(Option const& option)
-{
-    return option.kind == GoalKind::Quest &&
-           (option.reason == CIRCUIT_REASON || (option.targetType == TargetType::Quest && option.reason == "delivery"));
-}
-
 inline bool SameOptions(Ranked const& a, Ranked const& b)
 {
     return a.ok == b.ok && a.failure == b.failure &&
@@ -153,77 +129,23 @@ inline bool SameRanked(Ranked const& a, Ranked const& b)
                       { return x.kind == y.kind && x.target == y.target && std::string(x.reason) == y.reason; });
 }
 
-template <typename Ranker>
-void NoteRouteWays(Snapshot const& bot, Situation const& situation, Ranked const& plain, Ranker const& rank)
+// The harness's Rank and PlanGoals: objects, so argument-dependent lookup never finds Goals' own beside them; the
+// plan answers the take fixture's questions (the fixtures' bots are no players, WQ41b)
+struct RankPlain
 {
-    if (!situation.onCircuit)
-        return;  // a route case of its own
-    RouteTally& tally = routeTally;
-    ++tally.cases;
-    RoutePlan const none;
-    RoutePlan const sample = SampleRoute(bot);
-    auto const with = [&situation, &rank](bool onCircuit, RoutePlan const* route)
-    {
-        Situation other = situation;
-        other.onCircuit = onCircuit;
-        other.route = route;
-        return rank(other);
-    };
-    auto const fault = [&tally](std::uint32_t& count, char const* what)
-    {
-        if (!count++ && tally.first.empty())
-            tally.first = std::string(what) + " in case " + std::to_string(tally.cases);
-    };
-    if (!SameRanked(plain, with(true, &sample)))
-        fault(tally.differs, "the flag set over a route");
-    if (!SameRanked(plain, with(false, nullptr)))
-        fault(tally.differs, "the flag clear and no route");
-    if (!SameRanked(plain, with(false, &none)))
-        fault(tally.differs, "a route without an order");
-    Ranked const routed = with(false, &sample);
-    if (std::none_of(routed.options.begin(), routed.options.end(), IsRoute))
-    {
-        if (!SameOptions(plain, routed))
-            fault(tally.differs, "a dropped route");
-        return;
-    }
-    ++tally.offered;
-    if (std::any_of(routed.options.begin(), routed.options.end(), OwnMapQuesting))
-        fault(tally.beside, "the circuit or a same-map delivery beside the route");
-    if (std::any_of(plain.options.begin(), plain.options.end(), OwnMapQuesting))
-        ++tally.replaced;
-    if (plain.options.size() >= RANK_KEEP)
-        return;  // the list was cut: an option the cut left out may come back
-    for (Option const& option : routed.options)
-        if (!IsRoute(option) && (option.kind == GoalKind::Quest || option.kind == GoalKind::MoveZone) &&
-            std::none_of(plain.options.begin(), plain.options.end(), [&option](Option const& old)
-                         { return SameTarget(old, option) && old.reason == option.reason; }))
-            fault(tally.added, "a new quest or move option beside the route");
-}
+    Ranked operator()(Snapshot const& bot, Situation const& situation) const { return Goals::Rank(bot, situation); }
+};
 
-struct RankBothWays
+struct PlanAnswered
 {
-    Ranked operator()(Snapshot const& bot, Situation const& situation) const
+    GoalPlan operator()(Snapshot const& bot, RouteContext const& context, Situation const& situation) const
     {
-        Ranked plain = Goals::Rank(bot, situation);
-        NoteRouteWays(bot, situation, plain, [&bot](Situation const& other) { return Goals::Rank(bot, other); });
-        return plain;
+        return Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation);
     }
 };
 
-struct PlanBothWays
-{
-    GoalPlan operator()(Snapshot const& bot, CircuitContext const& context, Situation const& situation) const
-    {
-        GoalPlan plain = Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation);
-        NoteRouteWays(bot, situation, plain.ranked, [&bot, &context](Situation const& other)
-                      { return Goals::PlanGoals(TakeFixture::Answered(bot, context), context, other).ranked; });
-        return plain;
-    }
-};
-
-inline constexpr RankBothWays Rank{};
-inline constexpr PlanBothWays PlanGoals{};
+inline constexpr RankPlain Rank{};
+inline constexpr PlanAnswered PlanGoals{};
 
 inline TraitRules::BotTraits Traits(std::initializer_list<std::pair<TraitRules::Trait, int>> values)
 {
@@ -265,22 +187,16 @@ inline Situation Base(std::uint32_t level = 10)
 {
     Situation situation;
     situation.reserveCopper = ReserveAt(level);
-    situation.here.hub = HOME_HUB;
-    situation.here.zoneLow = 1;
-    situation.here.zoneHigh = 10;
     return situation;
 }
 
-// A circuit as PlanCircuit values it: XP + copper x the band's exchange (CircuitWeightsFor; questing-3 QT.9)
-inline CircuitPlan Circuit(Snapshot const& bot, Situation const& situation, float xp, float copper, float minutes)
+// The bot's quest goal: a near route of one order beside it, worth XP + copper x the band's exchange
+// (RouteWeightsFor; questing-3 QT.9) over its minutes
+inline RoutePlan NearRoute(Snapshot const& bot, Situation const& situation, float xp, float copper, float minutes)
 {
-    CircuitPlan plan;
-    plan.ok = true;
-    plan.start = bot.position;
-    plan.returnTo = bot.position;
-    plan.value = xp + copper * CircuitWeightsFor(Prepare(bot, situation)).copper;
-    plan.minutes = minutes;
-    return plan;
+    RoutePlan route = SampleRoute(bot, xp + copper * RouteWeightsFor(Prepare(bot, situation)).copper);
+    route.minutes = minutes;
+    return route;
 }
 
 inline GrindSpot Spot(std::uint32_t id, float xpPerKill, float copperPerKill, std::uint32_t minLevel = 9,
@@ -297,17 +213,6 @@ inline GrindSpot Spot(std::uint32_t id, float xpPerKill, float copperPerKill, st
     spot.killsPerMinute = 1.0f;
     spot.travelMinutes = 2.0f;
     return spot;
-}
-
-inline HubOption Hub(std::uint32_t id, std::uint32_t zone, float rate, float travelMinutes)
-{
-    HubOption hub;
-    hub.hub = id;
-    hub.zone = zone;
-    hub.place = {EASTERN, -9000.0f, 200.0f, 0.0f};
-    hub.valuePerMinute = rate;
-    hub.travelMinutes = travelMinutes;
-    return hub;
 }
 
 inline Option Made(GoalKind kind, std::uint32_t target, float rate, float minutes = 60.0f)
@@ -390,53 +295,14 @@ inline void Add(std::vector<Check>& checks, std::string name, bool pass, std::st
     checks.push_back({std::move(name), pass, std::move(text)});
 }
 
-// A hub with a plain kill quest and one against elite mobs whose statistics show deaths: the careful bot's circuit
-// skips the elite one through the circuit's own Risky rule, fed by the caution weight
-inline QuestIndex EliteQuests()
-{
-    QuestGather gather;
-    gather.places.push_back({EASTERN, -9465.0f, 45.0f, 0.0f, GIVER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
-    std::uint32_t target = 90101;
-    for (std::uint32_t id : {PLAIN_QUEST, ELITE_QUEST})
-    {
-        QuestRecord quest;
-        quest.id = id;
-        quest.level = 10;
-        quest.minLevel = 7;
-        quest.xpBase = id == PLAIN_QUEST ? 400 : 900;
-        quest.objectives.push_back({ObjectiveKind::Kill, target, id == PLAIN_QUEST ? 8u : 3u, 0, {}});
-        float const x = id == PLAIN_QUEST ? -9315.0f : -9465.0f;
-        float const y = id == PLAIN_QUEST ? 40.0f : 220.0f;
-        for (float const offset : {-8.0f, 0.0f, 8.0f})
-            gather.targets.push_back({target, false, EASTERN, x + offset, y + offset, 0.0f});
-        gather.relations.push_back({id, GIVER, false, false});
-        gather.relations.push_back({id, GIVER, false, true});
-        gather.quests.push_back(std::move(quest));
-        ++target;
-    }
-    return QuestIndex::Build(std::move(gather));
-}
-
-inline bool Takes(CircuitPlan const& plan, std::uint32_t quest)
-{
-    return std::any_of(plan.take.begin(), plan.take.end(),
-                       [quest](CircuitTake const& take) { return take.quest == quest; });
-}
-
-inline bool Skips(CircuitPlan const& plan, std::uint32_t quest, SkipReason reason)
-{
-    return std::any_of(plan.skipped.begin(), plan.skipped.end(), [quest, reason](CircuitSkip const& skip)
-                       { return skip.quest == quest && skip.reason == reason; });
-}
-
 inline void Broke(std::vector<Check>& checks)
 {
     for (std::uint32_t const money : {0u, FLUSH})
     {
         Snapshot bot = Bot(10, money);
         Situation situation = Base();
-        CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-        situation.circuit = &circuit;
+        RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+        situation.route = &nearRoute;
         situation.spots = {Spot(11, 75.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
         Ranked const ranked = Rank(bot, situation);
         if (!money)
@@ -456,8 +322,8 @@ inline void Errands(std::vector<Check>& checks)
     Snapshot bot = Bot(10, FLUSH);
     bot.bagFree = 0;
     Situation situation = Base();
-    CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-    situation.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+    situation.route = &nearRoute;
     situation.bags.sellableSlots = 10;
     situation.bags.vendor = {77, 1.0f, true};
     Ranked const ranked = Rank(bot, situation);
@@ -481,11 +347,11 @@ inline void Errands(std::vector<Check>& checks)
         Summary(overRanked) + " " + std::to_string(overUsed) + " " + std::to_string(underUsed));
 
     ReplanInput in;
-    in.current = {GoalKind::Quest, HOME_HUB, 0.0f, false, false};
+    in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
     in.fresh = &ranked;
     in.delta.bagsFullNearVendor = true;
     Replan const replan = ReplanDecision(in);
-    Add(checks, "errand: the vendor stop is picked up and the circuit goes on",
+    Add(checks, "errand: the vendor stop is picked up and the route goes on",
         replan.verdict == ReplanVerdict::PickUp && replan.reason == "opportunity_bags_full" && replan.chosen &&
             replan.chosen->kind == GoalKind::Errand,
         std::string(ReplanWord(replan.verdict)) + " " + replan.reason);
@@ -589,36 +455,6 @@ inline void Errands(std::vector<Check>& checks)
 
 inline void Careful(std::vector<Check>& checks)
 {
-    QuestIndex const quests = EliteQuests();
-    QuestStatsView stats;
-    QuestStatSummary summary;
-    summary.accepted = 12;
-    summary.completed = 10;
-    summary.samples = 10;
-    summary.medianMinutes = 8.0f;
-    summary.deathsPerCompletion = ELITE_DEATHS;
-    stats.rows[StatKey(ELITE_QUEST, LevelBandOf(10))] = summary;
-    CircuitContext context;
-    context.quests = &quests;
-    context.stats = &stats;
-
-    for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT, 0})
-    {
-        Snapshot bot = Bot(10, FLUSH);
-        if (caution)
-            bot.traits = Traits({{TraitRules::Trait::Caution, caution}});
-        GoalPlan const plan = PlanGoals(TakeFixture::Answered(bot, context), context, Base());
-        std::string const text = "take " + std::to_string(plan.circuit.take.size()) + ", " + Summary(plan.ranked);
-        if (caution > 0)
-            Add(checks, "careful: a careful bot's circuit skips the elite quest as risky",
-                Skips(plan.circuit, ELITE_QUEST, SkipReason::Risky) && Takes(plan.circuit, PLAIN_QUEST) &&
-                    TopIs(plan.ranked, GoalKind::Quest, HOME_HUB),
-                text);
-        else
-            Add(checks, caution < 0 ? "careful: a daring bot takes the elite quest" : "careful: a neutral bot takes it",
-                Takes(plan.circuit, ELITE_QUEST) && Takes(plan.circuit, PLAIN_QUEST), text);
-    }
-
     // The same weight at the goal level: an elite grinding spot is refused by the careful bot, the daring one goes
     for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT})
     {
@@ -638,31 +474,6 @@ inline void Careful(std::vector<Check>& checks)
         else
             Add(checks, "careful: a daring bot grinds the elite spot", TopIs(ranked, GoalKind::Grind, 21),
                 Summary(ranked));
-    }
-}
-
-inline void Curious(std::vector<Check>& checks)
-{
-    for (int const curiosity : {STRONG_TRAIT, 0, -STRONG_TRAIT})
-    {
-        Snapshot bot = Bot(10, FLUSH);
-        if (curiosity)
-            bot.traits = Traits({{TraitRules::Trait::Curiosity, curiosity}});
-        Situation situation = Base();
-        CircuitPlan const circuit = Circuit(bot, situation, 400.0f, 0.0f, 20.0f);
-        situation.circuit = &circuit;
-        HubOption unexplored = Hub(22, ELWYNN, 90.0f, 5.0f);
-        unexplored.explored = false;
-        situation.hubs = {Hub(21, ELWYNN, 100.0f, 5.0f), unexplored};
-        Ranked const ranked = Rank(bot, situation);
-        if (curiosity > 0)
-            Add(checks, "curious: a curious bot takes the unexplored hub",
-                TopIs(ranked, GoalKind::Quest, 22, "unexplored") && HasNote(*Top(ranked), "curious"), Summary(ranked));
-        else
-            Add(checks,
-                curiosity < 0 ? "curious: an incurious bot keeps to the known hub"
-                              : "curious: a neutral bot takes the better known hub",
-                TopIs(ranked, GoalKind::Quest, 21), Summary(ranked));
     }
 }
 
@@ -707,7 +518,7 @@ inline void MidTrip(std::vector<Check>& checks)
 
     in.delta.giver = PassingGiver{902, 603, 0.5f, 600.0f, false};
     Replan const refused = ReplanDecision(in);
-    Add(checks, "mid-trip: a quest the circuit would not take is not picked up", refused.verdict == ReplanVerdict::Stay,
+    Add(checks, "mid-trip: a quest the bot would not take is not picked up", refused.verdict == ReplanVerdict::Stay,
         std::string(ReplanWord(refused.verdict)));
 
     in.delta.giver.reset();
@@ -869,159 +680,6 @@ inline NextZoneWorld NextZones()
     return world;
 }
 
-// The hubs the live fill offers, by camp name
-inline std::vector<std::uint32_t> Filled(Snapshot const& input, CircuitContext const& context, Situation& situation)
-{
-    Snapshot const bot = TakeFixture::Answered(input, context);  // the fixtures' bots are no players (WQ41b)
-    FillFromIndexes(bot, context, Prepare(bot, situation), situation);
-    std::vector<std::uint32_t> hubs;
-    for (HubOption const& hub : situation.hubs)
-        hubs.push_back(hub.hub);
-    return hubs;
-}
-
-inline std::string CampNames(NextZoneWorld const& world, std::vector<std::uint32_t> const& hubs)
-{
-    std::string text;
-    for (std::uint32_t const hub : hubs)
-    {
-        auto const at = std::find(world.hubs.begin(), world.hubs.end(), hub);
-        text += text.empty() ? "" : ",";
-        text += at == world.hubs.end() ? std::to_string(hub) : NEXT_ZONE_CAMPS[at - world.hubs.begin()].name;
-    }
-    return text.empty() ? "none" : text;
-}
-
-// The live fill (FillFromIndexes): the zone's bracket from the indexes, and for a bot past it the next zones' hubs
-inline void Outlevelled(std::vector<Check>& checks)
-{
-    NextZoneWorld const world = NextZones();
-    CircuitContext context;
-    context.quests = &world.quests;
-    context.indexes = &world.indexes;
-    Situation live;
-    live.here.hub = NO_HUB;  // as SituationOf leaves it
-    auto const moves = [](Ranked const& ranked)
-    {
-        return std::count_if(ranked.options.begin(), ranked.options.end(),
-                             [](Option const& option) { return option.kind == GoalKind::MoveZone; });
-    };
-
-    // Grey quests at home leave a dry circuit (the circuit skips grey quests), so the estimate of an unknown hub wins
-    Snapshot const outlevelled = Bot(16, FLUSH);
-    GoalPlan const moved = PlanGoals(TakeFixture::Answered(outlevelled, context), context, Reserved(live, 16));
-    Add(checks, "outlevelled: grey quests at home leave a dry circuit and the nearest next zone's hub wins",
-        moved.circuit.take.empty() && moved.hub == world.hubs[HOME_CAMP] &&
-            TopIs(moved.ranked, GoalKind::MoveZone, world.hubs[W1_CAMP], "outlevelled") && moves(moved.ranked) >= 2,
-        Summary(moved.ranked));
-
-    Snapshot const inBracket = Bot(10, FLUSH);
-    Situation kept = live;
-    std::vector<std::uint32_t> const none = Filled(inBracket, context, kept);
-    GoalPlan const stays = PlanGoals(TakeFixture::Answered(inBracket, context), context, Reserved(live, 10));
-    Add(checks, "outlevelled: a bot within its bracket keeps questing here and gets no next zones",
-        none.empty() && kept.here.zoneLow == 1 && kept.here.zoneHigh == 10 &&
-            TopIs(stays.ranked, GoalKind::Quest, world.hubs[HOME_CAMP], "circuit") && !moves(stays.ranked),
-        "hubs " + CampNames(world, none) + "; " + Summary(stays.ranked));
-
-    // Wetlands is above the bracket, Silverpine the enemy's, Stonetalon's first camp gives Horde quests only,
-    // Westfall's second camp is a zone already listed, Ashenvale past the cap, Darkshore on another map
-    Situation listed = live;
-    std::vector<std::uint32_t> const hubs = Filled(outlevelled, context, listed);
-    std::vector<std::uint32_t> const expected = {world.hubs[W1_CAMP], world.hubs[R_CAMP], world.hubs[L_CAMP],
-                                                 world.hubs[S2_CAMP]};
-    Add(checks, "next zones: the nearest hubs of zones in the bracket, one per zone, none of the enemy's, at most four",
-        hubs == expected && listed.hubs.front().zone == WESTFALL && listed.hubs.front().travelMinutes > 0.0f &&
-            listed.hubs.front().travelMinutes < listed.hubs.back().travelMinutes,
-        "hubs " + CampNames(world, hubs));
-
-    // Questing-2 QS16b (DP.23): Westfall's first hub on ground awareness calls deadly below level 17 (a stand-in for
-    // Awareness::GroundAt) is not offered at 16, its zone's second hub stands for Westfall; at 17 it is offered again
-    auto const& w1 = world.indexes.hubs[world.hubs[W1_CAMP]];
-    CircuitContext guarded = context;
-    guarded.deadly = [&w1](Place const& place, std::uint8_t level, std::uint8_t)
-    { return place.map == w1.mapId && place.x == w1.x && place.y == w1.y && level < 17; };
-    auto const has = [](std::vector<std::uint32_t> const& hubs, std::uint32_t hub)
-    { return std::find(hubs.begin(), hubs.end(), hub) != hubs.end(); };
-    Situation deadlyLow = live;
-    std::vector<std::uint32_t> const left = Filled(outlevelled, guarded, deadlyLow);
-    Situation deadlyLater = live;
-    std::vector<std::uint32_t> const back = Filled(Bot(17, FLUSH), guarded, deadlyLater);
-    Add(checks,
-        "next zones (QS16b): a hub on deadly ground is not offered, its zone's next hub is; once the level "
-        "allows it, it is",
-        !has(left, world.hubs[W1_CAMP]) && has(left, world.hubs[W2_CAMP]) && deadlyLow.routeGaps.deadly == 1 &&
-            has(back, world.hubs[W1_CAMP]) && deadlyLater.routeGaps.deadly == 0,
-        "at 16 " + CampNames(world, left) + ", at 17 " + CampNames(world, back));
-
-    Situation beyond = live;
-    std::vector<std::uint32_t> const past = Filled(Bot(40, FLUSH), context, beyond);
-    GoalPlan const nowhere = PlanGoals(TakeFixture::Answered(Bot(40, FLUSH), context), context, Reserved(live, 40));
-    CircuitContext bare = context;
-    bare.indexes = nullptr;
-    Situation unset = live;
-    std::vector<std::uint32_t> const unknown = Filled(outlevelled, bare, unset);
-    Add(checks, "next zones: no zone in the bracket or no indexes yet gives no hub options",
-        past.empty() && beyond.here.zoneHigh == 10 && nowhere.ranked.ok && !moves(nowhere.ranked) && unknown.empty() &&
-            !unset.here.zoneHigh,
-        "level 40 " + CampNames(world, past) + "; no indexes " + CampNames(world, unknown));
-
-    // A travel cost that finds no way to Westfall's first hub: its second hub stands for the zone. Its straight line
-    // prices Darkshore too: a zone on another map with a way there is offered beside the bot's own map's (WN1b)
-    auto const& blocked = world.indexes.hubs[world.hubs[W1_CAMP]];
-    CircuitContext costed = context;
-    costed.travel = [&blocked](Place const& from, Place const& to)
-    {
-        return std::hypot(to.x - blocked.x, to.y - blocked.y) < 1.0f ? -1.0f
-                                                                     : std::hypot(to.x - from.x, to.y - from.y) / 7.0f;
-    };
-    Situation reached = live;
-    std::vector<std::uint32_t> const reachable = Filled(outlevelled, costed, reached);
-    Add(checks, "next zones: a hub without a way there is skipped",
-        reachable.size() == NEXT_ZONE_HUBS + 1 && reachable.back() == world.hubs.back() &&
-            std::find(reachable.begin(), reachable.end(), world.hubs[W1_CAMP]) == reachable.end() &&
-            std::find(reachable.begin(), reachable.end(), world.hubs[W2_CAMP]) != reachable.end(),
-        "hubs " + CampNames(world, reachable));
-}
-
-inline void Busy(std::vector<Check>& checks)
-{
-    for (int const social : {STRONG_TRAIT, -STRONG_TRAIT})
-    {
-        Snapshot bot = Bot(10, FLUSH);
-        bot.traits = Traits({{TraitRules::Trait::Sociability, social}});
-        Situation situation = Base();
-        CircuitPlan const circuit = Circuit(bot, situation, 400.0f, 0.0f, 20.0f);
-        situation.circuit = &circuit;
-        HubOption busy = Hub(51, ELWYNN, 100.0f, 5.0f);
-        busy.botsAtHub = 20;
-        busy.competingBots = 4;
-        situation.hubs = {busy, Hub(52, ELWYNN, 80.0f, 5.0f)};
-        Ranked const ranked = Rank(bot, situation);
-        if (social > 0)
-            Add(checks, "busy hub: a gregarious bot tolerates a busy hub",
-                TopIs(ranked, GoalKind::Quest, 51) && HasNote(*Top(ranked), "gregarious"), Summary(ranked));
-        else
-            Add(checks, "busy hub: a solitary bot goes to the quiet hub", TopIs(ranked, GoalKind::Quest, 52),
-                Summary(ranked));
-    }
-
-    // Family rule 10: crowding costs only where bots compete for kills
-    Snapshot bot = Bot(10, FLUSH);
-    Situation situation = Base();
-    HubOption town = Hub(53, ELWYNN, 100.0f, 5.0f);
-    town.botsAtHub = 20;
-    HubOption contested = town;
-    contested.hub = 54;
-    contested.competingBots = 4;
-    situation.hubs = {town, contested};
-    Ranked const ranked = Rank(bot, situation);
-    Option const* quiet = Find(ranked, GoalKind::Quest, 53);
-    Option const* fought = Find(ranked, GoalKind::Quest, 54);
-    Add(checks, "busy hub: bots at a hub cost nothing, bots at its kills do",
-        quiet && fought && quiet->crowd == 1.0f && quiet->traitFactor == 1.0f && fought->crowd < 1.0f, Summary(ranked));
-}
-
 inline void RestAndHearth(std::vector<Check>& checks)
 {
     for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT})
@@ -1029,8 +687,8 @@ inline void RestAndHearth(std::vector<Check>& checks)
         Snapshot bot = Bot(10, FLUSH);
         bot.traits = Traits({{TraitRules::Trait::Caution, caution}});
         Situation situation = Base();
-        CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-        situation.circuit = &circuit;
+        RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+        situation.route = &nearRoute;
         situation.healthPercent = 55.0f;
         Ranked const ranked = Rank(bot, situation);
         if (caution > 0)
@@ -1106,43 +764,6 @@ inline void RestAndHearth(std::vector<Check>& checks)
     Add(checks, "hearth (live inputs): a spot whose bind found no innkeeper lately is skipped, the next inn ranks",
         TopIs(skipped, GoalKind::Hearth, 6740, "bind_far"), Summary(skipped));
 
-    // WN1c invariant over the hearth states: a one-off turn-in in the circuit at hand does not move the bind's rate
-    // (the bar is the rate the bot keeps up), so a turn-in at hand worth more than the bind goes first
-    auto const hearthRate = [](Snapshot const& who, Situation state, float oneOff)
-    {
-        CircuitPlan circuit = Circuit(who, state, 1500.0f, 200.0f, 20.0f);
-        circuit.value += oneOff;
-        circuit.oneOffValue = oneOff;
-        state.circuit = &circuit;
-        Ranked const ranked = Rank(who, state);
-        for (Option const& option : ranked.options)
-            if (option.kind == GoalKind::Hearth)
-                return option.valuePerMinute;
-        return -1.0f;
-    };
-    std::vector<std::pair<Snapshot, Situation>> const hearthStates = {{bot, situation},
-                                                                      {farBound, live(seen, {}, farBound.hearth)},
-                                                                      {farBound, live(seen, avoided, farBound.hearth)}};
-    std::string moved;
-    for (auto const& [who, state] : hearthStates)
-    {
-        float const plain = hearthRate(who, state, 0.0f);
-        float const paid = hearthRate(who, state, 6000.0f);
-        if (plain <= 0.0f || std::abs(paid - plain) > plain * 1.0e-4f)
-            moved += " " + std::to_string(plain) + "->" + std::to_string(paid);
-    }
-    Add(checks, "hearth invariant: a one-off turn-in at hand moves no bind's rate", moved.empty(), moved);
-    Situation atEnder = live(seen, {}, farBound.hearth);
-    for (Inn& inn : atEnder.inns)
-        inn.yards = 420.0f * farBound.runSpeed;  // Auberdine's inn unfit, the next 420 s away
-    atEnder.bindSeconds = 560.0f;                // the crossing back to the bind
-    CircuitPlan turnIn = Circuit(farBound, atEnder, 100.0f, 0.0f, 1.0f);
-    turnIn.value += 4800.0f;
-    turnIn.oneOffValue = 4800.0f;
-    atEnder.circuit = &turnIn;
-    Ranked const ender = Rank(farBound, atEnder);
-    Add(checks, "hearth (WN1c delivery-far-A): the turn-in 70 yd away goes before the far bind",
-        TopIs(ender, GoalKind::Quest, HOME_HUB, CIRCUIT_REASON) && Has(ender, GoalKind::Hearth), Summary(ender));
     // NE3: any live failure at an inn's place drops the inn (the inn trip's goal words, a place another goal failed at
     // within PLACE_YARDS), so a failed inn is not ordered again while its entry lives
     auto const failedAt = [](char const* word, WorldTravel::SightPoint const& spot)
@@ -1303,19 +924,21 @@ inline void HearthStays(std::vector<Check>& checks)
     order.y = atSecond.y;
     route.orders = {order};
     Situation routed = Base(45);
-    routed.onCircuit = false;
     routed.route = &route;
     stays.clear();
     Ranked const nextRoute = rankAt(work, atFirst, minute, dwell, routed);
-    CircuitPlan moving;
-    moving.moveOn.reason = MoveReason::Bracket;
-    moving.moveOn.camp = 1;
-    moving.moveOn.place = atSecond;
+    RoutePlan onward;
+    QuestOrder farStop = order;
+    farStop.node = 1;
+    onward.orders = {farStop};
+    onward.move.perMinute = 100.0f;
+    RoutePlan moving;
+    moving.farRoutes = {onward};
     Situation moves = Base(45);
-    moves.circuit = &moving;
+    moves.route = &moving;
     stays.clear();
     Ranked const nextMove = rankAt(work, atFirst, minute, dwell, moves);
-    Add(checks, "inn stay: an inn that holds the next planned goal (route order, circuit move) needs no stay",
+    Add(checks, "inn stay: an inn that holds the next planned goal (route order, far route's stop) needs no stay",
         orders(nextRoute, second) && orders(nextMove, second), Summary(nextRoute) + " | " + Summary(nextMove));
 }
 
@@ -1359,7 +982,7 @@ inline void GatherCircuits(std::vector<Check>& checks)
     Snapshot bot = Bot(10, 0);
     bot.skills = {{HERBALISM, 1, 75}};
     Gather::Gatherer const herbalist = HerbalistOf(bot, 1);
-    Planner::Circuit::Point const here{bot.position.x, bot.position.y, bot.position.z};
+    Planner::QuestPlan::Point const here{bot.position.x, bot.position.y, bot.position.z};
     auto const offer = [&](std::vector<Gather::Node> const& nodes, Gather::Gatherer const& gatherer)
     { return Gather::CircuitOption(Gather::BuildCircuit(here, nodes, gatherer), nodes, gatherer, EASTERN); };
     auto const ranked = [&](GatherNode const& option)
@@ -1670,30 +1293,26 @@ inline void Robust(std::vector<Check>& checks)
     Snapshot bot = Bot(10, FLUSH);
     bot.traits = Traits({{TraitRules::Trait::Curiosity, 50}, {TraitRules::Trait::Sociability, -40}});
     Situation situation = Base();
-    CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-    situation.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+    situation.route = &nearRoute;
     situation.spots = {Spot(11, 75.0f, 10.0f), Spot(12, 45.0f, 50.0f), Spot(13, 60.0f, 20.0f)};
-    HubOption distant = Hub(22, ELWYNN, 90.0f, 5.0f);
-    distant.explored = false;
-    situation.hubs = {Hub(21, ELWYNN, 100.0f, 5.0f), distant, Hub(23, ELWYNN, 100.0f, 5.0f)};
     Ranked const first = Rank(bot, situation);
     Ranked const again = Rank(bot, situation);
     Add(checks, "robust: the same input gives the same ranked list", SameList(first, again), Summary(first));
 
     Situation reversed = situation;
     std::reverse(reversed.spots.begin(), reversed.spots.end());
-    std::reverse(reversed.hubs.begin(), reversed.hubs.end());
     Ranked const turned = Rank(bot, reversed);
     Add(checks, "robust: the input order does not change the list", SameList(first, turned), Summary(turned));
 
     Snapshot plain = Bot(10, FLUSH);
     Weights const neutral = FromTraits(plain);
-    CircuitWeights const circuitWeights = CircuitWeightsFor(Prepare(plain, situation));
+    RouteWeights const routeWeights = RouteWeightsFor(Prepare(plain, situation));
     Add(checks, "robust: no traits, neutral weights",
         neutral.caution == 0.0f && neutral.curiosity == 0.0f && CautionWeight(neutral) == 1.0f &&
-            circuitWeights.caution == 1.0f && circuitWeights.thoroughness == 1.0f &&
+            routeWeights.caution == 1.0f && routeWeights.thoroughness == 1.0f &&
             Factor(neutral.sociability, SOCIAL_SPAN) == 1.0f,
-        "caution " + std::to_string(circuitWeights.caution));
+        "caution " + std::to_string(routeWeights.caution));
 
     float const nan = std::numeric_limits<float>::quiet_NaN();
     float const inf = std::numeric_limits<float>::infinity();
@@ -1702,7 +1321,7 @@ inline void Robust(std::vector<Check>& checks)
     Ranked const nowhere = Rank(lost, situation);
     Situation broken = situation;
     broken.spots[0].xpPerKill = nan;
-    broken.hubs[0].valuePerMinute = inf;
+    broken.spots[1].copperPerKill = inf;
     broken.healthPercent = nan;
     broken.bags.vendor.walkMinutes = inf;
     Ranked const cleaned = Rank(bot, broken);
@@ -1718,8 +1337,8 @@ inline void LogRows(std::vector<Check>& checks)
 {
     Snapshot bot = Bot(10, 0);
     Situation situation = Base();
-    CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-    situation.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+    situation.route = &nearRoute;
     situation.spots = {Spot(11, 75.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
     Ranked const ranked = Rank(bot, situation);
     std::vector<GoalLog::Row> const rows = GoalLog::Rows(ranked);
@@ -1739,17 +1358,6 @@ inline void LogRows(std::vector<Check>& checks)
         failedRows.size() == 1 && failedRows[0].choice == "none:0" && failedRows[0].reason == "no_index_", "failure");
 }
 
-inline Delivery Carried(std::uint32_t quest, float xp, float minutes, bool otherMap)
-{
-    Delivery delivery;
-    delivery.quest = quest;
-    delivery.place = {otherMap ? 1u : EASTERN, -9000.0f, 300.0f, 0.0f};
-    delivery.travelMinutes = minutes;
-    delivery.xp = xp;
-    delivery.otherMap = otherMap;
-    return delivery;
-}
-
 inline std::size_t RankOf(Ranked const& ranked, GoalKind kind, std::uint32_t target)
 {
     for (std::size_t i = 0; i < ranked.options.size(); ++i)
@@ -1758,97 +1366,7 @@ inline std::size_t RankOf(Ranked const& ranked, GoalKind kind, std::uint32_t tar
     return ranked.options.size();
 }
 
-// A dry circuit's move to a camp without a hub, and carried quests weighed by their reward and journey
-inline void DryMovesAndDeliveries(std::vector<Check>& checks)
-{
-    Snapshot const bot = Bot(10, FLUSH);
-    Situation situation = Base();
-    CircuitPlan dry;
-    dry.ok = true;
-    dry.start = bot.position;
-    dry.returnTo = bot.position;
-    dry.moveOn.reason = MoveReason::Bracket;
-    dry.moveOn.camp = DRY_CAMP;
-    dry.moveOn.zone = WESTFALL;
-    dry.moveOn.seconds = 300.0f;
-    dry.moveOn.place = {EASTERN, -10500.0f, 1000.0f, 40.0f};
-    situation.circuit = &dry;
-    Ranked const ranked = Rank(bot, situation);
-    Option const* move = Top(ranked);
-    Add(checks, "dry hub: a move to a camp without a hub names the camp and leads there",
-        move && ChoiceWord(*move) == "move_zone:camp_55" && move->place.x == dry.moveOn.place.x &&
-            move->place.y == dry.moveOn.place.y && move->reason == "circuit_dry",
-        Summary(ranked));
-
-    CircuitPlan delivery = dry;
-    delivery.moveOn.reason = MoveReason::Delivery;
-    delivery.moveOn.quest = DELIVERY_QUEST;
-    situation.circuit = &delivery;
-    Ranked const plain = Rank(bot, situation);
-    situation.deliveries = {Carried(DELIVERY_QUEST, 2000.0f, 5.0f, false)};
-    Ranked const paid = Rank(bot, situation);
-    Option const* plainMove = Find(plain, GoalKind::MoveZone, DRY_CAMP);
-    Option const* paidMove = Find(paid, GoalKind::MoveZone, DRY_CAMP);
-    Add(checks, "delivery: a dry hub's delivery move earns the carried quest's reward",
-        plainMove && paidMove && paidMove->valuePerMinute > plainMove->valuePerMinute && paidMove->reason == "delivery",
-        Summary(paid));
-    CircuitPlan across = delivery;
-    across.moveOn.place.map = 1;  // the ender's camp across the sea (WN1c: Stormwind to Auberdine)
-    situation.circuit = &across;
-    Ranked const crossing = Rank(bot, situation);
-    Option const* crossMove = Find(crossing, GoalKind::MoveZone, DRY_CAMP);
-    Add(checks, "delivery: a dry hub's delivery move to another map says so",
-        crossMove && crossMove->reason == "delivery_other_map", Summary(crossing));
-
-    Situation questing = Base();
-    CircuitPlan const circuit = Circuit(bot, questing, 1500.0f, 200.0f, 20.0f);
-    questing.circuit = &circuit;
-    questing.deliveries = {Carried(RICH_DELIVERY, 3000.0f, 4.0f, false), Carried(FAR_DELIVERY, 300.0f, 30.0f, true)};
-    Ranked const both = Rank(bot, questing);
-    Option const* rich = Find(both, GoalKind::Quest, RICH_DELIVERY);
-    Add(checks, "delivery: a rich delivery close by goes before the circuit, a poor one on another map after it",
-        TopIs(both, GoalKind::Quest, RICH_DELIVERY, "delivery") && rich && ChoiceWord(*rich) == "quest:quest_601" &&
-            RankOf(both, GoalKind::Quest, HOME_HUB) < RankOf(both, GoalKind::Quest, FAR_DELIVERY),
-        Summary(both));
-
-    // Only what can be turned in now is a delivery: a done log quest and a take without objectives go to their
-    // ender; a log quest with its objective left and a take with one, carried for later, do not
-    QuestGather gather;
-    gather.places.push_back({EASTERN, -9000.0f, 300.0f, 0.0f, CARRIED_ENDER, false, ELWYNN, GOLDSHIRE_AREA, NO_CAMP});
-    for (std::uint32_t const id : {DONE_CARRIED, OPEN_CARRIED, BARE_TAKE, OPEN_TAKE})
-    {
-        QuestRecord quest;
-        quest.id = id;
-        quest.level = 10;
-        quest.minLevel = 7;
-        quest.xpBase = 500;
-        if (id != BARE_TAKE)
-            quest.objectives.push_back({ObjectiveKind::Kill, 90201, 5u, 0, {}});
-        gather.relations.push_back({id, CARRIED_ENDER, false, true});
-        gather.quests.push_back(std::move(quest));
-    }
-    QuestIndex const carriedIndex = QuestIndex::Build(std::move(gather));
-    CircuitContext context;
-    context.quests = &carriedIndex;
-    Snapshot carrier = bot;
-    carrier.quests = {{DONE_CARRIED, Circuit::SLOT_COMPLETE, {}}, {OPEN_CARRIED, 0, {}}};
-    CircuitPlan held = circuit;
-    held.carried = {DONE_CARRIED, OPEN_CARRIED, BARE_TAKE, OPEN_TAKE};
-    std::vector<Delivery> const due = Deliveries(carrier, context, held, carrier.runSpeed);
-    Situation carrying = Base();
-    carrying.circuit = &held;
-    carrying.deliveries = due;
-    Ranked const offered = Rank(carrier, carrying);
-    std::string dueText;
-    for (Delivery const& delivery : due)
-        dueText += std::to_string(delivery.quest) + " ";
-    Add(checks, "delivery: only a done log quest and a take without objectives are delivered now",
-        due.size() == 2 && due[0].quest == DONE_CARRIED && due[1].quest == BARE_TAKE &&
-            !Find(offered, GoalKind::Quest, OPEN_CARRIED) && !Find(offered, GoalKind::Quest, OPEN_TAKE),
-        "due " + dueText + "| " + Summary(offered));
-}
-
-// questing-2 QS30: a quest every ender of which is inside a dungeon is no delivery and no move of a bot alone
+// questing-2 QS30: a quest every ender of which is inside a dungeon is marked a dungeon ender
 inline void DungeonEnders(std::vector<Check>& checks)
 {
     QuestGather gather;
@@ -1878,43 +1396,6 @@ inline void DungeonEnders(std::vector<Check>& checks)
     };
     Add(checks, "dungeon ender: a quest is marked only when every ender is inside",
         marked(INSIDE_QUEST) && !marked(ELITE_CARRIED) && !marked(MIXED_QUEST), "");
-
-    CircuitContext context;
-    context.quests = &index;
-    context.travel = [](auto const&, auto const&) { return 300.0f; };
-    for (std::uint8_t const groupSize : {std::uint8_t{1}, std::uint8_t{5}})
-    {
-        bool const alone = groupSize <= 1;
-        std::string const who = alone ? "alone" : "in a group";
-        Snapshot bot = Bot(10, FLUSH);
-        bot.groupSize = groupSize;
-        bot.quests = {{INSIDE_QUEST, Circuit::SLOT_COMPLETE, {}}};
-        CircuitPlan const dry = PlanCircuit(bot, context);
-        bool const moves = dry.moveOn.reason == MoveReason::Delivery && dry.moveOn.quest == INSIDE_QUEST &&
-                           dry.moveOn.place.map == DUNGEON_MAP;
-        Add(checks, "dungeon ender: the dry move to its camp, " + who,
-            dry.ok && (alone ? dry.moveOn.reason != MoveReason::Delivery : moves),
-            "move " + std::to_string(static_cast<int>(dry.moveOn.reason)));
-
-        Snapshot within = bot;  // inside the dungeon, beside the ender
-        within.position = {DUNGEON_MAP, -100.0f, -390.0f, 0.0f};
-        CircuitPlan const there = PlanCircuit(within, context);
-        Add(checks, "dungeon ender: the circuit's turn-in beside it, " + who,
-            there.ok && there.turnIns.size() == (alone ? 0u : 1u), "turn-ins " + std::to_string(there.turnIns.size()));
-
-        bot.quests.push_back({ELITE_CARRIED, Circuit::SLOT_COMPLETE, {}});
-        CircuitPlan held = PlanCircuit(bot, context);
-        held.carried = {INSIDE_QUEST, ELITE_CARRIED};
-        Situation carrying = Base();
-        carrying.circuit = &held;
-        carrying.deliveries = Deliveries(bot, context, held, bot.runSpeed);
-        Ranked const offered = Rank(bot, carrying);
-        bool const inside = Find(offered, GoalKind::Quest, INSIDE_QUEST) != nullptr;
-        Add(checks, "dungeon ender: its delivery beside an elite quest's with an open ender, " + who,
-            carrying.deliveries.size() == (alone ? 1u : 2u) && inside != alone &&
-                Find(offered, GoalKind::Quest, ELITE_CARRIED),
-            Summary(offered));
-    }
 }
 
 // A forced goal (the sick rest, a bridge goal's stand-in) has no value of its own: it stays until it ends, and only a
@@ -2030,14 +1511,14 @@ inline void RepairDuringQuest(std::vector<Check>& checks)
     worn.lowestDurabilityPercent = 11;
     worn.repairCheapest = 40;
     Situation situation = Base();
-    CircuitPlan const circuit = Circuit(worn, situation, 1500.0f, 200.0f, 20.0f);
-    situation.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(worn, situation, 1500.0f, 200.0f, 20.0f);
+    situation.route = &nearRoute;
     auto const replanAt = [&](float walkMinutes, std::string& text)
     {
         situation.bags.repairer = {78, walkMinutes, true};
         Ranked const ranked = Rank(worn, situation);
         ReplanInput in;
-        in.current = {GoalKind::Quest, HOME_HUB, 0.0f, false, false};
+        in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
         in.fresh = &ranked;
         in.delta.situation = true;
         Replan const replan = ReplanDecision(in);
@@ -2069,8 +1550,8 @@ inline void RepairFirst(std::vector<Check>& checks)
     Situation situation = Base();
     situation.bags.repairer = {78, 1.0f, true};
     Snapshot const broken = worn(1, 0, 100, FLUSH);
-    CircuitPlan const rich = Circuit(broken, situation, 20000.0f, 200.0f, 20.0f);
-    situation.circuit = &rich;
+    RoutePlan const rich = NearRoute(broken, situation, 20000.0f, 200.0f, 20.0f);
+    situation.route = &rich;
     Ranked const first = Rank(broken, situation);
     Option const* top = Top(first);
     Add(checks, "repair: one broken item, the rest whole, a repairer and a rich quest hub: the repair ranks first",
@@ -2129,7 +1610,7 @@ inline void RepairFirst(std::vector<Check>& checks)
         idleTop && idleTop->kind == GoalKind::Rest && idleTop->forced && !Has(idle, GoalKind::Errand), Summary(idle));
 
     ReplanInput running;
-    running.current = {GoalKind::Quest, HOME_HUB, 0.0f, false, false};
+    running.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
     Ranked const fresh = Rank(broken, situation);
     running.fresh = &fresh;
     running.delta.situation = true;
@@ -2233,8 +1714,8 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     base.spots = {Spot(11, 75.0f, 10.0f)};
     Snapshot full = sickBot(10);
     full.bagFree = 0;
-    CircuitPlan const circuit = Circuit(full, base, 1500.0f, 200.0f, 20.0f);
-    base.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(full, base, 1500.0f, 200.0f, 20.0f);
+    base.route = &nearRoute;
     Situation const capital = placed(base, city(STORMWIND), city(STORMWIND));
     Ranked const sells = Rank(full, capital);
     Option const* sellTop = Top(sells);
@@ -2351,7 +1832,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Snapshot old = sickBot(60);
     old.bagFree = 0;
     Situation lowZone = placed(base, low(LOW_ZONE, 20, true, 60), low(LOW_ZONE, 20, true, 60));
-    lowZone.circuit = nullptr;
+    lowZone.route = nullptr;
     Ranked const oldSells = Rank(old, lowZone);
     Add(checks, "sick: a level 60 bot in a zone of its side that ends at level 20 gets its errand",
         Top(oldSells) && Top(oldSells)->kind == GoalKind::Errand && oldSells.sickGoal, Summary(oldSells));
@@ -2370,82 +1851,60 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         Summary(plain) + " / " + Summary(flagged));
 }
 
-// WN4: no option names the no-hub or no-camp marker (WN3's side fact: circuit rows quest:4294967295). Searched over
-// the bot's level and money, its hub (or none), the circuit (none, valued with a home camp or none, dry towards a
-// camp, a hub, neither, nowhere), a grind spot, a hub and a carried quest: every option of every ranking and every
-// row word. A valued circuit outside every hub and camp is offered as quest:field_0
+// WN4: no option names the no-hub or no-camp marker (WN3's side fact: rows quest:4294967295). Searched over the
+// bot's level and money, the route (none, a near route, a far one beside it) and a grind spot: every option of every
+// ranking and every row word
 inline void Targets(std::vector<Check>& checks)
 {
     std::size_t states = 0;
     std::size_t options = 0;
-    std::size_t field = 0;
     std::string bad;
-    constexpr std::uint32_t CIRCUIT_KINDS = 7;
+    constexpr std::uint32_t ROUTE_KINDS = 3;
     for (std::uint32_t const level : {10u, 30u})
         for (std::uint32_t const money : {0u, FLUSH})
-            for (std::uint32_t const hub : {HOME_HUB, NO_HUB})
-                for (std::uint32_t circuitKind = 0; circuitKind < CIRCUIT_KINDS; ++circuitKind)
-                    for (std::uint32_t extras = 0; extras < 8; ++extras)
+            for (std::uint32_t routeKind = 0; routeKind < ROUTE_KINDS; ++routeKind)
+                for (bool const spot : {false, true})
+                {
+                    Snapshot const bot = Bot(static_cast<std::uint8_t>(level), money);
+                    Situation situation = Base(level);
+                    RoutePlan route = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
+                    if (routeKind == 2)
                     {
-                        Snapshot const bot = Bot(static_cast<std::uint8_t>(level), money);
-                        Situation situation = Base(level);
-                        situation.here.hub = hub;
-                        CircuitPlan circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
-                        if (circuitKind == 2)
-                            circuit.homeCamp = DRY_CAMP;
-                        if (circuitKind >= 3)
-                        {
-                            circuit.value = 0.0f;
-                            circuit.moveOn.reason = circuitKind == 6 ? MoveReason::Nowhere : MoveReason::Bracket;
-                            circuit.moveOn.zone = WESTFALL;
-                            circuit.moveOn.seconds = 300.0f;
-                            circuit.moveOn.place = {EASTERN, -10500.0f, 1000.0f, 40.0f};
-                            if (circuitKind == 3)
-                                circuit.moveOn.camp = DRY_CAMP;
-                            if (circuitKind == 4)
-                                circuit.moveOn.hub = 21;
-                        }
-                        if (circuitKind)
-                            situation.circuit = &circuit;
-                        if (extras & 1)
-                            situation.spots = {Spot(11, 75.0f, 10.0f)};
-                        if (extras & 2)
-                            situation.hubs = {Hub(21, ELWYNN, 100.0f, 5.0f)};
-                        if (extras & 4)
-                            situation.deliveries = {Carried(DELIVERY_QUEST, 2000.0f, 5.0f, false)};
-                        Ranked const ranked = Rank(bot, situation);
-                        ++states;
-                        std::string words;
-                        for (Option const& option : ranked.options)
-                        {
-                            ++options;
-                            words += ChoiceWord(option) + " ";
-                            if (option.target == NO_HUB || option.target == NO_CAMP)
-                                bad += " state " + std::to_string(states) + " " + ChoiceWord(option);
-                            if (option.reason == CIRCUIT_REASON && option.targetType == TargetType::Field)
-                                field += option.target == 0 && ChoiceWord(option) == "quest:field_0";
-                        }
-                        for (GoalLog::Row const& row : GoalLog::Rows(ranked))
-                        {
-                            words += row.choice + " ";
-                            for (GoalLog::Alt const& alt : row.alternatives)
-                                words += alt.choice + " ";
-                        }
-                        if (words.find("4294967295") != std::string::npos)
-                            bad += " state " + std::to_string(states) + " words " + words;
-                        bool const fieldCircuit = hub == NO_HUB && circuitKind == 1;
-                        if (fieldCircuit && !Find(ranked, GoalKind::Quest, 0))
-                            bad += " state " + std::to_string(states) + " no field circuit: " + Summary(ranked);
+                        RoutePlan onward = SampleRoute(bot, 900.0f);
+                        onward.orders.front().node = 9101;
+                        onward.move.perMinute = 100.0f;
+                        onward.move.contentMinutes = 30.0f;
+                        route.farRoutes = {onward};
                     }
-    Add(checks,
-        "targets: no option or row names the no-hub or no-camp marker; a circuit outside every hub and camp is "
-        "offered as quest:field_0",
-        states == 2 * 2 * 2 * CIRCUIT_KINDS * 8 && bad.empty() && field > 0,
-        std::to_string(states) + " states, " + std::to_string(options) + " options, " + std::to_string(field) +
-            " field circuits" + bad);
+                    if (routeKind)
+                        situation.route = &route;
+                    if (spot)
+                        situation.spots = {Spot(11, 75.0f, 10.0f)};
+                    Ranked const ranked = Rank(bot, situation);
+                    ++states;
+                    std::string words;
+                    for (Option const& option : ranked.options)
+                    {
+                        ++options;
+                        words += ChoiceWord(option) + " ";
+                        if (option.target == NO_HUB || option.target == NO_CAMP)
+                            bad += " state " + std::to_string(states) + " " + ChoiceWord(option);
+                    }
+                    for (GoalLog::Row const& row : GoalLog::Rows(ranked))
+                    {
+                        words += row.choice + " ";
+                        for (GoalLog::Alt const& alt : row.alternatives)
+                            words += alt.choice + " ";
+                    }
+                    if (words.find("4294967295") != std::string::npos)
+                        bad += " state " + std::to_string(states) + " words " + words;
+                }
+    Add(checks, "targets: no option or row names the no-hub or no-camp marker",
+        states == 2 * 2 * ROUTE_KINDS * 2 && bad.empty() && options > 0,
+        std::to_string(states) + " states, " + std::to_string(options) + " options" + bad);
 }
 
-// Questing WQ18a: the route beside the circuit, one owner per decision (WQ.43 point 4)
+// Questing WQ18a: the route's option (WQ.43 point 4)
 inline void Routes(std::vector<Check>& checks)
 {
     auto const has = [](Ranked const& ranked, auto const& test)
@@ -2457,14 +1916,8 @@ inline void Routes(std::vector<Check>& checks)
     };
     Snapshot const bot = Bot(10, FLUSH);
     Situation questing = Base();
-    CircuitPlan const circuit = Circuit(bot, questing, 1500.0f, 200.0f, 20.0f);
-    questing.circuit = &circuit;
-    questing.deliveries = {Carried(RICH_DELIVERY, 3000.0f, 4.0f, false), Carried(FAR_DELIVERY, 300.0f, 30.0f, true)};
-    questing.hubs = {Hub(2, ELWYNN, 40.0f, 6.0f)};
-    Ranked const plain = Goals::Rank(bot, questing);
     RoutePlan const route = SampleRoute(bot);
     questing.route = &route;
-    questing.onCircuit = false;
     Ranked const routed = Goals::Rank(bot, questing);
     Option const* option = routeOf(routed);
     Add(checks, "route: one option of its own, named route_0, with the route's worth and minutes and no crowd factor",
@@ -2496,46 +1949,13 @@ inline void Routes(std::vector<Check>& checks)
             "AddRoute marks every route)",
             !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::Rest, Summary(field));
     }
-    Add(checks,
-        "route: with an order neither the circuit's option nor a delivery on the bot's map is offered (mutant: "
-        "AddCircuit or AddDeliveries without the test)",
-        option && has(plain, OwnMapQuesting) && !has(routed, OwnMapQuesting), Summary(routed));
-    auto const farDelivery = [](Option const& one)
-    { return one.target == FAR_DELIVERY && one.reason == "delivery_other_map"; };
-    auto const otherHub = [](Option const& one)
-    { return one.target == 2 && one.targetType == TargetType::Default && one.kind != GoalKind::Grind; };
-    Add(checks, "route: a delivery on another map and another hub stay offered beside it",
-        has(plain, farDelivery) && has(plain, otherHub) && has(routed, farDelivery) && has(routed, otherHub),
-        Summary(routed));
 
-    Situation held = questing;
-    held.onCircuit = true;
     RoutePlan const none;
     Situation empty = questing;
     empty.route = &none;
-    Add(checks,
-        "route: a bot held on the circuit and a route without an order get the options of before (mutant: the flag "
-        "unread)",
-        SameRanked(plain, Goals::Rank(bot, held)) && SameRanked(plain, Goals::Rank(bot, empty)) && !routeOf(plain) &&
-            has(plain, OwnMapQuesting),
-        Summary(Goals::Rank(bot, held)));
-
-    Situation drySituation = Base();
-    CircuitPlan dry;
-    dry.ok = true;
-    dry.start = bot.position;
-    dry.returnTo = bot.position;
-    dry.moveOn.reason = MoveReason::Bracket;
-    dry.moveOn.camp = DRY_CAMP;
-    dry.moveOn.zone = WESTFALL;
-    dry.moveOn.seconds = 300.0f;
-    dry.moveOn.place = {EASTERN, -10500.0f, 1000.0f, 40.0f};
-    drySituation.circuit = &dry;
-    drySituation.route = &route;
-    drySituation.onCircuit = false;
-    Ranked const dryRanked = Goals::Rank(bot, drySituation);
-    Add(checks, "route: a dry hub's move stays offered beside the route",
-        routeOf(dryRanked) && Find(dryRanked, GoalKind::MoveZone, DRY_CAMP), Summary(dryRanked));
+    Ranked const emptyRanked = Goals::Rank(bot, empty);
+    Add(checks, "route: a route without an order is no option, the ranking that of no route (mutant: AddRoute unread)",
+        !routeOf(emptyRanked) && SameRanked(emptyRanked, Goals::Rank(bot, Base())), Summary(emptyRanked));
 
     // Questing-3 QT3a (QT.31): the far route is an option of its own beside the near route, named by its far node, at
     // its move's worth per minute; of the far routes the best move is the one, a move worth nothing is none
@@ -2578,7 +1998,7 @@ inline void Routes(std::vector<Check>& checks)
             ChoiceWord(*farOption) == "quest:route_9102" &&
             farOption->reason == std::string(ROUTE_FAR_REASON) + "_other_map" &&
             std::abs(farOption->minutes - 70.0f) < 0.01f && std::abs(farOption->valuePerMinute - 600.0f) < 0.01f &&
-            farOption->place.map == KALIMDOR && farOption->place.z == 12.0f && !has(bothRanked, OwnMapQuesting),
+            farOption->place.map == KALIMDOR && farOption->place.z == 12.0f,
         Summary(bothRanked));
     RoutePlan farOnly;
     farOnly.farRoutes = withFar.farRoutes;
@@ -2591,11 +2011,11 @@ inline void Routes(std::vector<Check>& checks)
     noMove.route = &worthless;
     Ranked const noMoveRanked = Goals::Rank(bot, noMove);
     Add(checks,
-        "far route (QT3a): without a near order the far option stands alone and owns no map (the circuit is offered); "
-        "a far route whose move is worth nothing gives none (mutant: AddRoute returns before the far option)",
+        "far route (QT3a): without a near order the far option stands alone; a far route whose move is worth "
+        "nothing gives none (mutant: AddRoute returns before the far option)",
         farOf(aloneRanked) && farOf(aloneRanked)->target == FAR_NODE_B &&
             !has(aloneRanked, [](Option const& one) { return IsRoute(one) && one.target == 0; }) &&
-            has(aloneRanked, OwnMapQuesting) && !farOf(noMoveRanked) && routeOf(noMoveRanked),
+            !farOf(noMoveRanked) && routeOf(noMoveRanked),
         Summary(aloneRanked) + " / " + Summary(noMoveRanked));
     // QT5a (QT.46 b): the explorer's factor picks the far route (400 x 1.6 over 600 x 1), the option's worth is the
     // move's without it
@@ -2654,43 +2074,9 @@ inline void Routes(std::vector<Check>& checks)
                 ReplanWord(leaves.verdict) + " " + ReplanWord(nearToFar.verdict));
     }
 
-    // QT3a (QT.33): while the far route is the way on, the circuit's move, the hubs and the deliveries add nothing, on
-    // any map; a bot held on the circuit keeps them
-    Situation moves = questing;
-    moves.routeMoves = true;
-    Ranked const movesRanked = Goals::Rank(bot, moves);
-    Situation movesAlone = alone;
-    movesAlone.routeMoves = true;
-    Ranked const movesAloneRanked = Goals::Rank(bot, movesAlone);
-    Situation dryMoves = drySituation;
-    dryMoves.routeMoves = true;
-    Ranked const dryMovesRanked = Goals::Rank(bot, dryMoves);
-    Situation heldMoves = held;
-    heldMoves.routeMoves = true;
-    auto const anyDelivery = [](Option const& one)
-    { return one.targetType == TargetType::Quest && one.reason.rfind("delivery", 0) == 0; };
-    Add(checks,
-        "far route (QT3a): with the gate no hub, no delivery and no dry move is offered, the far option and the "
-        "circuit are; a bot held on the circuit gets the options of before (mutant: a gate unread or ignoring "
-        "onCircuit)",
-        !has(movesRanked, otherHub) && !has(movesRanked, anyDelivery) && routeOf(movesRanked) &&
-            !has(movesAloneRanked, otherHub) && !has(movesAloneRanked, anyDelivery) && farOf(movesAloneRanked) &&
-            has(movesAloneRanked, OwnMapQuesting) && routeOf(dryMovesRanked) &&
-            !Find(dryMovesRanked, GoalKind::MoveZone, DRY_CAMP) &&
-            SameRanked(Goals::Rank(bot, held), Goals::Rank(bot, heldMoves)),
-        Summary(movesRanked) + " / " + Summary(dryMovesRanked));
-
-    // QT3a (QT.36): a class quest the circuit takes is no lone trip without the gate; with it the trip is its own goal
-    // and the circuit carries no share of it
     {
         constexpr std::uint32_t CLASS_QUEST = 630;
         constexpr std::uint32_t CLASS_CAMP = 77;
-        Situation classes = Base();
-        CircuitPlan classCircuit = Circuit(bot, classes, 1500.0f, 200.0f, 20.0f);
-        classCircuit.take.push_back({CLASS_QUEST, 0, 50.0f, false, true});
-        classes.circuit = &classCircuit;
-        classes.onCircuit = false;
-        classes.classBonus = {{CLASS_QUEST, 3000.0f}};
         ClassTrip trip;
         trip.quest = CLASS_QUEST;
         trip.camp = CLASS_CAMP;
@@ -2698,31 +2084,14 @@ inline void Routes(std::vector<Check>& checks)
         trip.travelMinutes = 4.0f;
         trip.xp = 300.0f;
         trip.bonus = 3000.0f;
-        classes.classTrips = {trip};
         auto const lone = [](Option const& one)
         { return one.targetType == TargetType::Camp && one.target == CLASS_CAMP; };
-        auto const circuitBonus = [](Ranked const& ranked)
-        {
-            for (Option const& one : ranked.options)
-                if (one.reason == CIRCUIT_REASON)
-                    return one.bonus;
-            return -1.0f;
-        };
-        Ranked const ungated = Goals::Rank(bot, classes);
-        classes.routeMoves = true;
-        Ranked const gated = Goals::Rank(bot, classes);
-        Add(checks,
-            "far route (QT3a): a class quest the circuit takes is no lone trip without the gate and its own trip with "
-            "it, the circuit's option then without a class bonus (mutant: AddClassQuests keeps the circuit's half)",
-            !has(ungated, lone) && circuitBonus(ungated) > 0.0f && has(gated, lone) && circuitBonus(gated) == 0.0f,
-            Summary(ungated) + " / " + Summary(gated));
 
         // Questing-3 QT5a part D (QT5-pingpong.md section 10): under routes the kept near route carries the class
         // quests its orders take: no trip for them, its rate lifted above the best other option as a bonus (a
         // gather worth far more than the route's own rate, as at the giver's camp), which never makes a running
         // bot leave its goal; a route that does not take the quest leaves the trip, which wins
         Situation routed = Base();
-        routed.onCircuit = false;
         routed.routeMoves = true;
         routed.classBonus = {{CLASS_QUEST, 3000.0f}};
         routed.classTrips = {trip};
@@ -2757,8 +2126,8 @@ inline void Routes(std::vector<Check>& checks)
         Add(checks,
             "class quest (QT5a D): under routes the near route that takes it carries it, first with its lift as its "
             "bonus and no trip beside it, though a grind earns more than its own rate; a bot running the grind "
-            "stays (bonus rule); a route that does not take it leaves the trip, which is first (mutants: the "
-            "MovesRouted gate kept, takes() reading only the circuit)",
+            "stays (bonus rule); a route that does not take it leaves the trip, which is first (mutant: takes() "
+            "reading no order)",
             nearFirst && IsRoute(*nearFirst) && nearFirst->target == 0 && nearFirst->bonus > 0.0f &&
                 !has(carried, lone) && spot && plainSpot && plainRoute &&
                 plainSpot->valuePerMinute > plainRoute->valuePerMinute && replanStays && has(tripRanked, lone) &&
@@ -2812,11 +2181,10 @@ inline void Routes(std::vector<Check>& checks)
             std::to_string(stays) + " stay, " + std::to_string(frontMoves) + " front moves");
     }
 
-    // PlanGoals: the build function for a bot not held on the circuit; a route handed in is taken as it is
+    // PlanGoals: the build function; a route handed in is taken as it is
     std::uint32_t builds = 0;
     float pricedCopper = 0.0f;
-    RouteBuild const build =
-        [&](Snapshot const&, CircuitContext const& context, Model const&, Situation const& situation)
+    RouteBuild const build = [&](Snapshot const&, RouteContext const& context, Model const&, Situation const& situation)
     {
         ++builds;
         pricedCopper = context.weights.copper;
@@ -2825,57 +2193,41 @@ inline void Routes(std::vector<Check>& checks)
         return made;
     };
     Situation job = Base();
-    job.onCircuit = false;
     job.remembered = {{7}, {9}, {}};
-    GoalPlan const made = Goals::PlanGoals(bot, CircuitContext{}, job, build);
-    GoalPlan const again = Goals::PlanGoals(bot, CircuitContext{}, job, build);
+    GoalPlan const made = Goals::PlanGoals(bot, RouteContext{}, job, build);
+    GoalPlan const again = Goals::PlanGoals(bot, RouteContext{}, job, build);
     std::uint32_t const builtTwice = builds;
     Option const* madeOption = routeOf(made.ranked);
     job.route = &route;
-    GoalPlan const handed = Goals::PlanGoals(bot, CircuitContext{}, job, build);
+    GoalPlan const handed = Goals::PlanGoals(bot, RouteContext{}, job, build);
     std::uint32_t const builtHanded = builds;
-    job.onCircuit = true;
-    GoalPlan const heldPlan = Goals::PlanGoals(bot, CircuitContext{}, job, build);
     Add(checks,
-        "route: PlanGoals builds the route of a bot that is not held on the circuit, once, at the circuit's prices and "
-        "with the situation's remembered nodes, and the plan carries it",
-        builtTwice == 2 && pricedCopper == CircuitWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
+        "route: PlanGoals builds the route, once, at the route weights' prices and with the situation's remembered "
+        "nodes, and the plan carries it",
+        builtTwice == 2 && pricedCopper == RouteWeightsFor(Prepare(bot, job)).copper && made.route.walkCalls == 2 &&
             made.route.worth == 777.0f && made.route.orders.size() == 1 && madeOption && madeOption->expected == 777.0f,
         Summary(made.ranked));
-    Add(checks, "route: a route handed in is taken as it is; a bot held on the circuit gets none and no build",
-        builtHanded == 2 && handed.route.worth == route.worth && routeOf(handed.ranked) && builds == 2 &&
-            heldPlan.route.orders.empty() && !routeOf(heldPlan.ranked),
-        Summary(heldPlan.ranked));
+    Add(checks, "route: a route handed in is taken as it is, with no build",
+        builtHanded == 2 && handed.route.worth == route.worth && routeOf(handed.ranked), Summary(handed.ranked));
     Add(checks, "route: the same input gives the same plan",
         SameRanked(made.ranked, again.ranked) && made.route.orders.size() == again.route.orders.size() &&
             made.route.worth == again.route.worth && SameRanked(routed, Goals::Rank(bot, questing)),
         Summary(again.ranked));
 
-    RouteTally const& tally = routeTally;
-    Add(checks,
-        "route: every case of this harness run again with the route's inputs: flag set or no order, the same result; "
-        "with an order never the circuit's option or a same-map delivery beside it, and no other option new",
-        tally.cases >= 40 && !tally.differs && tally.offered > 0 && !tally.beside && tally.replaced > 0 && !tally.added,
-        std::to_string(tally.cases) + " cases, " + std::to_string(tally.offered) + " with the route kept, " +
-            std::to_string(tally.replaced) + " replacing the circuit or a delivery; differs " +
-            std::to_string(tally.differs) + ", beside " + std::to_string(tally.beside) + ", added " +
-            std::to_string(tally.added) + (tally.first.empty() ? "" : "; first: " + tally.first));
-
     // questing-3 QT26 (QT.9): the route of a poor bot and of a flush one weigh copper alike, at the band's exchange;
     // the need factor stays with the options about money
     float routeCopper = 0.0f;
     RouteBuild const priceOnly =
-        [&](Snapshot const& planned, CircuitContext const& context, Model const&, Situation const&)
+        [&](Snapshot const& planned, RouteContext const& context, Model const&, Situation const&)
     {
         routeCopper = context.weights.copper;
         return SampleRoute(planned, 777.0f);
     };
     Snapshot const poor = Bot(10, 10);
     Situation poorJob = Base();
-    poorJob.onCircuit = false;
-    GoalPlan const poorPlan = Goals::PlanGoals(poor, CircuitContext{}, poorJob, priceOnly);
+    GoalPlan const poorPlan = Goals::PlanGoals(poor, RouteContext{}, poorJob, priceOnly);
     float const poorCopper = routeCopper;
-    GoalPlan const flushPlan = Goals::PlanGoals(bot, CircuitContext{}, poorJob, priceOnly);
+    GoalPlan const flushPlan = Goals::PlanGoals(bot, RouteContext{}, poorJob, priceOnly);
     Model const poorModel = Prepare(poor, poorJob);
     float const flushFactor = Prepare(bot, poorJob).need.factor;
     Add(checks, "route: a poor and a flush bot's route weigh copper by the band's exchange, the same for both",
@@ -2898,10 +2250,9 @@ inline void Routes(std::vector<Check>& checks)
                            [](std::uint32_t) { return 0.0f; });
     };
     float const before = worthAt(poorModel.need.factor);
-    float const after = worthAt(CircuitWeightsFor(poorModel).copper);
+    float const after = worthAt(RouteWeightsFor(poorModel).copper);
     constexpr std::uint32_t SHORT_SPOT = 31;
     Situation spotJob = Base();
-    spotJob.onCircuit = false;
     spotJob.spots = {Spot(SHORT_SPOT, 60.0f, 150.0f)};
     RoutePlan const beforeRoute = SampleRoute(poor, before);
     RoutePlan const afterRoute = SampleRoute(poor, after);
@@ -2926,47 +2277,30 @@ inline void Routes(std::vector<Check>& checks)
             "; before: " + Summary(beforeRanked) + "; after: " + Summary(afterRanked));
 }
 
-// A test bot held from quests (TestConstraints noquest, Situation::questsHeld) is offered no quest goal: the circuit
-// and the hub in its zone are dropped, the rest stays
+// A test bot held from quests (TestConstraints noquest, Situation::questsHeld) is offered no quest goal: the route's
+// option (questing WQ18a, WQL5b) is dropped by its kind as noquest, the rest stays
 inline void HeldFromQuests(std::vector<Check>& checks)
 {
     Snapshot const bot = Bot(10, FLUSH);
     Situation situation = Base();
-    CircuitPlan const circuit = Circuit(bot, situation, 400.0f, 0.0f, 20.0f);
-    situation.circuit = &circuit;
-    situation.hubs = {Hub(21, ELWYNN, 100.0f, 5.0f)};
+    RoutePlan const route = SampleRoute(bot);
+    situation.route = &route;
+    situation.spots = {Spot(11, 75.0f, 10.0f)};
     Ranked const free = Rank(bot, situation);
     situation.questsHeld = true;
     Ranked const held = Rank(bot, situation);
-    bool const named = std::any_of(held.dropped.begin(), held.dropped.end(),
-                                   [](auto const& dropped) { return dropped.kind == GoalKind::Quest; });
-    Add(checks, "held from quests: a free bot is offered quest goals, a held one none (each named dropped)",
-        Has(free, GoalKind::Quest) && !Has(held, GoalKind::Quest) && named, Summary(held));
-
-    // Questing WQL5b: the route's option (WQ18a) is a quest goal too, dropped by its kind under the same word
-    RoutePlan const route = SampleRoute(bot);
-    situation.route = &route;
-    situation.onCircuit = false;
-    situation.questsHeld = false;
-    Ranked const routedFree = Rank(bot, situation);
-    situation.questsHeld = true;
-    Ranked const routedHeld = Rank(bot, situation);
-    auto const heldWords = [](Ranked const& ranked)
-    {
-        return std::count_if(ranked.dropped.begin(), ranked.dropped.end(), [](Dropped const& dropped)
-                             { return dropped.kind == GoalKind::Quest && dropped.reason == "noquest"; });
-    };
-    bool const offered = std::any_of(routedFree.options.begin(), routedFree.options.end(), [](Option const& one)
+    auto const heldWords = std::count_if(held.dropped.begin(), held.dropped.end(), [](Dropped const& dropped)
+                                         { return dropped.kind == GoalKind::Quest && dropped.reason == "noquest"; });
+    bool const offered = std::any_of(free.options.begin(), free.options.end(), [](Option const& one)
                                      { return IsRoute(one) && ChoiceWord(one) == "quest:route_0"; });
     Add(checks,
-        "held from quests: a held bot with a route is offered no quest goal of either kind, the route dropped as "
-        "noquest (mutant: the gate keyed on the circuit's reason)",
-        offered && !Has(routedHeld, GoalKind::Quest) && heldWords(routedHeld) == heldWords(held) + 1,
-        Summary(routedHeld));
+        "held from quests: a free bot is offered the route, a held one no quest goal, the route dropped as noquest and "
+        "the rest kept (mutant: the gate keyed on a reason)",
+        offered && !Has(held, GoalKind::Quest) && heldWords == 1 && !held.options.empty(), Summary(held));
 }
 
 // Questing only (questing WQ37, WQ.50 item 5): the keep list as the test's setting states it, written here and not
-// read from the rule. Quests (the circuit, the route, deliveries, hubs, class quests), a move to another zone, rest,
+// read from the rule. Quests (the route, class quests), a move to another zone, rest,
 // the hearthstone, a bag, an errand for full bags or a repair; money only while a due repair or training is unpayable
 inline bool QuestingKept(Option const& option, bool moneyAllowed)
 {
@@ -3035,7 +2369,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
             for (bool const training : {false, true})
                 for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
                     for (bool const hurt : {false, true})
-                        for (int const questing : {0, 1, 2})  // the circuit, the route, nothing to quest
+                        for (bool const questing : {true, false})  // the route, nothing to quest
                         {
                             Snapshot bot = Bot(10, money);
                             bot.skills = {{HERBALISM, 40, 75}};
@@ -3049,19 +2383,10 @@ inline void QuestingOnly(std::vector<Check>& checks)
                                 bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
                             }
                             Situation situation = Base();
-                            CircuitPlan const circuit = Circuit(bot, situation, 1500.0f, 200.0f, 20.0f);
                             RoutePlan const route = SampleRoute(bot);
-                            if (questing == 0)
-                                situation.circuit = &circuit;
-                            if (questing == 1)
+                            if (questing)
                             {
                                 situation.route = &route;
-                                situation.onCircuit = false;
-                            }
-                            if (questing < 2)
-                            {
-                                situation.deliveries = {Carried(DELIVERY_QUEST, 300.0f, 5.0f, false)};
-                                situation.hubs = {Hub(21, ELWYNN, 100.0f, 5.0f), Hub(22, WESTFALL, 400.0f, 10.0f)};
                                 // The craft queue and the far bind outrank a grind: only beside the quest inputs
                                 situation.craft = {1000000.0f, 3.0f, 2.0f};
                                 situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
@@ -3124,8 +2449,8 @@ inline void QuestingOnly(std::vector<Check>& checks)
             missing += std::string(" offered ") + KindWord(kind);
     if (!craftOffered)
         missing += " offered craft";
-    for (GoalKind const kind : {GoalKind::Quest, GoalKind::MoveZone, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag,
-                                GoalKind::Errand, GoalKind::Money})
+    for (GoalKind const kind :
+         {GoalKind::Quest, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand, GoalKind::Money})
         if (!kept[static_cast<std::size_t>(kind)])
             missing += std::string(" kept ") + KindWord(kind);
     if (!repairKept)
@@ -3233,7 +2558,7 @@ inline void OwnStops(std::vector<Check>& checks)
                            { return drop.kind == GoalKind::Errand && drop.target == BEAST && drop.reason == reason; });
     };
 
-    // Riding at 20 and at 40, the gold paying the rank and its mount, beside a good circuit at the bot's hub: the
+    // Riding at 20 and at 40, the gold paying the rank and its mount, beside a good near route: the
     // trip is offered, due, and ranks over the quests (the reading NR14 asks for: once it is affordable, always)
     bool ridingWins = true;
     std::string ridingDetail;
@@ -3241,9 +2566,8 @@ inline void OwnStops(std::vector<Check>& checks)
     {
         Snapshot const bot = Bot(level, RIDING_PRICE * 2);
         Situation base = Base(level);
-        base.here.zoneHigh = level + 2;
-        CircuitPlan const circuit = Circuit(bot, base, 400.0f * level, 2000.0f, 20.0f);
-        base.circuit = &circuit;
+        RoutePlan const nearRoute = NearRoute(bot, base, 400.0f * level, 2000.0f, 20.0f);
+        base.route = &nearRoute;
         Ranked const ranked = Rank(bot, filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}));
         Option const* top = Top(ranked);
         ridingWins = ridingWins && TopIs(ranked, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON) && top->due &&
@@ -3257,9 +2581,8 @@ inline void OwnStops(std::vector<Check>& checks)
 
     Snapshot const bot = Bot(20, RIDING_PRICE * 2);
     Situation base = Base(20);
-    base.here.zoneHigh = 22;
-    CircuitPlan const circuit = Circuit(bot, base, 8000.0f, 2000.0f, 20.0f);
-    base.circuit = &circuit;
+    RoutePlan const nearRoute = NearRoute(bot, base, 8000.0f, 2000.0f, 20.0f);
+    base.route = &nearRoute;
     Ranked const shortRide = Rank(bot, filled(base, {riding(RIDING_PRICE - 1, RIDING_TRAINER)}));
     Ranked const mountOnly = Rank(bot, filled(base, {riding(RIDING_PRICE, 0)}));
     Add(checks,
@@ -3358,7 +2681,7 @@ inline void OwnStops(std::vector<Check>& checks)
         TopIs(kept, GoalKind::Errand, RIDING_TRAINER, RIDING_REASON), Summary(kept));
 
     ReplanInput running;
-    running.current = {GoalKind::Quest, HOME_HUB, 0.0f, false, false};
+    running.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
     Ranked const fresh = Rank(bot, filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}));
     running.fresh = &fresh;
     running.delta.situation = true;
@@ -3428,7 +2751,7 @@ inline void OwnStops(std::vector<Check>& checks)
         Situation situation = filled(base, list);
         situation.trainersSkipped = trainersSkipped;
         situation.mountVendorsSkipped = vendorsSkipped;
-        GoalPlan const plan = Goals::PlanGoals(bot, CircuitContext{}, situation);
+        GoalPlan const plan = Goals::PlanGoals(bot, RouteContext{}, situation);
         return std::to_string(plan.trainersWanted) + std::to_string(plan.mountVendorsWanted) +
                std::to_string(plan.ownStopsSkipped);
     };
@@ -3452,22 +2775,17 @@ inline void OwnStops(std::vector<Check>& checks)
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
-    routeTally = {};
     Broke(checks);
     Errands(checks);
     Careful(checks);
-    Curious(checks);
     MidTrip(checks);
     NoFlapping(checks);
-    Outlevelled(checks);
-    Busy(checks);
     RestAndHearth(checks);
     HearthStays(checks);
     Gathering(checks);
     Fishing(checks);
     Robust(checks);
     LogRows(checks);
-    DryMovesAndDeliveries(checks);
     DungeonEnders(checks);
     OutsideGoal(checks);
     HiddenStops(checks);
@@ -3491,7 +2809,6 @@ inline double RankMicroseconds()
     for (std::uint32_t i = 0; i < 40; ++i)
     {
         situation.spots.push_back(Spot(100 + i, 300.0f + static_cast<float>(i), 80.0f, 28, 32));
-        situation.hubs.push_back(Hub(200 + i, WESTFALL, 500.0f + static_cast<float>(i), 5.0f + static_cast<float>(i)));
     }
     auto const start = std::chrono::steady_clock::now();
     std::size_t kept = 0;

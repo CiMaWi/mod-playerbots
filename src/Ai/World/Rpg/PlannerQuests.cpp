@@ -48,11 +48,11 @@
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
 #include "QuestBenchFixture.h"
-#include "QuestCircuit.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
@@ -73,8 +73,8 @@ static_assert(QuestType::ELITE == QUEST_TYPE_ELITE && QuestType::PVP == QUEST_TY
                   QuestType::RAID_25 == QUEST_TYPE_RAID_25,
               "the planner's quest types are the core's");
 static_assert(POI_FIRST_ITEM == QUEST_OBJECTIVES_COUNT, "item POIs follow the creature or object slots");
-static_assert(Circuit::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
-              "the circuit reads the log slot's complete flag");
+static_assert(QuestPlan::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
+              "the route reads the log slot's complete flag");
 
 namespace
 {
@@ -825,9 +825,9 @@ bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side
            DangerRules::Ground::Deadly;
 }
 
-CircuitData CircuitDataNow()
+QuestJobData QuestJobDataNow()
 {
-    CircuitData data;
+    QuestJobData data;
     data.indexes = IndexesReady() ? Indexes() : nullptr;
     data.quests = QuestsReady() ? Quests() : nullptr;
     data.stats = QuestStats();
@@ -1085,13 +1085,12 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
     return taught;
 }
 
-Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<QuestProgress> const& progress,
-                     Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
+Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
-    CircuitData data = CircuitDataNow();
-    return [data = std::move(data), route = RouteCostInputsNow(), protectedQuests, progress, situation, rates,
-            pathInputs = std::move(pathInputs), pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
+    QuestJobData data = QuestJobDataNow();
+    return [data = std::move(data), route = RouteCostInputsNow(), situation, rates, pathInputs = std::move(pathInputs),
+            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
             meter](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
@@ -1113,9 +1112,7 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             if (upkeep && filled.governed)
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
             // The way's price from the bot's route snapshot, this job's own (planning WN1a)
-            CircuitContext context = data.Context(JobTravel(route, snapshot.route));
-            context.protectedQuests = protectedQuests;
-            context.progress = progress;
+            RouteContext context = data.Context(JobTravel(route, snapshot.route));
             if (upkeep)
             {
                 UpkeepNeeds::NeedList needs;
@@ -1139,8 +1136,8 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
-            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for a bot not held on
-            // the circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (QS21; the search's
+            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for every planner bot
+            // (WQ18b). Its parts are PerfMonitor rows (QS21; the search's
             // own since QS24c); with the monitor off no timer is handed in and the needs are not timed, while the
             // build's own meter (its count of deadly nodes) still laps a clock about a dozen times a job
             auto const routePart = [](char const* part, std::uint64_t micros)

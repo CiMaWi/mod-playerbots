@@ -7,7 +7,7 @@
 // Offline proof of the quest log's needs and takes (questing WQ14, QuestFields.h) and a kill's worth (questing-2
 // QS24a, KillValues.h): generated logs (the seed is printed; argv[1] replays it) checked against the step's
 // invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
-// (CircuitWeights{}). What a node offers the needs is node-route-selftest.cpp's.
+// (RouteWeights{}). What a node offers the needs is node-route-selftest.cpp's.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/quest-fields-selftest.cpp
@@ -219,7 +219,7 @@ World Generate(Gen& gen)
         for (int j = 0; j < objectives; ++j)
         {
             int roll = gen.Int(0, 6);
-            if (slots >= Circuit::KILL_SLOTS && (roll == 0 || roll == 2 || roll == 4 || roll == 5))
+            if (slots >= QuestPlan::KILL_SLOTS && (roll == 0 || roll == 2 || roll == 4 || roll == 5))
                 roll = 3;
             std::uint32_t const at = static_cast<std::uint32_t>(quest.objectives.size());
             switch (roll)
@@ -315,7 +315,7 @@ World Generate(Gen& gen)
         {
             QuestSlot slot;
             slot.quest = quest.id;
-            slot.state = gen.Chance(0.2f) ? Circuit::SLOT_COMPLETE : 0;
+            slot.state = gen.Chance(0.2f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
             for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
@@ -346,7 +346,7 @@ bool AnyEnder(QuestIndex const& index, QuestRecord const& quest, std::uint8_t te
 std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, QuestSlot const& slot, std::uint8_t team,
                           std::uint32_t groupSize)
 {
-    if (slot.state & Circuit::SLOT_COMPLETE)
+    if (slot.state & QuestPlan::SLOT_COMPLETE)
         return AnyEnder(index, quest, team) ? 1 : 0;
     if (quest.refused[team] || !quest.impossible.empty())
         return 0;
@@ -363,7 +363,7 @@ std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, Que
             continue;
         std::uint32_t left = std::max<std::uint32_t>(objective.count, 1);
         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) &&
-            objective.poiIndex >= 0 && objective.poiIndex < Circuit::KILL_SLOTS)
+            objective.poiIndex >= 0 && objective.poiIndex < QuestPlan::KILL_SLOTS)
         {
             std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
             left = done >= objective.count ? 0 : objective.count - done;
@@ -431,7 +431,7 @@ void GeneratedLogs(std::uint32_t seed)
                     handIns += need.kind == NeedKind::HandIn ? 1 : 0;
                 }
             std::size_t const expected = quest ? ExpectedNeeds(w.index, *quest, slot, w.team, w.groupSize) : 0;
-            bool const ready = quest && (slot.state & Circuit::SLOT_COMPLETE);
+            bool const ready = quest && (slot.state & QuestPlan::SLOT_COMPLETE);
             perQuest.Note(mine == expected && handIns == (ready ? expected : 0u), logIndex,
                           "quest " + std::to_string(slot.quest) + ": " + std::to_string(mine) + " needs, expected " +
                               std::to_string(expected));
@@ -570,7 +570,7 @@ void Colours()
           "colours: an orange quest counts 0.3 of a yellow one of its size");
     Check(std::fabs(worth(73) - worth(71)) < 1e-4f * worth(70),
           "colours: a green quest counts as an orange one of its size");
-    std::vector<QuestSlot> const ready = {{72, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{72, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(index, ready, 0, at20, ALONE).empty(), "colours: a ready red quest waits too");
     Check(Needs(index, log, 0, Pricing{}, ALONE).size() == 4, "colours: no bot level, no colour");
     Check(std::fabs(QuestWorth(index.quests[1], at20, index) - 0.3f * Take::LevelXp(20)) < 0.01f &&
@@ -709,13 +709,13 @@ void Kinds()
     index.places.push_back(place);
     std::vector<QuestSlot> const log = {{70, 0, {}},
                                         {72, 0, {}},
-                                        {73, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}},
-                                        {74, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}}};
+                                        {73, QuestPlan::SLOT_COMPLETE, {3, 0, 0, 0}},
+                                        {74, QuestPlan::SLOT_COMPLETE, {3, 0, 0, 0}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
     Check(needs.size() == 3 && needs[0].kind == NeedKind::Explore && needs[1].kind == NeedKind::Talk &&
               needs[1].sources.size() == 1 && needs[1].sources[0].entry == TALKER &&
               needs[2].kind == NeedKind::HandIn && needs[2].objective == HAND_IN && needs[2].sources.size() == 1 &&
-              needs[2].sources[0].entry == ENDER && needs[2].seconds == Circuit::TURNIN_SECONDS &&
+              needs[2].sources[0].entry == ENDER && needs[2].seconds == QuestPlan::TURNIN_SECONDS &&
               Near(needs[2].worthPerCredit, 300.0 * 0.5),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
           "where every ender is hostile");
@@ -742,7 +742,8 @@ void Steps()
     giver.entry = FIRST_ENDER;
     index.places.push_back(giver);
     std::vector<QuestSlot> const open = {{90, 0, {}}};
-    std::vector<QuestSlot> const ready = {{90, Circuit::SLOT_COMPLETE, {4, 0, 0, 0}}, {91, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{90, QuestPlan::SLOT_COMPLETE, {4, 0, 0, 0}},
+                                          {91, QuestPlan::SLOT_COMPLETE, {}}};
     std::vector<Need> const credits = Needs(index, open, 0, Pricing{}, ALONE);
     std::vector<Need> const handIns = Needs(index, ready, 0, Pricing{}, ALONE);
     std::optional<Need> const take = TakeNeed(index, index.quests[0], 0, Pricing{});
@@ -853,11 +854,11 @@ void ListedAndAlone()
     QuestIndex index = FixedIndex({listed, elite, group, dungeon, plain}, SourceGather{});
     index.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const open = {{40, 0, {}}, {41, 0, {}}, {42, 0, {}}, {43, 0, {}}, {44, 0, {}}};
-    std::vector<QuestSlot> const ready = {{40, Circuit::SLOT_COMPLETE, {}},
-                                          {41, Circuit::SLOT_COMPLETE, {}},
-                                          {42, Circuit::SLOT_COMPLETE, {}},
-                                          {43, Circuit::SLOT_COMPLETE, {}},
-                                          {44, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{40, QuestPlan::SLOT_COMPLETE, {}},
+                                          {41, QuestPlan::SLOT_COMPLETE, {}},
+                                          {42, QuestPlan::SLOT_COMPLETE, {}},
+                                          {43, QuestPlan::SLOT_COMPLETE, {}},
+                                          {44, QuestPlan::SLOT_COMPLETE, {}}};
     auto const quests = [](std::vector<Need> const& needs)
     {
         std::vector<std::uint32_t> ids;
@@ -886,7 +887,7 @@ void ListedAndAlone()
     QuestIndex inner = FixedIndex({inside}, SourceGather{});
     inner.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const unfinished = {{45, 0, {}}};
-    std::vector<QuestSlot> const finished = {{45, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const finished = {{45, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(inner, unfinished, 0, Pricing{}, ALONE).empty() && Needs(inner, finished, 0, Pricing{}, ALONE).empty(),
           "dungeon ender: a lone bot has no objective need and no hand-in");
     std::vector<Need> const grouped = Needs(inner, finished, 0, Pricing{}, 2);
@@ -1004,7 +1005,7 @@ void GeneratedSteps(std::uint32_t seed)
             float const worth = QuestWorth(quest, pricing, w.index);
             QuestShares const shares = SharesOf(quest, pricing, w.index);
             std::array<QuestSlot, 1> const open = {QuestSlot{quest.id, 0, {}}};
-            std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, Circuit::SLOT_COMPLETE, {}}};
+            std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, QuestPlan::SLOT_COMPLETE, {}}};
             std::vector<Need> const credits = Needs(w.index, open, w.team, pricing, PARTY);
             std::vector<Need> const handIns = Needs(w.index, ready, w.team, pricing, PARTY);
             std::optional<Need> const take = TakeNeed(w.index, quest, w.team, pricing);
@@ -1102,8 +1103,8 @@ void KillWorth()
               elsewhere.size() == 1 && elsewhere[0].left == 2,
           "kill worth: an item held lowers the count left, not a kill's worth");
 
-    Check(SecondsPerTarget(FieldKind::Creature) == Circuit::KILL_SECONDS &&
-              SecondsPerTarget(FieldKind::Object) == Circuit::OBJECT_SECONDS,
+    Check(SecondsPerTarget(FieldKind::Creature) == QuestPlan::KILL_SECONDS &&
+              SecondsPerTarget(FieldKind::Object) == QuestPlan::OBJECT_SECONDS,
           "kill worth: a kill and an item's kill cost the same seconds, an object's use its own");
 }
 

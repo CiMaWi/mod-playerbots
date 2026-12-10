@@ -49,7 +49,7 @@ using Gather::Node;
 using Gather::PoolLevel;
 using Gather::Seen;
 using Gather::Yield;
-using Planner::Circuit::Point;
+using Planner::QuestPlan::Point;
 
 namespace
 {
@@ -113,16 +113,16 @@ float NearestFirstYards(Point const& anchor, std::vector<Point> const& points)
         std::size_t best = points.size();
         float bestYards = 0.0f;
         for (std::size_t i = 0; i < points.size(); ++i)
-            if (!used[i] && (best == points.size() || Planner::Circuit::Yards(at, points[i]) < bestYards))
+            if (!used[i] && (best == points.size() || Planner::QuestPlan::Yards(at, points[i]) < bestYards))
             {
                 best = i;
-                bestYards = Planner::Circuit::Yards(at, points[i]);
+                bestYards = Planner::QuestPlan::Yards(at, points[i]);
             }
         used[best] = true;
         yards += bestYards;
         at = points[best];
     }
-    return yards + Planner::Circuit::Yards(at, anchor);
+    return yards + Planner::QuestPlan::Yards(at, anchor);
 }
 
 Node const* FindNode(std::vector<Node> const& nodes, std::uint32_t id)
@@ -192,7 +192,7 @@ void CheckCircuit(Circuit const& circuit, std::vector<Node> const& nodes, Point 
     std::vector<std::uint32_t> walk(points.size());
     for (std::uint32_t i = 0; i < walk.size(); ++i)
         walk[i] = i;
-    if (Planner::Circuit::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
+    if (Planner::QuestPlan::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
         ++v.longerThanNearest;
 }
 

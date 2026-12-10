@@ -1103,7 +1103,7 @@ void NewRpgBaseAction::SkipApproachedGiver()
 }
 
 // WT33b: the places come from the quest index (spawn heights; a baked floor where only a POI gives one), by the rule
-// the planner's circuit uses (QuestPlaceRules.h). One snapshot lookup, only when the executor needs a destination
+// the planner uses (QuestPlaceRules.h). One snapshot lookup, only when the executor needs a destination
 NewRpgBaseAction::PlaceAnswer NewRpgBaseAction::QuestPlaces(uint32 questId, std::vector<QuestDestination>& places,
                                                             WorldPosition const* left)
 {

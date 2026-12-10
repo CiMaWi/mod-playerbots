@@ -158,15 +158,8 @@ bool NextQuestStep(PlayerbotAI* botAI, Player* bot, NewRpgInfo::DoQuest const& d
     Planner::QuestPlaces::Skip skip;
     if (data.left != WorldPosition())
         skip = {true, data.left.GetPositionX(), data.left.GetPositionY()};
-    // A planner bot goes to the place nearest its plan's tasks for the quest, others to the nearest
-    auto const prefer = [botAI, questId](std::vector<Planner::QuestExec::Candidate> const& candidates)
-    {
-        std::vector<std::pair<float, float>> points;
-        points.reserve(candidates.size());
-        for (Planner::QuestExec::Candidate const& candidate : candidates)
-            points.emplace_back(candidate.place->x, candidate.place->y);
-        return Planner::PlannedPoi(botAI, questId, points);
-    };
+    // Every bot goes to the nearest place (questing-3 QT.33: the circuit's pick by its plan's tasks went with it)
+    auto const prefer = [](std::vector<Planner::QuestExec::Candidate> const&) { return -1; };
     uint32 const mapId = bot->GetMapId();
     step = Planner::QuestExec::Next(*record, log, open, mapId, bot->GetPositionX(), bot->GetPositionY(),
                                     static_cast<uint8>(bot->GetTeamId()), hasSkill, data.tried, skip, prefer);

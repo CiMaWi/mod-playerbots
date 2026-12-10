@@ -918,11 +918,10 @@ struct Mix
     {
         NodeRoute::Search search = NodeSearch(graph, bot.route, RouteCostInputs{});
         Goals::Situation situation;
-        situation.onCircuit = false;
         Goals::Model const model = Goals::Prepare(bot, situation);
-        CircuitContext context;
+        RouteContext context;
         context.quests = &world.index;
-        context.weights = Goals::CircuitWeightsFor(model);
+        context.weights = Goals::RouteWeightsFor(model);
         context.deadly = [](Place const&, std::uint8_t, std::uint8_t) { return false; };
         if (pricing)
             *pricing = GoalRoute::PricingOf(bot, context, depth);

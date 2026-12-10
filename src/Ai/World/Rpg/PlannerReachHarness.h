@@ -21,16 +21,15 @@
 #include "GoalModelHarness.h"
 #include "PlannerRouteCost.h"
 #include "PlannerRouteCostHarness.h"
-#include "QuestCircuitLog.h"
 #include "TravelGraph.h"
 
 // Offline proof of planning WN1b (PLAN 3.20 (4)-(6)): the planner's candidates come from every map, each priced by its
 // route, and a place without a route is no option. The sea world: a home continent (map 0) with the bot's zone, a
 // near zone by road, the enemy's zone that fits by level and a zone no link reaches; a continent across the sea (map
 // 1, one ship from the home dock) with a far zone and a class quest's giver; an island (map 2, its own ship to the home
-// dock) whose one zone ends at level 20. Six cases, and three invariants searched for a counterexample over a grid of
-// states (start, level, side, carried quest, transports, the cost: none, the cap, a small cap). tests/goal-model-
-// selftest.cpp runs it
+// dock) whose one zone ends at level 20. Two cases (a class quest's giver and a bind across the sea), the plan's gap
+// rows, and two invariants searched for a counterexample over a grid of states (start, level, side, carried quest,
+// transports, the cost: none, the cap, a small cap). tests/goal-model-selftest.cpp runs it
 namespace Planner
 {
 namespace ReachHarness
@@ -281,7 +280,7 @@ inline void Carry(Snapshot& bot, std::uint32_t quest)
 {
     QuestSlot slot;
     slot.quest = quest;
-    slot.state = Circuit::SLOT_COMPLETE;
+    slot.state = QuestPlan::SLOT_COMPLETE;
     bot.quests.push_back(slot);
 }
 
@@ -290,15 +289,13 @@ struct Run
 {
     std::shared_ptr<RouteCost> cost;
     GoalPlan plan;
-    Situation filled;
-    std::vector<Delivery> deliveries;
 };
 
 inline Run Plan(SeaWorld const& world, TravelGraph const& graph, Snapshot bot, bool transport, std::uint32_t cap,
                 Situation live = {})
 {
     Run run;
-    CircuitContext context;
+    RouteContext context;
     context.quests = &world.quests;
     context.indexes = &world.indexes;
     if (cap)
@@ -307,20 +304,8 @@ inline Run Plan(SeaWorld const& world, TravelGraph const& graph, Snapshot bot, b
         run.cost = std::make_shared<RouteCost>(graph, bot.route, RouteCostInputs{}, cap);
         context.travel = RouteCost::Hook(run.cost);
     }
-    live.here.hub = NO_HUB;
     run.plan = PlanGoals(TakeFixture::Answered(bot, context), context, GoalHarness::Reserved(live, bot.level));
-    run.filled = live;
-    GoalHarness::Filled(bot, context, run.filled);
-    run.deliveries = Deliveries(bot, context, run.plan.circuit, bot.runSpeed);
     return run;
-}
-
-inline HubOption const* HubOf(Run const& run, SeaWorld const& world, std::size_t camp)
-{
-    for (HubOption const& hub : run.filled.hubs)
-        if (hub.hub == world.hubs[camp])
-            return &hub;
-    return nullptr;
 }
 
 inline bool HasReason(Ranked const& ranked, std::string const& reason)
@@ -329,29 +314,10 @@ inline bool HasReason(Ranked const& ranked, std::string const& reason)
                        [&reason](Option const& option) { return option.reason == reason; });
 }
 
-inline std::string Names(SeaWorld const& world, std::vector<HubOption> const& hubs)
+inline std::string RowText(std::vector<GapRow> const& rows)
 {
     std::string text;
-    for (HubOption const& hub : hubs)
-    {
-        auto const at = std::find(world.hubs.begin(), world.hubs.end(), hub.hub);
-        text +=
-            (text.empty() ? "" : ",") +
-            (at == world.hubs.end() ? std::to_string(hub.hub) : std::string(SEA_CAMPS[at - world.hubs.begin()].name));
-    }
-    return text.empty() ? "none" : text;
-}
-
-inline bool HasRow(std::vector<CircuitLog::Row> const& rows, char const* choice, char const* reason)
-{
-    return std::any_of(rows.begin(), rows.end(),
-                       [&](CircuitLog::Row const& row) { return row.choice == choice && row.reason == reason; });
-}
-
-inline std::string RowText(std::vector<CircuitLog::Row> const& rows)
-{
-    std::string text;
-    for (CircuitLog::Row const& row : rows)
+    for (GapRow const& row : rows)
         text += " " + row.choice + "/" + row.reason + "=" + std::to_string(static_cast<int>(row.value));
     return text.empty() ? " none" : text;
 }
@@ -364,62 +330,6 @@ inline bool RouteMinutes(Run const& run, Snapshot const& bot, Place const& to, f
 
 inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph const& graph)
 {
-    // 1) Past the island's bracket: zones across the sea by ship, where before (no cost) there was nowhere
-    Snapshot const islander = BotAt(ISLAND, 22, 0);
-    Run const island = Plan(world, graph, islander, true, ROUTE_SEARCHES_PER_JOB);
-    Run const islandBare = Plan(world, graph, islander, true, 0);
-    HubOption const* nearHub = HubOf(island, world, NEAR);
-    HubOption const* farHub = HubOf(island, world, FAR);
-    Add(checks, "reach 1: a bot past the island's bracket is offered zones across the sea, priced by their routes",
-        nearHub && farHub && RouteMinutes(island, islander, nearHub->place, nearHub->travelMinutes) &&
-            RouteMinutes(island, islander, farHub->place, farHub->travelMinutes) && islandBare.filled.hubs.empty() &&
-            HasReason(island.plan.ranked, "outlevelled_other_map") && !island.plan.routeGaps.noNextZone,
-        "hubs " + Names(world, island.filled.hubs) + ", without a cost " + Names(world, islandBare.filled.hubs) + "; " +
-            GoalHarness::Summary(island.plan.ranked));
-
-    // 2) A fitting zone by road and a farther one across the sea: both offered, the cost decides
-    Snapshot const home = BotAt(HOME, 22, 0);
-    Run const both = Plan(world, graph, home, true, ROUTE_SEARCHES_PER_JOB);
-    HubOption const* byRoad = HubOf(both, world, NEAR);
-    HubOption const* bySea = HubOf(both, world, FAR);
-    Option const* top = GoalHarness::Top(both.plan.ranked);
-    Add(checks, "reach 2: a zone by road and one across the sea are both offered; the cheaper route wins",
-        byRoad && bySea && RouteMinutes(both, home, bySea->place, bySea->travelMinutes) &&
-            byRoad->travelMinutes < bySea->travelMinutes && top && top->kind == GoalKind::MoveZone &&
-            top->target == world.hubs[NEAR] && HasReason(both.plan.ranked, "outlevelled_other_map"),
-        "hubs " + Names(world, both.filled.hubs) + "; " + GoalHarness::Summary(both.plan.ranked));
-
-    // 3) The only fitting zone lies behind no link: no_route, no next zone, and the bot keeps its other goals (a
-    // delivery across the sea: the late quest, yellow for the bot; the far camp's own would be grey and no goal)
-    Snapshot stuck = BotAt(HOME, 30, 0);
-    Carry(stuck, LATE_QUEST);
-    Run const blocked = Plan(world, graph, stuck, true, ROUTE_SEARCHES_PER_JOB);
-    std::vector<CircuitLog::Row> const rows = CircuitLog::PlanRows(blocked.plan.routeGaps);
-    Add(checks, "reach 3: the only fitting zone behind no link is no option, counted no_route; other goals stay",
-        blocked.filled.hubs.empty() && blocked.plan.ranked.ok && HasReason(blocked.plan.ranked, "delivery_other_map") &&
-            HasRow(rows, "plan:no_route", "next_zone") && HasRow(rows, "plan:no_next_zone", "outlevelled"),
-        "hubs " + Names(world, blocked.filled.hubs) + "; rows" + RowText(rows) + "; " +
-            GoalHarness::Summary(blocked.plan.ranked));
-
-    // 4) A complete quest whose ender is across the sea: the turn-in priced by its route; no cost, no option. The
-    // carrier's level makes the far camp's quest yellow: a red one waits in the log (questing-2 QS.6)
-    Snapshot carrier = BotAt(HOME, 19, 0);
-    Carry(carrier, QuestOf(FAR));
-    Run const sea = Plan(world, graph, carrier, true, ROUTE_SEARCHES_PER_JOB);
-    Run const seaBare = Plan(world, graph, carrier, true, 0);
-    Run const ashore = Plan(world, graph, carrier, false, ROUTE_SEARCHES_PER_JOB);
-    bool const delivered =
-        sea.deliveries.size() == 1 && sea.deliveries.front().otherMap &&
-        RouteMinutes(sea, carrier, sea.deliveries.front().place, sea.deliveries.front().travelMinutes);
-    Add(checks, "reach 4: a turn-in across the sea is priced by its ship; without a route or a cost it is no option",
-        delivered && HasReason(sea.plan.ranked, "delivery_other_map") && seaBare.deliveries.empty() &&
-            ashore.deliveries.empty() &&
-            HasRow(CircuitLog::PlanRows(ashore.plan.routeGaps), "plan:no_route", "delivery"),
-        std::to_string(sea.deliveries.size()) + " deliveries, " +
-            (sea.deliveries.empty() ? std::string() : std::to_string(sea.deliveries.front().travelMinutes) + " min") +
-            "; without a cost " + std::to_string(seaBare.deliveries.size()) + ", without transports " +
-            std::to_string(ashore.deliveries.size()) + RowText(CircuitLog::PlanRows(ashore.plan.routeGaps)));
-
     // 5) A class quest's giver across the sea: a trip priced by its route; no cost, no trip
     Snapshot orc = BotAt(HOME, 12, 1);
     orc.cls = CLASS_QUEST_CLASS;
@@ -427,17 +337,17 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
     Situation governed;
     governed.governed = true;
     governed.levelXp = CLASS_LEVEL_XP;
-    CircuitContext context;
+    RouteContext context;
     context.quests = &world.quests;
     context.indexes = &world.indexes;
     orc.route = RouteCostHarness::RouteOf(orc, false, true);
     auto const cost = std::make_shared<RouteCost>(graph, orc.route, RouteCostInputs{});
-    CircuitContext priced = context;
+    RouteContext priced = context;
     priced.travel = RouteCost::Hook(cost);
     Situation trips = governed;
     FillClassQuests(orc, priced, Prepare(orc, trips), trips);
     Situation bareTrips = governed;
-    CircuitContext bare = context;
+    RouteContext bare = context;
     FillClassQuests(orc, bare, Prepare(orc, bareTrips), bareTrips);
     Run const orcPlan = Plan(world, graph, orc, true, ROUTE_SEARCHES_PER_JOB, governed);
     std::optional<float> const giverSeconds =
@@ -450,16 +360,6 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
             HasReason(orcPlan.plan.ranked, std::string(ClassQuests::REASON_WORD) + "_other_map"),
         std::to_string(trips.classTrips.size()) + " trips, without a cost " +
             std::to_string(bareTrips.classTrips.size()) + "; " + GoalHarness::Summary(orcPlan.plan.ranked));
-
-    // 6) The enemy's zone fits by level: never offered, neither as a next zone nor as the bracket move
-    Run const dry = Plan(world, graph, BotAt(HOME, 19, 0), true, ROUTE_SEARCHES_PER_JOB);
-    Run const horde = Plan(world, graph, BotAt(HOME, 22, 1), true, ROUTE_SEARCHES_PER_JOB);
-    CircuitMove const& move = dry.plan.circuit.moveOn;
-    Add(checks, "reach 6: the enemy's zone that fits by level is never offered; to its own side it is",
-        !HubOf(both, world, ENEMY) && move.reason == MoveReason::Bracket && move.zone == Z_NEAR &&
-            HubOf(horde, world, ENEMY) && !HubOf(horde, world, NEAR) && !HubOf(horde, world, FAR),
-        "alliance hubs " + Names(world, both.filled.hubs) + ", bracket move zone " + std::to_string(move.zone) +
-            "; horde hubs " + Names(world, horde.filled.hubs));
 
     // The bind across the sea: the way back is the route's; without a cost nothing is saved
     Snapshot away = BotAt(HOME, 15, 0);
@@ -480,33 +380,38 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
 
     // The rows of a plan's way gaps
     RouteGaps gaps;
-    gaps.Note(RouteCaller::NextZone, TRAVEL_NO_ROUTE);
-    gaps.Note(RouteCaller::NextZone, TRAVEL_NO_ROUTE);
-    gaps.Note(RouteCaller::Delivery, TRAVEL_CAPPED);
-    std::vector<CircuitLog::Row> const gapRows = CircuitLog::PlanRows(gaps);
+    gaps.Note(RouteCaller::ClassQuest, TRAVEL_NO_ROUTE);
+    gaps.Note(RouteCaller::ClassQuest, TRAVEL_NO_ROUTE);
+    gaps.Note(RouteCaller::Bind, TRAVEL_CAPPED);
+    std::vector<GapRow> const gapRows = RouteGapRows(gaps);
     Add(checks, "reach rows: a plan's way gaps as plan:no_route and plan:capped rows per asker",
-        gapRows.size() == 2 && gapRows[0].choice == "plan:no_route" && gapRows[0].reason == "next_zone" &&
-            gapRows[0].value == 2.0f && gapRows[1].choice == "plan:capped" && gapRows[1].reason == "delivery" &&
-            CircuitLog::PlanRows(RouteGaps{}).empty(),
+        gapRows.size() == 2 && gapRows[0].choice == "plan:no_route" && gapRows[0].reason == "class_quest" &&
+            gapRows[0].value == 2.0f && gapRows[1].choice == "plan:capped" && gapRows[1].reason == "bind" &&
+            RouteGapRows(RouteGaps{}).empty(),
         RowText(gapRows));
 }
 
 struct Tally
 {
     std::uint32_t states{0};
-    std::uint32_t zones{0};      // offered zones checked (hubs, bracket moves)
-    std::uint32_t places{0};     // offered places checked for a route
-    std::uint32_t otherMap{0};   // offered places on another map
-    std::uint32_t enemyFits{0};  // states where the enemy's zone fits the bot's level
-    std::uint32_t bracket{0};    // bracket moves
+    std::uint32_t places{0};    // offered places checked for a route
+    std::uint32_t otherMap{0};  // offered places on another map
     std::vector<std::string> broken;
 };
 
-// The three invariants over one state
-inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapshot const& bot, bool transport,
+// The two invariants over one state. A horde bot is the class quest's warlock, so its giver across the sea is offered
+inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapshot bot, bool transport,
                         std::uint32_t cap, Tally& tally)
 {
-    Run const run = Plan(world, graph, bot, transport, cap);
+    Situation live;
+    if (bot.team)
+    {
+        bot.cls = CLASS_QUEST_CLASS;
+        bot.rewardedQuests = {CLASS_PREV};
+        live.governed = true;
+        live.levelXp = CLASS_LEVEL_XP;
+    }
+    Run const run = Plan(world, graph, bot, transport, cap, live);
     ++tally.states;
     std::string const state = "at " + std::string(SEA_CAMPS[bot.zone - Z_HOME].name) + " level " +
                               std::to_string(bot.level) + (bot.team ? " horde" : " alliance") +
@@ -514,27 +419,7 @@ inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapsho
                               (transport ? ", transports" : "") + ", cap " + std::to_string(cap);
     auto const broke = [&tally, &state](std::string const& what)
     { tally.broken.push_back(tally.broken.size() < SHOWN ? state + ": " + what : std::string()); };
-    // Invariant 1: every offered zone's bracket fits and its side is not the enemy's
-    auto const zoneFits = [&](std::uint32_t zone, char const* what)
-    {
-        ++tally.zones;
-        ZoneRecord const* record = world.indexes.FindZone(zone);  // checked apart from ZoneOffered, its own words
-        ZoneSide const enemy = bot.team ? ZoneSide::Alliance : ZoneSide::Horde;
-        if (!record || !record->high || bot.level < record->low || bot.level > record->high || record->side == enemy)
-            broke(std::string(what) + " to zone " + std::to_string(zone) + " outside its bracket or the enemy's");
-    };
-    if (ZoneRecord const* enemy = world.indexes.FindZone(Z_ENEMY);
-        enemy && bot.level >= enemy->low && bot.level <= enemy->high)
-        ++tally.enemyFits;
-    for (HubOption const& hub : run.filled.hubs)
-        zoneFits(hub.zone, "next-zone hub");
-    CircuitMove const& move = run.plan.circuit.moveOn;
-    if (move.reason == MoveReason::Bracket)
-    {
-        ++tally.bracket;
-        zoneFits(move.zone, "bracket move");
-    }
-    // Invariants 2 and 3: an offered place has a route; across maps its minutes are the route's, and without a cost
+    // Invariants 1 and 2: an offered place has a route; across maps its minutes are the route's, and without a cost
     // no place across maps is offered
     auto const routed = [&](Place const& place, std::optional<float> minutes, char const* what)
     {
@@ -556,12 +441,6 @@ inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapsho
             broke(std::string(what) + " " + std::to_string(*minutes) + " min, its route " + std::to_string(*seconds) +
                   " s");
     };
-    for (HubOption const& hub : run.filled.hubs)
-        routed(hub.place, hub.travelMinutes, "next-zone hub");
-    for (Delivery const& delivery : run.deliveries)
-        routed(delivery.place, delivery.travelMinutes, "delivery");
-    if (move.camp != NO_CAMP)
-        routed(move.place, move.seconds / SECONDS_PER_MINUTE, "circuit move");
     for (Option const& option : run.plan.ranked.options)
         if (option.kind != GoalKind::Hearth && option.kind != GoalKind::Rest)
             routed(option.place, std::nullopt, (std::string(KindWord(option.kind)) + " " + option.reason).c_str());
@@ -583,20 +462,15 @@ inline void Invariants(std::vector<Check>& checks, SeaWorld const& world, Travel
                                 Carry(bot, quest);
                             SearchState(world, graph, bot, transport, cap, tally);
                         }
-    std::string text = std::to_string(tally.states) + " states: " + std::to_string(tally.zones) + " offered zones, " +
-                       std::to_string(tally.places) + " offered places (" + std::to_string(tally.otherMap) +
-                       " on another map), " + std::to_string(tally.bracket) + " bracket moves, " +
-                       std::to_string(tally.enemyFits) + " states where the enemy's zone fits";
+    std::string text = std::to_string(tally.states) + " states: " + std::to_string(tally.places) + " offered places (" +
+                       std::to_string(tally.otherMap) + " on another map)";
     for (std::string const& example : tally.broken)
         if (!example.empty())
             text += "; " + example;
     if (tally.broken.size() > SHOWN)
         text += "; " + std::to_string(tally.broken.size()) + " counterexamples in all";
-    Add(checks,
-        "reach invariants: offered zones fit bracket and side, offered places have a route, no minutes across maps "
-        "from "
-        "yards",
-        tally.broken.empty() && tally.zones && tally.otherMap && tally.bracket && tally.enemyFits, text);
+    Add(checks, "reach invariants: offered places have a route, none across maps without a cost",
+        tally.broken.empty() && tally.places && tally.otherMap, text);
 }
 
 inline std::vector<Check> ReachChecks()

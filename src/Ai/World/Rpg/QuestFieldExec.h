@@ -80,7 +80,7 @@ struct PickAsk
     float x{0.0f};
     float y{0.0f};
     bool onWay{false};
-    float runSpeed{Circuit::DEFAULT_RUN_SPEED};
+    float runSpeed{QuestPlan::DEFAULT_RUN_SPEED};
 };
 
 // Questing-2 QS25a (QS.16, QS.20): what the rules ask of the node targets: the dataset (null: none built) and its
