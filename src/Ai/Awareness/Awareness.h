@@ -205,6 +205,16 @@ struct Store
     float fleeWalked = 0.0f;
     std::uint32_t fleeStartHealth = 0;
     std::uint32_t fleeLowestHealth = 0;
+    // AW18 (AW.52): the take's place (on fleeMapId). A flight ending in a Reset makes it the left fight's: `leftFight`
+    // until the caller hears (LeftFight), `leftCare` while it is the careful stretch's newest start (a rise ends that)
+    float takeX = 0.0f;
+    float takeY = 0.0f;
+    bool leftFight = false;
+    bool leftCare = false;
+    std::uint32_t leftMs = 0;
+    std::uint32_t leftMapId = 0;
+    float leftX = 0.0f;
+    float leftY = 0.0f;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
     // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
     // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
@@ -253,9 +263,10 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 // AW55: in the careful stretch after a death (CareStretch) the judgement is careful
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
 
-// AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch after a death now (AwarenessRules::InCareStretch
-// of the store's rise and last death's place, at the bot's place): `target`'s careful mode for the pick and the single
-// judgement alike. O(1): store fields and one distance; false without a store or out of the world
+// AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
+// newest start, at the bot's place: a rise with the last death's place, or AW18's left fight with its reset and place):
+// `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one distance; false
+// without a store or out of the world
 bool CareStretch(PlayerbotAI* botAI);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
@@ -467,6 +478,9 @@ void OnFightHurt(PlayerbotAI* botAI);
 AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
+// AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
+// once no flight is under way it is heard and false from then on. After Cornered, Bound or Died it is false. O(1)
+bool LeftFight(PlayerbotAI* botAI);
 // AW17, the take (the action `retreat`, once per fight): the point from a picture at most FRESH_IN_FIGHT_MS old, the
 // bot walks to it (MoveTo); with the walk under way it stops its attack, its casts and its target and its pets and
 // guardians with pet controls are held passive (else it fights on, AW.56). The fight is marked fled and judged again

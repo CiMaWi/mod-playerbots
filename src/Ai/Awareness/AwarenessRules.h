@@ -3105,7 +3105,8 @@ constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
 
 // AW53 (INTERFACE.md §3.9 part 5): the careful stretch after a death, where and when a next death would count in the
 // row: risen since the login, within ROW_SECONDS of that rise, on the death's map and within ROW_YARDS of the death's
-// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode
+// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode. AW18: a left
+// fight's reset starts it too (the reset and the fight's place in the rise's and the death's fields)
 struct CareFacts
 {
     bool rose = false;
@@ -3117,6 +3118,13 @@ struct CareFacts
 constexpr bool InCareStretch(CareFacts const& facts)
 {
     return facts.rose && facts.sinceRiseSeconds < ROW_SECONDS && facts.sameMap && facts.deathYards <= ROW_YARDS;
+}
+
+// AW18 (§3.10 part 6): whether the caller hears that its fight was left: while a flight is under way, and after its
+// Reset while not heard yet, for at most ROW_SECONDS
+constexpr bool HearsLeftFight(bool fleeing, bool unheard, std::uint32_t sinceResetSeconds)
+{
+    return fleeing || (unheard && sinceResetSeconds < ROW_SECONDS);
 }
 
 // AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it

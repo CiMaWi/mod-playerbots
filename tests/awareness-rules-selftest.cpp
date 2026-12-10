@@ -6716,6 +6716,9 @@ void TestAw53Named()
     far.deathYards = ROW_YARDS + 0.01f;
     CheckAw53(InCareStretch(care) && !InCareStretch(late) && !InCareStretch(far) && !InCareStretch(CareFacts{}),
               "named, the careful stretch: within 300 s of the rise and 40 yd of the death's place");
+    CheckAw53(HearsLeftFight(true, false, ROW_SECONDS) && HearsLeftFight(false, true, ROW_SECONDS - 1) &&
+                  !HearsLeftFight(false, true, ROW_SECONDS) && !HearsLeftFight(false, false, 0),
+              "named, a left fight: heard during the flight, then until the caller's read, at most 300 s");
 }
 
 FightLesson RandomLesson(Generator& generator)

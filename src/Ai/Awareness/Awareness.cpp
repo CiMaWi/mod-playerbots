@@ -1114,11 +1114,15 @@ bool CareStretch(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsInWorld())
         return false;
     AwarenessRules::CareFacts facts;
-    facts.rose = store->rose;
-    facts.sinceRiseSeconds = store->rose ? getMSTimeDiff(store->roseMs, getMSTime()) / 1000 : 0;
-    facts.sameMap = store->deathPlaced && store->deathMap == bot->GetMapId();
+    // One stretch, the newest start wins: a left fight's reset and place (AW18), else the rise and the death's place
+    bool const left = store->leftCare;
+    facts.rose = left || store->rose;
+    facts.sinceRiseSeconds = facts.rose ? getMSTimeDiff(left ? store->leftMs : store->roseMs, getMSTime()) / 1000 : 0;
+    facts.sameMap =
+        left ? store->leftMapId == bot->GetMapId() : store->deathPlaced && store->deathMap == bot->GetMapId();
     facts.deathYards =
-        AwarenessRules::PlanarDistance(store->deathX, store->deathY, bot->GetPositionX(), bot->GetPositionY());
+        AwarenessRules::PlanarDistance(left ? store->leftX : store->deathX, left ? store->leftY : store->deathY,
+                                       bot->GetPositionX(), bot->GetPositionY());
     return AwarenessRules::InCareStretch(facts);
 }
 
@@ -2437,6 +2441,16 @@ void EndFlight(Player* bot, Store& store, AwarenessRules::FlightEnd end)
     EncounterHelpers::SetMinionStancesForHold(bot, false, store.stances);
     store.stances.clear();
     store.fleeing = false;
+    // AW18 (AW.52): only a fight really left: the caller hears of it and the careful stretch starts at its place
+    if (end == AwarenessRules::FlightEnd::Reset)
+    {
+        store.leftFight = true;
+        store.leftCare = true;
+        store.leftMs = getMSTime();
+        store.leftMapId = store.fleeMapId;
+        store.leftX = store.takeX;
+        store.leftY = store.takeY;
+    }
     store.moments = AwarenessRules::FleeMoments{};
 }
 
@@ -2452,6 +2466,18 @@ void GoOn(PlayerbotAI* botAI, Player* bot, Store& store, bool inReach)
 }  // namespace
 
 bool Fleeing(PlayerbotAI const* botAI) { return botAI && botAI->awareness && botAI->awareness->fleeing; }
+
+bool LeftFight(PlayerbotAI* botAI)
+{
+    Store* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store)
+        return false;
+    bool const heard = AwarenessRules::HearsLeftFight(store->fleeing, store->leftFight,
+                                                      getMSTimeDiff(store->leftMs, getMSTime()) / 1000);
+    if (!store->fleeing)
+        store->leftFight = false;
+    return heard;
+}
 
 bool TakeFlight(PlayerbotAI* botAI)
 {
@@ -2480,6 +2506,8 @@ bool TakeFlight(PlayerbotAI* botAI)
     store->fleeMapId = bot->GetMapId();
     store->fleeLastX = bot->GetPositionX();
     store->fleeLastY = bot->GetPositionY();
+    store->takeX = store->fleeLastX;
+    store->takeY = store->fleeLastY;
     store->fleeWalked = 0.0f;
     store->fleeStartHealth = bot->GetHealth();
     store->fleeLowestHealth = store->fleeStartHealth;
@@ -2926,6 +2954,7 @@ void OnRise(Player* bot, std::string_view how)
     store.row = AwarenessRules::RowAtRise(store.row);
     store.died = 0;
     store.rose = true;
+    store.leftCare = false;  // AW18: the rise is the careful stretch's newest start
     store.roseMs = getMSTime();
     store.roseMap = bot->GetMapId();
     store.roseX = bot->GetPositionX();
