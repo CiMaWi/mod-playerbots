@@ -1013,7 +1013,6 @@ private:
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
         in.typical = ExpectedOf(bot, evidence);
         in.itemRecord = evidence.item;
-        in.kindRecord = evidence.kind;
         if (atAuctioneer)
         {
             in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
@@ -1126,8 +1125,7 @@ private:
             std::to_string(lot.listed) + " | expired " + std::to_string(away.expiredSteps) + " quick " +
             std::to_string(away.quickSale) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
             std::to_string(away.typical.unitPrice) + " reference " + std::to_string(away.reference) + " item " +
-            std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " kind " +
-            std::to_string(away.kindRecord.sales) + "/" + std::to_string(away.kindRecord.hours) + " | rate " +
+            std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " | rate " +
             std::to_string(view.rate) + " state " + std::to_string(static_cast<int>(view.state)) + " belief " +
             std::to_string(view.belief) + " draw " + std::to_string(away.beliefFactor) + " worth " +
             std::to_string(StockWorthOf(bot, lot, away, now)) + " | away " +

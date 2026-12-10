@@ -193,44 +193,33 @@ constexpr std::uint32_t OUTCOME_STEPS_MAX = 64;  // expiries counted for the ste
 constexpr double ESTIMATE_HALF_SALES = 4.0;      // [E] recent lots sold at which an item lies halfway to well known
 constexpr double UNPROVEN_STEP = 0.40;           // [E] the step down where the house never saw the item sell
 
-// ---- the sale chance (PLAN 3.3, AH.4) ----
-// Rates are sales (lots) per lot hour listed. A kind never listed sells at the starting rate, chosen so that a listing
+// ---- the sale chance (PLAN 3.3, AH.4, AH.42) ----
+// Rates are sales (lots) per lot hour listed. An item never listed sells at the starting rate, chosen so that a listing
 // of Chance.EvenHours sells at even odds
 inline double StartRate(AuctionConfig const& config)
 {
     return std::log(2.0) / static_cast<double>(std::max<std::uint32_t>(config.ChanceEvenHours, 1));
 }
 
-// The kind's sales per listing hour, the starting rate standing in for its first Chance.KindPriorHours: a kind nobody
-// buys falls, and drifts back to the start as its record decays
-inline double KindRate(AuctionIndex::Record const& kind, AuctionConfig const& config)
-{
-    if (kind.Empty())
-        return StartRate(config);
-    double const prior = static_cast<double>(std::max<std::uint32_t>(config.ChanceKindPriorHours, 1));
-    return (kind.sales + prior * StartRate(config)) / (kind.hours + prior);
-}
-
-// The item's, its kind's rate standing in for its first Chance.ItemPriorHours: an item with a long record of its own
-// is judged by it, one without by its kind
-inline double ItemRate(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, AuctionConfig const& config)
+// The item's sales per listing hour, the starting rate standing in for its first Chance.ItemPriorHours: only the
+// item's own record moves it (AH.42), and an item left alone drifts back to the start as its record decays
+inline double ItemRate(AuctionIndex::Record const& item, AuctionConfig const& config)
 {
     if (item.Empty())
-        return KindRate(kind, config);
+        return StartRate(config);
     double const prior = static_cast<double>(std::max<std::uint32_t>(config.ChanceItemPriorHours, 1));
-    return (item.sales + prior * KindRate(kind, config)) / (item.hours + prior);
+    return (item.sales + prior * StartRate(config)) / (item.hours + prior);
 }
 
-// The chance a listing standing `hours` (its real hours, ExpirySeconds) sells: 1 - e^(-rate x hours). Without any
+// The chance a listing standing `hours` (its real hours, ExpirySeconds) sells: 1 - e^(-rate x hours). Without a
 // record, 1 - 2^(-hours / even hours) in exact steps: 1/2 at 24 h, 3/4 at 48 h
-inline double SaleChance(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, double hours,
-                         AuctionConfig const& config)
+inline double SaleChance(AuctionIndex::Record const& item, double hours, AuctionConfig const& config)
 {
     if (!(hours > 0.0))
         return 0.0;
-    if (item.Empty() && kind.Empty())
+    if (item.Empty())
         return 1.0 - std::exp2(-hours / static_cast<double>(std::max<std::uint32_t>(config.ChanceEvenHours, 1)));
-    return 1.0 - std::exp(-ItemRate(item, kind, config) * hours);
+    return 1.0 - std::exp(-ItemRate(item, config) * hours);
 }
 
 // The starting sale chance in nominal hours (AH30, AH.7): the even odds' hours scaled by the time rate, as the hours a
@@ -257,7 +246,6 @@ struct AskInput
     std::uint64_t reference{0};     // per unit, ItemReference::copper; 0 none
     AuctionIndex::TypicalPrice typical;
     AuctionIndex::Record itemRecord;      // the sale chance's evidence (Snapshot::EvidenceOf)
-    AuctionIndex::Record kindRecord;      // the item's kind's
     std::uint32_t cheapestUnitBuyout{0};  // at the auctioneer only; 0 none seen
     std::uint32_t expiredSteps{0};        // the bot's expiries of this item since its last sale
     bool quickSale{false};                // its last listing of the item sold quickly
@@ -326,7 +314,7 @@ inline std::uint32_t ShorterHours(AuctionConfig const& config)
 // The lot's sale chance listed for `hours` (a duration the client offers), at the real hours the core lets it stand
 inline double ListingChance(AskInput const& in, AuctionConfig const& config, std::uint32_t hours)
 {
-    return SaleChance(in.itemRecord, in.kindRecord,
+    return SaleChance(in.itemRecord,
                       static_cast<double>(ExpirySeconds(in.fees, hours)) / static_cast<double>(SECONDS_PER_HOUR),
                       config);
 }
@@ -755,14 +743,14 @@ inline double RunningHours(Fees const& fees, AuctionConfig const& config, std::u
 
 // The lots of the item the house sells an hour: the sale rate per listed lot (ItemRate) times the lots its record saw
 // standing on average, at least one (its lot hours over the record's weighed time: the half-life, half the history
-// window, over ln 2). An item without a record of its own is one lot at its kind's rate, so a lone lot's chance is
-// SaleChance's
-inline double QueueRate(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, AuctionConfig const& config)
+// window, over ln 2). An item without a record of its own is one lot at the starting rate, so a lone lot's chance
+// is SaleChance's
+inline double QueueRate(AuctionIndex::Record const& item, AuctionConfig const& config)
 {
     if (item.Empty())
-        return KindRate(kind, config);
+        return StartRate(config);
     double const halfLifeHours = static_cast<double>(std::max<std::uint32_t>(config.HistoryDays, 1)) * 12.0;
-    return ItemRate(item, kind, config) * std::max(1.0, item.hours * std::log(2.0) / halfLifeHours);
+    return ItemRate(item, config) * std::max(1.0, item.hours * std::log(2.0) / halfLifeHours);
 }
 
 // The chance a lot behind `ahead` lots sells before its listing ends when the house sells `expected` lots in the
@@ -931,7 +919,7 @@ inline QueueView ViewQueue(AskInput const& in, AuctionConfig const& config)
 {
     QueueView view;
     view.queue = QueueOf(in.shelf, in.houseId);
-    view.rate = QueueRate(in.itemRecord, in.kindRecord, config);
+    view.rate = QueueRate(in.itemRecord, config);
     view.state = config.StateBy == AuctionStateBy::ItemClass
                      ? ClassState(in.itemClass)
                      : QueueState(view.queue.Standing(), ExpectedSales(view, in, config, LISTING_HOURS[0]),

@@ -1137,7 +1137,9 @@ void CheckFirstLot()
     PathBot bot = HandBot();
     bot.knownRecipes = {R_RING};
     bot.held = {{BAR, 8}};
-    auto const marketOf = [&](std::uint32_t ring, AuctionIndex::Record const& kindRecord)
+    // The ring's own record where it has no price (AH.42: the sale chance reads it alone), its kind's record beside it
+    auto const marketOf =
+        [&](std::uint32_t ring, AuctionIndex::Record const& ringRecord, AuctionIndex::Record const& kindRecord = {})
     {
         auto snapshot = std::make_shared<AuctionIndex::Snapshot>();
         for (auto const& [item, price] : {std::pair{BAR, 100u}, std::pair{RING, ring}})
@@ -1149,13 +1151,14 @@ void CheckFirstLot()
                 typical.weight = 10.0;
                 snapshot->items[item].record = {10.0, 24.0};
             }
+        if (!ring && !ringRecord.Empty())
+            snapshot->items[RING].record = ringRecord;
         if (!kindRecord.Empty())
             snapshot->kinds[kind.code] = kindRecord;
         Market::View view{snapshot, {}, {}, [](std::uint32_t) { return 5u; }};
         view.config.ListingRule = AuctionListingRule::Queue;
         view.config.Imperfect.MarkUp = true;
         view.config.Imperfect.WayBack = true;
-        view.kindOf = [kind](std::uint32_t) { return kind; };
         return view;
     };
     auto const queueOf =
@@ -1197,6 +1200,7 @@ void CheckFirstLot()
     std::vector<Craft> const drawn = queueOf(world, market, otherDraw, bot, {});
     std::vector<Craft> const slow = queueOf(world, marketOf(0, unsold), own, bot, {});
     std::vector<Craft> const noRecord = queueOf(world, marketOf(0, {}), own, bot, {});
+    std::vector<Craft> const kindUnsold = queueOf(world, marketOf(0, sells, unsold), own, bot, {});
     Craft const* const made = ringOf(first, true);
     std::uint64_t const copper = made ? made->copperEach : 0;
     double const each = market.FirstLotOf(RING, 5, copper, own.drawId);
@@ -1204,8 +1208,8 @@ void CheckFirstLot()
     double const otherMarkUp = AuctionRules::MarkUp(otherDraw.drawId, RING);
     std::cout << "first lot (AH11g): " << QueueText(first) << ", materials " << copper << " each, first lot " << each
               << " each, mark-up " << markUp << "; other draw " << QueueText(drawn) << " (mark-up " << otherMarkUp
-              << "); a kind that does not sell " << QueueText(slow) << "; no kind record (the start rate) "
-              << QueueText(noRecord) << "\n";
+              << "); its own record unsold " << QueueText(slow) << "; no record (the start rate) "
+              << QueueText(noRecord) << "; its kind's record unsold " << QueueText(kindUnsold) << "\n";
     Check(made && made->casts == 5 && !made->forSkill && copper > 0 && each > static_cast<double>(copper) &&
               first.size() == 1,
           "first lot (a): one lot of five rings for sale from the eight bars, its first lot beats the materials");
@@ -1213,7 +1217,12 @@ void CheckFirstLot()
     Check(madeDrawn && madeDrawn->casts == 5 && madeDrawn->copperEach == copper && markUp >= 0.2 && markUp <= 0.6 &&
               otherMarkUp >= 0.2 && otherMarkUp <= 0.6 && markUp != otherMarkUp,
           "first lot (a) control: another crafter's mark-up (20-60 %) keeps the decision and the materials' cost");
-    Check(!ringOf(slow, true), "first lot (a) control: no ring for sale where its kind does not sell");
+    Check(made && !ringOf(slow, true), "first lot (a) control: no ring for sale where its own record shows it unsold");
+    Craft const* const madeKindUnsold = ringOf(kindUnsold, true);
+    Check(made && madeKindUnsold && madeKindUnsold->casts == made->casts &&
+              madeKindUnsold->copperEach == made->copperEach,
+          "first lot (a): a kind that does not sell leaves the decision as it was: the ring's own record decides "
+          "(AH.42)");
 
     std::vector<Craft> const whileStanding = queueOf(world, market, standing, bot, {});
     std::vector<Craft> const whileHeld = queueOf(world, market, own, holder, {});

@@ -14,7 +14,7 @@ namespace
 {
 using Row = ConfigRow<AuctionConfig>;
 
-constexpr std::array<Row, 13> AuctionRows = {{
+constexpr std::array<Row, 12> AuctionRows = {{
     {"Market.PublishSeconds", &AuctionConfig::PublishSeconds, 10, 600},
     {"Market.SaveSeconds", &AuctionConfig::SaveSeconds, 60, 3600},
     {"Market.HistoryDays", &AuctionConfig::HistoryDays, 1, 60},
@@ -26,7 +26,6 @@ constexpr std::array<Row, 13> AuctionRows = {{
     {"Post.FirstDurationHours", &AuctionConfig::FirstDurationHours, 12, 48},
     {"Post.RelistDurationHours", &AuctionConfig::RelistDurationHours, 12, 48},
     {"Chance.EvenHours", &AuctionConfig::ChanceEvenHours, 1, 240},
-    {"Chance.KindPriorHours", &AuctionConfig::ChanceKindPriorHours, 1, 1000},
     {"Chance.ItemPriorHours", &AuctionConfig::ChanceItemPriorHours, 1, 1000},
 }};
 }  // namespace

@@ -373,7 +373,7 @@ bool RecordKey(std::string const& key, AuctionIndex::Evidence const& evidence, d
     else if (key == "p12" || key == "p24" || key == "p48")
     {
         double const hours = key == "p12" ? 12.0 : key == "p24" ? 24.0 : 48.0;
-        value = 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, hours, config);
+        value = 1000.0 * AuctionRules::SaleChance(evidence.item, hours, config);
         tolerance = 1.0;
     }
     else
@@ -404,9 +404,9 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
          << snapshot->cancels << " cancels)" << std::fixed << std::setprecision(3) << "; records item "
          << evidence.item.sales << " sales " << evidence.item.hours << " hours, kind " << evidence.kind.sales
          << " sales " << evidence.kind.hours << " hours; p12 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 12.0, config) << " p24 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config) << " p48 "
-         << 1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 48.0, config);
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config) << " p24 "
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config) << " p48 "
+         << 1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config);
     std::string differs;
     for (size_t i = 0; i + 1 < words.size(); i += 2)
     {

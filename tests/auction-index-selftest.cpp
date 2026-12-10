@@ -691,29 +691,29 @@ void CheckRecords()
 
     constexpr std::uint32_t ITEMS = 20;
     std::int64_t const ended = NOW + 24 * 3600;
-    auto nextChance = [&](Book& listed, std::int64_t at)
-    {
-        Evidence const next = Take(listed, at).EvidenceOf(6000, green);
-        return AuctionRules::SaleChance(next.item, next.kind, 24.0, config);
-    };
+    auto nextOf = [&](Book& listed, std::int64_t at) { return Take(listed, at).EvidenceOf(6000, green); };
     Book pooled = ListedUnsold(green, ITEMS, true);
-    Book perItem = ListedUnsold(green, ITEMS, false);
-    double const lowered = nextChance(pooled, ended);
-    double const atStart = nextChance(perItem, ended);
-    std::cout << "records: after " << ITEMS << " unsold 24 h listings of one kind the next item's chance is " << lowered
-              << " (a kind per item: " << atStart << ")\n";
-    Check(lowered < 0.5, "N items of one kind listed once and unsold lower the next one's chance below 1/2");
-    Check(atStart == 0.5, "control: a kind per item leaves the next one at the start (caught)");
-    double last = lowered;
-    bool rises = true;
+    Evidence const next = nextOf(pooled, ended);
+    double const chance = AuctionRules::SaleChance(next.item, 24.0, config);
+    // The rule before AH.42: the kind's rate, its unsold hours counted, as the next item's prior
+    double const startRate = std::log(2.0) / 24.0;
+    double const throughKind = 1.0 - std::exp(-24.0 * (next.kind.sales + 48.0 * startRate) / (next.kind.hours + 48.0));
+    std::cout << "records: after " << ITEMS << " unsold 24 h listings of one kind its record holds " << next.kind.hours
+              << " lot hours; the next item's chance " << chance << " (read through the kind: " << throughKind << ")\n";
+    Check(next.kind.hours > 0.0 && chance == 0.5,
+          "N items of one kind listed once and unsold: the kind's record holds their hours, the next item's chance "
+          "stays at the start (AH.42: only its own record lowers it)");
+    Check(throughKind < 0.5, "control: read through the kind, as before AH.42, the same record lowers it (caught)");
+    double last = next.kind.hours;
+    bool decays = true;
     for (std::int64_t const later : {WINDOW, 3 * WINDOW, 6 * WINDOW})
     {
-        double const now = nextChance(pooled, ended + later);
-        rises = rises && now > last && now <= 0.5;
+        double const now = nextOf(pooled, ended + later).kind.hours;
+        decays = decays && now < last;
         last = now;
     }
-    Check(rises && last > 0.49 && nextChance(pooled, ended + 40 * WINDOW) == 0.5,
-          "left alone the kind drifts back toward the start as its record decays, and is at it once forgotten");
+    Check(decays && nextOf(pooled, ended + 40 * WINDOW).kind.Empty(),
+          "left alone the kind's record decays, and is gone once forgotten");
 }
 
 // The records' store and feed (AH6): a round trip, a clock that went back, rows of no scope, what makes a save due, a
@@ -830,29 +830,26 @@ void CheckRecordStore()
     g.Remove(10);
     Evidence const evidence = Take(g).EvidenceOf(200, green);
     double const start = std::log(2.0) / 24.0;
-    double const kindRate = (1.0 + 48.0 * start) / (48.0 + 48.0);
-    double const itemRate = (1.0 + 48.0 * kindRate) / (48.0 + 48.0);
-    bool closed =
-        config.ChanceEvenHours == 24 && config.ChanceKindPriorHours == 48 && config.ChanceItemPriorHours == 48;
+    double const itemRate = (1.0 + 48.0 * start) / (48.0 + 48.0);
+    bool closed = config.ChanceEvenHours == 24 && config.ChanceItemPriorHours == 48;
     std::cout << "records: seam 48 h plus one sale, chance at 12/24/48 h:";
     for (double const hours : {12.0, 24.0, 48.0})
     {
-        double const p = AuctionRules::SaleChance(evidence.item, evidence.kind, hours, config);
+        double const p = AuctionRules::SaleChance(evidence.item, hours, config);
         closed = closed && Near(p, 1.0 - std::exp(-itemRate * hours));
         std::cout << " " << std::lround(p * 1000.0);
     }
     std::cout << " permille\n";
     Check(closed && Near(evidence.item.hours, 48.0) && Near(evidence.item.sales, 1.0) &&
               Near(evidence.kind.hours, 48.0) &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 12.0, config)) == 240 &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config)) == 422 &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 48.0, config)) == 666,
-          "the case's records: 48 h and 1 sale on item and kind, 240 / 422 / 666 permille at 12 / 24 / 48 h");
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config)) == 258 &&
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config)) == 449 &&
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config)) == 697,
+          "the case's records: 48 h and 1 sale on item and kind, 258 / 449 / 697 permille at 12 / 24 / 48 h (the "
+          "item's own record, AH.42)");
     Evidence unsold = evidence;
     unsold.item.sales = 0.0;
-    unsold.kind.sales = 0.0;
-    Check(AuctionRules::SaleChance(unsold.item, unsold.kind, 24.0, config) <
-              AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config),
+    Check(AuctionRules::SaleChance(unsold.item, 24.0, config) < AuctionRules::SaleChance(evidence.item, 24.0, config),
           "control: without the sale the chance is lower (caught)");
 }
 

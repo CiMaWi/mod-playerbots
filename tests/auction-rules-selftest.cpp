@@ -1238,8 +1238,7 @@ void CheckStandingProceeds()
     if (!entry)
         return;
     double const unsold = view.ProceedsOf(LINEN, 260);
-    double const sold =
-        Market::ProceedsEach(entry->typical, {20.0, 24.0}, snapshot->KindRecord(kind), 260, 1, FACTION_FEES, config);
+    double const sold = Market::ProceedsEach(entry->typical, {20.0, 24.0}, 260, 1, FACTION_FEES, config);
     std::cout << "standing proceeds of linen at 311 (vendor 260): 500 unsold hours " << unsold << ", 20 sales " << sold
               << "\n";
     Check(unsold <= 260.0 && view.SaleOf(LINEN, 260.0) == 260.0,
@@ -1311,13 +1310,12 @@ void CheckPricingHand()
     Check(Deposit(FACTION_FEES, 0, 20, SECONDS_24H) == 100 && Deposit(FACTION_FEES, 0, 1, SECONDS_48H) == 100,
           "no sell price: the minimum at any duration");
     Check(ExpirySeconds(FACTION_FEES, 24) == SECONDS_24H, "rate 1: a listing runs its nominal time");
-    Check(SaleChance({}, {}, 24.0, config) == 0.5 && SaleChance({}, {}, 48.0, config) == 0.75 &&
-              Near(SaleChance({}, {}, 12.0, config), 1.0 - std::sqrt(0.5)),
+    Check(SaleChance({}, 24.0, config) == 0.5 && SaleChance({}, 48.0, config) == 0.75 &&
+              Near(SaleChance({}, 12.0, config), 1.0 - std::sqrt(0.5)),
           "no record: the starting rate, 1/2 at 24 h, 3/4 at 48 h, 0.29 at 12 h");
     AuctionIndex::Record const unsold{0.0, 96.0};
-    Check(SaleChance(unsold, {}, 24.0, config) < 0.5 && SaleChance({}, unsold, 24.0, config) < 0.5 &&
-              SaleChance({1.0, 0.0}, {}, 24.0, config) > 0.5,
-          "unsold hours of the item or its kind lower the chance at 24 h below 1/2, a sale raises it");
+    Check(SaleChance(unsold, 24.0, config) < 0.5 && SaleChance({1.0, 0.0}, 24.0, config) > 0.5,
+          "unsold hours of the item lower the chance at 24 h below 1/2, a sale raises it");
 
     // The case's linen: worth listing at 3/4, not at 0.7 (planted beside the case)
     Check(WorthListing(0.75, 311, 15, 100, 260), "linen at 311: worth listing at p 3/4");
@@ -1364,7 +1362,6 @@ void CheckPricingHand()
     AskResult const atFloor = Ask(ore, config);
     ore.expiredSteps = 1;
     ore.itemRecord.hours = 24.0;
-    ore.kindRecord.hours = 24.0;
     AskResult const afterExpiry = Ask(ore, config);
     Check(atFloor.kind == AskResult::Kind::List && atFloor.ask == atFloor.floor &&
               afterExpiry.kind == AskResult::Kind::Hold && afterExpiry.reason == Reason::BelowFloor &&
@@ -1487,7 +1484,6 @@ AskInput RandomAsk(Dice& dice)
     }
     in.typical.expiries = dice.Range(0, 12);
     in.itemRecord = RandomRecord(dice);
-    in.kindRecord = RandomRecord(dice);
     if (dice.Pick(50))
         in.cheapestUnitBuyout = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(base * dice.Real(0.2, 2.0)));
     in.expiredSteps = dice.Pick(60) ? 0 : dice.Range(1, 5);
@@ -1823,7 +1819,6 @@ void SearchAsk(Dice& dice, PriceTally& rule, PriceTally& control, PriceCoverage&
             after.expiredSteps = n + 1;
             double const unsold = counted ? static_cast<double>(ListingHours(config, n)) : 0.0;
             after.itemRecord.hours += unsold;
-            after.kindRecord.hours += unsold;
             rule.expiryRaises += raised(Ask(now, config), Ask(after, config)) ? 1 : 0;
             control.expiryRaises +=
                 raised(AskVariant(now, config, AskFault::StepUp), AskVariant(after, config, AskFault::StepUp)) ? 1 : 0;
@@ -1905,7 +1900,8 @@ void SearchMarket(Dice& dice, PriceTally& rule, PriceTally& control, PriceCovera
     }
 }
 
-// AH5: the sale chance from the records (AuctionPricing.h SaleChance) recomposed, and broken variants for the controls
+// AH5: the sale chance from the records (AuctionPricing.h SaleChance) recomposed, and broken variants for the controls.
+// The kind's record is an input only for the fault that reads it (AH.42: the chance reads the item's own record)
 enum class ChanceFault
 {
     None,
@@ -1913,8 +1909,8 @@ enum class ChanceFault
     HoursCount,   // listing hours read as demand
     SaleAsHours,  // a sale read as unsold listing hours
     ShortRuns,    // a longer listing given a shorter time to sell
-    KindIgnored,  // an item without a record at the starting rate, not its kind's
-    KindLiteral   // the kind's sales per listing hour without the starting rate as prior: it never drifts back
+    KindCounts,   // the item's prior is its kind's rate, which the kind's unsold hours lower (the rule before AH.42)
+    ItemLiteral   // the item's sales per listing hour without the starting rate as prior: it never drifts back
 };
 
 double ChanceVariant(AuctionIndex::Record item, AuctionIndex::Record kind, double hours, AuctionConfig const& config,
@@ -1922,25 +1918,23 @@ double ChanceVariant(AuctionIndex::Record item, AuctionIndex::Record kind, doubl
 {
     double const even = static_cast<double>(std::max<std::uint32_t>(config.ChanceEvenHours, 1));
     if (fault == ChanceFault::SaleAsHours)
-    {
         item = {0.0, item.hours + item.sales * even};
-        kind = {0.0, kind.hours + kind.sales * even};
-    }
-    if (fault == ChanceFault::KindIgnored && item.Empty())
-        kind = {};
     if (fault == ChanceFault::ShortRuns)
         hours = 2304.0 / hours;
     if (!(hours > 0.0))
         return 0.0;
-    if (item.Empty() && kind.Empty())
+    bool const kindCounts = fault == ChanceFault::KindCounts && !kind.Empty();
+    if (item.Empty() && !kindCounts)
         return 1.0 - std::exp2(-hours / even);
-    double kindRate = KindRate(kind, config);
-    if (fault == ChanceFault::KindLiteral && kind.hours > 0.0)
-        kindRate = kind.sales / kind.hours;
     double const prior = static_cast<double>(std::max<std::uint32_t>(config.ChanceItemPriorHours, 1));
-    double rate = item.Empty() ? kindRate : (item.sales + prior * kindRate) / (item.hours + prior);
+    double start = StartRate(config);
+    if (kindCounts)
+        start = (kind.sales + prior * start) / (kind.hours + prior);
+    double rate = item.Empty() ? start : (item.sales + prior * start) / (item.hours + prior);
+    if (fault == ChanceFault::ItemLiteral && item.hours > 0.0)
+        rate = item.sales / item.hours;
     if (fault == ChanceFault::HoursCount)
-        rate += (item.hours + kind.hours) * 1e-4;
+        rate += item.hours * 1e-4;
     if (fault == ChanceFault::NoCurve)
         return rate * hours;
     return 1.0 - std::exp(-rate * hours);
@@ -1952,8 +1946,8 @@ struct ChanceTally
     int hoursRaise{0};  // C2: unsold listing hours raised it
     int saleLowers{0};  // C3: a sale lowered it
     int hoursFall{0};   // C4: a longer listing got less
-    int notKind{0};     // C5: an item without a record off its kind's chance
-    int noDrift{0};     // C6: a kind left alone did not return to the start as it decays
+    int kindMoves{0};   // C5: the kind's record moved an item's chance
+    int noDrift{0};     // C6: an item left alone did not return to the start as it decays
 };
 
 void SearchChanceOnce(Dice& dice, ChanceTally& rule, ChanceTally& control, int& recomposed)
@@ -1961,15 +1955,13 @@ void SearchChanceOnce(Dice& dice, ChanceTally& rule, ChanceTally& control, int& 
     using AuctionIndex::Record;
     AuctionConfig config;
     config.ChanceEvenHours = dice.Range(6, 96);
-    config.ChanceKindPriorHours = dice.Range(1, 500);
     config.ChanceItemPriorHours = dice.Range(1, 500);
     Record const item = RandomRecord(dice);
     Record const kind = RandomRecord(dice);
     double const hours = dice.Real(0.5, 96.0);
     double const longer = hours + dice.Real(0.1, 96.0);
     double const unsold = dice.Real(0.5, 500.0);
-    recomposed +=
-        SaleChance(item, kind, hours, config) == ChanceVariant(item, kind, hours, config, ChanceFault::None) ? 0 : 1;
+    recomposed += SaleChance(item, hours, config) == ChanceVariant(item, {}, hours, config, ChanceFault::None) ? 0 : 1;
     auto tally = [&](ChanceTally& into, ChanceFault outsideFault, ChanceFault hoursFault, ChanceFault saleFault,
                      ChanceFault fallFault, ChanceFault kindFault, ChanceFault driftFault)
     {
@@ -1978,28 +1970,14 @@ void SearchChanceOnce(Dice& dice, ChanceTally& rule, ChanceTally& control, int& 
         double const at = p(item, kind, hours, outsideFault);
         into.outside += at < 0.0 || at > 1.0 ? 1 : 0;
         Record const itemUnsold{item.sales, item.hours + unsold};
-        Record const kindUnsold{kind.sales, kind.hours + unsold};
-        double const base = p(item, kind, hours, hoursFault);
-        into.hoursRaise += p(itemUnsold, kindUnsold, hours, hoursFault) > base ||
-                                   p(itemUnsold, kind, hours, hoursFault) > base ||
-                                   p(item, kindUnsold, hours, hoursFault) > base
-                               ? 1
-                               : 0;
+        into.hoursRaise += p(itemUnsold, kind, hours, hoursFault) > p(item, kind, hours, hoursFault) ? 1 : 0;
         Record const itemSold{item.sales + 1.0, item.hours};
-        Record const kindSold{kind.sales + 1.0, kind.hours};
-        double const before = p(item, kind, hours, saleFault);
-        into.saleLowers += p(itemSold, kindSold, hours, saleFault) < before ||
-                                   p(itemSold, kind, hours, saleFault) < before ||
-                                   p(item, kindSold, hours, saleFault) < before
-                               ? 1
-                               : 0;
+        into.saleLowers += p(itemSold, kind, hours, saleFault) < p(item, kind, hours, saleFault) ? 1 : 0;
         into.hoursFall += p(item, kind, longer, fallFault) < p(item, kind, hours, fallFault) ? 1 : 0;
-        double const kindChance = kind.Empty() ? 1.0 - std::exp2(-hours / config.ChanceEvenHours)
-                                               : 1.0 - std::exp(-KindRate(kind, config) * hours);
-        into.notKind += std::abs(p({}, kind, hours, kindFault) - kindChance) > 1e-12 ? 1 : 0;
-        // A kind with hours and no further listings, weighed by 2^-k: never farther from the start than before, and
+        into.kindMoves += std::abs(p(item, kind, hours, kindFault) - p(item, {}, hours, kindFault)) > 1e-12 ? 1 : 0;
+        // An item with hours and no further listings, weighed by 2^-k: never farther from the start than before, and
         // at it once forgotten all but 2^-40
-        if (kind.hours > 0.0)
+        if (item.hours > 0.0)
         {
             double const start = p({}, {}, hours, driftFault);
             double last = 2.0;
@@ -2008,7 +1986,7 @@ void SearchChanceOnce(Dice& dice, ChanceTally& rule, ChanceTally& control, int& 
             {
                 double const weight = std::exp2(-k);
                 double const away =
-                    std::abs(p({}, {kind.sales * weight, kind.hours * weight}, hours, driftFault) - start);
+                    std::abs(p({item.sales * weight, item.hours * weight}, {}, hours, driftFault) - start);
                 drifts = drifts && away <= last + 1e-15;
                 last = away;
             }
@@ -2018,7 +1996,7 @@ void SearchChanceOnce(Dice& dice, ChanceTally& rule, ChanceTally& control, int& 
     tally(rule, ChanceFault::None, ChanceFault::None, ChanceFault::None, ChanceFault::None, ChanceFault::None,
           ChanceFault::None);
     tally(control, ChanceFault::NoCurve, ChanceFault::HoursCount, ChanceFault::SaleAsHours, ChanceFault::ShortRuns,
-          ChanceFault::KindIgnored, ChanceFault::KindLiteral);
+          ChanceFault::KindCounts, ChanceFault::ItemLiteral);
 }
 
 void SearchChance()
@@ -2037,8 +2015,8 @@ void SearchChance()
     std::cout << "sale chance search: " << draws << " draws; counterexamples (rule / control): bounds " << rule.outside
               << "/" << control.outside << ", hours " << rule.hoursRaise << "/" << control.hoursRaise << ", sale "
               << rule.saleLowers << "/" << control.saleLowers << ", longer " << rule.hoursFall << "/"
-              << control.hoursFall << ", kind " << rule.notKind << "/" << control.notKind << ", drift " << rule.noDrift
-              << "/" << control.noDrift << "; recomposed off " << recomposed << '\n';
+              << control.hoursFall << ", kind " << rule.kindMoves << "/" << control.kindMoves << ", drift "
+              << rule.noDrift << "/" << control.noDrift << "; recomposed off " << recomposed << '\n';
     Check(recomposed == 0, "the harness's sale chance equals SaleChance");
     Check(rule.outside == 0, "C1. the sale chance lies within 0..1");
     Check(control.outside > 0, "C1. control: the rate times the hours (caught)");
@@ -2048,10 +2026,11 @@ void SearchChance()
     Check(control.saleLowers > 0, "C3. control: a sale read as unsold hours (caught)");
     Check(rule.hoursFall == 0, "C4. the chance never falls with the listing's hours");
     Check(control.hoursFall > 0, "C4. control: a longer listing given less time (caught)");
-    Check(rule.notKind == 0, "C5. an item without a record has its kind's chance");
-    Check(control.notKind > 0, "C5. control: an item without a record at the starting rate (caught)");
-    Check(rule.noDrift == 0, "C6. a kind with no further listings returns toward the start as its record decays");
-    Check(control.noDrift > 0, "C6. control: the kind's rate without the starting rate as prior (caught)");
+    Check(rule.kindMoves == 0, "C5. an item's chance reads its own record only: its kind's moves nothing (AH.42)");
+    Check(control.kindMoves > 0,
+          "C5. control: the kind's rate as the item's prior, lowered by its unsold hours (caught)");
+    Check(rule.noDrift == 0, "C6. an item with no further listings returns toward the start as its record decays");
+    Check(control.noDrift > 0, "C6. control: the item's rate without the starting rate as prior (caught)");
 }
 
 void SearchPricing()
@@ -2813,7 +2792,6 @@ void PrintAsks(std::vector<SampleItem> const& items, AuctionConfig const& config
                         static_cast<std::uint32_t>(std::max<std::uint64_t>(item.reference * 6 / 5, 1));
                     in.typical.sample = 5;
                     in.itemRecord = {5.0, 144.0};
-                    in.kindRecord = {5.0, 144.0};
                     in.cheapestUnitBuyout =
                         static_cast<std::uint32_t>(std::max<std::uint64_t>(item.reference * 11 / 10, 1));
                 }
@@ -2913,10 +2891,10 @@ void Decisions(Table const& table)
                  "AllowTwoSide.Interaction.Auction every auctioneer uses row 7, which WA1a's world SQL makes 5/5 "
                  "once applied (WA3b). The core's formulas in binary32, the 100-copper minimum deposit.\n";
     std::cout << "- [E] Sale chance p = 1 - e^(-rate x hours) over the listing's real hours; rate = the item's sales "
-                 "per listing hour, its kind's rate standing in for its first "
-              << config.ChanceItemPriorHours << " hours; the kind's, a starting rate (even odds at "
-              << config.ChanceEvenHours << " h) standing in for its first " << config.ChanceKindPriorHours
-              << " hours; records weighed by recency: 1/2 at 24 h without a record. Undercut " << config.UndercutPercent
+                 "per listing hour, a starting rate (even odds at "
+              << config.ChanceEvenHours << " h) standing in for its first " << config.ChanceItemPriorHours
+              << " hours (AH.42: its own record only); records weighed by recency: 1/2 at 24 h without a record. "
+              << "Undercut " << config.UndercutPercent
               << " % under the cheapest buyout seen (only at the auctioneer); an expiry "
               << "lowers the next ask " << config.RelistStepPercent << " %, a quick sale raises it as much; relist "
               << "limit " << config.RelistLimit << "; durations " << config.FirstDurationHours << " h first, "
@@ -3550,10 +3528,11 @@ void CheckRateCases()
           "three free running times: a listing runs its length's; none set, the nominal hours x the rate");
 }
 
-// A kind record at `rate` lots an hour: sales over the prior's hours above the starting rate, listing hours below it
-AuctionIndex::Record KindAtRate(double rate, AuctionConfig const& config)
+// An item record at `rate` lots an hour: sales over the prior's hours above the starting rate, listing hours below
+// it. Its queue rate is the same while those hours stay under one lot standing (rates above about a third of the start)
+AuctionIndex::Record ItemAtRate(double rate, AuctionConfig const& config)
 {
-    double const prior = static_cast<double>(config.ChanceKindPriorHours);
+    double const prior = static_cast<double>(config.ChanceItemPriorHours);
     double const start = StartRate(config);
     if (rate >= start)
         return {prior * (rate - start), 0.0};
@@ -3591,7 +3570,7 @@ void CheckQueueRule()
     config.ListingRule = AuctionListingRule::Queue;
 
     // The queue's chance and the even odds
-    Check(std::abs(QueueChance(0, std::log(2.0)) - SaleChance({}, {}, 24.0, today)) < 1e-12 &&
+    Check(std::abs(QueueChance(0, std::log(2.0)) - SaleChance({}, 24.0, today)) < 1e-12 &&
               std::abs(QueueChance(0, 3.0) - (1.0 - std::exp(-3.0))) < 1e-12,
           "queue chance: a lone lot's is SaleChance's, 1 - e^(-expected sales)");
     Check(QueueChance(5, 3.0) < QueueChance(0, 3.0), "queue chance: control: behind five lots it sells later (caught)");
@@ -3605,11 +3584,12 @@ void CheckQueueRule()
     double const halfLife = static_cast<double>(config.HistoryDays) * 12.0;
     AuctionIndex::Record const steady{40.0, 4.0 * halfLife / std::log(2.0)};
     AuctionIndex::Record const thin{1.0, 2.0};
-    Check(Near(QueueRate(steady, {}, config), 4.0 * ItemRate(steady, {}, config)),
+    Check(Near(QueueRate(steady, config), 4.0 * ItemRate(steady, config)),
           "queue rate: the sale rate per lot times the four lots the record saw standing");
-    Check(Near(QueueRate(thin, {}, config), ItemRate(thin, {}, config)) &&
-              Near(QueueRate({}, KindAtRate(0.25, config), config), 0.25),
-          "queue rate: control: under one lot standing one counts; without the item's record the kind's rate (caught)");
+    Check(Near(QueueRate(thin, config), ItemRate(thin, config)) &&
+              Near(QueueRate(ItemAtRate(0.25, config), config), 0.25) && Near(QueueRate({}, config), StartRate(config)),
+          "queue rate: control: under one lot standing one counts; without the item's record the starting rate "
+          "(caught)");
 
     // The queue: levels 10, 12, 15 and 18 a unit, the four lots the snapshot only counts at 18
     AuctionIndex::CurrentOffers const five =
@@ -3640,7 +3620,7 @@ void CheckQueueRule()
     AskInput linen = Lot(20, 13);
     linen.typical.unitPrice = 20;
     linen.typical.sample = 5;
-    linen.kindRecord = KindAtRate(7.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, config);
     std::vector<AuctionIndex::OfferLine> lots;
     for (std::uint32_t id = 11; id < 17; ++id)
         lots.push_back(StandingLot(id, 20, 300));
@@ -3657,14 +3637,14 @@ void CheckQueueRule()
           "plenty: control: today's rule goes under the lowest on the same shelf (caught)");
     Check(Equal(Ask(linen, config), joined) && !Equal(Ask(linen, today), joined),
           "the selector: Ask under the queue rule is QueueAsk; control: today's differs (caught)");
-    linen.kindRecord = KindAtRate(6.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(6.0 / 24.0, config);
     AskResult const under = QueueAsk(linen, config);
     Check(
         under.kind == AskResult::Kind::List && under.state == ListingState::Plenty && under.ask == 280,
         "plenty: 6 sales in 24 h do not clear the six at 15: a copper under them (" + std::to_string(under.ask) + ")");
 
     // Relists: a step lower, then the vendor
-    linen.kindRecord = KindAtRate(7.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, config);
     linen.expiredSteps = 1;
     AskResult const relisted = QueueAsk(linen, config);
     linen.expiredSteps = config.RelistLimit + 1;
@@ -3719,7 +3699,7 @@ void CheckQueueRule()
         glut.push_back(StandingLot(id, 20, 280));
     AuctionIndex::CurrentOffers const flooded = ShelfOf(glut);
     linen.shelf = &flooded;
-    linen.kindRecord = KindAtRate(1.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(1.0 / 24.0, config);
     AskResult const held = QueueAsk(linen, config);
     for (AuctionIndex::OfferLine& line : glut)
         line.startBid = line.buyout = 400;
@@ -3737,7 +3717,7 @@ void CheckQueueRule()
     AskInput gear = Lot(1, 500);
     gear.typical.unitPrice = 1100;
     gear.typical.sample = 2;
-    gear.kindRecord = KindAtRate(0.01, config);
+    gear.itemRecord = ItemAtRate(0.01, config);
     AuctionIndex::CurrentOffers const rival = ShelfOf({StandingLot(70, 1, 1081)});
     gear.shelf = &rival;
     AskResult const slow = QueueAsk(gear, config);
@@ -3781,7 +3761,7 @@ void CheckQueueRule()
     AuctionConfig byClass = config;
     byClass.StateBy = AuctionStateBy::ItemClass;
     linen.shelf = &queue;
-    linen.kindRecord = KindAtRate(7.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, config);
     linen.itemClass = 4;
     AskResult const armour = QueueAsk(linen, byClass);
     linen.itemClass = 7;
@@ -4187,7 +4167,7 @@ void CheckSellerChances()
     AskInput linen = Lot(20, 5);
     linen.typical.unitPrice = 20;
     linen.typical.sample = 5;
-    linen.kindRecord = KindAtRate(7.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, config);
     std::vector<AuctionIndex::OfferLine> lots;
     for (std::uint32_t id = 1; id <= 7; ++id)
         lots.push_back(StandingLot(id, 20, id <= 3 ? 200 : id <= 6 ? 300 : 400));
@@ -4208,7 +4188,7 @@ void CheckSellerChances()
     double const joined = asking(undercut, linen, 380);
     double const waited = asking(undercut, linen, 400);
     AskInput slower = linen;
-    slower.kindRecord = KindAtRate(5.0 / 24.0, config);
+    slower.itemRecord = ItemAtRate(5.0 / 24.0, config);
     double const cutSlower = asking(undercut, slower, 180);
     Check(cut > 0.0 && joined > 0.0 && waited > 0.0 && Near(cut + joined + waited, 1.0) && cutSlower > cut,
           "undercut: under the lowest (180), the tendency (380) or the belief (400): " + Percent(cut) + ", " +
@@ -4227,7 +4207,7 @@ void CheckSellerChances()
     AskInput piece = Lot(1, 50);
     piece.typical.unitPrice = 2000;
     piece.typical.sample = 5;
-    piece.kindRecord = KindAtRate(7.0 / 24.0, config);
+    piece.itemRecord = ItemAtRate(7.0 / 24.0, config);
     std::vector<AuctionIndex::OfferLine> pieces;
     for (std::uint32_t id = 1; id <= 7; ++id)
         pieces.push_back(StandingLot(id, 1, id <= 6 ? 1234 : 1500));
@@ -4312,7 +4292,7 @@ void CheckSellerChances()
           "speculation: the more money sense, the more list a rising good above the lowest, by the rise (" +
               std::to_string(raised) + "; " + Percent(shrewd) + ", " + Percent(canny) + ", none at neutral)");
     AskInput slow = rising;
-    slow.kindRecord = KindAtRate(0.5 / 24.0, config);
+    slow.itemRecord = ItemAtRate(0.5 / 24.0, config);
     Check(speculating(rising, 0.8, 100) == 0.0 && speculating(rising, 0.8, 103) == 0.0 &&
               ViewQueue(slow, config).state == ListingState::Slow && speculating(slow, 0.8, 120) == 0.0,
           "speculation: control: no rise, a rise under the notice or a slow good, none (caught)");
@@ -4388,7 +4368,7 @@ void CheckSellerTerms()
     AskInput linen = Lot(20, 5);
     linen.typical.unitPrice = 20;
     linen.typical.sample = 5;
-    linen.kindRecord = KindAtRate(7.0 / 24.0, config);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, config);
     std::vector<AuctionIndex::OfferLine> lots;
     for (std::uint32_t id = 1; id <= 7; ++id)
         lots.push_back(StandingLot(id, 20, id <= 3 ? 200 : id <= 6 ? 300 : 400));
@@ -4398,9 +4378,9 @@ void CheckSellerTerms()
     AskInput bare = linen;
     bare.shelf = &empty;
     AskInput fewer = linen;
-    fewer.kindRecord = KindAtRate(2.0 / 24.0, config);
+    fewer.itemRecord = ItemAtRate(2.0 / 24.0, config);
     AskInput rare = linen;
-    rare.kindRecord = KindAtRate(0.5 / 24.0, config);
+    rare.itemRecord = ItemAtRate(0.5 / 24.0, config);
     AskResult const rule = QueueAsk(linen, config);
     AskResult const top = QueueAsk(bare, config);
     AskResult const slow = QueueAsk(rare, config);
@@ -4549,7 +4529,7 @@ void CheckDrawnNotRaised()
     piece.itemClass = ITEM_CLASS_ARMOR;
     piece.typical.unitPrice = 6000;
     piece.typical.sample = 5;
-    piece.kindRecord = KindAtRate(0.02, config);
+    piece.itemRecord = ItemAtRate(0.02, config);
     std::vector<AuctionIndex::OfferLine> lots;
     for (std::uint32_t id = 1; id <= 5; ++id)
         lots.push_back(StandingLot(id, 1, 5000));
@@ -4630,7 +4610,7 @@ void SearchSellerFloor()
             }
             else
                 in.reference = typical;
-            in.kindRecord = KindAtRate(dice.Real(0.005, 2.0), config);
+            in.itemRecord = ItemAtRate(dice.Real(0.005, 2.0), config);
             if (dice.Pick(30))
                 in.keepWorth = dice.Range(0, typical * in.count);
             in.expiredSteps = dice.Range(0, config.RelistLimit + 1);
@@ -4791,8 +4771,7 @@ void CheckUnsoldSteps()
     AskInput lot = Lot(1, 100, clock);
     lot.typical.unitPrice = 2000;
     lot.typical.sample = 3;
-    lot.kindRecord = KindAtRate(0.5, live);
-    lot.itemRecord = lot.kindRecord;
+    lot.itemRecord = ItemAtRate(0.5, live);
     AuctionIndex::CurrentOffers const empty;
     std::uint64_t checked = 0;
     std::uint64_t wrong = 0;
@@ -5043,7 +5022,6 @@ AskInput SeamLot()
     lot.typical.unitPrice = 37;
     lot.typical.sample = 5;
     lot.itemRecord = {25.6, 147.4};
-    lot.kindRecord = lot.itemRecord;
     lot.beliefFactor = 0.957;
     return lot;
 }
@@ -5122,7 +5100,7 @@ void CheckStockSeam()
                 in.madeForSale = dice.Pick(50);
                 in.keepWorth = in.madeForSale ? MadeKeepWorth(in.costToMake / 2, in.count) : 0;
             }
-            in.kindRecord = KindAtRate(dice.Real(0.005, 2.0), search);
+            in.itemRecord = ItemAtRate(dice.Real(0.005, 2.0), search);
             in.expiredSteps = dice.Range(0, search.RelistLimit + 1);
             in.beliefFactor = dice.Real(0.5, 1.5);
             Seller seller;
@@ -5190,7 +5168,6 @@ void ProbeUnsoldStock()
                     in.reference = price;
                     in.typical = AuctionRules::ExpectedOf(seller.drawId, evidence, live);
                     in.itemRecord = evidence.item;
-                    in.kindRecord = evidence.kind;
                     in.beliefFactor = AuctionRules::SellerDraw(seller.drawId, seller.greed, NOW, ITEM, in, live);
                     bool const state = StockWorth(in, live) > in.vendorPayout;
                     bool const drawn = StockWorthWithin(in, AuctionRules::SellerOf(seller, evidence, ITEM, NOW), 0,
@@ -5263,7 +5240,7 @@ void CheckMadeLot()
     config.ListingRule = AuctionListingRule::Queue;
     AuctionIndex::CurrentOffers const empty;
     AskInput probe = Lot(1, 30);
-    probe.kindRecord = KindAtRate(0.05, config);
+    probe.itemRecord = ItemAtRate(0.05, config);
     probe.shelf = &empty;
     probe.reference = 1;
     std::uint64_t const floor = QueueAsk(probe, config).floor;
@@ -5286,7 +5263,7 @@ void CheckMadeLot()
     AuctionImperfection markUp;
     markUp.MarkUp = true;
     AskInput skill = Lot(1, 10);
-    skill.kindRecord = KindAtRate(1.0, config);
+    skill.itemRecord = ItemAtRate(1.0, config);
     AskInput sale = skill;
     AsMade(skill, MATERIALS, false, 11, 3004, markUp);
     AsMade(sale, MATERIALS, true, 11, 3004, markUp);
@@ -5720,7 +5697,7 @@ void CheckLiveSeller()
     AskInput linen = Lot(20, 5);
     linen.typical.unitPrice = 20;
     linen.typical.sample = 5;
-    linen.kindRecord = KindAtRate(7.0 / 24.0, live);
+    linen.itemRecord = ItemAtRate(7.0 / 24.0, live);
     std::vector<AuctionIndex::OfferLine> lots;
     for (std::uint32_t id = 1; id <= 7; ++id)
         lots.push_back(StandingLot(id, 20, id <= 3 ? 200 : id <= 6 ? 300 : 400));
@@ -5785,8 +5762,8 @@ void CheckLiveSeller()
     off.Imperfect.NominalStart = false;
     double const hours = RunningHours(clock, nominal, 24);
     Check(NominalEvenHours(24, 1.0 / 6.0) == 4 && nominal.ChanceEvenHours == 4 && Near(hours, 4.0) &&
-              Near(SaleChance({}, {}, hours, nominal), 0.5) && AtClock(off, clock).ChanceEvenHours == 24 &&
-              !Near(SaleChance({}, {}, hours, AtClock(off, clock)), 0.5) &&
+              Near(SaleChance({}, hours, nominal), 0.5) && AtClock(off, clock).ChanceEvenHours == 24 &&
+              !Near(SaleChance({}, hours, AtClock(off, clock)), 0.5) &&
               AtClock(live, FACTION_FEES).ChanceEvenHours == 24,
           "nominal start: at rate 1/6 a 24 h listing runs 4 h and sells at even odds with no record; control: off, or "
           "at rate 1, the even odds stay at 24 h");
