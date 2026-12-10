@@ -23,6 +23,8 @@
 #include "AssemblyRules.h"
 #include "AuctionBuyList.h"
 #include "ErrandRules.h"
+#include "FarTaste.h"
+#include "GatherMemoryState.h"
 #include "ItemWorthRules.h"
 #include "QuestOrderTypes.h"
 #include "QuestPlanTypes.h"
@@ -671,6 +673,8 @@ struct Option : Goal
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
 // Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
 constexpr char const* ROUTE_FAR_REASON = "route_far";
+// LT1a: a grind or a kill circuit a bot in its first zone is not offered (FarTaste::InFirstZone)
+constexpr char const* FIRST_ZONE_REASON = "first_zone";
 
 // <kind>:<target>, the target with its type where the kind does not say it (money:spot_7, move_zone:camp_21)
 inline std::string ChoiceWord(Goal const& option)
@@ -788,14 +792,15 @@ inline char const* RouteWord(RoutePlan const& route)
 }
 
 // Questing-3 QT3a, QT5a (QT.46 b): the far route a plan picks, by its move's worth per minute times the explorer's
-// factor; null: none is worth anything
-inline RoutePlan const* BestFarRoute(RoutePlan const& route)
+// factor; null: none is worth anything. LT1a: only a move to a zone the bot of this race and level may move to
+// (FarTaste::FarDestination)
+inline RoutePlan const* BestFarRoute(RoutePlan const& route, std::uint8_t race, std::uint32_t level)
 {
     auto const pick = [](RoutePlan const& candidate) { return candidate.move.perMinute * candidate.move.explorer; };
     RoutePlan const* best = nullptr;
     for (RoutePlan const& candidate : route.farRoutes)
         if (!candidate.orders.empty() && candidate.orders.front().node && candidate.move.perMinute > 0.0f &&
-            (!best || pick(candidate) > pick(*best)))
+            FarTaste::FarDestination(candidate.move.zone, race, level) && (!best || pick(candidate) > pick(*best)))
             best = &candidate;
     return best;
 }
@@ -850,6 +855,10 @@ inline Model Prepare(Snapshot const& bot, Situation const& situation)
     Model model;
     model.weights = FromTraits(bot);
     model.need = NeedFor(bot, model.weights, situation.reserveCopper);
+    // LT1a (the user's rule): in its first zone the quests pay what a bot needs, so it is never short of its reserve
+    // and a copper weighs at most what it weighs at the reserve: no money goal (MoneyOr), no broke bot's weight
+    if (FarTaste::InFirstZone(bot.level))
+        model.need = NeedAt(model.need, std::max<std::uint64_t>(bot.money, model.need.reserve));
     model.band = WorldTravel::LevelBand(bot.level);
     model.cautionWeight = CautionWeight(model.weights);
     if (std::isfinite(bot.runSpeed) && bot.runSpeed > 0.0f)
@@ -1139,7 +1148,7 @@ private:
     // explorer's factor; the option's worth leaves that factor out
     void AddFarRoute(RoutePlan const& route)
     {
-        RoutePlan const* best = BestFarRoute(route);
+        RoutePlan const* best = BestFarRoute(route, _bot.race, _bot.level);
         if (!best)
             return;
         QuestOrder const& first = best->orders.front();
@@ -1155,10 +1164,26 @@ private:
         Add(std::move(option), RiskInput{});
     }
 
+    // A route option (AddRoute: the near one or the far one) stands
+    bool HasRouteOption() const
+    {
+        return std::any_of(_options.begin(), _options.end(), [](Option const& option)
+                           { return option.kind == GoalKind::Quest && option.targetType == TargetType::Route; });
+    }
+
+    // A gather option whose takes are kills (WR20b): a circuit of creature stops, with or without a skin
+    static bool Fights(GatherNode const& node)
+    {
+        return node.fightMinutes > 0.0f || !node.skill ||
+               std::any_of(node.stops.begin(), node.stops.end(), Gather::IsCreatureStop);
+    }
+
     void AddSpots()
     {
         std::uint32_t const grey = GreyLevel(_bot.level);
         float const session = GRIND_MINUTES * Factor(W().drive, DRIVE_SESSION_SPAN);
+        // LT1a: in its first zone a bot with a quest route takes it; a grind is its way on only without one
+        bool const questFirst = FarTaste::InFirstZone(_bot.level) && HasRouteOption();
         for (GrindSpot const& spot : _situation.spots)
         {
             bool const greyMobs = spot.maxLevel <= grey;
@@ -1166,6 +1191,12 @@ private:
             Option option;
             option.kind = GoalKind::Grind;
             option.target = spot.id;
+            if (questFirst)
+            {
+                ++_ranked.considered;
+                Drop(option, FIRST_ZONE_REASON);
+                continue;
+            }
             option.place = spot.place;
             option.minutes = spot.travelMinutes + session;
             option.xp = greyMobs ? 0.0f : kills * spot.xpPerKill;
@@ -1203,6 +1234,13 @@ private:
             option.target = node.id;
             option.place = node.place;
             option.minutes = node.walkMinutes + node.gatherMinutes;
+            // LT1a (the user's rule): in its first zone a bot farms no kills; a node of a learned skill stays
+            if (FarTaste::InFirstZone(_bot.level) && Fights(node))
+            {
+                ++_ranked.considered;
+                Drop(option, FIRST_ZONE_REASON);
+                continue;
+            }
             // A circuit of kills without a skin asks no skill (skill 0)
             Skill const* skill = node.skill ? FindSkill(node.skill) : nullptr;
             if (node.skill && (!skill || skill->value < node.required))
@@ -1614,7 +1652,7 @@ private:
             QuestOrder const& first = route->orders.front();
             return Place{first.mapId, first.x, first.y, first.node ? first.z : 0.0f};
         }
-        RoutePlan const* away = BestFarRoute(*route);
+        RoutePlan const* away = BestFarRoute(*route, _bot.race, _bot.level);
         if (!away)
             return std::nullopt;
         QuestOrder const& stop = away->orders.front();
