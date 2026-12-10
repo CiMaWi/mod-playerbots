@@ -41,21 +41,6 @@ bool UnstealthAction::Execute(Event /*event*/)
         return false;
 
     botAI->RemoveAura("stealth");
-    // botAI->ChangeStrategy("+combat,-stealthed", BOT_STATE_COMBAT);
-
-    return true;
-}
-
-bool CheckStealthAction::Execute(Event /*event*/)
-{
-    if (botAI->HasAura("stealth", bot))
-    {
-        botAI->ChangeStrategy("-combat,+stealthed", BOT_STATE_COMBAT);
-    }
-    else
-    {
-        botAI->ChangeStrategy("+combat,-stealthed", BOT_STATE_COMBAT);
-    }
 
     return true;
 }

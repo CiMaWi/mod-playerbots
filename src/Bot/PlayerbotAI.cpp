@@ -4274,7 +4274,7 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (pet && pet->HasSpell(spellId))
     {
         // List of spell IDs for which we do NOT want to toggle auto-cast or send message
-        // We are excluding Spell Lock and Devour Magic because they are casted in the GenericWarlockStrategy
+        // We are excluding Spell Lock and Devour Magic because they are cast from the warlock's combat table
         // Without this exclusion, the skill would be togged for auto-cast and the player would
         // be spammed with messages about enabling/disabling auto-cast
         switch (spellId)

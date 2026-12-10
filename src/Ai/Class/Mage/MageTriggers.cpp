@@ -74,24 +74,6 @@ bool MoltenArmorTrigger::IsActive()
            !botAI->HasAura("mage armor", target);
 }
 
-bool FrostNovaOnTargetTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    return botAI->HasAura(spell, target);
-}
-
-bool FrostbiteOnTargetTrigger::IsActive()
-{
-    Unit* target = GetTarget();
-    if (!target || !target->IsAlive() || !target->IsInWorld())
-        return false;
-
-    return botAI->HasAura(spell, target);
-}
-
 bool NoFocusMagicTrigger::IsActive()
 {
     constexpr uint32 SPELL_FOCUS_MAGIC = 54646;

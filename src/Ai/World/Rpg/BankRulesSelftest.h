@@ -2259,6 +2259,42 @@ inline void CheckForAuction(Checker& checker)
                       " fetches (at most the gain over the drop a hold takes, 9 / 4), then the lot stays carried and "
                       "the next hold ends its keep");
 }
+
+// AH11f: sale stock a holder keeps in its bank (KeepItemIn::holderKeeps) is not fetched for an auction stop and no trip
+// counts its gain, and a carried stack of it is deposited even before an auction stop; controls: without the keep the
+// banked stack is fetched for_auction and the carried one stays in the bags
+inline void CheckHolderKeeps(Checker& checker)
+{
+    CaseMarket market;
+    market.worthEach = LINEN_PAYOUT + 9;
+    KeepItemIn held = SaleLot(1, LINEN, STACK_20, STACK_20, LINEN_PAYOUT);
+    held.holderKeeps = true;
+    BankIn banked = MakeIn(20, {}, {held}, 10, 10);
+    banked.bot.auctionNext = true;
+    BankPlan const kept = PlanBankVisit(ReadLots(banked, market));
+    checker.Show("AH11f: 20 banked linen a holder keeps, an auction stop after the bank stop", kept);
+    checker.Check(kept.steps.empty() && GuidIs(kept, 1, BankChoice::Leave, BankReason::KeptStock) &&
+                      BankedStockGain(ReadLots(banked, market)) == 0,
+                  "AH11f: banked stock a holder keeps waits in the bank before an auction stop, and no trip counts its "
+                  "gain");
+    BankIn fetched = banked;
+    fetched.bank[0].item.holderKeeps = false;
+    checker.Check(GuidIs(PlanBankVisit(ReadLots(fetched, market)), 1, BankChoice::Withdraw, BankReason::ForAuction) &&
+                      BankedStockGain(ReadLots(fetched, market)) == STACK_20 * 9,
+                  "AH11f: control: without the keep it is fetched for_auction and its gain counts");
+
+    BankIn carried = MakeIn(20, {held}, {}, 10, 10);
+    carried.bot.auctionNext = true;
+    BankPlan const deposited = PlanBankVisit(ReadLots(carried, market));
+    BankIn listed = carried;
+    listed.bags[0].item.holderKeeps = false;
+    BankPlan const stays = PlanBankVisit(ReadLots(listed, market));
+    checker.Check(Moves(deposited, {{BankChoice::Deposit, LINEN}}) &&
+                      GuidIs(deposited, 1, BankChoice::Deposit, BankReason::KeptStock) && stays.steps.empty() &&
+                      GuidIs(stays, 1, BankChoice::Keep, BankReason::ForAuction),
+                  "AH11f: a carried stack a holder keeps is deposited before an auction stop; control: without the "
+                  "keep it stays for_auction");
+}
 // AH24 (AH.29): a stack is a stock candidate as the reader decides it (AuctionRules::MayBeStock). A white weapon and a
 // white armour piece are none: a vendor stop sells the bags' one, none is kept for auction, and a banked one is not
 // fetched for an auction stop but released. A white trade good, bag, shirt and tabard and a green weapon are stock
@@ -2348,6 +2384,7 @@ inline BankSelftestDetail::Result RunBankRulesSelftest(std::vector<std::string>&
     CheckMaterialKeepAcrossRecompute(checker);
     CheckMargin(checker);
     CheckForAuction(checker);
+    CheckHolderKeeps(checker);
     CheckWhiteGear(checker);
     lines.push_back("BANK selftest: " + std::to_string(result.checks) + " checks, " + std::to_string(result.failed) +
                     " failed" + (result.failed ? "" : " (PASS)"));

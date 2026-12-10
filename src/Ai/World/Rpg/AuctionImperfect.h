@@ -25,11 +25,12 @@
 // choice, by bot alone a habit
 namespace AuctionRules
 {
-constexpr double ESTIMATE_NARROW = 0.05;     // [E] the error's size on an item that sells often
-constexpr double ESTIMATE_WIDE = 0.30;       // [E] the error's size on an item the house never saw sell
-constexpr double ESTIMATE_HALF_SALES = 4.0;  // [E] recent lots sold at which the size lies halfway between
+constexpr double ESTIMATE_NARROW = 0.05;  // [E] the error's size on an item that sells often
+constexpr double ESTIMATE_WIDE = 0.30;    // [E] the error's size on an item the house never saw sell
 constexpr std::int64_t ESTIMATE_PERIOD_SECONDS = 3 * 24 * 3600;  // [E] how long an error stays: a few game days
 constexpr double ESTIMATE_VISIT_SHARE = 0.1;                     // [E] the visit's part of the error
+constexpr double MADE_UP_LEAST = 0.5;  // [E] the least factor of a made-up price on the reference value
+constexpr double MADE_UP_MOST = 2.0;   // [E] the most
 
 constexpr std::uint64_t SALT_ESTIMATE = 0xA5E7000000000000ull;
 constexpr std::uint64_t SALT_ESTIMATE_PHASE = 0x3C91000000000000ull;
@@ -38,8 +39,7 @@ constexpr std::uint64_t SALT_MEMORY_WEIGHT = 0x7D2B000000000000ull;
 // The error's size from the item's record: narrow where many lots sold lately, wide where few did
 inline double EstimateSize(AuctionIndex::Record const& item)
 {
-    double const sales = std::max(item.sales, 0.0);
-    return ESTIMATE_NARROW + (ESTIMATE_WIDE - ESTIMATE_NARROW) * ESTIMATE_HALF_SALES / (ESTIMATE_HALF_SALES + sales);
+    return ESTIMATE_NARROW + (ESTIMATE_WIDE - ESTIMATE_NARROW) * UnprovenShare(item);
 }
 
 // The estimate's period for a bot and an item; each pair's periods start at an offset of their own, so a bot's
@@ -57,17 +57,31 @@ inline double EstimateUnit(std::uint64_t bot, std::uint32_t item, std::int64_t n
     return DrawUnit(bot, SALT_ESTIMATE ^ (EstimatePeriod(bot, item, now) << 32) ^ item);
 }
 
-// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer), in place of BeliefFactor's draw
-// (R11: on the belief, never on a floor): 1 + the record's size x the lasting error, a small part of it the visit's,
-// and the greed trait's part as in BeliefFactor. Neutral in the mean over bots
-inline double EstimateFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit,
-                             AuctionIndex::Record const& record, double greed, DrawSide side)
+// A bot's draw on an item in [-1, 1]: the lasting error, a small part of it the visit's, and the greed trait's part
+// as in BeliefFactor
+inline double EstimateDraw(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit, double greed,
+                           DrawSide side)
 {
     double const error =
         (1.0 - ESTIMATE_VISIT_SHARE) * EstimateUnit(bot, item, now) + ESTIMATE_VISIT_SHARE * DrawUnit(bot, visit);
     double const trait = std::clamp(greed, -1.0, 1.0) * (side == DrawSide::Seller ? 1.0 : -1.0);
-    double const draw = (1.0 - DRAW_TRAIT_SHARE) * error + DRAW_TRAIT_SHARE * trait;
-    return std::max(0.0, 1.0 + EstimateSize(record) * draw);
+    return (1.0 - DRAW_TRAIT_SHARE) * error + DRAW_TRAIT_SHARE * trait;
+}
+
+// The estimate's factor on a bot's expected price (a seller) or its worth (a buyer), in place of BeliefFactor's draw
+// (R11: on the belief, never on a floor): 1 + the record's size x the draw. Neutral in the mean over bots
+inline double EstimateFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit,
+                             AuctionIndex::Record const& record, double greed, DrawSide side)
+{
+    return std::max(0.0, 1.0 + EstimateSize(record) * EstimateDraw(bot, item, now, visit, greed, side));
+}
+
+// The factor of a seller's made-up price (AH14b), for an item with neither a sale nor a standing price: the same draw,
+// even in the logarithm between MADE_UP_LEAST and MADE_UP_MOST, so the median at the reference value
+inline double MadeUpFactor(std::uint64_t bot, std::uint32_t item, std::int64_t now, std::uint64_t visit, double greed)
+{
+    double const draw = EstimateDraw(bot, item, now, visit, greed, DrawSide::Seller);
+    return std::sqrt(MADE_UP_LEAST * MADE_UP_MOST) * std::pow(MADE_UP_MOST / MADE_UP_LEAST, draw / 2.0);
 }
 
 // A bot's habit: the weight it gives the short memory over the long one, in [0, 1]
@@ -430,7 +444,7 @@ inline AskResult DrawnTerms(AskInput const& in, Seller const& seller, AuctionCon
 inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConfig const& config)
 {
     AuctionImperfection const& on = config.Imperfect;
-    if (config.ListingRule != AuctionListingRule::Queue || !in.shelf || !SellerChances(on))
+    if (!in.shelf || !SellerChances(on))
         return Ask(in, config);
     QueueView view = ViewQueue(in, config);
     std::uint32_t const stateHours = view.hours;
@@ -443,7 +457,7 @@ inline AskResult SellerAsk(AskInput const& in, Seller const& seller, AuctionConf
         result = DrawnTerms(in, seller, config, view);
     }
     if (!AtOrOverFloor(result))
-        result = QueueAsk(in, config);
+        result = Ask(in, config);
     result.belief = view.belief;
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
     std::uint64_t const buyout = std::max<std::uint64_t>(result.ask, 1);
@@ -586,7 +600,7 @@ inline std::uint32_t StockWorthWithin(AskInput const& in, Seller const& seller, 
 {
     if (steps > config.RelistLimit)
         return 0;
-    if (config.ListingRule != AuctionListingRule::Queue || !SellerChances(config.Imperfect))
+    if (!SellerChances(config.Imperfect))
         return StockWorth(in, config);
     AskInput away = in;
     away.shelf = nullptr;
@@ -638,14 +652,52 @@ inline double BankSellChance(double toMemory, std::size_t banked)
 }
 
 // A holder's draws per lot of a visit (the glue's listing key names the lot): keep it in the bank, take it out
+inline double KeepDraw(Seller const& seller) { return DrawShare(seller.bot, SALT_BANK_KEEP ^ seller.listing); }
+
+inline double SellDraw(Seller const& seller) { return DrawShare(seller.bot, SALT_BANK_SELL ^ seller.listing); }
+
 inline bool KeepsInBank(Seller const& seller, std::size_t banked)
 {
-    return DrawShare(seller.bot, SALT_BANK_KEEP ^ seller.listing) < KeepChance(PriceToMemory(seller), banked);
+    return KeepDraw(seller) < KeepChance(PriceToMemory(seller), banked);
 }
 
 inline bool SellsFromBank(Seller const& seller, std::size_t banked)
 {
-    return DrawShare(seller.bot, SALT_BANK_SELL ^ seller.listing) < BankSellChance(PriceToMemory(seller), banked);
+    return SellDraw(seller) < BankSellChance(PriceToMemory(seller), banked);
+}
+
+// The glue the server and the market simulation share (AH11f, R4); `holds` is Holder's answer (a test may force it)
+// and `banked` the holder's stock lots in its bank. The unsold reaction's room (ChooseUnsold): the free share with the
+// lot in it, none for a bot that holds no stock or a full bank
+inline double UnsoldRoom(bool holds, std::size_t banked, bool bankFull)
+{
+    return holds && !bankFull ? 1.0 - BankFill(banked + 1) : 0.0;
+}
+
+// The bank has room for a stock lot: a stock lot never takes the bank's last free slot (the server's bankFull)
+inline bool BankHasRoom(std::size_t freeSlots) { return freeSlots > 1; }
+
+// A holder banks a lot it carries instead of listing it
+inline bool BanksCarried(bool holds, Seller const& seller, std::size_t banked)
+{
+    return holds && KeepsInBank(seller, banked);
+}
+
+// A holder leaves a banked lot in the bank instead of taking it out to list
+inline bool KeepsBanked(bool holds, Seller const& seller, std::size_t banked)
+{
+    return holds && !SellsFromBank(seller, banked);
+}
+
+// The server's listing key for a holder's draws on a stack (the simulation's names the lot's place in the visit): its
+// item guid and the period, so a trip's bank stop and auction stop draw alike and a later period anew
+constexpr std::int64_t HOLD_PERIOD = 3 * 3600;  // [E] seconds of game time
+
+inline std::int64_t HoldPeriod(std::int64_t now) { return std::max<std::int64_t>(now, 0) / HOLD_PERIOD; }
+
+inline std::uint64_t HoldKey(std::uint64_t itemGuid, std::int64_t now)
+{
+    return (static_cast<std::uint64_t>(HoldPeriod(now)) << 32) ^ itemGuid;
 }
 
 // A bot's habit (AH.32, idea 9): the units of its lots of a good, a share of the units the good comes by in, at least
@@ -682,6 +734,23 @@ inline std::uint64_t MadeKeepWorth(std::uint64_t materials, std::uint32_t units)
     return worth >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(worth);
 }
 
+// A made lot's ask (AH.17, AH.32), one shape for the server's listing, the simulation's and a path's first lot (R4):
+// `materials` per unit (0: not made). Made for sale, the mark-up raises it to the least price and the lot is worth its
+// materials to the crafter; made for skill or use, the cost is a belief only and steps down past it
+inline void AsMade(AskInput& in, std::uint64_t materials, bool forSale, std::uint64_t bot, std::uint32_t item,
+                   AuctionImperfection const& on)
+{
+    if (!materials)
+        return;
+    in.costToMake = materials;
+    in.madeForSale = forSale;
+    if (forSale && on.MarkUp)
+    {
+        in.costToMake = MarkedUpCost(materials, bot, item);
+        in.keepWorth = MadeKeepWorth(materials, in.count);
+    }
+}
+
 // ---- the buyer and the bidders (AH29, AH29b, AH.32, AH.34) ----
 constexpr double WORTH_BIDDER_SHARE = 1.0 / 3.0;  // [E] the bots that bid their worth at once, at neutral patience
 
@@ -689,11 +758,12 @@ constexpr std::uint64_t SALT_BIDDER = 0x2C7F000000000000ull;
 constexpr std::uint64_t SALT_DEMAND = 0x93D1000000000000ull;
 
 // Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
-// ceiling (AH.5), where the item's reference value lies under the line's ceiling, both as the bot estimates them
-// (factor: the draw its worth carries, DrawnLine)
+// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35), where the item's
+// reference value lies under the line's ceiling, both as the bot estimates them (factor: the draw its worth carries,
+// DrawnLine)
 inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
-    return line.owner != LineOwner::Bag && reference &&
+    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && reference &&
            static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
@@ -778,6 +848,105 @@ inline BuyLine BidderLineAfterBids(BuyLine line, AuctionIndex::CurrentOffers con
 {
     config.BidByWorth = config.BidByWorth || config.Imperfect.Bidders;
     return LineAfterBids(line, offers, bidder, config);
+}
+
+// The buyer of a line at a visit, the server's and the simulation's: the queue rule's, then with the bidders its kind's
+inline BuyInput VisitBuyer(BuyInput buyer, BidderKind kind, LineOwner owner, Fees const& fees,
+                           AuctionConfig const& config)
+{
+    buyer = RuleBuyer(buyer, owner, fees, config);
+    return config.Imperfect.Bidders ? BidderBuyer(buyer, kind, owner, fees, config) : buyer;
+}
+
+// ---- the flipper (AH.7, AH.26, AH.35; AH22) ----
+constexpr double RESALE_MARGIN = 0.1;     // [E] of the expected price: what a resale leaves beyond the cut and deposit
+constexpr double FLIPPER_JITTER = 0.01;   // under one step of a trait (TraitRules::Unit): it orders equal greed only
+constexpr double FLIPPER_SCORE = 1.0034;  // [E] 1 in 100 rolled bots (auction-rules-selftest CheckFlipperRules)
+
+constexpr std::uint64_t SALT_FLIPPER = 0x5E61000000000000ull;
+constexpr std::uint64_t SALT_RESALE_KINDS = 0xA9C4000000000000ull;
+
+// Whether a bot is a flipper, a habit (AH.7: the greediest 1 in 100 bots): its greed with a jitter that orders the
+// bots of equal greed, as many sit at the trait's bound
+inline bool IsFlipper(std::uint64_t bot, double greed)
+{
+    return greed + FLIPPER_JITTER * DrawShare(bot, SALT_FLIPPER) >= FLIPPER_SCORE;
+}
+
+// A kind of commodity a flipper may know: the core's item class and subclass
+struct ResaleKind
+{
+    std::uint32_t itemClass{0};
+    std::uint32_t subClass{0};
+
+    bool operator==(ResaleKind const&) const = default;
+};
+
+constexpr std::uint32_t ITEM_CLASS_CONSUMABLE = 0;  // the core's ItemClass
+constexpr std::uint32_t ITEM_CLASS_TRADE_GOODS = 7;
+
+// [E] The commodities: trade goods' cloth, leather, metal and stone, meat, herb, elemental and enchanting; potion,
+// elixir and flask
+constexpr std::array<ResaleKind, 10> RESALE_KINDS = {{{ITEM_CLASS_TRADE_GOODS, 5},
+                                                      {ITEM_CLASS_TRADE_GOODS, 6},
+                                                      {ITEM_CLASS_TRADE_GOODS, 7},
+                                                      {ITEM_CLASS_TRADE_GOODS, 8},
+                                                      {ITEM_CLASS_TRADE_GOODS, 9},
+                                                      {ITEM_CLASS_TRADE_GOODS, 10},
+                                                      {ITEM_CLASS_TRADE_GOODS, 12},
+                                                      {ITEM_CLASS_CONSUMABLE, 1},
+                                                      {ITEM_CLASS_CONSUMABLE, 2},
+                                                      {ITEM_CLASS_CONSUMABLE, 3}}};
+constexpr std::size_t RESALE_KINDS_KNOWN = 3;  // [E] a flipper knows a few kinds, not the whole house (AH.26)
+
+using ResaleKindSet = std::array<ResaleKind, RESALE_KINDS_KNOWN>;
+
+// The kinds a flipper knows, a habit: RESALE_KINDS_KNOWN of RESALE_KINDS drawn by bot, no two the same
+inline ResaleKindSet ResaleKinds(std::uint64_t bot)
+{
+    std::array<ResaleKind, RESALE_KINDS.size()> pool = RESALE_KINDS;
+    ResaleKindSet known{};
+    for (std::size_t at = 0; at < known.size(); ++at)
+    {
+        std::size_t const left = pool.size() - at;
+        auto const pick = static_cast<std::size_t>(DrawShare(bot, SALT_RESALE_KINDS ^ at) * static_cast<double>(left));
+        std::swap(pool[at], pool[at + std::min(pick, left - 1)]);
+        known[at] = pool[at];
+    }
+    return known;
+}
+
+// An item as the flipper's view reads it: its template and where its typical price comes from
+struct ResaleItem
+{
+    std::uint32_t itemClass{0};
+    std::uint32_t subClass{0};
+    std::uint32_t quality{0};
+    std::uint32_t inventoryType{0};
+    std::uint32_t sellPrice{0};
+    std::uint32_t bonding{0};
+    AuctionIndex::PriceBasis basis{AuctionIndex::PriceBasis::None};
+};
+
+// What a flipper looks at in the house: an item of a kind it knows that may be stock, whose typical price comes from
+// sales (a standing price can be one seller's ask) and that it has no line of its own for this visit; the ordered
+// visit's item whatever its kind
+inline bool InResaleView(ResaleKindSet const& kinds, ResaleItem const& item, bool ownLine, bool ordered)
+{
+    if (ownLine || item.basis != AuctionIndex::PriceBasis::Sales ||
+        !MayBeStock(item.itemClass, item.quality, item.inventoryType, item.sellPrice, item.bonding))
+        return false;
+    return ordered || std::find(kinds.begin(), kinds.end(), ResaleKind{item.itemClass, item.subClass}) != kinds.end();
+}
+
+// A flipper's line for a lot (AH.26, AH.35): its units at the typical unit price less the cut, the deposit of a day's
+// listing and the margin (ResaleCeiling); no typical price, no ceiling. Built at the visit, never away (R1)
+inline BuyLine ResaleLine(BuyLine line, std::uint64_t typicalUnit, std::uint32_t sellPrice, Fees const& fees)
+{
+    std::uint32_t const units = Units(line.units);
+    line.owner = LineOwner::Resale;
+    line.ceiling = ResaleCeiling(fees, typicalUnit * units, units, sellPrice, LISTING_HOURS[1], RESALE_MARGIN);
+    return line;
 }
 }  // namespace AuctionRules
 

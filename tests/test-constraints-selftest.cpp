@@ -386,6 +386,27 @@ bool RowWorks(Row const& row)
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
                AuctionStopsOffered(0) && AuctionStopsOffered(STATES & ~NOAUCTION) && AuctionStopsOffered(HOLD) &&
                (NOAUCTION & HOLD) == 0 && !EndsStatus(0, NOAUCTION);
+    // Only holder makes the bot a holder of auction stock; nothing on the bot changes, the hold never sets it, it ends
+    // no status
+    if (name == "holder")
+        return untouched && HolderForced(HOLDER) && HolderForced(HOLD | HOLDER) && !HolderForced(0) &&
+               !HolderForced(STATES & ~HOLDER) && !HolderForced(HOLD) && (HOLDER & HOLD) == 0 && !EndsStatus(0, HOLDER);
+    // Only bidleast, bidworth and bidend force a kind of bidder, each its own; nothing on the bot changes, the hold
+    // never sets them, they end no status
+    Set const bidders = BIDLEAST | BIDWORTH | BIDEND;
+    if (name == "bidleast" || name == "bidworth" || name == "bidend")
+    {
+        int const kind = row.bit == BIDLEAST ? 0 : row.bit == BIDWORTH ? 1 : 2;
+        return untouched && BidderForced(row.bit) == kind && BidderForced(HOLD | row.bit) == kind &&
+               BidderForced(0) == BIDDER_NONE && BidderForced(STATES & ~bidders) == BIDDER_NONE &&
+               BidderForced(HOLD) == BIDDER_NONE && (row.bit & HOLD) == 0 && !FlipperForced(row.bit) &&
+               !EndsStatus(0, row.bit);
+    }
+    // Only flipper makes the bot a flipper; nothing on the bot changes, the hold never sets it, it ends no status
+    if (name == "flipper")
+        return untouched && FlipperForced(FLIPPER) && FlipperForced(HOLD | FLIPPER) && !FlipperForced(0) &&
+               !FlipperForced(STATES & ~FLIPPER) && !FlipperForced(HOLD) && (FLIPPER & HOLD) == 0 &&
+               BidderForced(FLIPPER) == BIDDER_NONE && !EndsStatus(0, FLIPPER);
     // Only ghoststall stands a ghost's walks of the dead (awareness AW33b); nothing on the bot changes, the hold never
     // sets it, it ends no status
     if (name == "ghoststall")
@@ -488,7 +509,8 @@ void TestTable()
               "planner, status, errand, hearth, noquest, nofight, nodamage, flyfail, flyabort, nodestroy, notaxi, "
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
-              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, noretreat",
+              "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, holder, "
+              "bidleast, bidworth, bidend, flipper, noretreat",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -728,12 +750,12 @@ void TestWidth()
                       std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
                   "every step that carries a set takes 64 bits");
-    constexpr Set HIGH = Set{1} << 41;
+    constexpr Set HIGH = Set{1} << 46;
     constexpr Set TOP = Set{1} << 63;
-    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 41 and 63 are no row's yet");
+    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 46 and 63 are no row's yet");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
               Next(FREEWALK, HIGH, FREEWALK) == HIGH,
-          "width: Next sets and clears bits 41 and 63 beside bit 31 and a low one");
+          "width: Next sets and clears bits 46 and 63 beside bit 31 and a low one");
     Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
               Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
           "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
@@ -748,7 +770,7 @@ void TestWidth()
     ModelBot bot;
     bot.Post(On(HOLD | HIGH | TOP));
     bot.Update();
-    Check(bot.set == (HOLD | HIGH | TOP) && bot.status == Status::Idle, "width: the model bot keeps bits 41 and 63");
+    Check(bot.set == (HOLD | HIGH | TOP) && bot.status == Status::Idle, "width: the model bot keeps bits 46 and 63");
     bot.Post(Release(0));
     bot.Update();
     Check(bot.set == (HIGH | TOP), "width: a release clears the hold rows and keeps the high bits");
