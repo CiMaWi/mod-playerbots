@@ -107,11 +107,6 @@ bool HunterNoAmmoTrigger::IsActive()
     return !Upkeep::EquippedAmmoId(bot) && botAI->FindAmmo();
 }
 
-bool HunterHasAmmoTrigger::IsActive()
-{
-    return !AmmoCountTrigger::IsActive();
-}
-
 // Valid targets for "Improved Tracking".
 // Optional/Utility targets (uncomment for SelfBot).
 bool NoTrackTrigger::IsActive()

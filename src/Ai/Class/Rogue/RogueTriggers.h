@@ -83,10 +83,4 @@ public:
     bool IsActive() override;
 };
 
-class TricksOfTheTradeOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    TricksOfTheTradeOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "tricks of the trade", true) {}
-};
-
 #endif

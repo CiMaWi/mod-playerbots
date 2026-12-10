@@ -193,3 +193,13 @@ void GenericDruidBuffStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
                        NextAction("thorns", 10.0f),
                        }));
 }
+
+void DruidCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+{
+    // The factory gives both engines "cure"; every tab cures in combat by its rows (INTERFACE 15.17)
+    if (builtFor == BOT_STATE_COMBAT)
+        return;
+
+    triggers.push_back(new TriggerNode("party member cure poison", {NextAction("abolish poison on party", 51.0f)}));
+    triggers.push_back(new TriggerNode("party member remove curse", {NextAction("remove curse on party", 57.0f)}));
+}
