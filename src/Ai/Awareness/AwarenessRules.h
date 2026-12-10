@@ -1912,6 +1912,7 @@ struct RetreatGoal
     std::uint16_t usable = 0;  // candidates usable before the walkable test
     std::uint32_t tests = 0;   // walkable tests made
     bool outOfTests = false;   // the search stopped at a candidate it could not test
+    bool fromTrail = false;    // LT1b: the point is a place of the bot's own trail (TrailFallback)
 };
 
 // Whether no unit of the picture but the chasers joins on the way (JoinsOnApproach, the pull's test)
@@ -1989,6 +1990,90 @@ RetreatGoal RetreatGoalOf(Picture const& picture, FightInput const& fight, std::
         break;
     }
     return goal;
+}
+
+// LT1b: the bot's own way back. Inside a camp every ring point is reached by another creature (the live finding: most
+// deaths after a lost fight came at a take without a point), and a player then runs back over the ground it crossed a
+// moment ago. A place is kept each TRAIL_STEP_YARDS walked on one map, the last TRAIL_POINTS of them
+constexpr std::size_t TRAIL_POINTS = 8;
+constexpr float TRAIL_STEP_YARDS = 10.0f;
+constexpr std::uint32_t TRAIL_AGE_MS = 120000;
+constexpr std::uint32_t TRAIL_TESTS_MAX = 2;
+
+struct TrailPoint
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    std::uint32_t ms = 0;
+};
+
+struct Trail
+{
+    std::array<TrailPoint, TRAIL_POINTS> points{};  // a ring: `next` is the slot the next place takes
+    std::uint8_t count = 0;
+    std::uint8_t next = 0;
+    std::uint32_t mapId = 0;
+};
+
+// Keeps the place once the bot stands TRAIL_STEP_YARDS or more from the newest kept one; another map starts it again
+inline void KeepOnTrail(Trail& trail, std::uint32_t mapId, float x, float y, std::uint32_t nowMs)
+{
+    if (trail.count && trail.mapId != mapId)
+        trail = Trail{};
+    if (trail.count)
+    {
+        TrailPoint const& newest = trail.points[(trail.next + TRAIL_POINTS - 1) % TRAIL_POINTS];
+        if (PlanarDistance(newest.x, newest.y, x, y) < TRAIL_STEP_YARDS)
+            return;
+    }
+    trail.mapId = mapId;
+    trail.points[trail.next] = TrailPoint{x, y, nowMs};
+    trail.next = static_cast<std::uint8_t>((trail.next + 1) % TRAIL_POINTS);
+    trail.count = static_cast<std::uint8_t>(std::min<std::size_t>(trail.count + 1u, TRAIL_POINTS));
+}
+
+// The fallback of a goal the search left without a point: the trail's places newest first, kept on `mapId` at most
+// TRAIL_AGE_MS before the take, each at least RETREAT_LEASH_YARDS from every chaser's home; the first walkable one
+// within its own `testsMax` tests (the ring's may all be spent on a slope) is the goal. Neither the picture nor the
+// way is judged: the bot crossed that ground
+template <typename Walkable>
+void TrailFallback(RetreatGoal& goal, Trail const& trail, std::uint32_t mapId, FightInput const& fight,
+                   Walkable&& walkable, std::uint32_t testsMax = TRAIL_TESTS_MAX)
+{
+    if (goal.found || trail.mapId != mapId)
+        return;
+    std::uint32_t tests = 0;
+    for (std::size_t k = 0; k < trail.count; ++k)
+    {
+        TrailPoint const& point = trail.points[(trail.next + TRAIL_POINTS - 1 - k) % TRAIL_POINTS];
+        if (goal.takeMs - point.ms > TRAIL_AGE_MS)
+            break;
+        bool beyond = true;
+        for (std::uint8_t c = 0; c < goal.chaserCount && beyond; ++c)
+            beyond =
+                PlanarDistance(fight.units[c].homeX, fight.units[c].homeY, point.x, point.y) >= RETREAT_LEASH_YARDS;
+        if (!beyond)
+            continue;
+        WalkAnswer const walk = walkable(RETREAT_CANDIDATES + k, Spot{point.x, point.y}, tests < testsMax);
+        if (walk.tested)
+        {
+            ++tests;
+            ++goal.tests;
+        }
+        if (walk.walk == Walk::Unknown)
+        {
+            goal.outOfTests = true;
+            return;
+        }
+        if (walk.walk == Walk::No)
+            continue;
+        goal.found = true;
+        goal.fromTrail = true;
+        goal.x = point.x;
+        goal.y = point.y;
+        goal.z = walk.z;
+        return;
+    }
 }
 
 // How a flight ends; On while it goes on

@@ -1044,6 +1044,9 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // fight before the reset is seen)
     if (awareness && awareness->fleeing)
         Awareness::OnFlightTick(this);
+    // LT1b: the way the bot came, a flight's fallback point
+    else if (awareness)
+        Awareness::KeepTrail(this);
 
     DoNextAction(minimal);
 

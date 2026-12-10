@@ -10927,6 +10927,109 @@ void TestAw56Replay(char const* file)
           "528 of 8,952 won ones, 99.55 % survived)");
 }
 
+// LT1b: a bot inside a camp, judged `leave`: every ring point and every way out is reached by another camp member, so
+// the search finds none; its own trail gives the point, the newest place beyond every chaser's home
+void TestLt1bTrail()
+{
+    std::vector<Seen> units;
+    auto camp = [&units](float x, float y, std::uint64_t guid)
+    {
+        Seen unit = At(x, y, 0.0f, 23.0f);
+        unit.guid = guid;
+        unit.side = Side::Enemy;
+        unit.type = UnitType::Creature;
+        unit.homeX = x;
+        unit.homeY = y;
+        units.push_back(unit);
+        return &units.back();
+    };
+    FightInput fight;
+    fight.count = 2;
+    float const chaserXs[2] = {3.0f, -4.0f};
+    float const chaserYs[2] = {0.0f, 3.0f};
+    for (std::uint8_t c = 0; c < 2; ++c)
+    {
+        Seen* chaser = camp(chaserXs[c], chaserYs[c], 101 + c);
+        chaser->busy = Busy::Fighting;
+        chaser->fightsGuid = BOT;
+        chaser->fightsIndex = THE_BOT;
+        fight.units[c].guid = 101 + c;
+        fight.units[c].homeX = chaserXs[c];
+        fight.units[c].homeY = chaserYs[c];
+        fight.units[c].levelDiff = 3;
+    }
+    // Two rings of the camp, 30 and 55 yd out; the one on the way in (270 degrees) the bot killed
+    for (int k = 0; k < 12; ++k)
+    {
+        double const angle = 6.283185307179586 * k / 12.0;
+        if (k != 9)
+            camp(static_cast<float>(30.0 * std::cos(angle)), static_cast<float>(30.0 * std::sin(angle)), 200 + k);
+        double const outer = angle + 6.283185307179586 / 24.0;
+        camp(static_cast<float>(55.0 * std::cos(outer)), static_cast<float>(55.0 * std::sin(outer)), 300 + k);
+    }
+    Picture const picture = Pictured(units);
+    auto yes = [](std::size_t, Spot const&, bool mayTest)
+    { return mayTest ? WalkAnswer{Walk::Yes, true, 1.0f} : WalkAnswer{}; };
+    std::uint32_t const takeMs = 20000;
+    RetreatGoal const searched = RetreatGoalOf(picture, fight, takeMs, yes);
+    Check(!searched.found && searched.usable == 0 && !searched.fromTrail,
+          "LT1b camp: no ring point is usable (the live failure, Retreat nopoint)");
+
+    // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
+    Trail trail;
+    float const walkIn[8] = {-60.0f, -55.0f, -50.0f, -40.0f, -30.0f, -20.0f, -10.0f, -3.0f};
+    for (int i = 0; i < 8; ++i)
+        KeepOnTrail(trail, 0, 0.0f, walkIn[i], 1000 + 1000 * static_cast<std::uint32_t>(i));
+    Check(trail.count == 6, "LT1b trail: a place each 10 yd walked, the shorter steps kept nothing");
+
+    RetreatGoal goal = searched;
+    TrailFallback(goal, trail, 0, fight, yes);
+    Check(goal.found && goal.fromTrail && goal.x == 0.0f && goal.y == -40.0f && goal.z == 1.0f && goal.tests == 1,
+          "LT1b camp: the trail's newest place beyond every chaser's home is the point");
+
+    goal = searched;
+    auto notThere = [](std::size_t, Spot const& spot, bool mayTest)
+    { return mayTest ? WalkAnswer{spot.y == -40.0f ? Walk::No : Walk::Yes, true, 0.0f} : WalkAnswer{}; };
+    TrailFallback(goal, trail, 0, fight, notThere);
+    Check(goal.found && goal.y == -50.0f && goal.tests == 2, "LT1b trail: an unwalkable place gives way to the older");
+
+    goal = searched;
+    TrailFallback(goal, trail, 1, fight, yes);
+    Check(!goal.found, "LT1b trail: a trail of another map gives nothing");
+
+    goal = searched;
+    goal.takeMs = 1000 + 3000 + TRAIL_AGE_MS + 1;
+    TrailFallback(goal, trail, 0, fight, yes);
+    Check(!goal.found, "LT1b trail: places older than TRAIL_AGE_MS give nothing");
+
+    goal = searched;
+    TrailFallback(goal, trail, 0, fight, yes, 0);
+    Check(!goal.found && goal.outOfTests && goal.tests == 0, "LT1b trail: no test left, no point");
+
+    goal = searched;
+    goal.outOfTests = true;
+    goal.tests = WALK_TESTS_MAX;
+    TrailFallback(goal, trail, 0, fight, yes);
+    Check(goal.found && goal.y == -40.0f && goal.tests == WALK_TESTS_MAX + 1,
+          "LT1b trail: its own tests, after a ring search that spent all of its own");
+
+    RetreatGoal kept;
+    kept.found = true;
+    kept.x = 7.0f;
+    TrailFallback(kept, trail, 0, fight, yes);
+    Check(kept.x == 7.0f && !kept.fromTrail, "LT1b trail: a point the search found stays");
+
+    // The ring holds the last TRAIL_POINTS places; another map starts it again
+    Trail ring;
+    for (int i = 0; i < 10; ++i)
+        KeepOnTrail(ring, 0, 10.0f * static_cast<float>(i), 0.0f, static_cast<std::uint32_t>(i));
+    Check(ring.count == TRAIL_POINTS && ring.points[(ring.next + TRAIL_POINTS - 1) % TRAIL_POINTS].x == 90.0f &&
+              ring.points[ring.next].x == 20.0f,
+          "LT1b trail: the ring keeps the last 8 places, oldest dropped");
+    KeepOnTrail(ring, 1, 0.0f, 0.0f, 11);
+    Check(ring.count == 1 && ring.mapId == 1, "LT1b trail: another map starts the trail again");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -10994,6 +11097,7 @@ int main(int argc, char** argv)
     TestAw17Rows();
     TestAw56Fight();
     TestAw56Point();
+    TestLt1bTrail();
     TestAw56Flight();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     std::printf("%d passed, %d failed\n", passed, failed);

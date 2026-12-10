@@ -658,8 +658,10 @@ inline std::vector<Plan> FarRoutes(TravelGraph const& graph, Walk const& base, s
     {
         if (zones)
         {
+            // LT1a: a zone the bot may not move to costs no route search (Goals::BestFarRoute holds the same rule)
             std::uint32_t const zone = zones->ZoneOf(candidate.index);
-            if (!zone || zone == ask.farPick->zone)
+            if (!zone || zone == ask.farPick->zone ||
+                !FarTaste::FarDestination(zone, ask.farPick->bot.race, ask.farPick->bot.level))
                 continue;
         }
         else if (NearNode(candidate, ask))
