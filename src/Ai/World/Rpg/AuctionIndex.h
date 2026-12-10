@@ -47,6 +47,10 @@ bool CreditListing(std::uint32_t item, double hours);
 // then publishes, so their standing price is known without waiting; the offers moved
 std::size_t Backdate(std::uint32_t item, std::int64_t seconds);
 
+// World thread, the auction fixture's `aged` seam (AH11f, test only): the item's sales taken that many seconds earlier,
+// then publishes, so its long memory holds them and its short one not; the sales moved
+std::size_t AgeSales(std::uint32_t item, std::int64_t seconds);
+
 // playerbots auction index <item id or link>: prints an item's entry from the snapshot (read only) and its records with
 // the sale chance at 12, 24 and 48 h
 bool HandleIndexCommand(ChatHandler* handler, char const* args);

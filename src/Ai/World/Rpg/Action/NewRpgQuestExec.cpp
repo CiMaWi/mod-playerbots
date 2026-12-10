@@ -828,6 +828,15 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
     if (inCombat)
         return false;
+    // Awareness AW18 (AW.52): a fight the bot left gives its place up: an order ends `danger`, no walk back
+    if (Awareness::LeftFight(botAI) && data.order)
+    {
+        Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+        NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
+        ClearTarget(data);
+        RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
+        return true;
+    }
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);

@@ -15,20 +15,6 @@
 template <typename Struct>
 struct ConfigFamily;
 
-// The listing rule a market simulation runs beside today's (auction house plan AH10, the user's gate AH.7)
-enum class AuctionListingRule : std::uint8_t
-{
-    Today,  // AuctionRules::Ask: the typical price, under the cheapest buyout, the start bid a share of the buyout
-    Queue   // AuctionRules::QueueAsk: the highest price at which the lots ahead sell before the listing ends
-};
-
-// How the queue rule reads the market's state, which sets the listing's length
-enum class AuctionStateBy : std::uint8_t
-{
-    Queue,     // from the lots ahead and the house's sales (AuctionRules::QueueState)
-    ItemClass  // a fixed table by item class (AuctionRules::ClassState), AH.24's alternative
-};
-
 // The imperfect actors (AH26 to AH30, AH.32): each element a switch, all off in the struct's defaults (the market
 // simulation sets them per arm); the server's switches are LiveAuctionConfig's, each on from the step that wires it
 struct AuctionImperfection
@@ -64,7 +50,7 @@ struct AuctionConfig
     // Market.SaveSeconds (60-3600): seconds between two asynchronous saves of the trade history when it changed; the
     // shutdown saves too
     std::uint32_t SaveSeconds = 300;
-    // Market.HistoryDays (1-60): days of sales and expiries an item's price history keeps
+    // Market.HistoryDays (1-60): days of sales an item's price history keeps
     std::uint32_t HistoryDays = 7;
     // Market.StandingSeconds (60-86400): seconds an offer stands before its unit buyout is an item's standing price,
     // the typical price of an item without a recent sale (AH8): a price a visitor would have seen, not a lot that
@@ -72,31 +58,21 @@ struct AuctionConfig
     std::uint32_t StandingSeconds = 3600;
     // Bid.OpenMax (0-20): bids a bot holds at once on auctions it does not lead to buy out
     std::uint32_t OpenBidsMax = 3;
-    // Post.UndercutPercent (0-50): percent a bot's ask lies below the cheapest competing buyout of the same item
-    std::uint32_t UndercutPercent = 3;
-    // Post.RelistStepPercent (1-50): percent an expiry lowers the next ask (down to the floor) and a quick sale raises
-    // it
+    // Post.RelistStepPercent (1-50): percent an expiry lowers the belief of the next ask (AuctionRules::UnsoldStep)
+    // and an empty shelf raises the buyout over it (AuctionRules::TopAsk)
     std::uint32_t RelistStepPercent = 10;
     // Post.RelistLimit (0-20): times an item that expired is listed again before the bot gives it to a vendor
     std::uint32_t RelistLimit = 3;
-    // Post.FirstDurationHours, Post.RelistDurationHours (12-48): hours of a first listing and of a listing after an
-    // expiry; the core takes 12, 24 or 48, the poster uses the longest of them not above the value
-    std::uint32_t FirstDurationHours = 24;
-    std::uint32_t RelistDurationHours = 48;
-    // Chance.EvenHours (1-240): hours a listing of a kind the house never saw stands to sell at even odds: the
+    // Chance.EvenHours (1-240): hours a listing of an item the house never saw stands to sell at even odds: the
     // starting rate of the sale chance (AuctionRules::StartRate)
     std::uint32_t ChanceEvenHours = 24;
-    // Chance.KindPriorHours (1-1000): listing hours of a kind the starting rate stands in for
-    std::uint32_t ChanceKindPriorHours = 48;
-    // Chance.ItemPriorHours (1-1000): listing hours of an item its kind's rate stands in for
+    // Chance.ItemPriorHours (1-1000): listing hours of an item the starting rate stands in for
     std::uint32_t ChanceItemPriorHours = 48;
 
-    // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. The listing rule
-    // and how it reads the state; a bid of the bot's worth less a margin, waiting as long as the need allows (else the
-    // least raise within two hours); the belief draw's size in percent of the belief (0: off); the running seconds
-    // of a 12, 24 and 48 h listing (0: the nominal hours scaled by Rate.Auction.Time); the imperfect actors
-    AuctionListingRule ListingRule = AuctionListingRule::Today;
-    AuctionStateBy StateBy = AuctionStateBy::Queue;
+    // Not rows (AH10): the market simulation sets these per arm, the server takes LiveAuctionConfig's. A bid of the
+    // bot's worth less a margin, waiting as long as the need allows (else the least raise within two hours); the
+    // belief draw's size in percent of the belief (0: off); the running seconds of a 12, 24 and 48 h listing (0: the
+    // nominal hours scaled by Rate.Auction.Time); the imperfect actors
     bool BidByWorth = false;
     std::uint32_t DrawPercent = 0;
     std::array<std::uint32_t, 3> RunningSeconds{};
@@ -104,12 +80,11 @@ struct AuctionConfig
 };
 
 // The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back, the unsold reaction (AH11d)
-// and the buyer's demand (AH11e); the rows keep their defaults until the config walk. Bidders, holders and the mark-up
-// come on with their steps
+// and the buyer's demand (AH11e), the holders (AH11f), the crafter's mark-up (AH11g) and the bidders (AH22); the rows
+// keep their defaults until the config walk
 inline AuctionConfig LiveAuctionConfig()
 {
     AuctionConfig config;
-    config.ListingRule = AuctionListingRule::Queue;
     AuctionImperfection& on = config.Imperfect;
     on.Estimate = true;
     on.Memories = true;
@@ -125,6 +100,9 @@ inline AuctionConfig LiveAuctionConfig()
     on.LotSizes = true;
     on.NominalStart = true;
     on.Demand = true;
+    on.Holders = true;
+    on.MarkUp = true;
+    on.Bidders = true;
     return config;
 }
 
@@ -192,14 +170,15 @@ enum class Reason : std::uint8_t
     Lower,
     Same,
     Vendor,
-    OverLimit  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
+    OverLimit,  // a skip's (AH11e): the lot lies within the line's ceiling but above the visit's drawn limit
+    Bank        // an unsold row's and a hold's (AH11f): a holder keeps the lot in its bank
 };
-constexpr std::size_t REASON_COUNT = 25;
+constexpr std::size_t REASON_COUNT = 26;
 constexpr std::array<std::string_view, REASON_COUNT> REASON_WORDS = {
-    "above_vendor",    "below_floor",   "expired", "no_offer",  "over_ceiling", "budget", "bid_cap",
-    "detour_too_long", "under_ceiling", "gone",    "own",       "restricted",   "purse",  "unanswered",
-    "undercut",        "join",          "above",   "unread",    "speculate",    "empty",  "rule",
-    "lower",           "same",          "vendor",  "over_limit"};
+    "above_vendor",    "below_floor",   "expired", "no_offer",   "over_ceiling", "budget", "bid_cap",
+    "detour_too_long", "under_ceiling", "gone",    "own",        "restricted",   "purse",  "unanswered",
+    "undercut",        "join",          "above",   "unread",     "speculate",    "empty",  "rule",
+    "lower",           "same",          "vendor",  "over_limit", "bank"};
 
 constexpr std::string_view ChoiceWord(Choice choice)
 {
@@ -214,7 +193,7 @@ constexpr std::string_view ReasonWord(Reason reason)
 }
 
 static_assert(static_cast<std::size_t>(Choice::Unsold) + 1 == CHOICE_COUNT, "a word for every auction choice");
-static_assert(static_cast<std::size_t>(Reason::OverLimit) + 1 == REASON_COUNT, "a word for every auction reason");
+static_assert(static_cast<std::size_t>(Reason::Bank) + 1 == REASON_COUNT, "a word for every auction reason");
 }  // namespace AuctionWords
 
 #endif

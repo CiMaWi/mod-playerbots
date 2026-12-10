@@ -734,6 +734,7 @@ struct EnemyRow
     UnitType type = UnitType::Creature;
     Motion motion = Motion::Standing;  // its kind of movement as it joined
     bool named = false;                // AW54: among the joiners `target` named at the pull for this fight's target
+    std::uint32_t botPct = 0;          // AW57: the bot's health % as the unit joined
 };
 
 // The kind of movement an enemy joins a fight with: the engine's live kind, unless that is already the chase; then the
@@ -744,8 +745,8 @@ constexpr Motion MotionAtJoin(Motion live, Seen const* pictured, std::uint32_t p
 }
 
 // FightEnemy amount: tenths | level diff + 64 << 15 | rank << 22 | casts << 25 | creature type << 26 | health % << 31 |
-// unit type << 38 | motion + 1 << 40 | named at the pull << 43 (15, 7, 3, 1, 5, 7, 2, 3, 1 bits; a motion of 0 is a
-// row of an older build)
+// unit type << 38 | motion + 1 << 40 | named at the pull << 43 | the bot's health % << 44 (15, 7, 3, 1, 5, 7, 2, 3, 1,
+// 7 bits; a motion of 0 is a row of an older build, and so is, before AW57, a bot's health of 0)
 constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
 {
     constexpr std::uint64_t lastMotion = static_cast<std::uint64_t>(Motion::Count) - 1;
@@ -753,7 +754,8 @@ constexpr std::uint64_t EnemyAmount(EnemyRow const& row)
            Capped(static_cast<std::uint64_t>(row.rank), 7) << 22 | std::uint64_t{row.casts} << 25 |
            Capped(row.creatureType, 31) << 26 | Capped(row.healthPct, PERCENT_MAX) << 31 |
            Capped(static_cast<std::uint64_t>(row.type), 3) << 38 |
-           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40 | std::uint64_t{row.named} << 43;
+           (Capped(static_cast<std::uint64_t>(row.motion), lastMotion) + 1) << 40 | std::uint64_t{row.named} << 43 |
+           Capped(row.botPct, PERCENT_MAX) << 44;
 }
 
 // A death: the killer, the fight and the nearest helper
@@ -1181,11 +1183,16 @@ inline float OverOf(Seen const& unit, float x, float y)
     return std::max(0.0f, GroundDistance(unit, x, y) - unit.estimateRadius) - unit.reachYards;
 }
 
+// A mark per slot of a picture (AW56: the units JudgePoint skips)
+using UnitMask = std::array<bool, PICTURE_SIZE>;
+
 // Who reaches this point (§3.2): every counting unit whose over is at most POINT_MARGIN_YARDS. In view when the
 // bot's distance to the point plus the larger of UNSEEN_REACH_YARDS and the largest counting reach plus the margin
 // stays within what the picture covers: PICTURE_YARDS, or while enemies were left out the farthest kept enemy.
-// Its strengths (§3.8): `weight` of the units that reach it, `support` of the allies that stand by it
-inline PointAnswer JudgePoint(Picture const& picture, float x, float y)
+// Its strengths (§3.8): `weight` of the units that reach it, `support` of the allies that stand by it.
+// AW56: the slots `skip` marks (a retreat's chasers, §3.10 part 3) count for neither the reach nor the clearance; the
+// view stays the whole picture's
+inline PointAnswer JudgePoint(Picture const& picture, float x, float y, UnitMask const* skip = nullptr)
 {
     PointAnswer answer;
     float nearestOver = 0.0f;
@@ -1201,6 +1208,8 @@ inline PointAnswer JudgePoint(Picture const& picture, float x, float y)
         if (!CountsForPoint(unit))
             continue;
         unseenReach = std::max(unseenReach, unit.reachYards);
+        if (skip && (*skip)[i])
+            continue;
         float const over = OverOf(unit, x, y);
         answer.clearance = std::min(answer.clearance, over);
         if (over > POINT_MARGIN_YARDS)
@@ -1467,6 +1476,11 @@ inline Picture AsTaken(Picture const& picture, std::int16_t self, std::int16_t t
     return taken;
 }
 
+// `target`'s predicate (§3.9 part 2), one function for both callers: the bot's side at its health less the reserve
+// holds the fight's weight. JudgeTarget asks it of a fight it would start, JudgeFight (§3.10 part 1, rule (a)) of the
+// fight it is in
+constexpr bool Takes(std::uint32_t ours, std::uint32_t weight) { return ours >= weight; }
+
 // `target` (§3.8, §3.9 part 2): the sides around `self` on the picture as it would be (AsTaken), with `self` weighed at
 // its health less RESERVE (StrengthKeptAt; whoever stands beside it whole): it takes when `ours` holds the fight's
 // `weight`. `careful` (the stretch after a death, set by the caller) keeps CARE_RESERVE instead and takes only a fight
@@ -1487,7 +1501,7 @@ inline TargetAnswer JudgeTarget(Picture const& picture, std::int16_t self, std::
     bool const alone = sides.against.size == 1 && sides.against.refs[0] == target;
     answer.ours = StrengthKeptAt(taken, self, careful ? CARE_RESERVE : RESERVE) + StrengthOf(taken, sides.beside);
     answer.weight = StrengthOf(taken, sides.against);
-    answer.take = answer.ours >= answer.weight && (!careful || alone);
+    answer.take = Takes(answer.ours, answer.weight) && (!careful || alone);
     if (!answer.take)
         answer.reason = StrengthAt(picture, target) > answer.ours ? TargetReason::Strong : TargetReason::Many;
     else
@@ -1503,14 +1517,16 @@ struct Spot
 };
 
 // The search's candidates around a centre (§3.3): the centre, then rings every RING_STEP_YARDS out to the radius, ring
-// k holding 6k points at even angles from angle 0; a ring that does not fit into `max` is left out whole
-inline std::size_t RingSpots(float centreX, float centreY, float radius, Spot* out, std::size_t max)
+// k holding 6k points at even angles from angle 0; a ring that does not fit into `max` is left out whole. AW56: from
+// ring `firstRing` on, the centre being ring 0 (the retreat's rings 5 to 7, §3.10 part 3)
+inline std::size_t RingSpots(float centreX, float centreY, float radius, Spot* out, std::size_t max, int firstRing = 0)
 {
     if (max == 0)
         return 0;
     std::size_t count = 0;
-    out[count++] = Spot{centreX, centreY};
-    for (int k = 1; static_cast<float>(k) * RING_STEP_YARDS <= radius; ++k)
+    if (firstRing <= 0)
+        out[count++] = Spot{centreX, centreY};
+    for (int k = std::max(1, firstRing); static_cast<float>(k) * RING_STEP_YARDS <= radius; ++k)
     {
         std::size_t const points = static_cast<std::size_t>(6 * k);
         if (count + points > max)
@@ -1637,6 +1653,454 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
         break;
     }
     return safe;
+}
+
+// AW56: the retreat (INTERFACE.md §3.10, AW.46 to AW.56). A bot leaves a fight with creatures that it would not start
+// now when running keeps it more health than staying, walks to one point beyond the chasers' leash whose way pulls
+// nothing, and the flight ends when the chasers reset. Pure: the caller (Awareness) builds the inputs.
+
+// Tuning values (§3.10 part 2). FLIGHT_RATE: thousandths of the maximum health lost per chaser-second to a normal
+// creature of the bot's level while it flees, by class id (the median over a class's bare walks); AW16 measured
+// warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id without a class takes the mage's
+constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
+// A fall of the bot's health by this share since the last judgement is a new moment of the fight
+constexpr double FIGHT_JUDGE_STEP = 0.05;
+// A retreat point's least planar distance from every chaser's home: the core's CreatureLeashRadius 30 yd and a margin
+constexpr float RETREAT_LEASH_YARDS = 35.0f;
+// The bot stands at its point within this many yards of it (planar; `aw walk`'s arrival): no walk is ordered again
+constexpr float RETREAT_AT_POINT_YARDS = 2.0f;
+// The point's candidates: rings 5 to 7 of the safe-point search's spacing around the bot (38.75 to 54.25 yd, 108)
+constexpr int RETREAT_RING_FIRST = 5;
+constexpr int RETREAT_RING_LAST = 7;
+constexpr std::size_t RETREAT_CANDIDATES = 108;
+// The core's leash timer (Creature::GetLeashTimer): 11 s, one more for every 10 levels from level 30
+constexpr std::uint32_t LEASH_TIMER_SECONDS = 11;
+// A flight ends at the latest this many leash timers after the take
+constexpr std::uint32_t FLIGHT_BOUND_TIMERS = 2;
+
+inline double FlightRate(std::uint8_t playerClass)
+{
+    return FLIGHT_RATE[playerClass < FLIGHT_RATE.size() ? playerClass : 0];
+}
+
+// A creature's leash timer in seconds at its level (at least 1)
+constexpr std::uint32_t LeashTimerSeconds(int level)
+{
+    return LEASH_TIMER_SECONDS + static_cast<std::uint32_t>(std::max(0, std::max(1, level) / 10 - 2));
+}
+
+constexpr std::uint32_t FlightBoundMs(std::uint32_t timerSeconds) { return FLIGHT_BOUND_TIMERS * timerSeconds * 1000; }
+
+// Whether a fall of the bot's health from the last judgement's to now is a new moment (§3.10 part 1)
+constexpr bool FallJudged(float lastPct, float nowPct)
+{
+    return static_cast<double>(lastPct) - static_cast<double>(nowPct) >= FIGHT_JUDGE_STEP * 100.0 - 1e-6;
+}
+
+enum class FightVerdict : std::uint8_t
+{
+    Stay,
+    Leave,
+    Count
+};
+
+// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17)
+enum class FightWhy : std::uint8_t
+{
+    Open,
+    Joined,
+    Hurt,
+    Fewer,
+    Count
+};
+
+// What the rule judges; each other value answers stay before the rule (§3.10 part 1, Scope)
+enum class FightScope : std::uint8_t
+{
+    Judged,
+    Player,    // a player or a player's pet among the enemies: world PvP's flee
+    Helped,    // anyone fighting beside the bot: a group's retreat is the dungeon plan's (AW.50)
+    Instance,  // an instanced map: no flight there
+    Fled,      // this fight had its flight
+    Count
+};
+
+constexpr char const* Word(FightVerdict verdict)
+{
+    switch (verdict)
+    {
+        case FightVerdict::Stay:
+            return "stay";
+        case FightVerdict::Leave:
+            return "leave";
+        default:
+            return "?";
+    }
+}
+
+constexpr char const* Word(FightWhy why)
+{
+    switch (why)
+    {
+        case FightWhy::Open:
+            return "open";
+        case FightWhy::Joined:
+            return "joined";
+        case FightWhy::Hurt:
+            return "hurt";
+        case FightWhy::Fewer:
+            return "fewer";
+        default:
+            return "?";
+    }
+}
+
+// The change of the units fighting the bot that asks the fight judgement again (§3.10 part 1, AW17): a join (an enemy
+// entered, or more combat references than at the last tick), else a drop (fewer references: an enemy died, evaded or
+// went); Count when nothing changed
+constexpr FightWhy UnitsChanged(std::uint32_t lastRefs, std::uint32_t refs, bool entered)
+{
+    if (entered || refs > lastRefs)
+        return FightWhy::Joined;
+    return refs < lastRefs ? FightWhy::Fewer : FightWhy::Count;
+}
+
+constexpr char const* Word(FightScope scope)
+{
+    switch (scope)
+    {
+        case FightScope::Judged:
+            return "judged";
+        case FightScope::Player:
+            return "player";
+        case FightScope::Helped:
+            return "helped";
+        case FightScope::Instance:
+            return "instance";
+        case FightScope::Fled:
+            return "fled";
+        default:
+            return "?";
+    }
+}
+
+// A creature that fights the bot now: alive, not evading, on the bot's hostile references
+struct FightUnit
+{
+    std::uint64_t guid = 0;
+    std::int16_t levelDiff = 0;
+    Rank rank = Rank::Normal;
+    float healthPct = 100.0f;
+    float homeX = 0.0f;  // its home, the centre of its leash
+    float homeY = 0.0f;
+};
+
+constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
+
+struct FightInput
+{
+    FightWhy why = FightWhy::Open;
+    float healthPct = 100.0f;    // the bot's
+    double worth = WORTH_START;  // W, the store's (WorthOf)
+    std::uint8_t playerClass = 0;
+    std::uint8_t level = 1;
+    std::array<FightUnit, FIGHT_UNITS_MAX> units{};
+    std::uint8_t count = 0;
+    bool player = false;     // a player or a player's pet among the enemies
+    bool helped = false;     // anyone fights beside the bot (its own pet is the bot's side)
+    bool instanced = false;  // dungeon, raid, battleground or arena
+    bool fled = false;       // this fight had a flight
+};
+
+struct FightAnswer
+{
+    FightVerdict verdict = FightVerdict::Stay;
+    FightWhy why = FightWhy::Open;
+    FightScope scope = FightScope::Judged;
+    double stayEnd = 0.0;            // the bot's health as a share at the end of staying, h - S; signed
+    double leaveEnd = 0.0;           // and at the end of a flight, h - C
+    std::uint32_t theirs = 0;        // the units' strength by the table, thousandths
+    std::uint32_t ours = 0;          // the bot's worth at its health less RESERVE, thousandths
+    double cost = 0.0;               // C, the flight's expected cost as a share of health
+    std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
+    std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // the units' guids, ascending
+    std::uint8_t chaserCount = 0;
+
+    bool operator==(FightAnswer const&) const = default;
+};
+
+// The chasers: the fight's units, their guids ascending (both the answer and the goal hold them so)
+inline std::uint8_t ChasersOf(FightInput const& fight, std::array<std::uint64_t, FIGHT_UNITS_MAX>& out)
+{
+    std::uint8_t const count = static_cast<std::uint8_t>(std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX));
+    for (std::uint8_t i = 0; i < count; ++i)
+        out[i] = fight.units[i].guid;
+    std::sort(out.begin(), out.begin() + count);
+    return count;
+}
+
+// T: the highest leash timer among the fight's units, each at the bot's level plus its difference
+inline std::uint32_t FlightTimerSeconds(FightInput const& fight)
+{
+    std::uint32_t timer = 0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+        timer = std::max(timer, LeashTimerSeconds(static_cast<int>(fight.level) + fight.units[i].levelDiff));
+    return timer;
+}
+
+// The fight judgement (§3.10 part 1, AW.48 as AW.54 reads it): stay costs S = (theirs / W)^2, a flight
+// C = FLIGHT_RATE / 1000 x T x the units' strengths at full health; leave exactly when (a) `target` would not take
+// these units at this health (Takes with RESERVE) and (b) the flight keeps more health than staying, an end at or below
+// 0 being death. The scope's cases answer stay first; so does a fight with no unit
+inline FightAnswer JudgeFight(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    // Whole thousandths, so no sum depends on the units' order: their strengths now, and at full health for the
+    // flight (a hurt creature strikes as hard as a whole one)
+    std::uint32_t full = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
+        full += StrengthByShare(base, unit.levelDiff, 1.0);
+    }
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    answer.cost = FlightRate(fight.playerClass) / 1000.0 * answer.timerSeconds * (full / 1000.0);
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = health - answer.cost;
+    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    if (answer.scope != FightScope::Judged || count == 0)
+        return answer;
+    bool const lost = !Takes(answer.ours, answer.theirs);
+    bool const better = std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd);
+    if (lost && better)
+        answer.verdict = FightVerdict::Leave;
+    return answer;
+}
+
+// The point of a flight (§3.10 part 3), chosen once at the take: data, so a later steering layer can take the
+// movement over without changing the rule
+struct RetreatGoal
+{
+    bool found = false;  // a usable walkable point; else the flight ends Cornered at its take
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;           // from the walkable test
+    std::int16_t index = -1;  // its candidate index on rings 5 to 7 (RingSpots' order)
+    float leashYards = RETREAT_LEASH_YARDS;
+    std::uint32_t takeMs = 0;
+    std::uint32_t timerSeconds = 0;
+    std::uint32_t boundMs = 0;
+    std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // ascending
+    std::uint8_t chaserCount = 0;
+    std::uint16_t usable = 0;  // candidates usable before the walkable test
+    std::uint32_t tests = 0;   // walkable tests made
+    bool outOfTests = false;   // the search stopped at a candidate it could not test
+};
+
+// Whether no unit of the picture but the chasers joins on the way (JoinsOnApproach, the pull's test)
+inline bool RetreatWayClear(Picture const& picture, UnitMask const& chasers, Approach const& way)
+{
+    for (std::size_t i = 0; i < picture.count; ++i)
+        if (!chasers[i] && JoinsOnApproach(picture.units[i], way))
+            return false;
+    return true;
+}
+
+// The point (§3.10 part 3): among the candidates on rings 5 to 7 around the bot, those at least RETREAT_LEASH_YARDS
+// from every chaser's home, in view and clear by JudgePoint against every unit but the chasers, whose straight way from
+// the bot is clear (RetreatWayClear, the point's height taken as the bot's until the walkable test gives the ground's)
+// are usable; in Safer's order `walkable(index, spot, mayTest)` is asked lazily, a new test allowed while fewer than
+// `testsMax` were made, and the first walkable one whose way stays clear at the ground's height is the goal
+template <typename Walkable>
+RetreatGoal RetreatGoalOf(Picture const& picture, FightInput const& fight, std::uint32_t nowMs, Walkable&& walkable,
+                          std::uint32_t testsMax = WALK_TESTS_MAX)
+{
+    RetreatGoal goal;
+    goal.takeMs = nowMs;
+    goal.timerSeconds = FlightTimerSeconds(fight);
+    goal.boundMs = FlightBoundMs(goal.timerSeconds);
+    goal.chaserCount = ChasersOf(fight, goal.chasers);
+    UnitMask chasers{};
+    for (std::size_t i = 0; i < picture.count; ++i)
+        chasers[i] =
+            std::binary_search(goal.chasers.begin(), goal.chasers.begin() + goal.chaserCount, picture.units[i].guid);
+    Self const& self = picture.self;
+    std::array<Spot, RETREAT_CANDIDATES> spots{};
+    std::size_t const count = RingSpots(self.x, self.y, static_cast<float>(RETREAT_RING_LAST) * RING_STEP_YARDS,
+                                        spots.data(), spots.size(), RETREAT_RING_FIRST);
+    std::array<PointAnswer, RETREAT_CANDIDATES> answers{};
+    std::array<float, RETREAT_CANDIDATES> yards{};
+    std::array<std::uint8_t, RETREAT_CANDIDATES> order{};
+    std::size_t usable = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Spot const& spot = spots[i];
+        bool beyond = true;
+        for (std::uint8_t c = 0; c < goal.chaserCount && beyond; ++c)
+            beyond = PlanarDistance(fight.units[c].homeX, fight.units[c].homeY, spot.x, spot.y) >= RETREAT_LEASH_YARDS;
+        if (!beyond)
+            continue;
+        answers[i] = JudgePoint(picture, spot.x, spot.y, &chasers);
+        if (!answers[i].inView || !answers[i].clear ||
+            !RetreatWayClear(picture, chasers, Approach{self.x, self.y, self.z, spot.x, spot.y, self.z}))
+            continue;
+        yards[i] = PlanarDistance(self.x, self.y, spot.x, spot.y);
+        order[usable++] = static_cast<std::uint8_t>(i);
+    }
+    goal.usable = static_cast<std::uint16_t>(usable);
+    std::sort(order.begin(), order.begin() + usable, [&answers, &yards](std::uint8_t a, std::uint8_t b)
+              { return Safer(answers[a], yards[a], a, answers[b], yards[b], b); });
+    for (std::size_t k = 0; k < usable; ++k)
+    {
+        std::size_t const i = order[k];
+        WalkAnswer const walk = walkable(i, spots[i], goal.tests < testsMax);
+        if (walk.tested)
+            ++goal.tests;
+        if (walk.walk == Walk::Unknown)
+        {
+            goal.outOfTests = true;
+            break;
+        }
+        if (walk.walk == Walk::No ||
+            !RetreatWayClear(picture, chasers, Approach{self.x, self.y, self.z, spots[i].x, spots[i].y, walk.z}))
+            continue;
+        goal.found = true;
+        goal.x = spots[i].x;
+        goal.y = spots[i].y;
+        goal.z = walk.z;
+        goal.index = static_cast<std::int16_t>(i);
+        break;
+    }
+    return goal;
+}
+
+// How a flight ends; On while it goes on
+enum class FlightEnd : std::uint8_t
+{
+    On,
+    Reset,     // no creature fights the bot any more
+    Cornered,  // at the take: no usable walkable point, or the walk was refused
+    Died,
+    Bound,  // FLIGHT_BOUND_TIMERS leash timers passed since the take
+    Count
+};
+
+constexpr char const* Word(FlightEnd end)
+{
+    switch (end)
+    {
+        case FlightEnd::On:
+            return "on";
+        case FlightEnd::Reset:
+            return "reset";
+        case FlightEnd::Cornered:
+            return "cornered";
+        case FlightEnd::Died:
+            return "died";
+        case FlightEnd::Bound:
+            return "bound";
+        default:
+            return "?";
+    }
+}
+
+// A flight as its step reads it
+struct FlightFacts
+{
+    bool atTake = false;       // the take's own step, after the point's search and the walk's start
+    bool pointFound = false;   // RetreatGoal::found
+    bool walkStarted = false;  // the walk to the point was accepted
+    bool dead = false;
+    // Creatures that fight the bot now: the chasers that neither evade, died, went nor took another victim, and
+    // any creature that joined (a joiner becomes a chaser under the same bound)
+    std::uint8_t fighting = 0;
+    std::uint32_t takeMs = 0;
+    std::uint32_t boundMs = 0;
+    std::uint32_t nowMs = 0;
+};
+
+// The flight's step (§3.10 part 4), at each MoveEnd, Damage event and AI update of a fleeing bot: Died, Cornered (only
+// at the take), Reset, Bound, else On
+constexpr FlightEnd FlightStep(FlightFacts const& facts)
+{
+    if (facts.dead)
+        return FlightEnd::Died;
+    if (facts.atTake && (!facts.pointFound || !facts.walkStarted))
+        return FlightEnd::Cornered;
+    if (facts.fighting == 0)
+        return FlightEnd::Reset;
+    if (facts.nowMs - facts.takeMs >= facts.boundMs)
+        return FlightEnd::Bound;
+    return FlightEnd::On;
+}
+
+// What the moments of active fleeing read (§3.10 part 5)
+struct FleeFacts
+{
+    bool fleeing = false;        // a flight is under way: from the take to its end
+    bool chaserInReach = false;  // a chaser stands within its attack reach of the bot
+    bool atPoint = false;        // the bot stands at its point
+    bool heldAura = false;       // a root, slow (a daze is one) or stun effect on the bot
+};
+
+struct FleeMoments
+{
+    bool fleeing = false;
+    bool caught = false;
+    bool held = false;
+
+    bool operator==(FleeMoments const&) const = default;
+};
+
+// The three moments, false outside a flight: fleeing; caught, a chaser can strike now; held, short of the point
+// under a root, slow or stun (at the point a slow costs nothing)
+constexpr FleeMoments MomentsOf(FleeFacts const& facts)
+{
+    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach,
+                       facts.fleeing && !facts.atPoint && facts.heldAura};
+}
+
+// The `Retreat` end row (AW17). Its word: the end, `Cornered` by its cause (no usable point, or the walk refused)
+constexpr char const* RetreatEndWord(FlightEnd end, bool pointFound)
+{
+    if (end == FlightEnd::Cornered)
+        return pointFound ? "nowalk" : "nopoint";
+    return Word(end);
+}
+
+// Its id: the yards walked (whole, at most 65535) | the whole seconds since the take (at most 65535) << 16
+constexpr std::uint32_t RetreatEndId(float yards, std::uint32_t ms)
+{
+    std::uint32_t const whole = yards <= 0.0f       ? 0u
+                                : yards >= 65535.0f ? 65535u
+                                                    : static_cast<std::uint32_t>(yards + 0.5f);
+    return whole | (std::min<std::uint32_t>(ms / 1000, 0xFFFFu) << 16);
+}
+
+// Its amount: the health lost from the take to the lowest since, in whole % of the maximum (0 with no maximum)
+constexpr std::int64_t RetreatLostPct(std::uint32_t startHealth, std::uint32_t lowestHealth, std::uint32_t maxHealth)
+{
+    if (maxHealth == 0 || lowestHealth >= startHealth)
+        return 0;
+    return static_cast<std::int64_t>((static_cast<std::uint64_t>(startHealth - lowestHealth) * 100 + maxHealth / 2) /
+                                     maxHealth);
 }
 
 // AW8: the rule of the dead (INTERFACE.md §3.4). How far from the corpse a leader counts (the core's reclaim radius
@@ -2641,7 +3105,8 @@ constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
 
 // AW53 (INTERFACE.md §3.9 part 5): the careful stretch after a death, where and when a next death would count in the
 // row: risen since the login, within ROW_SECONDS of that rise, on the death's map and within ROW_YARDS of the death's
-// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode
+// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode. AW18: a left
+// fight's reset starts it too (the reset and the fight's place in the rise's and the death's fields)
 struct CareFacts
 {
     bool rose = false;
@@ -2653,6 +3118,13 @@ struct CareFacts
 constexpr bool InCareStretch(CareFacts const& facts)
 {
     return facts.rose && facts.sinceRiseSeconds < ROW_SECONDS && facts.sameMap && facts.deathYards <= ROW_YARDS;
+}
+
+// AW18 (§3.10 part 6): whether the caller hears that its fight was left: while a flight is under way, and after its
+// Reset while not heard yet, for at most ROW_SECONDS
+constexpr bool HearsLeftFight(bool fleeing, bool unheard, std::uint32_t sinceResetSeconds)
+{
+    return fleeing || (unheard && sinceResetSeconds < ROW_SECONDS);
 }
 
 // AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it

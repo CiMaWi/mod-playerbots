@@ -65,6 +65,15 @@ Market::View MarketView();
 // sell price), in copper; 0 without a market or a typical price, or when the vendor pays as much
 std::uint32_t MarketProceeds(Market::View const& market, std::uint32_t item);
 
+// Any thread: what a unit given up is worth, in copper: the path's cost of a material it uses (its cheapest source),
+// else what a vendor pays for it
+std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item);
+
+// The bot's thread, at a craft visit's end with casts made (auction house AH11g, AH.17): a made product's materials'
+// cost per unit in the seller's memory, what its listing reads: a craft for sale's as the kept path priced it, the lot
+// made for sale; another recipe's from its reagents' copper, a belief only. Not for a processing cast
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell);
+
 // Any thread, a pure function of its inputs: the needs list with the path's recipes and ranks (SkillPathBridge
 // Compute), its own PerfMonitor row "profession path computed" and its parts' rows. Without a recipe index or a
 // person: the needs without a path, and null

@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "AuctionConfig.h"
+#include "AuctionImperfect.h"
 #include "AuctionIndexRules.h"
 #include "AuctionPricing.h"
 
@@ -30,12 +31,12 @@ constexpr std::uint32_t MAX_LOT = 20;  // [E] the units a bot lists at once at m
 
 // What one unit is expected to fetch when the bot lists a lot of `lot` units at the typical price (PLAN 3.4, WA.17):
 // the ask's expected value, the cut and the deposit taken off and the vendor's price after an expiry counted, over the
-// units (AuctionRules::StockWorth on the evidence alone: the sale chance from the item's and its kind's records, no
-// current offers, no expiries of the bot's own). 0 without a typical price, or when such a listing is not worth more
+// units (AuctionRules::StockWorth on the evidence alone: the sale chance from the item's own record, no current
+// offers, no expiries of the bot's own). 0 without a typical price, or when such a listing is not worth more
 // than the vendor: the vendor is then the outlet, so a caller takes the larger of this and the vendor's price
 inline double ProceedsEach(AuctionIndex::TypicalPrice const& typical, AuctionIndex::Record const& itemRecord,
-                           AuctionIndex::Record const& kindRecord, std::uint32_t sellPrice, std::uint32_t lot,
-                           AuctionRules::Fees const& fees, AuctionConfig const& config)
+                           std::uint32_t sellPrice, std::uint32_t lot, AuctionRules::Fees const& fees,
+                           AuctionConfig const& config)
 {
     if (!typical.unitPrice)
         return 0.0;
@@ -45,8 +46,30 @@ inline double ProceedsEach(AuctionIndex::TypicalPrice const& typical, AuctionInd
     in.vendorPayout = static_cast<std::uint64_t>(sellPrice) * in.count;
     in.typical = typical;
     in.itemRecord = itemRecord;
-    in.kindRecord = kindRecord;
     in.fees = fees;
+    return static_cast<double>(AuctionRules::StockWorth(in, config)) / in.count;
+}
+
+// What one unit of a product nobody lists is expected to fetch as the first lot of `lot` units its crafter makes for
+// sale (AH11g, AH.17, AH.32): the materials' cost per unit raised by the crafter's mark-up is the belief, and the lot
+// lists at its floor where no lot stands ahead, so the chance comes from the item's own record alone (no shelf away
+// from the auctioneer, R1). 0 where such a lot never lists or its floor lies above that first ask
+inline double FirstLotEach(AuctionIndex::Record const& itemRecord, std::uint32_t sellPrice, std::uint64_t materialsEach,
+                           std::uint32_t lot, AuctionRules::Fees const& fees, AuctionConfig const& config,
+                           std::uint64_t bot, std::uint32_t item)
+{
+    if (!materialsEach)
+        return 0.0;
+    AuctionRules::AskInput in;
+    in.count = std::max<std::uint32_t>(lot, 1);
+    in.sellPrice = sellPrice;
+    in.vendorPayout = static_cast<std::uint64_t>(sellPrice) * in.count;
+    in.itemRecord = itemRecord;
+    in.fees = fees;
+    AuctionRules::AsMade(in, materialsEach, true, bot, item, config.Imperfect);
+    std::uint64_t const floor = AuctionRules::Ask(in, config).floor;
+    if (floor == AuctionRules::NEVER_LISTS || floor > AuctionRules::BeliefAsk(in, config))
+        return 0.0;
     return static_cast<double>(AuctionRules::StockWorth(in, config)) / in.count;
 }
 
@@ -54,11 +77,17 @@ struct View
 {
     std::shared_ptr<AuctionIndex::Snapshot const> snapshot;  // null: no market
     AuctionRules::Fees fees;  // the house a bot would sell at: the shared house's row (7, WA.9)
-    AuctionConfig config;     // the poster's durations and steps
+    AuctionConfig config;     // the poster's steps, limit and chances
     std::function<std::uint32_t(std::uint32_t)> lotOf;  // the units of an item listed at once (its stack); empty: 1
     std::function<bool(std::uint32_t)> vendorOnly{};    // an item never listed (AuctionRules::IsWhiteGear); empty: none
 
     [[nodiscard]] bool Empty() const { return !snapshot || snapshot->items.empty(); }
+
+    // The units of an item listed at once: its stack, at most MAX_LOT
+    [[nodiscard]] std::uint32_t LotOf(std::uint32_t item) const
+    {
+        return lotOf ? std::clamp<std::uint32_t>(lotOf(item), 1, MAX_LOT) : 1;
+    }
 
     [[nodiscard]] AuctionIndex::TypicalPrice Typical(std::uint32_t item) const
     {
@@ -87,9 +116,19 @@ struct View
         AuctionIndex::ItemEntry const* entry = Empty() ? nullptr : snapshot->Find(item);
         if (!entry || (vendorOnly && vendorOnly(item)))
             return 0.0;
-        std::uint32_t const lot = lotOf ? std::clamp<std::uint32_t>(lotOf(item), 1, MAX_LOT) : 1;
-        return ProceedsEach(entry->typical, entry->record, snapshot->KindRecord(entry->kind), sellPrice, lot, fees,
-                            config);
+        return ProceedsEach(entry->typical, entry->record, sellPrice, LotOf(item), fees, config);
+    }
+
+    // A product without a typical price (AH11g): what one unit fetches as a crafter's first lot of it (FirstLotEach,
+    // `bot` the crafter's draws) at its own record; 0 without a market, for a priced item or one never listed
+    [[nodiscard]] double FirstLotOf(std::uint32_t item, std::uint32_t sellPrice, std::uint64_t materialsEach,
+                                    std::uint64_t bot) const
+    {
+        if (Empty() || (vendorOnly && vendorOnly(item)) || Typical(item).unitPrice)
+            return 0.0;
+        AuctionIndex::ItemEntry const* entry = snapshot->Find(item);
+        return FirstLotEach(entry ? entry->record : AuctionIndex::Record{}, sellPrice, materialsEach, LotOf(item), fees,
+                            config, bot, item);
     }
 
     // What one unit fetches at best: the vendor's price or a listing's proceeds (the skill path's income term)

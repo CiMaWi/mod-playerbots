@@ -223,9 +223,10 @@ struct Market
     double hours{1.0};
     std::uint32_t seed{1};
     std::vector<Shock> shocks;
-    double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
+    // The reference value sellers read by item, a share of the goods' (AH14b's cold starts); an item absent reads 1
+    std::map<std::uint32_t, double> sellerReference;
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
     std::function<void(std::string const&)> trace;
     std::int64_t traceHour{0};
@@ -471,6 +472,53 @@ struct Result
         return total;
     }
 };
+
+// The shock's scripted reseller is an outside player, not a bot, so it lists by terms of its own [E]: its floor is
+// the lowest buyout that beats a vendor at the shorter listing (ListFloor), its keep worth or the sell price; the
+// listing runs RESELLER_FIRST_HOURS, RESELLER_RELIST_HOURS after an expiry where that one pays; the start bid a share
+// of the buyout. Past the relist limit it keeps the lot
+constexpr std::uint32_t RESELLER_FIRST_HOURS = 24;
+constexpr std::uint32_t RESELLER_RELIST_HOURS = 48;
+constexpr std::uint32_t RESELLER_START_PERCENT = 80;
+
+inline AuctionRules::AskResult ResellerTerms(AuctionRules::AskInput const& in, AuctionConfig const& config,
+                                             std::uint64_t wanted)
+{
+    using AuctionRules::AskResult;
+    std::uint32_t const units = AuctionRules::Units(in.count);
+    auto const floorAt = [&in, &config, units](std::uint32_t hours)
+    {
+        double const standing = static_cast<double>(AuctionRules::ExpirySeconds(in.fees, hours)) /
+                                static_cast<double>(AuctionRules::SECONDS_PER_HOUR);
+        double const p = AuctionRules::SaleChance(in.itemRecord, standing, config);
+        return std::pair{p, AuctionRules::ListFloor(in.fees, p, in.sellPrice, units, in.vendorPayout, hours)};
+    };
+    AskResult result;
+    std::uint64_t const listing = floorAt(RESELLER_FIRST_HOURS).second;
+    if (listing == AuctionRules::NEVER_LISTS)
+        return result;
+    result.floor = std::max({listing, in.keepWorth, AuctionRules::SellTotal(in)});
+    result.ask = std::min(std::max(wanted, result.floor), AuctionRules::MAX_LOT_PRICE);
+    std::uint32_t const longer = in.expiredSteps ? RESELLER_RELIST_HOURS : RESELLER_FIRST_HOURS;
+    auto const [longerP, longerFloor] = floorAt(longer);
+    result.hours = longer == RESELLER_FIRST_HOURS || longerFloor <= result.ask ? longer : RESELLER_FIRST_HOURS;
+    result.p = result.hours == longer ? longerP : floorAt(RESELLER_FIRST_HOURS).first;
+    result.deposit = AuctionRules::Deposit(in.fees, in.sellPrice, units, result.hours * AuctionRules::SECONDS_PER_HOUR);
+    result.cut = AuctionRules::Cut(in.fees, static_cast<std::uint32_t>(result.ask));
+    result.expected = AuctionRules::ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
+    result.startBid = std::clamp<std::uint64_t>(std::max(result.ask * RESELLER_START_PERCENT / 100, result.floor), 1,
+                                                std::max<std::uint64_t>(result.ask, 1));
+    if (result.ask < result.floor)
+        return result;
+    if (in.expiredSteps > config.RelistLimit)
+    {
+        result.reason = AuctionWords::Reason::Expired;
+        return result;
+    }
+    result.kind = AskResult::Kind::List;
+    result.reason = in.expiredSteps ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
+    return result;
+}
 
 class Sim
 {
@@ -842,7 +890,7 @@ private:
     // The scripted player at the auctioneer sees the whole house: every standing auction of the item that is not its
     // own, cheapest unit buyout first, bought out through the core's handler on one line whose ceiling is the dearest
     // unit buyout (so the ceiling invariant still holds); each bought lot is then listed again at the shock's multiple
-    // of its price, never under the ask's floor, with the rule's duration, deposit and start bid (ListingTerms)
+    // of its price by the reseller's own terms (ResellerTerms)
     bool ShelfBuy(Shock const& shock, std::int64_t now)
     {
         if (shock.bot >= _bots.size())
@@ -884,13 +932,12 @@ private:
         {
             Lot const& lot = bought[index];
             AuctionRules::AskInput const in = AskOf(bot, lot, true, now);
-            std::uint64_t const floor = AuctionRules::AskFloor(in, _market.config);
             AuctionRules::AskResult ask;
-            if (floor != AuctionRules::NEVER_LISTS && index < paid.size())
+            if (index < paid.size())
             {
                 auto const wanted = static_cast<std::uint64_t>(
                     std::llround(static_cast<double>(paid[index]) * std::max(shock.relistFactor, 0.0)));
-                ask = AuctionRules::ListingTerms(in, _market.config, floor, std::max(wanted, floor), false);
+                ask = ResellerTerms(in, _market.config, wanted);
             }
             if (ask.kind != AuctionRules::AskResult::Kind::List || bot.money < ask.deposit)
             {
@@ -938,17 +985,13 @@ private:
         }
     }
 
-    // The assumed resale buyer's line (AH.27; PLAN 3.12 money-makers, AH22's owner later): per unit, the published
-    // typical price less the cut, the first listing's deposit and the market's margin, from the headers' fees; no
-    // typical price, no ceiling. An input standing in for a rule AH21 does not build
-    AuctionRules::BuyLine ResaleLine(AuctionRules::BuyLine line) const
+    // The assumed resale buyer's line (AH.27; PLAN 3.12 money-makers): the server's (AuctionImperfect.h ResaleLine) at
+    // the published typical price; no typical price, no ceiling
+    AuctionRules::BuyLine ResaleLine(AuctionRules::BuyLine const& line) const
     {
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(line.item);
-        std::uint32_t const units = AuctionRules::Units(line.units);
-        std::uint64_t const lot = entry ? static_cast<std::uint64_t>(entry->typical.unitPrice) * units : 0;
-        line.ceiling = AuctionRules::ResaleCeiling(_market.fees, lot, units, GoodsOf(line.item).sellPrice,
-                                                   AuctionRules::ListingHours(_market.config, 0), _market.resaleMargin);
-        return line;
+        return AuctionRules::ResaleLine(line, entry ? entry->typical.unitPrice : 0, GoodsOf(line.item).sellPrice,
+                                        _market.fees);
     }
 
     // The belief draw's decision and factor, the expected price: the server's (AuctionSeller.h)
@@ -987,9 +1030,19 @@ private:
             std::llround(static_cast<double>(GoodsOf(item).reference) * std::max(_market.demandAnchor, 0.0)));
     }
 
+    // The item's reference value as its sellers read it: the goods', times the arm's share (AH14b's cold starts)
+    std::uint64_t SellerReference(std::uint32_t item) const
+    {
+        auto const share = _market.sellerReference.find(item);
+        if (share == _market.sellerReference.end())
+            return GoodsOf(item).reference;
+        return static_cast<std::uint64_t>(
+            std::llround(static_cast<double>(GoodsOf(item).reference) * std::max(share->second, 0.0)));
+    }
+
     // The ask's input as the server builds it (AuctionVisit.cpp AskFor at the auctioneer; BankRulesInput.cpp
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
-    // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
+    // value, the published evidence (typical price and the item's record), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
     // made lot's cost to make and the seller's belief draw. With the memories (AH26) the typical price is the bot's
     // blend of the long and the short memory; with the unsold reaction (AH28b) the price reads the steps it did not
@@ -1002,31 +1055,22 @@ private:
         in.count = std::max<std::uint32_t>(lot.units, 1);
         in.sellPrice = goods.sellPrice;
         in.vendorPayout = AuctionRules::VendorPayout(goods.sellPrice, in.count, 0, 0, 1.0f);
-        in.reference = goods.reference;
+        in.reference = SellerReference(lot.item);
         AuctionIndex::Evidence const evidence = _snapshot.EvidenceOf(lot.item, LevelKindOf(lot.item));
         in.typical = ExpectedOf(bot, evidence);
         in.itemRecord = evidence.item;
-        in.kindRecord = evidence.kind;
         if (atAuctioneer)
         {
-            in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
             AuctionIndex::ItemEntry const* entry = _snapshot.Find(lot.item);
             in.shelf = entry ? &entry->offers : &_noOffers;
         }
         AuctionMemory::ItemMemory const memory = bot.memory.Of(lot.item);
         in.expiredSteps = AuctionRules::StepsOf(memory, now, bot.drawId, _market.config.Imperfect).priced;
-        in.quickSale = memory.quickSale;
         in.fees = _market.fees;
         in.houseId = _market.houseId;
-        in.itemClass = goods.classId;
-        in.costToMake = lot.costToMake;
-        in.madeForSale = lot.costToMake != 0;  // every made lot here is a sale craft's
-        if (_market.config.Imperfect.MarkUp && lot.costToMake)
-        {
-            in.costToMake = AuctionRules::MarkedUpCost(lot.costToMake, bot.drawId, lot.item);
-            in.keepWorth = AuctionRules::MadeKeepWorth(lot.costToMake, in.count);
-        }
-        in.beliefFactor = Draw(bot, now, lot.item, AuctionRules::DrawSide::Seller);
+        // every made lot here is a sale craft's
+        AuctionRules::AsMade(in, lot.costToMake, true, bot.drawId, lot.item, _market.config.Imperfect);
+        in.beliefFactor = AuctionRules::SellerDraw(bot.drawId, bot.greed, now, lot.item, in, _market.config);
         return in;
     }
 
@@ -1119,13 +1163,11 @@ private:
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(lot.item);
         std::string line =
             "trace | " + std::to_string(static_cast<double>(now) / HOUR_SECONDS) + " | " + std::string(where) +
-            " | bot " + std::to_string(&bot - _bots.data()) + " item " + std::to_string(lot.item) + " class " +
-            std::to_string(away.itemClass) + " units " + std::to_string(lot.units) + " listed " +
-            std::to_string(lot.listed) + " | expired " + std::to_string(away.expiredSteps) + " quick " +
-            std::to_string(away.quickSale) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
+            " | bot " + std::to_string(&bot - _bots.data()) + " item " + std::to_string(lot.item) + " units " +
+            std::to_string(lot.units) + " listed " + std::to_string(lot.listed) + " | expired " +
+            std::to_string(away.expiredSteps) + " vendor " + std::to_string(away.vendorPayout) + " typical " +
             std::to_string(away.typical.unitPrice) + " reference " + std::to_string(away.reference) + " item " +
-            std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " kind " +
-            std::to_string(away.kindRecord.sales) + "/" + std::to_string(away.kindRecord.hours) + " | rate " +
+            std::to_string(away.itemRecord.sales) + "/" + std::to_string(away.itemRecord.hours) + " | rate " +
             std::to_string(view.rate) + " state " + std::to_string(static_cast<int>(view.state)) + " belief " +
             std::to_string(view.belief) + " draw " + std::to_string(away.beliefFactor) + " worth " +
             std::to_string(StockWorthOf(bot, lot, away, now)) + " | away " +
@@ -1249,7 +1291,7 @@ private:
         if (!_market.config.Imperfect.Holders)
             return false;
         AuctionRules::Seller const seller = LotSeller(bot, lot.item, at, now);
-        return AuctionRules::Holder(seller) && AuctionRules::KeepsInBank(seller, BankedOf(bot)) && ToBank(bot, lot);
+        return AuctionRules::BanksCarried(AuctionRules::Holder(seller), seller, BankedOf(bot)) && ToBank(bot, lot);
     }
 
     // The lot into the bank; a full bank takes none
@@ -1276,7 +1318,7 @@ private:
         AuctionRules::Seller seller = SellerOf(bot, lot.item, now);
         seller.listing = id;
         bool const holds = _market.config.Imperfect.Holders && AuctionRules::Holder(seller);
-        double const room = holds ? 1.0 - AuctionRules::BankFill(BankedOf(bot) + 1) : 0.0;
+        double const room = AuctionRules::UnsoldRoom(holds, BankedOf(bot), false);
         AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, room);
         ++_result.unsold[Slot(choice)];
         if (choice == AuctionRules::UnsoldChoice::Same)
@@ -1357,7 +1399,7 @@ private:
             ++_result.secondDeposits;
         _house[facts.id] = {facts, index, ask.deposit, ask, lot.listed + 1, lot.costToMake};
         _book.Add(facts, LevelKindOf(lot.item));
-        bot.memory.Listed(facts.id, now, facts.endTime);
+        bot.memory.Listed(facts.id, lot.item, now, facts.endTime);
         _endings.push({facts.endTime, facts.id});
         KindTally& tally = Tally(now, lot.item);
         ++(relist ? tally.relists : tally.posts);
@@ -1495,16 +1537,19 @@ private:
             return false;
         AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
         std::uint64_t const reference = DemandReference(line.item);
-        // The flipper's resale line keeps its ceiling, which follows the price from below (AH.35)
-        bool const resale = bot.type == BuyerType::Resale && _fault != Fault::ResaleDrawn;
-        bool const answers = !resale && AuctionRules::AnswersPrice(bounded, reference, factor);
+        // The flipper's resale line keeps its ceiling, which follows the price from below (AH.35); the fault decides
+        // it as a use line. The tally counts the resale lines a use line's ceiling would answer price for
+        bool const resale = line.owner == AuctionRules::LineOwner::Resale;
+        AuctionRules::BuyLine asUse = bounded;
+        asUse.owner = AuctionRules::LineOwner::Use;
+        AuctionRules::BuyLine const& decided = resale && _fault == Fault::ResaleDrawn ? asUse : bounded;
+        bool const answers = AuctionRules::AnswersPrice(decided, reference, factor);
         std::uint64_t const limit =
-            resale ? AuctionRules::CeilingOf(bounded)
-                   : AuctionRules::DemandLimit(bounded, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
-        if (AuctionRules::AnswersPrice(bounded, reference, factor))
+            AuctionRules::DemandLimit(decided, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
+        if (AuctionRules::AnswersPrice(resale ? asUse : bounded, reference, factor))
         {
             bool const drawn = limit < AuctionRules::CeilingOf(bounded);
-            if (bot.type == BuyerType::Resale)
+            if (resale)
                 ++(drawn ? _result.resaleDrawn : _result.resaleKept);
             else
                 _result.otherDrawn += drawn;
@@ -1519,9 +1564,7 @@ private:
             buyer.openBidsMax = _market.config.OpenBidsMax;
             buyer.now = now;
             buyer.ownGuid = Guid(index);
-            buyer = AuctionRules::RuleBuyer(buyer, line.owner, _market.fees, _market.config);
-            if (_market.config.Imperfect.Bidders)
-                buyer = AuctionRules::BidderBuyer(buyer, kind, line.owner, _market.fees, _market.config);
+            buyer = AuctionRules::VisitBuyer(buyer, kind, line.owner, _market.fees, _market.config);
             AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(
                 offers, bounded, _market.houseId, refused, buyer, limit, _market.config.Imperfect.Demand);
             if (choice.kind == AuctionRules::BuyKind::Skip)
@@ -1634,7 +1677,7 @@ private:
         _feesKept += cut;
         _book.Sale(auction.facts, now);
         _book.Remove(id);
-        seller.memory.Sold(id, auction.facts.item, now);
+        seller.memory.Sold(id, auction.facts.item);
         Bot& buyer = _bots[BotOf(auction.facts.bidder)];
         ++_result.bandBuys[buyer.band];
         TypeTally& type = _result.types[Slot(buyer.type)];
@@ -1664,7 +1707,7 @@ private:
         Auction const auction = found->second;
         _house.erase(found);
         _feesKept += auction.deposit;
-        _book.Expire(auction.facts, now);
+        _book.Expire(auction.facts);
         _book.Remove(id);
         Bot& seller = _bots[auction.seller];
         Step(seller, auction.facts.item, now);
@@ -1762,14 +1805,12 @@ private:
             _market.paths->Weigh(_snapshot);
     }
 
-    // The next lower ask under the lot's: today's undercut step, the queue rule's copper under a level (AH10)
+    // The next lower ask under the lot's: the queue rule's copper under a level (AH10)
     std::uint64_t UnderAsk(AuctionIndex::AuctionFacts const& facts) const
     {
         std::uint32_t const units = AuctionRules::Units(facts.count);
         std::uint32_t const unit = facts.buyout / units;
-        if (_market.config.ListingRule == AuctionListingRule::Queue)
-            return static_cast<std::uint64_t>(unit ? unit - 1 : 0) * units;
-        return AuctionRules::UndercutAsk(unit, facts.count, _market.config.UndercutPercent);
+        return static_cast<std::uint64_t>(unit ? unit - 1 : 0) * units;
     }
 
     void Standing(std::int64_t hour)
