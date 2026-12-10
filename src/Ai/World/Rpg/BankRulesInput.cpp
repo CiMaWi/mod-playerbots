@@ -284,7 +284,7 @@ public:
                                                _sellMultiplier, 0, demandEach);
         Player* bot = _botAI->GetBot();
         ReadProfession(proto, keep);
-        ReadAuction(item, proto, keep);
+        ReadAuction(item, proto, keep, Player::IsBankPos(bag, slot));
         uint32 const dueLevel = std::max<uint32>(proto->RequiredLevel, bot->GetLevel());
         WornSlots const slots = SlotsFor(bot, proto, dueLevel);
         // Gear of the bot's level or below: the item usage answers whether the bot wears it now, the answer the equip
@@ -423,8 +423,9 @@ private:
     }
 
     // Auction house WA3a: a stack auction stock may hold and what a vendor pays for its stock units now; its entry's
-    // lot is judged by JudgeStock (needs and errands NR12a), with Worth and Usage below
-    void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep) const
+    // lot is judged by JudgeStock (needs and errands NR12a), with Worth and Usage below; whether a holder keeps it in
+    // its bank (AH11f)
+    void ReadAuction(Item const* item, ItemTemplate const* proto, KeepItemIn& keep, bool inBank) const
     {
         uint32 const units = StockUnits(keep);
         if (!_reference || !units || !MaybeAuctionStock(proto) || item->IsSoulBound() ||
@@ -432,6 +433,7 @@ private:
             return;
         keep.stockCandidate = true;
         keep.vendorPayout = VendorPayoutOf(item, proto, units);
+        keep.holderKeeps = AuctionMemory::HolderKeeps(_botAI, item, inBank);
     }
 
     // An item usage value's answer for the item now ("item upgrade" is the one the equip action asks, EquipAction.cpp;
@@ -703,6 +705,13 @@ void RefreshBankKnowledge(PlayerbotAI* botAI)
     for (KeptEntry const& entry : KeptInBank(in))
         known.kept.push_back({entry.entry, entry.count, entry.laterWorth, entry.dueLevel});
     known.stockGain = BankedStockGain(in);
+    known.stockLots = static_cast<uint16>(std::count_if(in.bank.begin(), in.bank.end(),
+                                                        [&in](BankItemIn const& item)
+                                                        {
+                                                            KeepAnswer const answer = DecideKeep(item.item, in.bot);
+                                                            return answer.keeps && std::string_view(answer.provider) ==
+                                                                                       AUCTION_STOCK_PROVIDER;
+                                                        }));
     known.freeSlots = static_cast<uint16>(in.bankSpace.freeSlots);
     known.slots = static_cast<uint16>(in.bankSlots);
     RefreshCarriedKeeps(botAI);

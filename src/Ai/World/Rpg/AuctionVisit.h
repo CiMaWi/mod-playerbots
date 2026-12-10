@@ -66,6 +66,13 @@ namespace AuctionMemory
 {
 // Any thread: what the seller remembers of the item
 ItemMemory Of(uint32 sellerLow, uint32 entry);
+// Any thread: the seller's last made lot of the item (AH11g); copperEach 0: none
+MadeLot MadeOf(uint32 sellerLow, uint32 entry);
+// The bot's map thread (a skill path's inputs, AH11g): a copy of the seller's whole memory, empty without one
+SellerMemory MemoryOf(uint32 sellerLow);
+// The bot's map thread or the world thread, a craft visit's end (AH11g): the materials' cost per unit of the product
+// its casts made, and whether a craft for sale made it
+void Made(uint32 sellerLow, uint32 entry, uint64 copperEach, bool forSale);
 // What the core's hooks took of a bot's own packets, the visit's proof of an answer. Kept for the server's run, apart
 // from the listings above, so a sale or a removal in between loses none of it
 struct Taken
@@ -96,6 +103,14 @@ std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seco
 // The bot's map thread (a stack read for the auction): first draws the reactions to its unsold listings (AH11d), then
 // whether this stack is a lot it chose to sell to a vendor, which is no auction stock
 bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item);
+// The bot's map thread, a stack of sale stock read in the bags or the bank (AH11f): whether a holder keeps it in its
+// bank. A carried stack the unsold reaction or the visit marked for the bank is kept while the bank has room; else one
+// judgement per stack, side and hold period (AuctionRules::BanksCarried, KeepsBanked; AuctionRules::HOLD_PERIOD) with
+// its `auction` row `chance` `bank`, and a carried stack the bank gave out to list in the period is not banked again.
+// A read in the bank clears the stack's mark
+bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank);
+// The bot's map thread: the auction visit held a carried stack for the bank, kept for the next bank stop
+void MarkToBank(PlayerbotAI* botAI, Item const* item);
 }  // namespace AuctionMemory
 
 #endif

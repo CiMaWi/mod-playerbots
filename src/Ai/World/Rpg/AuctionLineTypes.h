@@ -29,7 +29,8 @@ enum class LineOwner : std::uint8_t
     Use,  // item use's demand (ItemDemandRules.h DemandLine: buyEntry, buyUnits, WorthEachOf)
     Bag,  // a bag by its worth (ItemWorthRules.h BagWorth)
     Path,
-    Gear
+    Gear,
+    Resale  // a flipper's lot to list again (AuctionImperfect.h ResaleLine)
 };
 
 // One need line: units of an item, worth and getting per unit in the planner's value units (copper x factor)

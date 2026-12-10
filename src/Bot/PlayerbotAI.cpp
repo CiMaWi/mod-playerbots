@@ -21,6 +21,7 @@
 #include "AiFactory.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
+#include "AwarenessWalk.h"
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
@@ -422,6 +423,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         // engine's one point move is all the bot does until it ends
         if (TravelOrders::CornerWalking(this))
             return;
+
+        // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which TakeAndApply
+        // above clears when no order waits, so the walk keeps it; the walk is all the bot does until it ends
+        if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
+        {
+            AddWork(BotWork::Order);
+            return;
+        }
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
@@ -997,9 +1006,14 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     // awareness AW5: a FightEnemy row for each unit that entered the open fight since the last update, before this
     // update's actions (an attack the bot makes on it now is no cause of its entry); here, not in the engine, so a
-    // test's passive bot (no engine runs) records its joiners too
-    if (fightTally.IsOpen())
+    // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
+    if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
+    // awareness AW17 (§3.10 part 4): the flight's step at every update of a fleeing bot, before its engine; a dead bot
+    // reaches it too (the dead engine has no retreat), and it is not tied to the fight's open (the tally closes the
+    // fight before the reset is seen)
+    if (awareness && awareness->fleeing)
+        Awareness::OnFlightTick(this);
 
     DoNextAction(minimal);
 

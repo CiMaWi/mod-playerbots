@@ -28,15 +28,16 @@ struct Table;
 // recipe index, right after it, and published immutable. No reader yet besides the command (WA2b, WA7a read it).
 namespace AuctionReference
 {
-// Startup, world thread, before Planner::StartRecipeIndex: the item templates, the vendors' stock and the bands' rates;
-// also the houses' fee rows and the auction rates (WA2b)
+// Startup, world thread, before Planner::StartRecipeIndex: the item templates and the vendors' stock; also the houses'
+// fee rows and the auction rates (WA2b)
 void Gather();
 
 // The fee row of the house an auctioneer of houseId (2, 6, 7) uses and the config's auction rates, as read at startup
 // (the neutral row for every house when the shared house is on); the core's defaults (5/5, rates 1) before. Any thread
 AuctionRules::Fees HouseFees(std::uint8_t houseId);
 
-// The recipe index's worker, after its publication: builds and publishes the table from the gathered rows
+// A planner worker, once, after the recipe index is republished with its drop rows (or without them where they fail;
+// Planner::StartDropRows): builds and publishes the table from the gathered rows
 void OnRecipeIndexReady(std::shared_ptr<Recipes::RecipeIndex const> index);
 
 // The table, null until built; any thread

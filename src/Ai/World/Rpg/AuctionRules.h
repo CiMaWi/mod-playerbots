@@ -17,33 +17,35 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
+#include "AuctionImperfect.h"
 #include "GoalModel.h"
 #include "ItemWorthRules.h"
 #include "ItemWorthTypes.h"
 #include "MaterialRules.h"
 #include "RecipeIndex.h"
 
-// The reference value of every tradeable item (auction house plan WA2a, PLAN 3.4, WA.1, WA.2): what a seller asks
-// when there are no trades, in copper, from local data only (the item template, the vendors, the recipe index and the
-// planner's rates). A material a bot can get costs what getting it costs a typical bot of the item's level band
-// (professions' cost rule, MaterialRules.h); a made thing its inputs plus its casts (the same rule's recursion); what
-// a vendor always stocks at most its vendor price; goods with no way of getting them on purpose the vendor price
-// scaled by quality and item level; never below the vendor sell price. Pure and std only: the server gathers the
-// rows (AuctionReference.cpp) and builds the table once on a planner worker; tests/auction-rules-selftest.cpp checks
-// this code over the dumped real data.
+// The reference value of every tradeable item (auction house plan WA2a, PLAN 3.4 and 3.14, AH.28, AH.40): what a
+// seller believes an item without a typical price is worth, in copper, from local data only (the item template and
+// the recipe index). Nobody's time counts. In order: what a vendor always stocks is worth at most its vendor price; a
+// made item (a recipe's product) its cheapest recipe's inputs at their own reference values over the yield, raised by
+// the typical crafter's mark-up; everything else (gathered, fished, dropped, or yielded by a disenchant, a prospect or
+// a mill: a yield is never priced from the item it came out of) the vendor price scaled by quality and item level;
+// a good that a node, a skin or a yield gives and a recipe also makes the lower of the two (AH.41); never below the
+// vendor sell price. Pure and std only: the server gathers the rows (AuctionReference.cpp) and builds
+// the table once on a planner worker; tests/auction-rules-selftest.cpp checks this code over the dumped real data.
 // The shape of the rule for goods with no way of getting them (LevelMultiplier, the rarity multiplier, poor quality
 // at the sell price) is adapted from cmangos/playerbots ItemUsageValue.cpp (GetItemBaseValue,
 // GetLevelPriceMultiplier, GetRarityPriceMultiplier) at d83e54b7 (GPL v2); its drop-rarity input is replaced by a
 // fixed stand-in per quality.
-// Until professions' WRL5 the cost rule has no drop rows (WR20a) and counts the game's default skill-gain and loot
-// rates (WR29).
 namespace AuctionRules
 {
 constexpr std::uint32_t BAND_COUNT = WorldTravel::LEVEL_BAND_COUNT;
-constexpr std::uint32_t SKILL_CAP = 450;  // the highest profession skill
-constexpr std::uint64_t NO_COST = std::numeric_limits<std::uint64_t>::max();
+constexpr double MARKUP_TYPICAL = (MARKUP_LEAST + MARKUP_MOST) / 2.0;  // the typical crafter's mark-up (AH.40)
+constexpr double NO_RECIPE = -1.0;                                     // a made value: no recipe makes the item
 
 // The item template's values the filter reads (ItemTemplate.h), kept here so the rules stay free of core types
 constexpr std::uint32_t QUALITY_POOR = 0;
@@ -62,11 +64,8 @@ enum class Basis : std::uint8_t
 {
     Floor,      // only the vendor sell price
     VendorCap,  // a vendor always stocks it: its vendor price
-    Gathered,
-    Made,
-    Processed,
-    Dropped,  // empty until professions' WR20a gives drop rows
-    Shaped    // no way of getting it on purpose: the vendor price scaled by quality and item level
+    Made,       // its cheapest recipe's inputs with the mark-up
+    Shaped      // the vendor price scaled by quality and item level
 };
 
 inline char const* BasisWord(Basis basis)
@@ -77,14 +76,8 @@ inline char const* BasisWord(Basis basis)
             return "floor";
         case Basis::VendorCap:
             return "vendor";
-        case Basis::Gathered:
-            return "gathered";
         case Basis::Made:
             return "made";
-        case Basis::Processed:
-            return "processed";
-        case Basis::Dropped:
-            return "dropped";
         case Basis::Shaped:
             return "shaped";
     }
@@ -159,22 +152,25 @@ constexpr std::uint8_t SOURCE_VENDOR = 1;
 constexpr std::uint8_t SOURCE_NODES = 2;
 constexpr std::uint8_t SOURCE_RECIPE = 4;
 constexpr std::uint8_t SOURCE_PROCESS = 8;
+constexpr std::uint8_t SOURCE_SKIN = 16;  // a drop row of the kind Skin: skinned, mined or picked from a corpse
+// A gathered good (AH.41): a node, a skin or a disenchant, prospect or mill yields it; a corpse drop does not count
+constexpr std::uint8_t SOURCE_GATHERED = SOURCE_NODES | SOURCE_SKIN | SOURCE_PROCESS;
 
 struct ItemReference
 {
     std::uint32_t id{0};
     std::uint64_t copper{0};  // the reference value of one unit
     Basis basis{Basis::Floor};
-    std::uint8_t band{0};
     std::uint8_t sources{0};
-    std::array<std::uint64_t, BAND_COUNT> byBand{};  // the getting cost at each band's typical bot; NO_COST: none
 };
 
 struct Counts
 {
     std::array<std::uint32_t, static_cast<std::size_t>(Basis::Shaped) + 1> byBasis{};
     std::array<std::uint32_t, static_cast<std::size_t>(LeftOut::Count)> leftOut{};
-    std::uint32_t bound{0};  // a source the recipe bounds cut off: valued by the shape or the floor instead
+    std::uint32_t bound{0};            // a value whose recipe chain the bounds cut: a recipe below it not followed
+    std::uint32_t gatheredMade{0};     // gathered goods a recipe also prices (AH.41)
+    std::uint32_t gatheredAtShape{0};  // of them, valued by the shape as the lower of the two
 
     [[nodiscard]] std::uint32_t Of(Basis basis) const { return byBasis[static_cast<std::size_t>(basis)]; }
     [[nodiscard]] std::uint32_t LeftOutTotal() const
@@ -234,137 +230,25 @@ inline std::string FilterText()
            "source and neither a buy nor a sell price";
 }
 
-// ---- the typical bot of a band ----
-// [E] Its skill in every profession line: it keeps pace with its level and reaches the cap at the top level
-inline std::uint32_t TypicalSkill(std::uint32_t band)
-{
-    std::uint32_t const top = WorldTravel::LEVEL_BAND_TOP[std::min(band, BAND_COUNT - 1)];
-    std::uint32_t const maxLevel = WorldTravel::LEVEL_BAND_TOP[BAND_COUNT - 1];
-    return std::min(SKILL_CAP, (top * SKILL_CAP + maxLevel / 2) / maxLevel);
-}
-
-// The skill lines the index names: its nodes, recipes and processes
-inline std::vector<std::uint16_t> SkillLines(Recipes::RecipeIndex const& index)
-{
-    std::vector<std::uint16_t> lines;
-    for (Recipes::NodeRow const& node : index.Nodes())
-        lines.push_back(node.skill);
-    for (Recipes::Recipe const& recipe : index.Recipes())
-        lines.push_back(recipe.skill);
-    for (Recipes::Process const& process : index.Processes())
-        lines.push_back(static_cast<std::uint16_t>(process.skill));
-    std::sort(lines.begin(), lines.end());
-    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
-    return lines;
-}
-
-// A bot of the band at its reserve (the need factor is the plain exchange), every skill line at the band's typical
-// skill, no zone dangerous, every zone in reach: one of its minutes is worth the band's earning rate in copper
-inline Materials::Bot TypicalBot(std::vector<std::uint16_t> const& skillLines, WorldTravel::SlotBandTable const& bands,
-                                 std::uint32_t band)
-{
-    Materials::Bot bot;
-    for (std::uint16_t const skill : skillLines)
-        bot.skills[skill] = TypicalSkill(band);
-    float const earn = static_cast<float>(std::max<std::uint32_t>(bands[band].EarnCopperPerMinute, 1));
-    bot.rates.minuteValue = Planner::Goals::BAND_XP_PER_MINUTE[band];
-    bot.rates.exchange = bot.rates.minuteValue / earn;
-    bot.rates.factor = bot.rates.exchange * Planner::Goals::NEED_AT_RESERVE;
-    bot.rates.cautionWeight = 1.0f;
-    bot.rates.groupSize = 1;
-    return bot;
-}
-
-// The five typical bots and their pricers; the bots live as long as the pricers that point at them
-class BandPricers
-{
-public:
-    BandPricers(Recipes::RecipeIndex const& index, WorldTravel::SlotBandTable const& bands) : _index(index)
-    {
-        std::vector<std::uint16_t> const lines = SkillLines(index);
-        for (std::uint32_t band = 0; band < BAND_COUNT; ++band)
-            _bots[band] = TypicalBot(lines, bands, band);
-    }
-
-    BandPricers(BandPricers const&) = delete;
-    BandPricers& operator=(BandPricers const&) = delete;
-
-    [[nodiscard]] std::uint8_t SourcesOf(std::uint32_t item) const
-    {
-        Recipes::VendorRow const* vendor = _index.Vendor(item);
-        return static_cast<std::uint8_t>(
-            (vendor && vendor->stocked ? SOURCE_VENDOR : 0) | (_index.NodesOf(item).empty() ? 0 : SOURCE_NODES) |
-            (_index.MadeBy(item).empty() ? 0 : SOURCE_RECIPE) | (_index.YieldedBy(item).empty() ? 0 : SOURCE_PROCESS));
-    }
-
-    [[nodiscard]] Materials::Rates const& RatesOf(std::uint32_t band) const { return _bots[band].rates; }
-
-    // The getting cost at each band, its copper at the band's rates
-    struct Costs
-    {
-        std::array<Materials::Cost, BAND_COUNT> cost{};
-        std::array<double, BAND_COUNT> copper{};
-    };
-
-    [[nodiscard]] Costs Of(std::uint32_t item, std::uint8_t sources) const
-    {
-        Costs costs;
-        for (std::uint32_t band = 0; band < BAND_COUNT; ++band)
-        {
-            costs.cost[band] = sources ? Materials::Pricer(_index, _bots[band]).UnitCost(item)
-                                       : Materials::BlockedBy(Materials::Cause::NoSource);
-            costs.copper[band] = costs.cost[band].Blocked() ? 0.0 : costs.cost[band].CopperWorth(_bots[band].rates);
-        }
-        return costs;
-    }
-
-private:
-    Recipes::RecipeIndex const& _index;
-    std::array<Materials::Bot, BAND_COUNT> _bots{};
-};
-
-using Costs = BandPricers::Costs;
-
 // ---- the steps of the rule, in order (Decide) ----
 struct Pick
 {
     double copper{0.0};
     Basis basis{Basis::Floor};
-    bool sourced{false};  // a value from a source or a vendor, not the shape
+    bool sourced{false};  // a value from a recipe or a vendor, not the shape
 };
 
-// The item's band: the lowest band from its required level's on whose typical bot gets it; its required level's
-// band when none does
-inline std::uint32_t ItemBand(Costs const& costs, std::uint32_t requiredLevel)
+// The sources the recipe index knows for an item
+inline std::uint8_t SourcesOf(Recipes::RecipeIndex const& index, std::uint32_t item)
 {
-    std::uint32_t const floor = WorldTravel::LevelBand(requiredLevel);
-    for (std::uint32_t band = floor; band < BAND_COUNT; ++band)
-        if (!costs.cost[band].Blocked())
-            return band;
-    return floor;
-}
-
-// 1. The getting cost at the item's band
-inline Pick FromSource(Materials::Cost const& cost, double copper)
-{
-    switch (cost.kind)
-    {
-        case Materials::Kind::Gathered:
-        case Materials::Kind::Fished:
-            return {copper, Basis::Gathered, true};
-        case Materials::Kind::Made:
-            return {copper, Basis::Made, true};
-        case Materials::Kind::Processed:
-            return {copper, Basis::Processed, true};
-        case Materials::Kind::Bought:
-            return {copper, Basis::VendorCap, true};
-        case Materials::Kind::Dropped:
-            return {copper, Basis::Dropped, true};
-        case Materials::Kind::Blocked:
-        case Materials::Kind::Auction:
-            break;
-    }
-    return {};
+    Recipes::VendorRow const* vendor = index.Vendor(item);
+    std::vector<std::size_t> const& drops = index.DropsOf(item);
+    bool const skin = std::any_of(drops.begin(), drops.end(), [&index](std::size_t at)
+                                  { return index.Drops()[at].kind == Recipes::DropKind::Skin; });
+    return static_cast<std::uint8_t>((vendor && vendor->stocked ? SOURCE_VENDOR : 0) |
+                                     (index.NodesOf(item).empty() ? 0 : SOURCE_NODES) |
+                                     (index.MadeBy(item).empty() ? 0 : SOURCE_RECIPE) |
+                                     (index.YieldedBy(item).empty() ? 0 : SOURCE_PROCESS) | (skin ? SOURCE_SKIN : 0));
 }
 
 // The vendor price of one unit; 0 when no vendor always stocks it for gold
@@ -394,7 +278,7 @@ inline double QualityMultiplier(std::uint32_t quality)
     return 0.75 + std::exp((140.0 - x) / 50.0) / 6.0;
 }
 
-// 3. No source and no vendor: the vendor price scaled by quality and item level; a poor item at its sell price
+// 3. Neither made nor stocked: the vendor price scaled by quality and item level; a poor item at its sell price
 inline Pick Shaped(ItemInput const& item)
 {
     if (item.quality == QUALITY_POOR)
@@ -422,29 +306,239 @@ inline std::uint64_t Round(double copper)
 }
 
 // The row of a decided value
-inline ItemReference Reference(ItemInput const& item, Pick const& pick, std::uint32_t band, Costs const& costs,
-                               std::uint8_t sources)
+inline ItemReference Reference(ItemInput const& item, Pick const& pick, std::uint8_t sources)
 {
     ItemReference reference;
     reference.id = item.id;
     reference.copper = Round(pick.copper);
     reference.basis = pick.basis;
-    reference.band = static_cast<std::uint8_t>(band);
     reference.sources = sources;
-    for (std::uint32_t b = 0; b < BAND_COUNT; ++b)
-        reference.byBand[b] = costs.cost[b].Blocked() ? NO_COST : Round(costs.copper[b]);
     return reference;
 }
 
-// The rule for one kept item: its band's getting cost, the vendor cap, the shape when neither applies, the floor
-inline ItemReference Decide(ItemInput const& item, Costs const& costs, std::uint8_t sources)
+// A gathered good that a recipe also makes takes its shape where the shape has a value and lies under the made value
+inline bool ShapeUnder(ItemInput const& item, double made)
 {
-    std::uint32_t const band = ItemBand(costs, item.requiredLevel);
-    Pick pick = Cap(item, FromSource(costs.cost[band], costs.copper[band]));
+    double const shape = Shaped(item).copper;
+    return shape > 0.0 && shape < made;
+}
+
+// The rule for one item given its made value (NO_RECIPE: none) and whether it is gathered (SOURCE_GATHERED): the lower
+// of the shape and the made value for a gathered good (AH.41), the vendor cap, the shape when neither applies, the
+// floor
+inline Pick Decide(ItemInput const& item, double made, bool gathered = false)
+{
+    Pick pick = made >= 0.0 ? Pick{made, Basis::Made, true} : Pick{};
+    if (gathered && pick.sourced && ShapeUnder(item, made))
+        pick = Shaped(item);
+    pick = Cap(item, pick);
     if (!pick.sourced)
         pick = Shaped(item);
-    return Reference(item, Clamp(item, pick), band, costs, sources);
+    return Clamp(item, pick);
 }
+
+// One recipe's value of a unit: its inputs' values (by count) over the yield, raised by the typical mark-up
+inline double MadeValue(double inputs, std::uint32_t productCount)
+{
+    return inputs / std::max<std::uint32_t>(productCount, 1) * (1.0 + MARKUP_TYPICAL);
+}
+
+// The recipe graph's cycles, found once per table: Tarjan's strongly connected components over product -> input,
+// iterative
+class RecipeCycles
+{
+public:
+    explicit RecipeCycles(Recipes::RecipeIndex const& index)
+    {
+        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> inputs;
+        for (Recipes::Recipe const& recipe : index.Recipes())
+            if (recipe.effect == Recipes::Effect::Make && recipe.product)
+                for (Recipes::ItemCount const& reagent : recipe.reagents)
+                    inputs[recipe.product].push_back(reagent.item);
+        Components(inputs);
+    }
+
+    // Whether an input reaches back to the item it goes into (an item is on a cycle with itself)
+    [[nodiscard]] bool Together(std::uint32_t item, std::uint32_t input) const
+    {
+        if (item == input)
+            return true;
+        auto const a = _component.find(item);
+        auto const b = _component.find(input);
+        return a != _component.end() && b != _component.end() && a->second == b->second;
+    }
+
+private:
+    void Components(std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> const& inputs)
+    {
+        std::vector<std::uint32_t> const none;
+        auto edges = [&inputs, &none](std::uint32_t item) -> std::vector<std::uint32_t> const&
+        {
+            auto const found = inputs.find(item);
+            return found == inputs.end() ? none : found->second;
+        };
+        struct Frame
+        {
+            std::uint32_t item;
+            std::size_t next;
+        };
+        std::unordered_map<std::uint32_t, std::uint32_t> order;
+        std::unordered_map<std::uint32_t, std::uint32_t> low;
+        std::unordered_set<std::uint32_t> open;
+        std::vector<std::uint32_t> stack;
+        std::vector<Frame> frames;
+        std::uint32_t counter = 0;
+        auto enter = [&](std::uint32_t item)
+        {
+            order[item] = low[item] = counter++;
+            stack.push_back(item);
+            open.insert(item);
+            frames.push_back({item, 0});
+        };
+        for (auto const& entry : inputs)
+        {
+            if (order.count(entry.first))
+                continue;
+            enter(entry.first);
+            while (!frames.empty())
+            {
+                std::uint32_t const item = frames.back().item;
+                std::vector<std::uint32_t> const& next = edges(item);
+                if (frames.back().next < next.size())
+                {
+                    std::uint32_t const to = next[frames.back().next++];
+                    if (!order.count(to))
+                        enter(to);
+                    else if (open.count(to))
+                        low[item] = std::min(low[item], order[to]);
+                    continue;
+                }
+                frames.pop_back();
+                if (!frames.empty())
+                    low[frames.back().item] = std::min(low[frames.back().item], low[item]);
+                if (low[item] != order[item])
+                    continue;
+                std::uint32_t member = 0;
+                do
+                {
+                    member = stack.back();
+                    stack.pop_back();
+                    open.erase(member);
+                    _component[member] = order[item];
+                } while (member != item);
+            }
+        }
+    }
+
+    std::unordered_map<std::uint32_t, std::uint32_t> _component;
+};
+
+// An item's value, and whether the bounds cut a recipe below it
+struct Value
+{
+    Pick pick;
+    bool cut{false};
+    double made{NO_RECIPE};  // its cheapest recipe's value, NO_RECIPE: none prices it
+    bool gathered{false};    // a node, a skin or a yield gives it and a recipe prices it (AH.41)
+    bool atShape{false};     // and its shape was the lower of the two
+};
+
+// The values of a table's items: one query per item with its own memo of (item, depth), bounded like the cost rule's
+// recursion (Materials::MAX_DEPTH recipe levels, Materials::MAX_WORK evaluations; over the work the item takes its
+// value without a recipe). An input on a cycle through the item it goes into counts at its value without a recipe, so
+// a cycle ends and the recursion follows no cycle
+class Valuer
+{
+public:
+    // items: every template read, deduplicated, in id order (Deduplicate)
+    Valuer(std::vector<ItemInput> const& items, Recipes::RecipeIndex const& index)
+        : _items(items), _index(index), _cycles(index)
+    {
+    }
+
+    [[nodiscard]] Value Of(std::uint32_t id) const
+    {
+        ItemInput const* item = Template(id);
+        if (!item)
+            return {};
+        Query query{*this};
+        Value const value = query.At(*item, Materials::MAX_DEPTH);
+        if (query.overWork)
+            return {Decide(*item, NO_RECIPE), true};
+        return value;
+    }
+
+private:
+    struct Query
+    {
+        Valuer const& valuer;
+        std::unordered_map<std::uint64_t, Value> memo{};
+        std::size_t work{0};
+        bool overWork{false};
+
+        Value At(ItemInput const& item, std::uint32_t depth)
+        {
+            std::uint64_t const key = static_cast<std::uint64_t>(item.id) * (Materials::MAX_DEPTH + 1) + depth;
+            if (auto const found = memo.find(key); found != memo.end())
+                return found->second;
+            if (++work > Materials::MAX_WORK)
+            {
+                overWork = true;
+                return {Decide(item, NO_RECIPE), true};
+            }
+            Value value;
+            double made = NO_RECIPE;
+            std::vector<std::size_t> const& recipes = valuer._index.MadeBy(item.id);
+            if (!recipes.empty() && !depth)
+                value.cut = true;
+            else
+                for (std::size_t const at : recipes)
+                {
+                    Recipes::Recipe const& recipe = valuer._index.Recipes()[at];
+                    // A recipe that takes nothing, or an input with no template or no value, prices nothing
+                    bool priced = !recipe.reagents.empty();
+                    double inputs = 0.0;
+                    for (Recipes::ItemCount const& reagent : recipe.reagents)
+                    {
+                        ItemInput const* input = valuer.Template(reagent.item);
+                        double copper = 0.0;
+                        if (input && valuer._cycles.Together(item.id, reagent.item))
+                            copper = Decide(*input, NO_RECIPE).copper;
+                        else if (input)
+                        {
+                            Value const below = At(*input, depth - 1);
+                            value.cut = value.cut || below.cut;
+                            copper = below.pick.copper;
+                        }
+                        priced = priced && copper > 0.0;
+                        inputs += copper * reagent.count;
+                    }
+                    if (priced)
+                    {
+                        double const each = MadeValue(inputs, recipe.productCount);
+                        made = made < 0.0 ? each : std::min(made, each);
+                    }
+                }
+            value.made = made;
+            value.gathered = made >= 0.0 && (SourcesOf(valuer._index, item.id) & SOURCE_GATHERED);
+            value.atShape = value.gathered && ShapeUnder(item, made);
+            value.pick = Decide(item, made, value.gathered);
+            memo[key] = value;
+            return value;
+        }
+    };
+
+    [[nodiscard]] ItemInput const* Template(std::uint32_t id) const
+    {
+        auto const it = std::lower_bound(_items.begin(), _items.end(), id,
+                                         [](ItemInput const& row, std::uint32_t key) { return row.id < key; });
+        return it != _items.end() && it->id == id ? &*it : nullptr;
+    }
+
+    std::vector<ItemInput> const& _items;
+    Recipes::RecipeIndex const& _index;
+    RecipeCycles _cycles;
+};
 
 // One row per id, whatever the order: the smallest row of an id wins
 inline void Deduplicate(std::vector<ItemInput>& inputs)
@@ -455,35 +549,36 @@ inline void Deduplicate(std::vector<ItemInput>& inputs)
         inputs.end());
 }
 
-// The whole table: every item template read, the recipe index, the bands' earning rates
-inline Table Build(std::vector<ItemInput> inputs, Recipes::RecipeIndex const& index,
-                   WorldTravel::SlotBandTable const& bands)
+// The whole table: every item template read and the recipe index
+inline Table Build(std::vector<ItemInput> inputs, Recipes::RecipeIndex const& index)
 {
     Deduplicate(inputs);
-    BandPricers const pricers(index, bands);
     Table table;
-    table.rows.reserve(inputs.size());
-    for (ItemInput const& item : inputs)
     {
-        LeftOut const reason = LeftOutOf(item);
-        if (reason != LeftOut::None)
+        Valuer const valuer(inputs, index);
+        table.rows.reserve(inputs.size());
+        for (ItemInput const& item : inputs)
         {
-            ++table.counts.leftOut[static_cast<std::size_t>(reason)];
-            continue;
+            LeftOut const reason = LeftOutOf(item);
+            if (reason != LeftOut::None)
+            {
+                ++table.counts.leftOut[static_cast<std::size_t>(reason)];
+                continue;
+            }
+            Value const value = valuer.Of(item.id);
+            ItemReference const reference = Reference(item, value.pick, SourcesOf(index, item.id));
+            if (!reference.copper)
+            {
+                ++table.counts.leftOut[static_cast<std::size_t>(LeftOut::NoValue)];
+                continue;
+            }
+            if (value.cut)
+                ++table.counts.bound;
+            table.counts.gatheredMade += value.gathered ? 1 : 0;
+            table.counts.gatheredAtShape += value.atShape ? 1 : 0;
+            ++table.counts.byBasis[static_cast<std::size_t>(reference.basis)];
+            table.rows.push_back(reference);
         }
-        std::uint8_t const sources = pricers.SourcesOf(item.id);
-        Costs const costs = pricers.Of(item.id, sources);
-        ItemReference const reference = Decide(item, costs, sources);
-        if (!reference.copper)
-        {
-            ++table.counts.leftOut[static_cast<std::size_t>(LeftOut::NoValue)];
-            continue;
-        }
-        if (costs.cost[reference.band].cause == Materials::Cause::Bound &&
-            (reference.basis == Basis::Shaped || reference.basis == Basis::Floor))
-            ++table.counts.bound;
-        ++table.counts.byBasis[static_cast<std::size_t>(reference.basis)];
-        table.rows.push_back(reference);
     }
     table.inputs = std::move(inputs);
     return table;
@@ -501,22 +596,16 @@ inline std::string Money(std::uint64_t copper)
     return out.str();
 }
 
-inline std::string CostText(std::uint64_t copper) { return copper == NO_COST ? "-" : std::to_string(copper); }
-
 // The command's line for one item (and the harness's, so the two compare)
 inline std::string Line(ItemReference const& reference, ItemInput const& item)
 {
     std::ostringstream out;
     out << "AUCTION ref " << item.id << ' ' << item.name << ": " << reference.copper << " (" << Money(reference.copper)
-        << ") basis " << BasisWord(reference.basis) << " band " << static_cast<std::uint32_t>(reference.band)
-        << " | vendor sell " << item.sellPrice << " buy " << item.buyPrice;
+        << ") basis " << BasisWord(reference.basis) << " | vendor sell " << item.sellPrice << " buy " << item.buyPrice;
     if (item.buyCount > 1)
         out << " per " << item.buyCount;
     if (item.vendorStocked)
         out << " stocked";
-    out << " | by band";
-    for (std::uint64_t const copper : reference.byBand)
-        out << ' ' << CostText(copper);
     return out.str();
 }
 
@@ -552,13 +641,13 @@ inline std::vector<SampleEntry> Sample(Table const& table, Recipes::RecipeIndex 
         if (table.Find(id))
             add("anchor", id);
 
-    // The lowest id of a cell per band (rows are in id order)
+    // The lowest id of a cell per band of the required level (rows are in id order)
     auto firstOf = [&](auto const& match, std::uint32_t band) -> std::uint32_t
     {
         for (ItemReference const& row : table.rows)
-            if (row.band == band)
-                if (ItemInput const* item = table.Input(row.id); item && match(*item))
-                    return row.id;
+            if (ItemInput const* item = table.Input(row.id);
+                item && WorldTravel::LevelBand(item->requiredLevel) == band && match(*item))
+                return row.id;
         return 0;
     };
     struct Cell

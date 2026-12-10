@@ -202,9 +202,9 @@ void LoadHistory()
     }
     HistoryCounts const counts = book.LoadHistory(rows, GameNow(), WindowSeconds());
     LOG_INFO("server.loading",
-             "Auction index: history loaded {} sales, {} expiries, {} standing prices of {} items ({} rows read), {} "
+             "Auction index: history loaded {} sales, {} standing prices of {} items ({} rows read), {} "
              "records of {} rows read ({} ms)",
-             counts.sales, counts.expiries, counts.standing, counts.items, rows.size(), recordsTaken, recordRows.size(),
+             counts.sales, counts.standing, counts.items, rows.size(), recordsTaken, recordRows.size(),
              GetMSTimeDiffToNow(start));
 }
 
@@ -324,7 +324,7 @@ public:
         PLAYERBOT_CHECK_WORLD_THREAD("AuctionIndex expire");
         if (!entry)
             return;
-        book.Expire(FactsOf(entry), GameNow());
+        book.Expire(FactsOf(entry));
         AuctionMemory::Expired(entry);
     }
 
@@ -424,6 +424,14 @@ std::size_t Backdate(std::uint32_t item, std::int64_t seconds)
     return moved;
 }
 
+std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("AuctionIndex::AgeSales");
+    std::size_t const moved = book.AgeSales(item, seconds);
+    Publish();
+    return moved;
+}
+
 bool HandleIndexCommand(ChatHandler* handler, char const* args)
 {
     std::string text = args ? args : "";
@@ -457,12 +465,11 @@ bool HandleIndexCommand(ChatHandler* handler, char const* args)
     std::string const typical = entry.typical.unitPrice ? std::to_string(entry.typical.unitPrice) : std::string("none");
     handler->PSendSysMessage(
         "AUCTION index {} {}: offers {} (units {}, cheapest unit buyout {}), typical {} (basis {}, sample {}, weight "
-        "{:.2f}), sales {}, expiries {}",
+        "{:.2f}), sales {}",
         itemId, proto->Name1, entry.offers.auctions, entry.offers.units, entry.offers.cheapestUnitBuyout, typical,
-        BasisWord(entry.typical.basis), entry.typical.sample, entry.typical.weight, entry.typical.sample,
-        entry.typical.expiries);
-    // The records (AH.4) through the one sale chance rule; the kind from the template, so an unseen item shows its
-    // kind's
+        BasisWord(entry.typical.basis), entry.typical.sample, entry.typical.weight, entry.typical.sample);
+    // The records (AH.4) through the one sale chance rule, which reads the item's own (AH.42); its kind's beside it,
+    // the kind from the template
     KindKey const kind = KindOfEntry(itemId);
     Evidence const evidence = snapshot->EvidenceOf(itemId, kind);
     AuctionConfig const& config = sPlayerbotAIConfig.Auction;
@@ -470,9 +477,8 @@ bool HandleIndexCommand(ChatHandler* handler, char const* args)
         "AUCTION record {}: item sales {:.3f} hours {:.3f}; kind {:#x} sales {:.3f} hours {:.3f}; chance at 12 h "
         "{:.3f}, 24 h {:.3f}, 48 h {:.3f}",
         itemId, evidence.item.sales, evidence.item.hours, kind.code, evidence.kind.sales, evidence.kind.hours,
-        AuctionRules::SaleChance(evidence.item, evidence.kind, 12.0, config),
-        AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config),
-        AuctionRules::SaleChance(evidence.item, evidence.kind, 48.0, config));
+        AuctionRules::SaleChance(evidence.item, 12.0, config), AuctionRules::SaleChance(evidence.item, 24.0, config),
+        AuctionRules::SaleChance(evidence.item, 48.0, config));
     for (OfferLine const& line : entry.offers.cheapest)
         handler->PSendSysMessage("AUCTION offer {}: x{} bid {} (start {}) buyout {} ends in {} s, bidder {}, house {}",
                                  line.id, line.count, line.bid, line.startBid, line.buyout,

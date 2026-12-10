@@ -348,6 +348,7 @@ struct PathWorld
     std::vector<ToolSource> tools;  // empty: a missing tool has no source
     Market::View market;            // the typical prices (auction house WA7a); empty: only vendors buy and sell
     GatherRate::View gatherRates;   // minutes per take as bots get them (WPC13b); empty: the static rule
+    OwnSales own{};                 // the bot's own listings (AH11g); empty: none standing, nothing unsold
 };
 
 // A missing tool an option gets before its cast, in full: bought (maker 0) or made by a recipe of the profession,
@@ -1264,7 +1265,9 @@ public:
     // unit's cost by its cheapest source, or what the unit fetches itself when more (selling it is the other way to
     // use it). One recipe per product, the best net per cast first (then the lower spell), at most a lot of products
     // each; never a product the path uses or the bot's uses want, nor a spell the queue casts already (a craft row
-    // tells a sale cast by its spell). None without a market
+    // tells a sale cast by its spell). None without a market. A product nobody lists is priced by its first lot
+    // (AH11g, SaleProceeds), made once: casts for one lot, none while one stands or is held, while its unsold steps
+    // pass the relist limit, or where its floor lies above its first ask
     [[nodiscard]] std::vector<Craft> SaleCrafts(Path const& path, std::map<std::uint32_t, std::uint32_t>& spare) const
     {
         std::vector<Craft> crafts;
@@ -1296,6 +1299,8 @@ public:
         {
             double net{0.0};
             Recipes::Recipe const* recipe{nullptr};
+            std::uint64_t copperEach{0};
+            bool firstLot{false};
         };
         std::map<std::uint32_t, Sale> best;  // by product
         std::vector<Recipes::Recipe> const& recipes = _world.index.Recipes();
@@ -1310,11 +1315,9 @@ public:
                     !_known.count(recipe.spell) || queued.count(recipe.spell) || !ToolsHeld(recipe) ||
                     !castable(recipe))
                     continue;
-                double const vendor = _world.sellCopper ? _world.sellCopper(recipe.product) : 0.0;
-                double const proceeds =
-                    _world.market.ProceedsOf(recipe.product, static_cast<std::uint32_t>(std::max(vendor, 0.0))) *
-                    std::max<std::uint32_t>(recipe.productCount, 1);
-                if (!(proceeds > 0.0))
+                bool const firstLot = !_world.market.Typical(recipe.product).unitPrice;
+                double proceeds = firstLot ? 0.0 : SaleProceeds(recipe, 0.0);
+                if (firstLot ? !FirstLotOpen(recipe.product) : !(proceeds > 0.0))
                     continue;
                 if (!pricer)
                 {
@@ -1324,13 +1327,16 @@ public:
                 double inputs = 0.0;
                 for (Recipes::ItemCount const& reagent : recipe.reagents)
                     inputs += InputCopper(*pricer, reagent.item) * reagent.count;
+                if (firstLot)
+                    proceeds = SaleProceeds(recipe, inputs);
                 double const net = proceeds - inputs;
-                if (!(net > 0.0) && _world.fault != Fault::SaleAtLoss)
+                if (!(proceeds > 0.0) || (!(net > 0.0) && _world.fault != Fault::SaleAtLoss))
                     continue;
-                auto const [at, added] = best.try_emplace(recipe.product, Sale{net, &recipe});
+                Sale const sale{net, &recipe, MaterialsEach(inputs, recipe.productCount), firstLot};
+                auto const [at, added] = best.try_emplace(recipe.product, sale);
                 if (!added &&
                     std::make_pair(-net, recipe.spell) < std::make_pair(-at->second.net, at->second.recipe->spell))
-                    at->second = Sale{net, &recipe};
+                    at->second = sale;
             }
         }
         std::vector<Sale> sales;
@@ -1340,15 +1346,34 @@ public:
                   { return std::make_pair(-a.net, a.recipe->spell) < std::make_pair(-b.net, b.recipe->spell); });
         for (Sale const& sale : sales)
         {
-            std::uint32_t const casts = castable(*sale.recipe);
+            std::uint32_t casts = castable(*sale.recipe);
+            if (sale.firstLot)
+            {
+                std::uint32_t const each = std::max<std::uint32_t>(sale.recipe->productCount, 1);
+                casts = std::min(casts, (_world.market.LotOf(sale.recipe->product) + each - 1) / each);
+            }
             if (!casts)
                 continue;
             for (Recipes::ItemCount const& reagent : sale.recipe->reagents)
                 if (reagent.count)
                     spare[reagent.item] -= reagent.count * casts;
-            crafts.push_back({sale.recipe->spell, casts, false, 0, true});
+            crafts.push_back({sale.recipe->spell, casts, false, 0, true, sale.copperEach});
         }
         return crafts;
+    }
+
+    // What one cast's products are expected to fetch listed (WA7b, AH11g): a priced product its proceeds at the
+    // market's typical price; a product nobody lists its first lot, its materials' cost per unit the cast's `inputs`
+    // over its products. The crafts for sale and the search harness read this one rule
+    [[nodiscard]] double SaleProceeds(Recipes::Recipe const& recipe, double inputs) const
+    {
+        std::uint32_t const each = std::max<std::uint32_t>(recipe.productCount, 1);
+        double const vendor = _world.sellCopper ? _world.sellCopper(recipe.product) : 0.0;
+        auto const sellPrice = static_cast<std::uint32_t>(std::max(vendor, 0.0));
+        if (_world.market.Typical(recipe.product).unitPrice)
+            return _world.market.ProceedsOf(recipe.product, sellPrice) * each;
+        return _world.market.FirstLotOf(recipe.product, sellPrice, MaterialsEach(inputs, each), _world.own.drawId) *
+               each;
     }
 
 private:
@@ -1377,6 +1402,26 @@ private:
                            [this](std::uint32_t tool) { return _tools.count(tool) > 0; }) &&
                std::all_of(recipe.toolCategories.begin(), recipe.toolCategories.end(),
                            [this](std::uint32_t category) { return _categories.count(category) > 0; });
+    }
+
+    // A product's materials' cost per unit: a cast's inputs over its products, rounded up to the copper
+    static std::uint64_t MaterialsEach(double inputs, std::uint32_t productCount)
+    {
+        return static_cast<std::uint64_t>(
+            std::ceil(std::max(inputs, 0.0) / static_cast<double>(std::max<std::uint32_t>(productCount, 1))));
+    }
+
+    // A first lot of a product nobody lists is made while none stands (AH11g, AH.17 parts 2 and 3): not while the bot
+    // holds a unit of it or has a listing of it standing, nor while the unsold steps it still counts on it pass the
+    // relist limit (the way back forgets them)
+    [[nodiscard]] bool FirstLotOpen(std::uint32_t product) const
+    {
+        auto const held = _held.find(product);
+        if ((held != _held.end() && held->second) ||
+            std::find(_world.own.standing.begin(), _world.own.standing.end(), product) != _world.own.standing.end())
+            return false;
+        auto const unsold = _world.own.unsold.find(product);
+        return unsold == _world.own.unsold.end() || unsold->second <= _world.market.config.RelistLimit;
     }
 
     // A held input's cost to a craft for sale, copper at the neutral exchange: its cost by its cheapest source, or

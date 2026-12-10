@@ -42,7 +42,6 @@ namespace
 struct Gathered
 {
     std::vector<AuctionRules::ItemInput> inputs;
-    WorldTravel::SlotBandTable bands = WorldTravel::DEFAULT_SLOT_BANDS;
     std::string coreRevision;
 };
 
@@ -176,7 +175,6 @@ void Gather()
         item.vendorStocked = stocked.count(proto->ItemId) != 0;
         data->inputs.push_back(std::move(item));
     }
-    data->bands = sPlayerbotAIConfig.WorldTravel.SlotBands;
     data->coreRevision = GitRevision::GetHash();
     LOG_INFO("server.loading", "Auction reference: gathered {} item templates, {} items vendors always stock, in {} ms",
              data->inputs.size(), stocked.size(), MsSince(start));
@@ -201,18 +199,18 @@ void OnRecipeIndexReady(std::shared_ptr<Recipes::RecipeIndex const> index)
     try
     {
         auto const start = std::chrono::steady_clock::now();
-        auto table =
-            std::make_shared<AuctionRules::Table>(AuctionRules::Build(std::move(data->inputs), *index, data->bands));
+        auto table = std::make_shared<AuctionRules::Table>(AuctionRules::Build(std::move(data->inputs), *index));
         table->coreRevision = data->coreRevision;
         table->sequence = 1;
         table->buildMs = MsSince(start);
         AuctionRules::Counts const& n = table->counts;
         using AuctionRules::Basis;
         LOG_INFO("server.loading",
-                 "Auction reference: {} items ({} gathered, {} made, {} processed, {} vendor-capped, {} shaped, {} "
-                 "floor; {} left out) in {} ms on a worker, table seq {}",
-                 table->rows.size(), n.Of(Basis::Gathered), n.Of(Basis::Made), n.Of(Basis::Processed),
-                 n.Of(Basis::VendorCap), n.Of(Basis::Shaped), n.Of(Basis::Floor), n.LeftOutTotal(), table->buildMs,
+                 "Auction reference: {} items ({} made, {} vendor-capped, {} shaped, {} floor; {} gathered goods also "
+                 "made, {} of them at the lower shape; {} cut by the recipe bounds; {} left out) from an index with {} "
+                 "drop rows in {} ms on a worker, table seq {}",
+                 table->rows.size(), n.Of(Basis::Made), n.Of(Basis::VendorCap), n.Of(Basis::Shaped), n.Of(Basis::Floor),
+                 n.gatheredMade, n.gatheredAtShape, n.bound, n.LeftOutTotal(), index->Drops().size(), table->buildMs,
                  table->sequence);
         current.Publish(std::move(table));
     }

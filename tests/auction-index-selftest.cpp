@@ -127,12 +127,13 @@ void CheckLifecycle()
     Check(s.cancels == 1 && s.sales == 1, "Remove alone: one cancel");
 
     // Expiry of auction 3: Expire then Remove
-    book.Expire(Auction(3, 100, 20, 1000, 0), NOW);
+    book.Expire(Auction(3, 100, 20, 1000, 0));
     book.Remove(3);
     s = Take(book);
     e = Item(s, 100);
     Check(e && e->offers.auctions == 0 && e->offers.units == 0 && e->offers.cheapest.empty(), "no offer left");
-    Check(e && e->typical.expiries == 1 && e->typical.sample == 1, "Expire then Remove: one expiry, no sale");
+    Check(e && e->typical.sample == 1, "Expire then Remove: no sale");
+    Check(book.History(100) && book.History(100)->sales.size() == 1, "Expire then Remove: no history row");
     Check(s.expiries == 1 && s.cancels == 1, "an expiry is no cancel");
 
     // Negative control: a Remove of an id never seen changes nothing
@@ -224,14 +225,6 @@ void CheckMedian()
     e = Item(s, 400);
     Check(e && e->typical.sample == 3, "a sale older than HistoryDays is dropped");
 
-    // Expiries age out the same way
-    book.Expire(Auction(900, 400, 1, 1, 0), NOW - 8 * DAY);
-    book.Remove(900);
-    book.Expire(Auction(901, 400, 1, 1, 0), NOW - DAY);
-    book.Remove(901);
-    s = Take(book);
-    Check(Item(s, 400) && Item(s, 400)->typical.expiries == 1, "an expiry older than HistoryDays is dropped");
-
     // History cap: the newest SALES_MAX sales stay
     Book many;
     for (std::uint32_t i = 1; i <= SALES_MAX + 12; ++i)
@@ -269,7 +262,7 @@ void CheckDeterminism()
         }
         for (std::uint32_t i = 2; i <= 20; i += 6)
         {
-            book.Expire(Auction(i, 700 + i % 3, 1 + i % 4, 10 * i, 0), NOW - i * 60);
+            book.Expire(Auction(i, 700 + i % 3, 1 + i % 4, 10 * i, 0));
             book.Remove(i);
         }
         book.Remove(3);  // a cancel
@@ -292,20 +285,13 @@ bool SameHistory(ItemHistory const* a, ItemHistory const* b)
 {
     if (!a || !b)
         return a == b;
-    if (a->sales.size() != b->sales.size() || a->expiries.size() != b->expiries.size())
+    if (a->sales.size() != b->sales.size())
         return false;
     for (std::size_t i = 0; i < a->sales.size(); ++i)
     {
         SaleRecord const& x = a->sales[i];
         SaleRecord const& y = b->sales[i];
         if (x.time != y.time || x.unitPrice != y.unitPrice || x.count != y.count || x.auctionId != y.auctionId)
-            return false;
-    }
-    for (std::size_t i = 0; i < a->expiries.size(); ++i)
-    {
-        ExpiryRecord const& x = a->expiries[i];
-        ExpiryRecord const& y = b->expiries[i];
-        if (x.time != y.time || x.count != y.count || x.auctionId != y.auctionId)
             return false;
     }
     return true;
@@ -316,8 +302,7 @@ bool SameTypical(Snapshot const& a, Snapshot const& b, std::uint32_t item)
     ItemEntry const* x = a.Find(item);
     ItemEntry const* y = b.Find(item);
     return x && y && x->typical.unitPrice == y->typical.unitPrice && x->typical.sample == y->typical.sample &&
-           x->typical.weight == y->typical.weight && x->typical.expiries == y->typical.expiries &&
-           x->typical.basis == y->typical.basis;
+           x->typical.weight == y->typical.weight && x->typical.basis == y->typical.basis;
 }
 
 bool SameRows(std::vector<HistoryRow> const& a, std::vector<HistoryRow> const& b)
@@ -334,7 +319,7 @@ bool SameRows(std::vector<HistoryRow> const& a, std::vector<HistoryRow> const& b
 // WA1d: the table as plain rows, written by the book's export and read by its import
 void CheckHistoryStore()
 {
-    // Round trip: stacks, both caps hit, an item with offers only
+    // Round trip: stacks, the cap hit, expiries (no rows), an item with offers only
     Book a;
     for (std::uint32_t i = 1; i <= 60; ++i)
     {
@@ -345,29 +330,27 @@ void CheckHistoryStore()
     {
         a.Sale(Bought(Auction(i, 801, 20, 10, 2000 + i), 9), NOW - static_cast<std::int64_t>(i) * 300);
         a.Remove(i);
-        a.Expire(Auction(i + 100, 801, 5, 10, 0), NOW - static_cast<std::int64_t>(i) * 200);
+        a.Expire(Auction(i + 100, 801, 5, 10, 0));
         a.Remove(i + 100);
     }
     for (std::uint32_t i = 301; i <= 350; ++i)
     {
-        a.Expire(Auction(i, 802, 1, 10, 50), NOW - static_cast<std::int64_t>(i) * 60);
+        a.Expire(Auction(i, 802, 1, 10, 50));
         a.Remove(i);
     }
     a.Add(Auction(400, 803, 1, 10, 20));
     std::vector<HistoryRow> const rows = a.ExportHistory();
-    Check(rows.size() == SALES_MAX + 10 + 10 + EXPIRIES_MAX, "export: every record one row, the caps held");
+    Check(rows.size() == SALES_MAX + 10, "export: every sale one row, the cap held, an expiry none");
     Book b;
     HistoryCounts const loaded = b.LoadHistory(rows, NOW, WINDOW);
-    Check(loaded.sales == SALES_MAX + 10 && loaded.expiries == 10 + EXPIRIES_MAX && loaded.items == 3,
-          "import: the counts of the log line");
+    Check(loaded.sales == SALES_MAX + 10 && loaded.items == 2 && !a.History(802), "import: the counts of the log line");
     Check(SameHistory(a.History(800), b.History(800)) && SameHistory(a.History(801), b.History(801)) &&
               SameHistory(a.History(802), b.History(802)),
           "round trip: each history equal field by field");
     Check(!b.History(803), "round trip: an item with offers only stores nothing");
     Snapshot const sa = Take(a);
     Snapshot const sb = Take(b);
-    Check(SameTypical(sa, sb, 800) && SameTypical(sa, sb, 801) && SameTypical(sa, sb, 802) &&
-              sb.Find(800)->typical.sample == SALES_MAX,
+    Check(SameTypical(sa, sb, 800) && SameTypical(sa, sb, 801) && sb.Find(800)->typical.sample == SALES_MAX,
           "round trip: the same typical prices");
     Check(SameRows(rows, b.ExportHistory()), "round trip: the import exports the same rows");
 
@@ -377,7 +360,7 @@ void CheckHistoryStore()
     changed.front().unitPrice += 1;
     Book c;
     c.LoadHistory(changed, NOW, WINDOW);
-    Check(!SameHistory(a.History(800), c.History(800)) && !SameHistory(a.History(802), c.History(802)),
+    Check(!SameHistory(a.History(800), c.History(800)) && !SameHistory(a.History(801), c.History(801)),
           "a changed row gives another history (the comparison can fail)");
 
     // Order does not matter, duplicates do not double
@@ -403,7 +386,7 @@ void CheckHistoryStore()
     std::vector<HistoryRow> const old = {
         {910, HISTORY_SALE, NOW - WINDOW - 1, 100, 1, 1},
         {910, HISTORY_SALE, NOW - WINDOW, 120, 1, 2},
-        {911, HISTORY_EXPIRY, NOW - WINDOW - 5, 0, 1, 3},
+        {911, HISTORY_SALE, NOW - WINDOW - 5, 80, 1, 3},
         {911, HISTORY_SALE, NOW - 2 * WINDOW, 90, 1, 4},
     };
     Book w;
@@ -411,32 +394,33 @@ void CheckHistoryStore()
     h = w.History(910);
     Check(h && h->sales.size() == 1 && h->sales.front().time == NOW - WINDOW && h->sales.front().unitPrice == 120,
           "window: the older sale dropped, the one at the edge kept");
-    Check(!w.History(911) && windowed.items == 1 && windowed.sales == 1 && windowed.expiries == 0,
+    Check(!w.History(911) && windowed.items == 1 && windowed.sales == 1,
           "window: an item with only old rows leaves no entry");
     Check(w.HistoryDirty(), "window: a load that dropped rows leaves the table due a rewrite");
 
     // Empty table: an empty book, nothing to write
     Book e;
     HistoryCounts const none = e.LoadHistory({}, NOW, WINDOW);
-    Check(none.sales == 0 && none.expiries == 0 && none.items == 0, "empty: counts 0");
+    Check(none.sales == 0 && none.items == 0, "empty: counts 0");
     Check(Take(e).items.empty() && !e.History(800) && e.ExportHistory().empty() && !e.HistoryDirty(),
           "empty: no items, no history, nothing to save");
 
-    // Future times are set to now; an unknown kind is skipped
+    // Future times are set to now; an unknown kind and a stored expiry (kind 1) are skipped
+    constexpr std::uint8_t STORED_EXPIRY = 1;
     std::vector<HistoryRow> const future = {
         {920, HISTORY_SALE, NOW + 3600, 50, 2, 1},
-        {920, HISTORY_EXPIRY, NOW + 60, 0, 1, 2},
+        {920, STORED_EXPIRY, NOW - 60, 0, 1, 2},
         {921, 7, NOW - 60, 10, 1, 3},
     };
     Book f;
-    f.LoadHistory(future, NOW, WINDOW);
+    HistoryCounts const futureCounts = f.LoadHistory(future, NOW, WINDOW);
     h = f.History(920);
-    Check(h && h->sales.size() == 1 && h->sales.front().time == NOW && h->expiries.size() == 1 &&
-              h->expiries.front().time == NOW,
-          "future: records set to now");
+    Check(h && h->sales.size() == 1 && h->sales.front().time == NOW, "future: records set to now");
+    Check(futureCounts.sales == 1 && futureCounts.items == 1 && f.ExportHistory().size() == 1,
+          "a stored expiry row is skipped: no record, the rewrite drops it");
     Check(!f.History(921) && f.HistoryDirty(), "future: an unknown kind skipped, the table due a rewrite");
 
-    // Dirty: clean after a clean import, set by a sale, an expiry and a pruning erase, cleared by the save
+    // Dirty: clean after a clean import, set by a sale and a pruning erase (an expiry none), cleared by the save
     Book g;
     g.LoadHistory(rows, NOW, WINDOW);
     Check(!g.HistoryDirty(), "dirty: false after a clean import");
@@ -445,9 +429,9 @@ void CheckHistoryStore()
     Check(g.HistoryDirty(), "dirty: true after a sale");
     g.MarkHistorySaved();
     Check(!g.HistoryDirty(), "dirty: false after the save");
-    g.Expire(Auction(501, 800, 1, 10, 99), NOW);
+    g.Expire(Auction(501, 800, 1, 10, 99));
     g.Remove(501);
-    Check(g.HistoryDirty(), "dirty: true after an expiry");
+    Check(!g.HistoryDirty(), "dirty: an expiry adds no history row, it stays clean");
     g.MarkHistorySaved();
     g.Prune(NOW, WINDOW);
     Check(!g.HistoryDirty(), "dirty: a prune that drops nothing leaves it clean");
@@ -459,13 +443,12 @@ void CheckHistoryStore()
     lost.LoadFailed();
     lost.Sale(Bought(Auction(600, 800, 2, 10, 300), 9), NOW);
     lost.Remove(600);
-    lost.Expire(Auction(601, 800, 1, 10, 0), NOW);
+    lost.Expire(Auction(601, 800, 1, 10, 0));
     lost.Remove(601);
     Check(lost.HistoryDirty() && !lost.SaveDue(), "loaded ok: after a failed load a sale and an expiry are no save");
-    Check(lost.ExportHistory().size() == 2, "loaded ok: after a failed load the session's two records are kept");
+    Check(lost.ExportHistory().size() == 1, "loaded ok: after a failed load the session's sale is kept");
     Snapshot const sl = Take(lost);
-    Check(sl.Find(800) && sl.Find(800)->typical.unitPrice == 150 && sl.Find(800)->typical.sample == 1 &&
-              sl.Find(800)->typical.expiries == 1,
+    Check(sl.Find(800) && sl.Find(800)->typical.unitPrice == 150 && sl.Find(800)->typical.sample == 1,
           "loaded ok: after a failed load the typical price reads the session's records");
     Book never;
     never.Sale(Bought(Auction(610, 800, 1, 10, 90), 9), NOW);
@@ -583,7 +566,7 @@ std::string PlayStream(std::uint32_t seed, StreamFault fault)
             }
             else if (roll < 85)
             {
-                book.Expire(facts, at);
+                book.Expire(facts);
                 book.Remove(id);
                 ++model.expiries;
             }
@@ -633,7 +616,7 @@ Book ListedUnsold(KindKey kind, std::uint32_t items, bool pooled)
         book.AccrueListingHours(NOW + hour * 3600, 3600, WINDOW);
     for (std::uint32_t i = 0; i < items; ++i)
     {
-        book.Expire(Auction(100 + i, 5000 + i, 1, 10, 20), NOW + 24 * 3600);
+        book.Expire(Auction(100 + i, 5000 + i, 1, 10, 20));
         book.Remove(100 + i);
     }
     return book;
@@ -641,8 +624,9 @@ Book ListedUnsold(KindKey kind, std::uint32_t items, bool pooled)
 
 // AH5: the records (PLAN 3.3). Only offers of a known kind feed them: listing hours at each accrual (lots standing
 // times the interval), a sale at its hook, to the item and its kind. They outlive the history's prune, are weighed with
-// half the window as half-life and forgotten at last. Items of one kind listed and unsold lower the next one's chance
-// (control: a kind per item leaves it at the start), which drifts back to the start as the kind's record decays
+// half the window as half-life and forgotten at last. Items of one kind listed and unsold leave the next one's
+// chance at the start (AH.42: only its own record lowers it; control: read through the kind, it falls), and the
+// kind's record decays
 void CheckRecords()
 {
     AuctionConfig const config;
@@ -679,11 +663,11 @@ void CheckRecords()
     e = Item(s, 100);
     Check(e && Near(e->record.hours, 2.0 * halfHour + 0.5) && Near(e->record.sales, halfHour),
           "half an hour later: the sold lot adds no hours, the one left half an hour; both weighed by the half-life");
-    book.Expire(Auction(2, 100, 1, 10, 20), NOW + 1800);
+    book.Expire(Auction(2, 100, 1, 10, 20));
     book.Remove(2);
     s = Take(book, NOW + 2 * WINDOW);
     e = Item(s, 100);
-    Check(e && e->typical.sample == 0 && e->typical.expiries == 0 && e->offers.auctions == 0 &&
+    Check(e && e->typical.sample == 0 && e->offers.auctions == 0 &&
               Near(e->record.hours, (2.0 * halfHour + 0.5) * std::exp2(-4.0 + 1800.0 / (WINDOW / 2))),
           "the record outlives the history's prune, weighed 1/16 two windows on");
     s = Take(book, NOW + 20 * WINDOW);
@@ -691,29 +675,29 @@ void CheckRecords()
 
     constexpr std::uint32_t ITEMS = 20;
     std::int64_t const ended = NOW + 24 * 3600;
-    auto nextChance = [&](Book& listed, std::int64_t at)
-    {
-        Evidence const next = Take(listed, at).EvidenceOf(6000, green);
-        return AuctionRules::SaleChance(next.item, next.kind, 24.0, config);
-    };
+    auto nextOf = [&](Book& listed, std::int64_t at) { return Take(listed, at).EvidenceOf(6000, green); };
     Book pooled = ListedUnsold(green, ITEMS, true);
-    Book perItem = ListedUnsold(green, ITEMS, false);
-    double const lowered = nextChance(pooled, ended);
-    double const atStart = nextChance(perItem, ended);
-    std::cout << "records: after " << ITEMS << " unsold 24 h listings of one kind the next item's chance is " << lowered
-              << " (a kind per item: " << atStart << ")\n";
-    Check(lowered < 0.5, "N items of one kind listed once and unsold lower the next one's chance below 1/2");
-    Check(atStart == 0.5, "control: a kind per item leaves the next one at the start (caught)");
-    double last = lowered;
-    bool rises = true;
+    Evidence const next = nextOf(pooled, ended);
+    double const chance = AuctionRules::SaleChance(next.item, 24.0, config);
+    // The rule before AH.42: the kind's rate, its unsold hours counted, as the next item's prior
+    double const startRate = std::log(2.0) / 24.0;
+    double const throughKind = 1.0 - std::exp(-24.0 * (next.kind.sales + 48.0 * startRate) / (next.kind.hours + 48.0));
+    std::cout << "records: after " << ITEMS << " unsold 24 h listings of one kind its record holds " << next.kind.hours
+              << " lot hours; the next item's chance " << chance << " (read through the kind: " << throughKind << ")\n";
+    Check(next.kind.hours > 0.0 && chance == 0.5,
+          "N items of one kind listed once and unsold: the kind's record holds their hours, the next item's chance "
+          "stays at the start (AH.42: only its own record lowers it)");
+    Check(throughKind < 0.5, "control: read through the kind, as before AH.42, the same record lowers it (caught)");
+    double last = next.kind.hours;
+    bool decays = true;
     for (std::int64_t const later : {WINDOW, 3 * WINDOW, 6 * WINDOW})
     {
-        double const now = nextChance(pooled, ended + later);
-        rises = rises && now > last && now <= 0.5;
+        double const now = nextOf(pooled, ended + later).kind.hours;
+        decays = decays && now < last;
         last = now;
     }
-    Check(rises && last > 0.49 && nextChance(pooled, ended + 40 * WINDOW) == 0.5,
-          "left alone the kind drifts back toward the start as its record decays, and is at it once forgotten");
+    Check(decays && nextOf(pooled, ended + 40 * WINDOW).kind.Empty(),
+          "left alone the kind's record decays, and is gone once forgotten");
 }
 
 // The records' store and feed (AH6): a round trip, a clock that went back, rows of no scope, what makes a save due, a
@@ -830,29 +814,26 @@ void CheckRecordStore()
     g.Remove(10);
     Evidence const evidence = Take(g).EvidenceOf(200, green);
     double const start = std::log(2.0) / 24.0;
-    double const kindRate = (1.0 + 48.0 * start) / (48.0 + 48.0);
-    double const itemRate = (1.0 + 48.0 * kindRate) / (48.0 + 48.0);
-    bool closed =
-        config.ChanceEvenHours == 24 && config.ChanceKindPriorHours == 48 && config.ChanceItemPriorHours == 48;
+    double const itemRate = (1.0 + 48.0 * start) / (48.0 + 48.0);
+    bool closed = config.ChanceEvenHours == 24 && config.ChanceItemPriorHours == 48;
     std::cout << "records: seam 48 h plus one sale, chance at 12/24/48 h:";
     for (double const hours : {12.0, 24.0, 48.0})
     {
-        double const p = AuctionRules::SaleChance(evidence.item, evidence.kind, hours, config);
+        double const p = AuctionRules::SaleChance(evidence.item, hours, config);
         closed = closed && Near(p, 1.0 - std::exp(-itemRate * hours));
         std::cout << " " << std::lround(p * 1000.0);
     }
     std::cout << " permille\n";
     Check(closed && Near(evidence.item.hours, 48.0) && Near(evidence.item.sales, 1.0) &&
               Near(evidence.kind.hours, 48.0) &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 12.0, config)) == 240 &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config)) == 422 &&
-              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, evidence.kind, 48.0, config)) == 666,
-          "the case's records: 48 h and 1 sale on item and kind, 240 / 422 / 666 permille at 12 / 24 / 48 h");
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config)) == 258 &&
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config)) == 449 &&
+              std::lround(1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config)) == 697,
+          "the case's records: 48 h and 1 sale on item and kind, 258 / 449 / 697 permille at 12 / 24 / 48 h (the "
+          "item's own record, AH.42)");
     Evidence unsold = evidence;
     unsold.item.sales = 0.0;
-    unsold.kind.sales = 0.0;
-    Check(AuctionRules::SaleChance(unsold.item, unsold.kind, 24.0, config) <
-              AuctionRules::SaleChance(evidence.item, evidence.kind, 24.0, config),
+    Check(AuctionRules::SaleChance(unsold.item, 24.0, config) < AuctionRules::SaleChance(evidence.item, 24.0, config),
           "control: without the sale the chance is lower (caught)");
 }
 

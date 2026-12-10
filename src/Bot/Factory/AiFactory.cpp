@@ -296,7 +296,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 
     if (!player->InBattleground())
     {
-        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "duel", "world pvp", nullptr);
+        engine->addStrategiesNoInit("racials", "item fight", "chat", "default", "duel", "world pvp", "retreat",
+                                    nullptr);
         AddBoost(facade, engine);
     }
 
@@ -668,7 +669,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         // fleeing bot does, and its fight items still answer (its triggers ask for combat first)
         nonCombatEngine->addStrategiesNoInit("nc", "food", "use buffs", "chat", "follow", "default", "force rebuff",
                                              "quest", "loot", "gather", "duel", "pvp", "buff", "mount", "emote",
-                                             "world pvp", "item fight", nullptr);
+                                             "world pvp", "retreat", "item fight", nullptr);
     }
 
     if (sPlayerbotAIConfig.AutoSaveMana && PlayerbotAI::IsHeal(player, true))

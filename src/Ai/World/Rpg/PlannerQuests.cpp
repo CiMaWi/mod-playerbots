@@ -978,12 +978,14 @@ void StartQuestIndex()
             {
                 questState.store(QuestIndexState::Failed, std::memory_order_release);
                 LOG_ERROR("playerbots", "Quest index: the build failed: {}", e.what());
+                QuestIndexFailed();
             }
         });
     if (!posted)
     {
         questState.store(QuestIndexState::Failed, std::memory_order_release);
         LOG_ERROR("server.loading", "Quest index: the planner pool is not running; no quest index");
+        QuestIndexFailed();
     }
     // QS23: the node targets' build, posted after the quest index's so that one's ready time stays as it was
     PostNodeTargetsBuild(std::move(fieldSpawns));

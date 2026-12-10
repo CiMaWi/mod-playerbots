@@ -430,32 +430,31 @@ public:
             BotRecordMgr::Instance().OnZoneEnter(player, newZone, newArea);
     }
 
+    // AW57 (AW.55): the tally's edges come first, with the log off too: awareness keeps its fight from them (the
+    // tally itself and its rows stay behind the log's own gate inside)
     void OnPlayerLogout(Player* player) override
     {
-        if (!EventLog::Wanted() || !player)
+        if (!player)
             return;
 
         CombatTally::OnLeave(player, true);
-        BotRecordMgr::Instance().OnCombatLeave(player, true);
+        if (EventLog::Wanted())
+            BotRecordMgr::Instance().OnCombatLeave(player, true);
     }
 
     // Real edges only (CombatManager::UpdateOwnerCombatState); Unit::ClearInCombat can repeat the end
     void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
     {
-        if (!EventLog::Wanted())
-            return;
-
         CombatTally::OnEnter(player);
-        BotRecordMgr::Instance().OnCombatEnter(player);
+        if (EventLog::Wanted())
+            BotRecordMgr::Instance().OnCombatEnter(player);
     }
 
     void OnPlayerLeaveCombat(Player* player) override
     {
-        if (!EventLog::Wanted())
-            return;
-
         CombatTally::OnLeave(player, false);
-        BotRecordMgr::Instance().OnCombatLeave(player, false);
+        if (EventLog::Wanted())
+            BotRecordMgr::Instance().OnCombatLeave(player, false);
     }
 
     void OnPlayerResurrect(Player* player, float restorePercent, bool& applySickness) override

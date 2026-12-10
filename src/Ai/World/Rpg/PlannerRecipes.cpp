@@ -90,6 +90,17 @@ struct DropLoot
     Recipes::LootTable references;  // reference_loot_template
 };
 std::shared_ptr<DropLoot> dropLoot;
+std::atomic<bool> questsFailed{false};      // no drop rows will come
+std::atomic<bool> referenceStarted{false};  // the auction reference table: built once
+
+// The auction reference table (auction WA2a), once: from the index with its drop rows (AH.41: a skin is a gathered
+// source), or from the index without them where the drop rows fail; on a planner worker
+void BuildAuctionReference(std::shared_ptr<Recipes::RecipeIndex const> index)
+{
+    bool expected = false;
+    if (referenceStarted.compare_exchange_strong(expected, true))
+        AuctionReference::OnRecipeIndexReady(std::move(index));
+}
 
 uint32 RecipeMsSince(std::chrono::steady_clock::time_point start)
 {
@@ -596,6 +607,7 @@ void BuildDropRows()
     if (!world || !loot || !quests || !recipes)
     {
         LOG_ERROR("playerbots", "Recipe index drop rows: an input is missing; no drop rows");
+        BuildAuctionReference(recipes);
         return;
     }
     std::vector<uint32> items;
@@ -665,8 +677,10 @@ void BuildDropRows()
              "without an open-world spawn; built in {} ms on a worker",
              rows, corpse, rows - corpse, c.items, c.creatures, c.zones, spawns, c.underFloor, c.questOnly, c.bothSides,
              c.noOpenSpawn, dropMsValue.load());
+    std::shared_ptr<Recipes::RecipeIndex const> const published = index;
     recipeBook.Publish(std::move(index));
     dropReady.store(true, std::memory_order_release);
+    BuildAuctionReference(published);
 }
 
 std::string DumpFilePath(std::string const& name)
@@ -730,7 +744,6 @@ void StartRecipeIndex()
                          index->Items().size());
                 recipeBook.Publish(std::move(index));
                 recipeState.store(RecipeIndexState::Ready, std::memory_order_release);
-                AuctionReference::OnRecipeIndexReady(recipeBook.Current());  // auction WA2a: the reference table
                 StartDropRows();
             }
             catch (std::exception const& e)
@@ -754,7 +767,14 @@ void StartDropRows()
 {
     // Each index build stores its ready flag, then calls this: the fence makes at least the last caller see both
     std::atomic_thread_fence(std::memory_order_seq_cst);
-    if (!RecipeIndexReady() || !QuestsReady())
+    if (!RecipeIndexReady())
+        return;
+    if (questsFailed.load(std::memory_order_acquire))
+    {
+        BuildAuctionReference(recipeBook.Current());
+        return;
+    }
+    if (!QuestsReady())
         return;
     bool expected = false;
     if (!dropStarted.compare_exchange_strong(expected, true))
@@ -769,9 +789,19 @@ void StartDropRows()
                 catch (std::exception const& e)
                 {
                     LOG_ERROR("playerbots", "Recipe index drop rows: the build failed: {}", e.what());
+                    BuildAuctionReference(recipeBook.Current());
                 }
             }))
+    {
         LOG_ERROR("playerbots", "Recipe index drop rows: the planner pool is not running; no drop rows");
+        BuildAuctionReference(recipeBook.Current());
+    }
+}
+
+void QuestIndexFailed()
+{
+    questsFailed.store(true, std::memory_order_release);
+    StartDropRows();
 }
 
 bool DropRowsReady() { return dropReady.load(std::memory_order_acquire); }

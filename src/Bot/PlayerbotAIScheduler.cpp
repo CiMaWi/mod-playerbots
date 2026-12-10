@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
 #include "GameTime.h"
@@ -86,6 +87,11 @@ void PlayerbotAI::TakeEvents(bool isCasting)
 
     if (!seen)
         return;
+
+    // awareness AW57 (§3.10 part 1): a hit in an open fight may be a new moment for the fight judgement (the damage is
+    // applied by now; the judgement asks only after a fall of FIGHT_JUDGE_STEP)
+    if ((seen & BotEvents::Damage) && awareness && awareness->fightOpen)
+        Awareness::OnFightHurt(this);
 
     wokenBy |= seen;
     BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
