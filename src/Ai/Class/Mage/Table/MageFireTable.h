@@ -1,0 +1,38 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_MAGEFIRETABLE_H
+#define PLAYERBOTS_MAGEFIRETABLE_H
+
+#include "MageRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Fire mage's combat (combat-foundation CFK9), one table at every level: rows in band order, the rotation in the
+// old list's order; a spell not learned yet stands unknown and the next row plays. The Fire tab plays this table
+// until the factory picks frostfire (mage::PlaysFrostfire). The role's flee answers the dead zone below Blink; under
+// "firestarter" the bot walks into melee instead
+
+namespace mage
+{
+inline constexpr auto FireRows = spec::Rows(
+    // Survive, Dispel, Interrupt, Move
+    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, FireMoveRows, BlinkRow,
+    // Rotation
+    ManaRows, FireAoeRows, CcRow, ChannelRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
+    // option "boost": Combustion, Mirror Image
+    spec::Cooldown("combustion").Instead("combustion").Option("boost"),
+    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"),
+    // the old defaults: Frostbolt on a target immune to fire, Fire Blast while moving
+    spec::Spender("fireball"), spec::Spender("frostbolt"), spec::Spender("fire blast"),
+    // Filler
+    FillerRows);
+
+inline constexpr spec::Table FireTable{"fire", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED, FireRows,
+                                       Firestarter};
+}  // namespace mage
+
+#endif

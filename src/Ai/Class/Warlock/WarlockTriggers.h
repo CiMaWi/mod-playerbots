@@ -152,18 +152,6 @@ public:
     FearTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "fear") {}
 };
 
-class SpellLockInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    SpellLockInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "spell lock") {}
-};
-
-class DevourMagicPurgeTrigger : public TargetAuraDispelTrigger
-{
-public:
-    DevourMagicPurgeTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "devour magic", DISPEL_MAGIC) {}
-};
-
 class DevourMagicCleanseTrigger : public PartyMemberNeedCureTrigger
 {
 public:
@@ -310,29 +298,11 @@ public:
     ImmolationAuraActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "immolation aura") {}
 };
 
-class ShadowTranceTrigger : public HasAuraTrigger
-{
-public:
-    ShadowTranceTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "shadow trance") {}
-};
-
-class BacklashTrigger : public HasAuraTrigger
-{
-public:
-    BacklashTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "backlash") {}
-};
-
 class DecimationTrigger : public HasAuraTrigger
 {
 public:
     DecimationTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "decimation") {}
     bool IsActive() override;
-};
-
-class MoltenCoreTrigger : public HasAuraTrigger
-{
-public:
-    MoltenCoreTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "molten core") {}
 };
 
 class MetamorphosisNotActiveTrigger : public HasNoAuraTrigger
