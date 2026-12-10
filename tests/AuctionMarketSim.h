@@ -996,7 +996,7 @@ private:
 
     // The ask's input as the server builds it (AuctionVisit.cpp AskFor at the auctioneer; BankRulesInput.cpp
     // ReadAuction away, without the offers): the lot, the template's sell price, the vendor's payout, the reference
-    // value, the published evidence (typical price, the item's record and its kind's), the seller's memory, the
+    // value, the published evidence (typical price and the item's record), the seller's memory, the
     // house's fees; for the queue rule (AH10) the shelf at the auctioneer (none away), the house, the item's class, a
     // made lot's cost to make and the seller's belief draw. With the memories (AH26) the typical price is the bot's
     // blend of the long and the short memory; with the unsold reaction (AH28b) the price reads the steps it did not

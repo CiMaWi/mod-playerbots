@@ -2775,7 +2775,7 @@ struct SampleItem
 void PrintAsks(std::vector<SampleItem> const& items, AuctionConfig const& config)
 {
     std::cout << "## Asks\n\nSituations: *reference* (no trades, not at the auctioneer) and *market* (typical price "
-                 "1.2 x reference from 5 sales; the item's and its kind's records 5 sales in 144 listing hours; "
+                 "1.2 x reference from 5 sales; the item's record 5 sales in 144 listing hours; "
                  "cheapest buyout seen 1.1 x reference).\n\n";
     std::cout << "| item | count | house | situation | V | reference/u | typical/u | cheapest/u | p | floor | ask | "
                  "start bid | hours | deposit | cut | net if sold | expected | decision | reason |\n";

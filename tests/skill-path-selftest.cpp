@@ -1116,11 +1116,12 @@ void CheckSaleClaim()
 }
 
 // AH11g (AH.17, AH.32): a product nobody lists (no typical price) is a craft for sale when its first lot would pay,
-// at the empty shelf's chance from its kind's record: the materials' cost raised by the crafter's mark-up is its first
+// at the empty shelf's chance from its own record: the materials' cost raised by the crafter's mark-up is its first
 // ask. Eight bars held, a ring of one bar listed in lots of five. (a) one lot of rings for sale, the same under another
-// draw; none where its kind does not sell. (b) none while a lot of it stands or a ring is held. (c) none past the
-// relist limit, again once the way back forgot the steps. (d) none where its floor (the vendor) lies above the first
-// ask. (e) a priced ring follows its proceeds: none in a glut. (f) the skill casts and the uses claim before it
+// draw and where only its kind does not sell; none where its own record is unsold. (b) none while a lot of it stands
+// or a ring is held. (c) none past the relist limit, again once the way back forgot the steps. (d) none where its
+// floor (the vendor) lies above the first ask. (e) a priced ring follows its proceeds: none in a glut. (f) the skill
+// casts and the uses claim before it
 void CheckFirstLot()
 {
     constexpr std::uint32_t RING = 9304;

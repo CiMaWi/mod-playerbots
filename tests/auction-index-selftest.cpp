@@ -641,8 +641,9 @@ Book ListedUnsold(KindKey kind, std::uint32_t items, bool pooled)
 
 // AH5: the records (PLAN 3.3). Only offers of a known kind feed them: listing hours at each accrual (lots standing
 // times the interval), a sale at its hook, to the item and its kind. They outlive the history's prune, are weighed with
-// half the window as half-life and forgotten at last. Items of one kind listed and unsold lower the next one's chance
-// (control: a kind per item leaves it at the start), which drifts back to the start as the kind's record decays
+// half the window as half-life and forgotten at last. Items of one kind listed and unsold leave the next one's
+// chance at the start (AH.42: only its own record lowers it; control: read through the kind, it falls), and the
+// kind's record decays
 void CheckRecords()
 {
     AuctionConfig const config;
