@@ -1,0 +1,440 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_ENGINERULES_H
+#define _PLAYERBOT_ENGINERULES_H
+
+#include <cstdint>
+#include <vector>
+
+// When an attacked bot enters its combat engine, waits or leaves (combat-foundation CF9e, PLAN §3.11): one rule,
+// asked right after the scheduler's events, so no action delay, cast wait or multiplier can hold it. The first step
+// that applies decides; steps 4 to 7 only in the open world. Steps 6 and 7 are computed for CF9d, which acts on them.
+// Pure rules: no bots, no server, so tests/engine-rules-selftest.cpp drives them.
+namespace EngineRules
+{
+// Tuning values (CF.68)
+constexpr std::uint32_t ASK_MS = 1000;              // the regular ask while the core's flag or the engine is on
+constexpr std::uint32_t UNFIGHTABLE_MS = 5000;      // a lasting refusal among the attackers: leave after this
+constexpr std::uint32_t PASSING_MS = 60000;         // only passing refusals: leave after this all the same
+constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has not fallen this long is dropped
+constexpr std::uint32_t RELEASE_MS = 30000;         // the flag with nothing in the fight's part this long is released
+constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
+constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
+constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
+
+// Why a unit is not fought (CombatTarget::Refusal and the rule's own tests). Passing: the unit's own state an
+// effect sets and lifts; lasting: every other
+enum class Refusal : std::uint8_t
+{
+    None = 0,
+    // passing
+    Cc,            // polymorphed, feared, banished
+    Immune,        // immune to all damage
+    Untargetable,  // not selectable or not attackable by flag
+    Unseen,        // not visible to the bot
+    // lasting
+    Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
+    NoAi,
+    OtherMap,
+    Dead,
+    CharmedAlly,  // a mind-controlled player of the bot's team
+    Friendly,
+    Critter,
+    PvpProhibited,
+    Unflagged,  // a player not flagged for PvP
+    Evading,
+    Tapped,  // another's claim (anti kill-stealing)
+    LineOfSight,
+    InvalidAttack,  // the core's IsValidAttackTarget refuses
+    BeyondSight,    // beyond the bot's sight distance
+    Dropped,        // dropped in this fight (CF9d)
+    Count
+};
+
+constexpr bool IsPassing(Refusal refusal)
+{
+    return refusal == Refusal::Cc || refusal == Refusal::Immune || refusal == Refusal::Untargetable ||
+           refusal == Refusal::Unseen;
+}
+
+constexpr bool IsLasting(Refusal refusal) { return refusal != Refusal::None && !IsPassing(refusal); }
+
+constexpr char const* Word(Refusal refusal)
+{
+    switch (refusal)
+    {
+        case Refusal::None:
+            return "none";
+        case Refusal::Cc:
+            return "cc";
+        case Refusal::Immune:
+            return "immune";
+        case Refusal::Untargetable:
+            return "untargetable";
+        case Refusal::Unseen:
+            return "unseen";
+        case Refusal::Unavailable:
+            return "unavailable";
+        case Refusal::NoAi:
+            return "no_ai";
+        case Refusal::OtherMap:
+            return "other_map";
+        case Refusal::Dead:
+            return "dead";
+        case Refusal::CharmedAlly:
+            return "charmed_ally";
+        case Refusal::Friendly:
+            return "friendly";
+        case Refusal::Critter:
+            return "critter";
+        case Refusal::PvpProhibited:
+            return "pvp_prohibited";
+        case Refusal::Unflagged:
+            return "unflagged";
+        case Refusal::Evading:
+            return "evading";
+        case Refusal::Tapped:
+            return "tapped";
+        case Refusal::LineOfSight:
+            return "los";
+        case Refusal::InvalidAttack:
+            return "invalid";
+        case Refusal::BeyondSight:
+            return "beyond_sight";
+        case Refusal::Dropped:
+            return "dropped";
+        default:
+            return "?";
+    }
+}
+
+// An attacker's whole judgement: the predicate first (so a unit both untargetable and invalid reads passing), then
+// the rule's own tests. dropped: the unit was dropped in this fight (CF9d)
+constexpr Refusal Judge(Refusal predicate, bool validAttack, bool inLineOfSight, bool inSight, bool dropped = false)
+{
+    if (predicate != Refusal::None)
+        return predicate;
+    if (!validAttack)
+        return Refusal::InvalidAttack;
+    if (!inLineOfSight)
+        return Refusal::LineOfSight;
+    if (!inSight)
+        return Refusal::BeyondSight;
+    return dropped ? Refusal::Dropped : Refusal::None;
+}
+
+// What holds the bot (step 3); each hold ends by its owner
+enum class Held : std::uint8_t
+{
+    None = 0,
+    Leaving,  // a flight under way, the judgement's leave not yet taken, world PvP's leave, constraint
+              // flee/nofight/passive
+    Order,    // a strategy that holds the bot passive (passive, move from group)
+    Carried,  // a taxi flight, a vehicle seat without the attack flag
+    Channel   // a hold's channel (Tame Beast, the quest use channel)
+};
+
+constexpr char const* Word(Held held)
+{
+    switch (held)
+    {
+        case Held::Leaving:
+            return "leaving";
+        case Held::Order:
+            return "order";
+        case Held::Carried:
+            return "carried";
+        case Held::Channel:
+            return "channel";
+        default:
+            return "none";
+    }
+}
+
+enum class CastState : std::uint8_t
+{
+    None = 0,
+    Preparing,  // a cast in its cast time (the core's SPELL_STATE_PREPARING)
+    Running     // a channel (SPELL_STATE_CASTING)
+};
+
+struct Cast
+{
+    CastState state = CastState::None;
+    bool hold = false;         // a hold's channel: it stays its hold's
+    std::uint32_t msLeft = 0;  // cast or channel time left
+};
+
+struct Attacker
+{
+    Refusal refusal = Refusal::None;  // Judge's result
+    float distance = 0.0f;
+};
+
+// What the rule sees at an ask. attackers: units on the bot's PvE references, alive, not evading, not a player's,
+// whose victim is the bot or a unit it owns
+struct Facts
+{
+    std::vector<Attacker> attackers;
+    bool engineInCombat = false;  // the combat engine runs (BOT_STATE_COMBAT)
+    bool flag = false;            // the core's combat flag
+    Held held = Held::None;
+    bool instanced = false;  // a dungeon, raid, battleground or arena
+    bool noRetreat = false;  // the bot does not leave: the leave writes its row only
+    Cast cast;
+    bool victim = false;              // the bot has a victim
+    bool victimCreature = false;      // a creature
+    std::uint32_t victimStillMs = 0;  // since the victim's pick or its health's last fall
+    bool pvpRefs = false;             // the bot has PvP combat references
+    std::uint32_t partEmptyMs = 0;    // how long nothing has been in the fight's part (0: something is)
+};
+
+// The bot's memory between asks; the rule alone writes it
+struct Memory
+{
+    bool unfightable = false;  // attackers, none fightable, since unfightableSinceMs (T)
+    std::uint64_t unfightableSinceMs = 0;
+    bool waitWritten = false;      // the wait row of this T
+    bool leaveWritten = false;     // the leave row of this T
+    std::uint64_t nextTakeMs = 0;  // a leave is taken again no sooner than this
+    bool stuck = false;            // the cast has been preparing with no time left since stuckSinceMs
+    std::uint64_t stuckSinceMs = 0;
+    Held lastHold = Held::None;  // the hold of the last held row
+    bool heldFlag = false;       // the core's flag at the last held ask
+};
+
+enum class Step : std::uint8_t
+{
+    None = 0,       // nothing applies
+    StuckCast,      // 1
+    NonCombatCast,  // 2
+    Held,           // 3
+    Enter,          // 4
+    NoneFightable,  // 5: wait or leave
+    Drop,           // 6 (CF9d)
+    Release         // 7 (CF9d)
+};
+
+enum class Act : std::uint8_t
+{
+    Nothing = 0,
+    Interrupt,  // interrupt the running cast
+    Enter,      // attack the unit through the attack action; its row only when the attack takes
+    Leave,      // the flight with cause unfightable
+    Drop,       // drop the victim (CF9d)
+    Release     // clear the core's flag (CF9d)
+};
+
+constexpr int NO_UNIT = -1;
+constexpr int VICTIM = -2;
+
+struct Decision
+{
+    Step step = Step::None;
+    Act act = Act::Nothing;
+    bool row = false;                 // write the decision row
+    bool leave = false;               // step 5: the leave (else the wait)
+    Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
+    Held held = Held::None;           // the reason of a held row
+    int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
+    std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop), ms empty (release)
+};
+
+constexpr char const* Choice(Decision const& decision)
+{
+    switch (decision.step)
+    {
+        case Step::StuckCast:
+            return "stuck_cast";
+        case Step::NonCombatCast:
+            return "noncombat_cast";
+        case Step::Held:
+            return "held";
+        case Step::Enter:
+            return "enter";
+        case Step::NoneFightable:
+            return decision.leave ? "leave" : "wait";
+        case Step::Drop:
+            return "drop";
+        case Step::Release:
+            return "release";
+        default:
+            return "none";
+    }
+}
+
+// The nearest attacker that passes test, or NO_UNIT
+template <typename Test>
+int Nearest(Facts const& facts, Test test)
+{
+    int best = NO_UNIT;
+    for (int i = 0; i < static_cast<int>(facts.attackers.size()); ++i)
+    {
+        Attacker const& attacker = facts.attackers[i];
+        if (test(attacker.refusal) && (best == NO_UNIT || attacker.distance < facts.attackers[best].distance))
+            best = i;
+    }
+    return best;
+}
+
+inline bool AnyFightable(Facts const& facts)
+{
+    return Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; }) != NO_UNIT;
+}
+
+// A fight in progress (I4): the engine in combat and its victim's health fell within VICTIM_MS of its pick or last fall
+inline bool FightInProgress(Facts const& facts)
+{
+    return facts.engineInCombat && facts.victim && facts.victimStillMs < VICTIM_MS;
+}
+
+// Step 5's leave condition, in one place: a lasting refusal among the attackers from T + UNFIGHTABLE_MS, whatever
+// the refusal from T + PASSING_MS, and no fight in progress (R1: a bot past its bound leaves once its fight ends or
+// stalls; T runs on through the fight)
+inline bool LeaveDue(Facts const& facts, std::uint64_t sinceT)
+{
+    bool const lasting = Nearest(facts, IsLasting) != NO_UNIT;
+    return (sinceT >= PASSING_MS || (lasting && sinceT >= UNFIGHTABLE_MS)) && !FightInProgress(facts);
+}
+
+// The rule. memory is the bot's own, written at every ask
+inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
+{
+    Decision decision;
+
+    // Step 1: a cast preparing with no time left for STUCK_CAST_MS (either engine)
+    bool const noTimeLeft = facts.cast.state == CastState::Preparing && facts.cast.msLeft == 0;
+    if (!noTimeLeft)
+        memory.stuck = false;
+    else if (!memory.stuck)
+    {
+        memory.stuck = true;
+        memory.stuckSinceMs = nowMs;
+    }
+    if (memory.stuck && nowMs - memory.stuckSinceMs >= STUCK_CAST_MS)
+    {
+        memory.stuck = false;
+        decision.step = Step::StuckCast;
+        decision.act = Act::Interrupt;
+        decision.row = true;
+        decision.valueMs = nowMs - memory.stuckSinceMs;
+        return decision;
+    }
+
+    // Step 2: a cast or channel running out of combat with a fightable attacker on the bot; a hold's channel stays
+    bool const fightable = AnyFightable(facts);
+    if (facts.cast.state != CastState::None && !facts.cast.hold && !facts.engineInCombat && fightable &&
+        facts.cast.msLeft > NONCOMBAT_GRACE_MS)
+    {
+        decision.step = Step::NonCombatCast;
+        decision.act = Act::Interrupt;
+        decision.row = true;
+        decision.unit = Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; });
+        decision.valueMs = facts.cast.msLeft;
+        return decision;
+    }
+
+    // Step 3: held. The row when a hold begins and at each combat edge under it
+    if (facts.held != Held::None)
+    {
+        memory.unfightable = false;
+        decision.step = Step::Held;
+        decision.held = facts.held;
+        decision.row = facts.held != memory.lastHold || facts.flag != memory.heldFlag;
+        memory.lastHold = facts.held;
+        memory.heldFlag = facts.flag;
+        return decision;
+    }
+    memory.lastHold = Held::None;
+
+    if (facts.instanced)
+    {
+        memory.unfightable = false;
+        return decision;
+    }
+
+    // Step 4: a fightable attacker and the engine not in combat: the nearest fightable one
+    bool const unfightable = !facts.attackers.empty() && !fightable;
+    if (!unfightable)
+        memory.unfightable = false;
+    if (fightable && !facts.engineInCombat)
+    {
+        decision.step = Step::Enter;
+        decision.act = Act::Enter;
+        decision.row = true;
+        decision.unit = Nearest(facts, [](Refusal refusal) { return refusal == Refusal::None; });
+        return decision;
+    }
+
+    // Step 5: attackers, none fightable since T: wait while every refusal is passing, else leave
+    if (unfightable)
+    {
+        if (!memory.unfightable)
+        {
+            memory.unfightable = true;
+            memory.unfightableSinceMs = nowMs;
+            memory.waitWritten = false;
+            memory.leaveWritten = false;
+            memory.nextTakeMs = 0;
+        }
+        std::uint64_t const sinceT = nowMs - memory.unfightableSinceMs;
+        decision.step = Step::NoneFightable;
+        decision.valueMs = sinceT;
+        if (LeaveDue(facts, sinceT))
+        {
+            int const lasting = Nearest(facts, IsLasting);
+            decision.unit = lasting != NO_UNIT ? lasting : Nearest(facts, IsPassing);
+            decision.refusal = facts.attackers[decision.unit].refusal;
+            decision.leave = true;
+            decision.row = !memory.leaveWritten;
+            memory.leaveWritten = true;
+            if (!facts.noRetreat && nowMs >= memory.nextTakeMs)
+            {
+                decision.act = Act::Leave;
+                memory.nextTakeMs = nowMs + TAKE_RETRY_MS;
+            }
+            return decision;
+        }
+        decision.unit = Nearest(facts, IsPassing);
+        if (decision.unit == NO_UNIT || Nearest(facts, IsLasting) != NO_UNIT)
+        {
+            // a lasting refusal not yet due (before its bound, or a fight in progress): nothing yet
+            decision.unit = Nearest(facts, IsLasting);
+            decision.refusal = facts.attackers[decision.unit].refusal;
+            return decision;
+        }
+        decision.refusal = facts.attackers[decision.unit].refusal;
+        decision.row = !memory.waitWritten;
+        memory.waitWritten = true;
+        return decision;
+    }
+
+    // Step 6: a creature victim whose health has not fallen for VICTIM_MS
+    if (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS)
+    {
+        decision.step = Step::Drop;
+        decision.act = Act::Drop;
+        decision.row = true;
+        decision.unit = VICTIM;
+        decision.valueMs = facts.victimStillMs;
+        return decision;
+    }
+
+    // Step 7: the core's flag with no PvP reference and nothing in the fight's part for RELEASE_MS (I4: never with an
+    // attacker on the bot, whatever the part says)
+    if (facts.flag && !facts.pvpRefs && facts.attackers.empty() && facts.partEmptyMs >= RELEASE_MS)
+    {
+        decision.step = Step::Release;
+        decision.act = Act::Release;
+        decision.row = true;
+        decision.valueMs = facts.partEmptyMs;
+    }
+    return decision;
+}
+}  // namespace EngineRules
+
+#endif

@@ -1,0 +1,1017 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// Standalone check of the engine rule (src/Bot/Engine/EngineRules.h): one case per invariant I1-I9 (PLAN §3.11),
+// the design's extra cases, and the search: every combination of the inputs held still and every one-step change
+// of them, run on a small world that answers the rule's acts, with monitors that check each ask against the
+// invariants and a final check that no state without an exit outlasts its bound. Exit code 1 on a failed check.
+#include <array>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "EngineRules.h"
+
+using namespace EngineRules;
+
+namespace
+{
+std::uint64_t failed = 0;
+std::uint64_t checks = 0;
+
+void Check(bool ok, std::string const& what)
+{
+    ++checks;
+    if (ok)
+        return;
+    ++failed;
+    if (failed <= 40)
+        std::cout << "FAIL: " << what << "\n";
+}
+
+constexpr std::uint64_t SEC = 1000;
+
+Attacker A(Refusal refusal, float distance) { return Attacker{refusal, distance}; }
+
+Facts Attacked(std::vector<Attacker> attackers)
+{
+    Facts facts;
+    facts.attackers = std::move(attackers);
+    facts.flag = true;
+    return facts;
+}
+
+// Asks the rule every second from fromMs to toMs (inclusive): the first decision whose act is act (any: false when
+// none came)
+struct Seen
+{
+    bool any = false;
+    std::uint64_t atMs = 0;
+    Decision decision;
+};
+
+Seen FirstAct(Facts const& facts, Memory& memory, std::uint64_t fromMs, std::uint64_t toMs, Act act)
+{
+    for (std::uint64_t now = fromMs; now <= toMs; now += SEC)
+    {
+        Decision const decision = Next(facts, memory, now);
+        if (decision.act == act)
+            return Seen{true, now, decision};
+    }
+    return Seen{};
+}
+
+void Cases()
+{
+    // Judge: the predicate first, then the rule's own tests
+    Check(Judge(Refusal::Untargetable, false, false, false) == Refusal::Untargetable, "judge: predicate first");
+    Check(Judge(Refusal::None, false, true, true) == Refusal::InvalidAttack, "judge: invalid attack");
+    Check(Judge(Refusal::None, true, false, true) == Refusal::LineOfSight, "judge: line of sight");
+    Check(Judge(Refusal::None, true, true, false) == Refusal::BeyondSight, "judge: beyond sight");
+    Check(Judge(Refusal::None, true, true, true, true) == Refusal::Dropped, "judge: dropped");
+    Check(Judge(Refusal::None, true, true, true) == Refusal::None, "judge: fightable");
+    Check(IsPassing(Refusal::Cc) && IsPassing(Refusal::Immune) && IsPassing(Refusal::Untargetable) &&
+              IsPassing(Refusal::Unseen),
+          "passing codes");
+    for (std::uint8_t code = static_cast<std::uint8_t>(Refusal::Unavailable);
+         code < static_cast<std::uint8_t>(Refusal::Count); ++code)
+        Check(IsLasting(static_cast<Refusal>(code)) && std::string(Word(static_cast<Refusal>(code))) != "?",
+              "lasting code with a word");
+    Check(!IsLasting(Refusal::None) && !IsPassing(Refusal::None), "none refuses nothing");
+
+    // I1: a fightable attacker, nothing held, open world: enter the nearest fightable one at the ask
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 8.0f), A(Refusal::None, 4.0f)});
+        Decision const d = Next(facts, memory, 0);
+        Check(d.step == Step::Enter && d.act == Act::Enter && d.row && d.unit == 1, "I1: enter the nearest");
+        Check(std::string(Choice(d)) == "enter", "I1: the enter row's word");
+    }
+
+    // Passing and fightable: the fightable one is entered, never the controlled one (I9)
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 2.0f), A(Refusal::None, 9.0f)});
+        Decision const d = Next(facts, memory, 0);
+        Check(d.act == Act::Enter && d.unit == 1, "passing and fightable: enter the fightable one");
+    }
+
+    // I2 and I9, passing alone: the wait row once, no leave before 60 s, the leave at 60 s, its take retried
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 5.0f)});
+        Decision const first = Next(facts, memory, 0);
+        Check(first.step == Step::NoneFightable && !first.leave && first.row && first.refusal == Refusal::Cc &&
+                  first.unit == 0 && first.act == Act::Nothing,
+              "I2: passing alone writes wait");
+        Check(std::string(Choice(first)) == "wait", "I2: the wait row's word");
+        bool quiet = true;
+        for (std::uint64_t now = SEC; now < PASSING_MS; now += SEC)
+        {
+            Decision const d = Next(facts, memory, now);
+            quiet = quiet && d.step == Step::NoneFightable && !d.leave && !d.row && d.act == Act::Nothing;
+        }
+        Check(quiet, "I9: no second wait row and no leave before 60 s");
+        Decision const leave = Next(facts, memory, PASSING_MS);
+        Check(leave.leave && leave.row && leave.act == Act::Leave && leave.refusal == Refusal::Cc &&
+                  leave.valueMs == PASSING_MS,
+              "I2: the leave at T + 60 s");
+        Check(std::string(Choice(leave)) == "leave", "I2: the leave row's word");
+        Decision const again = Next(facts, memory, PASSING_MS + SEC);
+        Check(again.leave && !again.row && again.act == Act::Nothing, "a take is not repeated at every ask");
+        Seen const retry = FirstAct(facts, memory, PASSING_MS + 2 * SEC, PASSING_MS + 20 * SEC, Act::Leave);
+        Check(retry.any && retry.atMs == PASSING_MS + TAKE_RETRY_MS && !retry.decision.row,
+              "a take that started no walk is tried again after 10 s, without a second row");
+    }
+
+    // Passing and lasting: the leave at T + 5 s, by the lasting one; no wait row
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 2.0f), A(Refusal::LineOfSight, 9.0f)});
+        Decision const first = Next(facts, memory, 0);
+        Check(first.step == Step::NoneFightable && !first.row && first.act == Act::Nothing,
+              "passing and lasting: no wait row");
+        Seen const leave = FirstAct(facts, memory, SEC, 30 * SEC, Act::Leave);
+        Check(leave.any && leave.atMs == UNFIGHTABLE_MS && leave.decision.row && leave.decision.unit == 1 &&
+                  leave.decision.refusal == Refusal::LineOfSight,
+              "passing and lasting: leave at T + 5 s by the lasting refusal");
+    }
+
+    // A passing refusal that ends: entered at the next ask
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 5.0f)});
+        Next(facts, memory, 0);
+        Next(facts, memory, 10 * SEC);
+        facts.attackers[0].refusal = Refusal::None;
+        Decision const d = Next(facts, memory, 11 * SEC);
+        Check(d.act == Act::Enter && d.unit == 0, "a passing refusal that ends: enter at the next ask");
+        // and a new T starts if it is controlled again
+        facts.attackers[0].refusal = Refusal::Cc;
+        facts.engineInCombat = false;
+        Decision const again = Next(facts, memory, 12 * SEC);
+        Check(again.row && !again.leave && again.valueMs == 0, "a new T writes its own wait row");
+    }
+
+    // Carried and an order: the row once, again at a combat edge, never an enter (I8)
+    for (Held held : {Held::Carried, Held::Order, Held::Leaving, Held::Channel})
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 5.0f)});
+        facts.held = held;
+        Decision const first = Next(facts, memory, 0);
+        Decision const second = Next(facts, memory, SEC);
+        facts.flag = false;
+        Decision const edge = Next(facts, memory, 2 * SEC);
+        Check(first.step == Step::Held && first.row && first.held == held && first.act == Act::Nothing &&
+                  std::string(Choice(first)) == "held",
+              std::string("I8: held ") + Word(held) + " writes its row");
+        Check(second.step == Step::Held && !second.row, std::string("I8: held ") + Word(held) + " row once");
+        Check(edge.row && edge.act == Act::Nothing, std::string("I8: held ") + Word(held) + " row at the edge");
+        facts.held = Held::None;
+        facts.flag = true;
+        Check(Next(facts, memory, 3 * SEC).act == Act::Enter, std::string("held ") + Word(held) + " ends: enter");
+    }
+
+    // An instanced map: nothing but steps 1 and 2 (I8)
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 5.0f)});
+        facts.instanced = true;
+        Check(Next(facts, memory, 0).act == Act::Nothing, "I8: instanced: no enter");
+        facts.attackers[0].refusal = Refusal::Cc;
+        Check(!FirstAct(facts, memory, SEC, 120 * SEC, Act::Leave).any, "I8: instanced: no leave");
+        facts.cast.state = CastState::Preparing;
+        facts.cast.msLeft = 0;
+        Next(facts, memory, 200 * SEC);
+        Decision const d = Next(facts, memory, 201 * SEC);
+        Check(d.step == Step::StuckCast && d.act == Act::Interrupt, "I8: instanced: a stuck cast is interrupted");
+    }
+
+    // I3: an open-world victim without progress 30 s is dropped; I4: one that falls is not
+    {
+        Memory memory;
+        Facts facts;
+        facts.engineInCombat = true;
+        facts.flag = true;
+        facts.victim = true;
+        facts.victimCreature = true;
+        facts.attackers = {A(Refusal::None, 3.0f)};
+        facts.victimStillMs = VICTIM_MS - 1;
+        Check(Next(facts, memory, 0).act == Act::Nothing, "I4: a victim that fell within 30 s is kept");
+        facts.victimStillMs = VICTIM_MS;
+        Decision const d = Next(facts, memory, SEC);
+        Check(d.step == Step::Drop && d.unit == VICTIM && d.valueMs == VICTIM_MS, "I3: drop at 30 s");
+        facts.victimCreature = false;
+        Check(Next(facts, memory, 2 * SEC).act == Act::Nothing, "I3: a player victim is not dropped");
+        facts.victimCreature = true;
+        facts.instanced = true;
+        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I3: open world only");
+    }
+
+    // I4: a fightable attacker on the bot is neither released nor left
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 3.0f)});
+        facts.engineInCombat = true;
+        facts.partEmptyMs = RELEASE_MS;
+        Check(!FirstAct(facts, memory, 0, 120 * SEC, Act::Release).any, "I4: no release with a fightable attacker");
+        Check(!FirstAct(facts, memory, 0, 120 * SEC, Act::Leave).any, "I4: no leave with a fightable attacker");
+    }
+
+    // I2/I4 (R1 answer): a fight in progress holds both leaves past their bound; the leave comes at the first ask
+    // after the victim dies or stalls 30 s. T runs on through the fight
+    for (Refusal refusal : {Refusal::Cc, Refusal::LineOfSight})
+    {
+        std::uint64_t const bound = IsPassing(refusal) ? PASSING_MS : UNFIGHTABLE_MS;
+        for (bool dies : {true, false})
+        {
+            Memory memory;
+            Facts facts = Attacked({A(refusal, 4.0f)});
+            facts.engineInCombat = true;
+            facts.victim = true;
+            facts.victimCreature = true;
+            bool held = true;
+            std::uint64_t const end = bound + 40 * SEC;
+            for (std::uint64_t now = 0; now < end; now += SEC)
+            {
+                facts.victimStillMs = static_cast<std::uint32_t>(now % (10 * SEC));
+                held = held && Next(facts, memory, now).act != Act::Leave;
+            }
+            Check(held, std::string("R1: no leave while the victim falls (") + Word(refusal) + ")");
+            if (dies)
+            {
+                facts.victim = false;
+                facts.engineInCombat = false;
+            }
+            else
+                facts.victimStillMs = VICTIM_MS;
+            Decision const d = Next(facts, memory, end);
+            Check(d.act == Act::Leave && d.row && d.valueMs == end,
+                  std::string("R1: the leave at the first ask after the victim ") + (dies ? "dies (" : "stalls (") +
+                      Word(refusal) + ")");
+        }
+    }
+
+    // I5: never enters a unit the predicate or its tests refuse, nor one dropped in this fight
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Dropped, 1.0f), A(Refusal::InvalidAttack, 2.0f)});
+        Check(!FirstAct(facts, memory, 0, 10 * SEC, Act::Enter).any, "I5: no enter of a dropped or invalid unit");
+        facts.attackers.push_back(A(Refusal::None, 9.0f));
+        Decision const d = Next(facts, memory, 11 * SEC);
+        Check(d.act == Act::Enter && d.unit == 2, "I5: the fightable one, though farther");
+    }
+
+    // I6: flag, no PvP reference, nothing in the part 30 s, open world: released
+    {
+        Memory memory;
+        Facts facts;
+        facts.flag = true;
+        facts.partEmptyMs = RELEASE_MS - 1;
+        Check(Next(facts, memory, 0).act == Act::Nothing, "I6: not before 30 s");
+        facts.partEmptyMs = RELEASE_MS;
+        Decision const d = Next(facts, memory, SEC);
+        Check(d.step == Step::Release && d.act == Act::Release, "I6: release at 30 s");
+        facts.pvpRefs = true;
+        Check(Next(facts, memory, 2 * SEC).act == Act::Nothing, "I6: a PvP reference holds the flag");
+        facts.pvpRefs = false;
+        facts.instanced = true;
+        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I6: open world only");
+        facts.instanced = false;
+        facts.flag = false;
+        Check(Next(facts, memory, 4 * SEC).act == Act::Nothing, "I6: nothing without the flag");
+    }
+
+    // I7: a stuck cast is interrupted after 1 s; a non-combat cast with more than 1.5 s left is interrupted
+    {
+        Memory memory;
+        Facts facts;
+        facts.engineInCombat = true;
+        facts.cast.state = CastState::Preparing;
+        facts.cast.msLeft = 0;
+        Check(Next(facts, memory, 0).act == Act::Nothing, "I7: a stuck cast's first ask");
+        Check(Next(facts, memory, STUCK_CAST_MS - 1).act == Act::Nothing, "I7: not before its second");
+        Decision const d = Next(facts, memory, STUCK_CAST_MS);
+        Check(d.step == Step::StuckCast && d.act == Act::Interrupt && d.row && d.valueMs == STUCK_CAST_MS,
+              "I7: the stuck cast is interrupted at 1 s, either engine");
+        facts.cast.msLeft = 200;
+        Next(facts, memory, 2 * SEC);
+        facts.cast.msLeft = 0;
+        Check(Next(facts, memory, 2 * SEC + 500).act == Act::Nothing, "I7: a cast with time left resets the second");
+    }
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::None, 5.0f)});
+        facts.cast.state = CastState::Preparing;
+        facts.cast.msLeft = NONCOMBAT_GRACE_MS + 1;
+        Decision const d = Next(facts, memory, 0);
+        Check(d.step == Step::NonCombatCast && d.act == Act::Interrupt && d.valueMs == NONCOMBAT_GRACE_MS + 1,
+              "I7: a non-combat cast with more than 1.5 s left is interrupted");
+        facts.cast.state = CastState::Running;
+        Check(Next(facts, memory, SEC).step == Step::NonCombatCast, "I7: a channel too");
+        facts.cast.msLeft = NONCOMBAT_GRACE_MS;
+        Check(Next(facts, memory, 2 * SEC).act == Act::Enter, "I7: a shorter one ends by itself");
+        facts.cast.msLeft = 5000;
+        facts.engineInCombat = true;
+        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I7: a cast in combat is the engine's");
+        facts.engineInCombat = false;
+        facts.attackers[0].refusal = Refusal::Cc;
+        Check(Next(facts, memory, 4 * SEC).act != Act::Interrupt, "I7: no fightable attacker, no interrupt");
+        facts.attackers[0].refusal = Refusal::None;
+        facts.cast.hold = true;
+        facts.held = Held::Channel;
+        Decision const hold = Next(facts, memory, 5 * SEC);
+        Check(hold.step == Step::Held && hold.act == Act::Nothing, "I7: a hold's channel stays its hold's");
+        facts.cast.hold = false;
+        facts.held = Held::Order;
+        Check(Next(facts, memory, 6 * SEC).act == Act::Interrupt, "I8: step 2 acts while held");
+    }
+
+    // noretreat: the leave's row only
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Friendly, 5.0f)});
+        facts.noRetreat = true;
+        bool took = false;
+        bool rowed = false;
+        for (std::uint64_t now = 0; now < 30 * SEC; now += SEC)
+        {
+            Decision const d = Next(facts, memory, now);
+            took = took || d.act == Act::Leave;
+            rowed = rowed || (d.leave && d.row);
+        }
+        Check(!took && rowed, "noretreat: the row only");
+    }
+
+    // A hold restarts T: a bot held past 60 s, then free, waits its 60 s again
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 5.0f)});
+        Next(facts, memory, 0);
+        facts.held = Held::Order;
+        Next(facts, memory, 50 * SEC);
+        facts.held = Held::None;
+        Decision const d = Next(facts, memory, 70 * SEC);
+        Check(!d.leave && d.row && d.valueMs == 0, "a hold restarts T");
+        Seen const leave = FirstAct(facts, memory, 71 * SEC, 200 * SEC, Act::Leave);
+        Check(leave.any && leave.atMs == 70 * SEC + PASSING_MS, "a hold restarts T: the leave 60 s after it");
+    }
+
+    // A lasting refusal that comes after T + 5 s: the leave at once
+    {
+        Memory memory;
+        Facts facts = Attacked({A(Refusal::Cc, 5.0f)});
+        Next(facts, memory, 0);
+        Next(facts, memory, 20 * SEC);
+        facts.attackers[0].refusal = Refusal::Tapped;
+        Decision const d = Next(facts, memory, 21 * SEC);
+        Check(d.act == Act::Leave && d.refusal == Refusal::Tapped, "a lasting refusal past T + 5 s: leave at once");
+    }
+}
+
+// The search's world: what the rule's inputs are made of, and how the world answers its acts
+enum class Kind : std::uint8_t
+{
+    Fightable,
+    Passing,
+    Lasting,
+    Dropped
+};
+enum class VictimKind : std::uint8_t
+{
+    None,
+    Falling,  // its health falls every VICTIM_FALL_MS
+    Still
+};
+enum class CastKind : std::uint8_t
+{
+    None,
+    LongCast,
+    ShortCast,
+    Stuck,
+    LongChannel,
+    HoldChannel
+};
+enum class PartKind : std::uint8_t
+{
+    Empty,
+    PvpRef,  // a PvP reference keeps the flag
+    Hold     // a group member's fight or an aura of the bot keeps the part
+};
+enum class LeaveKind : std::uint8_t
+{
+    Walks,     // the flight starts a walk: the bot is leaving
+    NoWalk,    // refused or cornered at once
+    NoRetreat  // noretreat
+};
+
+constexpr std::uint64_t VICTIM_FALL_MS = 10000;
+constexpr std::uint64_t LONG_CAST_MS = 5000;
+constexpr std::uint64_t SHORT_CAST_MS = 1000;
+constexpr std::uint64_t LONG_CHANNEL_MS = 8000;
+constexpr std::uint64_t HOLD_CHANNEL_LEFT_MS = 30000;
+constexpr std::uint64_t RUN_MS = 140000;  // past every bound and chain of bounds after the last change
+constexpr int MAX_ATTACKERS = 3;
+constexpr std::array<Refusal, 4> PASSING_CODES = {Refusal::Cc, Refusal::Immune, Refusal::Untargetable, Refusal::Unseen};
+constexpr std::array<Refusal, 3> LASTING_CODES = {Refusal::LineOfSight, Refusal::Tapped, Refusal::InvalidAttack};
+constexpr std::array<float, MAX_ATTACKERS> DISTANCES = {6.0f, 3.0f, 9.0f};
+
+struct World
+{
+    std::array<Kind, MAX_ATTACKERS> kinds = {};
+    int count = 0;
+    bool engine = false;
+    Held held = Held::None;
+    bool instanced = false;
+    CastKind cast = CastKind::None;
+    std::uint64_t castEndMs = 0;
+    VictimKind victim = VictimKind::None;
+    int victimAttacker = -1;
+    std::uint64_t victimFallMs = 0;
+    bool flag = false;
+    PartKind part = PartKind::Empty;
+    LeaveKind leave = LeaveKind::Walks;
+    bool stalls = false;  // a victim the bot enters loses no health
+    bool partEmpty = false;
+    std::uint64_t partEmptySinceMs = 0;
+};
+
+std::string Describe(World const& w)
+{
+    static char const* const kindWords[] = {"F", "P", "L", "D"};
+    static char const* const victimWords[] = {"none", "falling", "still"};
+    static char const* const castWords[] = {"none", "long", "short", "stuck", "channel", "hold-channel"};
+    static char const* const partWords[] = {"empty", "pvp", "hold"};
+    static char const* const leaveWords[] = {"walks", "nowalk", "noretreat"};
+    std::string attackers;
+    for (int i = 0; i < w.count; ++i)
+        attackers += kindWords[static_cast<int>(w.kinds[i])];
+    return "[attackers " + (attackers.empty() ? std::string("-") : attackers) + " engine " + std::to_string(w.engine) +
+           " held " + Word(w.held) + " inst " + std::to_string(w.instanced) + " cast " +
+           castWords[static_cast<int>(w.cast)] + " victim " + victimWords[static_cast<int>(w.victim)] + " flag " +
+           std::to_string(w.flag) + " part " + partWords[static_cast<int>(w.part)] + " leave " +
+           leaveWords[static_cast<int>(w.leave)] + " stalls " + std::to_string(w.stalls) + "]";
+}
+
+bool AnyKind(World const& w, Kind kind)
+{
+    for (int i = 0; i < w.count; ++i)
+        if (w.kinds[i] == kind)
+            return true;
+    return false;
+}
+
+void StartCast(World& w, CastKind cast, std::uint64_t now)
+{
+    w.cast = cast;
+    w.castEndMs = now + (cast == CastKind::LongCast      ? LONG_CAST_MS
+                         : cast == CastKind::ShortCast   ? SHORT_CAST_MS
+                         : cast == CastKind::LongChannel ? LONG_CHANNEL_MS
+                                                         : 0);
+}
+
+void RemoveAttacker(World& w, int index)
+{
+    for (int i = index; i + 1 < w.count; ++i)
+        w.kinds[i] = w.kinds[i + 1];
+    --w.count;
+    if (w.victimAttacker == index)
+        w.victimAttacker = -1;
+    else if (w.victimAttacker > index)
+        --w.victimAttacker;
+}
+
+// The world's own course before an ask: casts end, the engine picks a victim or leaves, the flag follows the fight
+void Settle(World& w, std::uint64_t now)
+{
+    bool const timed = w.cast == CastKind::LongCast || w.cast == CastKind::ShortCast || w.cast == CastKind::LongChannel;
+    if (timed && now >= w.castEndMs)
+        w.cast = CastKind::None;
+    if (w.engine && w.victim == VictimKind::None)
+    {
+        int pick = -1;
+        for (int i = 0; i < w.count; ++i)
+            if (w.kinds[i] == Kind::Fightable && (pick < 0 || DISTANCES[i] < DISTANCES[pick]))
+                pick = i;
+        if (pick >= 0)
+        {
+            w.victim = w.stalls ? VictimKind::Still : VictimKind::Falling;
+            w.victimAttacker = pick;
+            w.victimFallMs = now;
+        }
+        else
+            w.engine = false;
+    }
+    if (w.victim == VictimKind::Falling)
+        while (now - w.victimFallMs >= VICTIM_FALL_MS)
+            w.victimFallMs += VICTIM_FALL_MS;
+    if (w.count > 0 || w.engine || w.part == PartKind::PvpRef)
+        w.flag = true;
+    bool const empty = w.count == 0 && w.victim == VictimKind::None && w.part != PartKind::Hold;
+    if (empty && !w.partEmpty)
+        w.partEmptySinceMs = now;
+    w.partEmpty = empty;
+}
+
+void Fill(World const& w, std::uint64_t now, Facts& facts)
+{
+    facts.attackers.clear();
+    for (int i = 0; i < w.count; ++i)
+    {
+        Refusal refusal = Refusal::None;
+        switch (w.kinds[i])
+        {
+            case Kind::Passing:
+                refusal = PASSING_CODES[i % PASSING_CODES.size()];
+                break;
+            case Kind::Lasting:
+                refusal = LASTING_CODES[i % LASTING_CODES.size()];
+                break;
+            case Kind::Dropped:
+                refusal = Refusal::Dropped;
+                break;
+            default:
+                break;
+        }
+        facts.attackers.push_back(A(refusal, DISTANCES[i]));
+    }
+    facts.engineInCombat = w.engine;
+    facts.flag = w.flag;
+    facts.held = w.held;
+    facts.instanced = w.instanced;
+    facts.noRetreat = w.leave == LeaveKind::NoRetreat;
+    facts.cast = Cast{};
+    switch (w.cast)
+    {
+        case CastKind::LongCast:
+        case CastKind::ShortCast:
+            facts.cast.state = CastState::Preparing;
+            facts.cast.msLeft = static_cast<std::uint32_t>(w.castEndMs - now);
+            break;
+        case CastKind::Stuck:
+            facts.cast.state = CastState::Preparing;
+            break;
+        case CastKind::LongChannel:
+            facts.cast.state = CastState::Running;
+            facts.cast.msLeft = static_cast<std::uint32_t>(w.castEndMs - now);
+            break;
+        case CastKind::HoldChannel:
+            facts.cast.state = CastState::Running;
+            facts.cast.hold = true;
+            facts.cast.msLeft = static_cast<std::uint32_t>(HOLD_CHANNEL_LEFT_MS);
+            break;
+        default:
+            break;
+    }
+    facts.victim = w.victim != VictimKind::None;
+    facts.victimCreature = facts.victim;
+    facts.victimStillMs = facts.victim ? static_cast<std::uint32_t>(now - w.victimFallMs) : 0;
+    facts.pvpRefs = w.part == PartKind::PvpRef;
+    facts.partEmptyMs = w.partEmpty ? static_cast<std::uint32_t>(now - w.partEmptySinceMs) : 0;
+}
+
+void Answer(World& w, Decision const& d, std::uint64_t now)
+{
+    switch (d.act)
+    {
+        case Act::Interrupt:
+            w.cast = CastKind::None;
+            break;
+        case Act::Enter:
+            w.engine = true;
+            w.victim = w.stalls ? VictimKind::Still : VictimKind::Falling;
+            w.victimAttacker = d.unit;
+            w.victimFallMs = now;
+            break;
+        case Act::Leave:
+            if (w.leave == LeaveKind::Walks)
+                w.held = Held::Leaving;
+            break;
+        case Act::Drop:
+            if (w.victimAttacker >= 0)
+                w.kinds[w.victimAttacker] = Kind::Dropped;
+            w.victim = VictimKind::None;
+            w.victimAttacker = -1;
+            break;
+        case Act::Release:
+            w.flag = false;
+            w.engine = false;
+            break;
+        default:
+            break;
+    }
+}
+
+// The monitors: each ask against the invariants, from the harness's own clocks
+struct Watch
+{
+    bool inT = false;
+    std::uint64_t tMs = 0;
+    bool waitRow = false;
+    bool leaveRow = false;
+    bool took = false;
+    std::uint64_t lastTakeMs = 0;
+    bool stuckSeen = false;
+    std::uint64_t stuckSinceMs = 0;
+    Held prevHeld = Held::None;
+    bool prevHeldFlag = false;
+    std::string failure;
+};
+
+void Expect(Watch& watch, bool ok, char const* what)
+{
+    if (!ok && watch.failure.empty())
+        watch.failure = what;
+}
+
+void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_t now, Watch& watch)
+{
+    bool const fightable = AnyKind(w, Kind::Fightable);
+    bool const unfightable = w.count > 0 && !fightable;
+    bool const lasting = AnyKind(w, Kind::Lasting) || AnyKind(w, Kind::Dropped);
+
+    if (d.act == Act::Enter)
+        Expect(watch,
+               d.unit >= 0 && d.unit < w.count && w.kinds[d.unit] == Kind::Fightable &&
+                   facts.attackers[d.unit].refusal == Refusal::None,
+               "I5: entered a unit refused or dropped");
+
+    // I7: a stuck cast is interrupted at the first ask 1 s after it was first seen
+    if (w.cast != CastKind::Stuck)
+        watch.stuckSeen = false;
+    else if (!watch.stuckSeen)
+    {
+        watch.stuckSeen = true;
+        watch.stuckSinceMs = now;
+    }
+    if (watch.stuckSeen && now - watch.stuckSinceMs >= STUCK_CAST_MS)
+    {
+        Expect(watch, d.step == Step::StuckCast && d.act == Act::Interrupt, "I7: a stuck cast outlasted 1 s");
+        watch.stuckSeen = false;
+        return;
+    }
+    Expect(watch, d.step != Step::StuckCast, "I7: a cast interrupted as stuck before its second");
+
+    // I7: a non-combat cast with a fightable attacker ends within 1.5 s or by itself
+    bool const ownCast = w.cast != CastKind::None && w.cast != CastKind::HoldChannel;
+    if (ownCast && !w.engine && fightable && facts.cast.msLeft > NONCOMBAT_GRACE_MS)
+    {
+        Expect(watch, d.step == Step::NonCombatCast && d.act == Act::Interrupt,
+               "I7: an attacked bot's non-combat cast was not interrupted");
+        return;
+    }
+    Expect(watch, d.step != Step::NonCombatCast, "I7: a cast interrupted that was not to be");
+
+    // I8: while held only steps 1 and 2 act; the row when a hold begins and at each combat edge under it
+    if (w.held != Held::None)
+    {
+        Expect(watch, d.step == Step::Held && d.act == Act::Nothing && d.held == w.held, "I8: held but acted");
+        Expect(watch, d.row == (w.held != watch.prevHeld || w.flag != watch.prevHeldFlag),
+               "I8: the held row not at the hold's beginning or a combat edge");
+        watch.prevHeld = w.held;
+        watch.prevHeldFlag = w.flag;
+        watch.inT = false;
+        return;
+    }
+    watch.prevHeld = Held::None;
+    if (w.instanced)
+    {
+        Expect(watch, d.act == Act::Nothing && d.step == Step::None, "I8: acted on an instanced map");
+        watch.inT = false;
+        return;
+    }
+
+    // I1: a fightable attacker, nothing held, open world: the combat engine by the next ask
+    if (fightable && !w.engine)
+    {
+        int nearest = -1;
+        for (int i = 0; i < w.count; ++i)
+            if (w.kinds[i] == Kind::Fightable && (nearest < 0 || DISTANCES[i] < DISTANCES[nearest]))
+                nearest = i;
+        Expect(watch, d.act == Act::Enter && d.unit == nearest && d.row, "I1: a fightable attacker not entered");
+        watch.inT = false;
+        return;
+    }
+    if (!unfightable)
+        watch.inT = false;
+
+    // I2, I9 and the R1 answer: a wait while every refusal is passing, else a leave, from T + 5 s with a lasting
+    // refusal and T + 60 s whatever, taken only without a fight in progress
+    if (unfightable)
+    {
+        if (!watch.inT)
+        {
+            watch.inT = true;
+            watch.tMs = now;
+            watch.waitRow = false;
+            watch.leaveRow = false;
+            watch.took = false;
+        }
+        std::uint64_t const sinceT = now - watch.tMs;
+        bool const fight = w.engine && w.victim != VictimKind::None && now - w.victimFallMs < VICTIM_MS;
+        bool const due = (sinceT >= PASSING_MS || (lasting && sinceT >= UNFIGHTABLE_MS)) && !fight;
+        Expect(watch, d.step == Step::NoneFightable, "I2: attackers, none fightable, not step 5");
+        if (due)
+        {
+            Expect(watch, d.leave, "I2: no leave past its bound");
+            Expect(watch, d.row == !watch.leaveRow, "I2: the leave row not once");
+            watch.leaveRow = true;
+            bool const take =
+                w.leave != LeaveKind::NoRetreat && (!watch.took || now - watch.lastTakeMs >= TAKE_RETRY_MS);
+            Expect(watch, (d.act == Act::Leave) == take, "I2: the take not at its time (once, then every 10 s)");
+            if (take)
+            {
+                watch.took = true;
+                watch.lastTakeMs = now;
+            }
+            Expect(watch, lasting ? IsLasting(d.refusal) : IsPassing(d.refusal), "I2: the leave's reason");
+            return;
+        }
+        Expect(watch, !d.leave && d.act == Act::Nothing, "I9: left before its bound or in a fight in progress");
+        if (!lasting)
+        {
+            Expect(watch, d.row == !watch.waitRow && IsPassing(d.refusal), "I2: the wait row not once");
+            watch.waitRow = true;
+        }
+        else
+            Expect(watch, !d.row, "I2: a row while a lasting refusal is not yet due");
+        return;
+    }
+
+    // I3 and I4: an open-world victim without progress 30 s is dropped; a falling one never
+    if (w.victim != VictimKind::None && now - w.victimFallMs >= VICTIM_MS)
+    {
+        Expect(watch, d.step == Step::Drop && d.act == Act::Drop, "I3: a victim without progress not dropped");
+        return;
+    }
+    Expect(watch, d.act != Act::Drop, "I4: a fight in progress dropped");
+
+    // I6: the flag with no PvP reference and nothing in the part 30 s is released; I4: never with an attacker
+    bool const release = w.flag && w.part != PartKind::PvpRef && w.partEmpty && now - w.partEmptySinceMs >= RELEASE_MS;
+    Expect(watch, (d.act == Act::Release) == release, release ? "I6: not released" : "I4: released too soon");
+    if (!release)
+        Expect(watch, d.step == Step::None, "a step acted where none applies");
+}
+
+// No state without an exit: after the run the world rests in a fight, a written hold, a written leave or peace
+bool Rests(World const& w, Watch const& watch)
+{
+    if (w.cast != CastKind::None && w.cast != CastKind::HoldChannel)
+        return false;
+    if (w.held != Held::None || w.instanced)
+        return true;
+    bool const fightable = AnyKind(w, Kind::Fightable);
+    if (fightable && !w.engine)
+        return false;
+    if (w.victim == VictimKind::Still)
+        return w.count > 0 && !fightable && watch.leaveRow;
+    if (w.count > 0 && !fightable)
+        return watch.leaveRow || (w.engine && w.victim == VictimKind::Falling);
+    if (w.engine)
+        return w.victim == VictimKind::Falling;
+    return !w.flag || w.part != PartKind::Empty || w.victim != VictimKind::None;
+}
+
+struct Run
+{
+    World world;
+    Memory memory;
+    Watch watch;
+    Facts facts;
+};
+
+void AskOnce(Run& run, std::uint64_t now)
+{
+    Settle(run.world, now);
+    Fill(run.world, now, run.facts);
+    Decision const d = Next(run.facts, run.memory, now);
+    Monitor(run.world, run.facts, d, now, run.watch);
+    Answer(run.world, d, now);
+}
+
+// Asks at cadence from fromMs while below toMs; returns the time of the next ask
+std::uint64_t Advance(Run& run, std::uint64_t fromMs, std::uint64_t toMs, std::uint64_t cadence)
+{
+    std::uint64_t now = fromMs;
+    for (; now < toMs && run.watch.failure.empty(); now += cadence)
+        AskOnce(run, now);
+    return now;
+}
+
+// Every start state: attackers up to maxAttackers, each a kind; held and the hold's channel go together
+template <typename Visit>
+void ForEachState(int maxAttackers, Visit visit)
+{
+    std::vector<std::vector<Kind>> sets = {{}};
+    for (int size = 1; size <= maxAttackers; ++size)
+    {
+        std::vector<int> pick(size, 0);
+        while (true)
+        {
+            std::vector<Kind> set;
+            for (int k : pick)
+                set.push_back(static_cast<Kind>(k));
+            sets.push_back(set);
+            int i = size - 1;
+            while (i >= 0 && pick[i] == 2)
+                --i;
+            if (i < 0)
+                break;
+            ++pick[i];
+            for (int j = i + 1; j < size; ++j)
+                pick[j] = pick[i];
+        }
+    }
+    for (auto const& set : sets)
+        for (int engine = 0; engine < 2; ++engine)
+            for (Held held : {Held::None, Held::Leaving, Held::Channel})
+                for (int instanced = 0; instanced < 2; ++instanced)
+                    for (int cast = 0; cast <= static_cast<int>(CastKind::HoldChannel); ++cast)
+                    {
+                        if ((held == Held::Channel) != (static_cast<CastKind>(cast) == CastKind::HoldChannel))
+                            continue;
+                        for (int victim = 0; victim < 3; ++victim)
+                            for (int flag = 0; flag < 2; ++flag)
+                                for (int part = 0; part < 3; ++part)
+                                    for (int leave = 0; leave < 3; ++leave)
+                                        for (int stalls = 0; stalls < 2; ++stalls)
+                                        {
+                                            World w;
+                                            w.count = static_cast<int>(set.size());
+                                            for (int i = 0; i < w.count; ++i)
+                                                w.kinds[i] = set[i];
+                                            w.engine = engine != 0;
+                                            w.held = held;
+                                            w.instanced = instanced != 0;
+                                            StartCast(w, static_cast<CastKind>(cast), 0);
+                                            w.victim = static_cast<VictimKind>(victim);
+                                            w.flag = flag != 0;
+                                            w.part = static_cast<PartKind>(part);
+                                            w.leave = static_cast<LeaveKind>(leave);
+                                            w.stalls = stalls != 0;
+                                            visit(w);
+                                        }
+                    }
+}
+
+// Every one-step change of a world: one attacker's kind, one more or one fewer attacker, or one other input
+template <typename Visit>
+void ForEachChange(World const& w, std::uint64_t now, Visit visit)
+{
+    for (int i = 0; i < w.count; ++i)
+    {
+        for (int k = 0; k < 3; ++k)
+            if (static_cast<Kind>(k) != w.kinds[i])
+            {
+                World c = w;
+                c.kinds[i] = static_cast<Kind>(k);
+                visit(c, "attacker kind");
+            }
+        World c = w;
+        RemoveAttacker(c, i);
+        visit(c, "attacker gone");
+    }
+    if (w.count < MAX_ATTACKERS)
+        for (int k = 0; k < 3; ++k)
+        {
+            World c = w;
+            c.kinds[c.count++] = static_cast<Kind>(k);
+            visit(c, "attacker added");
+        }
+    {
+        World c = w;
+        c.engine = !c.engine;
+        visit(c, "engine");
+    }
+    for (Held held : {Held::None, Held::Leaving, Held::Order, Held::Carried, Held::Channel})
+        if (held != w.held)
+        {
+            World c = w;
+            c.held = held;
+            if (held == Held::Channel)
+                StartCast(c, CastKind::HoldChannel, now);
+            else if (c.cast == CastKind::HoldChannel)
+                c.cast = CastKind::None;
+            visit(c, "held");
+        }
+    {
+        World c = w;
+        c.instanced = !c.instanced;
+        visit(c, "instanced");
+    }
+    for (int cast = 0; cast < static_cast<int>(CastKind::HoldChannel); ++cast)
+        if (static_cast<CastKind>(cast) != w.cast && w.held != Held::Channel)
+        {
+            World c = w;
+            StartCast(c, static_cast<CastKind>(cast), now);
+            visit(c, "cast");
+        }
+    for (int victim = 0; victim < 3; ++victim)
+        if (static_cast<VictimKind>(victim) != w.victim)
+        {
+            World c = w;
+            c.victim = static_cast<VictimKind>(victim);
+            if (c.victim == VictimKind::None)
+            {
+                // the victim died: an attacker that was it is gone
+                if (w.victimAttacker >= 0)
+                    RemoveAttacker(c, w.victimAttacker);
+                c.victimAttacker = -1;
+            }
+            else if (w.victim == VictimKind::None)
+                c.victimFallMs = now;
+            visit(c, "victim");
+        }
+    {
+        World c = w;
+        c.flag = !c.flag;
+        visit(c, "flag");
+    }
+    for (int part = 0; part < 3; ++part)
+        if (static_cast<PartKind>(part) != w.part)
+        {
+            World c = w;
+            c.part = static_cast<PartKind>(part);
+            visit(c, "part");
+        }
+    for (int leave = 0; leave < 3; ++leave)
+        if (static_cast<LeaveKind>(leave) != w.leave)
+        {
+            World c = w;
+            c.leave = static_cast<LeaveKind>(leave);
+            visit(c, "leave");
+        }
+    {
+        World c = w;
+        c.stalls = !c.stalls;
+        visit(c, "stalls");
+    }
+}
+
+void Search()
+{
+    // Held still: every combination, its rule's answers monitored, and its rest at the end
+    std::uint64_t index = 0;
+    std::uint64_t stillRuns = 0;
+    ForEachState(MAX_ATTACKERS,
+                 [&](World const& start)
+                 {
+                     std::uint64_t const cadence = (index++ % 2) ? 1000 : 400;
+                     Run run;
+                     run.world = start;
+                     Advance(run, 0, RUN_MS, cadence);
+                     ++stillRuns;
+                     bool const ok = run.watch.failure.empty() && Rests(run.world, run.watch);
+                     Check(ok, "search, held still " + Describe(start) + ": " +
+                                   (run.watch.failure.empty() ? "no exit by its bound, ends " + Describe(run.world)
+                                                              : run.watch.failure));
+                 });
+
+    // Every one-step change, at a time that varies with the state (before, between and past the bounds)
+    constexpr std::array<std::uint64_t, 6> CHANGE_AT = {0, 2000, 6000, 31000, 45000, 61000};
+    std::uint64_t changeRuns = 0;
+    index = 0;
+    ForEachState(2,
+                 [&](World const& start)
+                 {
+                     std::uint64_t const cadence = (index % 3) ? 1000 : 700;
+                     std::uint64_t const at = CHANGE_AT[index++ % CHANGE_AT.size()];
+                     Run prefix;
+                     prefix.world = start;
+                     std::uint64_t const next = Advance(prefix, 0, at, cadence);
+                     if (!prefix.watch.failure.empty())
+                     {
+                         Check(false, "search, before a change " + Describe(start) + ": " + prefix.watch.failure);
+                         return;
+                     }
+                     ForEachChange(prefix.world, next,
+                                   [&](World const& changed, char const* what)
+                                   {
+                                       Run run = prefix;
+                                       run.world = changed;
+                                       Advance(run, next, next + RUN_MS, cadence);
+                                       ++changeRuns;
+                                       bool const ok = run.watch.failure.empty() && Rests(run.world, run.watch);
+                                       Check(ok, "search, change " + std::string(what) + " at " + std::to_string(next) +
+                                                     " ms from " + Describe(start) + " to " + Describe(changed) + ": " +
+                                                     (run.watch.failure.empty()
+                                                          ? "no exit by its bound, ends " + Describe(run.world)
+                                                          : run.watch.failure));
+                                   });
+                 });
+    std::cout << "search: " << stillRuns << " held-still runs, " << changeRuns << " one-step changes\n";
+}
+}  // namespace
+
+int main()
+{
+    Cases();
+    Search();
+    std::cout << "engine-rules selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
+    return failed ? 1 : 0;
+}

@@ -183,6 +183,16 @@
             "success": "PASS \\d+ checks"
         },
         {
+            "file": "engine-rules-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "engine-rules selftest: (\\d+)/\\1 checks passed"
+        },
+        {
             "file": "starter-selftest.cpp",
             "includes": [
                 "src/Bot",

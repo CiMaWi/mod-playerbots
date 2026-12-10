@@ -1,0 +1,174 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#include "CombatTarget.h"
+
+#include "NewRpgSoughtTarget.h"
+#include "Playerbots.h"
+#include "PvpValues.h"
+
+using EngineRules::Refusal;
+
+Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI)
+        return Refusal::NoAi;
+
+    // Basic check
+    if (!attacker)
+        return Refusal::Unavailable;
+
+    // Validity checks
+    if (!attacker->IsInWorld())
+        return Refusal::Unavailable;
+
+    if (attacker->GetMapId() != bot->GetMapId())
+        return Refusal::OtherMap;
+
+    if (!attacker->IsVisible())
+        return Refusal::Unseen;
+
+    if (attacker->isDead() || attacker->HasSpiritOfRedemptionAura())
+        return Refusal::Dead;
+
+    // Flag checks
+    if (attacker->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NON_ATTACKABLE_2))
+        return Refusal::Untargetable;
+
+    if (attacker->HasUnitFlag(UNIT_FLAG_IMMUNE_TO_PC) || attacker->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+        return Refusal::Untargetable;
+
+    // Skip targets that are immune to all damage (e.g., Ice Block, Divine Shield)
+    if (attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL) && attacker->IsImmunedToDamage(SPELL_SCHOOL_MASK_MAGIC))
+        return Refusal::Immune;
+
+    // Relationship checks
+    if (attacker->IsFriendlyTo(bot))
+        return Refusal::Friendly;
+
+    // Critter exception; not for the critter a quest holds while its attack starts the fight: a player's attack puts
+    // no one in combat until it lands, and the drop in between undid every call (questing-2 QS28)
+    if (attacker->GetCreatureType() == CREATURE_TYPE_CRITTER && !attacker->IsInCombat() &&
+        !SoughtTarget::Engaging(botAI->rpgInfo, attacker->GetGUID()))
+        return Refusal::Critter;
+
+    // Visibility check
+    if (!bot->CanSeeOrDetect(attacker))
+        return Refusal::Unseen;
+
+    // PvP prohibition checks (skip for duels)
+    if ((attacker->GetGUID().IsPlayer() || attacker->GetGUID().IsPet()) &&
+        (!bot->duel || bot->duel->Opponent != attacker) &&
+        (sPlayerbotAIConfig.IsPvpProhibited(attacker->GetZoneId(), attacker->GetAreaId()) ||
+         sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId())))
+    {
+        // This will stop aggresive pets from starting an attack.
+        // This will stop currently attacking pets from continuing their attack.
+        // This will first require the bot to change from a combat strat. It will
+        // not be reached if the bot only switches targets, including NPC targets.
+        for (Unit::ControlSet::const_iterator itr = bot->m_Controlled.begin(); itr != bot->m_Controlled.end(); ++itr)
+        {
+            Creature* creature = dynamic_cast<Creature*>(*itr);
+            if (creature && creature->GetVictim() == attacker)
+            {
+                creature->AttackStop();
+                if (CharmInfo* charmInfo = creature->GetCharmInfo())
+                    charmInfo->SetIsCommandAttack(false);
+            }
+        }
+
+        return Refusal::PvpProhibited;
+    }
+
+    // Unflagged player check
+    if (attacker->IsPlayer() && !attacker->IsPvP() && !attacker->IsFFAPvP() &&
+        (!bot->duel || bot->duel->Opponent != attacker))
+        return Refusal::Unflagged;
+
+    // Creature-specific checks
+    Creature* c = attacker->ToCreature();
+    if (c)
+    {
+        if (c->IsInEvadeMode())
+            return Refusal::Evading;
+
+        bool leaderHasThreat = false;
+        if (bot->GetGroup() && botAI->GetMaster())
+            leaderHasThreat = attacker->GetThreatMgr().GetThreat(botAI->GetMaster());
+
+        // A player claims a creature by damaging it or landing a hostile spell on it, which is what
+        // sets its loot recipient. The below code covers anti-kill-stealing mechanics.
+        //
+        // (1) Whatever the claim, the bot may attack if it (a) is in a raid/group and has a master
+        //     holding nonzero threat on the creature, (b) has, or has a raid/group member that has,
+        //     already tapped it, or (c) is already in combat with the creature.
+        if (leaderHasThreat || c->isTappedBy(bot) || c->IsInCombatWith(bot))
+            return Refusal::None;
+
+        // (2) Nobody has claimed the creature, so ask who it is attacking. If it is not attacking
+        //     anything, or if it is attacking (a) something with no player behind it (e.g., a
+        //     critter), (b) the bot, (c) the bot's master, or (d) a member of the bot's raid/group,
+        //     then the victim is considered to belong to the bot and may be attacked. Clauses (b)
+        //     through (d) also include a player's pets, guardians, totems, and charms.
+        if (!c->hasLootRecipient())
+        {
+            Unit* victim = c->GetVictim();
+            Player* victimOwner = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (!victim || !victimOwner || victimOwner == bot || victimOwner == botAI->GetMaster() ||
+                (bot->GetGroup() && bot->GetGroup() == victimOwner->GetGroup()))
+                return Refusal::None;
+        }
+
+        // (3) Last because it is applied automatically only in battlegrounds and arenas: the
+        //     "attack tagged" strategy always allows for attacking of creatures.
+        return botAI->HasStrategy("attack tagged", BOT_STATE_NON_COMBAT) ? Refusal::None : Refusal::Tapped;
+    }
+
+    return Refusal::None;
+}
+
+Refusal CombatTarget::ValidRefusal(Unit* attacker, Player* bot)
+{
+    EngineRules::Refusal const possible = PossibleRefusal(attacker, bot);
+    if (possible != Refusal::None)
+        return possible;
+    return bot->IsWithinLOSInMap(attacker) ? Refusal::None : Refusal::LineOfSight;
+}
+
+Refusal CombatTarget::Refusal(Player* bot, Unit* target)
+{
+    if (IsUnavailableCombatTarget(bot, target))
+        return Refusal::Unavailable;
+
+    if (target->GetMapId() != bot->GetMapId())
+        return Refusal::OtherMap;
+
+    if (target->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE) || target->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE) ||
+        target->HasUnitFlag(UNIT_FLAG_NON_ATTACKABLE_2))
+        return Refusal::Untargetable;
+
+    if (!target->IsVisible())
+        return Refusal::Unseen;
+
+    if (!target->IsAlive())
+        return Refusal::Dead;
+
+    if (target->IsPolymorphed())
+        return Refusal::Cc;
+
+    // only a mind-controlled teammate is off limits
+    if (target->IsCharmed() && target->IsPlayer() && target->ToPlayer()->GetTeamId(true) == bot->GetTeamId(true))
+        return Refusal::CharmedAlly;
+
+    if (target->HasFearAura() || target->HasUnitState(UNIT_STATE_ISOLATED))
+        return Refusal::Cc;
+
+    if (target->IsFriendlyTo(bot))
+        return Refusal::Friendly;
+
+    return ValidRefusal(target, bot);
+}
