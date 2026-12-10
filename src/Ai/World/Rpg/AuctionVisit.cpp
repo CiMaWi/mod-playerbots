@@ -26,6 +26,7 @@
 #include "AuctionPricing.h"
 #include "AuctionReference.h"
 #include "AuctionRules.h"
+#include "AuctionSeller.h"
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -46,6 +47,7 @@
 #include "Map.h"
 #include "NewRpgErrandInternal.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PerfMonitor.h"
 #include "PlannerIndexes.h"
@@ -77,6 +79,96 @@ std::unordered_map<uint32, Taken> takenByBot;  // by the guid's counter, under s
 std::int64_t GameNow() { return static_cast<std::int64_t>(GameTime::GetGameTime().count()); }
 
 Player* OnlineSeller(AuctionEntry const* auction) { return ObjectAccessor::FindConnectedPlayer(auction->owner); }
+
+// An unsold lot (AH11d): the expiry hook runs on the world thread, maybe for an offline seller, while the reaction's
+// draw reads the bot's purse, so the hook keeps the lot and the bot's map thread draws it (DrawUnsold)
+struct UnsoldLot
+{
+    uint32 entry{0};
+    uint32 auctionId{0};
+    uint32 itemGuid{0};  // the lot the expiry mail brings back: the same item
+};
+constexpr std::size_t UNSOLD_LOTS_MAX = 16;  // [E] the lots a seller keeps per list; the oldest goes first
+// By the guid's counter, under sellersLock: lots whose reaction is not drawn yet, and lots the bot chose to sell to
+// a vendor until the item's next unsold step or sale
+std::unordered_map<uint32, std::vector<UnsoldLot>> unsoldByBot;
+std::unordered_map<uint32, std::vector<UnsoldLot>> toVendorByBot;
+
+void Keep(std::vector<UnsoldLot>& lots, UnsoldLot const& lot)
+{
+    if (lots.size() >= UNSOLD_LOTS_MAX)
+        lots.erase(lots.begin());
+    lots.push_back(lot);
+}
+
+// Under sellersLock
+void ClearToVendor(uint32 sellerLow, uint32 entry)
+{
+    auto const found = toVendorByBot.find(sellerLow);
+    if (found == toVendorByBot.end())
+        return;
+    std::erase_if(found->second, [entry](UnsoldLot const& lot) { return lot.entry == entry; });
+    if (found->second.empty())
+        toVendorByBot.erase(found);
+}
+
+// Under sellersLock: before an unsold step of the item (AuctionRules::BeforeStep); a lot marked for a vendor is
+// stock again
+void Step(uint32 sellerLow, SellerMemory& memory, uint32 entry)
+{
+    AuctionRules::BeforeStep(memory, entry, GameNow(), sellerLow, sPlayerbotAIConfig.Auction.Imperfect);
+    ClearToVendor(sellerLow, entry);
+}
+
+// The bot's map thread: the reactions to its unsold lots not drawn yet (AuctionRules::ChooseUnsold, one draw per
+// listing as the market simulation's Unsold), each with its `auction` row `unsold`. A holder's bank is AH11f's: with
+// no room the bank's share goes to a step lower
+void DrawUnsold(PlayerbotAI* botAI, uint32 botLow)
+{
+    {
+        std::shared_lock<std::shared_mutex> const guard(sellersLock);
+        if (unsoldByBot.find(botLow) == unsoldByBot.end())
+            return;
+    }
+    std::vector<UnsoldLot> lots;
+    {
+        std::unique_lock<std::shared_mutex> const guard(sellersLock);
+        auto const found = unsoldByBot.find(botLow);
+        if (found == unsoldByBot.end())
+            return;
+        lots = std::move(found->second);
+        unsoldByBot.erase(found);
+    }
+    AuctionRules::SellerFacts const facts = AuctionSeller::FactsOf(botAI);
+    std::int64_t const now = GameNow();
+    for (UnsoldLot const& lot : lots)
+    {
+        AuctionRules::Seller seller = AuctionRules::SellerOf(facts, AuctionIndex::Evidence{}, lot.entry, now);
+        seller.listing = lot.auctionId;
+        AuctionRules::UnsoldChoice const choice = AuctionRules::ChooseUnsold(seller, 0.0);
+        AuctionWords::Reason reason = AuctionWords::Reason::Lower;
+        {
+            std::unique_lock<std::shared_mutex> const guard(sellersLock);
+            if (choice == AuctionRules::UnsoldChoice::Same)
+            {
+                reason = AuctionWords::Reason::Same;
+                auto const found = sellers.find(botLow);
+                if (found != sellers.end())
+                    found->second.ListedSame(lot.entry);
+            }
+            else if (choice == AuctionRules::UnsoldChoice::Vendor)
+            {
+                reason = AuctionWords::Reason::Vendor;
+                Keep(toVendorByBot[botLow], lot);
+            }
+        }
+        // The `auction` row `unsold`: value = the auction's id, ref = the item entry
+        if (WorldLog::Active())
+            WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Auction,
+                               AuctionWords::ChoiceWord(AuctionWords::Choice::Unsold), AuctionWords::ReasonWord(reason),
+                               static_cast<float>(lot.auctionId), WorldLogFormat::Alternatives{}, lot.entry);
+    }
+}
 }  // namespace
 
 ItemMemory Of(uint32 sellerLow, uint32 entry)
@@ -105,10 +197,14 @@ void Listed(AuctionEntry const* auction)
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         SellerMemory& memory = sellers[auction->owner.GetCounter()];
         memory.Listed(auction->Id, GameNow(), static_cast<std::int64_t>(auction->expire_time));
-        steps = memory.Of(auction->item_template).expiredSteps;
+        steps = AuctionRules::StepsOf(memory.Of(auction->item_template), GameNow(), auction->owner.GetCounter(),
+                                      sPlayerbotAIConfig.Auction.Imperfect)
+                    .all;
         Taken& taken = takenByBot[auction->owner.GetCounter()];
         ++taken.listings;
         taken.listed = auction->item_template;
+        std::int64_t const ends = static_cast<std::int64_t>(auction->expire_time) - GameNow();
+        taken.seconds = static_cast<uint32>(std::clamp<std::int64_t>(ends, 0, std::numeric_limits<uint32>::max()));
     }
     EventLog::Emit(seller, EventLog::EventType::AuctionPost, steps ? "relist" : "post", auction->item_template,
                    auction->buyout);
@@ -122,6 +218,7 @@ void Sold(AuctionEntry const* auction)
         auto const found = sellers.find(auction->owner.GetCounter());
         if (found != sellers.end())
             found->second.Sold(auction->Id, auction->item_template, GameNow());
+        ClearToVendor(auction->owner.GetCounter(), auction->item_template);
     }
     if (Player* seller = OnlineSeller(auction))
         EventLog::Emit(seller, EventLog::EventType::AuctionSale,
@@ -136,7 +233,13 @@ void Expired(AuctionEntry const* auction)
         std::unique_lock<std::shared_mutex> const guard(sellersLock);
         auto const found = sellers.find(auction->owner.GetCounter());
         if (found != sellers.end())
+        {
+            Step(auction->owner.GetCounter(), found->second, auction->item_template);
             found->second.Expired(auction->Id, auction->item_template);
+            if (sPlayerbotAIConfig.Auction.Imperfect.Unsold)
+                Keep(unsoldByBot[auction->owner.GetCounter()],
+                     {auction->item_template, auction->Id, auction->item_guid.GetCounter()});
+        }
     }
     if (Player* seller = OnlineSeller(auction))
         EventLog::Emit(seller, EventLog::EventType::AuctionExpire, "expired", auction->item_template, auction->deposit);
@@ -166,7 +269,32 @@ void Outbid(AuctionEntry const* auction, Player* bidder, uint32 newPrice)
 void Held(uint32 sellerLow, uint32 entry)
 {
     std::unique_lock<std::shared_mutex> const guard(sellersLock);
-    sellers[sellerLow].Held(entry);
+    SellerMemory& memory = sellers[sellerLow];
+    Step(sellerLow, memory, entry);
+    memory.Held(entry);
+}
+
+std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seconds)
+{
+    std::unique_lock<std::shared_mutex> const guard(sellersLock);
+    auto const found = sellers.find(sellerLow);
+    if (found == sellers.end() || !found->second.Of(entry).expiredSteps)
+        return std::nullopt;
+    ItemMemory& item = found->second.Item(entry);
+    item.lastStepAt -= seconds;
+    return AuctionRules::StepsOf(item, GameNow(), sellerLow, sPlayerbotAIConfig.Auction.Imperfect).all;
+}
+
+bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item)
+{
+    uint32 const botLow = botAI->GetBot()->GetGUID().GetCounter();
+    DrawUnsold(botAI, botLow);
+    std::shared_lock<std::shared_mutex> const guard(sellersLock);
+    auto const found = toVendorByBot.find(botLow);
+    uint32 const itemGuid = item->GetGUID().GetCounter();
+    return found != toVendorByBot.end() &&
+           std::any_of(found->second.begin(), found->second.end(),
+                       [itemGuid](UnsoldLot const& lot) { return lot.itemGuid == itemGuid; });
 }
 
 void Removed(AuctionEntry const* auction)
@@ -315,32 +443,77 @@ uint32 ListUnits(PlayerbotAI* botAI, Item const* item, std::vector<uint32> const
     return 0;
 }
 
-// The ask for the stack's listed units at this house (PLAN 3.4): its fees, the index's evidence (the cheapest competing
-// buyout it saw, the item's and its kind's records), the seller's expiry memory
-AuctionRules::AskResult AskFor(Player* bot, Item const* item, uint32 units, uint8 houseId)
+// A live listing's input and seller as the market simulation's AskOf and SellerOf build them (tests/
+// AuctionMarketSim.h): the item's fees, reference and vendor payout, the index's evidence through the bot's memories
+// and estimate, and the seller's unsold steps (AuctionImperfect.h StepsOf, the way back and the unsold reaction); the
+// cheapest buyout and the shelf only at the auctioneer (R1). The input may point into `index`, which must outlive it
+struct LiveAsk
 {
-    ItemTemplate const* proto = item->GetTemplate();
     AuctionRules::AskInput in;
+    AuctionRules::Seller seller;
+    AuctionRules::UnsoldSteps steps;
+    AuctionConfig config;
+};
+
+LiveAsk LiveAskOf(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout,
+                  AuctionRules::Fees const& fees, uint8 houseId, AuctionRules::Table const* reference,
+                  AuctionIndex::Snapshot const* index, bool atAuctioneer)
+{
+    static AuctionIndex::CurrentOffers const noOffers;
+    LiveAsk live;
+    AuctionRules::AskInput& in = live.in;
     in.count = std::max<uint32>(units, 1);
     in.sellPrice = proto->SellPrice;
-    in.vendorPayout = AuctionVendorPayout(item, in.count);
-    if (std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current())
+    in.vendorPayout = vendorPayout;
+    in.fees = fees;
+    in.houseId = houseId;
+    in.itemClass = proto->Class;
+    live.config = AuctionRules::AtClock(sPlayerbotAIConfig.Auction, in.fees);
+    if (reference)
         if (AuctionRules::ItemReference const* row = reference->Find(proto->ItemId))
             in.reference = row->copper;
-    if (std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current())
-    {
-        AuctionIndex::Evidence const evidence = index->EvidenceOf(
-            proto->ItemId, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
-        in.typical = evidence.typical;
-        in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
-        in.itemRecord = evidence.item;
-        in.kindRecord = evidence.kind;
-    }
-    AuctionMemory::ItemMemory const memory = AuctionMemory::Of(bot->GetGUID().GetCounter(), proto->ItemId);
-    in.expiredSteps = memory.expiredSteps;
+    AuctionRules::SellerFacts const facts = AuctionSeller::FactsOf(botAI);
+    std::int64_t const now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
+    AuctionMemory::ItemMemory const memory = AuctionMemory::Of(botAI->GetBot()->GetGUID().GetCounter(), proto->ItemId);
+    live.steps = AuctionRules::StepsOf(memory, now, facts.drawId, live.config.Imperfect);
+    in.expiredSteps = live.steps.priced;
     in.quickSale = memory.quickSale;
-    in.fees = AuctionReference::HouseFees(houseId);
-    return AuctionRules::Ask(in, sPlayerbotAIConfig.Auction);
+    AuctionIndex::Evidence evidence;
+    if (index)
+    {
+        evidence = index->EvidenceOf(
+            proto->ItemId, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+        if (atAuctioneer)
+        {
+            in.cheapestUnitBuyout = evidence.cheapestUnitBuyout;
+            AuctionIndex::ItemEntry const* entry = index->Find(proto->ItemId);
+            in.shelf = entry ? &entry->offers : &noOffers;
+        }
+    }
+    in.typical = AuctionRules::ExpectedOf(facts.drawId, evidence, live.config);
+    in.itemRecord = evidence.item;
+    in.kindRecord = evidence.kind;
+    in.beliefFactor = AuctionRules::BeliefDraw(facts.drawId, facts.greed, now, proto->ItemId, evidence.item,
+                                               AuctionRules::DrawSide::Seller, live.config);
+    live.seller = AuctionRules::SellerOf(facts, evidence, proto->ItemId, now);
+    return live;
+}
+
+// The ask for the stack's listed units at this house (PLAN 3.4, 3.13): the seller's own (AuctionRules::SellerAsk,
+// AH11c) at the shelf the bot stands at, under the relist limit over all its unsold steps as the market simulation's
+// AskAt; `relist` whether the bot remembers an unsold step of the item. Without a snapshot there is no shelf: the
+// rule's
+AuctionRules::AskResult AskFor(PlayerbotAI* botAI, Item const* item, uint32 units, uint8 houseId, bool& relist)
+{
+    std::shared_ptr<AuctionRules::Table const> const reference = AuctionReference::Current();
+    std::shared_ptr<AuctionIndex::Snapshot const> const index = AuctionIndex::Current();
+    LiveAsk const live =
+        LiveAskOf(botAI, item->GetTemplate(), units, AuctionVendorPayout(item, std::max<uint32>(units, 1)),
+                  AuctionReference::HouseFees(houseId), houseId, reference.get(), index.get(), true);
+    relist = live.steps.all > 0;
+    // `index` holds the shelf while the rule reads it
+    AuctionRules::AskResult const ask = AuctionRules::SellerAsk(live.in, live.seller, live.config);
+    return live.config.Imperfect.Unsold ? AuctionRules::WithinRelistLimit(ask, live.steps.all, live.config) : ask;
 }
 
 // The `auction` decision row of a stack: value = its ask, the floor and the deposit beside it, and for a stack posted
@@ -369,6 +542,21 @@ void WriteChanceRow(Player* bot, AuctionWords::Reason reason, uint32 permille, u
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
                        AuctionWords::ChoiceWord(AuctionWords::Choice::Chance), AuctionWords::ReasonWord(reason),
                        static_cast<float>(permille), amounts, entry);
+}
+
+// The third `auction` row of a post or relist (AH11c): reason = the price's choice, value = the seconds the listing
+// runs as the core set its end; the start bid, the belief (copper, the lot) and the state's nominal hours beside it
+void WriteTermsRow(Player* bot, AuctionVisitData const& visit, uint32 seconds)
+{
+    if (!WorldLog::Active())
+        return;
+    WorldLogFormat::Alternatives const amounts{{"start", static_cast<float>(visit.startBid)},
+                                               {"belief", static_cast<float>(visit.belief)},
+                                               {"state", static_cast<float>(visit.stateHours)}};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
+                       AuctionWords::ChoiceWord(AuctionWords::Choice::Terms),
+                       AuctionWords::ReasonWord(static_cast<AuctionWords::Reason>(visit.way)),
+                       static_cast<float>(seconds), amounts, visit.awaitingEntry);
 }
 
 uint32 Permille(double p) { return static_cast<uint32>(std::lround(std::clamp(p, 0.0, 1.0) * 1000.0)); }
@@ -445,13 +633,20 @@ void WriteBuyRow(Player* bot, AuctionWords::Choice choice, AuctionWords::Reason 
 
 // The `factor` row after a buy, bid or skip (AH9, PLAN 3.9): value = the line's need factor against the exchange in
 // percent (100 at the bot's reserve, more short of it, less above it: 10 flush at neutral greed), the row's reason and
-// item beside it. A line's ceiling factor is that share (AuctionBuyList.h: use, bag and path lines)
-void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, uint32 entry)
+// item beside it. A line's ceiling factor is that share (AuctionBuyList.h: use, bag and path lines). Beside it (AH11e)
+// the line's owner (AuctionRules::LineOwner), its drawn worth for the units the lot covers (copper at the neutral
+// exchange) and the lot's units (0 without an offer)
+void WriteFactorRow(Player* bot, AuctionWords::Reason reason, uint32 percent, uint8 owner, uint64 worth, uint32 units,
+                    uint32 entry)
 {
     if (WorldLog::Active())
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Auction,
                            AuctionWords::ChoiceWord(AuctionWords::Choice::Factor), AuctionWords::ReasonWord(reason),
-                           static_cast<float>(percent), {}, entry);
+                           static_cast<float>(percent),
+                           {{"owner", static_cast<float>(owner)},
+                            {"worth", static_cast<float>(worth)},
+                            {"units", static_cast<float>(units)}},
+                           entry);
 }
 
 // The `refused` row of a buyout or bid the core did not take (AH19): the reason is the core's answer, value = the
@@ -486,6 +681,14 @@ AuctionWords::Reason RefusalOf(uint32 error, bool purseShort)
 uint32 FactorPercent(AuctionRules::BuyLine const& line)
 {
     return static_cast<uint32>(std::lround(std::max(line.ceiling.factor, 0.0f) * 100.0f));
+}
+
+// A line's worth per unit as copper at the neutral exchange, as the market simulation's check reads it
+uint64 WorthPerUnit(AuctionRules::BuyLine const& line)
+{
+    double const worth = std::max(line.ceiling.worthValue, 0.0);
+    return worth >= static_cast<double>(AuctionRules::MAX_LOT_PRICE) ? AuctionRules::MAX_LOT_PRICE
+                                                                     : static_cast<uint64>(std::llround(worth));
 }
 
 // A listing or a purchase the core took renews the visit's limit
@@ -523,7 +726,8 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
             buyout ? AuctionWords::Reason::UnderCeiling : static_cast<AuctionWords::Reason>(visit.awaitReason);
         WriteBuyRow(bot, buyout ? AuctionWords::Choice::Buy : AuctionWords::Choice::Bid, reason, visit.awaitPrice,
                     visit.awaitCeiling, visit.awaitCost, visit.awaitSpendable, visit.awaitingEntry);
-        WriteFactorRow(bot, reason, visit.awaitFactor, visit.awaitingEntry);
+        WriteFactorRow(bot, reason, visit.awaitFactor, visit.awaitOwner, visit.awaitWorth, visit.awaitUnits,
+                       visit.awaitingEntry);
     }
     else
     {
@@ -567,6 +771,7 @@ VisitTurn AwaitListing(PlayerbotAI* botAI, Player* bot)
         WriteRow(bot, visit.relist ? AuctionWords::Choice::Relist : AuctionWords::Choice::Post, reason, visit.ask,
                  visit.floor, deposit, visit.awaitingEntry, left ? ListUnits(botAI, left, visit.tried) : 0);
         WriteChanceRow(bot, reason, visit.chance, visit.hours, visit.awaitingEntry);
+        WriteTermsRow(bot, visit, taken.seconds);
     }
     else
     {
@@ -602,12 +807,22 @@ void RecordStep(std::string_view row, std::chrono::steady_clock::time_point star
         data->Record(static_cast<uint64>(std::max<long long>(us, 0)));
 }
 
+// What the buy step reads of the bot once per call (AH11e): its draw facts, the reference table and the visit's key,
+// which a refusal's retry keeps and the next visit renews
+struct BuyerAtVisit
+{
+    AuctionRules::SellerFacts facts;
+    std::shared_ptr<AuctionRules::Table const> reference;
+    uint64 visitKey{0};
+};
+
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions): ChooseLine's buyout or bid goes out as the core's bid packet and the step awaits its answer
-// (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse is read at every line, so
-// the gold spent counts
+// refused auctions): the line's worth carries the bot's estimate and its price limit is drawn for the visit (AH.34,
+// AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
+// the step awaits its answer (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse
+// is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
-                AuctionIndex::Snapshot const& index, AuctionRules::BuyLine const& line)
+                AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
     uint64 const key = AuctionRules::DecidedKey(line);
@@ -626,11 +841,26 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     buyer.openBidsMax = sPlayerbotAIConfig.Auction.OpenBidsMax;
     buyer.now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
     buyer.ownGuid = bot->GetGUID().GetRawValue();
+    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
+    double factor = 1.0;
+    uint64 reference = 0;
+    if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
+    {
+        AuctionIndex::Evidence const evidence = index.EvidenceOf(
+            line.item, AuctionIndex::KindOf(proto->Class, proto->Quality, proto->RequiredLevel, proto->ItemLevel));
+        factor = AuctionRules::BeliefDraw(at.facts.drawId, at.facts.greed, buyer.now, line.item, evidence.item,
+                                          AuctionRules::DrawSide::Buyer, config);
+        if (at.reference)
+            if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
+                reference = row->copper;
+    }
+    AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(line, factor);
+    uint64 const limit = AuctionRules::DemandLimit(drawn, reference, factor, at.facts.drawId, at.visitKey);
     AuctionIndex::CurrentOffers const none;
     AuctionIndex::ItemEntry const* entry = index.Find(line.item);
     AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
-    AuctionRules::BuyChoice const choice =
-        AuctionRules::ChooseLine(offers, line, houseId, visit.refusedAuctions, buyer);
+    AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions,
+                                                                       buyer, limit, config.Imperfect.Demand);
 
     // The chosen offer, or a skip's nearest, for the row's amounts
     AuctionRules::OfferInput offer;
@@ -645,12 +875,16 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     uint64 const price = choice.kind != AuctionRules::BuyKind::Skip ? choice.price
                          : found                                    ? AuctionRules::RankPrice(offer.line)
                                                                     : 0;
-    uint64 const ceiling = AuctionRules::CeilingOf(line) * (found ? AuctionRules::Covered(offer) : line.units);
+    uint64 const covered = found ? AuctionRules::Covered(offer) : line.units;
+    uint64 const ceiling = AuctionRules::CeilingOf(drawn) * covered;
+    uint64 const worth = WorthPerUnit(drawn) * covered;
+    uint32 const units = found ? AuctionRules::LotUnits(offer.line) : 0;
+    uint8 const owner = static_cast<uint8>(line.owner);
     uint64 const cost = found ? AuctionRules::LineCost(offer, price) : 0;
     if (choice.kind == AuctionRules::BuyKind::Skip)
     {
         WriteBuyRow(bot, AuctionWords::Choice::Skip, choice.reason, price, ceiling, cost, spendable, line.item);
-        WriteFactorRow(bot, choice.reason, FactorPercent(line), line.item);
+        WriteFactorRow(bot, choice.reason, FactorPercent(line), owner, worth, units, line.item);
         return false;
     }
 
@@ -669,6 +903,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitKind = static_cast<uint8>(choice.kind);
     visit.awaitReason = static_cast<uint8>(choice.reason);
     visit.awaitFactor = FactorPercent(line);
+    visit.awaitOwner = owner;
+    visit.awaitWorth = Clamped(worth);
+    visit.awaitUnits = units;
     visit.awaitBag = bag;
     visit.awaitGear = gear;
     visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
@@ -717,18 +954,19 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     auto const started = std::chrono::steady_clock::now();
     std::vector<AuctionRules::BuyLine> const lines = Planner::BuyListOf(botAI);
     RecordStep("auction buy list", started);
+    BuyerAtVisit const at{AuctionSeller::FactsOf(botAI), AuctionReference::Current(), botAI->bankMail.visit.startedMs};
     for (AuctionRules::BuyLine const& line : lines)
     {
         if (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end())
             continue;
-        if (DecideLine(botAI, bot, auctioneer, houseId, *index, line))
+        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
     }
 
     if (!visit.gearBuilt)
         BuildGearLines(botAI, bot, *index, houseId);
     for (AuctionRules::BuyLine const& line : visit.gearLines)
-        if (DecideLine(botAI, bot, auctioneer, houseId, *index, line))
+        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
     return VisitTurn{VisitNext::End, VisitEnd::Done};
 }
@@ -749,9 +987,22 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
 
     while (Item* item = NextStock(botAI, bot, visit.tried))
     {
-        uint32 const units = ListUnits(botAI, item, visit.tried);
-        visit.tried.push_back(item->GetGUID().GetCounter());
-        AuctionRules::AskResult const ask = AskFor(bot, item, units, static_cast<uint8>(house->houseId));
+        // A stack goes in lots of the bot's size for the item (AH.32 idea 9), one a turn, the last the rest; it stays
+        // untried until its last lot is asked
+        uint32 const listable = ListUnits(botAI, item, visit.tried);
+        uint32 const stack = item->GetGUID().GetCounter();
+        if (visit.lotStack != stack)
+        {
+            visit.lotStack = stack;
+            visit.lotUnits = sPlayerbotAIConfig.Auction.Imperfect.LotSizes
+                                 ? AuctionRules::LotUnits(AuctionSeller::DrawIdOf(bot), item->GetEntry(), listable)
+                                 : listable;
+        }
+        uint32 const units = std::min(visit.lotUnits, listable);
+        if (units >= listable)
+            visit.tried.push_back(stack);
+        bool relist = false;
+        AuctionRules::AskResult const ask = AskFor(botAI, item, units, static_cast<uint8>(house->houseId), relist);
         bool const lists = units && ask.kind == AuctionRules::AskResult::Kind::List;
         uint32 const minutes = ask.hours * MINUTES_PER_HOUR;
         uint32 const deposit = lists ? AuctionHouseMgr::GetAuctionDeposit(house, minutes * MINUTE, item, units) : 0;
@@ -782,7 +1033,11 @@ VisitTurn ListNext(PlayerbotAI* botAI, Player* bot)
         visit.floor = Clamped(ask.floor);
         visit.chance = Permille(ask.p);
         visit.hours = ask.hours;
-        visit.relist = ask.reason == AuctionWords::Reason::Expired;
+        visit.relist = relist;
+        visit.way = static_cast<uint8>(ask.way);
+        visit.startBid = Clamped(ask.startBid);
+        visit.belief = Clamped(ask.belief);
+        visit.stateHours = AuctionRules::StateHours(ask.state);
         visit.moneyBefore = bot->GetMoney();
         visit.stepTick = GameTick();
         return VisitTurn{VisitNext::Await};
@@ -922,5 +1177,15 @@ bool HandleAuctionVisitCommand(ChatHandler* handler, char const* args)
     handler->PSendSysMessage("AUCTION visit {}: started at ({:.0f}, {:.0f}) on map {}, {:.0f} yd away", bot->GetName(),
                              spot->x, spot->y, spot->mapId, spot->distance);
     return true;
+}
+uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout, uint32 extraSteps,
+                 AuctionRules::Fees const& fees, AuctionRules::Table const* reference,
+                 AuctionIndex::Snapshot const* index)
+{
+    LiveAsk live = LiveAskOf(botAI, proto, units, vendorPayout, fees, 0, reference, index, false);
+    live.in.expiredSteps = live.steps.priced + extraSteps;
+    live.in.quickSale = live.in.quickSale && !extraSteps;
+    uint32 const steps = live.config.Imperfect.Unsold ? live.steps.all + extraSteps : 0;
+    return AuctionRules::StockWorthWithin(live.in, live.seller, steps, live.config);
 }
 }  // namespace BankMail

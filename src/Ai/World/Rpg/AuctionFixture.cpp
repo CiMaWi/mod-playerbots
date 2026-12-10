@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -594,7 +595,7 @@ bool HandleCommand(ChatHandler* handler, char const* args)
     if (!bot || !bot->IsInWorld() || !GET_PLAYERBOT_AI(bot))
         return Fail(handler, scene,
                     "no bot online by that name; usage: playerbots auction fixture post|bid|buyout|"
-                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|reserve "
+                    "cancel|end|standin post|standin bid|standin buyout|check|mail|grow|listed|stood|forget|reserve "
                     "<bot> <item> ..");
     scene.bot = bot;
     if (!sObjectMgr->GetItemTemplate(scene.item))
@@ -627,6 +628,19 @@ bool HandleCommand(ChatHandler* handler, char const* args)
         return Ok(handler, scene,
                   std::to_string(moved) + " offers taken " + words[0] + " s earlier, published; standing time " +
                       std::to_string(sPlayerbotAIConfig.Auction.StandingSeconds) + " s");
+    }
+    if (scene.verb == "forget")
+    {
+        long long const seconds = words.empty() ? 0 : std::strtoll(words[0].c_str(), nullptr, 10);
+        if (seconds <= 0)
+            return Fail(handler, scene, "no seconds; usage: forget <bot> <item> <seconds>");
+        std::optional<uint32> const steps =
+            AuctionMemory::Backdate(bot->GetGUID().GetCounter(), scene.item, static_cast<std::int64_t>(seconds));
+        if (!steps)
+            return Fail(handler, scene, "the bot remembers no unsold step of the item");
+        return Ok(
+            handler, scene,
+            "its last unsold step taken " + words[0] + " s earlier; steps remembered now " + std::to_string(*steps));
     }
     if (scene.verb == "reserve")
         return Reserve(handler, scene, words);
