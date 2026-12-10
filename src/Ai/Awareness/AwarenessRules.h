@@ -1660,13 +1660,15 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
 // nothing, and the flight ends when the chasers reset. Pure: the caller (Awareness) builds the inputs.
 
 // Tuning values (§3.10 part 2). FLIGHT_RATE: thousandths of the maximum health lost per chaser-second to a normal
-// creature of the bot's level while it flees, by class id; AW16 measured warrior, rogue, hunter (pet off) and mage, the
-// other classes take the measured class that wears their armour at the top, an id without a class the mage's
-constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 7.7, 6.0, 8.9, 19.4, 7.7, 6.0, 19.4, 19.4, 19.4, 8.9};
+// creature of the bot's level while it flees, by class id (the median over a class's bare walks); AW16 measured
+// warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id without a class takes the mage's
+constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
 // A fall of the bot's health by this share since the last judgement is a new moment of the fight
 constexpr double FIGHT_JUDGE_STEP = 0.05;
 // A retreat point's least planar distance from every chaser's home: the core's CreatureLeashRadius 30 yd and a margin
 constexpr float RETREAT_LEASH_YARDS = 35.0f;
+// The bot stands at its point within this many yards of it (planar; `aw walk`'s arrival): no walk is ordered again
+constexpr float RETREAT_AT_POINT_YARDS = 2.0f;
 // The point's candidates: rings 5 to 7 of the safe-point search's spacing around the bot (38.75 to 54.25 yd, 108)
 constexpr int RETREAT_RING_FIRST = 5;
 constexpr int RETREAT_RING_LAST = 7;
@@ -1702,12 +1704,13 @@ enum class FightVerdict : std::uint8_t
     Count
 };
 
-// The moment that asked: the fight's open, a join, a fall of health
+// The moment that asked: the fight's open, a join, a fall of health, a drop of the units fighting the bot (AW17)
 enum class FightWhy : std::uint8_t
 {
     Open,
     Joined,
     Hurt,
+    Fewer,
     Count
 };
 
@@ -1745,9 +1748,21 @@ constexpr char const* Word(FightWhy why)
             return "joined";
         case FightWhy::Hurt:
             return "hurt";
+        case FightWhy::Fewer:
+            return "fewer";
         default:
             return "?";
     }
+}
+
+// The change of the units fighting the bot that asks the fight judgement again (§3.10 part 1, AW17): a join (an enemy
+// entered, or more combat references than at the last tick), else a drop (fewer references: an enemy died, evaded or
+// went); Count when nothing changed
+constexpr FightWhy UnitsChanged(std::uint32_t lastRefs, std::uint32_t refs, bool entered)
+{
+    if (entered || refs > lastRefs)
+        return FightWhy::Joined;
+    return refs < lastRefs ? FightWhy::Fewer : FightWhy::Count;
 }
 
 constexpr char const* Word(FightScope scope)
@@ -2060,6 +2075,32 @@ constexpr FleeMoments MomentsOf(FleeFacts const& facts)
 {
     return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach,
                        facts.fleeing && !facts.atPoint && facts.heldAura};
+}
+
+// The `Retreat` end row (AW17). Its word: the end, `Cornered` by its cause (no usable point, or the walk refused)
+constexpr char const* RetreatEndWord(FlightEnd end, bool pointFound)
+{
+    if (end == FlightEnd::Cornered)
+        return pointFound ? "nowalk" : "nopoint";
+    return Word(end);
+}
+
+// Its id: the yards walked (whole, at most 65535) | the whole seconds since the take (at most 65535) << 16
+constexpr std::uint32_t RetreatEndId(float yards, std::uint32_t ms)
+{
+    std::uint32_t const whole = yards <= 0.0f       ? 0u
+                                : yards >= 65535.0f ? 65535u
+                                                    : static_cast<std::uint32_t>(yards + 0.5f);
+    return whole | (std::min<std::uint32_t>(ms / 1000, 0xFFFFu) << 16);
+}
+
+// Its amount: the health lost from the take to the lowest since, in whole % of the maximum (0 with no maximum)
+constexpr std::int64_t RetreatLostPct(std::uint32_t startHealth, std::uint32_t lowestHealth, std::uint32_t maxHealth)
+{
+    if (maxHealth == 0 || lowestHealth >= startHealth)
+        return 0;
+    return static_cast<std::int64_t>((static_cast<std::uint64_t>(startHealth - lowestHealth) * 100 + maxHealth / 2) /
+                                     maxHealth);
 }
 
 // AW8: the rule of the dead (INTERFACE.md §3.4). How far from the corpse a leader counts (the core's reclaim radius

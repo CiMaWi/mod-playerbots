@@ -17,21 +17,16 @@
 #include <utility>
 #include <vector>
 
-#include "AiObjectContext.h"
-#include "CharmInfo.h"
+#include "Awareness.h"
 #include "Chat.h"
 #include "CombatManager.h"
 #include "Creature.h"
 #include "EventLog.h"
 #include "GameTime.h"
-#include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
-#include "MotionMaster.h"
 #include "MoveSpline.h"
-#include "MovementActions.h"
 #include "ObjectAccessor.h"
-#include "PetDefines.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SpellAuraEffects.h"
@@ -108,22 +103,6 @@ std::mutex walksLock;
 std::unordered_map<ObjectGuid, Walk> walks;  // guarded by walksLock
 uint32 lastPost = 0;                         // guarded by walksLock
 std::atomic<uint32> walkCount{0};            // walks' size
-
-// The engine's walk, as the retreat will take it (AW.47): MoveTo is a MovementAction member
-class WalkAction : public MovementAction
-{
-public:
-    explicit WalkAction(PlayerbotAI* botAI) : MovementAction(botAI, "aw walk") {}
-
-    // A walk that stopped short (a root, a stun) is ordered again: the last move's memory would refuse the same point
-    // for seconds
-    bool Walk(uint32 mapId, float x, float y, float z)
-    {
-        LastMovement& last = *context->GetValue<LastMovement&>("last movement");
-        last.clear();
-        return MoveTo(mapId, x, y, z, false, false, false, false, MovementPriority::MOVEMENT_FORCED);
-    }
-};
 
 uint32 SinceMs(Walk const& walk) { return GetMSTimeDiffToNow(walk.startMs); }
 
@@ -218,28 +197,13 @@ bool StartWalk(PlayerbotAI* botAI, Player* bot, Walk& walk)
 
     bot->AttackStop();
     bot->InterruptNonMeleeSpells(true);
-    if (Guardian* pet = bot->GetGuardianPet())
-    {
-        // The core's pet command follow (PetHandler), and passive so it does not defend its owner
-        pet->AttackStop();
-        pet->InterruptNonMeleeSpells(false);
-        pet->ClearInPetCombat();
-        pet->SetReactState(REACT_PASSIVE);
-        pet->GetMotionMaster()->MoveFollow(bot, PET_FOLLOW_DIST, pet->GetFollowAngle());
-        if (CharmInfo* charm = pet->GetCharmInfo())
-        {
-            charm->SetCommandState(COMMAND_FOLLOW);
-            charm->SetIsCommandAttack(false);
-            charm->SetIsAtStay(false);
-            charm->SetIsReturning(true);
-            charm->SetIsCommandFollow(true);
-            charm->SetIsFollowing(false);
-            charm->RemoveStayPosition();
-        }
-    }
+    // The retreat's hold (AW17): the pets and guardians with pet controls called back and passive, so they do not
+    // defend their owner; a test walk gives no stance back (the constraint passive follows it)
+    std::vector<EncounterHelpers::SavedMinionStance> held;
+    EncounterHelpers::SetMinionStancesForHold(bot, true, held);
 
     float const way = bot->GetExactDist2d(walk.x, walk.y);
-    bool const moved = WalkAction(botAI).Walk(walk.mapId, walk.x, walk.y, walk.z);
+    bool const moved = Awareness::FleeWalk(botAI, walk.mapId, walk.x, walk.y, walk.z);
     if (!moved)
         ++walk.refused;
     LOG_INFO("playerbots",
@@ -369,7 +333,8 @@ std::optional<uint32> Step(PlayerbotAI* botAI, Player* bot, Walk& walk)
         Mark(bot, "walk_arrived", SinceMs(walk), Tenths(walk.walked));
     }
     // A walk that stopped short (a root, a stun) goes on once the bot may move
-    if (!walk.arrived && bot->movespline->Finalized() && !WalkAction(botAI).Walk(walk.mapId, walk.x, walk.y, walk.z))
+    if (!walk.arrived && bot->movespline->Finalized() &&
+        !Awareness::FleeWalk(botAI, walk.mapId, walk.x, walk.y, walk.z))
         ++walk.refused;
 
     NoteAuras(bot, walk);

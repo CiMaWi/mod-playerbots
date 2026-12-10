@@ -1009,6 +1009,11 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     // test's passive bot (no engine runs) records its joiners too; AW57: on awareness's own fight, with the log off too
     if (awareness && awareness->fightOpen)
         Awareness::OnFightTick(this);
+    // awareness AW17 (§3.10 part 4): the flight's step at every update of a fleeing bot, before its engine; a dead bot
+    // reaches it too (the dead engine has no retreat), and it is not tied to the fight's open (the tally closes the
+    // fight before the reset is seen)
+    if (awareness && awareness->fleeing)
+        Awareness::OnFlightTick(this);
 
     DoNextAction(minimal);
 

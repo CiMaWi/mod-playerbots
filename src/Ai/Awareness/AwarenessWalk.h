@@ -19,8 +19,9 @@ class PlayerbotAI;
 // command posts on the world thread, together with the test constraint `passive` (the bot does not fight back or
 // chase afterwards); the bot's map thread takes the walk at its next AI update, in combat too, and follows it at every
 // update until it ends; meanwhile the walk is all the bot's AI does. At its take the bot stops its attack and its
-// casts, its pet stops, turns passive and follows, and the bot walks with MovementAction::MoveTo (the walk the retreat
-// uses, AW.47): `away` to the point the yards away from the middle of its chasers (the creatures in PvE combat with
+// casts, its pets and guardians with pet controls are called back and held passive (the retreat's hold, AW17), and the
+// bot walks with Awareness::FleeWalk (MovementAction::MoveTo, the walk the retreat uses, AW.47):
+// `away` to the point the yards away from the middle of its chasers (the creatures in PvE combat with
 // it), or the yards towards the angle (radians on the map: a test's line known to be open), `to` to the point (on the
 // bot's map); the point is not shortened, MoveTo's path goes around. A refused MoveTo (rooted, stunned) is tried again
 // at the next update.

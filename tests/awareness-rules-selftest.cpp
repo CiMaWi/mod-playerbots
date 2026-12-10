@@ -10118,14 +10118,38 @@ FightReference ReferenceFight(FightInput const& fight)
         int const level = std::max(1, fight.level + unit.levelDiff);
         ref.timer = std::max<std::uint32_t>(ref.timer, static_cast<std::uint32_t>(11 + std::max(0, level / 10 - 2)));
     }
-    // Warrior, paladin, death knight; rogue, druid; hunter, shaman; the cloth classes and any other id
+    // By class id as measured (AW16: warrior, hunter, rogue, mage; AW17: the other six); any other id the mage's
     double rate = 19.4;
-    if (fight.playerClass == 1 || fight.playerClass == 2 || fight.playerClass == 6)
-        rate = 7.7;
-    else if (fight.playerClass == 4 || fight.playerClass == 11)
-        rate = 8.9;
-    else if (fight.playerClass == 3 || fight.playerClass == 7)
-        rate = 6.0;
+    switch (fight.playerClass)
+    {
+        case 1:
+            rate = 7.7;
+            break;
+        case 2:
+            rate = 9.2;
+            break;
+        case 3:
+            rate = 6.0;
+            break;
+        case 4:
+            rate = 8.9;
+            break;
+        case 5:
+            rate = 3.5;
+            break;
+        case 6:
+        case 11:
+            rate = 8.1;
+            break;
+        case 7:
+            rate = 9.4;
+            break;
+        case 9:
+            rate = 16.5;
+            break;
+        default:
+            break;
+    }
     double const stay = (ref.theirs / 1000.0 / worth) * (ref.theirs / 1000.0 / worth);
     double const cost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
     ref.stayEnd = h - stay;
@@ -10169,6 +10193,28 @@ FightInput ShuffledFight(FightInput fight, Generator& generator)
     Shuffle(units, generator);
     std::copy(units.begin(), units.end(), fight.units.begin());
     return fight;
+}
+
+// AW17: the moment a change of the units asks, and the `Retreat` end row's fields
+void TestAw17Rows()
+{
+    Check(UnitsChanged(2, 3, false) == FightWhy::Joined && UnitsChanged(2, 2, true) == FightWhy::Joined &&
+              UnitsChanged(3, 2, true) == FightWhy::Joined && UnitsChanged(3, 2, false) == FightWhy::Fewer &&
+              UnitsChanged(2, 2, false) == FightWhy::Count && !std::strcmp(Word(FightWhy::Fewer), "fewer"),
+          "AW17 moments: an entry or more references is a join, fewer with nobody new a drop (`fewer`), else none");
+    Check(!std::strcmp(RetreatEndWord(FlightEnd::Cornered, false), "nopoint") &&
+              !std::strcmp(RetreatEndWord(FlightEnd::Cornered, true), "nowalk") &&
+              !std::strcmp(RetreatEndWord(FlightEnd::Reset, true), "reset") &&
+              !std::strcmp(RetreatEndWord(FlightEnd::Died, false), "died") &&
+              !std::strcmp(RetreatEndWord(FlightEnd::Bound, true), "bound"),
+          "AW17 rows: the end's word, Cornered by its cause");
+    Check(RetreatEndId(41.6f, 12999) == (42u | (12u << 16)) && RetreatEndId(-1.0f, 0) == 0 &&
+              RetreatEndId(1e6f, 0xFFFFFFFFu) == 0xFFFFFFFFu,
+          "AW17 rows: the end's id, yards | seconds << 16, both capped at 65535");
+    Check(RetreatLostPct(1000, 750, 1000) == 25 && RetreatLostPct(1000, 0, 2000) == 50 &&
+              RetreatLostPct(500, 600, 1000) == 0 && RetreatLostPct(100, 0, 0) == 0 &&
+              RetreatLostPct(1000, 994, 1000) == 1,
+          "AW17 rows: the health lost in whole % of the maximum, none for a rise or without a maximum");
 }
 
 // Named cases (§3.10 part 1): one creature of the warrior's level at W 2.0 costs 25 % to kill and 8.5 % to flee
@@ -10870,12 +10916,12 @@ void TestAw56Replay(char const* file)
     int const n = static_cast<int>(keep.size());
     double const share = 100.0 * survived / std::max(1, n);
     std::printf(
-        "AW56 replay: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, take 0: "
-        "9174 (222), 170, 495, 99.35)\n",
+        "AW56 replay: %d judged (%d lost); lost left %d, won left %d, survived %.2f %% (retreat.py, take 0, AW17's "
+        "rates: 9174 (222), 189, 528, 99.55)\n",
         n, lost, lostLeft, wonLeft, share);
-    Check(n == 9174 && lost == 222 && lostLeft == 170 && wonLeft == 495 && std::fabs(share - 99.35) < 0.005,
-          "AW56 replay: the staged record's row equals AW15's (170 of 222 lost fights left, 495 of 8,952 won ones, "
-          "99.35 % survived)");
+    Check(n == 9174 && lost == 222 && lostLeft == 189 && wonLeft == 528 && std::fabs(share - 99.55) < 0.005,
+          "AW56 replay: the staged record's row equals retreat.py's with AW17's rates (189 of 222 lost fights left, "
+          "528 of 8,952 won ones, 99.55 % survived)");
 }
 
 int main(int argc, char** argv)
@@ -10942,6 +10988,7 @@ int main(int argc, char** argv)
     TestAw55Row();
     TestAw55Care();
     TestAw56Named();
+    TestAw17Rows();
     TestAw56Fight();
     TestAw56Point();
     TestAw56Flight();

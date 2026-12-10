@@ -9,6 +9,7 @@
 
 #include "AggressiveStrategy.h"
 #include "AttackEnemyPlayersStrategy.h"
+#include "AwarenessRetreat.h"
 #include "BattlegroundStrategy.h"
 #include "CcTacticStrategy.h"
 #include "ChatCommandHandlerStrategy.h"
@@ -102,6 +103,7 @@ public:
         creators["tactic kite"] = &StrategyContext::tactic_kite;
         creators["tactic drink"] = &StrategyContext::tactic_drink;
         creators["world pvp"] = &StrategyContext::world_pvp;
+        creators["retreat"] = &StrategyContext::retreat;
         creators["pvp trinket"] = &StrategyContext::pvp_trinket;
         creators["tactic dispel"] = &StrategyContext::tactic_dispel;
         creators["threat"] = &StrategyContext::threat;
@@ -179,6 +181,7 @@ private:
     static Strategy* tactic_kite(PlayerbotAI* botAI) { return new TacticKiteStrategy(botAI); }
     static Strategy* tactic_drink(PlayerbotAI* botAI) { return new TacticDrinkStrategy(botAI); }
     static Strategy* world_pvp(PlayerbotAI* botAI) { return new WorldPvpStrategy(botAI); }
+    static Strategy* retreat(PlayerbotAI* botAI) { return new AwarenessRetreatStrategy(botAI); }
     static Strategy* pvp_trinket(PlayerbotAI* botAI) { return new PvpTrinketStrategy(botAI); }
     static Strategy* tactic_dispel(PlayerbotAI* botAI) { return new TacticDispelStrategy(botAI); }
     static Strategy* react(PlayerbotAI* botAI) { return new ReactionStrategy(botAI); }

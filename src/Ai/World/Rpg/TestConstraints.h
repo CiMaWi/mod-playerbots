@@ -120,6 +120,9 @@ constexpr Set NOMEET = Set{1} << 38;
 // the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
 // off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
 constexpr Set LEAVEHOLD = Set{1} << 39;
+// the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
+// arm of `aw-retreat`)
+constexpr Set NORETREAT = Set{1} << 40;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -203,6 +206,8 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"noretreat", Kind::Other, NORETREAT,
+     "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -307,6 +312,8 @@ inline bool ErrandAllowed(Set set) { return !(set & ERRAND); }
 inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
 // the leaving judges a rise only while this holds (awareness AW55: `leavehold` keeps it for the case's placement)
 inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
+// the retreat from creatures takes a flight only while this holds (awareness AW17: `noretreat`, the stay arm)
+inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
