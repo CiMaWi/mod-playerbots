@@ -443,9 +443,11 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     switch (result.outcome)
     {
         case ItemUse::Outcome::Used:
+            data.lastingPasses = 0;
             data.actedAt = getMSTime();
             return true;
         case ItemUse::Outcome::Pending:
+            data.lastingPasses = 0;
             data.usePending = true;
             Trace(bot, "use_pending", "use", yards, data.questId, {{"entry", static_cast<float>(entry)}});
             return true;
@@ -461,7 +463,11 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         case Planner::QuestExec::Refusal::PassOver:
             if (go && result.cause == ItemUse::Cause::Sight)
                 LeaveObject(data);  // its last stand point refused too
-            PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
+            if (Planner::QuestExec::LastingEnds(result.cause, data.lastingPasses))
+                RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
+                               {.word = Planner::QuestExec::GiveUpWord(result.cause)});
+            else
+                PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
             return true;
         case Planner::QuestExec::Refusal::Repoint:
             // QS29: the point it stands on is avoided by the next pick; value the points refused at the object
