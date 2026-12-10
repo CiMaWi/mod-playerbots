@@ -26,11 +26,6 @@ BOOST_TRIGGER(PowerInfusionTrigger, "power infusion");
 CC_TRIGGER(ShackleUndeadTrigger, "shackle undead");
 INTERRUPT_TRIGGER(SilenceTrigger, "silence");
 INTERRUPT_HEALER_TRIGGER(SilenceEnemyHealerTrigger, "silence");
-BUFF_TRIGGER(TouchOfWeaknessTrigger, "touch of weakness");
-DEBUFF_TRIGGER(HexOfWeaknessTrigger, "hex of weakness");
-BUFF_TRIGGER(ShadowguardTrigger, "shadowguard");
-DEFLECT_TRIGGER(FeedbackTrigger, "feedback");
-SNARE_TRIGGER(ChastiseTrigger, "chastise");
 BOOST_TRIGGER_A(ShadowfiendTrigger, "shadowfiend");
 
 class ShadowProtectionTrigger : public BuffTrigger
@@ -56,15 +51,6 @@ public:
         : BuffOnPartyTrigger(botAI, "power word: fortitude", 8 * IN_MILLISECONDS) {}
 };
 
-class PowerWordFortitudeTrigger : public BuffTrigger
-{
-public:
-    PowerWordFortitudeTrigger(PlayerbotAI* botAI)
-        : BuffTrigger(botAI, "power word: fortitude", 8 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
-};
-
 class DivineSpiritOnPartyTrigger : public BuffOnPartyTrigger
 {
 public:
@@ -72,28 +58,11 @@ public:
         : BuffOnPartyTrigger(botAI, "divine spirit", 8 * IN_MILLISECONDS) {}
 };
 
-class DivineSpiritTrigger : public BuffTrigger
-{
-public:
-    DivineSpiritTrigger(PlayerbotAI* botAI)
-        : BuffTrigger(botAI, "divine spirit", 8 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
-};
-
 class FearWardOnMainTankTrigger : public BuffOnMainTankTrigger
 {
 public:
     FearWardOnMainTankTrigger(PlayerbotAI* botAI)
         : BuffOnMainTankTrigger(botAI, "fear ward", false, 2 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
-};
-
-class BindingHealTrigger : public PartyMemberLowHealthTrigger
-{
-public:
-    BindingHealTrigger(PlayerbotAI* botAI);
 
     bool IsActive() override;
 };

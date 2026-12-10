@@ -64,31 +64,20 @@ public:
         creators["bone shield"] = &DeathKnightTriggerFactoryInternal::bone_shield;
         creators["pestilence glyph"] = &DeathKnightTriggerFactoryInternal::pestilence_glyph;
         creators["plague strike"] = &DeathKnightTriggerFactoryInternal::plague_strike;
-        creators["plague strike on attacker"] = &DeathKnightTriggerFactoryInternal::plague_strike_on_attacker;
         creators["icy touch"] = &DeathKnightTriggerFactoryInternal::icy_touch;
         creators["icy touch 3s"] = &DeathKnightTriggerFactoryInternal::icy_touch_3s;
-        creators["death coil"] = &DeathKnightTriggerFactoryInternal::death_coil;
-        creators["icy touch on attacker"] = &DeathKnightTriggerFactoryInternal::icy_touch_on_attacker;
-        creators["improved icy talons"] = &DeathKnightTriggerFactoryInternal::improved_icy_talons;
         creators["plague strike"] = &DeathKnightTriggerFactoryInternal::plague_strike;
         creators["plague strike 3s"] = &DeathKnightTriggerFactoryInternal::plague_strike_3s;
         creators["horn of winter"] = &DeathKnightTriggerFactoryInternal::horn_of_winter;
-        creators["mind freeze"] = &DeathKnightTriggerFactoryInternal::mind_freeze;
-        creators["mind freeze on enemy healer"] = &DeathKnightTriggerFactoryInternal::mind_freeze_on_enemy_healer;
-        creators["strangulate"] = &DeathKnightTriggerFactoryInternal::strangulate;
-        creators["strangulate on enemy healer"] = &DeathKnightTriggerFactoryInternal::strangulate_on_enemy_healer;
         creators["tactic interrupt strangulate"] = &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate;
         creators["tactic interrupt strangulate on enemy healer"] =
             &DeathKnightTriggerFactoryInternal::tactic_interrupt_strangulate_on_enemy_healer;
         creators["blood tap"] = &DeathKnightTriggerFactoryInternal::blood_tap;
-        creators["raise dead"] = &DeathKnightTriggerFactoryInternal::raise_dead;
-        creators["chains of ice"] = &DeathKnightTriggerFactoryInternal::chains_of_ice;
         creators["unbreakable armor"] = &DeathKnightTriggerFactoryInternal::unbreakable_armor;
         creators["high blood rune"] = &DeathKnightTriggerFactoryInternal::high_blood_rune;
         creators["high frost rune"] = &DeathKnightTriggerFactoryInternal::high_frost_rune;
         creators["high unholy rune"] = &DeathKnightTriggerFactoryInternal::high_unholy_rune;
         creators["no rune"] = &DeathKnightTriggerFactoryInternal::no_rune;
-        creators["freezing fog"] = &DeathKnightTriggerFactoryInternal::freezing_fog;
         creators["no desolation"] = &DeathKnightTriggerFactoryInternal::no_desolation;
         creators["death and decay cooldown"] = &DeathKnightTriggerFactoryInternal::death_and_decay_cooldown;
         creators["army of the dead"] = &DeathKnightTriggerFactoryInternal::army_of_the_dead;
@@ -100,26 +89,9 @@ private:
     static Trigger* pestilence_glyph(PlayerbotAI* botAI) { return new PestilenceGlyphTrigger(botAI); }
     static Trigger* plague_strike(PlayerbotAI* botAI) { return new PlagueStrikeDebuffTrigger(botAI); }
     static Trigger* plague_strike_3s(PlayerbotAI* botAI) { return new PlagueStrike3sDebuffTrigger(botAI); }
-    static Trigger* plague_strike_on_attacker(PlayerbotAI* botAI)
-    {
-        return new PlagueStrikeDebuffOnAttackerTrigger(botAI);
-    }
     static Trigger* icy_touch(PlayerbotAI* botAI) { return new IcyTouchDebuffTrigger(botAI); }
     static Trigger* icy_touch_3s(PlayerbotAI* botAI) { return new IcyTouch3sDebuffTrigger(botAI); }
-    static Trigger* death_coil(PlayerbotAI* botAI) { return new DeathCoilTrigger(botAI); }
-    static Trigger* icy_touch_on_attacker(PlayerbotAI* botAI) { return new IcyTouchDebuffOnAttackerTrigger(botAI); }
-    static Trigger* improved_icy_talons(PlayerbotAI* botAI) { return new ImprovedIcyTalonsTrigger(botAI); }
     static Trigger* horn_of_winter(PlayerbotAI* botAI) { return new HornOfWinterTrigger(botAI); }
-    static Trigger* mind_freeze(PlayerbotAI* botAI) { return new MindFreezeInterruptSpellTrigger(botAI); }
-    static Trigger* mind_freeze_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new MindFreezeOnEnemyHealerTrigger(botAI);
-    }
-    static Trigger* strangulate(PlayerbotAI* botAI) { return new StrangulateInterruptSpellTrigger(botAI); }
-    static Trigger* strangulate_on_enemy_healer(PlayerbotAI* botAI)
-    {
-        return new StrangulateOnEnemyHealerTrigger(botAI);
-    }
     static Trigger* tactic_interrupt_strangulate(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new StrangulateInterruptSpellTrigger(botAI));
@@ -129,14 +101,11 @@ private:
         return new TacticInterruptTrigger(botAI, new StrangulateOnEnemyHealerTrigger(botAI));
     }
     static Trigger* blood_tap(PlayerbotAI* botAI) { return new BloodTapTrigger(botAI); }
-    static Trigger* raise_dead(PlayerbotAI* botAI) { return new RaiseDeadTrigger(botAI); }
-    static Trigger* chains_of_ice(PlayerbotAI* botAI) { return new ChainsOfIceSnareTrigger(botAI); }
     static Trigger* unbreakable_armor(PlayerbotAI* botAI) { return new UnbreakableArmorTrigger(botAI); }
     static Trigger* high_blood_rune(PlayerbotAI* botAI) { return new HighBloodRuneTrigger(botAI); }
     static Trigger* high_frost_rune(PlayerbotAI* botAI) { return new HighFrostRuneTrigger(botAI); }
     static Trigger* high_unholy_rune(PlayerbotAI* botAI) { return new HighUnholyRuneTrigger(botAI); }
     static Trigger* no_rune(PlayerbotAI* botAI) { return new NoRuneTrigger(botAI); }
-    static Trigger* freezing_fog(PlayerbotAI* botAI) { return new FreezingFogTrigger(botAI); }
     static Trigger* no_desolation(PlayerbotAI* botAI) { return new DesolationTrigger(botAI); }
     static Trigger* death_and_decay_cooldown(PlayerbotAI* botAI) { return new DeathAndDecayCooldownTrigger(botAI); }
     static Trigger* army_of_the_dead(PlayerbotAI* botAI) { return new ArmyOfTheDeadTrigger(botAI); }

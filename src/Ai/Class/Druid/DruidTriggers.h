@@ -37,14 +37,6 @@ public:
     bool IsActive() override;
 };
 
-class ThornsOnPartyTrigger : public BuffOnPartyTrigger
-{
-public:
-    ThornsOnPartyTrigger(PlayerbotAI* botAI) : BuffOnPartyTrigger(botAI, "thorns", 4 * IN_MILLISECONDS) {}
-
-    bool IsActive() override;
-};
-
 class ThornsOnMainTankTrigger : public BuffOnMainTankTrigger
 {
 public:
@@ -146,14 +138,6 @@ public:
     EntanglingRootsTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "entangling roots") {}
 };
 
-class EntanglingRootsKiteTrigger : public DebuffTrigger
-{
-public:
-    EntanglingRootsKiteTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "entangling roots") {}
-
-    bool IsActive() override;
-};
-
 class HibernateTrigger : public RtiCcTrigger
 {
 public:
@@ -164,12 +148,6 @@ class CycloneTrigger : public RtiCcTrigger
 {
 public:
     CycloneTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "cyclone") {}
-};
-
-class CurePoisonTrigger : public NeedCureTrigger
-{
-public:
-    CurePoisonTrigger(PlayerbotAI* botAI) : NeedCureTrigger(botAI, "cure poison", DISPEL_POISON) {}
 };
 
 class PartyMemberCurePoisonTrigger : public PartyMemberNeedCureTrigger

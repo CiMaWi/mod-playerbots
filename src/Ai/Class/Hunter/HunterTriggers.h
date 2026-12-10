@@ -76,14 +76,6 @@ public:
     bool IsActive() override;
 };
 
-class HunterHasAmmoTrigger : public AmmoCountTrigger
-{
-public:
-    HunterHasAmmoTrigger(PlayerbotAI* botAI) : AmmoCountTrigger(botAI, "ammo", 1, 10) {}
-
-    bool IsActive() override;
-};
-
 // Cooldown Triggers
 
 class RapidFireTrigger : public BoostTrigger
@@ -132,13 +124,6 @@ public:
 
 // DoT/Debuff Triggers
 
-class HuntersMarkTrigger : public DebuffTrigger
-{
-public:
-    HuntersMarkTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "hunter's mark", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class BlackArrowTrigger : public DebuffTrigger
 {
 public:
@@ -168,22 +153,10 @@ public:
     AutoShotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "auto shot") {}
 };
 
-class MisdirectionOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    MisdirectionOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "misdirection", true) {}
-};
-
 class TargetRemoveEnrageTrigger : public TargetAuraDispelTrigger
 {
 public:
     TargetRemoveEnrageTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_ENRAGE) {}
-};
-
-class TargetRemoveMagicTrigger : public TargetAuraDispelTrigger
-{
-public:
-    TargetRemoveMagicTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_MAGIC) {}
 };
 
 class ImmolationTrapNoCdTrigger : public SpellNoCooldownTrigger

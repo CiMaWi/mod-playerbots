@@ -152,12 +152,6 @@ public:
     FearTrigger(PlayerbotAI* botAI) : RtiCcTrigger(botAI, "fear") {}
 };
 
-class DevourMagicCleanseTrigger : public PartyMemberNeedCureTrigger
-{
-public:
-    DevourMagicCleanseTrigger(PlayerbotAI* botAI) : PartyMemberNeedCureTrigger(botAI, "devour magic", DISPEL_MAGIC) {}
-};
-
 // DoT/Curse Triggers
 
 class CorruptionTrigger : public DebuffTrigger

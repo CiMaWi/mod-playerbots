@@ -84,9 +84,7 @@ public:
         creators["dispel magic on party"] = &PriestTriggerFactoryInternal::dispel_magic_party_member;
         creators["cure disease"] = &PriestTriggerFactoryInternal::cure_disease;
         creators["party member cure disease"] = &PriestTriggerFactoryInternal::party_member_cure_disease;
-        creators["power word: fortitude"] = &PriestTriggerFactoryInternal::power_word_fortitude;
         creators["power word: fortitude on party"] = &PriestTriggerFactoryInternal::power_word_fortitude_on_party;
-        creators["divine spirit"] = &PriestTriggerFactoryInternal::divine_spirit;
         creators["divine spirit on party"] = &PriestTriggerFactoryInternal::divine_spirit_on_party;
         creators["inner fire"] = &PriestTriggerFactoryInternal::inner_fire;
         creators["vampiric touch on attacker"] = &PriestTriggerFactoryInternal::vampiric_touch_on_attacker;
@@ -95,15 +93,7 @@ public:
         creators["shadow protection"] = &PriestTriggerFactoryInternal::shadow_protection;
         creators["shadow protection on party"] = &PriestTriggerFactoryInternal::shadow_protection_on_party;
         creators["shackle undead"] = &PriestTriggerFactoryInternal::shackle_undead;
-        creators["touch of weakness"] = &PriestTriggerFactoryInternal::touch_of_weakness;
-        creators["hex of weakness"] = &PriestTriggerFactoryInternal::hex_of_weakness;
-        creators["shadowguard"] = &PriestTriggerFactoryInternal::shadowguard;
         creators["fear ward on main tank"] = &PriestTriggerFactoryInternal::fear_ward_on_main_tank;
-        creators["feedback"] = &PriestTriggerFactoryInternal::feedback;
-        creators["binding heal"] = &PriestTriggerFactoryInternal::binding_heal;
-        creators["chastise"] = &PriestTriggerFactoryInternal::chastise;
-        creators["silence"] = &PriestTriggerFactoryInternal::silence;
-        creators["silence on enemy healer"] = &PriestTriggerFactoryInternal::silence_on_enemy_healer;
         creators["tactic interrupt silence"] = &PriestTriggerFactoryInternal::tactic_interrupt_silence;
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
@@ -122,26 +112,18 @@ private:
     static Trigger* dispel_magic_party_member(PlayerbotAI* botAI) { return new DispelMagicPartyMemberTrigger(botAI); }
     static Trigger* cure_disease(PlayerbotAI* botAI) { return new CureDiseaseTrigger(botAI); }
     static Trigger* party_member_cure_disease(PlayerbotAI* botAI) { return new PartyMemberCureDiseaseTrigger(botAI); }
-    static Trigger* power_word_fortitude(PlayerbotAI* botAI) { return new PowerWordFortitudeTrigger(botAI); }
     static Trigger* power_word_fortitude_on_party(PlayerbotAI* botAI)
     {
         return new PowerWordFortitudeOnPartyTrigger(botAI);
     }
-    static Trigger* divine_spirit(PlayerbotAI* botAI) { return new DivineSpiritTrigger(botAI); }
     static Trigger* divine_spirit_on_party(PlayerbotAI* botAI) { return new DivineSpiritOnPartyTrigger(botAI); }
     static Trigger* inner_fire(PlayerbotAI* botAI) { return new InnerFireTrigger(botAI); }
     static Trigger* power_infusion(PlayerbotAI* botAI) { return new PowerInfusionTrigger(botAI); }
     static Trigger* shadow_protection_on_party(PlayerbotAI* botAI) { return new ShadowProtectionOnPartyTrigger(botAI); }
     static Trigger* shadow_protection(PlayerbotAI* botAI) { return new ShadowProtectionTrigger(botAI); }
     static Trigger* shackle_undead(PlayerbotAI* botAI) { return new ShackleUndeadTrigger(botAI); }
-    static Trigger* feedback(PlayerbotAI* botAI) { return new FeedbackTrigger(botAI); }
     static Trigger* fear_ward_on_main_tank(PlayerbotAI* botAI) { return new FearWardOnMainTankTrigger(botAI); }
-    static Trigger* shadowguard(PlayerbotAI* botAI) { return new ShadowguardTrigger(botAI); }
-    static Trigger* hex_of_weakness(PlayerbotAI* botAI) { return new HexOfWeaknessTrigger(botAI); }
-    static Trigger* touch_of_weakness(PlayerbotAI* botAI) { return new TouchOfWeaknessTrigger(botAI); }
     static Trigger* shadowfiend(PlayerbotAI* botAI) { return new ShadowfiendTrigger(botAI); }
-    static Trigger* silence_on_enemy_healer(PlayerbotAI* botAI) { return new SilenceEnemyHealerTrigger(botAI); }
-    static Trigger* silence(PlayerbotAI* botAI) { return new SilenceTrigger(botAI); }
     static Trigger* tactic_interrupt_silence(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new SilenceTrigger(botAI));
@@ -150,8 +132,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new SilenceEnemyHealerTrigger(botAI));
     }
-    static Trigger* chastise(PlayerbotAI* botAI) { return new ChastiseTrigger(botAI); }
-    static Trigger* binding_heal(PlayerbotAI* botAI) { return new BindingHealTrigger(botAI); }
     static Trigger* mind_sear_channel_check(PlayerbotAI* botAI) { return new MindSearChannelCheckTrigger(botAI); }
 };
 
