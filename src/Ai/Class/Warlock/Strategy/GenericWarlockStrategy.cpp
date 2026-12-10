@@ -6,14 +6,8 @@
 
 #include "GenericWarlockStrategy.h"
 
-#include "AiFactory.h"
-#include "Playerbots.h"
-
-bool warlock::PlaysFromTable(PlayerbotAI* botAI)
-{
-    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    return tab == WARLOCK_TAB_AFFLICTION || tab == WARLOCK_TAB_DEMONOLOGY;
-}
+// Every tab plays from a table since CFK10 part c; the guards go at the closing
+bool warlock::PlaysFromTable(PlayerbotAI* /*botAI*/) { return true; }
 
 GenericWarlockStrategy::GenericWarlockStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)
 {

@@ -6,7 +6,6 @@
 
 #include "WarlockAiObjectContext.h"
 #include "DemonologyWarlockStrategy.h"
-#include "DestructionWarlockStrategy.h"
 #include "GenericTriggers.h"
 #include "GenericWarlockNonCombatStrategy.h"
 #include "NamedObjectContext.h"
@@ -19,6 +18,7 @@
 #include "WarlockActions.h"
 #include "WarlockAfflictionTable.h"
 #include "WarlockDemonologyTable.h"
+#include "WarlockDestructionTable.h"
 #include "WarlockTriggers.h"
 
 class WarlockStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -66,7 +66,10 @@ private:
     {
         return new SpecTableStrategy(botAI, warlock::DemonologyTable.View());
     }
-    static Strategy* destruction(PlayerbotAI* botAI) { return new DestructionWarlockStrategy(botAI); }
+    static Strategy* destruction(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::DestructionTable.View());
+    }
 };
 
 class WarlockPetStrategyFactoryInternal : public NamedObjectContext<Strategy>
