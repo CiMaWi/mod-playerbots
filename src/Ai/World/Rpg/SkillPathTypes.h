@@ -251,8 +251,6 @@ struct UseWant
     std::uint32_t level{0};  // the level it is used from
 };
 
-// What the bot's thread copies into a goals job for the path besides the snapshot (WR11): item use's answer is a
-// map-thread cache, so the worker never reads it
 // The bot's own listings a path's crafts for sale read (auction house AH11g): the seller's memory as the bot's thread
 // copied it
 struct OwnSales
@@ -262,6 +260,8 @@ struct OwnSales
     std::map<std::uint32_t, std::uint32_t> unsold;  // per item the unsold steps it still counts (StepsOf's all)
 };
 
+// What the bot's thread copies into a goals job for the path besides the snapshot (WR11): item use's answer is a
+// map-thread cache, so the worker never reads it
 struct PathInputs
 {
     std::vector<ConsumableWant> consumables;
