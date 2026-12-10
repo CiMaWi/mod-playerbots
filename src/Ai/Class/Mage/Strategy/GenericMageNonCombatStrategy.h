@@ -20,6 +20,15 @@ public:
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
 };
 
+class MageCureStrategy : public Strategy
+{
+public:
+    MageCureStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
+
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    std::string const getName() override { return "cure"; }
+};
+
 class MageBuffManaStrategy : public Strategy
 {
 public:

@@ -5,7 +5,6 @@ static char const* const COMBAT_NAMES_KNOWN = R"KNOWN(
 # Maintenance: written from the server's output (playerbots combat names, the ' <- referrer' part stripped), never by
 # hand. Lines only leave (the selftest and the in-server check fail on a stale one); only an upstream sync adds a line,
 # for a class file or an instance script, never for a base file.
-mage trigger:high threat
 warlock trigger:chaos bolt
 warlock trigger:conflagrate
 # shared: names every class's general set holds. The two Uld names are WD's and WPE's; food is WD's (mod-dungeon-clear
