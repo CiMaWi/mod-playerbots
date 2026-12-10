@@ -38,7 +38,8 @@ struct ClassResult
     Referrers unresolved;           // from the class's own referrers
     Referrers general;              // from referrers every class shares; the intersection over all classes is `shared`
     uint32 strategies = 0;
-    uint32 skipped = 0;  // strategies whose rows are data, and triggers and actions that returned no object
+    uint32 skipped = 0;    // strategies whose rows are data, and triggers and actions that returned no object
+    uint32 nonCombat = 0;  // class strategies with nodes when built for the non-combat engine
 };
 
 std::mutex resultMutex;  // guards the results' maps and the once-set below
@@ -194,6 +195,18 @@ void Collect(Player* bot, PlayerbotAI* botAI, ClassResult& result)
         walker.Nodes(general, nodes, referrer);
         walker.Handlers(general, strategy->getDefaultActions(), referrer);
 
+        // A class's own list may emit only for the non-combat engine, so it is walked a second time built for that one
+        if (!table && !general)
+        {
+            strategy->builtFor = BOT_STATE_NON_COMBAT;
+            strategy->InitTriggers(nodes);
+            strategy->InitReactionTriggers(nodes);
+            strategy->builtFor = BOT_STATE_COMBAT;
+            if (!nodes.empty())
+                ++result.nonCombat;
+            walker.Nodes(false, nodes, referrer);
+        }
+
         for (auto const& factory : strategy->actionNodeFactories.creators)
         {
             std::unique_ptr<ActionNode> node(factory.second(botAI));
@@ -296,8 +309,11 @@ void OnEnginesBuilding(Player* bot, PlayerbotAI* botAI)
 
     Collect(bot, botAI, result);
     result.done.store(true, std::memory_order_release);
-    LOG_INFO("playerbots", "Combat names: {}: {} unresolved (playerbots combat names {}); {} strategies, {} skipped",
-             ClassName(classId), result.unresolved.size(), ClassName(classId), result.strategies, result.skipped);
+    LOG_INFO("playerbots",
+             "Combat names: {}: {} unresolved (playerbots combat names {}); {} strategies, {} skipped; "
+             "{} non-combat lists",
+             ClassName(classId), result.unresolved.size(), ClassName(classId), result.strategies, result.skipped,
+             result.nonCombat);
     ReportAgainstKnown(ClassName(classId), result.unresolved);
 
     // shared: the names unresolved in every class, judged when the tenth class has its result

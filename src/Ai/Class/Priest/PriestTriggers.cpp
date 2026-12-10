@@ -16,18 +16,6 @@ bool ShadowProtectionTrigger::IsActive()
     return BuffTrigger::IsActive() && !botAI->HasAura("prayer of shadow protection", GetTarget());
 }
 
-bool PowerWordFortitudeTrigger::IsActive()
-{
-    return BuffTrigger::IsActive() && !botAI->HasAura("power word: fortitude", GetTarget()) &&
-           !botAI->HasAura("prayer of fortitude", GetTarget());
-}
-
-bool DivineSpiritTrigger::IsActive()
-{
-    return BuffTrigger::IsActive() && !botAI->HasAura("divine spirit", GetTarget()) &&
-           !botAI->HasAura("prayer of spirit", GetTarget());
-}
-
 bool InnerFireTrigger::IsActive()
 {
     Unit* target = GetTarget();
@@ -44,17 +32,6 @@ bool FearWardOnMainTankTrigger::IsActive()
 }
 
 bool ShadowfiendTrigger::IsActive() { return BoostTrigger::IsActive() && !bot->HasSpellCooldown(34433); }
-
-BindingHealTrigger::BindingHealTrigger(PlayerbotAI* botAI)
-    : PartyMemberLowHealthTrigger(botAI, "binding heal", sPlayerbotAIConfig.LowHealth, 0)
-{
-}
-
-bool BindingHealTrigger::IsActive()
-{
-    return PartyMemberLowHealthTrigger::IsActive() &&
-           AI_VALUE2(uint8, "health", "self target") < sPlayerbotAIConfig.MediumHealth;
-}
 
 const std::set<uint32> MindSearChannelCheckTrigger::MIND_SEAR_SPELL_IDS = {
     48045,  // Mind Sear Rank 1

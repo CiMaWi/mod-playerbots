@@ -11,12 +11,13 @@
 
 class PlayerbotAI;
 
+// These strategies emit nothing: enabling "bwisdom", "bsanc", "bmight" or "bkings" is itself the forced blessing
+// assignment the blessing code reads.
 class PaladinBuffManaStrategy : public Strategy
 {
 public:
     PaladinBuffManaStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "bwisdom"; }
 };
 
@@ -25,7 +26,6 @@ class PaladinBuffHealthStrategy : public Strategy
 public:
     PaladinBuffHealthStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "bsanc"; }
 };
 
@@ -34,7 +34,6 @@ class PaladinBuffDpsStrategy : public Strategy
 public:
     PaladinBuffDpsStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "bmight"; }
 };
 
@@ -43,7 +42,6 @@ class PaladinBuffStatsStrategy : public Strategy
 public:
     PaladinBuffStatsStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
-    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
     std::string const getName() override { return "bkings"; }
 };
 

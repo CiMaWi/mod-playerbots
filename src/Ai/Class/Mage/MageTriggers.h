@@ -51,12 +51,6 @@ public:
     bool IsActive() override;
 };
 
-class IceBarrierTrigger : public BuffTrigger
-{
-public:
-    IceBarrierTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "ice barrier") {}
-};
-
 class NoManaGemTrigger : public Trigger
 {
 public:
@@ -115,11 +109,6 @@ class ArcanePowerTrigger : public BoostTrigger
 public:
     ArcanePowerTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "arcane power") {}
 };
-class PresenceOfMindTrigger : public BoostTrigger
-{
-public:
-    PresenceOfMindTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "presence of mind") {}
-};
 
 // CC, Interrupt, and Dispel Triggers
 
@@ -164,29 +153,11 @@ public:
     bool IsActive() override { return BuffTrigger::IsActive(); }
 };
 
-class FireballTrigger : public DebuffTrigger
-{
-public:
-    FireballTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "fireball", 1, true) {}
-};
-
 class ImprovedScorchTrigger : public DebuffTrigger
 {
 public:
     ImprovedScorchTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "improved scorch", 1, true, 0.5f) {}
     bool IsActive() override;
-};
-
-class PyroblastTrigger : public DebuffTrigger
-{
-public:
-    PyroblastTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "pyroblast", 1, true) {}
-};
-
-class FrostfireBoltTrigger : public DebuffTrigger
-{
-public:
-    FrostfireBoltTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "frostfire bolt", 1, true) {}
 };
 
 class FlamestrikeNearbyTrigger : public Trigger
