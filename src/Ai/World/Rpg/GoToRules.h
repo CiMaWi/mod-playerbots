@@ -236,7 +236,10 @@ inline constexpr CauseRow CAUSES[] = {
     {"unsupported", StatusEnd::Outcome::Abandoned},  // a leg type the follower does not run (none since WT19)
     {"interrupted", StatusEnd::Outcome::Interrupted},
     {"held", StatusEnd::Outcome::Interrupted},
-    {"reset", StatusEnd::Outcome::Interrupted},  // TripHold::Reset
+    {"reset", StatusEnd::Outcome::Interrupted},   // TripHold::Reset
+    {"moved", StatusEnd::Outcome::Interrupted},   // a follow trip whose master moved away (FollowFar::Reask)
+    {"status", StatusEnd::Outcome::Interrupted},  // a follow trip a status's trip replaced (RpgStatus::BeginTrip)
+    {"near", StatusEnd::Outcome::Finished},       // a follow trip dropped for a near way (FollowFar::AfterSearch)
     {"order", StatusEnd::Outcome::Ordered},
     {"stopped", StatusEnd::Outcome::Ordered},
     {"sick", StatusEnd::Outcome::Sick},

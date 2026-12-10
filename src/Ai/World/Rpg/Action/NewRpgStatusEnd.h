@@ -34,6 +34,10 @@ void Reset(PlayerbotAI* botAI, bool farTeleport);
 // A status's trip to dest (GoTo, WT64b): begun in the travel block with the bot's status as its holder and a world log
 // id; the route follower steps it. False: a trip is held already
 bool BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest);
+// The follow code's holder (pathing PA170): no status. It begins its trip to the master's spot itself
+// (NewRpgInternal::FollowFarStep), steps it and ends it; a status's trip replaces it (BeginTrip)
+inline constexpr uint32 FOLLOW_HOLDER = StatusEnd::STATUS_COUNT;
+bool BeginFollowTrip(PlayerbotAI* botAI, WorldPosition const& dest);
 // The held trip ended by itself (the follower's arrival or failure). Travel's status ends with it (End); any other
 // holder's status goes on: the trip's end rows are written and its end waits for the holder (TakeTripEnd)
 void TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note = {});

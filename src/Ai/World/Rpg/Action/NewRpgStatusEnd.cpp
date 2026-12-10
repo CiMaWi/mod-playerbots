@@ -289,7 +289,10 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
     WorldLog::NoteStatus(botAI->GetBot(), oldStatus, info.GetStatus(), farTeleport ? "teleport" : "reset");
 }
 
-bool RpgStatus::BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+namespace
+{
+// A trip to dest held by holder, with a world log id. False: a trip is held already
+bool BeginHeldTrip(PlayerbotAI* botAI, WorldPosition const& dest, uint32 holder)
 {
     StatusEnd::TripHold<HeldTrip>& hold = RpgStatusCore::Hold(botAI->GetTravel());
     if (hold.Held())
@@ -298,8 +301,24 @@ bool RpgStatus::BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest)
     trip.dest = dest;
     trip.tripStartMs = getMSTime();
     trip.tripId = WorldLog::NextTripId();
-    hold.Begin(static_cast<uint32>(botAI->rpgInfo.GetStatus()), std::move(trip));
+    hold.Begin(holder, std::move(trip));
     return true;
+}
+}  // namespace
+
+bool RpgStatus::BeginTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+{
+    // A status that runs beside the follow code takes the bot: the follow trip ends first (asked again by the follow
+    // code once no status holds a trip)
+    if (botAI->GetTravel().Trip() && botAI->GetTravel().TripHolder() == FOLLOW_HOLDER)
+        TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                  {.word = "abort", .source = "abort:status", .text = "a status took the bot"});
+    return BeginHeldTrip(botAI, dest, static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+}
+
+bool RpgStatus::BeginFollowTrip(PlayerbotAI* botAI, WorldPosition const& dest)
+{
+    return BeginHeldTrip(botAI, dest, FOLLOW_HOLDER);
 }
 
 void RpgStatus::TripEnded(PlayerbotAI* botAI, StatusEnd::Outcome outcome, StatusEnd::Note note)
@@ -343,6 +362,8 @@ char const* RpgStatus::TripGoal(PlayerbotAI* botAI, bool inn)
     uint32 const holder = botAI->GetTravel().TripHolder();
     if (inn || StatusEnd::TripEndsHolder(holder))
         return inn ? "inn" : "order";
+    if (holder == FOLLOW_HOLDER)
+        return "follow";
     return WorldLog::NewRpgStatusWord(static_cast<int32>(holder));
 }
 

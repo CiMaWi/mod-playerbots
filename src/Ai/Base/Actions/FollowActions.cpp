@@ -139,9 +139,6 @@ bool FollowAction::isUseful()
 
     if (fTarget)
     {
-        if (fTarget->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            return false;
-
         if (!CanDeadFollow(fTarget))
             return false;
 

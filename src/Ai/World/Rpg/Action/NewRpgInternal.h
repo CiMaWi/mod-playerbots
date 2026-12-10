@@ -107,6 +107,10 @@ void TracePassengerEnd(PlayerbotAI* botAI, Player* bot, TravelLifecycle::Passeng
 bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yards, bool refused);
 // A bot whose transport leg starts wakes its followers once (TravelLegs::WakeFollowers, WT70d-b)
 void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
+// The far rule of a follower (pathing PA170, FollowRules.h): true while the follow code's trip to its master's spot
+// moves the bot or it stands, false: the follow generator moves it (any trip of the follow code has ended).
+// formationYards: the formation's distance to the master
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);

@@ -33,6 +33,7 @@
 #include "NaturalMove.h"
 #include "NaturalPath.h"
 #include "NaturalTurn.h"
+#include "NewRpgInternal.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
 #include "PathGenerator.h"
@@ -1141,55 +1142,13 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
         }
     }
 
-    if (ServerFacade::instance().IsDistanceGreaterOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                    sPlayerbotAIConfig.SightDistance))
-    {
-        if (target->GetGUID().IsPlayer())
-        {
-            Player* pTarget = (Player*)target;
-
-            PlayerbotAI* targetBotAI = GET_PLAYERBOT_AI(pTarget);
-            if (targetBotAI)  // Try to move to where the bot is going if it is closer and in the same direction.
-            {
-                WorldPosition botPos(bot);
-                WorldPosition tarPos(target);
-                WorldPosition longMove =
-                    targetBotAI->GetAiObjectContext()->GetValue<WorldPosition>("last long move")->Get();
-
-                if (longMove)
-                {
-                    float lDist = botPos.fDist(longMove);
-                    float tDist = botPos.fDist(tarPos);
-                    float ang = botPos.getAngleBetween(tarPos, longMove);
-                    if ((lDist * 1.5 < tDist && ang < static_cast<float>(M_PI) / 2) ||
-                        target->HasUnitState(UNIT_STATE_IN_FLIGHT))
-                    {
-                        return MoveTo(longMove.GetMapId(), longMove.GetPositionX(), longMove.GetPositionY(), longMove.GetPositionZ());
-                    }
-                }
-            }
-            else
-            {
-                if (pTarget->HasUnitState(UNIT_STATE_IN_FLIGHT))  // Move to where the player is flying to.
-                {
-                    TaxiPathNodeList const& tMap =
-                        static_cast<FlightPathMovementGenerator*>(pTarget->GetMotionMaster()->top())->GetPath();
-                    if (!tMap.empty())
-                    {
-                        auto tEnd = tMap.back();
-                        if (tEnd)
-                            return MoveTo(tEnd->mapid, tEnd->x, tEnd->y, tEnd->z);
-                    }
-                }
-            }
-        }
-
-        if (!target->HasUnitState(UNIT_STATE_IN_FLIGHT))
-            return MoveTo(target, sPlayerbotAIConfig.FollowDistance);
-    }
+    // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
+    // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
+    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance))
+        return true;
 
     if (ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                 sPlayerbotAIConfig.FollowDistance))
+                                                           sPlayerbotAIConfig.FollowDistance))
     {
         // botAI->TellError("No need to follow");
         return false;

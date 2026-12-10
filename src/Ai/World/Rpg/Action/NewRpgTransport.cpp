@@ -27,6 +27,7 @@
 #include "NewRpgAction.h"
 #include "NewRpgInfo.h"
 #include "NewRpgInternal.h"
+#include "NewRpgStatusEnd.h"
 #include "PathGenerator.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
@@ -41,6 +42,7 @@
 #include "TravelLegRules.h"
 #include "TravelLifecycle.h"
 #include "TravelTransportGeometry.h"
+#include "WaypointMovementGenerator.h"
 #include "WorldPacket.h"
 
 using namespace NewRpgInternal;
@@ -1489,6 +1491,105 @@ bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data)
     TravelLegs::Aboard const ride{bot.GetTransport() || bot.HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT),
                                   bot.IsInFlight(), bot.GetVehicle() != nullptr};
     return TravelLegs::OwnerOf(data.trip, data.passengerMotion.has_value(), ride) == TravelLegs::TravelOwner::Passenger;
+}
+
+namespace
+{
+// The far rule's goal: the master's spot, or the end of its taxi flight on its map (none: a flight not read)
+std::optional<WorldPosition> FollowGoal(Unit* target, bool flight)
+{
+    if (!flight)
+        return WorldPosition(target);
+    MotionMaster* const motion = target->GetMotionMaster();
+    if (!target->IsPlayer() || motion->GetCurrentMovementGeneratorType() != FLIGHT_MOTION_TYPE)
+        return std::nullopt;
+    TaxiPathNodeList const& nodes = static_cast<FlightPathMovementGenerator*>(motion->top())->GetPath();
+    if (nodes.empty() || !nodes.back() || nodes.back()->mapid != target->GetMapId())
+        return std::nullopt;
+    TaxiPathNodeEntry const* const end = nodes.back();
+    return WorldPosition(end->mapid, end->x, end->y, end->z);
+}
+
+// One near search as the follow generator makes it (its caller and bound): a way from the bot to the goal
+bool FollowNearWay(Player* bot, WorldPosition const& goal)
+{
+    PathGenerator path(bot);
+    path.SetCaller(Acore::CornerPath::Caller::Follow);
+    bool const found = path.CalculatePath(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ());
+    return found && !(path.GetPathType() & PATHFIND_NOPATH);
+}
+}  // namespace
+
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards)
+{
+    if (!target || !target->IsInWorld() || target->GetMap() != bot->GetMap())
+        return false;
+    BotTravel& travel = botAI->GetTravel();
+    HeldTrip* const trip = travel.Trip();
+    bool const held = trip && travel.TripHolder() == RpgStatus::FOLLOW_HOLDER;
+    if (trip && !held)
+        return false;  // a status's trip: its own follower steps it
+    bool const flight = target->HasUnitState(UNIT_STATE_IN_FLIGHT);
+    std::optional<WorldPosition> const goal = FollowGoal(target, flight);
+    if (!goal)
+        return flight;  // a flight whose end is not read: the bot stands
+    // A bot that cannot move (a root, a stun) asks nothing: a held trip waits for it (lifts-follow's rooted late twins
+    // asked trip after trip, PA170 run 6). A vessel within the bound is the aboard rules' (the dock walk, the owed
+    // ride)
+    if (!botAI->CanMove())
+        return held;
+    float const straight = bot->GetExactDist2d(goal->GetPositionX(), goal->GetPositionY());
+    if (!held && straight < FollowFar::BOUND_YARDS &&
+        (target->GetTransport() || bot->GetTransport() || FollowAboardDue(botAI, bot, travel.FollowState())))
+        return false;
+    uint32 const now = getMSTime();
+    FollowFar::Memo& memo = travel.FollowMemo();
+    FollowFar::View view;
+    view.held = held;
+    view.onFoot = held && !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *trip) &&
+                  !trip->route.waiting && !trip->trip.descending && !trip->trip.offFirst.sinceMs;
+    view.flight = flight;
+    view.refused = !FailedAttempts::IsPlaceRefused(
+                        travel.Failures(),
+                        {goal->GetMapId(), goal->GetPositionX(), goal->GetPositionY(), goal->GetPositionZ()}, now)
+                        .empty();
+    view.standing = !held && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
+                    bot->movespline->Finalized() &&
+                    bot->GetExactDist2d(target) > formationYards + FollowFar::APART_YARDS;
+    view.searchDue = getMSTimeDiff(memo.searchMs, now) >= FollowFar::SEARCH_MS;
+    view.straight = straight;
+    view.moved = held ? trip->dest.GetExactDist2d(goal->GetPositionX(), goal->GetPositionY()) : 0.0f;
+    FollowFar::Act act = FollowFar::Decide(view);
+    if (act == FollowFar::Act::Search)
+    {
+        memo.searchMs = now;
+        act = FollowFar::AfterSearch(held, FollowNearWay(bot, *goal));
+    }
+    switch (act)
+    {
+        case FollowFar::Act::Near:
+            if (held)
+                RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Finished,
+                                     {.word = "abort", .source = "abort:near", .text = "a near way to the master"});
+            return false;
+        case FollowFar::Act::Stand:
+            return true;
+        case FollowFar::Act::Reask:
+            RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
+                                 {.word = "abort", .source = "abort:moved", .text = "the master moved away"});
+            [[fallthrough]];
+        case FollowFar::Act::Begin:
+            if (!RpgStatus::BeginFollowTrip(botAI, *goal))
+                return false;
+            LOG_DEBUG("playerbots", "[Route] follow_trip bot={} master={} yards={:.1f} flight={}",
+                      bot->GetGUID().GetCounter(), target->GetGUID().GetCounter(), view.straight, flight ? 1 : 0);
+            [[fallthrough]];
+        case FollowFar::Act::Step:
+        case FollowFar::Act::Search:
+            NewRpgTravelAction(botAI).Execute(Event());
+            return true;
+    }
+    return false;
 }
 }  // namespace NewRpgInternal
 
