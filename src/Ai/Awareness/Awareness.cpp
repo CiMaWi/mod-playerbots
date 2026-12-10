@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "BotTravel.h"
 #include "CellImpl.h"
 #include "Chat.h"
@@ -918,7 +919,8 @@ constexpr char const* JUDGE_USAGE =
     "<here|home|ahead <yd>|behind <yd>|toward <yd>|away <yd>> "
     "[expect=<clear|reached|inview|outview|takeable|untakeable|supported|unsupported,..>] | "
     "sides <self|name|entry|guid:<counter>> [expect=<holds|outweighed>] | "
-    "target <name|entry|guid:<counter>> [expect=<take|leave|none|strong|many|unknown|joins0,..>]";
+    "target <name|entry|guid:<counter>> [expect=<take|leave|none|strong|many|unknown|joins0,..>] | "
+    "fight [expect=<stay|leave|none|judged|player|helped|instance|fled,..>]";
 constexpr char const* SAFE_USAGE =
     "Usage: .playerbots aw safe <bot> <radius 0..46.5> [expect=<found|none|clear|reached,..>]";
 // The search's largest radius: the centre and 6 rings fill CANDIDATES_MAX
@@ -1112,11 +1114,15 @@ bool CareStretch(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsInWorld())
         return false;
     AwarenessRules::CareFacts facts;
-    facts.rose = store->rose;
-    facts.sinceRiseSeconds = store->rose ? getMSTimeDiff(store->roseMs, getMSTime()) / 1000 : 0;
-    facts.sameMap = store->deathPlaced && store->deathMap == bot->GetMapId();
+    // One stretch, the newest start wins: a left fight's reset and place (AW18), else the rise and the death's place
+    bool const left = store->leftCare;
+    facts.rose = left || store->rose;
+    facts.sinceRiseSeconds = facts.rose ? getMSTimeDiff(left ? store->leftMs : store->roseMs, getMSTime()) / 1000 : 0;
+    facts.sameMap =
+        left ? store->leftMapId == bot->GetMapId() : store->deathPlaced && store->deathMap == bot->GetMapId();
     facts.deathYards =
-        AwarenessRules::PlanarDistance(store->deathX, store->deathY, bot->GetPositionX(), bot->GetPositionY());
+        AwarenessRules::PlanarDistance(left ? store->leftX : store->deathX, left ? store->leftY : store->deathY,
+                                       bot->GetPositionX(), bot->GetPositionY());
     return AwarenessRules::InCareStretch(facts);
 }
 
@@ -1312,11 +1318,38 @@ static bool JudgeUnitCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* b
     return true;
 }
 
+// `aw judge <bot> fight`: the open fight's stored judgement, read as AW17 will read it (no new judgement)
+static void JudgeFightCommand(ChatHandler* handler, PlayerbotAI* botAI, Player* bot,
+                              std::vector<std::string_view> const& expect)
+{
+    AwarenessRules::FightAnswer const* answer = FightJudgement(botAI);
+    std::string line;
+    std::vector<std::string_view> got;
+    if (!answer)
+    {
+        line = Acore::StringFormat("AW judge {}: fight none", bot->GetName());
+        got = {"none"};
+    }
+    else
+    {
+        Store const& store = *botAI->awareness;
+        line = Acore::StringFormat(
+            "AW judge {}: fight {} why {} scope {} stay_end {:.3f} leave_end {:.3f} theirs {:.3f} ours {:.3f} cost "
+            "{:.3f} timer {} units {} judged_at {:.1f} worth {:.2f} | judged {} ms into the fight",
+            bot->GetName(), AwarenessRules::Word(answer->verdict), AwarenessRules::Word(answer->why),
+            AwarenessRules::Word(answer->scope), answer->stayEnd, answer->leaveEnd, Figure(answer->theirs),
+            Figure(answer->ours), answer->cost, answer->timerSeconds, answer->chaserCount, store.fightJudgedPct,
+            WorthHundredths(botAI) / 100.0f, getMSTimeDiff(store.fightStartMs, getMSTime()));
+        got = {AwarenessRules::Word(answer->verdict), AwarenessRules::Word(answer->scope)};
+    }
+    Reply(handler, bot, line, expect, got);
+}
 bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     std::vector<std::string_view> words = Words(rest);
     bool const bySides = !words.empty() && words[0] == "sides";
     bool const byTarget = !words.empty() && words[0] == "target";
+    bool const byFight = !words.empty() && words[0] == "fight";
     std::vector<std::string_view> expect;
     bool expectOk = true;
     if (!words.empty() && words.back().substr(0, 7) == "expect=")
@@ -1324,10 +1357,28 @@ bool HandleJudgeCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
         std::vector<std::string_view> const known =
             bySides    ? std::vector<std::string_view>{"holds", "outweighed"}
             : byTarget ? std::vector<std::string_view>{"take", "leave", "none", "strong", "many", "unknown", "joins0"}
+            : byFight  ? std::vector<std::string_view>{"stay",   "leave",  "none",     "judged",
+                                                       "player", "helped", "instance", "fled"}
                        : std::vector<std::string_view>{"clear",    "reached",    "inview",    "outview",
                                                        "takeable", "untakeable", "supported", "unsupported"};
         expectOk = ParseExpect(words.back().substr(7), expect, known);
         words.pop_back();
+    }
+    if (byFight)
+    {
+        if (!expectOk || words.size() != 1)
+        {
+            handler->SendErrorMessage(JUDGE_USAGE);
+            return false;
+        }
+        Player* bot = botAI->GetBot();
+        if (!bot || !bot->IsInWorld())
+        {
+            handler->SendErrorMessage("AW: the bot is not in the world");
+            return false;
+        }
+        JudgeFightCommand(handler, botAI, bot, expect);
+        return true;
     }
     if (bySides || byTarget)
     {
@@ -2061,6 +2112,7 @@ bool Enter(Player* bot, Store& store, Unit* unit, bool chosen, bool struckFirst,
     row.type = now.type;
     row.motion = AwarenessRules::MotionAtJoin(now.motion, pictured, getMSTimeDiff(store.picture.builtMs, nowMs));
     row.named = NamedAtPull(store, now.guid);
+    row.botPct = Rounded(bot->GetHealthPct());
     line = EnemyLine{now.entry, AwarenessRules::Word(reason), AwarenessRules::EnemyAmount(row)};
     return true;
 }
@@ -2069,6 +2121,84 @@ void Write(Player* bot, EnemyLine const& line)
 {
     EventLog::Emit(bot, EventLog::EventType::FightEnemy, line.word, line.entry, static_cast<int64>(line.amount));
 }
+
+std::uint32_t CombatRefs(Player* bot)
+{
+    CombatManager const& combat = bot->GetCombatManager();
+    return static_cast<std::uint32_t>(combat.GetPvECombatRefs().size() + combat.GetPvPCombatRefs().size());
+}
+
+// The fight judgement's input (§3.10 part 1): the units on the bot's combat references now, alive and not evading
+// (never the stored guids: those may be dead), at most FIGHT_UNITS_MAX; helped is the worth's `fightBeside` from the
+// open or a unit other than the bot and what it owns striking one of them
+AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why)
+{
+    AwarenessRules::FightInput fight;
+    fight.why = why;
+    fight.healthPct = bot->GetHealthPct();
+    fight.worth = AwarenessRules::WorthOf(store.worth);
+    fight.playerClass = bot->getClass();
+    fight.level = static_cast<std::uint8_t>(bot->GetLevel());
+    fight.instanced = bot->GetMap() && bot->GetMap()->Instanceable();
+    fight.helped = store.fightBeside;
+    fight.fled = store.fled;
+    ObjectGuid const own = bot->GetGUID();
+    auto add = [&](auto const& refs)
+    {
+        for (auto const& [guid, ref] : refs)
+        {
+            Unit* unit = ref->GetOther(bot);
+            if (!unit || !unit->IsAlive() || fight.count >= AwarenessRules::FIGHT_UNITS_MAX)
+                continue;
+            Creature const* creature = unit->ToCreature();
+            if (creature && creature->IsInEvadeMode())
+                continue;
+            Seen const seen = DescribeOne(bot, store, unit);
+            fight.player = fight.player || seen.type != UnitType::Creature;
+            fight.units[fight.count++] =
+                AwarenessRules::FightUnit{seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY};
+            if (!fight.helped)
+                for (Unit const* striker : unit->getAttackers())
+                    if (striker != bot && striker->GetCharmerOrOwnerGUID() != own)
+                    {
+                        fight.helped = true;
+                        break;
+                    }
+        }
+    };
+    CombatManager const& combat = bot->GetCombatManager();
+    add(combat.GetPvECombatRefs());
+    add(combat.GetPvPCombatRefs());
+    return fight;
+}
+
+// Asks the fight judgement and keeps its answer; a `decision fight` row when the verdict changed (the open's start
+// value is stay): choice the verdict, reason the moment (open, joined, hurt) or, for a stay the scope answered, the
+// scope's word, value the units' strength, alternatives the two ends and ours, ref the units judged
+void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
+{
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness fight", nullptr) : nullptr;
+    AwarenessRules::FightInput const input = FightInputOf(bot, store, why);
+    AwarenessRules::FightAnswer const answer = AwarenessRules::JudgeFight(input);
+    bool const changed = answer.verdict != store.fightAnswer.verdict;
+    store.fightAnswer = answer;
+    store.fightJudgedPct = input.healthPct;
+    if (changed)
+    {
+        char const* reason = answer.scope == AwarenessRules::FightScope::Judged ? AwarenessRules::Word(answer.why)
+                                                                                : AwarenessRules::Word(answer.scope);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Fight, AwarenessRules::Word(answer.verdict), reason,
+                           static_cast<float>(Figure(answer.theirs)),
+                           {{"stay", static_cast<float>(answer.stayEnd)},
+                            {"leave", static_cast<float>(answer.leaveEnd)},
+                            {"ours", static_cast<float>(Figure(answer.ours))}},
+                           answer.chaserCount);
+    }
+    if (pmo)
+        pmo->finish();
+}
+
 }  // namespace
 
 void NoteAttack(PlayerbotAI* botAI, std::uint64_t targetGuid, std::string_view action)
@@ -2134,6 +2264,11 @@ void OnFightOpen(PlayerbotAI* botAI)
     // worth.py's `helped`: a group of more than one, or a group member or an ally in the scene
     Group const* group = bot->GetGroup();
     store.fightBeside = (group && group->GetMembersCount() > 1) || counts.group > 0 || counts.allies > 0;
+    // AW57: the fight judgement at the open, from stay; AW17: a fight that opens during a flight is that flight's
+    store.fightAnswer = AwarenessRules::FightAnswer{};
+    store.fightRefs = CombatRefs(bot);
+    store.fled = store.fleeing;
+    JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
     if (!EventLog::Wanted(EventLog::EventType::FightScene))
         return;
     AwarenessRules::SceneRow row;
@@ -2167,8 +2302,8 @@ void OnFightClose(PlayerbotAI* botAI)
     if (!bot || !store.fightOpen)
         return;
     store.fightOpen = false;
-    // More enemies than the store keeps: an F it does not know
-    if (store.fightEnemyCount >= FIGHT_ENEMIES_KEPT)
+    // More enemies than the store keeps: an F it does not know; AW17: a fight with a flight teaches the worth nothing
+    if (store.fightEnemyCount >= FIGHT_ENEMIES_KEPT || store.fled)
         return;
     // AW54 (§3.9 part 1): not from a fight the tally split (a running part lasts SPLIT_MS) or a logout closed
     bool const split = getMSTimeDiff(store.fightStartMs, getMSTime()) >= CombatTally::SPLIT_MS;
@@ -2194,25 +2329,245 @@ void OnFightTick(PlayerbotAI* botAI)
     // AW54: the fight's lowest health, the worth's cost
     if (store->fightOpen)
         store->fightLowestPct = std::min(store->fightLowestPct, bot->GetHealthPct());
-    if (store->fightEnemyCount >= FIGHT_ENEMIES_KEPT)
-        return;
-    // A tick that enters nobody compares the few combat references with the fight's few enemies and writes nothing;
-    // an enemy enters the worth's fight whether or not its row is wanted
-    bool const rows = EventLog::Wanted(EventLog::EventType::FightEnemy);
-    CombatManager const& combat = bot->GetCombatManager();
-    auto entered = [&](auto const& refs)
+    // AW57, AW17: a change of the units fighting the bot, a join (an enemy entered below, or more references than the
+    // last tick: a fight past its kept enemies enters nobody) or a drop (fewer references and nobody entered)
+    std::uint32_t const refs = CombatRefs(bot);
+    std::uint32_t const lastRefs = store->fightRefs;
+    store->fightRefs = refs;
+    bool newcomer = false;
+    if (store->fightEnemyCount < FIGHT_ENEMIES_KEPT)
     {
-        for (auto const& [guid, ref] : refs)
+        // A tick that enters nobody compares the few combat references with the fight's few enemies and writes
+        // nothing; an enemy enters the worth's fight whether or not its row is wanted
+        bool const rows = EventLog::Wanted(EventLog::EventType::FightEnemy);
+        CombatManager const& combat = bot->GetCombatManager();
+        auto entered = [&](auto const& refs)
         {
-            std::uint64_t const raw = guid.GetRawValue();
-            EnemyLine line;
-            if (!InFight(*store, raw) &&
-                Enter(bot, *store, ref->GetOther(bot), raw == store->notedTarget, false, getMSTime(), line) && rows)
-                Write(bot, line);
-        }
+            for (auto const& [guid, ref] : refs)
+            {
+                std::uint64_t const raw = guid.GetRawValue();
+                EnemyLine line;
+                if (InFight(*store, raw) ||
+                    !Enter(bot, *store, ref->GetOther(bot), raw == store->notedTarget, false, getMSTime(), line))
+                    continue;
+                newcomer = true;
+                if (rows)
+                    Write(bot, line);
+            }
+        };
+        entered(combat.GetPvECombatRefs());
+        entered(combat.GetPvPCombatRefs());
+    }
+    // A dead bot's fight is not judged (its references drop at the death)
+    AwarenessRules::FightWhy const why = AwarenessRules::UnitsChanged(lastRefs, refs, newcomer);
+    if (why != AwarenessRules::FightWhy::Count && store->fightOpen && bot->IsInWorld() && bot->IsAlive())
+        JudgeOpenFight(bot, *store, why);
+}
+
+void OnFightHurt(PlayerbotAI* botAI)
+{
+    Store* store = botAI ? botAI->awareness.get() : nullptr;
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!store || !bot || !store->fightOpen || !bot->IsInWorld() || !bot->IsAlive())
+        return;
+    // AW17: a changed count of the units is the tick's change (a cast holds the bot's updates, so a joiner's first
+    // blow or an enemy's death is judged here, before the engine reads the answer); else a fall
+    if (CombatRefs(bot) != store->fightRefs)
+        OnFightTick(botAI);
+    else if (AwarenessRules::FallJudged(store->fightJudgedPct, bot->GetHealthPct()))
+        JudgeOpenFight(bot, *store, AwarenessRules::FightWhy::Hurt);
+}
+
+AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI)
+{
+    Store const* store = botAI ? botAI->awareness.get() : nullptr;
+    return store && store->fightOpen ? &store->fightAnswer : nullptr;
+}
+
+namespace
+{
+// The creatures that fight the bot now (§3.10 part 4, FlightFacts::fighting): on its PvE combat references, alive, not
+// evading and striking the bot, one of its minions or nobody yet (another victim is no chase); a joiner counts.
+// `inReach`: one of them stands within its melee reach of the bot (the moment `caught`)
+std::uint8_t FightingNow(Player* bot, bool& inReach)
+{
+    std::uint32_t count = 0;
+    inReach = false;
+    ObjectGuid const own = bot->GetGUID();
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
+    {
+        Unit* other = ref->GetOther(bot);
+        Creature* creature = other ? other->ToCreature() : nullptr;
+        if (!creature || !creature->IsAlive() || creature->IsInEvadeMode())
+            continue;
+        Unit const* victim = creature->GetVictim();
+        if (victim && victim != bot && victim->GetCharmerOrOwnerGUID() != own)
+            continue;
+        ++count;
+        inReach = inReach || creature->IsWithinMeleeRange(bot);
+    }
+    return static_cast<std::uint8_t>(std::min<std::uint32_t>(count, 255));
+}
+
+// A root, slow (a daze is one) or stun effect on the bot, by aura type; a root or stun without an aura by its state
+bool HeldNow(Player const* bot)
+{
+    return bot->HasAuraType(SPELL_AURA_MOD_ROOT) || bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ||
+           bot->HasAuraType(SPELL_AURA_MOD_STUN) || bot->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED);
+}
+
+// The step's facts now (FlightStep); `inReach` for the moments
+AwarenessRules::FlightFacts FlightFactsOf(Player* bot, Store const& store, bool& inReach)
+{
+    AwarenessRules::FlightFacts facts;
+    facts.dead = !bot->IsAlive();
+    inReach = false;
+    facts.fighting = facts.dead ? 0 : FightingNow(bot, inReach);
+    facts.takeMs = store.flight.takeMs;
+    facts.boundMs = store.flight.boundMs;
+    facts.nowMs = getMSTime();
+    return facts;
+}
+
+// The end (§3.10 part 4): the `Retreat` row (the end with Cornered's cause; id the yards walked | seconds << 16, amount
+// the health lost in % of the maximum, all of it at a death), the held stances back, the moments cleared. The fight's
+// answer stays `stay` (scope Fled) until it closes; no engine changes
+void EndFlight(Player* bot, Store& store, AwarenessRules::FlightEnd end)
+{
+    std::uint32_t const lowest = end == AwarenessRules::FlightEnd::Died ? 0 : store.fleeLowestHealth;
+    EventLog::Emit(bot, EventLog::EventType::Retreat, AwarenessRules::RetreatEndWord(end, store.flight.found),
+                   AwarenessRules::RetreatEndId(store.fleeWalked, getMSTimeDiff(store.flight.takeMs, getMSTime())),
+                   AwarenessRules::RetreatLostPct(store.fleeStartHealth, lowest, bot->GetMaxHealth()));
+    EncounterHelpers::SetMinionStancesForHold(bot, false, store.stances);
+    store.stances.clear();
+    store.fleeing = false;
+    // AW18 (AW.52): only a fight really left: the caller hears of it and the careful stretch starts at its place
+    if (end == AwarenessRules::FlightEnd::Reset)
+    {
+        store.leftFight = true;
+        store.leftCare = true;
+        store.leftMs = getMSTime();
+        store.leftMapId = store.fleeMapId;
+        store.leftX = store.takeX;
+        store.leftY = store.takeY;
+    }
+    store.moments = AwarenessRules::FleeMoments{};
+}
+
+// The step's walk and moments while the flight goes on: a walk that stopped short of the point is ordered again
+void GoOn(PlayerbotAI* botAI, Player* bot, Store& store, bool inReach)
+{
+    AwarenessRules::RetreatGoal const& goal = store.flight;
+    bool const atPoint = bot->GetExactDist2d(goal.x, goal.y) <= AwarenessRules::RETREAT_AT_POINT_YARDS;
+    if (!atPoint && bot->GetMapId() == store.fleeMapId && bot->movespline->Finalized())
+        FleeWalk(botAI, store.fleeMapId, goal.x, goal.y, goal.z);
+    store.moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, atPoint, HeldNow(bot)});
+}
+}  // namespace
+
+bool Fleeing(PlayerbotAI const* botAI) { return botAI && botAI->awareness && botAI->awareness->fleeing; }
+
+bool LeftFight(PlayerbotAI* botAI)
+{
+    Store* const store = botAI ? botAI->awareness.get() : nullptr;
+    if (!store)
+        return false;
+    bool const heard = AwarenessRules::HearsLeftFight(store->fleeing, store->leftFight,
+                                                      getMSTimeDiff(store->leftMs, getMSTime()) / 1000);
+    if (!store->fleeing)
+        store->leftFight = false;
+    return heard;
+}
+
+bool TakeFlight(PlayerbotAI* botAI)
+{
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    Store* store = botAI ? botAI->awareness.get() : nullptr;
+    if (!bot || !store || !store->fightOpen || store->fleeing || store->fled || !bot->IsInWorld() || !bot->IsAlive())
+        return false;
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;
+    // The point, from a picture at most FRESH_IN_FIGHT_MS old and the units fighting the bot now
+    Picture const& picture = Look(botAI);
+    AwarenessRules::FightInput const input = FightInputOf(bot, *store, store->fightAnswer.why);
+    Position const centre = bot->GetPosition();
+    auto walkable = [bot, &centre](std::size_t, AwarenessRules::Spot const& spot, bool mayTest)
+    {
+        if (!mayTest)
+            return AwarenessRules::WalkAnswer{};
+        float ground = centre.GetPositionZ();
+        bool const ok = WalkableFrom(bot, centre, spot, ground);
+        return AwarenessRules::WalkAnswer{ok ? AwarenessRules::Walk::Yes : AwarenessRules::Walk::No, true, ground};
     };
-    entered(combat.GetPvECombatRefs());
-    entered(combat.GetPvPCombatRefs());
+    store->flight = AwarenessRules::RetreatGoalOf(picture, input, getMSTime(), walkable);
+    AwarenessRules::RetreatGoal const& goal = store->flight;
+    store->fleeing = true;
+    store->fled = true;
+    store->fleeMapId = bot->GetMapId();
+    store->fleeLastX = bot->GetPositionX();
+    store->fleeLastY = bot->GetPositionY();
+    store->takeX = store->fleeLastX;
+    store->takeY = store->fleeLastY;
+    store->fleeWalked = 0.0f;
+    store->fleeStartHealth = bot->GetHealth();
+    store->fleeLowestHealth = store->fleeStartHealth;
+    store->moments = AwarenessRules::FleeMoments{};
+
+    float const yards = goal.found ? bot->GetExactDist2d(goal.x, goal.y) : 0.0f;
+    bool const walked = goal.found && FleeWalk(botAI, store->fleeMapId, goal.x, goal.y, goal.z);
+    // The stop, only with a walk under way (AW.56: no point, no flight; the bot fights on): the attack, the casts (Auto
+    // Shot too), the target; the pets and guardians with pet controls called back and held passive (their stances kept)
+    if (walked)
+    {
+        bot->AttackStop();
+        bot->InterruptNonMeleeSpells(true);
+        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+        bot->SetSelection(ObjectGuid::Empty);
+        // A minion already passive is not held, but may strike on an order: every one is called back
+        EncounterHelpers::CallBackPets(bot);
+        EncounterHelpers::SetMinionStancesForHold(bot, true, store->stances);
+    }
+
+    EventLog::Emit(bot, EventLog::EventType::Retreat, "take", goal.chaserCount, static_cast<int64>(std::lround(yards)));
+    // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
+    JudgeOpenFight(bot, *store, store->fightAnswer.why);
+
+    // The take's own step: Cornered without a point or a walk
+    bool inReach = false;
+    AwarenessRules::FlightFacts facts = FlightFactsOf(bot, *store, inReach);
+    facts.atTake = true;
+    facts.pointFound = goal.found;
+    facts.walkStarted = walked;
+    AwarenessRules::FlightEnd const end = AwarenessRules::FlightStep(facts);
+    if (end != AwarenessRules::FlightEnd::On)
+        EndFlight(bot, *store, end);
+    else
+        store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
+    if (pmo)
+        pmo->finish();
+    return true;
+}
+
+void OnFlightTick(PlayerbotAI* botAI)
+{
+    Store* store = botAI ? botAI->awareness.get() : nullptr;
+    Player* bot = botAI ? botAI->GetBot() : nullptr;
+    if (!store || !store->fleeing || !bot)
+        return;
+    if (bot->IsAlive())
+        store->fleeLowestHealth = std::min(store->fleeLowestHealth, bot->GetHealth());
+    if (bot->GetMapId() == store->fleeMapId)
+    {
+        store->fleeWalked += std::hypot(bot->GetPositionX() - store->fleeLastX, bot->GetPositionY() - store->fleeLastY);
+        store->fleeLastX = bot->GetPositionX();
+        store->fleeLastY = bot->GetPositionY();
+    }
+    bool inReach = false;
+    AwarenessRules::FlightEnd const end = AwarenessRules::FlightStep(FlightFactsOf(bot, *store, inReach));
+    if (end != AwarenessRules::FlightEnd::On)
+        EndFlight(bot, *store, end);
+    else
+        GoOn(botAI, bot, *store, inReach);
 }
 
 namespace
@@ -2599,6 +2954,7 @@ void OnRise(Player* bot, std::string_view how)
     store.row = AwarenessRules::RowAtRise(store.row);
     store.died = 0;
     store.rose = true;
+    store.leftCare = false;  // AW18: the rise is the careful stretch's newest start
     store.roseMs = getMSTime();
     store.roseMap = bot->GetMapId();
     store.roseX = bot->GetPositionX();

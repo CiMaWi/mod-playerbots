@@ -376,6 +376,11 @@ bool RowWorks(Row const& row)
         return untouched && !LeaveJudged(LEAVEHOLD) && !LeaveJudged(HOLD | LEAVEHOLD) && LeaveJudged(0) &&
                LeaveJudged(STATES & ~LEAVEHOLD) && LeaveJudged(HOLD) && (LEAVEHOLD & HOLD) == 0 &&
                !EndsStatus(0, LEAVEHOLD);
+    // Only noretreat keeps the bot from its retreat (awareness AW17); nothing on the bot changes, the hold never sets
+    // it, it ends no status
+    if (name == "noretreat")
+        return untouched && !Retreats(NORETREAT) && !Retreats(HOLD | NORETREAT) && Retreats(0) &&
+               Retreats(STATES & ~NORETREAT) && Retreats(HOLD) && (NORETREAT & HOLD) == 0 && !EndsStatus(0, NORETREAT);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -505,7 +510,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, circuit, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, holder, "
-              "bidleast, bidworth, bidend, flipper",
+              "bidleast, bidworth, bidend, flipper, noretreat",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -745,12 +750,12 @@ void TestWidth()
                       std::is_same_v<decltype(&GateOf), IdleGate (*)(Set)> &&
                       std::is_same_v<decltype(StateOps<ModelUnits>::bit), Set>,
                   "every step that carries a set takes 64 bits");
-    constexpr Set HIGH = Set{1} << 45;
+    constexpr Set HIGH = Set{1} << 46;
     constexpr Set TOP = Set{1} << 63;
-    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 45 and 63 are no row's yet");
+    static_assert(!((HIGH | TOP) & (CHOICES | STATES)), "bits 46 and 63 are no row's yet");
     Check(Next(0, HIGH | TOP, 0) == (HIGH | TOP) && Next(HIGH | TOP | NOFIGHT, 0, HIGH) == (TOP | NOFIGHT) &&
               Next(FREEWALK, HIGH, FREEWALK) == HIGH,
-          "width: Next sets and clears bits 45 and 63 beside bit 31 and a low one");
+          "width: Next sets and clears bits 46 and 63 beside bit 31 and a low one");
     Check(!EndsStatus(0, HIGH | TOP) && EndsStatus(HIGH, HIGH | HEARTH) && !Releases(HIGH | TOP, 0) &&
               Releases(HIGH | ERRAND, HIGH) && FreesErrands(TOP | ERRAND, TOP) && GateOf(HIGH | TOP).planner,
           "width: a high bit is no hold row (no status end, no release); hold rows beside it read as before");
@@ -765,7 +770,7 @@ void TestWidth()
     ModelBot bot;
     bot.Post(On(HOLD | HIGH | TOP));
     bot.Update();
-    Check(bot.set == (HOLD | HIGH | TOP) && bot.status == Status::Idle, "width: the model bot keeps bits 45 and 63");
+    Check(bot.set == (HOLD | HIGH | TOP) && bot.status == Status::Idle, "width: the model bot keeps bits 46 and 63");
     bot.Post(Release(0));
     bot.Update();
     Check(bot.set == (HIGH | TOP), "width: a release clears the hold rows and keeps the high bits");

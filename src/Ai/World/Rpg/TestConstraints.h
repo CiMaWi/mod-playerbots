@@ -130,6 +130,9 @@ constexpr Set BIDWORTH = Set{1} << 42;
 constexpr Set BIDEND = Set{1} << 43;
 // the bot is a flipper whatever its greed (AuctionRules::IsFlipper): it builds resale lines at the auctioneer (AH22)
 constexpr Set FLIPPER = Set{1} << 44;
+// the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
+// arm of `aw-retreat`)
+constexpr Set NORETREAT = Set{1} << 45;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -223,6 +226,8 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the worth less the margin only near a listing's end"},
     {"flipper", Kind::Other, FLIPPER,
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
+    {"noretreat", Kind::Other, NORETREAT,
+     "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -327,6 +332,8 @@ inline bool ErrandAllowed(Set set) { return !(set & ERRAND); }
 inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
 // the leaving judges a rise only while this holds (awareness AW55: `leavehold` keeps it for the case's placement)
 inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
+// the retreat from creatures takes a flight only while this holds (awareness AW17: `noretreat`, the stay arm)
+inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
