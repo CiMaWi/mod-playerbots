@@ -397,13 +397,12 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
     AuctionConfig const& config = sPlayerbotAIConfig.Auction;
 
     std::ostringstream have;
-    have << "offers " << entry.offers.auctions << " sales " << entry.typical.sample << " expiries "
-         << entry.typical.expiries << " unit " << entry.typical.unitPrice << " basis "
-         << AuctionIndex::BasisWord(entry.typical.basis) << " bid " << bid << " bidder " << bidder << " (seq "
-         << snapshot->sequence << ", since start " << snapshot->sales << " sales " << snapshot->expiries << " expiries "
-         << snapshot->cancels << " cancels)" << std::fixed << std::setprecision(3) << "; records item "
-         << evidence.item.sales << " sales " << evidence.item.hours << " hours, kind " << evidence.kind.sales
-         << " sales " << evidence.kind.hours << " hours; p12 "
+    have << "offers " << entry.offers.auctions << " sales " << entry.typical.sample << " unit "
+         << entry.typical.unitPrice << " basis " << AuctionIndex::BasisWord(entry.typical.basis) << " bid " << bid
+         << " bidder " << bidder << " (seq " << snapshot->sequence << ", since start " << snapshot->sales << " sales "
+         << snapshot->expiries << " expiries " << snapshot->cancels << " cancels)" << std::fixed << std::setprecision(3)
+         << "; records item " << evidence.item.sales << " sales " << evidence.item.hours << " hours, kind "
+         << evidence.kind.sales << " sales " << evidence.kind.hours << " hours; p12 "
          << 1000.0 * AuctionRules::SaleChance(evidence.item, 12.0, config) << " p24 "
          << 1000.0 * AuctionRules::SaleChance(evidence.item, 24.0, config) << " p48 "
          << 1000.0 * AuctionRules::SaleChance(evidence.item, 48.0, config);
@@ -432,8 +431,6 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
             got = std::to_string(entry.offers.auctions);
         else if (key == "sales")
             got = std::to_string(entry.typical.sample);
-        else if (key == "expiries")
-            got = std::to_string(entry.typical.expiries);
         else if (key == "unit")
             got = std::to_string(entry.typical.unitPrice);
         else if (key == "recent")
@@ -447,7 +444,7 @@ bool Check(ChatHandler* handler, Scene const& scene, std::vector<std::string> co
         else
             return Fail(handler, scene,
                         "no key '" + key +
-                            "' (offers, sales, expiries, unit, recent, basis, bid, bidder, itemsales, itemhours, "
+                            "' (offers, sales, unit, recent, basis, bid, bidder, itemsales, itemhours, "
                             "kindsales, kindhours, p12, p24, p48)");
         if (got != want)
             differs += (differs.empty() ? "" : "; ") + key + " " + got + " not " + want;

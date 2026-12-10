@@ -50,7 +50,7 @@ struct AuctionConfig
     // Market.SaveSeconds (60-3600): seconds between two asynchronous saves of the trade history when it changed; the
     // shutdown saves too
     std::uint32_t SaveSeconds = 300;
-    // Market.HistoryDays (1-60): days of sales and expiries an item's price history keeps
+    // Market.HistoryDays (1-60): days of sales an item's price history keeps
     std::uint32_t HistoryDays = 7;
     // Market.StandingSeconds (60-86400): seconds an offer stands before its unit buyout is an item's standing price,
     // the typical price of an item without a recent sale (AH8): a price a visitor would have seen, not a lot that

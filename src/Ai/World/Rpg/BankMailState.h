@@ -114,11 +114,6 @@ struct CraftVisitData
     uint32 fire{0};           // the spell that lights the station where the bot stands first (WR15); 0: none or lit
 };
 
-// The auction's own data of an auctioneer visit (AuctionVisit.h, auction house WA3b; the lifecycle is
-// BotBankMail::visit). The bag stock is read anew at every step; this keeps the stacks looked at, so none is listed or
-// held twice, and the awaited listing, whose stack the next read no longer finds once the core took it. The buy step
-// after it (WA4b) keeps the lines decided, so each is decided once, the auctions the core refused, so a refused line is
-// decided again at the next offer (AH19), and the awaited bid or buyout.
 // What the rows of an ask say beside its terms (auction house AH14c): whether its price was made up, the percent one
 // unsold step lowers it by now and the lot's disenchant worth (copper)
 struct AuctionAskNotes
@@ -128,6 +123,11 @@ struct AuctionAskNotes
     uint32 disenchant{0};
 };
 
+// The auction's own data of an auctioneer visit (AuctionVisit.h, auction house WA3b; the lifecycle is
+// BotBankMail::visit). The bag stock is read anew at every step; this keeps the stacks looked at, so none is listed or
+// held twice, and the awaited listing, whose stack the next read no longer finds once the core took it. The buy step
+// after it (WA4b) keeps the lines decided, so each is decided once, the auctions the core refused, so a refused line is
+// decided again at the next offer (AH19), and the awaited bid or buyout.
 struct AuctionVisitData
 {
     uint32 stepTick{0};  // the world tick (game time ms) the awaited listing was queued in

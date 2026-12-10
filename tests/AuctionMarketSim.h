@@ -1707,7 +1707,7 @@ private:
         Auction const auction = found->second;
         _house.erase(found);
         _feesKept += auction.deposit;
-        _book.Expire(auction.facts, now);
+        _book.Expire(auction.facts);
         _book.Remove(id);
         Bot& seller = _bots[auction.seller];
         Step(seller, auction.facts.item, now);

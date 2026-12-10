@@ -1445,7 +1445,6 @@ AskInput RandomAsk(Dice& dice)
         in.typical.unitPrice = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(base * dice.Real(0.3, 3.0)));
         in.typical.sample = dice.Range(1, 20);
     }
-    in.typical.expiries = dice.Range(0, 12);
     in.itemRecord = RandomRecord(dice);
     in.expiredSteps = dice.Pick(60) ? 0 : dice.Range(1, 5);
     in.fees = RandomFees(dice);

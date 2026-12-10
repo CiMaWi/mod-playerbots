@@ -1634,7 +1634,7 @@ void MarketSearch()
         {
             node.yields.push_back({static_cast<std::uint32_t>(1000 + at), range(1, 30) / 10.0,
                                    range(0, 2) ? 0u : range(1, 400), range(0, 200), 0});
-            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10)), range(0, 5)};
+            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10))};
             high[at] = low[at];
             high[at].unitPrice += range(1, 800);
         }
