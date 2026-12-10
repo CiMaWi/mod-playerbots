@@ -17,18 +17,6 @@ public:
     KickInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "kick") {}
 };
 
-class SliceAndDiceTrigger : public BuffTrigger
-{
-public:
-    SliceAndDiceTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "slice and dice") {}
-};
-
-class HungerForBloodTrigger : public BuffTrigger
-{
-public:
-    HungerForBloodTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "hunger for blood") {}
-};
-
 class AdrenalineRushTrigger : public BoostTrigger
 {
 public:
@@ -49,12 +37,6 @@ public:
     RiposteAvailableTrigger(PlayerbotAI* botAI) : SpellCanBeCastTrigger(botAI, "riposte") {}
 };
 
-class RuptureTrigger : public DebuffTrigger
-{
-public:
-    RuptureTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "rupture", 1, true) {}
-};
-
 class ExposeArmorTrigger : public DebuffTrigger
 {
 public:
@@ -66,18 +48,6 @@ class KickInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
 {
 public:
     KickInterruptEnemyHealerSpellTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "kick") {}
-};
-
-class InStealthTrigger : public HasAuraTrigger
-{
-public:
-    InStealthTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "stealth") {}
-};
-
-class NoStealthTrigger : public HasNoAuraTrigger
-{
-public:
-    NoStealthTrigger(PlayerbotAI* botAI) : HasNoAuraTrigger(botAI, "stealth") {}
 };
 
 class UnstealthTrigger : public BuffTrigger

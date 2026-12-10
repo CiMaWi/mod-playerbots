@@ -1,0 +1,43 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_WARLOCKAFFLICTIONTABLE_H
+#define PLAYERBOTS_WARLOCKAFFLICTIONTABLE_H
+
+#include "SpecTable.h"
+#include "Strategy.h"
+#include "WarlockRows.h"
+
+// The Affliction warlock's combat (combat-foundation CFK10), one table at every level: rows in band order, the
+// rotation in the old list's order; a spell not learned yet stands unknown and the next row plays. The role's flee
+// answers an enemy too close
+
+namespace warlock
+{
+inline constexpr auto AfflictionRows = spec::Rows(
+    // Survive, Dispel, Interrupt
+    SurviveRows, FelhunterRows,
+    // Rotation
+    TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows,
+    spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
+    spec::Renewal("unstable affliction on attacker", Subject::Target).Instead("unstable affliction on attacker"),
+    AgonyOnAttackerRow, spec::Renewal("corruption", Subject::TargetMine).Instead("corruption"),
+    spec::Renewal("unstable affliction", Subject::TargetMine).Instead("unstable affliction"), AgonyRow,
+    spec::Renewal("haunt", Subject::TargetMine).Instead("haunt"),
+    // Shadow Bolt on a Shadow Trance (Nightfall), Drain Soul on a dying target
+    spec::Proc("shadow bolt", "shadow trance"),
+    spec::Spender("drain soul").When(spec::Trigger("target critical health")),
+    // the old defaults
+    spec::Spender("corruption"), spec::Spender("unstable affliction"), spec::Spender("haunt"),
+    spec::Spender("shadow bolt"), LastTapRow,
+    // Filler
+    FillerRows);
+
+inline constexpr spec::Table AfflictionTable{"affli", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
+                                             AfflictionRows};
+}  // namespace warlock
+
+#endif

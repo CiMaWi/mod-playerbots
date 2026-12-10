@@ -2254,7 +2254,7 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     switch (bot->getClass())
     {
         case CLASS_MAGE:
-            // GenericMageStrategy wires counterspell on enemy healer only
+            // the mage tables hold counterspell on enemy healer only
             if (knows("counterspell"))
                 add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
             break;
