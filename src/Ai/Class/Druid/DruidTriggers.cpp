@@ -28,14 +28,10 @@ bool EntanglingRootsKiteTrigger::IsActive()
 
 bool ThornsTrigger::IsActive() { return BuffTrigger::IsActive() && !botAI->HasAura("thorns", GetTarget()); }
 
-bool BearFormTrigger::IsActive() { return !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr); }
-
 bool TreeFormTrigger::IsActive()
 {
     return !bot->HasAura(SPELL_TREE_OF_LIFE);
 }
-
-bool CatFormTrigger::IsActive() { return !botAI->HasAura("cat form", bot); }
 
 bool HealerShouldAttackAndNotBlanketingTrigger::IsActive()
 {

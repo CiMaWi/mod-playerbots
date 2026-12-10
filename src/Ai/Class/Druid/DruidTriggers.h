@@ -59,12 +59,6 @@ public:
     bool IsActive() override;
 };
 
-class ClearcastingTrigger : public HasAuraTrigger
-{
-public:
-    ClearcastingTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "clearcasting") {}
-};
-
 class PredatorsSwiftnessTrigger : public HasAuraTrigger
 {
 public:
@@ -85,23 +79,11 @@ public:
     bool IsActive() override { return !botAI->HasAura("prowl", bot) && DebuffTrigger::IsActive(); }
 };
 
-class InsectSwarmTrigger : public DebuffTrigger
-{
-public:
-    InsectSwarmTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "insect swarm", 1, true) {}
-};
-
 class InsectSwarmOnAttackerTrigger : public DebuffOnAttackerTrigger
 {
 public:
     InsectSwarmOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "insect swarm", true) {}
     bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class MoonfireTrigger : public DebuffTrigger
-{
-public:
-    MoonfireTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "moonfire", 1, true) {}
 };
 
 class MoonfireOnAttackerTrigger : public DebuffOnAttackerTrigger
@@ -152,34 +134,10 @@ public:
     }
 };
 
-class BashInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    BashInterruptSpellTrigger(PlayerbotAI* botAI) : InterruptSpellTrigger(botAI, "bash") {}
-};
-
 class BerserkTrigger : public BoostTrigger
 {
 public:
     BerserkTrigger(PlayerbotAI* botAI) : BoostTrigger(botAI, "berserk") {}
-};
-
-class BerserkActiveTrigger : public HasAuraTrigger
-{
-public:
-    BerserkActiveTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "berserk") {}
-};
-
-class SavageRoarTrigger : public BuffTrigger
-{
-public:
-    SavageRoarTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "savage roar") {}
-};
-
-class NaturesGraspTrigger : public BuffTrigger
-{
-public:
-    NaturesGraspTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "nature's grasp") {}
 };
 
 class EntanglingRootsTrigger : public RtiCcTrigger
@@ -222,26 +180,10 @@ public:
     }
 };
 
-class BearFormTrigger : public BuffTrigger
-{
-public:
-    BearFormTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "bear form") {}
-
-    bool IsActive() override;
-};
-
 class TreeFormTrigger : public BuffTrigger
 {
 public:
     TreeFormTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "tree of life") {}
-
-    bool IsActive() override;
-};
-
-class CatFormTrigger : public BuffTrigger
-{
-public:
-    CatFormTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "cat form") {}
 
     bool IsActive() override;
 };
@@ -252,30 +194,6 @@ public:
     AquaticFormTrigger(PlayerbotAI* botAI) : Trigger(botAI, "aquatic form") {}
 
     bool IsActive() override;
-};
-
-class EclipseSolarTrigger : public HasAuraTrigger
-{
-public:
-    EclipseSolarTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "eclipse (solar)") {}
-};
-
-class EclipseLunarTrigger : public HasAuraTrigger
-{
-public:
-    EclipseLunarTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "eclipse (lunar)") {}
-};
-
-class BashInterruptEnemyHealerSpellTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    BashInterruptEnemyHealerSpellTrigger(PlayerbotAI* botAI) : InterruptEnemyHealerTrigger(botAI, "bash") {}
-};
-
-class NaturesSwiftnessTrigger : public BuffTrigger
-{
-public:
-    NaturesSwiftnessTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "nature's swiftness") {}
 };
 
 class DruidPartyMemberRemoveCurseTrigger : public PartyMemberNeedCureTrigger

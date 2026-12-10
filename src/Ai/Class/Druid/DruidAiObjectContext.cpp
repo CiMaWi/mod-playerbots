@@ -5,7 +5,6 @@
  */
 
 #include "DruidAiObjectContext.h"
-#include "CatDruidStrategy.h"
 #include "DruidActions.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
@@ -17,10 +16,9 @@
 #include "DruidShapeshiftActions.h"
 #include "DruidTriggers.h"
 #include "GenericDruidNonCombatStrategy.h"
-#include "GenericDruidStrategy.h"
 #include "Playerbots.h"
-#include "RestoDruidStrategy.h"
 #include "SpecTableStrategy.h"
+#include "Strategy.h"
 
 namespace
 {
@@ -52,16 +50,16 @@ public:
 private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericDruidNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new DruidPullStrategy(botAI); }
-    static Strategy* aoe(PlayerbotAI* botAI) { return new DruidAoeStrategy(botAI); }
+    static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
     static Strategy* cure(PlayerbotAI* botAI) { return new DruidCureStrategy(botAI); }
     static Strategy* buff(PlayerbotAI* botAI) { return new GenericDruidBuffStrategy(botAI); }
-    static Strategy* boost(PlayerbotAI* botAI) { return new DruidBoostStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new DruidCcStrategy(botAI); }
-    static Strategy* healer_dps(PlayerbotAI* botAI) { return new DruidHealerDpsStrategy(botAI); }
-    static Strategy* offheal(PlayerbotAI* botAI) { return new CatOffhealStrategy(botAI); }
-    static Strategy* blanketing(PlayerbotAI* botAI) { return new DruidBlanketStrategy(botAI); }
-    static Strategy* tranquility(PlayerbotAI* botAI) { return new DruidTranquilityStrategy(botAI); }
-    static Strategy* feral_charge(PlayerbotAI* botAI) { return new FeralChargeDruidStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
+    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
+    static Strategy* healer_dps(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "healer dps"); }
+    static Strategy* offheal(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "offheal"); }
+    static Strategy* blanketing(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "blanketing"); }
+    static Strategy* tranquility(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "tranquility"); }
+    static Strategy* feral_charge(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "feral charge"); }
 };
 
 class DruidDruidStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -90,21 +88,14 @@ class DruidTriggerFactoryInternal : public NamedObjectContext<Trigger>
 public:
     DruidTriggerFactoryInternal()
     {
-        creators["clearcasting"] = &DruidTriggerFactoryInternal::clearcasting;
         creators["thorns"] = &DruidTriggerFactoryInternal::thorns;
         creators["thorns on party"] = &DruidTriggerFactoryInternal::thorns_on_party;
         creators["thorns on main tank"] = &DruidTriggerFactoryInternal::thorns_on_main_tank;
-        creators["bash"] = &DruidTriggerFactoryInternal::bash;
         creators["faerie fire (feral)"] = &DruidTriggerFactoryInternal::faerie_fire_feral;
         creators["faerie fire"] = &DruidTriggerFactoryInternal::faerie_fire;
-        creators["insect swarm"] = &DruidTriggerFactoryInternal::insect_swarm;
         creators["insect swarm on attacker"] = &DruidTriggerFactoryInternal::insect_swarm_on_attacker;
-        creators["moonfire"] = &DruidTriggerFactoryInternal::moonfire;
         creators["moonfire on attacker"] = &DruidTriggerFactoryInternal::moonfire_on_attacker;
-        creators["nature's grasp"] = &DruidTriggerFactoryInternal::natures_grasp;
         creators["berserk"] = &DruidTriggerFactoryInternal::berserk;
-        creators["berserk active"] = &DruidTriggerFactoryInternal::berserk_active;
-        creators["savage roar"] = &DruidTriggerFactoryInternal::savage_roar;
         creators["rake"] = &DruidTriggerFactoryInternal::rake;
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
         creators["mark of the wild on party"] = &DruidTriggerFactoryInternal::mark_of_the_wild_on_party;
@@ -113,13 +104,7 @@ public:
         creators["entangling roots"] = &DruidTriggerFactoryInternal::entangling_roots;
         creators["entangling roots kite"] = &DruidTriggerFactoryInternal::entangling_roots_kite;
         creators["hibernate"] = &DruidTriggerFactoryInternal::hibernate;
-        creators["bear form"] = &DruidTriggerFactoryInternal::bear_form;
-        creators["cat form"] = &DruidTriggerFactoryInternal::cat_form;
         creators["tree form"] = &DruidTriggerFactoryInternal::tree_form;
-        creators["eclipse (solar)"] = &DruidTriggerFactoryInternal::eclipse_solar;
-        creators["eclipse (lunar)"] = &DruidTriggerFactoryInternal::eclipse_lunar;
-        creators["bash on enemy healer"] = &DruidTriggerFactoryInternal::bash_on_enemy_healer;
-        creators["nature's swiftness"] = &DruidTriggerFactoryInternal::natures_swiftness;
         creators["nature's swiftness active"] = &DruidTriggerFactoryInternal::natures_swiftness_active;
         creators["party member remove curse"] = &DruidTriggerFactoryInternal::party_member_remove_curse;
         creators["mangle (bear)"] = &DruidTriggerFactoryInternal::mangle_bear_trigger;
@@ -134,11 +119,6 @@ public:
         creators["force of nature"] = &DruidTriggerFactoryInternal::force_of_nature;
         creators["cyclone"] = &DruidTriggerFactoryInternal::cyclone;
         creators["predator's swiftness"] = &DruidTriggerFactoryInternal::predators_swiftness;
-        creators["predator's swiftness and cyclone"] = &DruidTriggerFactoryInternal::predators_swiftness_and_cyclone;
-        creators["predator's swiftness and hibernate"] = &DruidTriggerFactoryInternal::predators_swiftness_and_hibernate;
-        creators["predator's swiftness and entangling roots"] = &DruidTriggerFactoryInternal::predators_swiftness_and_entangling_roots;
-        creators["predator's swiftness and combat party member dead"] = &DruidTriggerFactoryInternal::predators_swiftness_and_combat_party_member_dead;
-        creators["clearcasting and medium aoe"] = &DruidTriggerFactoryInternal::clearcasting_and_medium_aoe;
         creators["prowl"] = &DruidTriggerFactoryInternal::prowl_trigger;
         creators["rejuvenation blanket"] = &DruidTriggerFactoryInternal::rejuvenation_blanket;
         creators["wild growth blanket"] = &DruidTriggerFactoryInternal::wild_growth_blanket;
@@ -148,25 +128,15 @@ public:
     }
 
 private:
-    static Trigger* natures_swiftness(PlayerbotAI* botAI) { return new NaturesSwiftnessTrigger(botAI); }
     static Trigger* natures_swiftness_active(PlayerbotAI* botAI) { return new NaturesSwiftnessActiveTrigger(botAI); }
-    static Trigger* clearcasting(PlayerbotAI* botAI) { return new ClearcastingTrigger(botAI); }
-    static Trigger* eclipse_solar(PlayerbotAI* botAI) { return new EclipseSolarTrigger(botAI); }
-    static Trigger* eclipse_lunar(PlayerbotAI* botAI) { return new EclipseLunarTrigger(botAI); }
     static Trigger* thorns(PlayerbotAI* botAI) { return new ThornsTrigger(botAI); }
     static Trigger* thorns_on_party(PlayerbotAI* botAI) { return new ThornsOnPartyTrigger(botAI); }
     static Trigger* thorns_on_main_tank(PlayerbotAI* botAI) { return new ThornsOnMainTankTrigger(botAI); }
-    static Trigger* bash(PlayerbotAI* botAI) { return new BashInterruptSpellTrigger(botAI); }
     static Trigger* faerie_fire_feral(PlayerbotAI* botAI) { return new FaerieFireFeralTrigger(botAI); }
-    static Trigger* insect_swarm(PlayerbotAI* botAI) { return new InsectSwarmTrigger(botAI); }
     static Trigger* insect_swarm_on_attacker(PlayerbotAI* botAI) { return new InsectSwarmOnAttackerTrigger(botAI); }
-    static Trigger* moonfire(PlayerbotAI* botAI) { return new MoonfireTrigger(botAI); }
     static Trigger* moonfire_on_attacker(PlayerbotAI* botAI) { return new MoonfireOnAttackerTrigger(botAI); }
     static Trigger* faerie_fire(PlayerbotAI* botAI) { return new FaerieFireTrigger(botAI); }
-    static Trigger* natures_grasp(PlayerbotAI* botAI) { return new NaturesGraspTrigger(botAI); }
     static Trigger* berserk(PlayerbotAI* botAI) { return new BerserkTrigger(botAI); }
-    static Trigger* berserk_active(PlayerbotAI* botAI) { return new BerserkActiveTrigger(botAI); }
-    static Trigger* savage_roar(PlayerbotAI* botAI) { return new SavageRoarTrigger(botAI); }
     static Trigger* rake(PlayerbotAI* botAI) { return new RakeTrigger(botAI); }
     static Trigger* mark_of_the_wild(PlayerbotAI* botAI) { return new MarkOfTheWildTrigger(botAI); }
     static Trigger* mark_of_the_wild_on_party(PlayerbotAI* botAI) { return new MarkOfTheWildOnPartyTrigger(botAI); }
@@ -175,10 +145,7 @@ private:
     static Trigger* entangling_roots(PlayerbotAI* botAI) { return new EntanglingRootsTrigger(botAI); }
     static Trigger* entangling_roots_kite(PlayerbotAI* botAI) { return new EntanglingRootsKiteTrigger(botAI); }
     static Trigger* hibernate(PlayerbotAI* botAI) { return new HibernateTrigger(botAI); }
-    static Trigger* bear_form(PlayerbotAI* botAI) { return new BearFormTrigger(botAI); }
-    static Trigger* cat_form(PlayerbotAI* botAI) { return new CatFormTrigger(botAI); }
     static Trigger* tree_form(PlayerbotAI* botAI) { return new TreeFormTrigger(botAI); }
-    static Trigger* bash_on_enemy_healer(PlayerbotAI* botAI) { return new BashInterruptEnemyHealerSpellTrigger(botAI); }
     static Trigger* party_member_remove_curse(PlayerbotAI* botAI) { return new DruidPartyMemberRemoveCurseTrigger(botAI); }
     static Trigger* mangle_bear_trigger(PlayerbotAI* botAI) { return new MangleBearTrigger(botAI); }
     static Trigger* lacerate_trigger(PlayerbotAI* botAI) { return new LacerateTrigger(botAI); }
@@ -192,11 +159,6 @@ private:
     static Trigger* force_of_nature(PlayerbotAI* botAI) { return new ForceOfNatureTrigger(botAI); }
     static Trigger* cyclone(PlayerbotAI* botAI) { return new CycloneTrigger(botAI); }
     static Trigger* predators_swiftness(PlayerbotAI* botAI) { return new PredatorsSwiftnessTrigger(botAI); }
-    static Trigger* predators_swiftness_and_cyclone(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "predator's swiftness", "cyclone"); }
-    static Trigger* predators_swiftness_and_hibernate(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "predator's swiftness", "hibernate"); }
-    static Trigger* predators_swiftness_and_entangling_roots(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "predator's swiftness", "entangling roots"); }
-    static Trigger* predators_swiftness_and_combat_party_member_dead(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "predator's swiftness", "combat party member dead"); }
-    static Trigger* clearcasting_and_medium_aoe(PlayerbotAI* botAI) { return new TwoTriggers(botAI, "clearcasting", "medium aoe"); }
     static Trigger* prowl_trigger(PlayerbotAI* botAI) { return new ProwlTrigger(botAI); }
     static Trigger* rejuvenation_blanket(PlayerbotAI* botAI)
     {
