@@ -87,44 +87,22 @@ void RestoDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidTranquilityStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("medium group heal setting",
                                        { NextAction("tree form", 30.6f), NextAction("tranquility", 30.5f) }));
 }
 
-class DruidBlanketStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
-{
-public:
-    DruidBlanketStrategyActionNodeFactory()
-    {
-        creators["wild growth blanket"] = &wild_growth_blanket;
-        creators["rejuvenation blanket"] = &rejuvenation_blanket;
-    }
-
-private:
-    static ActionNode* wild_growth_blanket([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode("wild growth blanket",
-                              /*P*/ { NextAction("tree form") },
-                              /*A*/ {},
-                              /*C*/ {});
-    }
-
-    static ActionNode* rejuvenation_blanket([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode("rejuvenation blanket",
-                              /*P*/ { NextAction("tree form") },
-                              /*A*/ {},
-                              /*C*/ {});
-    }
-};
-
-DruidBlanketStrategy::DruidBlanketStrategy(PlayerbotAI* botAI) : Strategy(botAI)
-{
-    actionNodeFactories.Add(new DruidBlanketStrategyActionNodeFactory());
-}
+// The blanket HoTs no longer shift into Tree of Life first: the Restoration table's Form rows give the form
+// (INTERFACE 15.4)
+DruidBlanketStrategy::DruidBlanketStrategy(PlayerbotAI* botAI) : Strategy(botAI) {}
 
 void DruidBlanketStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(new TriggerNode("wild growth blanket", { NextAction("wild growth blanket", 8.0f) }));
 
     triggers.push_back(new TriggerNode("rejuvenation blanket", { NextAction("rejuvenation blanket", 6.0f) }));

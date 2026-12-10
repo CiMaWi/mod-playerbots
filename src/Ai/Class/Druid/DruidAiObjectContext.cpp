@@ -12,6 +12,7 @@
 #include "DruidBearActions.h"
 #include "DruidCatActions.h"
 #include "DruidPullStrategy.h"
+#include "DruidRestoTable.h"
 #include "DruidShapeshiftActions.h"
 #include "DruidTriggers.h"
 #include "GenericDruidNonCombatStrategy.h"
@@ -72,7 +73,7 @@ private:
     static Strategy* bear(PlayerbotAI* botAI) { return new BearDruidStrategy(botAI); }
     static Strategy* cat(PlayerbotAI* botAI) { return new CatDruidStrategy(botAI); }
     static Strategy* balance(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::BalanceTable.View()); }
-    static Strategy* resto(PlayerbotAI* botAI) { return new RestoDruidStrategy(botAI); }
+    static Strategy* resto(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::RestoTable.View()); }
 };
 
 class DruidTriggerFactoryInternal : public NamedObjectContext<Trigger>

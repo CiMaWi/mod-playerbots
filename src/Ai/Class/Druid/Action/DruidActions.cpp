@@ -134,6 +134,22 @@ bool CastStarfireAction::isUseful()
     return CastSpellAction::isUseful();
 }
 
+// Tree of Life refuses Moonfire, Wrath and Starfire: the healer dps rows step out of it (INTERFACE 15.4)
+std::vector<NextAction> CastWrathAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastStarfireAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastMoonfireAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastDebuffSpellAction::getPrerequisites());
+}
+
 Value<Unit*>* CastEntanglingRootsCcAction::GetTargetValue()
 {
     return context->GetValue<Unit*>("rti cc target");

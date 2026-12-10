@@ -149,6 +149,7 @@ class CastWrathAction : public CastSpellAction
 public:
     CastWrathAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "wrath") {}
     bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastStarfallAction : public CastSpellAction
@@ -180,6 +181,7 @@ class CastMoonfireAction : public CastDebuffSpellAction
 {
 public:
     CastMoonfireAction(PlayerbotAI* botAI) : CastDebuffSpellAction(botAI, "moonfire", true) {}
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastInsectSwarmAction : public CastDebuffSpellAction
@@ -193,6 +195,7 @@ class CastStarfireAction : public CastSpellAction
 public:
     CastStarfireAction(PlayerbotAI* botAI) : CastSpellAction(botAI, "starfire") {}
     bool isUseful() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastEntanglingRootsAction : public CastSpellAction

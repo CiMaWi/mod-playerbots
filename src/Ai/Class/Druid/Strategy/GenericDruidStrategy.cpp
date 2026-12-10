@@ -11,7 +11,8 @@
 
 bool druid::PlaysFromTable(PlayerbotAI* botAI)
 {
-    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == DRUID_TAB_BALANCE;
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == DRUID_TAB_BALANCE || tab == DRUID_TAB_RESTORATION;
 }
 
 class GenericDruidStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
@@ -164,6 +165,9 @@ void DruidCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 
 void DruidHealerDpsStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (druid::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode("healer should attack and not blanketing",
                         {
