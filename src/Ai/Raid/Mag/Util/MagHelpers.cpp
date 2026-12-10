@@ -35,13 +35,14 @@ std::vector<CubeInfo> GetAllCubeInfosByDbGuids(Map* map, std::vector<uint32> con
     if (!map)
         return cubes;
 
+    std::vector<GameObject*> objects;
     for (uint32 dbGuid : cubeDbGuids)
     {
-        auto bounds = map->GetGameObjectBySpawnIdStore().equal_range(dbGuid);
-        if (bounds.first == bounds.second)
+        map->GetGameObjectsBySpawnId(dbGuid, objects);
+        if (objects.empty())
             continue;
 
-        GameObject* go = bounds.first->second;
+        GameObject* go = objects.front();
         if (!go)
             continue;
 
@@ -63,11 +64,12 @@ Creature* GetChanneler(Player* bot, uint32 dbGuid)
     if (!map)
         return nullptr;
 
-    auto it = map->GetCreatureBySpawnIdStore().find(dbGuid);
-    if (it == map->GetCreatureBySpawnIdStore().end())
+    std::vector<Creature*> creatures;
+    map->GetCreaturesBySpawnId(dbGuid, creatures);
+    if (creatures.empty())
         return nullptr;
 
-    Creature* channeler = it->second;
+    Creature* channeler = creatures.front();
     if (!channeler->IsAlive())
         return nullptr;
 

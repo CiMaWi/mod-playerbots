@@ -115,10 +115,11 @@ TravelCrossing::Stop const* StopStoodAt(Transport const& transport)
 // the stop dump reads it. Null when that car is not in the bot's map (its grid not loaded)
 Transport* CarBySpawn(Map& map, uint32 spawnId, uint32 entry)
 {
-    auto const range = map.GetGameObjectBySpawnIdStore().equal_range(spawnId);
-    for (auto it = range.first; it != range.second; ++it)
+    std::vector<GameObject*> objects;
+    map.GetGameObjectsBySpawnId(spawnId, objects);
+    for (GameObject* object : objects)
     {
-        StaticTransport* const car = it->second ? it->second->ToStaticTransport() : nullptr;
+        StaticTransport* const car = object ? object->ToStaticTransport() : nullptr;
         if (car && car->IsInWorld() && car->GetEntry() == entry)
             return car;
     }

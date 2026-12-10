@@ -375,12 +375,12 @@ bool KaelthasSunstriderLegendaryWeaponsWereLostTrigger::IsActive()
     if (AI_VALUE2(bool, "combat", "self target"))
         return false;
 
-    auto const& creatureStore = bot->GetMap()->GetCreatureBySpawnIdStore();
-    auto it = creatureStore.find(KAELTHAS_DB_GUID);
-    if (it == creatureStore.end())
+    std::vector<Creature*> creatures;
+    bot->GetMap()->GetCreaturesBySpawnId(KAELTHAS_DB_GUID, creatures);
+    if (creatures.empty())
         return false;
 
-    Creature* kaelthas = it->second;
+    Creature* kaelthas = creatures.front();
     if (!kaelthas || bot->GetExactDist2d(kaelthas) > KAELTHAS_ROOM_SEARCH_DISTANCE)
         return false;
 

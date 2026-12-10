@@ -12,6 +12,7 @@
 #include "GameObject.h"
 #include "GridDefines.h"
 #include "PlayerbotAIConfig.h"
+#include <atomic>
 #include <boost/functional/hash.hpp>
 #include <map>
 #include <random>
@@ -85,7 +86,7 @@ public:
     // Constructors
     WorldPosition() : WorldLocation(){};
     WorldPosition(WorldLocation const& loc) : WorldLocation(loc) {}
-    WorldPosition(WorldPosition const& pos) : WorldLocation(pos), visitors(pos.visitors) {}
+    WorldPosition(WorldPosition const& pos) : WorldLocation(pos), visitors(LoadVisitors(pos)) {}
     WorldPosition(std::string const str);
     WorldPosition(uint32 mapid, float x, float y, float z = 0.f, float orientation = 0.f)
         : WorldLocation(mapid, x, y, z, orientation)
@@ -109,16 +110,22 @@ public:
     void setZ(float z);
     void setO(float o);
 
-    void addVisitor() { ++visitors; }
+    // A destination's point is shared: bots on any map or chunk count themselves in and out (TravelTarget)
+    void addVisitor() { std::atomic_ref<uint32>(visitors).fetch_add(1, std::memory_order_relaxed); }
 
-    void remVisitor() { --visitors; }
+    void remVisitor() { std::atomic_ref<uint32>(visitors).fetch_sub(1, std::memory_order_relaxed); }
 
     // Getters
     operator bool() const;
     friend bool operator==(WorldPosition const& p1, WorldPosition const& p2);
     friend bool operator!=(WorldPosition const& p1, WorldPosition const& p2);
 
-    WorldPosition& operator=(WorldPosition const&) = default;
+    WorldPosition& operator=(WorldPosition const& pos)
+    {
+        WorldLocation::operator=(pos);
+        visitors = LoadVisitors(pos);
+        return *this;
+    }
     WorldPosition& operator+=(WorldPosition const& p1);
     WorldPosition& operator-=(WorldPosition const& p1);
 
@@ -131,7 +138,7 @@ public:
     void printWKT(std::vector<WorldPosition> points, std::ostringstream& out, uint32 dim = 0, bool loop = false);
     void printWKT(std::ostringstream& out) { printWKT({*this}, out); }
 
-    uint32 getVisitors() { return visitors; }
+    uint32 getVisitors() { return LoadVisitors(*this); }
 
     bool isOverworld();
     bool isInWater();
@@ -327,7 +334,12 @@ public:
     std::vector<GameObjectData const*> getGameObjectsNear(float radius = 0, uint32 entry = 0);
 
 private:
-    uint32 visitors = 0;
+    static uint32 LoadVisitors(WorldPosition const& pos)
+    {
+        return std::atomic_ref<uint32>(const_cast<uint32&>(pos.visitors)).load(std::memory_order_relaxed);
+    }
+
+    uint32 visitors = 0;  // written and read only through std::atomic_ref
 };
 
 inline ByteBuffer& operator<<(ByteBuffer& b, WorldPosition& guidP)
@@ -513,11 +525,12 @@ public:
     uint32 getExpireDelay() { return expireDelay; }
     uint32 getCooldownDelay() { return cooldownDelay; }
 
-    void addVisitor() { ++visitors; }
+    // Shared by every bot that travels to it, on any map or chunk: counted through std::atomic_ref only
+    void addVisitor() { std::atomic_ref<uint32>(visitors).fetch_add(1, std::memory_order_relaxed); }
 
-    void remVisitor() { --visitors; }
+    void remVisitor() { std::atomic_ref<uint32>(visitors).fetch_sub(1, std::memory_order_relaxed); }
 
-    uint32 getVisitors() { return visitors; }
+    uint32 getVisitors() { return std::atomic_ref<uint32>(visitors).load(std::memory_order_relaxed); }
 
     virtual Quest const* GetQuestTemplate() { return nullptr; }
     virtual bool isActive([[maybe_unused]] Player* bot) { return false; }

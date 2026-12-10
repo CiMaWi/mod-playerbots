@@ -153,11 +153,12 @@ StopEnd DownStop(Player* bot, ObjectGuid::LowType spawnId, uint32 statusStartMs)
         }
     }
     Map* map = bot->GetMap();
-    auto const bounds = map->GetGameObjectBySpawnIdStore().equal_range(spawnId);
-    for (auto it = bounds.first; it != bounds.second; ++it)
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawnId, objects);
+    for (GameObject const* object : objects)
     {
         facts.held = true;
-        if (it->second->isSpawned() && it->second->GetGoState() != GO_STATE_READY)
+        if (object->isSpawned() && object->GetGoState() != GO_STATE_READY)
             facts.notReady = true;
     }
     if (uint32 const pool = sPoolMgr->IsPartOfAPool<GameObject>(spawnId))

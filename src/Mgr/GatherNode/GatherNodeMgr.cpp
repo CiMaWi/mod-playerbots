@@ -364,10 +364,11 @@ bool GatherNodeMgr::HasUsableNodes(Player* bot)
 
 GameObject* GatherNodeMgr::FindLiveNode(Map* map, ObjectGuid::LowType spawnId)
 {
-    auto bounds = map->GetGameObjectBySpawnIdStore().equal_range(spawnId);
-    for (auto it = bounds.first; it != bounds.second; ++it)
-        if (it->second->isSpawned() && it->second->GetGoState() == GO_STATE_READY)
-            return it->second;
+    std::vector<GameObject*> objects;
+    map->GetGameObjectsBySpawnId(spawnId, objects);
+    for (GameObject* object : objects)
+        if (object->isSpawned() && object->GetGoState() == GO_STATE_READY)
+            return object;
 
     return nullptr;
 }

@@ -109,11 +109,11 @@ Creature* SpawnedVendor(Player* bot, NewRpgInfo::ErrandStop const& stop)
         { return service.entry == entry && service.spawnId; }, WorldTravel::STOP_JOIN_YARDS);
     if (spawns.empty())
         return nullptr;
-    auto const bounds =
-        bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(indexes->services[spawns[0].index].spawnId);
-    for (auto it = bounds.first; it != bounds.second; ++it)
-        if (it->second && it->second->IsInWorld())
-            return it->second;
+    std::vector<Creature*> creatures;
+    bot->GetMap()->GetCreaturesBySpawnId(indexes->services[spawns[0].index].spawnId, creatures);
+    for (Creature* creature : creatures)
+        if (creature && creature->IsInWorld())
+            return creature;
     return nullptr;
 }
 

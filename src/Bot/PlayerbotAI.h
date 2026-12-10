@@ -321,7 +321,10 @@ public:
     void AddPacket(WorldPacket const& packet);
 
 private:
-    std::map<uint16, std::string> handlers;
+    std::map<uint16, std::string> handlers;  // filled by the constructor, read only afterwards
+    // AddPacket pushes on the sender's thread (any map's or chunk's, the world thread), Handle drains on the bot's
+    // own update: queueLock (a leaf) guards queue, and no packet is handled while it is held
+    std::mutex queueLock;
     std::stack<WorldPacket> queue;
 };
 
@@ -865,6 +868,12 @@ protected:
     BotState currentState;
     ChatHelper chatHelper;
     std::list<ChatCommandHolder> chatCommands;
+    // Chat the bot hears (SMSG_MESSAGECHAT while Playerbots.RandomBotTalk) arrives on the sender's thread: the hook
+    // only queues it, and the bot's own update decides on it (HandleChatPacket) and sends the replies that are due.
+    // chatLock (a leaf, never held while a packet or a reply is handled) guards chatInbox and chatReplies
+    void HandleChatPacket(WorldPacket const& packet);
+    std::mutex chatLock;
+    std::vector<WorldPacket> chatInbox;
     std::list<ChatQueuedReply> chatReplies;
     PacketHandlingHelper botOutgoingPacketHandlers;
     PacketHandlingHelper masterIncomingPacketHandlers;

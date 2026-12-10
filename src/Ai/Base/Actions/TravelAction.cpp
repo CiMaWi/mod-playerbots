@@ -82,10 +82,10 @@ bool MoveToDarkPortalAction::Execute(Event /*event*/)
                     CreatureData const* creatureData = sRandomPlayerbotMgr.GetCreatureDataByEntry(16841);
                     if (quest && creatureData)
                     {
-                        auto creatureBounds =
-                            bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(creatureData->spawnId);
-                        if (creatureBounds.first != creatureBounds.second)
-                            bot->AddQuest(quest, creatureBounds.first->second);
+                        std::vector<Creature*> creatures;
+                        bot->GetMap()->GetCreaturesBySpawnId(creatureData->spawnId, creatures);
+                        if (!creatures.empty())
+                            bot->AddQuest(quest, creatures.front());
                     }
                 }
                 else
@@ -94,10 +94,10 @@ bool MoveToDarkPortalAction::Execute(Event /*event*/)
                     CreatureData const* creatureData = sRandomPlayerbotMgr.GetCreatureDataByEntry(19254);
                     if (quest && creatureData)
                     {
-                        auto creatureBounds =
-                            bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(creatureData->spawnId);
-                        if (creatureBounds.first != creatureBounds.second)
-                            bot->AddQuest(quest, creatureBounds.first->second);
+                        std::vector<Creature*> creatures;
+                        bot->GetMap()->GetCreaturesBySpawnId(creatureData->spawnId, creatures);
+                        if (!creatures.empty())
+                            bot->AddQuest(quest, creatures.front());
                     }
                 }
             }

@@ -270,6 +270,25 @@ Creature* NearestTameable(Player* bot, uint32 entry, bool familyRule = false)
 // spawn-group respawn mode keeps no creature for it). A wait that fits the budget is armed on the stop and writes the
 // row tame/wait (value its seconds; alternatives the respawn's seconds, the seconds waited before, wanted 1 for the
 // long budget). True while it waits
+// The spawn ids of each tameable template, from the static creature data and built once on first use: the respawn
+// times are asked per spawn under the map's lock (Map::GetCreatureRespawnTime), since a chunk task may write the
+// map's respawn table meanwhile
+std::vector<ObjectGuid::LowType> const& TameSpawnIds(uint32 entry)
+{
+    static std::unordered_map<uint32, std::vector<ObjectGuid::LowType>> const index = []
+    {
+        std::unordered_map<uint32, std::vector<ObjectGuid::LowType>> built;
+        for (auto const& [spawnId, data] : sObjectMgr->GetAllCreatureData())
+            if (CreatureTemplate const* beast = sObjectMgr->GetCreatureTemplate(data.id);
+                beast && beast->IsTameable(true))
+                built[data.id].push_back(spawnId);
+        return built;
+    }();
+    static std::vector<ObjectGuid::LowType> const none;
+    auto const found = index.find(entry);
+    return found == index.end() ? none : found->second;
+}
+
 bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
 {
     std::list<Creature*> beasts;
@@ -285,12 +304,13 @@ bool ArmTameWait(Player* bot, NewRpgInfo::ErrandStop& stop, uint32 now)
             UpkeepNeeds::TameSpawnStands(static_cast<uint8>(each->GetDefaultMovementType())))
             respawnS = UpkeepNeeds::TameFreeInS(respawnS, othersFight, each->GetRespawnTime(), gameNow);
     }
-    for (auto const& [spawnId, respawnAt] : bot->GetMap()->GetCreatureRespawnTimes())
+    for (ObjectGuid::LowType const spawnId : TameSpawnIds(stop.tameEntry))
     {
         CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
-        if (data && data->id == stop.tameEntry && data->mapid == bot->GetMapId() &&
-            UpkeepNeeds::TameSpawnStands(data->movementType) &&
-            bot->GetExactDist2d(data->posX, data->posY) <= UpkeepNeeds::TAME_SEARCH_YARDS)
+        if (!data || data->mapid != bot->GetMapId() || !UpkeepNeeds::TameSpawnStands(data->movementType) ||
+            bot->GetExactDist2d(data->posX, data->posY) > UpkeepNeeds::TAME_SEARCH_YARDS)
+            continue;
+        if (time_t const respawnAt = bot->GetMap()->GetCreatureRespawnTime(spawnId))
             respawnS = UpkeepNeeds::TameFreeInS(respawnS, false, respawnAt, gameNow);
     }
     if (respawnS == UpkeepNeeds::TAME_FREE_NONE)

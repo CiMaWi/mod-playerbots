@@ -42,6 +42,7 @@
 #include "PlayerbotTextMgr.h"
 #include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
+#include "ReachCounter.h"
 #include "PvpGearMgr.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
@@ -560,6 +561,7 @@ void PlayerbotHolder::DisablePlayerBot(ObjectGuid guid)
 
 void PlayerbotHolder::RemoveFromPlayerbotsMap(ObjectGuid guid)
 {
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots.erase(guid);
 }
 
@@ -585,6 +587,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     PlayerbotsMgr::instance().AddPlayerbotData(bot, true);
+    ReachCounter::BotSharedWrite(ReachCounter::BotSharedHolderBots);
     playerBots[bot->GetGUID()] = bot;
 
     // World thread, set once: the bot's own sight range on world maps (real players keep the map range)
@@ -1918,12 +1921,16 @@ void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
     errors.clear();
 }
 
+// The two maps are written only on the world thread while the maps wait (logins, and logouts through
+// PlayerbotWorldThreadProcessor), and read without a lock from any thread (GET_PLAYERBOT_AI, the packet hooks)
 void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 {
     if (!player)
     {
         return;
     }
+
+    ReachCounter::BotSharedWrite(isBotAI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     // If the guid already exists in the map, remove it
 
     if (!isBotAI)
@@ -1953,6 +1960,7 @@ void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
 
 void PlayerbotsMgr::RemovePlayerBotData(ObjectGuid const& guid, bool is_AI)
 {
+    ReachCounter::BotSharedWrite(is_AI ? ReachCounter::BotSharedAiMap : ReachCounter::BotSharedMgrMap);
     if (is_AI)
     {
         std::unordered_map<ObjectGuid, PlayerbotAIBase*>::iterator itr = _playerbotsAIMap.find(guid);
