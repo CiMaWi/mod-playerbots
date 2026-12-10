@@ -324,6 +324,43 @@ SkillPath::Path const* KeptPath(PlayerbotAI* botAI)
     return goals ? goals->path.get() : nullptr;
 }
 
+std::uint32_t MaterialCopperEach(SkillPath::Path const* path, std::uint32_t item)
+{
+    if (SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, item) : nullptr)
+        return material->copperEach;
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+    return proto ? proto->SellPrice : 0;
+}
+
+void RememberMade(PlayerbotAI* botAI, Player* bot, std::uint32_t spell)
+{
+    std::shared_ptr<Recipes::RecipeIndex const> const index = CurrentRecipeIndex();
+    Recipes::Recipe const* recipe = index ? index->RecipeOf(spell) : nullptr;
+    if (!recipe || !recipe->product)
+        return;
+    SkillPath::Path const* path = KeptPath(botAI);
+    SkillPath::Craft const* craft = nullptr;
+    if (path)
+        for (SkillPath::Craft const& queued : path->queue)
+            if (queued.spell == spell && !queued.source)
+            {
+                craft = &queued;
+                break;
+            }
+    bool const forSale = craft && craft->forSale && craft->copperEach;
+    uint64 copperEach = forSale ? craft->copperEach : 0;
+    if (!forSale)
+    {
+        uint64 perCast = 0;
+        for (Recipes::ItemCount const& reagent : recipe->reagents)
+            perCast += uint64(reagent.count) * MaterialCopperEach(path, reagent.item);
+        uint32 const products = std::max<uint32>(recipe->productCount, 1);
+        copperEach = (perCast + products - 1) / products;
+    }
+    if (copperEach)
+        AuctionMemory::Made(bot->GetGUID().GetCounter(), recipe->product, copperEach, forSale);
+}
+
 std::shared_ptr<SkillPath::Path const> NeedsWithPath(Snapshot const& snapshot, UpkeepIndex const& upkeep,
                                                      UpkeepNeeds::NeedRates const& rates,
                                                      SkillPath::PathInputs const& inputs, PathData const& data,
