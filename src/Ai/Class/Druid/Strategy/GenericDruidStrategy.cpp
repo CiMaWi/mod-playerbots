@@ -6,16 +6,11 @@
 
 #include "GenericDruidStrategy.h"
 #include "AiFactory.h"
-#include "DruidAiObjectContext.h"
 #include "FeralDruidStrategy.h"
 #include "Playerbots.h"
 
-bool druid::PlaysFromTable(PlayerbotAI* botAI)
-{
-    Player* bot = botAI->GetBot();
-    int const tab = AiFactory::GetPlayerSpecTab(bot);
-    return tab == DRUID_TAB_BALANCE || tab == DRUID_TAB_RESTORATION || druid::PlaysCat(bot);
-}
+// Every tab plays from its table since the bear's (CFK12 part d); the old lists go at the closing
+bool druid::PlaysFromTable([[maybe_unused]] PlayerbotAI* botAI) { return true; }
 
 class GenericDruidStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -65,24 +60,10 @@ void GenericDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(
         new TriggerNode("almost full health", { NextAction("barkskin", 40.0f) }));
 
-    Player* bot = botAI->GetBot();
-    int tab = AiFactory::GetPlayerSpecTab(bot);
-
-    if (tab == DRUID_TAB_FERAL)
-    {
-        if (!bot->HasAura(16931) /*thick hide — bear spec*/)
-        {
-            triggers.push_back(new TriggerNode("predator's swiftness and combat party member dead",
-                                               { NextAction("rebirth", 29.0f) }));
-            triggers.push_back(new TriggerNode("combat party member dead",
-                                               { NextAction("rebirth", 28.5f) }));
-        }
-    }
-    else
-    {
+    // the Balance and Restoration lists' (the cat table holds its own rebirth row, the bear table none)
+    if (AiFactory::GetPlayerSpecTab(botAI->GetBot()) != DRUID_TAB_FERAL)
         triggers.push_back(new TriggerNode("combat party member dead",
                                            { NextAction("rebirth", 29.0f) }));
-    }
 
     triggers.push_back(new TriggerNode("being attacked",
                                        { NextAction("nature's grasp", 39.0f) }));
@@ -118,11 +99,6 @@ void DruidBoostStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode("new pet", { NextAction("set pet stance", 60.0f),
                                                         NextAction("toggle pet spell", 60.0f) }));
     }
-
-    if (tab == DRUID_TAB_FERAL)
-    {
-        triggers.push_back(new TriggerNode("berserk", { NextAction("berserk", 27.5f) }));
-    }
 }
 
 void DruidCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -134,16 +110,6 @@ void DruidCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     int tab = AiFactory::GetPlayerSpecTab(bot);
 
     if (tab == DRUID_TAB_BALANCE || tab == DRUID_TAB_RESTORATION)
-    {
-        triggers.push_back(new TriggerNode(
-            "cyclone", { NextAction("cyclone on cc", 42.0f) }));
-        triggers.push_back(new TriggerNode(
-            "hibernate", { NextAction("hibernate on cc", 41.0f) }));
-        triggers.push_back(new TriggerNode(
-            "entangling roots", { NextAction("entangling roots on cc", 40.0f) }));
-    }
-    // the bear's (the cat plays from its table)
-    if (tab == DRUID_TAB_FERAL)
     {
         triggers.push_back(new TriggerNode(
             "cyclone", { NextAction("cyclone on cc", 42.0f) }));

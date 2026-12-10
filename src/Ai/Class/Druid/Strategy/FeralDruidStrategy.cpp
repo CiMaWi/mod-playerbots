@@ -91,12 +91,7 @@ void FeralDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
                                        { NextAction("dash", 92.0f) }));
 }
 
-void FeralChargeDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
+void FeralChargeDruidStrategy::InitTriggers([[maybe_unused]] std::vector<TriggerNode*>& triggers)
 {
-    // the bear's (the cat plays from its table)
-    if (druid::PlaysFromTable(botAI))
-        return;
-
-    triggers.push_back(new TriggerNode(
-        "enemy out of melee", { NextAction("feral charge - bear", 18.0f) }));
+    // the cat and bear tables hold the rows (option "feral charge"); the name stays until the closing
 }

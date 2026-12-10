@@ -5,11 +5,11 @@
  */
 
 #include "DruidAiObjectContext.h"
-#include "BearDruidStrategy.h"
 #include "CatDruidStrategy.h"
 #include "DruidActions.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
+#include "DruidBearTable.h"
 #include "DruidCatTable.h"
 #include "DruidCatActions.h"
 #include "DruidPullStrategy.h"
@@ -79,7 +79,7 @@ public:
     }
 
 private:
-    static Strategy* bear(PlayerbotAI* botAI) { return new BearDruidStrategy(botAI); }
+    static Strategy* bear(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::BearTable.View()); }
     static Strategy* cat(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::CatTable.View()); }
     static Strategy* balance(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::BalanceTable.View()); }
     static Strategy* resto(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::RestoTable.View()); }
@@ -242,6 +242,7 @@ public:
         creators["maul"] = &DruidAiObjectContextInternal::maul;
         creators["bash"] = &DruidAiObjectContextInternal::bash;
         creators["growl"] = &DruidAiObjectContextInternal::growl;
+        creators["taunt spell"] = &DruidAiObjectContextInternal::growl;
         creators["challenging roar"] = &DruidAiObjectContextInternal::challenging_roar;
         creators["demoralizing roar"] = &DruidAiObjectContextInternal::demoralizing_roar;
         creators["hibernate"] = &DruidAiObjectContextInternal::hibernate;

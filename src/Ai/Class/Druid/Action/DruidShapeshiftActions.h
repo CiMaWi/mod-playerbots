@@ -25,6 +25,7 @@ public:
 
     bool isUseful() override;
     bool isPossible() override;
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastDireBearFormAction : public CastBuffSpellAction
@@ -32,6 +33,7 @@ class CastDireBearFormAction : public CastBuffSpellAction
 public:
     CastDireBearFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "dire bear form") {}
 
+    std::vector<NextAction> getPrerequisites() override;
     std::vector<NextAction> getAlternatives() override;
 };
 
