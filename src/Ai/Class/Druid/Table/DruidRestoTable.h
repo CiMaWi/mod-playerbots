@@ -29,9 +29,11 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Form("tree form").Instead("tree form").When(spec::Trigger("party member low health")),
     spec::Form("tree form").Instead("tree form").When(spec::Trigger("party member medium health")),
     spec::Form("tree form").Instead("tree form").When(spec::Trigger("no healer dps strategy")),
-    // Heal: Nature's Swiftness at critical health, the Healing Touch it makes instant right under it
+    // Heal: Nature's Swiftness at critical health, the Healing Touch it makes instant right under it; that one on any
+    // tier, as the old link: the patient often recovers during the global cooldown, and a critical tier then lets a
+    // lower heal spend the instant cast
     spec::Heal("nature's swiftness", HealthTier::Critical),
-    spec::Heal("healing touch on party", HealthTier::Critical).When(spec::Trigger("nature's swiftness active")),
+    spec::Heal("healing touch on party", HealthTier::AlmostFull).When(spec::Trigger("nature's swiftness active")),
     // critical: Swiftmend, Wild Growth, Nourish, Regrowth; Tranquility for the group (option "tranquility"); then
     // Healing Touch
     spec::Heal("swiftmend on party", HealthTier::Critical), spec::Heal("wild growth on party", HealthTier::Critical),
