@@ -29,7 +29,7 @@
 // expected to bring: Yield::otherCopper, WA7a) weighed by its need for copper, plus the chance of a skill point at a
 // minute of play, against the minutes it takes at the minute cost of its place (MaterialRules.h MinuteCost). Std only:
 // include it in .cpp files and the planner, never in a central header. The circuit's order is the questing circuit's
-// (QuestCircuit.h OrderStops, reached through MaterialRules.h and GoalModel.h).
+// (QuestPlanTypes.h OrderStops, reached through MaterialRules.h and GoalModel.h).
 // A stop is a node or a creature's spawn point (WR20b, DECISIONS WR.24): a kill is worth its loot, coins, hide and XP
 // against the walk, the fight (Materials::FightMinutes, the drop rows' estimate) and the loot at the place's cost. A
 // creature the bot may not fight (Materials::FightRefused: more than FIGHT_LEVELS_ABOVE levels above it, an elite near
