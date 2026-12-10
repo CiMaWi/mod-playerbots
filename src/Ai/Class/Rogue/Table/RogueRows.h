@@ -19,10 +19,10 @@ using spec::HealthTier;
 using spec::Subject;
 
 // Survive: Evasion and Feint at low health, Cloak of Shadows at critical health, Vanish on threat
-inline constexpr auto SurviveRows = spec::Rows(spec::Defensive("evasion", HealthTier::Low),
-                                               spec::Defensive("feint", HealthTier::Low),
-                                               spec::Defensive("cloak of shadows", HealthTier::Critical),
-                                               spec::Defensive("vanish", HealthTier::Low).Instead("medium threat"));
+inline constexpr auto SurviveRows =
+    spec::Rows(spec::Defensive("evasion", HealthTier::Low), spec::Defensive("feint", HealthTier::Low),
+               spec::Defensive("cloak of shadows", HealthTier::Critical),
+               spec::Defensive("vanish", HealthTier::Low).Instead("medium threat"));
 
 // Interrupt: Kick, Kidney Shot as its link on Kick's own condition, Kick on an enemy healer
 inline constexpr auto InterruptRows =
@@ -46,9 +46,10 @@ inline constexpr auto StealthMoveRows =
 inline constexpr auto SprintRow = spec::Rows(spec::MoveTool("sprint", spec::Purpose::Close));
 
 // Move, its last rows: the stealth set's openers by position, Garrote as Ambush's link
-inline constexpr auto PositionalOpenerRows = spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
-                                                        spec::Opener("garrote").When(spec::Trigger("behind target")),
-                                                        spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
+inline constexpr auto PositionalOpenerRows =
+    spec::Rows(spec::Opener("ambush").When(spec::Trigger("behind target")),
+               spec::Opener("garrote").When(spec::Trigger("behind target")),
+               spec::Opener("cheap shot").When(spec::Trigger("not behind target")));
 
 // Rotation, at its head: Sap on a crowd-control target (option "cc")
 inline constexpr auto SapRow = spec::Rows(spec::Control("sap").Instead("sap").Option("cc"));
