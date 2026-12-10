@@ -109,8 +109,10 @@ bool FollowWalkEnded(Player* bot, TravelLegs::FollowCrossing& follow, float yard
 void WakeFollowers(Player* bot, TravelLegs::Trip& trip);
 // The far rule of a follower (pathing PA170, FollowRules.h): true while the follow code's trip to its master's spot
 // moves the bot or it stands, false: the follow generator moves it (any trip of the follow code has ended).
-// formationYards: the formation's distance to the master
-bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards);
+// formationYards: the formation's distance to the master. walkTo: set when the bot walks to a hold's point (rule (a):
+// the floor round a master off the floor, or a wait's point), which the caller's MoveTo issues
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards,
+                   std::optional<Position>& walkTo);
 
 // The quest executor, called by the test orders (`route quest`): DoQuest for a quest in the bot's log, else false
 bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);

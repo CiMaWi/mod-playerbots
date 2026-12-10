@@ -30,6 +30,11 @@ bool FollowAction::Execute(Event /*event*/)
     {
         moved = Follow(AI_VALUE(Unit*, target));
     }
+    else if (master && master->IsInWorld() && master->GetMap() != bot->GetMap())
+    {
+        // A master on another map (PA170): a continent's by the far rule's trip, an instance's by one wait row
+        moved = Follow(master);
+    }
     else if (master && master->IsInWorld() && master->GetMap() == bot->GetMap() &&
              formation->GetFollowOffset(offsetYards, offsetAngle))
     {
@@ -145,6 +150,14 @@ bool FollowAction::isUseful()
         if (fTarget->GetGUID() == bot->GetGUID())
             return false;
     }
+
+    // A master on another map (PA170, the coordinator's rule): a continent's is reached by the far rule's trip; an
+    // instance's gets one wait row (FollowFarStep), then the action rests until the master is back. O(1)
+    Player* const master = botAI->GetMaster();
+    if (target.empty() && master && fTarget == master && master->IsInWorld() && bot->IsInWorld() &&
+        master->GetMap() != bot->GetMap())
+        return (!master->GetMap()->Instanceable() && !bot->GetMap()->Instanceable()) ||
+               botAI->GetTravel().FollowMemo().cause != FollowFar::WaitCause::Instance;
 
     float distance = 0.f;
     if (!target.empty())

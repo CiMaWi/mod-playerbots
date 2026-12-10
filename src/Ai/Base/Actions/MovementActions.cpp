@@ -1118,8 +1118,11 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
     if (!target)
         return false;
 
-    if (!bot->InBattleground() && ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
-                                                                           sPlayerbotAIConfig.FollowDistance))
+    // A master on another map is the far rule's alone (its x and y say nothing here)
+    bool const sameMap = target->GetMap() == bot->GetMap();
+    if (sameMap && !bot->InBattleground() &&
+        ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
+                                                           sPlayerbotAIConfig.FollowDistance))
     {
         // botAI->TellError("No need to follow");
         return false;
@@ -1144,8 +1147,12 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
     // The far rule (pathing PA170, PA.53): with no near way the follow code's trip carries the bot to its master's
     // spot (a taxi master's: its flight's end), planned at once; the follow generator walks only a way it finds
-    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance))
-        return true;
+    std::optional<Position> walkTo;
+    if (NewRpgInternal::FollowFarStep(botAI, bot, target, distance, walkTo))
+        return !walkTo ||
+               MoveTo(bot->GetMapId(), walkTo->GetPositionX(), walkTo->GetPositionY(), walkTo->GetPositionZ());
+    if (!sameMap)
+        return false;
 
     if (ServerFacade::instance().IsDistanceLessOrEqualThan(ServerFacade::instance().GetDistance2d(bot, target),
                                                            sPlayerbotAIConfig.FollowDistance))

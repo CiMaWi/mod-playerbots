@@ -13,13 +13,24 @@
 // walks the corner search's way. With no way within the follow search's bound, the follow code holds a trip to the
 // master's spot (a taxi master's: its flight's end), asked at once and dropped once a near way exists again; it is
 // asked again when the master's spot moved away from the trip's end. Pure and O(1): the near search and the trip are
-// the caller's (NewRpgInternal::FollowFarStep)
+// the caller's (NewRpgInternal::FollowFarStep).
+// Rule (a) (PA169 design §4, PA.53): the follower follows its master's floor, not its body. A master with no floor
+// place (a jump, a fall, a dive) is followed to the floor round it (a hold); a goal no trip reaches is waited for where
+// the master was lost (a wait: no timer, one row per episode). A master on another map: a continent's by a trip, an
+// instance's by a wait
 namespace FollowFar
 {
-constexpr float BOUND_YARDS = 200.0f;      // the follow search's straight bound (core SearchBound.h): beyond, no way
-constexpr float REASK_YARDS = 30.0f;       // the goal moved this far from the trip's end: the trip is asked again
-constexpr float APART_YARDS = 5.0f;        // a standing follower this far beyond its formation distance stopped short
-constexpr std::uint32_t SEARCH_MS = 2000;  // the near search's cadence while it decides the switch
+constexpr float BOUND_YARDS = 200.0f;        // the follow search's straight bound (core SearchBound.h): beyond, no way
+constexpr float REASK_YARDS = 30.0f;         // the goal moved this far from the trip's end: the trip is asked again
+constexpr float APART_YARDS = 5.0f;          // a standing follower this far beyond its formation distance stopped short
+constexpr std::uint32_t SEARCH_MS = 2000;    // the near search's cadence while it decides the switch
+constexpr float LEAVE_YARDS = 30.0f;         // a wait ends when the master's spot or the bot (a summon) moved this far
+constexpr float REGION_YARDS = 30.0f;        // the floor round a master off the floor: the annulus's outer bound
+constexpr float REGION_BAND_YARDS = 100.0f;  // and its height band, open both ways (the height price picks)
+constexpr float RESEARCH_YARDS = 5.0f;       // a floor hold ends (and is searched again) once the master moved this far
+constexpr std::uint32_t FLOOR_MS = 1000;     // the master's floor test's cadence (the last floor point's sampling)
+constexpr std::uint32_t POSE_MS = 1000;      // a player master's stop search's cadence (rule (b) step 1)
+constexpr float ELSEWHERE_YARDS = 100000.0f;  // a goal on another map: beyond every bound
 
 enum class Act : std::uint8_t
 {
@@ -28,8 +39,52 @@ enum class Act : std::uint8_t
     Begin,   // a trip to the goal is asked
     Step,    // the held trip steps
     Reask,   // the held trip ends and a trip to the new goal is asked
-    Stand    // nothing moves the bot: a taxi master lands nearby, or the record of failed attempts refuses the goal
+    Stand,   // nothing moves the bot: a taxi master lands nearby
+    Wait     // the bot waits where it lost its master (rule (a) step 4): no trip reaches the goal, or the record of
+             // failed attempts refuses it
 };
+
+// Why a follower waits (its row's reason). None: no wait (a floor hold round a master off the floor)
+enum class WaitCause : std::uint8_t
+{
+    None,
+    OffFloor,  // the master has no floor place and no trip reaches it
+    Apart,     // the master stands on a floor no way joins to the bot's and no trip reaches it
+    NoRoute,   // no trip reaches the master, or the record of failed attempts refuses its spot
+    Instance   // the master is inside an instance, a battleground or an arena: no trip is asked
+};
+
+constexpr char const* CauseWord(WaitCause cause)
+{
+    switch (cause)
+    {
+        case WaitCause::OffFloor:
+            return "off_floor";
+        case WaitCause::Apart:
+            return "apart";
+        case WaitCause::NoRoute:
+            return "no_route";
+        case WaitCause::Instance:
+            return "instance";
+        default:
+            return "none";
+    }
+}
+
+constexpr WaitCause CauseOf(bool masterOff, bool apart)
+{
+    return masterOff ? WaitCause::OffFloor : (apart ? WaitCause::Apart : WaitCause::NoRoute);
+}
+
+// Whether a hold ends: a floor hold (None) or an off-floor wait once the master stands on a floor again; a floor hold
+// once the master moved RESEARCH_YARDS (its floor is searched again), a wait once it moved LEAVE_YARDS; either once a
+// way joins them again (the master walked back) or the bot was moved off (a summon). No timer
+constexpr bool HoldEnds(WaitCause cause, bool masterOff, float masterMoved, float botMoved, bool joined)
+{
+    bool const floorBack = (cause == WaitCause::None || cause == WaitCause::OffFloor) && !masterOff;
+    float const reach = cause == WaitCause::None ? RESEARCH_YARDS : LEAVE_YARDS;
+    return floorBack || joined || masterMoved > reach || botMoved > LEAVE_YARDS;
+}
 
 struct View
 {
@@ -56,7 +111,7 @@ constexpr Act Decide(View const& v)
     if (v.flight)
         return v.refused || v.straight <= REASK_YARDS ? Act::Stand : Act::Begin;
     if (v.straight >= BOUND_YARDS)
-        return v.refused ? Act::Stand : Act::Begin;
+        return v.refused ? Act::Wait : Act::Begin;
     if (v.refused)
         return Act::Near;
     return v.standing && v.searchDue ? Act::Search : Act::Near;
@@ -65,10 +120,29 @@ constexpr Act Decide(View const& v)
 // The near search's answer: a way hands the bot to the generator (a held trip is dropped), none asks or keeps the trip
 constexpr Act AfterSearch(bool held, bool way) { return way ? Act::Near : (held ? Act::Step : Act::Begin); }
 
+// A spot on a map (set: one was seen)
+struct Spot
+{
+    std::uint32_t map = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    bool set = false;
+};
+
 // The follow code's memory per bot (BotTravel::FollowMemo)
 struct Memo
 {
     std::uint32_t searchMs = 0;  // the last near search (SEARCH_MS)
+    std::uint32_t floorMs = 0;   // the last floor test of the master (FLOOR_MS)
+    bool masterOff = false;      // at that test the master had no floor place
+    Spot lastFloor;         // the master's last spot with a floor place: the take-off of a jump, the edge of a fall
+    Spot holdAt;            // a hold's point: the floor round a master off the floor, or where the bot waits
+    Spot anchor;            // the master's spot when the hold began
+    float holdFrom = 0.0f;  // the bot's yards to holdAt when the hold began (its walk there is no summon)
+    WaitCause cause = WaitCause::None;  // the wait's cause (None and holdAt set: a floor hold); its row is written once
+    std::uint32_t poseMs = 0;  // a player master's stop search (POSE_MS) and its answer (a stop record's index;
+    std::uint32_t poseStop = 0xFFFFFFFFu;  // TravelCrossing::NO_STOP: none)
 };
 
 namespace Proof
@@ -112,7 +186,20 @@ constexpr View Refused(View v)
 }  // namespace Proof
 
 static_assert(Decide(Proof::Far()) == Act::Begin, "beyond the bound a trip is asked at once");
-static_assert(Decide(Proof::Refused(Proof::Far())) == Act::Stand, "a refused goal asks no trip");
+static_assert(Decide(Proof::Refused(Proof::Far())) == Act::Wait, "a refused goal asks no trip: the bot waits");
+static_assert(CauseOf(true, true) == WaitCause::OffFloor && CauseOf(false, true) == WaitCause::Apart &&
+                  CauseOf(false, false) == WaitCause::NoRoute,
+              "a wait's cause: the master off the floor first, then a floor no way joins");
+static_assert(!HoldEnds(WaitCause::OffFloor, true, 29.0f, 0.0f, false) &&
+                  HoldEnds(WaitCause::OffFloor, true, 31.0f, 0.0f, false) &&
+                  HoldEnds(WaitCause::OffFloor, false, 0.0f, 0.0f, false),
+              "an off-floor wait ends when the master moved far or stands on a floor again");
+static_assert(!HoldEnds(WaitCause::Apart, false, 10.0f, 10.0f, false) &&
+                  HoldEnds(WaitCause::Apart, false, 0.0f, 0.0f, true) &&
+                  HoldEnds(WaitCause::NoRoute, false, 0.0f, 31.0f, false),
+              "an apart wait ends when a way joins them again or the bot was moved off (a summon); no timer");
+static_assert(HoldEnds(WaitCause::None, true, 6.0f, 0.0f, false) && !HoldEnds(WaitCause::None, true, 4.0f, 0.0f, false),
+              "a floor hold is searched again once the master moved");
 static_assert(Decide(Proof::StandingApart(true)) == Act::Search && Decide(Proof::StandingApart(false)) == Act::Near,
               "the generator's no-way stop is searched once per cadence");
 static_assert(AfterSearch(false, false) == Act::Begin && AfterSearch(false, true) == Act::Near,

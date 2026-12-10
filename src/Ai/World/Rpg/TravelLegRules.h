@@ -152,6 +152,9 @@ constexpr float DOCK_REACH_YARDS = 1.0f;  // the bot stands on a row's dock poin
 // at the dock within FOLLOWER_DOCK_YARDS of one of the stop's boarding rows' dock points
 constexpr float FOLLOWER_NEAR_YARDS = 100.0f;
 constexpr float FOLLOWER_DOCK_YARDS = 4.0f;
+// A player master's reach of a stop (PA170 design §5): within this of one of its dock points it is read as boarding
+// there (step 1), or, off its vessel at another stop, as having stepped off there (step 2)
+constexpr float PLAYER_STOP_YARDS = 15.0f;
 constexpr float DECK_REACH_YARDS = 0.5f;    // and, aboard, on its deck point (by its own offset on the vessel)
 constexpr float PLACE_RADIUS_YARDS = 6.0f;  // the place aboard is drawn this near the exit's deck point
 constexpr float OFF_DECK_YARDS = TravelLifecycle::DECK_MESH_YARDS;  // a deck move ended further off the mesh: off_deck
@@ -1171,18 +1174,25 @@ inline bool NearStop(TravelCrossing::Stop const& stop, TravelRoute::Point const&
     return TravelRoute::Distance(at, TravelRoute::Point{stop.mapId, dock.x, dock.y, dock.z}) <= FOLLOWER_NEAR_YARDS;
 }
 
-// A point at a stop's dock (PA170): within FOLLOWER_DOCK_YARDS of one of its boarding rows' dock points
-inline bool AtStopDock(TravelCrossing::Stop const& stop, TravelRoute::Point const& at)
+// A point within `yards` of one of a stop's dock points of one direction's rows (PA170)
+inline bool NearStopRows(TravelCrossing::Stop const& stop, TravelRoute::Point const& at,
+                         TravelCrossing::Direction direction, float yards)
 {
     if (at.mapId != stop.mapId)
         return false;
-    for (TravelCrossing::Row const& row : stop.Rows(TravelCrossing::Direction::Board))
+    for (TravelCrossing::Row const& row : stop.Rows(direction))
     {
         TravelRoute::Point const dock{stop.mapId, row.dock.x, row.dock.y, row.dock.z};
-        if (TravelRoute::Distance(at, dock) <= FOLLOWER_DOCK_YARDS)
+        if (TravelRoute::Distance(at, dock) <= yards)
             return true;
     }
     return false;
+}
+
+// A point at a stop's dock (PA170): within FOLLOWER_DOCK_YARDS of one of its boarding rows' dock points
+inline bool AtStopDock(TravelCrossing::Stop const& stop, TravelRoute::Point const& at)
+{
+    return NearStopRows(stop, at, TravelCrossing::Direction::Board, FOLLOWER_DOCK_YARDS);
 }
 
 struct FollowView
@@ -1218,6 +1228,9 @@ struct FollowView
     // and its master crossing onto the same vessel at the stop it stands at: the bot stays aboard
     bool posed{false};
     bool hold{false};
+    // Rule (b) step 2 (PA170): an owed ride with no exit named, the stop the vessel stands at while its master, off
+    // it, stands at that stop's leaving docks (the stop it stepped off at); NO_STOP: none seen
+    std::uint32_t masterOffAt{TravelCrossing::NO_STOP};
 };
 
 struct FollowDecision
@@ -1299,6 +1312,8 @@ inline std::optional<FollowDecision> FollowOwed(FollowCrossing& follow, FollowVi
         owed = {};
         return std::nullopt;
     }
+    if (owed.to == TravelCrossing::NO_STOP && view.masterOffAt != TravelCrossing::NO_STOP)
+        owed.to = view.masterOffAt;
     if (view.nowMs - owed.sinceMs >= owed.boundMs)
     {
         notes.push_back({TransportEvent::FollowTimeout, owed.entry, (view.nowMs - owed.sinceMs) / 1000});

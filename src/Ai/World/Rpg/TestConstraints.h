@@ -120,6 +120,9 @@ constexpr Set NOMEET = Set{1} << 38;
 // the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
 // off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
 constexpr Set LEAVEHOLD = Set{1} << 39;
+// the bot's followers read none of its travel and its leader rule is off: it is followed as a player is (pathing PA170
+// design §8; bit 46: bits 40 to 45 are taken on the main line)
+constexpr Set ASPLAYER = Set{1} << 46;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -203,6 +206,9 @@ constexpr Row ROWS[] = {
     {"leavehold", Kind::Other, LEAVEHOLD,
      "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
      "goes on"},
+    {"asplayer", Kind::Other, ASPLAYER,
+     "follow rules (MasterBoardsAt, MasterLegOn, FillFollowers): followers read no travel of the bot and it waits for "
+     "none; it is followed as a player"},
 };
 
 constexpr Set BitsOf(Kind kind)

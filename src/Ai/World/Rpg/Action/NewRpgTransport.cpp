@@ -32,6 +32,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "StandRules.h"
 #include "StartingHistoryRules.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -43,6 +44,7 @@
 #include "TravelLifecycle.h"
 #include "TravelTransportGeometry.h"
 #include "WaypointMovementGenerator.h"
+#include "WorldLog.h"
 #include "WorldPacket.h"
 
 using namespace NewRpgInternal;
@@ -477,6 +479,10 @@ void FillCrossings(Player const& bot, TravelLegs::Trip const& trip, TravelLegs::
 // walks to the dock or waits there, before the one car it lets go: a few group members, same map, same map thread
 void FillFollowers(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation& seen)
 {
+    // A leader under the test row asplayer waits for no follower, as a player does not (PA170 design §8)
+    PlayerbotAI* const leaderAI = GET_PLAYERBOT_AI(bot);
+    if (leaderAI && (leaderAI->testConstraints & TestConstraints::ASPLAYER))
+        return;
     if (!seen.boardAt || trip.carLetGo || trip.passengerGuid ||
         (trip.boarding != TravelLegs::Boarding::Approach && trip.boarding != TravelLegs::Boarding::Wait))
         return;
@@ -1083,9 +1089,17 @@ bool OnOwnTransportLeg(PlayerbotAI* botAI)
 
 // The stop a bot master leaves the vessel both ride at: its transport leg's far stop record while that leg's vessel is
 // the one ridden (null for a master without one: a player, a bot off its transport leg). O(1)
-TravelRoute::Leg const* MasterLegOn(Player* master, Transport const& vessel)
+// The master's bot AI when its followers may read its travel (a bot master's leg, PA170 design case 3); null for a
+// player and for a bot under the test row asplayer, which its followers follow as a player (design §5, §8)
+PlayerbotAI* LegReadableAI(Player* master)
 {
     PlayerbotAI* const masterAI = master ? GET_PLAYERBOT_AI(master) : nullptr;
+    return masterAI && !(masterAI->testConstraints & TestConstraints::ASPLAYER) ? masterAI : nullptr;
+}
+
+TravelRoute::Leg const* MasterLegOn(Player* master, Transport const& vessel)
+{
+    PlayerbotAI* const masterAI = LegReadableAI(master);
     auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
     if (!travel || !AtTransportLeg(travel->trip))
         return nullptr;
@@ -1124,7 +1138,7 @@ struct MasterBoarding
 MasterBoarding MasterBoardsAt(Player* master)
 {
     MasterBoarding boarding;
-    PlayerbotAI* const masterAI = GET_PLAYERBOT_AI(master);
+    PlayerbotAI* const masterAI = LegReadableAI(master);
     auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
     if (!travel || !TravelLegs::PacesFollowers(travel->trip) || travel->trip.passengerGuid)
         return boarding;
@@ -1148,11 +1162,60 @@ MasterBoarding MasterBoardsAt(Player* master)
 // A follower ashore whose bot master heads for its boarding stop (PA170, design case 3 rule 1): that stop, Board, posed
 // unless the vessel stands there and the master crosses (the vessel returned then); no work for a master on no such leg
 // or a follower beyond TravelLegs::FOLLOWER_NEAR_YARDS of the stop (it follows or travels)
+// A player master's stop (PA170 design §5, rule (b) step 1): a stop whose boarding dock points the master stands within
+// TravelLegs::PLAYER_STOP_YARDS of, searched once per FollowFar::POSE_MS per follower (the stop records: a few hundred
+// map tests). NO_STOP: none
+std::uint32_t PlayerMasterStop(Player* bot, Player* master)
+{
+    PlayerbotAI* const botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || master->GetTransport())
+        return TravelCrossing::NO_STOP;
+    FollowFar::Memo& memo = botAI->GetTravel().FollowMemo();
+    uint32 const now = getMSTime();
+    if (memo.poseMs && getMSTimeDiff(memo.poseMs, now) < FollowFar::POSE_MS)
+        return memo.poseStop;
+    memo.poseMs = std::max<uint32>(now, 1);
+    memo.poseStop = TravelCrossing::NO_STOP;
+    TravelRoute::Point const at{master->GetMapId(), master->GetPositionX(), master->GetPositionY(),
+                                master->GetPositionZ()};
+    TravelCrossing::Index const& crossings = TravelGraph::Instance().Crossings();
+    for (TravelCrossing::Stop const& stop : crossings.All())
+    {
+        if (TravelLegs::NearStopRows(stop, at, TravelCrossing::Direction::Board, TravelLegs::PLAYER_STOP_YARDS))
+        {
+            memo.poseStop = crossings.IndexOf(stop);
+            break;
+        }
+    }
+    return memo.poseStop;
+}
+
+// A follower of a player master (or one under asplayer) at a stop (rule (b) step 1): the master's intent is read only
+// from where it stands. Standing at a stop's dock, the follower near that stop takes its own boarding row there and
+// waits at its dock point (posed), boarding nothing; it crosses when the master steps aboard (FollowVessel's vessel
+// branch), and follows again once the master leaves the stop's reach. No timetable is guessed
+void PlayerMasterPose(Player* bot, Player* master, TravelLegs::FollowView& view)
+{
+    std::uint32_t const index = PlayerMasterStop(bot, master);
+    TravelCrossing::Stop const* const record = TravelGraph::Instance().Crossings().At(index);
+    TravelRoute::Point const at{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
+    if (!record || !TravelLegs::NearStop(*record, at))
+        return;
+    view.stop = record;
+    view.stopIndex = index;
+    view.direction = TravelCrossing::Direction::Board;
+    view.posed = true;
+}
+
 Transport* MasterBoardingView(Player* bot, Player* master, TravelLegs::FollowView& view)
 {
     MasterBoarding const boarding = MasterBoardsAt(master);
     if (!boarding.leg)
+    {
+        if (!LegReadableAI(master))
+            PlayerMasterPose(bot, master, view);
         return nullptr;
+    }
     TravelCrossing::Stop const* const record = TravelGraph::Instance().Crossings().At(boarding.leg->crossFrom);
     TravelRoute::Point const at{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
     if (!record || !TravelLegs::NearStop(*record, at))
@@ -1225,6 +1288,14 @@ Transport* FollowVessel(Player* bot, Player* master, TravelLegs::FollowCrossing 
     view.stop = StopStoodAt(*vessel);
     if (view.stop)
         view.stopIndex = crossings.IndexOf(*view.stop);
+    // An owed ride with no exit named (a player master): the stop the vessel stands at while the master, off it, stands
+    // at that stop's leaving docks is where the master stepped off (rule (b) step 2), the follower's exit
+    if (follow.owed.vessel && follow.owed.to == TravelCrossing::NO_STOP && !view.masterAboard && view.stop &&
+        view.stopIndex != follow.owed.from &&
+        TravelLegs::NearStopRows(
+            *view.stop, {master->GetMapId(), master->GetPositionX(), master->GetPositionY(), master->GetPositionZ()},
+            TravelCrossing::Direction::Leave, TravelLegs::PLAYER_STOP_YARDS))
+        view.masterOffAt = view.stopIndex;
     TravelRoute::Leg const* const masterLeg =
         view.masterAboard && !view.aboard ? MasterLegOn(master, *vessel) : nullptr;
     if (masterLeg)
@@ -1377,7 +1448,7 @@ std::optional<uint32> FollowAboardPaceMs(PlayerbotAI* botAI, Player* bot, Travel
     Player* const master = FollowedMaster(botAI, bot);
     if (!master || OnOwnTransportLeg(botAI))
         return std::nullopt;
-    PlayerbotAI* const masterAI = GET_PLAYERBOT_AI(master);
+    PlayerbotAI* const masterAI = LegReadableAI(master);
     auto const* const travel = masterAI ? masterAI->GetTravel().Trip() : nullptr;
     std::optional<uint32> masterMs;
     if (travel && TravelLegs::PacesFollowers(travel->trip))
@@ -1518,18 +1589,105 @@ bool FollowNearWay(Player* bot, WorldPosition const& goal)
     bool const found = path.CalculatePath(goal.GetPositionX(), goal.GetPositionY(), goal.GetPositionZ());
     return found && !(path.GetPathType() & PATHFIND_NOPATH);
 }
+
+FollowFar::Spot SpotOf(WorldObject const* unit)
+{
+    return {unit->GetMapId(), unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ(), true};
+}
+
+// A unit's yards to a spot on the map; another map's spot lies beyond every bound
+float SpotYards(FollowFar::Spot const& spot, WorldObject const* unit)
+{
+    return spot.map == unit->GetMapId() ? unit->GetExactDist2d(spot.x, spot.y) : FollowFar::ELSEWHERE_YARDS;
+}
+
+G3D::Vector3 VectorOf(WorldObject const* unit)
+{
+    return G3D::Vector3(unit->GetPositionX(), unit->GetPositionY(), unit->GetPositionZ());
+}
+
+// Rule (a) step 1 (PA169 design §4): the floor round a master off the floor, by one region search from the bot: the
+// annulus from the formation's distance to REGION_YARDS on the map, an open height band and the height price, so the
+// floor nearest the master's height wins (under a diving master, the water's surface; beside one in the air over a
+// gorge, the edge). None when no point of it is reached
+std::optional<FollowFar::Spot> FloorNear(Player* bot, Unit* target, float formationYards)
+{
+    PathRegion region;
+    region.centre = VectorOf(target);
+    region.least = std::min(formationYards, FollowFar::REGION_YARDS);
+    region.greatest = FollowFar::REGION_YARDS;
+    region.below = FollowFar::REGION_BAND_YARDS;
+    region.above = FollowFar::REGION_BAND_YARDS;
+    region.heightPrice = StandRules::HEIGHT_PRICE;
+    PathGenerator path(bot);
+    path.SetCaller(Acore::CornerPath::Caller::Follow);
+    bool const found = path.CalculateRegionPath(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), region);
+    if (!found || (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_SHORT_OF_REGION)))
+        return std::nullopt;
+    G3D::Vector3 const& end = path.GetActualEndPosition();
+    return FollowFar::Spot{bot->GetMapId(), end.x, end.y, end.z, true};
+}
+
+void HoldBegins(Player* bot, Unit* target, FollowFar::Memo& memo, FollowFar::Spot const& at, FollowFar::WaitCause cause)
+{
+    memo.holdAt = at;
+    memo.anchor = SpotOf(target);
+    memo.holdFrom = SpotYards(at, bot);
+    memo.cause = cause;
+}
+
+// Rule (a) step 4: the wait. The bot walks to the master's last floor point if a near way reaches it, else it stays;
+// one decision row per episode (follow wait:<cause>, value the yards to the master).
+// Lane J's hook (PA130l, PA130m): once its near move exists, it is asked here with the last floor point among its
+// take-off candidates, so the follower drops or jumps after its master within lane J's limit per jump
+void WaitBegins(Player* bot, Unit* target, FollowFar::Memo& memo, FollowFar::WaitCause cause, float yards)
+{
+    FollowFar::Spot at = SpotOf(bot);
+    if (cause != FollowFar::WaitCause::Instance && memo.lastFloor.set && memo.lastFloor.map == bot->GetMapId() &&
+        FollowNearWay(bot, WorldPosition(memo.lastFloor.map, memo.lastFloor.x, memo.lastFloor.y, memo.lastFloor.z)))
+        at = memo.lastFloor;
+    HoldBegins(bot, target, memo, at, cause);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Follow, "wait", FollowFar::CauseWord(cause), yards);
+    LOG_DEBUG("playerbots", "[Route] follow_wait bot={} master={} cause={} yards={:.1f} at={:.1f},{:.1f},{:.1f}",
+              bot->GetGUID().GetCounter(), target->GetGUID().GetCounter(), FollowFar::CauseWord(cause), yards, at.x,
+              at.y, at.z);
+}
 }  // namespace
 
-bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards)
+bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formationYards, std::optional<Position>& walkTo)
 {
-    if (!target || !target->IsInWorld() || target->GetMap() != bot->GetMap())
+    if (!target || !target->IsInWorld())
         return false;
     BotTravel& travel = botAI->GetTravel();
     HeldTrip* const trip = travel.Trip();
     bool const held = trip && travel.TripHolder() == RpgStatus::FOLLOW_HOLDER;
     if (trip && !held)
         return false;  // a status's trip: its own follower steps it
-    bool const flight = target->HasUnitState(UNIT_STATE_IN_FLIGHT);
+    FollowFar::Memo& memo = travel.FollowMemo();
+    uint32 const now = getMSTime();
+    // A master on another map (PA170, the coordinator's rule): a continent's is reached by an ordinary trip; inside an
+    // instance, a battleground or an arena it gets none, and the bot stands with one wait row. Its position is read
+    // across map threads as upstream's follow values do (AggressiveTargetValue); a torn read only shifts a trip's goal
+    bool const elsewhere = target->GetMap() != bot->GetMap();
+    if (elsewhere)
+    {
+        Player* const player = target->ToPlayer();
+        if (player && player->IsBeingTeleported())
+            return held;
+        if (target->GetMap()->Instanceable() || bot->GetMap()->Instanceable())
+        {
+            if (held)
+                RpgStatus::TripEnded(
+                    botAI, StatusEnd::Outcome::Interrupted,
+                    {.word = "abort", .source = "abort:instance", .text = "the master is in an instance"});
+            if (memo.cause != FollowFar::WaitCause::Instance)
+                WaitBegins(bot, target, memo, FollowFar::WaitCause::Instance, 0.0f);
+            return true;
+        }
+    }
+    if (memo.cause == FollowFar::WaitCause::Instance)
+        memo = FollowFar::Memo{};
+    bool const flight = !elsewhere && target->HasUnitState(UNIT_STATE_IN_FLIGHT);
     std::optional<WorldPosition> const goal = FollowGoal(target, flight);
     if (!goal)
         return flight;  // a flight whose end is not read: the bot stands
@@ -1538,12 +1696,43 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
     // ride)
     if (!botAI->CanMove())
         return held;
-    float const straight = bot->GetExactDist2d(goal->GetPositionX(), goal->GetPositionY());
+    float const straight =
+        elsewhere ? FollowFar::ELSEWHERE_YARDS : bot->GetExactDist2d(goal->GetPositionX(), goal->GetPositionY());
     if (!held && straight < FollowFar::BOUND_YARDS &&
         (target->GetTransport() || bot->GetTransport() || FollowAboardDue(botAI, bot, travel.FollowState())))
         return false;
-    uint32 const now = getMSTime();
-    FollowFar::Memo& memo = travel.FollowMemo();
+    // Rule (a): the master's floor test at FLOOR_MS (a master aboard or flying is not off the floor); its last floor
+    // point is where a wait walks to
+    if (!elsewhere && !flight && getMSTimeDiff(memo.floorMs, now) >= FollowFar::FLOOR_MS)
+    {
+        memo.floorMs = now;
+        G3D::Vector3 const at = VectorOf(target);
+        memo.masterOff =
+            !target->GetTransport() && PathGenerator::SamePiece(bot, at, at) == PathGenerator::Piece::UNKNOWN;
+        if (!memo.masterOff && !target->GetTransport())
+            memo.lastFloor = SpotOf(target);
+    }
+    // A hold (a floor round a master off the floor, or a wait) lasts until HoldEnds; the bot walks to its point
+    if (memo.holdAt.set && !held)
+    {
+        bool joined = false;
+        if (!elsewhere && memo.cause != FollowFar::WaitCause::None &&
+            getMSTimeDiff(memo.searchMs, now) >= FollowFar::SEARCH_MS)
+        {
+            memo.searchMs = now;
+            joined = !memo.masterOff &&
+                     PathGenerator::SamePiece(bot, VectorOf(bot), VectorOf(target)) == PathGenerator::Piece::SAME;
+        }
+        if (!FollowFar::HoldEnds(memo.cause, memo.masterOff, SpotYards(memo.anchor, target),
+                                 SpotYards(memo.holdAt, bot) - memo.holdFrom, joined))
+        {
+            if (SpotYards(memo.holdAt, bot) > 2.0f && bot->movespline->Finalized())
+                walkTo = Position(memo.holdAt.x, memo.holdAt.y, memo.holdAt.z);
+            return true;
+        }
+        memo.holdAt = FollowFar::Spot{};
+        memo.cause = FollowFar::WaitCause::None;
+    }
     FollowFar::View view;
     view.held = held;
     view.onFoot = held && !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *trip) &&
@@ -1553,17 +1742,37 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
                         travel.Failures(),
                         {goal->GetMapId(), goal->GetPositionX(), goal->GetPositionY(), goal->GetPositionZ()}, now)
                         .empty();
-    view.standing = !held && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
-                    bot->movespline->Finalized() &&
-                    bot->GetExactDist2d(target) > formationYards + FollowFar::APART_YARDS;
+    view.standing =
+        !held && !elsewhere && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE &&
+        bot->movespline->Finalized() && bot->GetExactDist2d(target) > formationYards + FollowFar::APART_YARDS;
     view.searchDue = getMSTimeDiff(memo.searchMs, now) >= FollowFar::SEARCH_MS;
     view.straight = straight;
-    view.moved = held ? trip->dest.GetExactDist2d(goal->GetPositionX(), goal->GetPositionY()) : 0.0f;
+    view.moved = !held ? 0.0f
+                 : trip->dest.GetMapId() != goal->GetMapId()
+                     ? FollowFar::ELSEWHERE_YARDS
+                     : trip->dest.GetExactDist2d(goal->GetPositionX(), goal->GetPositionY());
+    // Rule (a) step 1: a master off the floor within the bound is followed to the floor round it (a hold), searched
+    // at the near search's cadence; with no such floor reached the trip to its spot is asked (step 3)
+    if (memo.masterOff && !held && !flight && !elsewhere && straight < FollowFar::BOUND_YARDS && view.searchDue)
+    {
+        memo.searchMs = now;
+        if (std::optional<FollowFar::Spot> const floor = FloorNear(bot, target, formationYards))
+        {
+            HoldBegins(bot, target, memo, *floor, FollowFar::WaitCause::None);
+            walkTo = Position(floor->x, floor->y, floor->z);
+            return true;
+        }
+        view.straight = FollowFar::BOUND_YARDS;  // no floor reached round it: Decide asks the trip
+    }
     FollowFar::Act act = FollowFar::Decide(view);
+    bool apart = false;
     if (act == FollowFar::Act::Search)
     {
         memo.searchMs = now;
-        act = FollowFar::AfterSearch(held, FollowNearWay(bot, *goal));
+        // A master on a floor no way joins (the pieces table, no search): the trip at once (rule (a), case 2)
+        apart = !memo.masterOff &&
+                PathGenerator::SamePiece(bot, VectorOf(bot), VectorOf(target)) == PathGenerator::Piece::APART;
+        act = FollowFar::AfterSearch(held, !apart && FollowNearWay(bot, *goal));
     }
     switch (act)
     {
@@ -1574,15 +1783,23 @@ bool FollowFarStep(PlayerbotAI* botAI, Player* bot, Unit* target, float formatio
             return false;
         case FollowFar::Act::Stand:
             return true;
+        case FollowFar::Act::Wait:
+            WaitBegins(bot, target, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
+            return true;
         case FollowFar::Act::Reask:
             RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Interrupted,
                                  {.word = "abort", .source = "abort:moved", .text = "the master moved away"});
             [[fallthrough]];
         case FollowFar::Act::Begin:
             if (!RpgStatus::BeginFollowTrip(botAI, *goal))
-                return false;
-            LOG_DEBUG("playerbots", "[Route] follow_trip bot={} master={} yards={:.1f} flight={}",
-                      bot->GetGUID().GetCounter(), target->GetGUID().GetCounter(), view.straight, flight ? 1 : 0);
+            {
+                // Rule (a) step 4: no trip reaches the master (a mesh island, a floor reached only by a drop)
+                WaitBegins(bot, target, memo, FollowFar::CauseOf(memo.masterOff, apart), straight);
+                return true;
+            }
+            LOG_DEBUG("playerbots", "[Route] follow_trip bot={} master={} yards={:.1f} flight={} map={}",
+                      bot->GetGUID().GetCounter(), target->GetGUID().GetCounter(), straight, flight ? 1 : 0,
+                      goal->GetMapId());
             [[fallthrough]];
         case FollowFar::Act::Step:
         case FollowFar::Act::Search:
