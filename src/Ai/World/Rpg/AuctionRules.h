@@ -34,7 +34,8 @@
 // made item (a recipe's product) its cheapest recipe's inputs at their own reference values over the yield, raised by
 // the typical crafter's mark-up; everything else (gathered, fished, dropped, or yielded by a disenchant, a prospect or
 // a mill: a yield is never priced from the item it came out of) the vendor price scaled by quality and item level;
-// never below the vendor sell price. Pure and std only: the server gathers the rows (AuctionReference.cpp) and builds
+// a good that a node, a skin or a yield gives and a recipe also makes the lower of the two (AH.41); never below the
+// vendor sell price. Pure and std only: the server gathers the rows (AuctionReference.cpp) and builds
 // the table once on a planner worker; tests/auction-rules-selftest.cpp checks this code over the dumped real data.
 // The shape of the rule for goods with no way of getting them (LevelMultiplier, the rarity multiplier, poor quality
 // at the sell price) is adapted from cmangos/playerbots ItemUsageValue.cpp (GetItemBaseValue,
@@ -151,6 +152,9 @@ constexpr std::uint8_t SOURCE_VENDOR = 1;
 constexpr std::uint8_t SOURCE_NODES = 2;
 constexpr std::uint8_t SOURCE_RECIPE = 4;
 constexpr std::uint8_t SOURCE_PROCESS = 8;
+constexpr std::uint8_t SOURCE_SKIN = 16;  // a drop row of the kind Skin: skinned, mined or picked from a corpse
+// A gathered good (AH.41): a node, a skin or a disenchant, prospect or mill yields it; a corpse drop does not count
+constexpr std::uint8_t SOURCE_GATHERED = SOURCE_NODES | SOURCE_SKIN | SOURCE_PROCESS;
 
 struct ItemReference
 {
@@ -164,7 +168,9 @@ struct Counts
 {
     std::array<std::uint32_t, static_cast<std::size_t>(Basis::Shaped) + 1> byBasis{};
     std::array<std::uint32_t, static_cast<std::size_t>(LeftOut::Count)> leftOut{};
-    std::uint32_t bound{0};  // a value whose recipe chain the bounds cut: a recipe below it not followed
+    std::uint32_t bound{0};            // a value whose recipe chain the bounds cut: a recipe below it not followed
+    std::uint32_t gatheredMade{0};     // gathered goods a recipe also prices (AH.41)
+    std::uint32_t gatheredAtShape{0};  // of them, valued by the shape as the lower of the two
 
     [[nodiscard]] std::uint32_t Of(Basis basis) const { return byBasis[static_cast<std::size_t>(basis)]; }
     [[nodiscard]] std::uint32_t LeftOutTotal() const
@@ -236,9 +242,13 @@ struct Pick
 inline std::uint8_t SourcesOf(Recipes::RecipeIndex const& index, std::uint32_t item)
 {
     Recipes::VendorRow const* vendor = index.Vendor(item);
-    return static_cast<std::uint8_t>(
-        (vendor && vendor->stocked ? SOURCE_VENDOR : 0) | (index.NodesOf(item).empty() ? 0 : SOURCE_NODES) |
-        (index.MadeBy(item).empty() ? 0 : SOURCE_RECIPE) | (index.YieldedBy(item).empty() ? 0 : SOURCE_PROCESS));
+    std::vector<std::size_t> const& drops = index.DropsOf(item);
+    bool const skin = std::any_of(drops.begin(), drops.end(), [&index](std::size_t at)
+                                  { return index.Drops()[at].kind == Recipes::DropKind::Skin; });
+    return static_cast<std::uint8_t>((vendor && vendor->stocked ? SOURCE_VENDOR : 0) |
+                                     (index.NodesOf(item).empty() ? 0 : SOURCE_NODES) |
+                                     (index.MadeBy(item).empty() ? 0 : SOURCE_RECIPE) |
+                                     (index.YieldedBy(item).empty() ? 0 : SOURCE_PROCESS) | (skin ? SOURCE_SKIN : 0));
 }
 
 // The vendor price of one unit; 0 when no vendor always stocks it for gold
@@ -306,11 +316,22 @@ inline ItemReference Reference(ItemInput const& item, Pick const& pick, std::uin
     return reference;
 }
 
-// The rule for one item given its made value (NO_RECIPE: none): the vendor cap, the shape when neither applies, the
-// floor
-inline Pick Decide(ItemInput const& item, double made)
+// A gathered good that a recipe also makes takes its shape where the shape has a value and lies under the made value
+inline bool ShapeUnder(ItemInput const& item, double made)
 {
-    Pick pick = Cap(item, made >= 0.0 ? Pick{made, Basis::Made, true} : Pick{});
+    double const shape = Shaped(item).copper;
+    return shape > 0.0 && shape < made;
+}
+
+// The rule for one item given its made value (NO_RECIPE: none) and whether it is gathered (SOURCE_GATHERED): the lower
+// of the shape and the made value for a gathered good (AH.41), the vendor cap, the shape when neither applies, the
+// floor
+inline Pick Decide(ItemInput const& item, double made, bool gathered = false)
+{
+    Pick pick = made >= 0.0 ? Pick{made, Basis::Made, true} : Pick{};
+    if (gathered && pick.sourced && ShapeUnder(item, made))
+        pick = Shaped(item);
+    pick = Cap(item, pick);
     if (!pick.sourced)
         pick = Shaped(item);
     return Clamp(item, pick);
@@ -417,6 +438,9 @@ struct Value
 {
     Pick pick;
     bool cut{false};
+    double made{NO_RECIPE};  // its cheapest recipe's value, NO_RECIPE: none prices it
+    bool gathered{false};    // a node, a skin or a yield gives it and a recipe prices it (AH.41)
+    bool atShape{false};     // and its shape was the lower of the two
 };
 
 // The values of a table's items: one query per item with its own memo of (item, depth), bounded like the cost rule's
@@ -495,7 +519,10 @@ private:
                         made = made < 0.0 ? each : std::min(made, each);
                     }
                 }
-            value.pick = Decide(item, made);
+            value.made = made;
+            value.gathered = made >= 0.0 && (SourcesOf(valuer._index, item.id) & SOURCE_GATHERED);
+            value.atShape = value.gathered && ShapeUnder(item, made);
+            value.pick = Decide(item, made, value.gathered);
             memo[key] = value;
             return value;
         }
@@ -547,6 +574,8 @@ inline Table Build(std::vector<ItemInput> inputs, Recipes::RecipeIndex const& in
             }
             if (value.cut)
                 ++table.counts.bound;
+            table.counts.gatheredMade += value.gathered ? 1 : 0;
+            table.counts.gatheredAtShape += value.atShape ? 1 : 0;
             ++table.counts.byBasis[static_cast<std::size_t>(reference.basis)];
             table.rows.push_back(reference);
         }

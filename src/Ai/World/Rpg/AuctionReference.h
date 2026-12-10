@@ -36,7 +36,8 @@ void Gather();
 // (the neutral row for every house when the shared house is on); the core's defaults (5/5, rates 1) before. Any thread
 AuctionRules::Fees HouseFees(std::uint8_t houseId);
 
-// The recipe index's worker, after its publication: builds and publishes the table from the gathered rows
+// A planner worker, once, after the recipe index is republished with its drop rows (or without them where they fail;
+// Planner::StartDropRows): builds and publishes the table from the gathered rows
 void OnRecipeIndexReady(std::shared_ptr<Recipes::RecipeIndex const> index);
 
 // The table, null until built; any thread

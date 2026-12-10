@@ -7,7 +7,8 @@
 // Standalone check of the reference value (src/Ai/World/Rpg/AuctionRules.h, auction house plan WA2a, AH14a): planted
 // cases on a hand index (a vendor-stocked reagent, a node ore and herb at the shape, a bar made from the ore with the
 // mark-up, a recipe of two, a drop valued by the shape, a poor item at its sell price, a bind-on-pickup item left out
-// and still an input, a recipe cycle that ends, a chain past the depth bound, the dump round trip); a seeded search
+// and still an input, a recipe cycle that ends, a chain past the depth bound, gathered goods a recipe also makes at the
+// lower of the two (AH.41), the dump round trip); a seeded search
 // over random item sets and recipe worlds for the invariants, each
 // with a negative control (a broken variant of the rule the invariant must catch in the same run); and the table of
 // the dumped real data (tests/fixtures/auction-reference-inputs.txt with tests/fixtures/recipe-index-dump.txt), printed
@@ -47,6 +48,8 @@
 #include "TraitRules.h"
 
 using namespace AuctionRules;
+using Recipes::DropKind;
+using Recipes::DropRow;
 using Recipes::ItemCount;
 using Recipes::NodeRow;
 using Recipes::Process;
@@ -118,7 +121,9 @@ enum class Fault
     FirstRowWins,     // invariant 4: the first row of an id in input order wins
     PerItemConstant,  // invariant 5: a value that depends on the item's place in the set
     InvertedLevel,    // invariant 6: the level multiplier inverted
-    GatheredTime      // invariant 7: a node good valued by its gathering minutes at an earning rate
+    GatheredTime,     // invariant 7: a node good valued by its gathering minutes at an earning rate
+    RecipeFirst,      // invariant 8: a gathered good a recipe makes at its recipe value (as built at 4c9ce385)
+    ShapeFirst        // invariant 8: a gathered good a recipe makes always at its shape
 };
 
 constexpr double TIME_COPPER_PER_MINUTE = 100.0;      // what a minute cost under the old rule (its second band)
@@ -140,10 +145,14 @@ double GatherMinutes(RecipeIndex const& index, std::uint32_t item)
     return best;
 }
 
-// One item's steps (Decide) with a fault: the made value (NO_RECIPE: none), the cap, the shape, the floor
-Pick DecideVariant(ItemInput const& item, double made, RecipeIndex const& index, Fault fault)
+// One item's steps (Decide) with a fault: the made value (NO_RECIPE: none), the lower of it and the shape for a
+// gathered good, the cap, the shape, the floor
+Pick DecideVariant(ItemInput const& item, double made, RecipeIndex const& index, Fault fault, bool gathered = false)
 {
     Pick pick = made >= 0.0 ? Pick{made, Basis::Made, true} : Pick{};
+    if (gathered && pick.sourced && fault != Fault::RecipeFirst &&
+        (fault == Fault::ShapeFirst || ShapeUnder(item, made)))
+        pick = Shaped(item);
     if (fault == Fault::GatheredTime && made < 0.0)
         if (double const minutes = GatherMinutes(index, item.id); minutes >= 0.0)
             pick = {minutes * TIME_COPPER_PER_MINUTE, Basis::Shaped, true};
@@ -222,7 +231,8 @@ struct VariantQuery
                                     (fault == Fault::NoMarkup ? 1.0 : 1.0 + MARKUP_TYPICAL);
                 made = made < 0.0 ? each : std::min(made, each);
             }
-        value.pick = DecideVariant(item, made, index, fault);
+        bool const gathered = made >= 0.0 && (SourcesOf(index, item.id) & SOURCE_GATHERED);
+        value.pick = DecideVariant(item, made, index, fault, gathered);
         memo[key] = value;
         return value;
     }
@@ -292,6 +302,12 @@ constexpr std::uint32_t CYCLE_B = 90002;
 constexpr std::uint32_t CHAIN = 91000;  // CHAIN + k is made from CHAIN + k - 1
 constexpr std::uint32_t CHAIN_LENGTH = Materials::MAX_DEPTH + 3;
 constexpr std::uint32_t ZONE = 12;
+constexpr std::uint32_t LIGHT_HIDE = 93001;   // skinned
+constexpr std::uint32_t MEDIUM_HIDE = 93002;  // skinned, and made from four light hides
+constexpr std::uint32_t SHARD = 93003;        // a disenchant's yield, and made from drops more cheaply
+constexpr std::uint32_t POTION = 93004;       // a corpse drop, and made from a herb
+constexpr std::uint32_t HIDE_CONVERSION = 4;
+constexpr std::uint32_t SHARD_DROPS = 10;
 
 RecipeIndex HandIndex()
 {
@@ -302,7 +318,20 @@ RecipeIndex HandIndex()
         MakeRecipe(Skill::Blacksmithing, 90013, PAIR, {{BAR, 1}}, 0, 2),
         MakeRecipe(Skill::Blacksmithing, 90014, MADE_BOP, {{BOP, 1}}, 0),
         MakeRecipe(Skill::Blacksmithing, 90015, GHOST, {{NO_TEMPLATE, 1}}, 0),
+        MakeRecipe(Skill::Leatherworking, 90016, MEDIUM_HIDE, {{LIGHT_HIDE, HIDE_CONVERSION}}, 0),
+        MakeRecipe(Skill::Enchanting, 90017, SHARD, {{DROP, SHARD_DROPS}}, 0),
+        MakeRecipe(Skill::Alchemy, 90018, POTION, {{HERB_NODE, 1}}, 0),
     };
+    Process disenchant;
+    disenchant.source = DROP;
+    disenchant.yields = {{SHARD, 1.0}};
+    std::vector<DropRow> drops(3);
+    drops[0].kind = DropKind::Skin;
+    drops[0].item = LIGHT_HIDE;
+    drops[1].kind = DropKind::Skin;
+    drops[1].item = MEDIUM_HIDE;
+    drops[2].kind = DropKind::Corpse;
+    drops[2].item = POTION;
     // The herbs' vendors are not in the index (it lists the vendors of recipe materials): the table's own cap decides
     std::vector<VendorRow> vendors = {{THREAD, 50, 5, 3, 0}};
     std::vector<NodeRow> nodes = {
@@ -310,18 +339,21 @@ RecipeIndex HandIndex()
         {ZONE, Id(Skill::Herbalism), 1, 1617, 30, 80.0f, HERB, 1.5},
         {ZONE, Id(Skill::Herbalism), 50, 1618, 30, 80.0f, HERB_NODE, 1.5},
     };
-    return RecipeIndex::FromRecords(std::move(recipes), {}, {}, {}, std::move(vendors), std::move(nodes));
+    return RecipeIndex::FromRecords(std::move(recipes), {}, {disenchant}, {}, std::move(vendors), std::move(nodes),
+                                    std::move(drops));
 }
 
 std::vector<ItemInput> HandInputs()
 {
     ItemInput bop = Item(BOP, 3, 60, 40000, 10000);
     bop.bonding = BIND_ON_PICKUP;
-    return {Item(ORE, 1, 10, 20, 5),         Item(BAR, 1, 10, 40, 10),      Item(THREAD, 1, 5, 50, 2, 5, true),
-            Item(HERB, 1, 5, 5, 1, 1, true), Item(HERB_NODE, 1, 10, 20, 1), Item(LINEN, 1, 5, 40, 10),
-            Item(DROP, 2, 30, 1000, 250),    Item(POOR, 0, 20, 28, 7),      bop,
-            Item(NOTHING, 1, 5, 0, 0),       Item(CYCLE_A, 1, 5, 0, 3),     Item(CYCLE_B, 1, 5, 0, 3),
-            Item(PAIR, 1, 15, 10, 2),        Item(MADE_BOP, 3, 60, 0, 100), Item(GHOST, 1, 5, 40, 10)};
+    return {Item(ORE, 1, 10, 20, 5),         Item(BAR, 1, 10, 40, 10),          Item(THREAD, 1, 5, 50, 2, 5, true),
+            Item(HERB, 1, 5, 5, 1, 1, true), Item(HERB_NODE, 1, 10, 20, 1),     Item(LINEN, 1, 5, 40, 10),
+            Item(DROP, 2, 30, 1000, 250),    Item(POOR, 0, 20, 28, 7),          bop,
+            Item(NOTHING, 1, 5, 0, 0),       Item(CYCLE_A, 1, 5, 0, 3),         Item(CYCLE_B, 1, 5, 0, 3),
+            Item(PAIR, 1, 15, 10, 2),        Item(MADE_BOP, 3, 60, 0, 100),     Item(GHOST, 1, 5, 40, 10),
+            Item(LIGHT_HIDE, 1, 10, 60, 15), Item(MEDIUM_HIDE, 1, 20, 100, 25), Item(SHARD, 3, 50, 0, 5000),
+            Item(POTION, 1, 5, 20, 5)};
 }
 
 ItemInput HandItem(std::uint32_t id)
@@ -399,8 +431,28 @@ void CheckHand()
               cycleB->basis == Basis::Made && cycleB->copper == Round(ShapeOf(CYCLE_A) * 1.4) &&
               table.counts.bound == 0,
           "a recipe cycle ends: each item of it made from the other at its shape, nothing cut");
-    Check(table.rows.size() + table.counts.LeftOutTotal() == HandInputs().size() && table.counts.Of(Basis::Made) == 5 &&
-              table.counts.Of(Basis::VendorCap) == 2 && table.counts.Of(Basis::Shaped) == 5 &&
+    // AH.41: a gathered good a recipe also makes takes the lower of its shape and its recipe value; a corpse drop is
+    // no gathered source
+    ItemReference const* medium = table.Find(MEDIUM_HIDE);
+    Check(medium && (medium->sources & SOURCE_SKIN) && medium->basis == Basis::Shaped &&
+              medium->copper == Round(ShapeOf(MEDIUM_HIDE)) &&
+              ShapeOf(MEDIUM_HIDE) < ShapeOf(LIGHT_HIDE) * HIDE_CONVERSION * 1.4,
+          "a skinned leather with a conversion from a cheaper leather takes its shape");
+    ItemReference const* shard = table.Find(SHARD);
+    double const shardMade = ShapeOf(DROP) * SHARD_DROPS * 1.4;
+    Check(shard && (shard->sources & SOURCE_PROCESS) && shard->basis == Basis::Made &&
+              shard->copper == Round(shardMade) && shardMade < ShapeOf(SHARD),
+          "a yielded shard whose recipe is cheaper takes the recipe");
+    ItemReference const* potion = table.Find(POTION);
+    double const potionMade = ShapeOf(HERB_NODE) * 1.4;
+    Check(potion && !(potion->sources & SOURCE_GATHERED) && potion->basis == Basis::Made &&
+              potion->copper == Round(potionMade) && ShapeOf(POTION) < potionMade,
+          "a potion with a corpse drop stays made above its shape");
+    Check(table.counts.gatheredMade == 2 && table.counts.gatheredAtShape == 1,
+          "the gathered goods a recipe also makes counted, one at its shape");
+
+    Check(table.rows.size() + table.counts.LeftOutTotal() == HandInputs().size() && table.counts.Of(Basis::Made) == 7 &&
+              table.counts.Of(Basis::VendorCap) == 2 && table.counts.Of(Basis::Shaped) == 7 &&
               table.counts.Of(Basis::Floor) == 1,
           "the counts add up to the items read");
 
@@ -453,11 +505,12 @@ struct World
     std::vector<Process> processes;
     std::vector<VendorRow> vendors;
     std::vector<NodeRow> nodes;
+    std::vector<DropRow> drops;
     std::vector<ItemInput> inputs;
 
     [[nodiscard]] RecipeIndex Index() const
     {
-        return RecipeIndex::FromRecords(recipes, {}, processes, {}, vendors, nodes);
+        return RecipeIndex::FromRecords(recipes, {}, processes, {}, vendors, nodes, drops);
     }
 };
 
@@ -497,6 +550,15 @@ World RandomWorld(std::mt19937& rng)
                 world.nodes.push_back({range(1, 3), Id(pick(50) ? Skill::Mining : Skill::Herbalism), range(0, 450),
                                        entry++, range(0, 50), static_cast<float>(real(10.0, 200.0)), id,
                                        pick(10) ? 0.0 : real(0.2, 3.0)});
+        if (id <= WORLD_ITEMS && pick(25))  // a skin (a gathered source) or a corpse drop (none)
+        {
+            DropRow drop;
+            drop.zone = range(1, 3);
+            drop.kind = pick(50) ? DropKind::Skin : DropKind::Corpse;
+            drop.entry = entry++;
+            drop.item = id;
+            world.drops.push_back(drop);
+        }
         world.inputs.push_back(input);
         if (pick(5))  // a second row of the same id with other prices: the order of the rows must not decide
         {
@@ -544,6 +606,16 @@ struct Tally
     int otherChanged{0};
     int shapeFalls{0};
     int notAbove{0};
+    int lowerOff{0};    // invariant 8; its controls: the recipe first
+    int shapeFirst{0};  // and the shape first
+};
+
+// Invariant 8's rows: gathered goods a recipe prices (held), those whose shape is the lower (shape), those off (off)
+struct LowerSeen
+{
+    int held{0};
+    int shape{0};
+    int off{0};
 };
 
 int BelowSell(Table const& table)
@@ -603,7 +675,28 @@ struct Expected
     double slack{0.0};
 };
 
-int OffInputs(Table const& table, RecipeIndex const& index, int* apart = nullptr)
+// 8. A good that a node, a skin (a drop row of kind Skin) or a yield gives, found here from the index's rows, and that
+// a recipe prices: the lower of its shape (where above 0) and its recipe value, then the cap and the floor; within the
+// rounding slack of the two either counts. Its rows go to lower when given, else to the count returned
+bool GatheredHere(RecipeIndex const& index, std::uint32_t id)
+{
+    if (!index.NodesOf(id).empty() || !index.YieldedBy(id).empty())
+        return true;
+    for (std::size_t const at : index.DropsOf(id))
+        if (index.Drops()[at].kind == DropKind::Skin)
+            return true;
+    return false;
+}
+
+double LowerOf(ItemInput const& item, double made, bool gathered, double slack, bool shapeSide)
+{
+    double const shape = Shaped(item).copper;
+    bool const atShape =
+        gathered && made >= 0.0 && shape > 0.0 && (std::abs(shape - made) <= slack ? shapeSide : shape < made);
+    return Decide(item, atShape ? NO_RECIPE : made).copper;
+}
+
+int OffInputs(Table const& table, RecipeIndex const& index, int* apart = nullptr, LowerSeen* lower = nullptr)
 {
     Valuer const rule(table.inputs, index);
     std::map<std::uint32_t, Expected> memo;
@@ -616,7 +709,7 @@ int OffInputs(Table const& table, RecipeIndex const& index, int* apart = nullptr
         if (!item)
             return {};
         Expected const recipe = made(id);
-        return {Decide(*item, recipe.copper).copper, recipe.slack};
+        return {LowerOf(*item, recipe.copper, GatheredHere(index, id), 0.0, false), recipe.slack};
     };
     made = [&](std::uint32_t id) -> Expected
     {
@@ -663,8 +756,20 @@ int OffInputs(Table const& table, RecipeIndex const& index, int* apart = nullptr
             continue;
         }
         Expected const recipe = made(row.id);
-        double const expected = Decide(*table.Input(row.id), recipe.copper).copper;
-        if (std::abs(static_cast<double>(row.copper) - expected) > recipe.slack + 0.5 + 1e-9 * expected)
+        ItemInput const& item = *table.Input(row.id);
+        bool const gathered = recipe.copper >= 0.0 && GatheredHere(index, row.id);
+        double const slack = recipe.slack + 0.5;
+        auto const off = [&](double expected)
+        { return std::abs(static_cast<double>(row.copper) - expected) > slack + 1e-9 * expected; };
+        bool const wrong = off(LowerOf(item, recipe.copper, gathered, slack, false)) &&
+                           off(LowerOf(item, recipe.copper, gathered, slack, true));
+        if (gathered && lower)
+        {
+            ++lower->held;
+            lower->shape += Shaped(item).copper > 0.0 && Shaped(item).copper < recipe.copper ? 1 : 0;
+            lower->off += wrong ? 1 : 0;
+        }
+        else if (wrong)
             ++n;
     }
     return n;
@@ -736,8 +841,9 @@ void Search()
     int madeRows = 0;
     int shapedRows = 0;
     int cutRows = 0;
-    int apart = 0;  // invariant 3: made items cut by the bounds
-    int held = 0;   // invariant 7: node goods its precondition holds for
+    int apart = 0;    // invariant 3: made items cut by the bounds
+    int held = 0;     // invariant 7: node goods its precondition holds for
+    LowerSeen lower;  // invariant 8
     for (std::uint32_t const seed : SEEDS)
     {
         std::mt19937 rng(seed);
@@ -757,9 +863,15 @@ void Search()
             control.belowSell += BelowSell(BuildVariant(world.inputs, index, Fault::NoClamp));
             rule.aboveVendor += AboveVendor(table);
             control.aboveVendor += AboveVendor(BuildVariant(world.inputs, index, Fault::NoCap));
-            rule.offInputs += OffInputs(table, index, &apart);
+            rule.offInputs += OffInputs(table, index, &apart, &lower);
             control.offInputs += OffInputs(BuildVariant(world.inputs, index, Fault::CastTime), index);
             control.offInputsMarkup += OffInputs(BuildVariant(world.inputs, index, Fault::NoMarkup), index);
+            LowerSeen recipeFirst;
+            OffInputs(BuildVariant(world.inputs, index, Fault::RecipeFirst), index, nullptr, &recipeFirst);
+            control.lowerOff += recipeFirst.off;
+            LowerSeen shapeFirst;
+            OffInputs(BuildVariant(world.inputs, index, Fault::ShapeFirst), index, nullptr, &shapeFirst);
+            control.shapeFirst += shapeFirst.off;
 
             // Shuffled item, recipe, process, vendor and node rows
             World shuffled = world;
@@ -768,6 +880,7 @@ void Search()
             Shuffle(shuffled.processes, rng);
             Shuffle(shuffled.vendors, rng);
             Shuffle(shuffled.nodes, rng);
+            Shuffle(shuffled.drops, rng);
             RecipeIndex const shuffledIndex = shuffled.Index();
             rule.orderDepends += SameTable(table, Build(shuffled.inputs, shuffledIndex)) ? 0 : 1;
             control.orderDepends += SameTable(BuildVariant(world.inputs, index, Fault::FirstRowWins),
@@ -799,7 +912,9 @@ void Search()
               << apart << " apart: cut), order " << rule.orderDepends << "/" << control.orderDepends << ", others "
               << rule.otherChanged << "/" << control.otherChanged << ", shape " << rule.shapeFalls << "/"
               << control.shapeFalls << ", above the sell price " << rule.notAbove << "/" << control.notAbove << " (of "
-              << held << " node goods)\n";
+              << held << " node goods), lower of shape and recipe " << lower.off << "/" << control.lowerOff
+              << " recipe first, " << control.shapeFirst << " shape first (of " << lower.held
+              << " gathered goods made, " << lower.shape << " with the shape under the recipe)\n";
     Check(rule.belowSell == 0, "1. never below the vendor sell price");
     Check(control.belowSell > 0, "1. control: without the clamp a value falls below the sell price (caught)");
     Check(rule.aboveVendor == 0, "2. a vendor-stocked item never above its vendor price");
@@ -815,6 +930,10 @@ void Search()
     Check(control.shapeFalls > 0, "6. control: an inverted level multiplier lowers it (caught)");
     Check(held > 0 && rule.notAbove == 0, "7. a node good whose shape lies above its sell price stays above it");
     Check(control.notAbove > 0, "7. control: its gathering minutes at an earning rate pull it to the floor (caught)");
+    Check(lower.shape > 0 && lower.held > lower.shape && lower.off == 0,
+          "8. a gathered good a recipe also makes: the lower of its shape and its recipe value");
+    Check(control.lowerOff > 0, "8. control: the recipe first, as built at 4c9ce385 (caught)");
+    Check(control.shapeFirst > 0, "8. control: the shape first, a gathered good always shaped (caught)");
 }
 
 // ---- WA2b: asking and paying (AuctionPricing.h) ----
@@ -3025,6 +3144,66 @@ void EconomyCases(Table const& table, RecipeIndex const& index)
               << " (exchange-essence): " << index.MadeBy(ITEM_GREATER_MAGIC_ESSENCE).size() << '\n';
 }
 
+// AH.41: the gathered goods a recipe also makes, with their shape, recipe value and pick, and the leather chain
+constexpr std::array<std::uint32_t, 5> LEATHER_CHAIN = {2318, 2319, 4234, 4304, 8170};  // Light to Rugged
+// The planner's probe (scratchpad/auction-house-2/ah14a/planner/probe.out): the goods valued by the shape
+constexpr std::array<std::uint32_t, 12> PROBE_AT_SHAPE = {2318,  2319,  4234,  4304,  8170,  21887,
+                                                          22449, 22573, 22574, 33568, 36934, 39690};
+constexpr std::uint32_t RUGGED_LEATHER = 8170;
+constexpr std::uint64_t RUGGED_LEATHER_PROBE = 3029;
+
+std::string SourceLetters(std::uint8_t sources)
+{
+    std::string letters;
+    letters += sources & SOURCE_NODES ? "n" : "";
+    letters += sources & SOURCE_SKIN ? "s" : "";
+    letters += sources & SOURCE_PROCESS ? "y" : "";
+    letters += sources & SOURCE_VENDOR ? "v" : "";
+    return letters;
+}
+
+void GatheredMade(Table const& table, RecipeIndex const& index)
+{
+    Valuer const valuer(table.inputs, index);
+    std::ostringstream rows;
+    std::vector<std::uint32_t> atShape;
+    auto line = [&](ItemReference const& row, Value const& value)
+    {
+        ItemInput const& item = *table.Input(row.id);
+        rows << "| " << item.id << " | " << item.name << " | " << SourceLetters(row.sources) << " | "
+             << Round(Shaped(item).copper) << " | " << (value.made >= 0.0 ? std::to_string(Round(value.made)) : "-")
+             << " | " << (value.atShape ? "shape" : "recipe") << " | " << BasisWord(row.basis) << " | " << row.copper
+             << " | " << Money(row.copper) << " |\n";
+    };
+    for (ItemReference const& row : table.rows)
+    {
+        Value const value = valuer.Of(row.id);
+        if (!value.gathered)
+            continue;
+        if (value.atShape)
+            atShape.push_back(row.id);
+        line(row, value);
+    }
+    std::cout << "\n<!-- gathered made -->\n# Gathered goods a recipe also makes (auction house AH14a, AH.41)\n\n";
+    std::cout << "- A node (n), a skin (s) or a disenchant, prospect or mill (y) gives it and a recipe prices it: the "
+                 "lower of its shape and its recipe value, then the vendor cap (v) and the floor. "
+              << table.counts.gatheredMade << " goods, " << table.counts.gatheredAtShape << " at the shape.\n\n";
+    std::cout << "| id | name | sources | shape | recipe | pick | basis | copper | g s c |\n";
+    std::cout << "|---|---|---|---|---|---|---|---|---|\n" << rows.str();
+    rows.str("");
+    for (std::uint32_t const id : LEATHER_CHAIN)
+        if (ItemReference const* row = table.Find(id))
+            line(*row, valuer.Of(id));
+    std::cout << "\nThe leather chain, Light to Rugged:\n\n| id | name | sources | shape | recipe | pick | basis | "
+                 "copper | g s c |\n|---|---|---|---|---|---|---|---|---|\n"
+              << rows.str() << "<!-- /gathered made -->\n";
+    std::vector<std::uint32_t> probe(PROBE_AT_SHAPE.begin(), PROBE_AT_SHAPE.end());
+    Check(atShape == probe && table.counts.gatheredAtShape == probe.size(),
+          "the real table: the probe's 12 gathered goods at their shape, no other");
+    ItemReference const* rugged = table.Find(RUGGED_LEATHER);
+    Check(rugged && rugged->copper == RUGGED_LEATHER_PROBE, "the real table: Rugged Leather at the probe's 3029 c");
+}
+
 // Every row as `id basis copper`, for a before/after comparison of the rule (asked with --rows)
 void RowsDump(Table const& table)
 {
@@ -3053,8 +3232,10 @@ void Tables(std::string const& root, bool rowsDump)
     Table const table = Build(inputs, index);
     double const ms = 1000.0 * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
     int realApart = 0;
-    Check(BelowSell(table) == 0 && AboveVendor(table) == 0 && OffInputs(table, index, &realApart) == 0,
-          "the real table: invariants 1-3 hold");
+    LowerSeen realLower;
+    Check(BelowSell(table) == 0 && AboveVendor(table) == 0 && OffInputs(table, index, &realApart, &realLower) == 0 &&
+              realLower.off == 0,
+          "the real table: invariants 1-3 and 8 hold");
     std::cout << "real table: invariant 3's made items apart (cut by the bounds): " << realApart << '\n';
     Check(table.Find(2589) && table.Find(2770) && table.Find(2840) && table.Find(2447), "the real table: the anchors");
     std::vector<SampleEntry> const sample = Sample(table, index);
@@ -3098,6 +3279,7 @@ void Tables(std::string const& root, bool rowsDump)
     std::cout << "<!-- /table -->\n";
     Decisions(table);
     NodeGoods(table, index);
+    GatheredMade(table, index);
     EconomyCases(table, index);
     if (rowsDump)
         RowsDump(table);
