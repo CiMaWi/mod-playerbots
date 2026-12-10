@@ -93,9 +93,9 @@ ItemFact Item(std::uint32_t id, std::string name, bool known = true)
     return fact;
 }
 
-Gather HandGather()
+Recipes::Gather HandGather()
 {
-    Gather g;
+    Recipes::Gather g;
     // 1000: an elixir taught by a trainer through a wrapper spell (1001), two reagents
     g.abilities.push_back(Ability(ALCHEMY, 1000, 90, 110, 130, ACQUIRE_ON_SKILL_VALUE));
     g.spells.push_back(Spell(1000, "Elixir of Testing", Effect::Make, 9001));
@@ -243,7 +243,7 @@ StartingHistory::ProfessionHistory MadeAt(RecipeIndex const& index, std::uint32_
 void CheckLocked(RecipeIndex const& open)
 {
     std::string const openDump = open.Dump("m", "c");
-    Gather same = HandGather();
+    Recipes::Gather same = HandGather();
     Check(!LeaveOutLocked(same, ContentLocks::LockSet{}).Any() &&
               RecipeIndex::Build(std::move(same)).Dump("m", "c") == openDump,
           "locks: the empty set changes nothing");
@@ -251,7 +251,7 @@ void CheckLocked(RecipeIndex const& open)
     ContentLocks::LockSet locks;
     locks.tier = 2;
     locks.spells = {28596, 1000, 1001, 3000};
-    Gather gather = HandGather();
+    Recipes::Gather gather = HandGather();
     LockedLeftOut const left = LeaveOutLocked(gather, locks);
     Check(left.abilities == 2 && left.spells == 3 && left.trainers == 3 && left.recipeItems == 1,
           "locks: 2 abilities, 3 spells, 3 trainer rows and 1 recipe item left out");
@@ -265,7 +265,7 @@ void CheckLocked(RecipeIndex const& open)
     StartingHistory::ProfessionHistory const at58 = MadeAt(index, 58);
     Check(at58.cap == 300 && at58.value <= 300, "locks: a bot made at 58 has skill 300 at most");
 
-    Gather removed = HandGather();
+    Recipes::Gather removed = HandGather();
     for (RecipeItemRow& row : removed.recipeItems)
         if (row.taught == 3000)
             row.vendors = 0;
