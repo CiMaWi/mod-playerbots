@@ -98,7 +98,9 @@ public:
         creators["arcane intellect on party"] = &MageTriggerFactoryInternal::arcane_intellect_on_party;
         creators["mage armor"] = &MageTriggerFactoryInternal::mage_armor;
         creators["molten armor"] = &MageTriggerFactoryInternal::molten_armor;
-        creators["counterspell"] = &MageTriggerFactoryInternal::counterspell;
+        creators["remove curse"] = &MageTriggerFactoryInternal::remove_curse;
+        creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
+        creators["counterspell"] =&MageTriggerFactoryInternal::counterspell;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
         creators["living bomb"] = &MageTriggerFactoryInternal::living_bomb;
@@ -135,6 +137,9 @@ private:
     static Trigger* arcane_intellect_on_party(PlayerbotAI* botAI) { return new ArcaneIntellectOnPartyTrigger(botAI); }
     static Trigger* mage_armor(PlayerbotAI* botAI) { return new MageArmorTrigger(botAI); }
     static Trigger* molten_armor(PlayerbotAI* botAI) { return new MoltenArmorTrigger(botAI); }
+    // the non-combat "cure" list's (Strategy/GenericMageNonCombatStrategy.cpp); the tables' Dispel rows own theirs
+    static Trigger* remove_curse(PlayerbotAI* botAI) { return new RemoveCurseTrigger(botAI); }
+    static Trigger* remove_curse_on_party(PlayerbotAI* botAI) { return new PartyMemberRemoveCurseTrigger(botAI); }
     static Trigger* counterspell(PlayerbotAI* botAI) { return new CounterspellInterruptSpellTrigger(botAI); }
     static Trigger* tactic_interrupt_counterspell(PlayerbotAI* botAI)
     {

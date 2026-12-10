@@ -129,6 +129,19 @@ public:
     PolymorphTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "polymorph") {}
 };
 
+class RemoveCurseTrigger : public NeedCureTrigger
+{
+public:
+    RemoveCurseTrigger(PlayerbotAI* botAI) : NeedCureTrigger(botAI, "remove curse", DISPEL_CURSE) {}
+};
+
+class PartyMemberRemoveCurseTrigger : public PartyMemberNeedCureTrigger
+{
+public:
+    PartyMemberRemoveCurseTrigger(PlayerbotAI* botAI)
+        : PartyMemberNeedCureTrigger(botAI, "remove curse", DISPEL_CURSE) {}
+};
+
 class CounterspellInterruptSpellTrigger : public InterruptSpellTrigger
 {
 public:
