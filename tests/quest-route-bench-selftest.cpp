@@ -1074,9 +1074,10 @@ struct Bench
         GoalRoute::PartTimer const named = [&names](char const* part, std::uint64_t) { names.emplace_back(part); };
         ++plansChecked;
         plansDiffer += Canon(Run(bot, named, nullptr).plan) == plain ? 0 : 1;
-        std::vector<std::string> const expected = {GoalRoute::PART_NEEDS,  GoalRoute::PART_STOPS,
-                                                   GoalRoute::PART_SEARCH, GoalRoute::PART_LIST,
-                                                   GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
+        std::vector<std::string> expected = {GoalRoute::PART_NEEDS, GoalRoute::PART_STOPS,  GoalRoute::PART_SEARCH,
+                                             GoalRoute::PART_LIST,  GoalRoute::PART_OFFERS, GoalRoute::PART_CHOOSE};
+        if (switches.depth.farPlaces)  // questing-3 QT3c: the far lane's part, timed only when far places are asked
+            expected.emplace_back(GoalRoute::PART_FAR);
         ++timersChecked;
         timersWrong += names == expected ? 0 : 1;
         std::uint64_t needsMicros = 0;
@@ -1379,7 +1380,8 @@ struct Bench
               "the plan is the same with and without a meter: " + std::to_string(plansDiffer) + " of " +
                   std::to_string(plansChecked) + " differ");
         Check(timersChecked > 0 && timersWrong == 0,
-              "a timer gets each of the six parts once per build: " + std::to_string(timersWrong) + " wrong");
+              "a timer gets each of the six parts (seven with --far) once per build: " + std::to_string(timersWrong) +
+                  " wrong");
         for (std::size_t size = 0; size < SIZE_COUNT; ++size)
         {
             Totals const& t = totals[size];
