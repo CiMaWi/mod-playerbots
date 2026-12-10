@@ -39,6 +39,8 @@ class CastCatFormAction : public CastBuffSpellAction
 {
 public:
     CastCatFormAction(PlayerbotAI* botAI) : CastBuffSpellAction(botAI, "cat form") {}
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastTreeFormAction : public CastBuffSpellAction

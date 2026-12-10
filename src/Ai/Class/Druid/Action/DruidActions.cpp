@@ -273,7 +273,22 @@ bool CastInnervateOnHealerAction::isPossible()
 
 std::vector<NextAction> CastInnervateOnHealerAction::getPrerequisites()
 {
-    return { NextAction("caster form") };
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastSpellAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastRejuvenationOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastRegrowthOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
+}
+
+std::vector<NextAction> CastHealingTouchOnPartyAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), HealPartyMemberAction::getPrerequisites());
 }
 
 Unit* CastRejuvenationOnNotFullAction::GetTarget()

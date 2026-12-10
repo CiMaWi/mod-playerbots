@@ -10,6 +10,7 @@
 #include "DruidActions.h"
 #include "DruidBalanceTable.h"
 #include "DruidBearActions.h"
+#include "DruidCatTable.h"
 #include "DruidCatActions.h"
 #include "DruidPullStrategy.h"
 #include "DruidRestoTable.h"
@@ -20,6 +21,14 @@
 #include "Playerbots.h"
 #include "RestoDruidStrategy.h"
 #include "SpecTableStrategy.h"
+
+namespace
+{
+constexpr uint32 SPELL_CAT_FORM = 768;
+constexpr uint32 AURA_THICK_HIDE = 16931;
+}  // namespace
+
+bool druid::PlaysCat(Player* bot) { return bot->HasSpell(SPELL_CAT_FORM) && !bot->HasAura(AURA_THICK_HIDE); }
 
 class DruidStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -71,7 +80,7 @@ public:
 
 private:
     static Strategy* bear(PlayerbotAI* botAI) { return new BearDruidStrategy(botAI); }
-    static Strategy* cat(PlayerbotAI* botAI) { return new CatDruidStrategy(botAI); }
+    static Strategy* cat(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::CatTable.View()); }
     static Strategy* balance(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::BalanceTable.View()); }
     static Strategy* resto(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, druid::RestoTable.View()); }
 };

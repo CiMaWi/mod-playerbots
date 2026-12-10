@@ -5,6 +5,9 @@
  */
 
 #include "CatDruidStrategy.h"
+#include "AiFactory.h"
+#include "DruidAiObjectContext.h"
+#include "Playerbots.h"
 
 class CatDruidStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
 {
@@ -284,56 +287,15 @@ void CatDruidStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 // but shifts out to heal when the party needs it.
 // ============================================================
 
-class CatOffhealStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
-{
-public:
-    CatOffhealStrategyActionNodeFactory()
-    {
-        creators["healing touch on party"] = &healing_touch_on_party;
-        creators["regrowth on party"]       = &regrowth_on_party;
-        creators["rejuvenation on party"]   = &rejuvenation_on_party;
-    }
-
-private:
-    // P: shift to caster form before casting   C: shift back to cat form afterwards
-    static ActionNode* healing_touch_on_party([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode(
-            "healing touch on party",
-            /*P*/ { NextAction("caster form") },
-            /*A*/ {},
-            /*C*/ { NextAction("cat form") }
-        );
-    }
-
-    static ActionNode* regrowth_on_party([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode(
-            "regrowth on party",
-            /*P*/ { NextAction("caster form") },
-            /*A*/ {},
-            /*C*/ { NextAction("cat form") }
-        );
-    }
-
-    static ActionNode* rejuvenation_on_party([[maybe_unused]] PlayerbotAI* botAI)
-    {
-        return new ActionNode(
-            "rejuvenation on party",
-            /*P*/ { NextAction("caster form") },
-            /*A*/ {},
-            /*C*/ { NextAction("cat form") }
-        );
-    }
-};
-
-CatOffhealStrategy::CatOffhealStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)
-{
-    actionNodeFactories.Add(new CatOffhealStrategyActionNodeFactory());
-}
+CatOffhealStrategy::CatOffhealStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI) {}
 
 void CatOffhealStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    // A cat heals by its table's "offheal" rows (INTERFACE 15.8); the heals step out of the form by their actions'
+    // prerequisites (druid::LeaveFormFor), the table's Cat Form row back in
+    if (AiFactory::GetPlayerSpecTab(botAI->GetBot()) == DRUID_TAB_FERAL && druid::PlaysCat(botAI->GetBot()))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "party member critical health",

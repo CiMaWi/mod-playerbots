@@ -36,6 +36,11 @@ bool CastBearFormAction::isPossible()
     return CastBuffSpellAction::isPossible() && !botAI->HasAura("dire bear form", GetTarget());
 }
 
+std::vector<NextAction> CastCatFormAction::getPrerequisites()
+{
+    return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());
+}
+
 std::vector<NextAction> CastMoonkinFormAction::getPrerequisites()
 {
     return NextAction::merge(druid::LeaveFormFor(botAI, spell), CastBuffSpellAction::getPrerequisites());

@@ -6,13 +6,15 @@
 
 #include "GenericDruidStrategy.h"
 #include "AiFactory.h"
+#include "DruidAiObjectContext.h"
 #include "FeralDruidStrategy.h"
 #include "Playerbots.h"
 
 bool druid::PlaysFromTable(PlayerbotAI* botAI)
 {
-    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
-    return tab == DRUID_TAB_BALANCE || tab == DRUID_TAB_RESTORATION;
+    Player* bot = botAI->GetBot();
+    int const tab = AiFactory::GetPlayerSpecTab(bot);
+    return tab == DRUID_TAB_BALANCE || tab == DRUID_TAB_RESTORATION || druid::PlaysCat(bot);
 }
 
 class GenericDruidStrategyActionNodeFactory : public NamedObjectFactory<ActionNode>
@@ -140,26 +142,15 @@ void DruidCcStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode(
             "entangling roots", { NextAction("entangling roots on cc", 40.0f) }));
     }
+    // the bear's (the cat plays from its table)
     if (tab == DRUID_TAB_FERAL)
     {
-        if (bot->HasSpell(SPELL_CAT_FORM) && !bot->HasAura(AURA_THICK_HIDE))
-        {
-            triggers.push_back(new TriggerNode(
-                "predator's swiftness and cyclone", { NextAction("cyclone on cc", 42.0f) }));
-            triggers.push_back(new TriggerNode(
-                "predator's swiftness and hibernate", { NextAction("hibernate on cc", 41.0f) }));
-            triggers.push_back(new TriggerNode(
-                "predator's swiftness and entangling roots", { NextAction("entangling roots on cc", 40.0f) }));
-        }
-        else
-        {
-            triggers.push_back(new TriggerNode(
-                "cyclone", { NextAction("cyclone on cc", 42.0f) }));
-            triggers.push_back(new TriggerNode(
-                "hibernate", { NextAction("hibernate on cc", 41.0f) }));
-            triggers.push_back(new TriggerNode(
-                "entangling roots", { NextAction("entangling roots on cc", 40.0f) }));
-        }
+        triggers.push_back(new TriggerNode(
+            "cyclone", { NextAction("cyclone on cc", 42.0f) }));
+        triggers.push_back(new TriggerNode(
+            "hibernate", { NextAction("hibernate on cc", 41.0f) }));
+        triggers.push_back(new TriggerNode(
+            "entangling roots", { NextAction("entangling roots on cc", 40.0f) }));
     }
 }
 
@@ -202,11 +193,5 @@ void DruidAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
         triggers.push_back(new TriggerNode("medium aoe", { NextAction("hurricane", 23.0f) }));
         triggers.push_back(new TriggerNode("insect swarm on attacker", { NextAction("insect swarm on attacker", 5.2f) }));
         triggers.push_back(new TriggerNode("moonfire on attacker", { NextAction("moonfire on attacker", 5.1f) }));
-    }
-
-    if (tab == DRUID_TAB_FERAL && bot->HasSpell(SPELL_CAT_FORM) && !bot->HasAura(AURA_THICK_HIDE))
-    {
-        triggers.push_back(new TriggerNode("clearcasting and medium aoe", { NextAction("swipe (cat)", 25.5f) }));
-        triggers.push_back(new TriggerNode("medium aoe", { NextAction("swipe (cat)", 25.0f) }));
     }
 }

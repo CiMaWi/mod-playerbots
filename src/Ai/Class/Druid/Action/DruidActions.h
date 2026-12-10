@@ -51,6 +51,8 @@ public:
         : HealPartyMemberAction(botAI, "rejuvenation", 15.0f, HealingManaEfficiency::VERY_HIGH)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastRegrowthOnPartyAction : public HealPartyMemberAction
@@ -60,6 +62,8 @@ public:
         : HealPartyMemberAction(botAI, "regrowth", 35.0f, HealingManaEfficiency::HIGH)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastHealingTouchOnPartyAction : public HealPartyMemberAction
@@ -69,6 +73,8 @@ public:
         : HealPartyMemberAction(botAI, "healing touch", 50.0f, HealingManaEfficiency::MEDIUM)
     {
     }
+
+    std::vector<NextAction> getPrerequisites() override;
 };
 
 class CastReviveAction : public ResurrectPartyMemberAction
