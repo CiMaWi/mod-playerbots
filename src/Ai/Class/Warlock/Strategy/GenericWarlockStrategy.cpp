@@ -11,7 +11,8 @@
 
 bool warlock::PlaysFromTable(PlayerbotAI* botAI)
 {
-    return AiFactory::GetPlayerSpecTab(botAI->GetBot()) == WARLOCK_TAB_AFFLICTION;
+    int const tab = AiFactory::GetPlayerSpecTab(botAI->GetBot());
+    return tab == WARLOCK_TAB_AFFLICTION || tab == WARLOCK_TAB_DEMONOLOGY;
 }
 
 GenericWarlockStrategy::GenericWarlockStrategy(PlayerbotAI* botAI) : CombatStrategy(botAI)

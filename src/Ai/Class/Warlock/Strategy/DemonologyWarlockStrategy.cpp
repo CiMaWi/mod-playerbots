@@ -138,6 +138,9 @@ MetaMeleeAoeStrategy::MetaMeleeAoeStrategy(PlayerbotAI* botAI) : CombatStrategy(
 
 void MetaMeleeAoeStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
+    if (warlock::PlaysFromTable(botAI))
+        return;
+
     triggers.push_back(
         new TriggerNode(
             "immolation aura active",

@@ -21,6 +21,10 @@ using spec::HealthTier;
 using spec::ManaTier;
 using spec::Subject;
 
+// Option "meta melee" (Demonology): the walk into melee while Immolation Aura is up (INTERFACE 15.25)
+inline constexpr spec::ExtraRoles MetaMelee =
+    spec::Also(spec::OptionRole(spec::Role::Melee, "meta melee", "immolation aura active"));
+
 // Survive: Soulshatter on threat
 inline constexpr auto SurviveRows =
     spec::Rows(spec::Defensive("soulshatter", HealthTier::Low).Instead("medium threat"));

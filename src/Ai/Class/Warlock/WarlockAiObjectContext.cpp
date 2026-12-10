@@ -18,6 +18,7 @@
 #include "UseItemAction.h"
 #include "WarlockActions.h"
 #include "WarlockAfflictionTable.h"
+#include "WarlockDemonologyTable.h"
 #include "WarlockTriggers.h"
 
 class WarlockStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -61,7 +62,10 @@ private:
     {
         return new SpecTableStrategy(botAI, warlock::AfflictionTable.View());
     }
-    static Strategy* demonology(PlayerbotAI* botAI) { return new DemonologyWarlockStrategy(botAI); }
+    static Strategy* demonology(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, warlock::DemonologyTable.View());
+    }
     static Strategy* destruction(PlayerbotAI* botAI) { return new DestructionWarlockStrategy(botAI); }
 };
 
