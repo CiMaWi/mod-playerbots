@@ -6,10 +6,7 @@
 
 #include "RogueAiObjectContext.h"
 #include "AiObjectContext.h"
-#include "AssassinationRogueStrategy.h"
-#include "CombatRogueStrategy.h"
 #include "GenericRogueNonCombatStrategy.h"
-#include "GenericRogueStrategy.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
 #include "PullStrategy.h"
@@ -21,6 +18,7 @@
 #include "RogueOpeningActions.h"
 #include "RogueTriggers.h"
 #include "SpecTableStrategy.h"
+#include "Strategy.h"
 
 class RogueStrategyFactoryInternal : public NamedObjectContext<Strategy>
 {
@@ -31,19 +29,17 @@ public:
         creators["pull"] = &RogueStrategyFactoryInternal::pull;
         creators["aoe"] = &RogueStrategyFactoryInternal::aoe;
         creators["boost"] = &RogueStrategyFactoryInternal::boost;
-        creators["stealthed"] = &RogueStrategyFactoryInternal::stealthed;
         creators["stealth"] = &RogueStrategyFactoryInternal::stealth;
         creators["cc"] = &RogueStrategyFactoryInternal::cc;
     }
 
 private:
-    static Strategy* boost(PlayerbotAI* botAI) { return new RogueBoostStrategy(botAI); }
-    static Strategy* aoe(PlayerbotAI* botAI) { return new RogueAoeStrategy(botAI); }
+    static Strategy* boost(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "boost"); }
+    static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericRogueNonCombatStrategy(botAI); }
     static Strategy* pull(PlayerbotAI* botAI) { return new PullStrategy(botAI, "shoot"); }
-    static Strategy* stealthed(PlayerbotAI* botAI) { return new StealthedRogueStrategy(botAI); }
-    static Strategy* stealth(PlayerbotAI* botAI) { return new StealthStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new RogueCcStrategy(botAI); }
+    static Strategy* stealth(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "stealth"); }
+    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
 };
 
 class RogueCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -53,7 +49,6 @@ public:
     {
         creators["combat"] = &RogueCombatStrategyFactoryInternal::combat;
         creators["assassin"] = &RogueCombatStrategyFactoryInternal::assassin;
-        // creators["subtlety"] = &RogueCombatStrategyFactoryInternal::subtlety;
     }
 
 private:
@@ -62,7 +57,6 @@ private:
     {
         return new SpecTableStrategy(botAI, rogue::AssassinationTable.View());
     }
-    // static Strategy* subtlety(PlayerbotAI* botAI) { return new SubtletyRogueStrategy(botAI); }
 };
 
 class RogueTriggerFactoryInternal : public NamedObjectContext<Trigger>
@@ -72,15 +66,10 @@ public:
     {
         creators["kick"] = &RogueTriggerFactoryInternal::kick;
         creators["riposte"] = &RogueTriggerFactoryInternal::riposte;
-        creators["rupture"] = &RogueTriggerFactoryInternal::rupture;
-        creators["slice and dice"] = &RogueTriggerFactoryInternal::slice_and_dice;
-        creators["hunger for blood"] = &RogueTriggerFactoryInternal::hunger_for_blood;
         creators["expose armor"] = &RogueTriggerFactoryInternal::expose_armor;
         creators["kick on enemy healer"] = &RogueTriggerFactoryInternal::kick_on_enemy_healer;
         creators["unstealth"] = &RogueTriggerFactoryInternal::unstealth;
         creators["sap"] = &RogueTriggerFactoryInternal::sap;
-        creators["in stealth"] = &RogueTriggerFactoryInternal::in_stealth;
-        creators["no stealth"] = &RogueTriggerFactoryInternal::no_stealth;
         creators["stealth"] = &RogueTriggerFactoryInternal::stealth;
         creators["sprint"] = &RogueTriggerFactoryInternal::sprint;
         creators["tricks of the trade on main tank"] =
@@ -92,9 +81,6 @@ public:
 private:
     static Trigger* kick(PlayerbotAI* botAI) { return new KickInterruptSpellTrigger(botAI); }
     static Trigger* riposte(PlayerbotAI* botAI) { return new RiposteAvailableTrigger(botAI); }
-    static Trigger* rupture(PlayerbotAI* botAI) { return new RuptureTrigger(botAI); }
-    static Trigger* slice_and_dice(PlayerbotAI* botAI) { return new SliceAndDiceTrigger(botAI); }
-    static Trigger* hunger_for_blood(PlayerbotAI* botAI) { return new HungerForBloodTrigger(botAI); }
     static Trigger* expose_armor(PlayerbotAI* botAI) { return new ExposeArmorTrigger(botAI); }
     static Trigger* kick_on_enemy_healer(PlayerbotAI* botAI)
     {
@@ -102,8 +88,6 @@ private:
     }
     static Trigger* unstealth(PlayerbotAI* botAI) { return new UnstealthTrigger(botAI); }
     static Trigger* sap(PlayerbotAI* botAI) { return new SapTrigger(botAI); }
-    static Trigger* in_stealth(PlayerbotAI* botAI) { return new InStealthTrigger(botAI); }
-    static Trigger* no_stealth(PlayerbotAI* botAI) { return new NoStealthTrigger(botAI); }
     static Trigger* stealth(PlayerbotAI* botAI) { return new StealthTrigger(botAI); }
     static Trigger* sprint(PlayerbotAI* botAI) { return new SprintTrigger(botAI); }
     static Trigger* tricks_of_the_trade_on_main_tank(PlayerbotAI* botAI)
@@ -146,7 +130,6 @@ public:
         creators["blind"] = &RogueAiObjectContextInternal::blind;
         creators["unstealth"] = &RogueAiObjectContextInternal::unstealth;
         creators["sap"] = &RogueAiObjectContextInternal::sap;
-        creators["check stealth"] = &RogueAiObjectContextInternal::check_stealth;
         creators["envenom"] = &RogueAiObjectContextInternal::envenom;
         creators["tricks of the trade on main tank"] =
             &RogueAiObjectContextInternal::tricks_of_the_trade_on_main_tank;
@@ -196,7 +179,6 @@ private:
     static Action* garrote(PlayerbotAI* botAI) { return new CastGarroteAction(botAI); }
     static Action* cheap_shot(PlayerbotAI* botAI) { return new CastCheapShotAction(botAI); }
     static Action* blind(PlayerbotAI* botAI) { return new CastBlindAction(botAI); }
-    static Action* check_stealth(PlayerbotAI* botAI) { return new CheckStealthAction(botAI); }
     static Action* sap(PlayerbotAI* botAI) { return new CastSapAction(botAI); }
     static Action* unstealth(PlayerbotAI* botAI) { return new UnstealthAction(botAI); }
     static Action* envenom(PlayerbotAI* botAI) { return new CastEnvenomAction(botAI); }
