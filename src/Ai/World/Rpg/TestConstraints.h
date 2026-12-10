@@ -123,6 +123,13 @@ constexpr Set LEAVEHOLD = Set{1} << 39;
 // the bot holds auction stock in its bank whatever its money sense (AuctionRules::Holder): a case's holder is certain,
 // its keeps and sales stay drawn (auction house 2, AH11f)
 constexpr Set HOLDER = Set{1} << 40;
+// the bot bids as one kind of bidder whatever its traits (AuctionRules::BidderOf): the least raise, the worth less the
+// margin, or the worth only near a listing's end; a case's bid amounts and waits are its kind's (auction house 2, AH22)
+constexpr Set BIDLEAST = Set{1} << 41;
+constexpr Set BIDWORTH = Set{1} << 42;
+constexpr Set BIDEND = Set{1} << 43;
+// the bot is a flipper whatever its greed (AuctionRules::IsFlipper): it builds resale lines at the auctioneer (AH22)
+constexpr Set FLIPPER = Set{1} << 44;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -208,6 +215,14 @@ constexpr Row ROWS[] = {
      "goes on"},
     {"holder", Kind::Other, HOLDER,
      "auction stock (AuctionVisit.cpp HolderKeeps, DrawUnsold): the bot is a holder; its keeps stay drawn"},
+    {"bidleast", Kind::Other, BIDLEAST,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the least raise, as long as the line waits"},
+    {"bidworth", Kind::Other, BIDWORTH,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the worth less the margin, as long as the line waits"},
+    {"bidend", Kind::Other, BIDEND,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the worth less the margin only near a listing's end"},
+    {"flipper", Kind::Other, FLIPPER,
+     "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -369,6 +384,20 @@ inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }
 // holder, read where a holder's stock is judged (AuctionVisit.cpp, the unsold reaction and the stack's keep; nothing
 // to apply or undo): the bot holds stock in its bank whatever its money sense
 inline bool HolderForced(Set set) { return (set & HOLDER) != 0; }
+// bidleast, bidworth, bidend, read by the auction buy step (AuctionVisit.cpp BuyerAt; nothing to apply or undo): the
+// forced kind of bidder in AuctionRules::BidderKind's order (0 least raise, 1 worth, 2 near the end), -1 none; of two
+// rows the first wins
+constexpr int BIDDER_NONE = -1;
+inline int BidderForced(Set set)
+{
+    if (set & BIDLEAST)
+        return 0;
+    if (set & BIDWORTH)
+        return 1;
+    return (set & BIDEND) ? 2 : BIDDER_NONE;
+}
+// flipper, read by the auction buy step (AuctionVisit.cpp BuyerAt; nothing to apply or undo): the bot is a flipper
+inline bool FlipperForced(Set set) { return (set & FLIPPER) != 0; }
 // walkflush, read where a walk is ordered and where it ends (TravelOrders::FlushWalk: `route start` ahead of the
 // order's Status row, a held trip's end after its Travel row, the end of GoTo's local piece; nothing to apply or
 // undo): the bot's MeshMiss rows are written there and not at the travel block's interval, so a test reads a walk's

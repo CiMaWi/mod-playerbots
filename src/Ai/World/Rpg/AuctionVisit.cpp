@@ -870,6 +870,7 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         visit.spent += paid;
         visit.bagTaken = visit.bagTaken || visit.awaitBag;
         visit.gearTaken = visit.gearTaken || visit.awaitGear;
+        visit.resaleTaken = visit.resaleTaken || visit.awaitResale;
         if (buyout)
             ++visit.bought;
         else
@@ -964,19 +965,45 @@ void RecordStep(std::string_view row, std::chrono::steady_clock::time_point star
 }
 
 // What the buy step reads of the bot once per call (AH11e): its draw facts, the reference table and the visit's key,
-// which a refusal's retry keeps and the next visit renews
+// which a refusal's retry keeps and the next visit renews; the house's fees, the bot's kind of bidder and whether it is
+// a flipper (AH22)
 struct BuyerAtVisit
 {
     AuctionRules::SellerFacts facts;
     std::shared_ptr<AuctionRules::Table const> reference;
     uint64 visitKey{0};
+    AuctionRules::Fees fees;
+    AuctionRules::BidderKind kind{AuctionRules::BidderKind::LeastRaise};
+    bool flipper{false};
 };
 
+static_assert(static_cast<int>(AuctionRules::BidderKind::LeastRaise) == 0 &&
+                  static_cast<int>(AuctionRules::BidderKind::Worth) == 1 &&
+                  static_cast<int>(AuctionRules::BidderKind::AtEnd) == 2,
+              "TestConstraints::BidderForced answers in BidderKind's order");
+
+// The kind of bidder and the flipper are habits of the bot's traits (AuctionRules::BidderOf, IsFlipper) unless a
+// case's row forces them
+BuyerAtVisit BuyerAt(PlayerbotAI* botAI, uint8 houseId)
+{
+    BuyerAtVisit at{AuctionSeller::FactsOf(botAI), AuctionReference::Current(), botAI->bankMail.visit.startedMs};
+    at.fees = AuctionReference::HouseFees(houseId);
+    int const forced = TestConstraints::BidderForced(botAI->testConstraints);
+    at.kind = forced != TestConstraints::BIDDER_NONE
+                  ? static_cast<AuctionRules::BidderKind>(forced)
+                  : AuctionRules::BidderOf(at.facts.drawId, at.facts.patience,
+                                           AuctionRules::MoneySense(at.facts.thrift, at.facts.thoroughness));
+    at.flipper = TestConstraints::FlipperForced(botAI->testConstraints) ||
+                 AuctionRules::IsFlipper(at.facts.drawId, at.facts.greed);
+    return at;
+}
+
 // One line of the buy step, decided once per visit unless the core refuses its purchase (then again, without the
-// refused auctions): the line's worth carries the bot's estimate and its price limit is drawn for the visit (AH.34,
+// refused auctions): the units of the lots the bot leads are on their way, the line's worth carries the bot's estimate
+// and its price limit is drawn for the visit; the bot bids as its kind of bidder (AH.32, AH.34,
 // AuctionRules::ChooseAtVisit, as the market simulation's buyer); a buyout or bid goes out as the core's bid packet and
-// the step awaits its answer (true); a skip writes its rows (false). One bag and one gear purchase per visit; the purse
-// is read at every line, so the gold spent counts
+// the step awaits its answer (true); a skip writes its rows (false). One bag, one gear and one resale purchase per
+// visit; the purse is read at every line, so the gold spent counts
 bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uint8 houseId,
                 AuctionIndex::Snapshot const& index, BuyerAtVisit const& at, AuctionRules::BuyLine const& line)
 {
@@ -987,17 +1014,28 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.decided.push_back(key);
     bool const bag = line.owner == AuctionRules::LineOwner::Bag;
     bool const gear = line.owner == AuctionRules::LineOwner::Gear;
-    if ((bag && visit.bagTaken) || (gear && visit.gearTaken))
+    bool const resale = line.owner == AuctionRules::LineOwner::Resale;
+    if ((bag && visit.bagTaken) || (gear && visit.gearTaken) || (resale && visit.resaleTaken))
+        return false;
+
+    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
+    AuctionIndex::CurrentOffers const none;
+    AuctionIndex::ItemEntry const* entry = index.Find(line.item);
+    AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
+    uint64 const ownGuid = bot->GetGUID().GetRawValue();
+    // A line the bot's leading bids cover writes no row
+    AuctionRules::BuyLine const led = AuctionRules::BidderLineAfterBids(line, offers, ownGuid, config);
+    if (!led.units)
         return false;
 
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
     AuctionRules::BuyInput buyer;
     buyer.spendable = spendable;
     buyer.openBids = visit.openBids;
-    buyer.openBidsMax = sPlayerbotAIConfig.Auction.OpenBidsMax;
+    buyer.openBidsMax = config.OpenBidsMax;
     buyer.now = static_cast<std::int64_t>(GameTime::GetGameTime().count());
-    buyer.ownGuid = bot->GetGUID().GetRawValue();
-    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
+    buyer.ownGuid = ownGuid;
+    buyer = AuctionRules::VisitBuyer(buyer, at.kind, line.owner, at.fees, config);
     double factor = 1.0;
     uint64 reference = 0;
     if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(line.item))
@@ -1010,11 +1048,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
             if (AuctionRules::ItemReference const* row = at.reference->Find(line.item))
                 reference = row->copper;
     }
-    AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(line, factor);
+    AuctionRules::BuyLine const drawn = AuctionRules::DrawnLine(led, factor);
     uint64 const limit = AuctionRules::DemandLimit(drawn, reference, factor, at.facts.drawId, at.visitKey);
-    AuctionIndex::CurrentOffers const none;
-    AuctionIndex::ItemEntry const* entry = index.Find(line.item);
-    AuctionIndex::CurrentOffers const& offers = entry ? entry->offers : none;
     AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(offers, drawn, houseId, visit.refusedAuctions,
                                                                        buyer, limit, config.Imperfect.Demand);
 
@@ -1024,14 +1059,14 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     for (AuctionIndex::OfferLine const& candidate : offers.cheapest)
         if (choice.auctionId && candidate.id == choice.auctionId)
         {
-            offer = {candidate, line.units, line.excessUnitWorth};
+            offer = {candidate, led.units, led.excessUnitWorth};
             found = true;
             break;
         }
     uint64 const price = choice.kind != AuctionRules::BuyKind::Skip ? choice.price
                          : found                                    ? AuctionRules::RankPrice(offer.line)
                                                                     : 0;
-    uint64 const covered = found ? AuctionRules::Covered(offer) : line.units;
+    uint64 const covered = found ? AuctionRules::Covered(offer) : led.units;
     uint64 const ceiling = AuctionRules::CeilingOf(drawn) * covered;
     uint64 const worth = WorthPerUnit(drawn) * covered;
     uint32 const units = found ? AuctionRules::LotUnits(offer.line) : 0;
@@ -1064,6 +1099,7 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     visit.awaitUnits = units;
     visit.awaitBag = bag;
     visit.awaitGear = gear;
+    visit.awaitResale = resale;
     visit.awaitAge = getMSTimeDiff(index.takenMs, getMSTime()) / IN_MILLISECONDS;
     visit.moneyBefore = bot->GetMoney();
     visit.stepTick = GameTick();
@@ -1089,8 +1125,59 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
                            static_cast<float>(gear.noOfferSlot), {{"spendable", static_cast<float>(spendable)}}, 0);
 }
 
-// The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines, at
-// the house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine. One auction per line.
+// A flipper's resale lines (AH22, PLAN 3.12), once per visit after the gear lines: for each item in its view
+// (AuctionRules::InResaleView), the cheapest lot of this house whose least price lies under the line's ceiling
+// (AuctionRules::ResaleLine), in item order. Built here, at the current offers, never away (R1)
+void BuildResaleLines(PlayerbotAI* botAI, AuctionIndex::Snapshot const& index, uint8 houseId, BuyerAtVisit const& at,
+                      std::vector<AuctionRules::BuyLine> const& lines)
+{
+    AuctionVisitData& visit = botAI->bankMail.auctionData;
+    visit.resaleBuilt = true;
+    if (!at.flipper)
+        return;
+    auto const started = std::chrono::steady_clock::now();
+    AuctionRules::ResaleKindSet const kinds = AuctionRules::ResaleKinds(at.facts.drawId);
+    AuctionConfig const& config = sPlayerbotAIConfig.Auction;
+    for (auto const& [item, entry] : index.items)
+    {
+        bool const ordered = std::find(visit.only.begin(), visit.only.end(), item) != visit.only.end();
+        if ((!visit.only.empty() && !ordered) || !entry.typical.unitPrice)
+            continue;
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+        if (!proto)
+            continue;
+        auto const sameItem = [item](AuctionRules::BuyLine const& line) { return line.item == item; };
+        bool const ownLine = std::any_of(lines.begin(), lines.end(), sameItem) ||
+                             std::any_of(visit.gearLines.begin(), visit.gearLines.end(), sameItem);
+        AuctionRules::ResaleItem const view{proto->Class,     proto->SubClass, proto->Quality,     proto->InventoryType,
+                                            proto->SellPrice, proto->Bonding,  entry.typical.basis};
+        if (!AuctionRules::InResaleView(kinds, view, ownLine, ordered))
+            continue;
+        for (AuctionIndex::OfferLine const& offer : entry.offers.cheapest)
+        {
+            if (offer.houseId != houseId)
+                continue;
+            AuctionRules::BuyLine lot;
+            lot.item = item;
+            lot.units = AuctionRules::LotUnits(offer);
+            lot.auctionId = offer.id;
+            AuctionRules::BuyLine const line =
+                AuctionRules::ResaleLine(lot, entry.typical.unitPrice, proto->SellPrice, at.fees, config);
+            if (AuctionRules::NextBid(offer) < AuctionRules::CeilingOf(line) * lot.units)
+            {
+                visit.resaleLines.push_back(line);
+                break;
+            }
+        }
+    }
+    std::sort(visit.resaleLines.begin(), visit.resaleLines.end(),
+              [](AuctionRules::BuyLine const& a, AuctionRules::BuyLine const& b) { return a.item < b.item; });
+    RecordStep("auction resale lines", started);
+}
+
+// The buy step after the stock (WA4b, PLAN 3.6): each line of the buy list once per visit, then the gear lines and a
+// flipper's resale lines, at the house's current offers (WA.4: read only here, at the auctioneer), each by DecideLine.
+// One auction per line.
 // The bot's own auctions are not left out by id (the index has no owner): the core refuses a bid on them (`own`),
 // and the line goes on to the next offer as after any refusal; each refusal leaves one more auction out, so the
 // retries end
@@ -1110,7 +1197,7 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     auto const started = std::chrono::steady_clock::now();
     std::vector<AuctionRules::BuyLine> const lines = Planner::BuyListOf(botAI);
     RecordStep("auction buy list", started);
-    BuyerAtVisit const at{AuctionSeller::FactsOf(botAI), AuctionReference::Current(), botAI->bankMail.visit.startedMs};
+    BuyerAtVisit const at = BuyerAt(botAI, houseId);
     for (AuctionRules::BuyLine const& line : lines)
     {
         if (!visit.only.empty() && std::find(visit.only.begin(), visit.only.end(), line.item) == visit.only.end())
@@ -1122,6 +1209,12 @@ VisitTurn BuyNext(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, u
     if (!visit.gearBuilt)
         BuildGearLines(botAI, bot, *index, houseId);
     for (AuctionRules::BuyLine const& line : visit.gearLines)
+        if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
+            return VisitTurn{VisitNext::Await};
+
+    if (!visit.resaleBuilt)
+        BuildResaleLines(botAI, *index, houseId, at, lines);
+    for (AuctionRules::BuyLine const& line : visit.resaleLines)
         if (DecideLine(botAI, bot, auctioneer, houseId, *index, at, line))
             return VisitTurn{VisitNext::Await};
     return VisitTurn{VisitNext::End, VisitEnd::Done};

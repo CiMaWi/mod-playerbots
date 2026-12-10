@@ -156,6 +156,11 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Resale (AH22): a flipper's lines, built once after the gear lines (AuctionVisit.cpp BuildResaleLines); one
+    // purchase per visit
+    std::vector<AuctionRules::BuyLine> resaleLines;
+    bool resaleBuilt{false};
+    bool resaleTaken{false};
     std::vector<uint64> decided;          // the lines decided on this visit (AuctionRules::DecidedKey)
     std::vector<uint32> refusedAuctions;  // auctions the core refused on this visit: no line chooses them again
     uint64 awaitKey{0};                   // the awaited line's DecidedKey: a refusal opens the line again
@@ -172,6 +177,7 @@ struct AuctionVisitData
     uint32 awaitUnits{0};  // the lot's units
     bool awaitBag{false};
     bool awaitGear{false};
+    bool awaitResale{false};
     uint32 awaitAge{0};  // seconds since the index publication its offer came from (AH19)
     uint32 bidError{0};  // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
     uint32 bought{0};    // buyouts the core took
