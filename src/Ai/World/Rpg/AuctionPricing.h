@@ -1061,8 +1061,8 @@ inline BuyLine DrawnLine(BuyLine line, double factor)
     return line;
 }
 
-// The resale buyer's ceiling (AH.26; AH22's owner later): per unit, the lot's expected price less the cut, the
-// deposit of its listing and the margin (a share of the price), in copper; no use when nothing is left
+// The resale buyer's ceiling (AH.26; AuctionImperfect.h ResaleLine): per unit, the lot's expected price less the cut,
+// the deposit of its listing and the margin (a share of the price), in copper; no use when nothing is left
 inline CeilingInput ResaleCeiling(Fees const& fees, std::uint64_t lot, std::uint32_t units, std::uint32_t sellPrice,
                                   std::uint32_t hours, double margin)
 {

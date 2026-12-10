@@ -223,7 +223,6 @@ struct Market
     double hours{1.0};
     std::uint32_t seed{1};
     std::vector<Shock> shocks;
-    double resaleMargin{0.0};             // the resale buyers' margin, a share of the expected price
     double demandAnchor{1.0};             // the reference value demand reads, a share of the goods' (AH29b's arms)
     std::shared_ptr<CraftSource> crafts;  // empty: no sale crafts
     // AH28's trace: every lot decision of model hour traceHour, line by line; empty: none
@@ -938,17 +937,13 @@ private:
         }
     }
 
-    // The assumed resale buyer's line (AH.27; PLAN 3.12 money-makers, AH22's owner later): per unit, the published
-    // typical price less the cut, the first listing's deposit and the market's margin, from the headers' fees; no
-    // typical price, no ceiling. An input standing in for a rule AH21 does not build
-    AuctionRules::BuyLine ResaleLine(AuctionRules::BuyLine line) const
+    // The assumed resale buyer's line (AH.27; PLAN 3.12 money-makers): the server's (AuctionImperfect.h ResaleLine) at
+    // the published typical price; no typical price, no ceiling
+    AuctionRules::BuyLine ResaleLine(AuctionRules::BuyLine const& line) const
     {
         AuctionIndex::ItemEntry const* entry = _snapshot.Find(line.item);
-        std::uint32_t const units = AuctionRules::Units(line.units);
-        std::uint64_t const lot = entry ? static_cast<std::uint64_t>(entry->typical.unitPrice) * units : 0;
-        line.ceiling = AuctionRules::ResaleCeiling(_market.fees, lot, units, GoodsOf(line.item).sellPrice,
-                                                   AuctionRules::ListingHours(_market.config, 0), _market.resaleMargin);
-        return line;
+        return AuctionRules::ResaleLine(line, entry ? entry->typical.unitPrice : 0, GoodsOf(line.item).sellPrice,
+                                        _market.fees, _market.config);
     }
 
     // The belief draw's decision and factor, the expected price: the server's (AuctionSeller.h)
@@ -1490,16 +1485,19 @@ private:
             return false;
         AuctionRules::BuyLine const bounded = _fault == Fault::CeilingIgnored ? Unbounded(line) : line;
         std::uint64_t const reference = DemandReference(line.item);
-        // The flipper's resale line keeps its ceiling, which follows the price from below (AH.35)
-        bool const resale = bot.type == BuyerType::Resale && _fault != Fault::ResaleDrawn;
-        bool const answers = !resale && AuctionRules::AnswersPrice(bounded, reference, factor);
+        // The flipper's resale line keeps its ceiling, which follows the price from below (AH.35); the fault decides
+        // it as a use line. The tally counts the resale lines a use line's ceiling would answer price for
+        bool const resale = line.owner == AuctionRules::LineOwner::Resale;
+        AuctionRules::BuyLine asUse = bounded;
+        asUse.owner = AuctionRules::LineOwner::Use;
+        AuctionRules::BuyLine const& decided = resale && _fault == Fault::ResaleDrawn ? asUse : bounded;
+        bool const answers = AuctionRules::AnswersPrice(decided, reference, factor);
         std::uint64_t const limit =
-            resale ? AuctionRules::CeilingOf(bounded)
-                   : AuctionRules::DemandLimit(bounded, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
-        if (AuctionRules::AnswersPrice(bounded, reference, factor))
+            AuctionRules::DemandLimit(decided, reference, factor, bot.drawId, static_cast<std::uint64_t>(now));
+        if (AuctionRules::AnswersPrice(resale ? asUse : bounded, reference, factor))
         {
             bool const drawn = limit < AuctionRules::CeilingOf(bounded);
-            if (bot.type == BuyerType::Resale)
+            if (resale)
                 ++(drawn ? _result.resaleDrawn : _result.resaleKept);
             else
                 _result.otherDrawn += drawn;
@@ -1514,9 +1512,7 @@ private:
             buyer.openBidsMax = _market.config.OpenBidsMax;
             buyer.now = now;
             buyer.ownGuid = Guid(index);
-            buyer = AuctionRules::RuleBuyer(buyer, line.owner, _market.fees, _market.config);
-            if (_market.config.Imperfect.Bidders)
-                buyer = AuctionRules::BidderBuyer(buyer, kind, line.owner, _market.fees, _market.config);
+            buyer = AuctionRules::VisitBuyer(buyer, kind, line.owner, _market.fees, _market.config);
             AuctionRules::BuyChoice const choice = AuctionRules::ChooseAtVisit(
                 offers, bounded, _market.houseId, refused, buyer, limit, _market.config.Imperfect.Demand);
             if (choice.kind == AuctionRules::BuyKind::Skip)

@@ -744,11 +744,12 @@ constexpr std::uint64_t SALT_BIDDER = 0x2C7F000000000000ull;
 constexpr std::uint64_t SALT_DEMAND = 0x93D1000000000000ull;
 
 // Whether a line answers price against worth (AH.34): every line but the bag for full bags, which pays up to its
-// ceiling (AH.5), where the item's reference value lies under the line's ceiling, both as the bot estimates them
-// (factor: the draw its worth carries, DrawnLine)
+// ceiling (AH.5), and the flipper's resale line, whose ceiling follows the price from below (AH.35), where the item's
+// reference value lies under the line's ceiling, both as the bot estimates them (factor: the draw its worth carries,
+// DrawnLine)
 inline bool AnswersPrice(BuyLine const& line, std::uint64_t reference, double factor)
 {
-    return line.owner != LineOwner::Bag && reference &&
+    return line.owner != LineOwner::Bag && line.owner != LineOwner::Resale && reference &&
            static_cast<double>(reference) * std::max(factor, 0.0) < static_cast<double>(CeilingOf(line));
 }
 
@@ -833,6 +834,106 @@ inline BuyLine BidderLineAfterBids(BuyLine line, AuctionIndex::CurrentOffers con
 {
     config.BidByWorth = config.BidByWorth || config.Imperfect.Bidders;
     return LineAfterBids(line, offers, bidder, config);
+}
+
+// The buyer of a line at a visit, the server's and the simulation's: the queue rule's, then with the bidders its kind's
+inline BuyInput VisitBuyer(BuyInput buyer, BidderKind kind, LineOwner owner, Fees const& fees,
+                           AuctionConfig const& config)
+{
+    buyer = RuleBuyer(buyer, owner, fees, config);
+    return config.Imperfect.Bidders ? BidderBuyer(buyer, kind, owner, fees, config) : buyer;
+}
+
+// ---- the flipper (AH.7, AH.26, AH.35; AH22) ----
+constexpr double RESALE_MARGIN = 0.1;     // [E] of the expected price: what a resale leaves beyond the cut and deposit
+constexpr double FLIPPER_JITTER = 0.01;   // under one step of a trait (TraitRules::Unit): it orders equal greed only
+constexpr double FLIPPER_SCORE = 1.0034;  // [E] 1 in 100 rolled bots (auction-rules-selftest CheckFlipperRules)
+
+constexpr std::uint64_t SALT_FLIPPER = 0x5E61000000000000ull;
+constexpr std::uint64_t SALT_RESALE_KINDS = 0xA9C4000000000000ull;
+
+// Whether a bot is a flipper, a habit (AH.7: the greediest 1 in 100 bots): its greed with a jitter that orders the
+// bots of equal greed, as many sit at the trait's bound
+inline bool IsFlipper(std::uint64_t bot, double greed)
+{
+    return greed + FLIPPER_JITTER * DrawShare(bot, SALT_FLIPPER) >= FLIPPER_SCORE;
+}
+
+// A kind of commodity a flipper may know: the core's item class and subclass
+struct ResaleKind
+{
+    std::uint32_t itemClass{0};
+    std::uint32_t subClass{0};
+
+    bool operator==(ResaleKind const&) const = default;
+};
+
+constexpr std::uint32_t ITEM_CLASS_CONSUMABLE = 0;  // the core's ItemClass
+constexpr std::uint32_t ITEM_CLASS_TRADE_GOODS = 7;
+
+// [E] The commodities: trade goods' cloth, leather, metal and stone, meat, herb, elemental and enchanting; potion,
+// elixir and flask
+constexpr std::array<ResaleKind, 10> RESALE_KINDS = {{{ITEM_CLASS_TRADE_GOODS, 5},
+                                                      {ITEM_CLASS_TRADE_GOODS, 6},
+                                                      {ITEM_CLASS_TRADE_GOODS, 7},
+                                                      {ITEM_CLASS_TRADE_GOODS, 8},
+                                                      {ITEM_CLASS_TRADE_GOODS, 9},
+                                                      {ITEM_CLASS_TRADE_GOODS, 10},
+                                                      {ITEM_CLASS_TRADE_GOODS, 12},
+                                                      {ITEM_CLASS_CONSUMABLE, 1},
+                                                      {ITEM_CLASS_CONSUMABLE, 2},
+                                                      {ITEM_CLASS_CONSUMABLE, 3}}};
+constexpr std::size_t RESALE_KINDS_KNOWN = 3;  // [E] a flipper knows a few kinds, not the whole house (AH.26)
+
+using ResaleKindSet = std::array<ResaleKind, RESALE_KINDS_KNOWN>;
+
+// The kinds a flipper knows, a habit: RESALE_KINDS_KNOWN of RESALE_KINDS drawn by bot, no two the same
+inline ResaleKindSet ResaleKinds(std::uint64_t bot)
+{
+    std::array<ResaleKind, RESALE_KINDS.size()> pool = RESALE_KINDS;
+    ResaleKindSet known{};
+    for (std::size_t at = 0; at < known.size(); ++at)
+    {
+        std::size_t const left = pool.size() - at;
+        auto const pick = static_cast<std::size_t>(DrawShare(bot, SALT_RESALE_KINDS ^ at) * static_cast<double>(left));
+        std::swap(pool[at], pool[at + std::min(pick, left - 1)]);
+        known[at] = pool[at];
+    }
+    return known;
+}
+
+// An item as the flipper's view reads it: its template and where its typical price comes from
+struct ResaleItem
+{
+    std::uint32_t itemClass{0};
+    std::uint32_t subClass{0};
+    std::uint32_t quality{0};
+    std::uint32_t inventoryType{0};
+    std::uint32_t sellPrice{0};
+    std::uint32_t bonding{0};
+    AuctionIndex::PriceBasis basis{AuctionIndex::PriceBasis::None};
+};
+
+// What a flipper looks at in the house: an item of a kind it knows that may be stock, whose typical price comes from
+// sales (a standing price can be one seller's ask) and that it has no line of its own for this visit; the ordered
+// visit's item whatever its kind
+inline bool InResaleView(ResaleKindSet const& kinds, ResaleItem const& item, bool ownLine, bool ordered)
+{
+    if (ownLine || item.basis != AuctionIndex::PriceBasis::Sales ||
+        !MayBeStock(item.itemClass, item.quality, item.inventoryType, item.sellPrice, item.bonding))
+        return false;
+    return ordered || std::find(kinds.begin(), kinds.end(), ResaleKind{item.itemClass, item.subClass}) != kinds.end();
+}
+
+// A flipper's line for a lot (AH.26, AH.35): its units at the typical unit price less the cut, the deposit of the first
+// listing and the margin (ResaleCeiling); no typical price, no ceiling. Built at the visit, never away (R1)
+inline BuyLine ResaleLine(BuyLine line, std::uint64_t typicalUnit, std::uint32_t sellPrice, Fees const& fees,
+                          AuctionConfig const& config)
+{
+    std::uint32_t const units = Units(line.units);
+    line.owner = LineOwner::Resale;
+    line.ceiling = ResaleCeiling(fees, typicalUnit * units, units, sellPrice, ListingHours(config, 0), RESALE_MARGIN);
+    return line;
 }
 }  // namespace AuctionRules
 

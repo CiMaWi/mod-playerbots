@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -29,6 +30,7 @@
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "AuctionBuyList.h"
@@ -41,6 +43,7 @@
 #include "MarketRules.h"
 #include "ProfessionRules.h"
 #include "RecipeIndex.h"
+#include "TraitRules.h"
 
 using namespace AuctionRules;
 using Recipes::ItemCount;
@@ -4813,6 +4816,166 @@ void CheckBuyer()
                                                  " of its skips named over_limit");
 }
 
+// ---- AH22: the flipper (AuctionImperfect.h) ----
+// The playable race and class pairs of 3.3.5 (race, class)
+constexpr std::array<std::pair<std::uint8_t, std::uint8_t>, 62> PLAYABLE = {{
+    {1, 1},  {1, 2},  {1, 4},  {1, 5},  {1, 6},  {1, 8},  {1, 9},  {2, 1},  {2, 3},  {2, 4},  {2, 6},  {2, 7},  {2, 9},
+    {3, 1},  {3, 2},  {3, 3},  {3, 4},  {3, 5},  {3, 6},  {4, 1},  {4, 3},  {4, 4},  {4, 5},  {4, 6},  {4, 11}, {5, 1},
+    {5, 4},  {5, 5},  {5, 6},  {5, 8},  {5, 9},  {6, 1},  {6, 3},  {6, 6},  {6, 7},  {6, 11}, {7, 1},  {7, 4},  {7, 6},
+    {7, 8},  {7, 9},  {8, 1},  {8, 3},  {8, 4},  {8, 5},  {8, 6},  {8, 7},  {8, 8},  {10, 2}, {10, 3}, {10, 4}, {10, 5},
+    {10, 6}, {10, 8}, {10, 9}, {11, 1}, {11, 2}, {11, 3}, {11, 5}, {11, 6}, {11, 7}, {11, 8},
+}};
+constexpr std::uint32_t ROLLED_BOTS = 100000;
+constexpr std::uint32_t TRAIT_VERSION = 1;  // BotTraitMgr.cpp FirstVersion
+
+// The flipper's rank over bots rolled as the server rolls them (the pairs evenly): 1 in 100 within 0.8-1.2 %, every
+// flipper at least as greedy as every other bot less the jitter; control: a draw blind to greed of the same share is
+// not. Its kinds: three, stable per bot, each kind drawn over the bots. Its view: sales basis, a known kind, stock and
+// no own line; the ordered item whatever its kind. Its line: the typical price less the cut, the deposit and 10 %, as
+// an independent sum, none when nothing is left; under demand it keeps the ceiling while a use line of the same
+// numbers is drawn. The visit's buyer is the simulation's two calls for every kind and owner
+void CheckFlipperRules()
+{
+    std::vector<double> scores;
+    std::uint32_t flippers = 0;
+    std::uint32_t blind = 0;
+    double flipperLeast = 2.0;
+    double otherMost = -2.0;
+    double blindLeast = 2.0;
+    double blindOtherMost = -2.0;
+    for (std::uint32_t guid = 1; guid <= ROLLED_BOTS; ++guid)
+    {
+        auto const [race, cls] = PLAYABLE[guid % PLAYABLE.size()];
+        double const greed =
+            -TraitRules::Unit(TraitRules::Roll(guid, TRAIT_VERSION, race, cls), TraitRules::Trait::Generosity);
+        bool const flipper = IsFlipper(guid, greed);
+        bool const drawn = DrawShare(guid, SALT_FLIPPER ^ 1) < 0.01;
+        scores.push_back(greed + FLIPPER_JITTER * DrawShare(guid, SALT_FLIPPER));
+        flippers += flipper;
+        blind += drawn;
+        if (flipper)
+            flipperLeast = std::min(flipperLeast, greed);
+        else
+            otherMost = std::max(otherMost, greed);
+        if (drawn)
+            blindLeast = std::min(blindLeast, greed);
+        else
+            blindOtherMost = std::max(blindOtherMost, greed);
+    }
+    std::size_t const cut = scores.size() / 100;
+    std::nth_element(scores.begin(), scores.begin() + cut, scores.end(), std::greater<>());
+    double const share = static_cast<double>(flippers) / ROLLED_BOTS;
+    double const blindShare = static_cast<double>(blind) / ROLLED_BOTS;
+    std::ostringstream rank;
+    rank << std::fixed << std::setprecision(4) << "flipper: " << flippers << " of " << ROLLED_BOTS << " rolled bots ("
+         << share * 100.0 << " %) at score " << FLIPPER_SCORE << " (the 1 in 100 score " << scores[cut]
+         << "); least flipper greed " << flipperLeast << ", most other greed " << otherMost
+         << "; control: a blind draw of " << blindShare * 100.0 << " %, least greed " << blindLeast << ", most other "
+         << blindOtherMost;
+    BuyerShown(share >= 0.008 && share <= 0.012 && flipperLeast >= otherMost - FLIPPER_JITTER && blindShare >= 0.008 &&
+                   blindShare <= 0.012 && blindLeast < blindOtherMost - FLIPPER_JITTER,
+               rank.str());
+
+    std::array<std::uint32_t, RESALE_KINDS.size()> drawnKinds{};
+    bool kindsOk = true;
+    for (std::uint64_t bot = 1; bot <= 1000; ++bot)
+    {
+        ResaleKindSet const kinds = ResaleKinds(bot);
+        kindsOk = kindsOk && kinds == ResaleKinds(bot) && !(kinds[0] == kinds[1]) && !(kinds[0] == kinds[2]) &&
+                  !(kinds[1] == kinds[2]);
+        for (ResaleKind const& kind : kinds)
+        {
+            auto const at = std::find(RESALE_KINDS.begin(), RESALE_KINDS.end(), kind);
+            kindsOk = kindsOk && at != RESALE_KINDS.end();
+            if (at != RESALE_KINDS.end())
+                ++drawnKinds[static_cast<std::size_t>(at - RESALE_KINDS.begin())];
+        }
+    }
+    auto const [fewest, most] = std::minmax_element(drawnKinds.begin(), drawnKinds.end());
+    BuyerShown(kindsOk && *fewest > 0,
+               "flipper: 3 distinct kinds per bot, the same at every call; over 1000 bots each "
+               "of the 10 kinds known by " +
+                   std::to_string(*fewest) + " to " + std::to_string(*most));
+
+    ResaleKindSet const known = {RESALE_KINDS[0], RESALE_KINDS[1], RESALE_KINDS[2]};
+    ResaleItem const cloth{ITEM_CLASS_TRADE_GOODS, 5, 1, 0, 10, 0, AuctionIndex::PriceBasis::Sales};
+    ResaleItem offered = cloth;
+    offered.basis = AuctionIndex::PriceBasis::Offers;
+    ResaleItem potion = cloth;
+    potion.itemClass = ITEM_CLASS_CONSUMABLE;
+    potion.subClass = 1;
+    ResaleItem const whiteGear{ITEM_CLASS_ARMOR, 1, QUALITY_NORMAL, 5, 10, 0, AuctionIndex::PriceBasis::Sales};
+    ResaleItem bound = cloth;
+    bound.bonding = BONDING_ON_PICKUP;
+    BuyerShown(InResaleView(known, cloth, false, false) && !InResaleView(known, offered, false, false) &&
+                   !InResaleView(known, cloth, true, false) && !InResaleView(known, potion, false, false) &&
+                   InResaleView(known, potion, false, true) && !InResaleView(known, whiteGear, false, true) &&
+                   !InResaleView(known, bound, false, false),
+               "flipper: in view a known kind with a sales price; not an offers price, an own line, an unknown kind "
+               "(unless ordered), white gear (even ordered), a bound item");
+
+    AuctionConfig config;
+    config.ListingRule = AuctionListingRule::Queue;
+    constexpr std::uint32_t UNITS = 5;
+    constexpr std::uint64_t TYPICAL = 1000;
+    constexpr std::uint32_t SELL = 50;
+    BuyLine const wanted = LineOf(LineOwner::Use, 2589, UNITS, 0.0, -1.0, 1.0f, 0);
+    BuyLine const resale = ResaleLine(wanted, TYPICAL, SELL, FACTION_FEES, config);
+    std::uint64_t const lot = TYPICAL * UNITS;
+    double const kept = static_cast<double>(lot) - Cut(FACTION_FEES, static_cast<std::uint32_t>(lot)) -
+                        Deposit(FACTION_FEES, SELL, UNITS, ListingHours(config, 0) * SECONDS_PER_HOUR) -
+                        static_cast<double>(lot) * 0.1;
+    auto const expected = static_cast<std::uint64_t>(std::floor(kept / UNITS));
+    BuyLine const nothingLeft = ResaleLine(wanted, 10, 5000, FACTION_FEES, config);
+    BuyLine const unpriced = ResaleLine(wanted, 0, SELL, FACTION_FEES, config);
+    BuyerShown(resale.owner == LineOwner::Resale && resale.units == UNITS && CeilingOf(resale) == expected &&
+                   expected > 0 && expected < TYPICAL && !CeilingOf(nothingLeft) && !CeilingOf(unpriced) &&
+                   OwnerWord(LineOwner::Resale) == "resale",
+               "flipper: a resale line's ceiling " + std::to_string(CeilingOf(resale)) + " of a typical " +
+                   std::to_string(TYPICAL) + " is the typical less the cut, the deposit and 10 % (" +
+                   std::to_string(expected) + "); none when nothing is left or no typical price");
+
+    constexpr std::uint64_t REFERENCE = 400;
+    constexpr std::uint64_t VISIT = 7200;
+    BuyLine asUse = resale;
+    asUse.owner = LineOwner::Use;
+    std::uint32_t keptCeiling = 0;
+    std::uint32_t useDrawn = 0;
+    for (std::uint64_t bot = 1; bot <= 200; ++bot)
+    {
+        keptCeiling += DemandLimit(resale, REFERENCE, 1.0, bot, VISIT) == CeilingOf(resale);
+        useDrawn += DemandLimit(asUse, REFERENCE, 1.0, bot, VISIT) < CeilingOf(asUse);
+    }
+    BuyerShown(keptCeiling == 200 && useDrawn > 190 && !AnswersPrice(resale, REFERENCE, 1.0) &&
+                   AnswersPrice(asUse, REFERENCE, 1.0),
+               "flipper: under demand a resale line keeps its ceiling at " + std::to_string(keptCeiling) +
+                   " of 200 bots; control: a use line of the same numbers is drawn under it at " +
+                   std::to_string(useDrawn));
+
+    BuyInput const purse = Wallet(0, 5000);
+    bool same = true;
+    for (bool const bidders : {false, true})
+        for (bool const byWorth : {false, true})
+        {
+            AuctionConfig each = config;
+            each.Imperfect.Bidders = bidders;
+            each.BidByWorth = byWorth;
+            for (std::size_t kind = 0; kind < BIDDER_KIND_COUNT; ++kind)
+                for (std::size_t owner = 0; owner < LINE_OWNER_WORDS.size(); ++owner)
+                {
+                    auto const bidder = static_cast<BidderKind>(kind);
+                    auto const of = static_cast<LineOwner>(owner);
+                    BuyInput twice = RuleBuyer(purse, of, FACTION_FEES, each);
+                    if (each.Imperfect.Bidders)
+                        twice = BidderBuyer(twice, bidder, of, FACTION_FEES, each);
+                    BuyInput const once = VisitBuyer(purse, bidder, of, FACTION_FEES, each);
+                    same = same && once.bidByWorth == twice.bidByWorth &&
+                           once.patienceSeconds == twice.patienceSeconds && once.spendable == twice.spendable;
+                }
+        }
+    BuyerShown(same, "flipper: the visit's buyer is the queue rule's and the bidder's, for every kind and owner");
+}
+
 // AH11c: the server's rule and the seller's builder. The live config is the queue rule with AH11c's switches; the
 // builder maps the plain facts the server and the simulation fill; every listing names its price's choice with a price
 // that fits it (the rule's where no drawn terms list); the starting chance in nominal hours; a stack in lots
@@ -4824,12 +4987,11 @@ void CheckLiveSeller()
     Check(live.ListingRule == AuctionListingRule::Queue && live.StateBy == AuctionStateBy::Queue && on.Estimate &&
               on.Memories && on.Undercut && on.Habits && on.NonReaders && on.Speculation && on.Reserve && on.Margin &&
               on.Length && on.LotSizes && on.NominalStart && on.WayBack && on.Unsold && on.Holders && on.MarkUp &&
-              on.Demand && !on.Bidders && !live.BidByWorth &&
-              AuctionConfig{}.ListingRule == AuctionListingRule::Today && !SellerChances(AuctionConfig{}.Imperfect) &&
-              !AuctionConfig{}.Imperfect.Demand,
+              on.Demand && on.Bidders && !live.BidByWorth && AuctionConfig{}.ListingRule == AuctionListingRule::Today &&
+              !SellerChances(AuctionConfig{}.Imperfect) && !AuctionConfig{}.Imperfect.Demand,
           "live config: the queue rule with AH11c's eleven switches, AH11d's way back and unsold reaction, AH11e's "
-          "demand, AH11f's holders and AH11g's mark-up, the others off; control: the struct's defaults are "
-          "today's rule");
+          "demand, AH11f's holders, AH11g's mark-up and AH22's bidders, the others off; control: the struct's "
+          "defaults are today's rule");
 
     AuctionRules::SellerFacts const facts{77, 0.4, -0.3, 0.5, 0.2, {1.0f, 2.0f}};
     AuctionIndex::Evidence evidence;
@@ -4983,6 +5145,7 @@ int main(int argc, char** argv)
     CheckWorthShare();
     CheckMadeLot();
     CheckBuyer();
+    CheckFlipperRules();
     SearchPricing();
     SearchChance();
     SearchBuying();

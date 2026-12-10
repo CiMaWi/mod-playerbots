@@ -104,8 +104,8 @@ struct AuctionConfig
 };
 
 // The server's rule (AH11c, AH.7): the queue rule with the seller's chances, the way back, the unsold reaction (AH11d)
-// and the buyer's demand (AH11e), the holders (AH11f) and the crafter's mark-up (AH11g); the rows keep their defaults
-// until the config walk. Bidders come on with their step
+// and the buyer's demand (AH11e), the holders (AH11f), the crafter's mark-up (AH11g) and the bidders (AH22); the rows
+// keep their defaults until the config walk
 inline AuctionConfig LiveAuctionConfig()
 {
     AuctionConfig config;
@@ -127,6 +127,7 @@ inline AuctionConfig LiveAuctionConfig()
     on.Demand = true;
     on.Holders = true;
     on.MarkUp = true;
+    on.Bidders = true;
     return config;
 }
 

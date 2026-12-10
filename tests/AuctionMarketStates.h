@@ -227,7 +227,6 @@ constexpr double FRESH_INCOME = 100.0;
 constexpr double PATH_PRICE_SHARE = 2.0;  // a bought profession's path counts the material at twice its reference
 constexpr double PROFESSION_RATE = 2.0;   // material units per hour a bought profession's path uses
 constexpr double RESALE_RATE = 5.0;       // material units per hour a resale buyer looks for
-constexpr double RESALE_MARGIN = 0.1;     // of the expected price
 constexpr double SHOCK_HOUR = 168.0;      // one price window: the opening has left the history
 constexpr double RELIST_FACTOR = 2.0;     // the scripted player's ask over the price it paid
 constexpr double LATE_SHARE = 0.25;       // [E] the run's last quarter: the price a market has settled at
@@ -306,7 +305,6 @@ inline MarketSim::Market StateMarket(Params const& params, std::uint32_t seed)
     market.seed = seed;
     market.hours = params.hours;
     market.fees.rates.time = static_cast<float>(params.clockRate);
-    market.resaleMargin = RESALE_MARGIN;
     market.config.ListingRule = params.arm.rule;
     market.config.StateBy = params.arm.stateBy;
     market.config.BidByWorth = params.arm.bidByWorth;
@@ -516,8 +514,8 @@ inline void PrintState(std::ostream& out, Params const& params, MarketSim::Resul
     if (params.buyers & BUYER_RESALE)
         out << "- Assumed resale: " << params.flippers.value_or(ASSUMED_EACH)
             << " bots, a use line's owner with a resale tag (AH22 owns the "
-            << "line); ceiling the typical price less the cut, the first deposit and a margin of " << RESALE_MARGIN
-            << "; what they buy is listed again by Ask.\n";
+            << "line); ceiling the typical price less the cut, the first deposit and a margin of "
+            << AuctionRules::RESALE_MARGIN << "; what they buy is listed again by Ask.\n";
     if (params.shock == ShockKind::ShelfBuy)
         out << "- Shock at hour " << SHOCK_HOUR << ": a scripted player buys the material's shelf empty at every "
             << "round for " << ShelfBuyHours(params.hours) << " h (" << result.shelfLots << " auctions) and lists "
