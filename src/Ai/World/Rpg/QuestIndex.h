@@ -229,7 +229,10 @@ enum class TalkHow : std::uint8_t
     None,
     Hello,
     Select,
-    Unknown
+    Unknown,
+    // Questing-4 QU25 (QU.10): an event's giver that turns on the player taking the quest and credits the event when
+    // beaten down (QuestRecord::eventUse; creature is the giver): taken, fought, handed in
+    Beat
 };
 
 struct TalkCredit
@@ -1092,6 +1095,20 @@ private:
                         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Item) &&
                             objective.placeFrom != PlaceFrom::Target && objective.placeFrom != PlaceFrom::Sources)
                             attach(*rule, objective);
+            // Questing-4 QU25: an event beaten out of its giver is worked at the giver's spawns, one area each
+            if (quest.event == QuestEvent::Script && quest.eventUse.talk.how == TalkHow::Beat &&
+                quest.eventUse.areas.empty())
+            {
+                for (std::uint32_t const giver : quest.givers)
+                {
+                    QuestPlace const& place = places[giver];
+                    if (!place.otherPhase && !place.isObject && place.entry == quest.eventUse.talk.creature)
+                        quest.eventUse.areas.push_back({place.mapId, place.x, place.y, place.z, 0.0f, 1, 0,
+                                                        place.hostileTo, place.entry, place.isObject});
+                }
+                if (!quest.eventUse.areas.empty())
+                    quest.eventUse.placeFrom = PlaceFrom::Target;
+            }
             // WT33b: the turn-in is at its enders' spawns, one area each (an ender stands where it is: no centroid);
             // the turn-in POI with a baked floor only for a quest no spawn ends (rule 5 after rule 1). WT35h: a spawn
             // outside the default phase is no ender; an area keeps its ender and the sides it is hostile to

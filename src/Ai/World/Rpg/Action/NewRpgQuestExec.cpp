@@ -274,7 +274,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     // WT35b: a quest item at a use rule's target, or a class spell cast on it
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
-    bool const seeks = objects || talk || uses || data.work == static_cast<uint8>(Work::Kill) ||
+    // Questing-4 QU25: an event's giver beaten down for it
+    bool const beat = data.work == static_cast<uint8>(Work::Beat);
+    bool const seeks = objects || talk || uses || beat || data.work == static_cast<uint8>(Work::Kill) ||
                        data.work == static_cast<uint8>(Work::Loot);
     if (seeks)
     {
@@ -346,6 +348,8 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
             return EngageTarget(data);
     }
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return EngageBeat(data);  // questing-4 QU25
     return objects ? EngageObject(data) : (talk ? EngageTalk(data) : (uses ? EngageUse(data) : EngageTarget(data)));
 }
 
@@ -359,6 +363,8 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
         return SeekObject(data, QUEST_SCAN_YARDS, only);
     if (talk)
         return SeekTalk(data, QUEST_SCAN_YARDS);
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
     {
         UseChain const chain = ChainOf(data);

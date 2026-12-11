@@ -373,8 +373,8 @@ void JoinEquality()
           "the joined limits (class, race, level) equal the old table's for every row" +
               (firstDiff.empty() ? std::string() : ": " + firstDiff));
     Check(lost == 0, "every old predecessor is among the index's: " + std::to_string(lost) + " lost");
-    Check(unreached == 0 && counts.classQuests == 50 && refusedRows == 9,
-          "the chains walked from the index reach every old step row; 50 class quests, 9 refused on a side");
+    Check(unreached == 0 && counts.classQuests == 50 && refusedRows == 8,
+          "the chains walked from the index reach every old step row; 50 class quests, 8 refused on a side");
 }
 
 std::string DueList(std::vector<Due> const& due)
@@ -491,11 +491,18 @@ void NamedCases()
     Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
 
-    // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 (its step 1640 refused), then with 1678
+    // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 with a refused step (1640 here, as the
+    // executor refused it before questing-4 QU25), then with 1678; 2b: 1640 done, as since QU25, 1665 is doable
     Planner::QuestIndex const only1665 =
         Mini({recOf(1638, false), recOf(1639, false), recOf(1640, true), recOf(1665, false)});
     due = Case("2 human warrior 10, 1665 only", only1665.classRows, Bot(WARRIOR, HUMAN, 10), {1665}, anyRoute, &bonus);
     Check(DueHas(due, 71, 1665) && bonus.empty(), "case 2: the only quest of the spell is automatic: due, no bonus");
+    Planner::QuestIndex const done1640 =
+        Mini({recOf(1638, false), recOf(1639, false), recOf(1640, false), recOf(1665, false)});
+    due =
+        Case("2b human warrior 10, 1665 doable", done1640.classRows, Bot(WARRIOR, HUMAN, 10), {1665}, anyRoute, &bonus);
+    Check(due.empty() && BonusHas(bonus, 1638),
+          "case 2b: 1640 not refused: 1665 is doable, the bonus on 1638, nothing due");
     Planner::QuestIndex const with1678 = Mini({recOf(1638, false), recOf(1639, false), recOf(1640, true),
                                                recOf(1665, false), recOf(1678, false, 1101), recOf(1679, false, 1101)});
     due = Case("3 human warrior 10, 1665 and 1678", with1678.classRows, Bot(WARRIOR, HUMAN, 10), {1665, 1678}, anyRoute,
@@ -579,10 +586,12 @@ void NamedCases()
     Walk const horde = WalkChain(D(), *Find(D(), 1795), undeadLock);
     bool const sides = alliance.remaining.size() > 1 && alliance.remaining[1]->quest() == 1804 &&
                        horde.remaining.size() > 1 && horde.remaining[1]->quest() == 1805;
+    // Questing-4 QU25: 1665's step 1640 is done since, so 1665 is doable for both, its bonus on its first step 1638
     Check(!DueHas(dwarf, 71) && BonusHas(dwarfBonus, 1679) && !DueHas(human, 71) && !BonusHas(bonus, 1679) &&
-              JudgeD(1665, Bot(WARRIOR, DWARF, 10)).verdict == Verdict::NotDoable && sides,
-          "case 12: a dwarf's and a human's Defensive Stance sets differ (1678 dwarf only), 1665 automatic for both; "
-          "1795's walk takes 1804 for Alliance, 1805 for Horde");
+              BonusHas(dwarfBonus, 1638) && BonusHas(bonus, 1638) &&
+              JudgeD(1665, Bot(WARRIOR, DWARF, 10)).verdict == Verdict::Bonus && sides,
+          "case 12: a dwarf's and a human's Defensive Stance sets differ (1678 dwarf only), 1665 doable for both "
+          "(bonus on 1638); 1795's walk takes 1804 for Alliance, 1805 for Horde");
 }
 
 void Scenarios()
@@ -899,7 +908,7 @@ Planner::QuestIndex Fixture()
         for (std::uint32_t const prev : {o.prev0, o.prev1})
             if (prev)
                 rec.prev.push_back(static_cast<std::int32_t>(prev));
-        rec.refused = o.quest == 1640 || o.quest == 5929 || o.quest == 9467 || o.quest == 6083;
+        rec.refused = o.quest == 5929 || o.quest == 9467 || o.quest == 6083;  // 1640 done since questing-4 QU25
         if (o.quest == 1649)
             rec.prev = {91001};  // a human paladin's Tome of Valor (1652) waits past the walk
         if (o.quest == 1498)

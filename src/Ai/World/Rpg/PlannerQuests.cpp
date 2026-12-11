@@ -490,6 +490,32 @@ bool StartsEscort(uint32 creature, uint32 questId)
     return false;
 }
 
+// World thread, in GatherQuests (questing-4 QU25, QU.10): whether the creature's SmartAI turns on the player who
+// accepts the quest (accept rows leading to a faction change and to an attack) and credits the quest's event when
+// beaten down (a health row leading to the event's credit): the event is the giver's beating (TalkHow::Beat)
+bool BeatenForEvent(uint32 creature, uint32 questId)
+{
+    SmartAIEventList const script =
+        sSmartScriptMgr->GetScript(static_cast<int32>(creature), SMART_SCRIPT_TYPE_CREATURE);
+    auto const onAccept = [&script, questId](auto leads)
+    {
+        for (SmartScriptHolder const& accept : script)
+            if (accept.event.type == SMART_EVENT_ACCEPTED_QUEST &&
+                (!accept.event.quest.quest || accept.event.quest.quest == questId) && LeadsTo(script, accept, leads))
+                return true;
+        return false;
+    };
+    if (!onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_SET_FACTION; }) ||
+        !onAccept([](SmartScriptHolder const& row) { return row.action.type == SMART_ACTION_ATTACK_START; }))
+        return false;
+    auto const credits = [questId](SmartScriptHolder const& row)
+    { return row.action.type == SMART_ACTION_CALL_AREAEXPLOREDOREVENTHAPPENS && row.action.quest.quest == questId; };
+    for (SmartScriptHolder const& row : script)
+        if (row.event.type == SMART_EVENT_HEALTH_PCT && LeadsTo(script, row, credits))
+            return true;
+    return false;
+}
+
 // World thread, in GatherQuests (WT35f): how a creature gives a talk credit. A row of its SmartAI's gossip hello or
 // of an option's select that credits the creature's own kill (the row, its links, a timed action list) tells it; a
 // hello row wins, since the hello comes first. A gossip creature without such a row is Unknown
@@ -664,15 +690,21 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
     relate(sObjectMgr->GetGOQuestRelationMap(), true, false);
     relate(sObjectMgr->GetGOQuestInvolvedRelationMap(), true, true);
 
-    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort)
+    // WT35a: an event quest a giver escorts or leads (QuestEvent::Escort); questing-4 QU25: one whose giver is beaten
+    // down for it, the lowest such giver (TalkHow::Beat)
     std::unordered_set<uint32> escorts;
+    std::unordered_map<uint32, uint32> beaten;  // quest -> giver
     if (QuestRelations const* starters = sObjectMgr->GetCreatureQuestRelationMap())
         for (auto const& [entry, questId] : *starters)
         {
             Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
-            if (quest && quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT) &&
-                StartsEscort(entry, questId))
+            if (!quest || !quest->HasSpecialFlag(QUEST_SPECIAL_FLAGS_EXPLORATION_OR_EVENT))
+                continue;
+            if (StartsEscort(entry, questId))
                 escorts.insert(questId);
+            else if (BeatenForEvent(entry, questId))
+                if (auto const [found, added] = beaten.try_emplace(questId, entry); !added)
+                    found->second = std::min(found->second, entry);
         }
     for (QuestRecord& record : input.quests)
         if (record.event == QuestEvent::Script && escorts.count(record.id))
@@ -726,6 +758,12 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
             {
                 record.eventUse.talk = it->second;
                 record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
+            }
+            // Questing-4 QU25: the beaten giver, sought as the event's creature (QuestExec::KillEntries)
+            else if (auto const giver = beaten.find(record.id); giver != beaten.end())
+            {
+                record.eventUse.talk = {TalkHow::Beat, 0, 0, factsOf(giver->second).second, giver->second};
+                record.eventUse.seek = {giver->second};
             }
 
     // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:

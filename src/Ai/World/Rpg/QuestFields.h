@@ -288,6 +288,7 @@ inline NeedKind KindOf(QuestExec::Work work)
         case QuestExec::Work::Explore:
             return NeedKind::Explore;
         case QuestExec::Work::Talk:
+        case QuestExec::Work::Beat:  // questing-4 QU25: the giver beaten down, its sources KillEntries' (eventUse.seek)
             return NeedKind::Talk;
         default:
             return NeedKind::Other;

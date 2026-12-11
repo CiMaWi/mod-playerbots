@@ -18,6 +18,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectDefines.h"
 #include "ObjectGuid.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "PlannerService.h"
 #include "Player.h"
@@ -121,6 +122,23 @@ float ExploredOf(Player* bot, uint32 questId)
 {
     auto const it = bot->getQuestStatusMap().find(questId);
     return it == bot->getQuestStatusMap().end() ? -1.0f : (it->second.Explored ? 1.0f : 0.0f);
+}
+
+// Questing-4 QU25: what the bot sees of an event's beaten giver (QuestExec::BeatSeen). The restarts at this hold are
+// counted in useTries, which no beat uses otherwise and ClearTarget resets with the hold
+Planner::QuestExec::BeatSeen SeeBeat(Player* bot, NewRpgInfo::DoQuest const& data, Creature* creature)
+{
+    Planner::QuestExec::BeatSeen seen;
+    seen.inCombat = bot->IsInCombat();
+    seen.restarts = data.useTries;
+    if (!creature || !creature->IsInWorld() || !creature->IsAlive())
+        return seen;
+    seen.present = true;
+    seen.passed = Planner::QuestExec::Remembered(data.passed, creature->GetGUID());
+    seen.hostile = bot->IsHostileTo(creature) || creature->IsHostileTo(bot);
+    seen.busy = creature->IsInCombat() || creature->IsInEvadeMode();
+    seen.inReach = bot->GetDistance(creature) <= QUEST_TALK_REACH_YARDS && bot->IsWithinLOSInMap(creature);
+    return seen;
 }
 }  // namespace
 
@@ -276,5 +294,98 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
               data.questId);
     Trace(bot, "talk_used", "hello", yards, data.questId,
           {{"entry", entry}, {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
+    return true;
+}
+
+bool NewRpgDoQuestAction::SeekBeat(NewRpgInfo::DoQuest& data, float maxYards)
+{
+    uint32 const entry = TalkOfPlace(data).creature;
+    if (!entry)
+        return false;
+    float const range = std::min(maxYards, sPlayerbotAIConfig.SightDistance);
+    std::list<Creature*> creatures;
+    bot->GetCreatureListWithEntryInGrid(creatures, entry, range);
+    Creature* nearest = nullptr;
+    float nearestYards = range;
+    std::shared_ptr<Planner::NodeTargets const> const nodes = data.order ? Planner::Nodes() : nullptr;
+    for (Creature* creature : creatures)
+    {
+        if (!OnOrder(data, creature, nodes.get()) ||
+            Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature)) == Planner::QuestExec::BeatAct::Skip)
+            continue;
+        float const yards = bot->GetDistance(creature);
+        if (yards < nearestYards)
+        {
+            nearest = creature;
+            nearestYards = yards;
+        }
+    }
+    if (!nearest)
+        return false;
+
+    data.targetGuid = nearest->GetGUID();
+    data.targetPos =
+        WorldPosition(bot->GetMapId(), nearest->GetPositionX(), nearest->GetPositionY(), nearest->GetPositionZ());
+    data.engagedMs = 0;
+    data.ticking = false;
+    data.useTries = 0;
+    Trace(bot, "hold", "beat", nearestYards, data.questId,
+          {{"entry", static_cast<float>(nearest->GetEntry())},
+           {"guid", static_cast<float>(data.targetGuid.GetCounter())}});
+    return true;
+}
+
+bool NewRpgDoQuestAction::EngageBeat(NewRpgInfo::DoQuest& data)
+{
+    using Planner::QuestExec::BeatAct;
+    // The fight the take started holds the engagement; the combat actions fight it (the giver is a hostile attacker
+    // until it evades) and the pursuit clock holds
+    if (bot->IsInCombat())
+        return false;
+    uint32 const sinceLast = data.lastEngage ? GetMSTimeDiffToNow(data.lastEngage) : 0;
+    Planner::QuestExec::Pursue(data.engagedMs, data.ticking, false, sinceLast);
+    data.lastEngage = getMSTime();
+
+    Unit* unit = botAI->GetUnit(data.targetGuid);
+    Creature* creature = unit ? unit->ToCreature() : nullptr;
+    BeatAct const act = Planner::QuestExec::BeatVerdict(SeeBeat(bot, data, creature));
+    float const entry = static_cast<float>(data.targetGuid.GetEntry());
+    if (act == BeatAct::Skip)
+    {
+        Trace(bot, "pass_over", "gone", data.engagedMs / 1000.0f, data.questId, {{"entry", entry}});
+        ClearTarget(data);
+        return true;
+    }
+    if (act == BeatAct::PassOver)
+    {
+        PassOver(data, "restarts");
+        return true;
+    }
+    if (Planner::QuestExec::PursuitOver(data.engagedMs))
+    {
+        PassOver(data, "clock");
+        return true;
+    }
+    if (act == BeatAct::Hold)
+        return true;
+    float const yards = bot->GetDistance(creature);
+    if (act == BeatAct::Walk)
+    {
+        data.targetPos = WorldPosition(bot->GetMapId(), creature->GetPositionX(), creature->GetPositionY(),
+                                       creature->GetPositionZ());
+        return WalkOn(data, data.targetPos, yards, true, creature->GetEntry(), QUEST_TALK_REACH_YARDS);
+    }
+
+    // Friendly and idle in reach: the quest taken again, which turns the giver on the bot (QU.10)
+    ResetWalk(data);
+    if (bot->isMoving())
+        bot->StopMoving();
+    bot->SetFacingToObject(creature);
+    Quest const* quest = sObjectMgr->GetQuestTemplate(data.questId);
+    bool const taken = quest && RestartQuest(quest, data.targetGuid);
+    ++data.useTries;
+    bool const held = bot->GetQuestStatus(data.questId) != QUEST_STATUS_NONE;
+    Trace(bot, "beat", taken ? "restart" : (held ? "refused" : "lost"), yards, data.questId,
+          {{"entry", entry}, {"restarts", static_cast<float>(data.useTries)}});
     return true;
 }

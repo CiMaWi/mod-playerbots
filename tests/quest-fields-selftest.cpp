@@ -722,6 +722,29 @@ void Kinds()
           "where every ender is hostile");
 }
 
+// Questing-4 QU25: an event beaten out of its giver (q1640) is one talk need, its source the giver
+void Beat()
+{
+    constexpr std::uint32_t GIVER = 6090;
+    QuestRecord beat = MakeQuest(1640, 300, {});
+    beat.event = QuestEvent::Script;
+    beat.eventUse.talk = {TalkHow::Beat, 0, 0, TEAM_BOTH, GIVER};
+    beat.eventUse.seek = {GIVER};
+    AreaPoint area;
+    area.mapId = MAP_A;
+    area.x = Mid(1);
+    area.y = Mid(1);
+    area.points = 1;
+    beat.eventUse.areas = {area};
+    QuestIndex const index = FixedIndex({beat}, SourceGather{});
+    std::vector<QuestSlot> const log = {{1640, 0, {}}};
+    std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
+    Check(needs.size() == 1 && needs[0].kind == NeedKind::Talk && needs[0].objective == 0 &&
+              needs[0].sources.size() == 1 && needs[0].sources[0].kind == FieldKind::Creature &&
+              needs[0].sources[0].entry == GIVER,
+          "a beaten giver's event is one talk need, its source the giver");
+}
+
 // WQ17b: a quest's worth by step: the take 10 %, the credits 40 % spread over them, the hand-in 50 %; a quest without
 // a worked objective gives 90 % at its hand-in
 void Steps()
@@ -1711,6 +1734,7 @@ int main(int argc, char** argv)
     ChainWorth();
     UpgradeWorth();
     Kinds();
+    Beat();
     GeneratedLogs(seed);
     Steps();
     PlacesAndTakes();
