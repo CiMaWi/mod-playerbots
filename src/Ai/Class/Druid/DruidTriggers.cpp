@@ -16,26 +16,12 @@ bool MarkOfTheWildTrigger::IsActive()
     return BuffTrigger::IsActive() && !botAI->HasAura("gift of the wild", GetTarget());
 }
 
-bool ThornsOnPartyTrigger::IsActive()
-{
-    return BuffOnPartyTrigger::IsActive() && !botAI->HasAura("thorns", GetTarget());
-}
-
-bool EntanglingRootsKiteTrigger::IsActive()
-{
-    return DebuffTrigger::IsActive() && AI_VALUE(uint8, "attacker count") < 3 && !GetTarget()->GetPower(POWER_MANA);
-}
-
 bool ThornsTrigger::IsActive() { return BuffTrigger::IsActive() && !botAI->HasAura("thorns", GetTarget()); }
-
-bool BearFormTrigger::IsActive() { return !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr); }
 
 bool TreeFormTrigger::IsActive()
 {
     return !bot->HasAura(SPELL_TREE_OF_LIFE);
 }
-
-bool CatFormTrigger::IsActive() { return !botAI->HasAura("cat form", bot); }
 
 bool HealerShouldAttackAndNotBlanketingTrigger::IsActive()
 {
@@ -75,13 +61,10 @@ bool ProwlTrigger::IsActive()
 
     float distance = 30.f;
 
-    Unit* target = AI_VALUE(Unit*, "enemy player target");
+    // Questing-3 QT35: the enemy the bot is about to engage, whoever chose the fight (a quest order too)
+    Unit* target = AI_VALUE(Unit*, "engage target");
     if (target && !target->IsInWorld())
         return false;
-    if (!target)
-        target = AI_VALUE(Unit*, "grind target");
-    if (!target)
-        target = AI_VALUE(Unit*, "dps target");
     if (!target)
         return false;
 

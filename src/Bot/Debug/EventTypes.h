@@ -83,6 +83,7 @@ enum class EventType : uint8_t
     Record,
     Resurrect,
     ResumeNotStarted,
+    Retreat,  // a bot's retreat from creatures took or ended its flight (awareness AW17)
     RidingBought,
     Rise,  // a ghost came back to life: where by the rule of the dead (awareness AW8)
     Sick,
@@ -222,6 +223,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Record, "Record", ROW_ONLY},
     {EventType::Resurrect, "Resurrect", RECORD_ROW},
     {EventType::ResumeNotStarted, "ResumeNotStarted", ROW_ONLY},
+    {EventType::Retreat, "Retreat", ROW_ONLY},
     {EventType::RidingBought, "RidingBought", ROW_ONLY},
     {EventType::Rise, "Rise", ROW_ONLY},
     {EventType::Sick, "Sick", ROW_ONLY},

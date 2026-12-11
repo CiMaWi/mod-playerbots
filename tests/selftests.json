@@ -314,6 +314,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "chest-rules-selftest.cpp",
+            "includes": [
+                "src/Mgr/Item"
+            ],
+            "success": "chest-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "move-to-loot-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Base/Actions"
@@ -712,15 +719,6 @@
             "success": "SKILL path selftest: \\d+ checks, 0 failed \\(PASS\\)"
         },
         {
-            "file": "quest-circuit-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel"
-            ],
-            "success": "\\d+ passed, 0 failed"
-        },
-        {
             "file": "quest-fields-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -761,6 +759,19 @@
                 "{graph}"
             ],
             "success": "bench: fixture=[\\s\\S]*\\d+ passed, 0 failed"
+        },
+        {
+            "file": "quest-mix-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "mix: made \\d+ arms[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
             "file": "quest-take-selftest.cpp",

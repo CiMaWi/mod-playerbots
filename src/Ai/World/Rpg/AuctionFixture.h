@@ -19,7 +19,7 @@ class ChatHandler;
 // - end <bot> <item>: ends the auction now, by the core's own end path.
 // - standin post|bid|buyout <bot> <item> ..: the same acts of a stand-in player; standin post takes an optional
 //   property id after the hours (> 0 a random property, < 0 a suffix; none: the core's random one).
-// - check <bot> <item> [offers N] [sales N] [expiries N] [unit C] [basis none|sales|offers] [bid C]
+// - check <bot> <item> [offers N] [sales N] [unit C] [basis none|sales|offers] [bid C]
 //   [bidder none|bot|standin] [itemsales L] [itemhours H] [kindsales L] [kindhours H] [p12 P] [p24 P] [p48 P]:
 //   compares the index entry after a forced publish; the records' lots and lot hours within 0.01 and 0.1, the sale
 //   chance in permille within 1 (AH6); basis is where the typical price comes from (AH8).
@@ -30,6 +30,8 @@ class ChatHandler;
 //   from its template), then publishes, so a case need not wait hours (AH6); needs no auctioneer near.
 // - stood <bot> <item> <seconds>: the index takes the item's listed offers that many seconds earlier, then publishes,
 //   so a case need not wait out Market.StandingSeconds for a standing price (AH8); needs no auctioneer near.
+// - forget <bot> <item> <seconds>: the bot's last unsold step of the item (a hold or an expiry) taken that many
+//   seconds earlier, so a case need not wait out the way back's time (AH11d); needs no auctioneer near.
 // Each answers one line `AUCTION fixture <verb> <bot> <item>: ok, ..` or `.. error, <why>`.
 namespace AuctionFixture
 {

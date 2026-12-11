@@ -76,14 +76,6 @@ public:
     bool IsActive() override;
 };
 
-class HunterHasAmmoTrigger : public AmmoCountTrigger
-{
-public:
-    HunterHasAmmoTrigger(PlayerbotAI* botAI) : AmmoCountTrigger(botAI, "ammo", 1, 10) {}
-
-    bool IsActive() override;
-};
-
 // Cooldown Triggers
 
 class RapidFireTrigger : public BoostTrigger
@@ -102,24 +94,6 @@ class IntimidationTrigger : public BuffTrigger
 {
 public:
     IntimidationTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "intimidation") {}
-};
-
-class KillCommandTrigger : public BuffTrigger
-{
-public:
-    KillCommandTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "kill command") {}
-    bool IsActive() override;
-};
-
-class LockAndLoadTrigger : public BuffTrigger
-{
-public:
-    LockAndLoadTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "lock and load") {}
-
-    bool IsActive() override
-    {
-        return botAI->HasAura("lock and load", botAI->GetBot());
-    }
 };
 
 // CC Triggers
@@ -150,20 +124,6 @@ public:
 
 // DoT/Debuff Triggers
 
-class HuntersMarkTrigger : public DebuffTrigger
-{
-public:
-    HuntersMarkTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "hunter's mark", 1, true, 0.5f) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class ExplosiveShotTrigger : public DebuffTrigger
-{
-public:
-    ExplosiveShotTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "explosive shot", 1, true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class BlackArrowTrigger : public DebuffTrigger
 {
 public:
@@ -193,22 +153,10 @@ public:
     AutoShotTrigger(PlayerbotAI* botAI) : Trigger(botAI, "auto shot") {}
 };
 
-class MisdirectionOnMainTankTrigger : public BuffOnMainTankTrigger
-{
-public:
-    MisdirectionOnMainTankTrigger(PlayerbotAI* botAI) : BuffOnMainTankTrigger(botAI, "misdirection", true) {}
-};
-
 class TargetRemoveEnrageTrigger : public TargetAuraDispelTrigger
 {
 public:
     TargetRemoveEnrageTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_ENRAGE) {}
-};
-
-class TargetRemoveMagicTrigger : public TargetAuraDispelTrigger
-{
-public:
-    TargetRemoveMagicTrigger(PlayerbotAI* botAI) : TargetAuraDispelTrigger(botAI, "tranquilizing shot", DISPEL_MAGIC) {}
 };
 
 class ImmolationTrapNoCdTrigger : public SpellNoCooldownTrigger

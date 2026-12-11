@@ -90,11 +90,13 @@ constexpr Set PASSIVE = 268435456;
 // the random-bot manager's randomize and refresh skip the bot: a case bot is held still between its setup and its
 // verdict (pathing PA64; bit 29)
 constexpr Set NOFACTORY = 536870912;
-// the planner holds the bot on the questing circuit: its plans build and offer no quest route (questing WQ18b; bit
-// 30). It goes with the circuit (WQ28)
-constexpr Set CIRCUIT = 1073741824;
+// upstream's grind pick "attack anything" takes no mob, as for a bot the planner leads while its goal is no chosen
+// grind (WQ.45): a case that orders a quest with the planner held keeps the planner's no-grinding rule (questing-3
+// QT48, QT.47; bit 30, questing's circuit until QT6b). Attackers, the executor's targets and every other pick are
+// unchanged
+constexpr Set NOGRIND = Set{1} << 30;
 // each walk leg of the bot's own route ends by one teleport to its last waypoint, its rows a walk's: a test skips the
-// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's circuit)
+// walks it does not test (test design, the user 2026-11-25; bit 31: bit 30 is questing's nogrind)
 constexpr Set FREEWALK = 2147483648u;
 // the bot's `often` trigger fires at every check, with no random roll and no repeat delay: a timed case does not wait
 // for the roll of a held bot whose engine runs few ticks (shared-tools ST7; the first bit past 32)
@@ -117,6 +119,22 @@ constexpr Set JOINS = Set{1} << 37;
 // the bot's way to its party's meeting place is refused, as a trip with no way would be: DO_JOIN answers cannot_come
 // (groups and guilds WS12d; NewRpgDoJoinAction), so its slot is sought again
 constexpr Set NOMEET = Set{1} << 38;
+// the leaving's judgement of a rise waits (Awareness::LeaveDue): a case places its risen bot first and turns the row
+// off, so the bot is judged where the case puts it (awareness AW55, AW46's cause C)
+constexpr Set LEAVEHOLD = Set{1} << 39;
+// the bot holds auction stock in its bank whatever its money sense (AuctionRules::Holder): a case's holder is certain,
+// its keeps and sales stay drawn (auction house 2, AH11f)
+constexpr Set HOLDER = Set{1} << 40;
+// the bot bids as one kind of bidder whatever its traits (AuctionRules::BidderOf): the least raise, the worth less the
+// margin, or the worth only near a listing's end; a case's bid amounts and waits are its kind's (auction house 2, AH22)
+constexpr Set BIDLEAST = Set{1} << 41;
+constexpr Set BIDWORTH = Set{1} << 42;
+constexpr Set BIDEND = Set{1} << 43;
+// the bot is a flipper whatever its greed (AuctionRules::IsFlipper): it builds resale lines at the auctioneer (AH22)
+constexpr Set FLIPPER = Set{1} << 44;
+// the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
+// arm of `aw-retreat`)
+constexpr Set NORETREAT = Set{1} << 45;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -180,9 +198,6 @@ constexpr Row ROWS[] = {
     {"nofactory", Kind::Other, NOFACTORY,
      "RandomPlayerbotMgr::Randomize and Refresh: return before they change the bot (gold, gear, level, revive); a dead "
      "bot stays dead"},
-    {"circuit", Kind::Other, CIRCUIT,
-     "planner situation (PlannerService SituationOf): the bot is held on the questing circuit, its plans build and "
-     "offer no quest route"},
     {"freewalk", Kind::Other, FREEWALK,
      "route follower: a walk leg's rest is one teleport to its last waypoint, its rows a walk's"},
     {"often", Kind::Other, OFTEN, "often trigger (OftenTrigger::IsActive): fires at every check, no roll, no delay"},
@@ -197,6 +212,23 @@ constexpr Row ROWS[] = {
      "planner situation (PlannerService SituationOf): every offer the bot may take is a forced Join option"},
     {"nomeet", Kind::Other, NOMEET,
      "join wait (NewRpgDoJoinAction): the way to the party's meeting place is refused, the bot cannot come"},
+    {"leavehold", Kind::Other, LEAVEHOLD,
+     "leave danger trigger (Awareness::LeaveDue): a rise's judgement waits until the row is off; a leaving under way "
+     "goes on"},
+    {"nogrind", Kind::Other, NOGRIND,
+     "grind pick (NewRpgGrindMultiplier): attack anything picks no mob, as for a planner bot without a grind goal"},
+    {"holder", Kind::Other, HOLDER,
+     "auction stock (AuctionVisit.cpp HolderKeeps, DrawUnsold): the bot is a holder; its keeps stay drawn"},
+    {"bidleast", Kind::Other, BIDLEAST,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the least raise, as long as the line waits"},
+    {"bidworth", Kind::Other, BIDWORTH,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the worth less the margin, as long as the line waits"},
+    {"bidend", Kind::Other, BIDEND,
+     "auction buy step (AuctionVisit.cpp BuyerAt): the bot bids the worth less the margin only near a listing's end"},
+    {"flipper", Kind::Other, FLIPPER,
+     "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
+    {"noretreat", Kind::Other, NORETREAT,
+     "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -299,6 +331,10 @@ struct IdleGate
 inline IdleGate GateOf(Set set) { return {!(set & PLANNER), !(set & STATUS)}; }
 inline bool ErrandAllowed(Set set) { return !(set & ERRAND); }
 inline bool HearthAllowed(Set set) { return !(set & HEARTH); }
+// the leaving judges a rise only while this holds (awareness AW55: `leavehold` keeps it for the case's placement)
+inline bool LeaveJudged(Set set) { return !(set & LEAVEHOLD); }
+// the retreat from creatures takes a flight only while this holds (awareness AW17: `noretreat`, the stay arm)
+inline bool Retreats(Set set) { return !(set & NORETREAT); }
 // the rpg quest pick accepts and the quest log upkeep drops only while this holds (a turn-in stays allowed)
 inline bool QuestChoicesAllowed(Set set) { return !(set & NOQUEST); }
 // the giver search (NewRpgHelpers::FindQuestGiver) walks to a giver with a turn-in, or with a quest to accept only
@@ -310,6 +346,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
+// "attack anything" picks a mob only while this holds: not under nofight, nor under nogrind (the pick alone: the bot
+// still answers attackers and kills what its executor seeks)
+inline bool GrindPicks(Set set) { return !(set & (NOFIGHT | NOGRIND)); }
 // flyfail and flyabort, read by the fly leg's follower on a tick in the air (NewRpgRoute.cpp; nothing to apply or
 // undo): the leg fails as its timeout would, once the bot has flown half the leg's straight 2D length and is in the
 // air, so the failure lies where a test chose the leg's middle (over land, over water)
@@ -353,6 +392,23 @@ inline bool ProfessionErrandsOffered(Set set) { return !(set & NOPROFESSION); }
 // undo): the plan gets no auctioneer stop and no offer for one (stock, wanted lines, banked stock); an ordered
 // `playerbots auction visit` is another path and stays
 inline bool AuctionStopsOffered(Set set) { return !(set & NOAUCTION); }
+// holder, read where a holder's stock is judged (AuctionVisit.cpp, the unsold reaction and the stack's keep; nothing
+// to apply or undo): the bot holds stock in its bank whatever its money sense
+inline bool HolderForced(Set set) { return (set & HOLDER) != 0; }
+// bidleast, bidworth, bidend, read by the auction buy step (AuctionVisit.cpp BuyerAt; nothing to apply or undo): the
+// forced kind of bidder in AuctionRules::BidderKind's order (0 least raise, 1 worth, 2 near the end), -1 none; of two
+// rows the first wins
+constexpr int BIDDER_NONE = -1;
+inline int BidderForced(Set set)
+{
+    if (set & BIDLEAST)
+        return 0;
+    if (set & BIDWORTH)
+        return 1;
+    return (set & BIDEND) ? 2 : BIDDER_NONE;
+}
+// flipper, read by the auction buy step (AuctionVisit.cpp BuyerAt; nothing to apply or undo): the bot is a flipper
+inline bool FlipperForced(Set set) { return (set & FLIPPER) != 0; }
 // walkflush, read where a walk is ordered and where it ends (TravelOrders::FlushWalk: `route start` ahead of the
 // order's Status row, a held trip's end after its Travel row, the end of GoTo's local piece; nothing to apply or
 // undo): the bot's MeshMiss rows are written there and not at the travel block's interval, so a test reads a walk's
@@ -409,9 +465,6 @@ inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 // false: the random-bot manager's Randomize and Refresh leave the bot alone
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
-// circuit, read where the planner fills a goals job's situation (PlannerService.cpp SituationOf; nothing to apply or
-// undo): the bot is held on the questing circuit, so its plans build and offer no quest route (questing WQ18b)
-inline bool HeldOnCircuit(Set set) { return (set & CIRCUIT) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>
@@ -502,6 +555,11 @@ void Merge(Order& pending, Order&& incoming)
         pending.aboardAt = incoming.aboardAt;
     }
     pending.flush = pending.flush || incoming.flush;  // a flush is no trip: it neither waits nor is replaced
+    if (incoming.rememberNode)  // applied after the constraints: a release posted with it does not forget it
+    {
+        pending.rememberNode = incoming.rememberNode;
+        pending.remember = std::move(incoming.remember);
+    }
     pending.postedMs = incoming.postedMs;
 }
 }  // namespace TestConstraints

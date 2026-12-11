@@ -23,7 +23,7 @@
 namespace AuctionRules
 {
 // The line owners (LineOwner) and the line (BuyLine) are in AuctionLineTypes.h, which a visit's state holds
-constexpr std::array<std::string_view, 4> LINE_OWNER_WORDS = {"use", "bag", "path", "gear"};
+constexpr std::array<std::string_view, 5> LINE_OWNER_WORDS = {"use", "bag", "path", "gear", "resale"};
 
 inline std::string_view OwnerWord(LineOwner owner) { return LINE_OWNER_WORDS[static_cast<std::size_t>(owner)]; }
 
@@ -66,13 +66,17 @@ inline float PriceShare(CopperWeight weight)
     return share > 0.0f ? share : 1.0f;
 }
 
+// The share a use line pays at (AH.35 (b)): the bot's, at least the reserve's 1, so a flush bot pays at most the
+// worth; a bag, gear, a path and the resale keep theirs
+inline float WorthShare(CopperWeight weight) { return std::max(PriceShare(weight), 1.0f); }
+
 // Item use's line (AH.5, PLAN 3.1 R3): the worth is copper at the neutral exchange and a price is paid at the need
-// factor, so the ceiling is the worth over the bot's share, at most the vendor's price where a spawned vendor stocks
-// the item (vendorCopperEach 0: none does)
+// factor, so the ceiling is the worth over the bot's share (WorthShare), at most the vendor's price where a spawned
+// vendor stocks the item (vendorCopperEach 0: none does)
 inline BuyLine UseLine(std::uint32_t item, std::uint32_t units, std::uint32_t worthCopperEach,
                        std::uint32_t vendorCopperEach, std::uint32_t payoutCopperEach, CopperWeight weight)
 {
-    float const share = PriceShare(weight);
+    float const share = WorthShare(weight);
     return LineOf(LineOwner::Use, item, units, worthCopperEach,
                   vendorCopperEach ? static_cast<double>(vendorCopperEach) * share : -1.0, share, payoutCopperEach);
 }

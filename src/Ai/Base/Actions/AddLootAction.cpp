@@ -13,9 +13,11 @@
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "LootObjectStack.h"
+#include "ObjectMgr.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "WorldLog.h"
 
 bool AddLootAction::Execute(Event event)
 {
@@ -64,6 +66,71 @@ bool AddAllLootAction::AddLoot(ObjectGuid guid)
     if (!GatherPassBy::Admit(botAI, guid, reach))
         return false;
     return AI_VALUE(LootObjectStack*, "available loot")->Add(guid, reach);
+}
+
+// Once a second (the timer, no chance): each chest of the bot's nearest objects is judged once per stay. Not one the
+// rule takes (gather nodes keep the gather rules, quest objects their quest), or one the bot cannot open: refused for
+// the stay. One not ready, out of sight or out of line of sight: judged again at a later scan. One it can open: a loot
+// target fetched from the sight distance, the loot path's from there (walk, open, loot), kept in the stack while it
+// stands ready in sight (the stack forgets a target 30 s after its last add). Off during a trip. Its cost
+// is the engine's PerfMonitor action row "add chest loot" (QT.37: the nights read it).
+bool AddChestLootAction::Execute(Event /*event*/)
+{
+    LootObjectStack* const stack = AI_VALUE(LootObjectStack*, "available loot");
+    if (!stack->ChestStay())
+        return false;
+
+    float const sight = std::min(ChestRules::SIGHT_CAP_YARDS, sPlayerbotAIConfig.SightDistance);
+    bool taken = false;
+    for (ObjectGuid const guid : AI_VALUE(GuidVector, "nearest game objects"))
+    {
+        if (!guid.IsGameObject())
+            continue;
+        bool const kept = stack->TakenChest(guid);
+        if (!kept && stack->MetChest(guid))
+            continue;
+        GameObject* const go = botAI->GetGameObject(guid);
+        if (!go || go->GetGoType() != GAMEOBJECT_TYPE_CHEST)
+            continue;
+
+        GameObjectTemplate const* const info = go->GetGOInfo();
+        GameObjectQuestItemList const* const questItems = sObjectMgr->GetGameObjectQuestItemList(go->GetEntry());
+        if (!kept &&
+            (!info->chest.lootId || info->chest.questId || go->HasFlag(GAMEOBJECT_FLAGS, GO_FLAG_INTERACT_COND) ||
+             (questItems && !questItems->empty()) || sPlayerbotAIConfig.DisallowedGameObjects.contains(go->GetEntry())))
+        {
+            stack->RefuseChest(guid);
+            continue;
+        }
+
+        float const yards = bot->GetExactDist(go);
+        if (!go->isSpawned() || go->GetGoState() != GO_STATE_READY || yards > sight)
+            continue;
+        if (kept)
+        {
+            stack->Add(guid, sight);
+            continue;
+        }
+        // the static world only: the object's own model would hide its centre
+        if (!bot->IsWithinLOSInMap(go, VMAP::ModelIgnoreFlags::M2, LINEOFSIGHT_CHECK_VMAP))
+            continue;
+
+        // The loot's own reading: a lock the bot has no key or skill for, a gather node's skill, nothing to loot
+        LootObject loot(bot, guid);
+        loot.chest = true;
+        if (loot.IsEmpty() || loot.skillId == SKILL_HERBALISM || loot.skillId == SKILL_MINING ||
+            !loot.IsLootPossible(bot))
+        {
+            stack->RefuseChest(guid);
+            continue;
+        }
+
+        stack->TakeChest(guid, sight);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestExec, "chest", "seen", yards,
+                           {{"entry", static_cast<float>(go->GetEntry())}});
+        taken = true;
+    }
+    return taken;
 }
 
 bool AddGatheringLootAction::AddLoot(ObjectGuid guid)

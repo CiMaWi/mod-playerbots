@@ -48,11 +48,11 @@
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
 #include "QuestBenchFixture.h"
-#include "QuestCircuit.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "QuestLevelRules.h"
+#include "QuestPlanTypes.h"
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
@@ -73,8 +73,8 @@ static_assert(QuestType::ELITE == QUEST_TYPE_ELITE && QuestType::PVP == QUEST_TY
                   QuestType::RAID_25 == QUEST_TYPE_RAID_25,
               "the planner's quest types are the core's");
 static_assert(POI_FIRST_ITEM == QUEST_OBJECTIVES_COUNT, "item POIs follow the creature or object slots");
-static_assert(Circuit::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
-              "the circuit reads the log slot's complete flag");
+static_assert(QuestPlan::SLOT_COMPLETE == static_cast<uint32>(QUEST_STATE_COMPLETE),
+              "the route reads the log slot's complete flag");
 
 namespace
 {
@@ -728,18 +728,16 @@ QuestGather GatherQuests(QuestPoiZStore const& floors, std::vector<FieldSpawn>& 
                 record.eventUse.talk.friendlyTo = factsOf(it->second.creature).second;
             }
 
-    // WT35h: the sides a giver or ender creature is hostile to, once per template. Only a faction without reputation:
-    // with one the reaction is the player's standing (at war or not), which the runtime hand-in test reads
+    // WT35h: the sides a giver or ender creature is hostile to, once per template (GiverHostility). Questing-3 QT45b:
+    // a faction with reputation too, by the sides' base standings, so the other side's city givers are hostile to a
+    // bot; a faction both sides earn standing with is left to the bot's standing, which the runtime hand-in test reads
     std::unordered_map<uint32, uint8> hostility;
-    auto const hostileTo = [&hostility, &sideFactions](uint32 entry)
+    auto const hostileTo = [&hostility](uint32 entry)
     {
         auto const [cached, added] = hostility.try_emplace(entry, uint8(0));
-        CreatureTemplate const* creature = added ? sObjectMgr->GetCreatureTemplate(entry) : nullptr;
-        FactionTemplateEntry const* faction = creature ? sFactionTemplateStore.LookupEntry(creature->faction) : nullptr;
-        FactionEntry const* reputation = faction ? sFactionStore.LookupEntry(faction->faction) : nullptr;
-        for (uint32 team = 0; faction && !(reputation && reputation->CanHaveReputation()) && team < 2; ++team)
-            if (sideFactions[team] && faction->IsHostileTo(*sideFactions[team]))
-                cached->second |= static_cast<uint8>(1u << team);
+        if (added)
+            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+                cached->second = GiverHostility(creature->faction);
         return cached->second;
     };
     auto const spawn =
@@ -827,14 +825,15 @@ bool DeadlyByAwareness(Place const& place, std::uint8_t level, std::uint8_t side
            DangerRules::Ground::Deadly;
 }
 
-CircuitData CircuitDataNow()
+QuestJobData QuestJobDataNow()
 {
-    CircuitData data;
+    QuestJobData data;
     data.indexes = IndexesReady() ? Indexes() : nullptr;
     data.quests = QuestsReady() ? Quests() : nullptr;
     data.stats = QuestStats();
     data.crowding = Crowding();
     data.nodes = Nodes();
+    data.zones = Zones();
     return data;
 }
 
@@ -974,18 +973,21 @@ void StartQuestIndex()
                 }
                 questBook.Publish(std::move(index));
                 questState.store(QuestIndexState::Ready, std::memory_order_release);
-                StartDropRows();  // WR20a: the recipe index's drop rows read the source index
+                PublishNodeZones();  // questing-3 QT3b: when the node targets came first
+                StartDropRows();     // WR20a: the recipe index's drop rows read the source index
             }
             catch (std::exception const& e)
             {
                 questState.store(QuestIndexState::Failed, std::memory_order_release);
                 LOG_ERROR("playerbots", "Quest index: the build failed: {}", e.what());
+                QuestIndexFailed();
             }
         });
     if (!posted)
     {
         questState.store(QuestIndexState::Failed, std::memory_order_release);
         LOG_ERROR("server.loading", "Quest index: the planner pool is not running; no quest index");
+        QuestIndexFailed();
     }
     // QS23: the node targets' build, posted after the quest index's so that one's ready time stays as it was
     PostNodeTargetsBuild(std::move(fieldSpawns));
@@ -1085,14 +1087,13 @@ std::vector<uint32> ClassTrainerTaught(UpkeepIndex const& upkeep, uint8 cls)
     return taught;
 }
 
-Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<QuestProgress> const& progress,
-                     Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
-                     SkillPath::PathInputs pathInputs)
+Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
-    CircuitData data = CircuitDataNow();
-    return [data = std::move(data), route = RouteCostInputsNow(), protectedQuests, progress, situation, rates,
-            pathInputs = std::move(pathInputs), pathData = PathDataNow(),
-            upkeep = CurrentUpkeepIndex()](Snapshot const& snapshot) -> std::optional<Payload>
+    QuestJobData data = QuestJobDataNow();
+    return [data = std::move(data), route = RouteCostInputsNow(), situation, rates, pathInputs = std::move(pathInputs),
+            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
+            meter](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1107,12 +1108,13 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             // The needs list on the worker: its reserve and shortfall feed the need factor (upkeep WU16, §3.10); the
             // skill path between the needs without it and with its recipes and ranks (professions WR11)
             Goals::Situation filled = situation;
+            // Questing-3 QT3b (design 8): the far route is the bot's way on once the nodes' zones are published,
+            // which needs the quest index and the node targets (PublishNodeZones)
+            filled.routeMoves = data.zones != nullptr;
             if (upkeep && filled.governed)
                 filled.trainerTaught = ClassTrainerTaught(*upkeep, snapshot.cls);
             // The way's price from the bot's route snapshot, this job's own (planning WN1a)
-            CircuitContext context = data.Context(JobTravel(route, snapshot.route));
-            context.protectedQuests = protectedQuests;
-            context.progress = progress;
+            RouteContext context = data.Context(JobTravel(route, snapshot.route));
             if (upkeep)
             {
                 UpkeepNeeds::NeedList needs;
@@ -1136,8 +1138,8 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }
             // The route's build over the travel graph's node targets (questing-2 QS24c, QS.16), each step's search
-            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for a bot not held on
-            // the circuit (WQ18b: every planner bot but a test's). Its parts are PerfMonitor rows (QS21; the search's
+            // this job's own from the bot's route snapshot, on this worker: PlanGoals calls it for every planner bot
+            // (WQ18b). Its parts are PerfMonitor rows (QS21; the search's
             // own since QS24c); with the monitor off no timer is handed in and the needs are not timed, while the
             // build's own meter (its count of deadly nodes) still laps a clock about a dozen times a job
             auto const routePart = [](char const* part, std::uint64_t micros)
@@ -1151,7 +1153,8 @@ Compute GoalsCompute(std::vector<uint32> const& protectedQuests, std::vector<Que
             TravelGraph const& graph = TravelGraph::Instance();
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
                 snapshot, std::move(context), filled,
-                GoalRoute::Builder(graph, data.nodes, NodeSearch(graph, snapshot.route, route), std::move(timer))));
+                GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
+                                   std::move(timer), meter)));
         }
         catch (...)
         {

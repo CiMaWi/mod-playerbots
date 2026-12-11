@@ -781,13 +781,35 @@ bool NewRpgTravelAction::ConsumeScheduledWork(PlayerbotAI* botAI)
 
 bool NewRpgTravelAction::Execute(Event /*event*/)
 {
-    auto* const data = botAI->GetTravel().Trip();
+    auto* data = botAI->GetTravel().Trip();
     if (!data || !bot->IsAlive() || bot->IsInCombat() || (!bot->IsInFlight() && !botAI->CanMove()))
         return false;
     if (ConsumeScheduledWork(botAI))
         return true;
     if (botAI->GetTravel().HasLootInteraction() && !PassengerOwnsTravel(*bot, *data))
         return false;
+    // QT38 (QS.6): a giver the trip passes is visited as the holder's own executor visits one off a trip, and the
+    // follower yields for the whole approach and take (Owner::Giver pauses the trip's clocks). The search may end
+    // the trip (a giver at its end) or the status, so the trip is read again
+    TravelRoute::Leg const* const leg = data->CurrentLeg();
+    bool const onFoot = !bot->IsInFlight() && !bot->GetTransport() && !PassengerOwnsTravel(*bot, *data) &&
+                        !data->route.waiting && !data->trip.descending && !data->trip.offFirst.sinceMs;
+    bool aside = false;
+    if (StatusEnd::FollowerTakesGivers(botAI->GetTravel().TripHolder(), onFoot,
+                                       !leg || leg->type == TravelRoute::LegType::Walk))
+    {
+        bool const held = SearchQuestGiverAndAcceptOrReward();
+        data = botAI->GetTravel().Trip();
+        if (!data)
+            return true;
+        StatusEnd::TripGiver const giver = StatusEnd::FollowerGiver(held, GiverApproachByTrip());
+        if (giver == StatusEnd::TripGiver::Skip)
+            SkipApproachedGiver();
+        aside = giver == StatusEnd::TripGiver::Aside;
+    }
+    data->aside = aside;
+    if (aside)
+        return true;
     return StepTravel(data, TravelProgress::Overdue::None);
 }
 
@@ -1375,6 +1397,10 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
             EndTrip(data, end.outcome, why, end.avoid ? "abort:not_bound" : "abort:stuck");
             return true;
         }
+        // The planner hears the new bind now, not at the inn trigger's next look (questing-3 QT11)
+        bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
+        float const homeYards = bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ);
+        Planner::NoteBindFar(botAI, WorldTravel::BindIsFar(sameMap, homeYards));
     }
     // The trip's arrive arm (the log line, the arrived Travel event); only travel's own status ends with it (WT64b)
     RpgStatus::TripEnded(botAI, StatusEnd::Outcome::Arrived);

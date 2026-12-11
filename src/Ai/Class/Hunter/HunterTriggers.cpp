@@ -16,11 +16,6 @@
 #include "TargetValue.h"
 #include "Upkeep.h"
 
-bool KillCommandTrigger::IsActive()
-{
-    return !botAI->HasAura("kill command", GetTarget());
-}
-
 bool BlackArrowTrigger::IsActive()
 {
     if (botAI->HasStrategy("trap weave", BOT_STATE_COMBAT))
@@ -110,11 +105,6 @@ bool HunterNoAmmoTrigger::IsActive()
     // FindAmmo is the item usage's own test (a projectile of the ranged weapon's kind the bot can use; EQUIP while no
     // ammo is equipped), so the equip action takes what it finds
     return !Upkeep::EquippedAmmoId(bot) && botAI->FindAmmo();
-}
-
-bool HunterHasAmmoTrigger::IsActive()
-{
-    return !AmmoCountTrigger::IsActive();
 }
 
 // Valid targets for "Improved Tracking".

@@ -68,13 +68,14 @@ constexpr float CcRetargetRelevance = ACTION_HIGH + 28.0f;
 // stay; "team cc" casts them on the CC target.
 // G4d fix: Action::getName() is the action's own name, not its creator's name. The CastCrowdControlSpellAction
 // classes (CastPolymorphAction, CastCycloneCcAction, CastHibernateCcAction, CastEntanglingRootsCcAction,
-// CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction is named
-// "scare beast on cc" and CastFreezingTrap (made by both "freezing trap" and "freezing trap on cc") "freezing trap".
+// CastFearOnCcAction, CastBanishOnCcAction) are named by their spell; the hunter's CastScareBeastCcAction (CFK6:
+// named by its spell, as its plain sibling) "scare beast" and CastFreezingTrap (made by both "freezing trap" and
+// "freezing trap on cc") "freezing trap".
 // The druid's plain CastHibernateAction and CastEntanglingRootsAction (balance, kiting) share the spell names of the
 // cc ones but are no CastCrowdControlSpellAction: they stay (CcOldActionName, IsOldCcAction)
 constexpr std::array<std::string_view, 6> OldCcSpellActions = {"polymorph",        "cyclone", "hibernate",
                                                                "entangling roots", "fear",    "banish"};
-constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast on cc", "freezing trap"};
+constexpr std::array<std::string_view, 2> OldCcOtherActions = {"scare beast", "freezing trap"};
 
 // Known at the bot's skill (the gate's KnownFrom; full ability knows every tactic), whatever this window's use roll
 bool CcKnownAtSkill(PlayerbotAI* botAI)
@@ -1661,7 +1662,7 @@ namespace
 // Above the racials (+ 1: the old racial triggers' relevance, and the racials' share of cc matters, DT.3)
 constexpr float PvpTrinketRelevance = ACTION_EMERGENCY + 2.0f;
 constexpr float RacialBreakRelevance = ACTION_EMERGENCY + 1.0f;
-// Above the class cleanses (priest 40/41, paladin ACTION_DISPEL + 1/2, shaman 23/24) and the heals, below the breaks
+// Above the class cleanses (priest 40/41, the paladin cleanse rows, shaman 23/24) and the heals, below the breaks
 constexpr float DispelCcRelevance = ACTION_EMERGENCY;
 constexpr float CcDispelRangeYards = 30.0f;   // dispel magic, cleanse, cleanse spirit, cure toxins
 constexpr float CcPartnerRangeYards = 40.0f;  // a partner further away does not make the bot's CC matter
@@ -2247,18 +2248,18 @@ void TacticInterruptStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     auto const add = [&triggers](char const* trigger, char const* action, float relevance)
     { triggers.push_back(new TriggerNode(trigger, {NextAction(action, relevance)})); };
 
-    // The spec index (talent tab) of the spec strategies that wire their own kick (ShadowPriestStrategy: silence and
-    // silence on enemy healer; MarksmanshipHunterStrategy: silencing shot), which is never doubled here
+    // The spec index (talent tab) of the spec tables that wire their own kick (ShadowTable.h: the silence rows;
+    // MarksmanshipTable.h: silencing shot), which is never doubled here
     uint8 const tab = AiFactory::GetPlayerSpecTab(bot);
     switch (bot->getClass())
     {
         case CLASS_MAGE:
-            // GenericMageStrategy wires counterspell on enemy healer only
+            // the mage tables hold counterspell on enemy healer only
             if (knows("counterspell"))
                 add("tactic interrupt counterspell", "counterspell", ACTION_INTERRUPT + 1);
             break;
         case CLASS_DEATH_KNIGHT:
-            // Mind freeze (melee range) is wired in GenericDKStrategy: strangulate (30 yards) takes the rest
+            // Mind freeze (melee range) is a table row of the death knight: strangulate (30 yards) takes the rest
             if (knows("strangulate"))
             {
                 add("tactic interrupt strangulate", "strangulate", ACTION_INTERRUPT);

@@ -72,7 +72,8 @@ private:
 
 // A role node's trigger name: the positioning nodes the converted specs had, until CF13 replaces them (INTERFACE §6
 // item 2)
-char const* RoleNodeTrigger(spec::RoleNode node);
+// (a table's own flee trigger replaces the role's flee one; an extra role's entry trigger, when set, the role's own)
+std::string RoleNodeTrigger(spec::TableView const& table, spec::RoleNode node, std::string_view entryTrigger = {});
 
 // A strategy with a name and nothing else: a row's option once every spec of a class is a table (INTERFACE §7)
 class OptionStrategy : public Strategy

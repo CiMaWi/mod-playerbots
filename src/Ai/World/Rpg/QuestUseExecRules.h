@@ -103,7 +103,8 @@ enum class Refusal : std::uint8_t
     Retry,
     PassOver,
     GiveUp,
-    Repoint  // QS29: another stand point at the object (AfterUseRefusal only)
+    Repoint,  // QS29: another stand point at the object (AfterUseRefusal only)
+    Wait      // questing-3 QT9: the item's cooldown is waited out at the target; counts no try
 };
 
 // One row per cause, in ItemUse::Cause order (CAUSE_WORDS)
@@ -116,7 +117,7 @@ constexpr std::array<Refusal, ItemUse::CAUSE_COUNT> REFUSALS = {{
     Refusal::GiveUp,    // skill
     Refusal::GiveUp,    // class
     Refusal::GiveUp,    // cant_use
-    Refusal::Retry,     // not_ready: a cooldown
+    Refusal::Wait,      // not_ready: a cooldown
     Refusal::Retry,     // potion
     Refusal::GiveUp,    // no_charges
     Refusal::Retry,     // busy: a cast, the global cooldown
@@ -165,6 +166,20 @@ inline Refusal AfterUseRefusal(ItemUse::Cause cause, std::uint8_t tries, bool ob
     if (!object || cause != ItemUse::Cause::Sight)
         return AfterRefusal(cause, tries);
     return points + 1 < SIGHT_POINTS ? Refusal::Repoint : Refusal::PassOver;
+}
+
+// Questing-3 QT48: a refusal that waiting does not change (the game's own checks: engine, handler). An order that
+// passed over LASTING_TARGETS targets for one with no use between ends with that cause's word, so the planner's
+// memory of failed orders takes over
+constexpr std::uint8_t LASTING_TARGETS = 3;
+
+// A target is about to be passed over for `cause`: counts a lasting one in `targets` (0 again after a use); true:
+// the order ends instead
+inline bool LastingEnds(ItemUse::Cause cause, std::uint8_t& targets)
+{
+    if (cause != ItemUse::Cause::Engine && cause != ItemUse::Cause::Handler)
+        return false;
+    return ++targets >= LASTING_TARGETS;
 }
 
 // The objects left, a ring of LEFT_TARGETS apart from the passed ring (an empty id is none); Remembered reads it

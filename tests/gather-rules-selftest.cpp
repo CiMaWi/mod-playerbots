@@ -49,7 +49,7 @@ using Gather::Node;
 using Gather::PoolLevel;
 using Gather::Seen;
 using Gather::Yield;
-using Planner::Circuit::Point;
+using Planner::QuestPlan::Point;
 
 namespace
 {
@@ -113,16 +113,16 @@ float NearestFirstYards(Point const& anchor, std::vector<Point> const& points)
         std::size_t best = points.size();
         float bestYards = 0.0f;
         for (std::size_t i = 0; i < points.size(); ++i)
-            if (!used[i] && (best == points.size() || Planner::Circuit::Yards(at, points[i]) < bestYards))
+            if (!used[i] && (best == points.size() || Planner::QuestPlan::Yards(at, points[i]) < bestYards))
             {
                 best = i;
-                bestYards = Planner::Circuit::Yards(at, points[i]);
+                bestYards = Planner::QuestPlan::Yards(at, points[i]);
             }
         used[best] = true;
         yards += bestYards;
         at = points[best];
     }
-    return yards + Planner::Circuit::Yards(at, anchor);
+    return yards + Planner::QuestPlan::Yards(at, anchor);
 }
 
 Node const* FindNode(std::vector<Node> const& nodes, std::uint32_t id)
@@ -192,7 +192,7 @@ void CheckCircuit(Circuit const& circuit, std::vector<Node> const& nodes, Point 
     std::vector<std::uint32_t> walk(points.size());
     for (std::uint32_t i = 0; i < walk.size(); ++i)
         walk[i] = i;
-    if (Planner::Circuit::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
+    if (Planner::QuestPlan::PathYards(anchor, points, walk, anchor) > NearestFirstYards(anchor, points) + EPS_YARDS)
         ++v.longerThanNearest;
 }
 
@@ -1634,7 +1634,7 @@ void MarketSearch()
         {
             node.yields.push_back({static_cast<std::uint32_t>(1000 + at), range(1, 30) / 10.0,
                                    range(0, 2) ? 0u : range(1, 400), range(0, 200), 0});
-            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10)), range(0, 5)};
+            low[at] = {range(0, 3) ? range(1, 1500) : 0u, range(1, 10), static_cast<double>(range(1, 10))};
             high[at] = low[at];
             high[at].unitPrice += range(1, 800);
         }
@@ -1643,7 +1643,7 @@ void MarketSearch()
             Node copy = node;
             for (std::size_t at = 0; at < copy.yields.size(); ++at)
                 copy.yields[at].otherCopper = static_cast<std::uint32_t>(
-                    Market::ProceedsEach(prices[at], {}, {}, copy.yields[at].vendorCopper, Market::MAX_LOT, {}, {}));
+                    Market::ProceedsEach(prices[at], {}, copy.yields[at].vendorCopper, Market::MAX_LOT, {}, {}));
             return copy;
         };
         Node const none = priced(std::vector<AuctionIndex::TypicalPrice>(count));

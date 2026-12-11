@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -109,6 +110,16 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+// Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
+// due, so a hand-in at hand is weighed at once, and a job out from before the completion is not used. The first plan
+// taken after it meets a working field order by the ordinary rule (GoalApply::RefreshRoute). O(1)
+void QuestTurnedReady(PlayerbotAI* botAI);
+// Questing-3 QT30 (QT.12, QT.19): the executor's look saw the node of its field order empty
+// (QuestFieldExec::SeesEmpty). The bot's node memory keeps the time (GoalApply::NoteEmpty), a snapshot is due as
+// after a completion, and the first plan taken after it decides at once (GoalApply::RefreshRoute): one that begins
+// with this order keeps it as a wait paid for (GoalApply::KeptMinutes), any other ends it replaced. Only for the
+// route's running order: false for any other (a test's order), which the look time bounds as before. O(1)
+bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order);
 // Questing WQ31 (WQ.40): a bot on an order accepted a quest at a giver (accepted) or searched the givers in reach
 // (giverStillOffers: one still offers something). Once its round of pickups is due (QuestLog::PlanDue: no giver offers
 // more, or 30 s after the round's first accept) the situation changed. Nothing for a bot the planner does not own. O(1)
@@ -131,6 +142,9 @@ void NoteBindFar(PlayerbotAI* botAI, bool bindFar);
 // (GoalApply::SickOpenChanged) is a changed situation, the plan that rested until then goes; its upkeep row sick_area
 // names the safe area the bot stands in (Upkeep::SafeAreaWord). O(1) but at the edge
 void NoteSickOpen(PlayerbotAI* botAI, bool open);
+// Questing-3 QT8: the bot's goal is the quest route and its newest plan built that route for a sick bot, of hand-ins
+// and takes in its safe area only (Goals::RoutePlan::safeVisits): a DO_QUEST then runs one of those orders. O(1)
+bool SafeRouteRuns(PlayerbotAI* botAI);
 // NR3 (NR.4), map thread: the safe areas a sick bot stands in, and whether its walk to a place stays in one of them
 // (Upkeep::SafeLeg on foot; the place's zone and area from the map). For a sick bot's trip, a few stops per start.
 // The bot's own areas carry its roads (awareness AW38c): at most Upkeep::SICK_ROAD_HUBS route searches a call
@@ -162,17 +176,24 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32
 void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note = nullptr);
 // The status core, right before OnStatusEnd, when the executor ended an order by its own end (questing WQ18b,
 // QuestFieldExec::OwnEnd): the route's running order ends (GoalApply::EndRouteOrder), so its next start gives the
-// next order. `reached`: the bot had arrived at the order's place. An end that says the place gave nothing or could
-// not be reached (dry; time before the arrival: GoalApply::ClosesCell) closes the order's cell for the block time,
-// with one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
+// next order. `reached`: the bot had arrived at the order's place. An end that says the order failed (dry, danger;
+// time before the arrival: GoalApply::FailOfEnd) remembers the order's node with that cause for the block time, with
+// one GoalStalled row. The third end in a row within 10 yd of where the first began and without progress (WQ42,
 // GoalApply::EndInPlace) fails the route's goal and blocks its key, with a second row (abandoned/in_place). Nothing
 // for a bot the planner does not own or for an order that is not its route's. O(1)
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached);
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
-// running order and closes its cell as a dry end does, so the route does not give it again, and counts as an end in
-// place does above; any other end (a take-over) leaves the order to be given again and counts nothing. O(1)
+// running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
+// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing. O(1)
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
+// failed order's, with the cause `dry`, `danger` or `unreached`, as that order's own end would (GoalApply::FailOfEnd,
+// RememberOrder: the same GoalStalled row), or as seen empty now (`empty`, QT30: GoalApply::NoteEmpty, no row), and a
+// plan out from before it is not used. The bot's map thread, after a release in the same order (a release forgets
+// every memory: GoalApply::Release). False: no such cause, or node 0
+bool IsRememberCause(std::string_view cause);
+bool RememberNode(PlayerbotAI* botAI, std::uint32_t node, std::string_view cause);
 
 // The planner's goals applied (WT16, GoalInterface.h's rules). The bot's map thread, when its status is idle: the
 // current goal goes on, a fresh plan starts its best goal that can start, the bot waits briefly for a coming plan, or
@@ -191,8 +212,6 @@ struct IdleStep
 IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(std::uint32_t)> const& workable);
 // The idle pick's candidates (3.19 (5)): a planner bot's fallback the narrow list, the weighted pick the full one
 std::vector<NewRpgStatus> IdleStatuses(IdleStep const& step);
-// The bot's map thread: of a log quest's points of interest (x, y) the one nearest the plan's tasks for it; -1 = none
-int PlannedPoi(PlayerbotAI* botAI, std::uint32_t quest, std::vector<std::pair<float, float>> const& points);
 // Any thread: the bot (raw guid) pursues an external goal (bridge or group) or its plan is paused: the manager leaves
 // it alone
 bool HasExternalGoal(std::uint64_t bot);
@@ -241,6 +260,9 @@ bool HandleWhoCommand(ChatHandler* handler, char const* args);
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
 bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
+// World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
+// (QuestPlace::hostileTo; PlannerIndexes.h HostileSidesOf for a faction with reputation)
+std::uint8_t GiverHostility(std::uint32_t factionTemplate);
 // World thread: the spawns that exist only while their game event runs (as TravelMgr::PrepareDestinationCache)
 std::unordered_set<std::uint32_t> EventCreatureSpawns();
 std::unordered_set<std::uint32_t> EventObjectSpawns();
@@ -369,17 +391,26 @@ bool HandlePetCommand(ChatHandler* handler, char const* args);
 // its creature_template_spell spells and its SmartAI's casts); such a beast is no tame target (WU.4): the index
 // gathers no spawn of it and the search for a beast at the stop passes it over. Reads the core's loaded stores only
 bool BreaksTameChannel(CreatureTemplate const& beast);
-// The questing circuit (WT13b, PlannerQuests.cpp; the planner in QuestCircuit.h)
-struct CircuitWeights;
-struct QuestProgress;
+// The goals job (PlannerQuests.cpp)
+struct RouteWeights;
 namespace Goals
 {
 struct InnSeen;
 struct Situation;
 }  // namespace Goals
+namespace NodeRoute
+{
+struct Meter;
+}  // namespace NodeRoute
 // The live Situation a goals job gets (health, mana, vendor, repairer, bag offers, the inns when the bind is far); map
 // thread, or the world thread while no map updates (`playerbots planner goals <bot>`)
 Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
+// Questing-3 QT24: a goals job's inputs (GoalsJobInputs.h), the one builder of the job's (SubmitGoals) and of the
+// print's (`playerbots planner goals <bot>`): the timed snapshot with the current goal, the situation with what is
+// closed, the need rates and the skill path's inputs. Map thread, or the world thread while no map updates. It
+// creates the bot's goals on first use and caches the game's answers there, as the job does
+struct GoalsInputs;
+GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
 // nearest first, each with its bind spot and whether its zone fits the bot's level: the planner's inns and the bind
 // entry's pick (planning WT63d). Map thread
@@ -387,21 +418,18 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
 // `playerbots planner inns <bot>`: the old inn list (TravelMgr::GetInns) against the index's innkeepers, the nearest
 // of each at every hub of every map, the differences with their causes (the WT63d lookup harness). World thread
 bool HandleInnsCommand(ChatHandler* handler, char const* args);
-// World thread: the real-place scenarios (Goldshire, the Crossroads, Grom'gol, each also with a dry hub); true = pass
-bool RunCircuitHarness(ChatHandler* handler);
-// `playerbots planner circuit selftest | <player name>`: the harness, or the plan for an online player (read only)
-bool HandleCircuitCommand(ChatHandler* handler, char const* args);
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
-// World thread: the synthetic checks plus the real-data scenarios (the circuit harness's places, synthetic spots)
+// World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic
+// spots)
 bool RunGoalsHarness(ChatHandler* handler);
-// The calling thread: a goals job (PlanGoals) over the published data, with the plan's kept quests protected and the
-// log quests' progress. Answers a GoalsAnswer, also for a failed ranking; none when the quest index was not ready.
-// The rates (BotNeedRates, map thread) let the job compute the needs list for the need factor (upkeep WU16)
-// The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are copied in on the map thread too
-Compute GoalsCompute(std::vector<std::uint32_t> const& protectedQuests, std::vector<QuestProgress> const& progress,
-                     Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
-                     SkillPath::PathInputs pathInputs);
+// The calling thread: a goals job (PlanGoals) over the published data. Answers a GoalsAnswer, also for a failed
+// ranking; none when the quest index was not ready. The rates (BotNeedRates, map thread) let the job compute the needs
+// list for the need factor (upkeep WU16) The skill path's inputs (professions WR11, SkillPathLive.h PathInputsOf) are
+// copied in on the map thread too. A meter (QT24, the print's) gets the route build's counts and, when it asks, the
+// first step's choices; it must outlive the compute
+Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates const& rates,
+                     SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter = nullptr);
 // `playerbots planner goals selftest | <player name>`: the harness, or the ranked goals of an online player (read
 // only; writes a `goal` decision row when the world log is on)
 bool HandleGoalsCommand(ChatHandler* handler, char const* args);

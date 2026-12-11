@@ -5,16 +5,15 @@
  */
 
 #include "HunterAiObjectContext.h"
-#include "BeastMasteryHunterStrategy.h"
+#include "BeastMasteryTable.h"
 #include "GenericHunterNonCombatStrategy.h"
-#include "GenericHunterStrategy.h"
 #include "HunterActions.h"
-#include "HunterBuffStrategies.h"
 #include "HunterTriggers.h"
-#include "MarksmanshipHunterStrategy.h"
+#include "MarksmanshipTable.h"
 #include "NamedObjectContext.h"
 #include "Playerbots.h"
-#include "SurvivalHunterStrategy.h"
+#include "SpecTableStrategy.h"
+#include "SurvivalTable.h"
 #include "TacticInterruptTrigger.h"
 
 class HunterStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -26,21 +25,37 @@ public:
         creators["pet"] = &HunterStrategyFactoryInternal::pet;
         creators["cc"] = &HunterStrategyFactoryInternal::cc;
         creators["trap weave"] = &HunterStrategyFactoryInternal::trap_weave;
-        creators["bm"] = &HunterStrategyFactoryInternal::beast_mastery;
-        creators["mm"] = &HunterStrategyFactoryInternal::marksmanship;
-        creators["surv"] = &HunterStrategyFactoryInternal::survival;
         creators["aoe"] = &HunterStrategyFactoryInternal::aoe;
     }
 
 private:
     static Strategy* nc(PlayerbotAI* botAI) { return new GenericHunterNonCombatStrategy(botAI); }
     static Strategy* pet(PlayerbotAI* botAI) { return new HunterPetStrategy(botAI); }
-    static Strategy* cc(PlayerbotAI* botAI) { return new HunterCcStrategy(botAI); }
-    static Strategy* trap_weave(PlayerbotAI* botAI) { return new HunterTrapWeaveStrategy(botAI); }
-    static Strategy* beast_mastery(PlayerbotAI* botAI) { return new BeastMasteryHunterStrategy(botAI); }
-    static Strategy* marksmanship(PlayerbotAI* botAI) { return new MarksmanshipHunterStrategy(botAI); }
-    static Strategy* survival(PlayerbotAI* botAI) { return new SurvivalHunterStrategy(botAI); }
-    static Strategy* aoe(PlayerbotAI* botAI) { return new AoEHunterStrategy(botAI); }
+    static Strategy* cc(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "cc"); }
+    static Strategy* trap_weave(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "trap weave"); }
+    static Strategy* aoe(PlayerbotAI* botAI) { return new OptionStrategy(botAI, "aoe"); }
+};
+
+class HunterCombatStrategyFactoryInternal : public NamedObjectContext<Strategy>
+{
+public:
+    HunterCombatStrategyFactoryInternal() : NamedObjectContext<Strategy>(false, true)
+    {
+        creators["bm"] = &HunterCombatStrategyFactoryInternal::beast_mastery;
+        creators["mm"] = &HunterCombatStrategyFactoryInternal::marksmanship;
+        creators["surv"] = &HunterCombatStrategyFactoryInternal::survival;
+    }
+
+private:
+    static Strategy* beast_mastery(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, hunter::BeastMasteryTable.View());
+    }
+    static Strategy* marksmanship(PlayerbotAI* botAI)
+    {
+        return new SpecTableStrategy(botAI, hunter::MarksmanshipTable.View());
+    }
+    static Strategy* survival(PlayerbotAI* botAI) { return new SpecTableStrategy(botAI, hunter::SurvivalTable.View()); }
 };
 
 class HunterBuffStrategyFactoryInternal : public NamedObjectContext<Strategy>
@@ -69,7 +84,6 @@ public:
         creators["hunters pet dead"] = &HunterTriggerFactoryInternal::hunters_pet_dead;
         creators["hunters pet low health"] = &HunterTriggerFactoryInternal::hunters_pet_low_health;
         creators["hunters pet medium health"] = &HunterTriggerFactoryInternal::hunters_pet_medium_health;
-        creators["hunter's mark"] = &HunterTriggerFactoryInternal::hunters_mark;
         creators["freezing trap"] = &HunterTriggerFactoryInternal::freezing_trap;
         creators["rapid fire"] = &HunterTriggerFactoryInternal::rapid_fire;
         creators["aspect of the pack"] = &HunterTriggerFactoryInternal::aspect_of_the_pack;
@@ -84,15 +98,8 @@ public:
         creators["scare beast"] = &HunterTriggerFactoryInternal::scare_beast;
         creators["low ammo"] = &HunterTriggerFactoryInternal::low_ammo;
         creators["no ammo"] = &HunterTriggerFactoryInternal::no_ammo;
-        creators["has ammo"] = &HunterTriggerFactoryInternal::has_ammo;
-        creators["misdirection on main tank"] = &HunterTriggerFactoryInternal::misdirection_on_main_tank;
         creators["tranquilizing shot enrage"] = &HunterTriggerFactoryInternal::remove_enrage;
-        creators["tranquilizing shot magic"] = &HunterTriggerFactoryInternal::remove_magic;
         creators["immolation trap no cd"] = &HunterTriggerFactoryInternal::immolation_trap_no_cd;
-        creators["kill command"] = &HunterTriggerFactoryInternal::kill_command;
-        creators["explosive shot"] = &HunterTriggerFactoryInternal::explosive_shot;
-        creators["lock and load"] = &HunterTriggerFactoryInternal::lock_and_load;
-        creators["silencing shot"] = &HunterTriggerFactoryInternal::silencing_shot;
         creators["tactic interrupt silencing shot"] = &HunterTriggerFactoryInternal::tactic_interrupt_silencing_shot;
         creators["intimidation"] = &HunterTriggerFactoryInternal::intimidation;
         creators["volley channel check"] = &HunterTriggerFactoryInternal::volley_channel_check;
@@ -113,7 +120,6 @@ private:
     static Trigger* hunters_pet_dead(PlayerbotAI* botAI) { return new HuntersPetDeadTrigger(botAI); }
     static Trigger* hunters_pet_low_health(PlayerbotAI* botAI) { return new HuntersPetLowHealthTrigger(botAI); }
     static Trigger* hunters_pet_medium_health(PlayerbotAI* botAI) { return new HuntersPetMediumHealthTrigger(botAI); }
-    static Trigger* hunters_mark(PlayerbotAI* botAI) { return new HuntersMarkTrigger(botAI); }
     static Trigger* freezing_trap(PlayerbotAI* botAI) { return new FreezingTrapTrigger(botAI); }
     static Trigger* aspect_of_the_pack(PlayerbotAI* botAI) { return new HunterAspectOfThePackTrigger(botAI); }
     static Trigger* rapid_fire(PlayerbotAI* botAI) { return new RapidFireTrigger(botAI); }
@@ -121,15 +127,8 @@ private:
     static Trigger* aspect_of_the_wild(PlayerbotAI* botAI) { return new HunterAspectOfTheWildTrigger(botAI); }
     static Trigger* low_ammo(PlayerbotAI* botAI) { return new HunterLowAmmoTrigger(botAI); }
     static Trigger* no_ammo(PlayerbotAI* botAI) { return new HunterNoAmmoTrigger(botAI); }
-    static Trigger* has_ammo(PlayerbotAI* botAI) { return new HunterHasAmmoTrigger(botAI); }
-    static Trigger* misdirection_on_main_tank(PlayerbotAI* botAI) { return new MisdirectionOnMainTankTrigger(botAI); }
     static Trigger* remove_enrage(PlayerbotAI* botAI) { return new TargetRemoveEnrageTrigger(botAI); }
-    static Trigger* remove_magic(PlayerbotAI* botAI) { return new TargetRemoveMagicTrigger(botAI); }
     static Trigger* immolation_trap_no_cd(PlayerbotAI* botAI) { return new ImmolationTrapNoCdTrigger(botAI); }
-    static Trigger* kill_command(PlayerbotAI* botAI) { return new KillCommandTrigger(botAI); }
-    static Trigger* explosive_shot(PlayerbotAI* botAI) { return new ExplosiveShotTrigger(botAI); }
-    static Trigger* lock_and_load(PlayerbotAI* botAI) { return new LockAndLoadTrigger(botAI); }
-    static Trigger* silencing_shot(PlayerbotAI* botAI) { return new SilencingShotTrigger(botAI); }
     static Trigger* tactic_interrupt_silencing_shot(PlayerbotAI* botAI)
     {
         return new TacticInterruptTrigger(botAI, new SilencingShotTrigger(botAI));
@@ -280,6 +279,7 @@ void HunterAiObjectContext::BuildSharedStrategyContexts(SharedNamedObjectContext
 {
     AiObjectContext::BuildSharedStrategyContexts(strategyContexts);
     strategyContexts.Add(new HunterStrategyFactoryInternal());
+    strategyContexts.Add(new HunterCombatStrategyFactoryInternal());
     strategyContexts.Add(new HunterBuffStrategyFactoryInternal());
 }
 

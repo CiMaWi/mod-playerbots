@@ -148,14 +148,24 @@ constexpr bool StatusPickable(uint32_t status, bool sick, bool needsRest)
     return StatusAllowed(status, sick) && !(needsRest && StatusFights(status));
 }
 
+// The goals a sick bot may run once recover has handed it over (NR3): an errand, the trip to the inn it binds at, and
+// (questing-3 QT8) an order of a quest route made only of hand-ins and takes in its safe area (Goals::RoutePlan::
+// safeVisits). A trip or an order of any other kind is no such goal
+constexpr bool SickGoal(uint32_t status, bool bindInnTrip, bool safeRouteOrder)
+{
+    return status == RPG_STATUS_ERRANDS || (status == RPG_STATUS_TRAVEL && bindInnTrip) ||
+           (status == RPG_STATUS_DO_QUEST && safeRouteOrder);
+}
+
 // The status update ends every status a sick bot may not stay in, except a flight in the air (the bot lands, goes
 // idle and then rests) and a goal recover handed over after the bot's last rise (SickErrandOpen let it start; it runs
-// to its end, NR3): an errand, or the trip to the inn it binds at (`goalSinceRise`: the caller's, only for those). An
-// errand or a trip from before the death ends as given up, as every other status does (WU8b)
+// to its end, NR3): an errand, the trip to the inn it binds at, or a safe route's order (`goalSinceRise`: the
+// caller's, only for a SickGoal). One from before the death ends as given up, as every other status does (WU8b)
 constexpr bool SickEndsStatus(uint32_t status, bool sick, bool inFlight, bool goalSinceRise)
 {
     return !inFlight && !StatusAllowed(status, sick) &&
-           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL) && goalSinceRise);
+           !((status == RPG_STATUS_ERRANDS || status == RPG_STATUS_TRAVEL || status == RPG_STATUS_DO_QUEST) &&
+             goalSinceRise);
 }
 
 // Rest ends after its duration (persisted), a sick bot's rest only once the sickness has ended
@@ -289,7 +299,7 @@ inline bool SafeLeg(SafeLegKind kind, SafeAreas const& from, SafeAreas const& to
 // its duration ms), FlightFall
 // Batch G (class quests, WU20a-WU21c), registered at once so later steps touch no wide header
 constexpr char const* SOURCE_CLASS_QUEST_FAILED = "class_quest_failed";  // a grant after the bot failed the quest
-constexpr char const* REASON_CLASS_QUEST = "class_quest";  // a goal or circuit row the class-quest bonus decided
+constexpr char const* REASON_CLASS_QUEST = "class_quest";                // a goal row the class-quest bonus decided
 }  // namespace Upkeep
 
 #endif

@@ -72,7 +72,8 @@ void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
 // answer for that quest (CanTakeQuest, WQ41) and its holiday. The facts (the grey level, the failure record) are read
-// at the first quest that asks and kept for the one search or menu; an accept changes none of them. Map thread
+// at the first quest that asks and kept for the one search or menu; an accept changes none of them. LT1a2: a bot in
+// its first zone takes nothing outside its race's start zone but a class quest (FarTaste::TakeZone). Map thread
 class LogAccept
 {
 public:
@@ -87,6 +88,7 @@ private:
     bool _built{false};
     std::int32_t _grayLevel{0};
     std::vector<std::uint32_t> _givenUp;
+    std::uint32_t _takeZone{0};  // LT1a2: FarTaste::TakeZone, the one zone the bot takes in; 0: any
 };
 
 // The one accept for a single quest outside a giver's menu (a start item, a shared quest, a party's escort, the
@@ -114,9 +116,8 @@ bool HandInRewardable(Player* bot, Quest const* quest, uint32 choice, uint64 con
 bool IsQuestWorthDoing(Player* bot, Quest const* quest);
 bool IsQuestCapableDoing(Player* bot, Quest const* quest);
 
-// Nearest giver in the new RPG target caches with something to accept or reward, skipping givers
-// the bot gave up on. A distanceLimit of 0 searches the whole cache. A bot not on an order compares only each cache's
-// first match (upstream); a bot on an order the nearest of all.
+// Nearest giver in the new RPG target caches with something to accept or reward, leaving out givers
+// the bot skipped a short time ago (QuestExec::GiverSkipped). A distanceLimit of 0 searches the whole cache.
 ObjectGuid FindQuestGiver(PlayerbotAI* botAI, float distanceLimit = 0.0f);
 
 // A shapeshift a spell or an item use is refused in: any form but a stance (SpellInfo::CheckShapeshift; the same

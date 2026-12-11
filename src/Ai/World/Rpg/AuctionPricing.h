@@ -117,16 +117,6 @@ inline std::uint32_t OutBid(std::uint32_t bid)
     return raise ? raise : 1;
 }
 
-// The longest listing the client offers not above wanted, at least the shortest
-inline std::uint32_t DurationHours(std::uint32_t wanted)
-{
-    std::uint32_t hours = LISTING_HOURS.front();
-    for (std::uint32_t const offered : LISTING_HOURS)
-        if (offered <= wanted)
-            hours = offered;
-    return hours;
-}
-
 // How long a listing really runs: the handler scales the nominal seconds by Rate.Auction.Time
 inline std::uint32_t ExpirySeconds(Fees const& fees, std::uint32_t durationHours)
 {
@@ -188,74 +178,77 @@ inline std::uint64_t ListFloor(Fees const& fees, double p, std::uint32_t sellPri
 }
 
 // ---- the ask ----
-constexpr std::uint32_t START_BID_PERCENT = 80;  // [E] the start bid's share of the buyout, never below the floor
 constexpr std::uint32_t OUTCOME_STEPS_MAX = 64;  // expiries counted for the step down; more change nothing
+constexpr double ESTIMATE_HALF_SALES = 4.0;      // [E] recent lots sold at which an item lies halfway to well known
+constexpr double UNPROVEN_STEP = 0.40;           // [E] the step down where the house never saw the item sell
 
-// ---- the sale chance (PLAN 3.3, AH.4) ----
-// Rates are sales (lots) per lot hour listed. A kind never listed sells at the starting rate, chosen so that a listing
+// ---- the sale chance (PLAN 3.3, AH.4, AH.42) ----
+// Rates are sales (lots) per lot hour listed. An item never listed sells at the starting rate, chosen so that a listing
 // of Chance.EvenHours sells at even odds
 inline double StartRate(AuctionConfig const& config)
 {
     return std::log(2.0) / static_cast<double>(std::max<std::uint32_t>(config.ChanceEvenHours, 1));
 }
 
-// The kind's sales per listing hour, the starting rate standing in for its first Chance.KindPriorHours: a kind nobody
-// buys falls, and drifts back to the start as its record decays
-inline double KindRate(AuctionIndex::Record const& kind, AuctionConfig const& config)
-{
-    if (kind.Empty())
-        return StartRate(config);
-    double const prior = static_cast<double>(std::max<std::uint32_t>(config.ChanceKindPriorHours, 1));
-    return (kind.sales + prior * StartRate(config)) / (kind.hours + prior);
-}
-
-// The item's, its kind's rate standing in for its first Chance.ItemPriorHours: an item with a long record of its own
-// is judged by it, one without by its kind
-inline double ItemRate(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, AuctionConfig const& config)
+// The item's sales per listing hour, the starting rate standing in for its first Chance.ItemPriorHours: only the
+// item's own record moves it (AH.42), and an item left alone drifts back to the start as its record decays
+inline double ItemRate(AuctionIndex::Record const& item, AuctionConfig const& config)
 {
     if (item.Empty())
-        return KindRate(kind, config);
+        return StartRate(config);
     double const prior = static_cast<double>(std::max<std::uint32_t>(config.ChanceItemPriorHours, 1));
-    return (item.sales + prior * KindRate(kind, config)) / (item.hours + prior);
+    return (item.sales + prior * StartRate(config)) / (item.hours + prior);
 }
 
-// The chance a listing standing `hours` (its real hours, ExpirySeconds) sells: 1 - e^(-rate x hours). Without any
+// The chance a listing standing `hours` (its real hours, ExpirySeconds) sells: 1 - e^(-rate x hours). Without a
 // record, 1 - 2^(-hours / even hours) in exact steps: 1/2 at 24 h, 3/4 at 48 h
-inline double SaleChance(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, double hours,
-                         AuctionConfig const& config)
+inline double SaleChance(AuctionIndex::Record const& item, double hours, AuctionConfig const& config)
 {
     if (!(hours > 0.0))
         return 0.0;
-    if (item.Empty() && kind.Empty())
+    if (item.Empty())
         return 1.0 - std::exp2(-hours / static_cast<double>(std::max<std::uint32_t>(config.ChanceEvenHours, 1)));
-    return 1.0 - std::exp(-ItemRate(item, kind, config) * hours);
+    return 1.0 - std::exp(-ItemRate(item, config) * hours);
+}
+
+// The starting sale chance in nominal hours (AH30, AH.7): the even odds' hours scaled by the time rate, as the hours a
+// listing of that nominal length runs (24 nominal hours run 4 at 1/6)
+inline std::uint32_t NominalEvenHours(std::uint32_t evenHours, double timeRate)
+{
+    return static_cast<std::uint32_t>(std::max<long long>(std::llround(static_cast<double>(evenHours) * timeRate), 1));
+}
+
+// The config a house's sale chances read: with the nominal start, its even odds at the house's time rate
+inline AuctionConfig AtClock(AuctionConfig config, Fees const& fees)
+{
+    if (config.Imperfect.NominalStart)
+        config.ChanceEvenHours = NominalEvenHours(config.ChanceEvenHours, fees.rates.time);
+    return config;
 }
 
 struct AskInput
 {
     std::uint32_t count{1};
-    std::uint32_t sellPrice{0};     // per unit, the template's
-    std::uint64_t vendorPayout{0};  // the lot, V: what a vendor pays for it now
-    std::uint64_t keepWorth{0};     // the lot, to the bot
-    std::uint64_t reference{0};     // per unit, ItemReference::copper; 0 none
+    std::uint32_t sellPrice{0};        // per unit, the template's
+    std::uint64_t vendorPayout{0};     // the lot, V: what a vendor pays for it now
+    std::uint64_t keepWorth{0};        // the lot, to the bot: a made lot's materials, at least its disenchant worth
+    std::uint64_t disenchantWorth{0};  // the lot: what its disenchant materials bring at auction (AH14c); 0 none
+    std::uint64_t reference{0};        // per unit, ItemReference::copper; 0 none
     AuctionIndex::TypicalPrice typical;
-    AuctionIndex::Record itemRecord;      // the sale chance's evidence (Snapshot::EvidenceOf)
-    AuctionIndex::Record kindRecord;      // the item's kind's
-    std::uint32_t cheapestUnitBuyout{0};  // at the auctioneer only; 0 none seen
-    std::uint32_t expiredSteps{0};        // the bot's expiries of this item since its last sale
-    bool quickSale{false};                // its last listing of the item sold quickly
+    AuctionIndex::Record itemRecord;  // the sale chance's evidence (Snapshot::EvidenceOf)
+    std::uint32_t expiredSteps{0};    // the bot's expiries of this item since its last sale
     Fees fees;
-    // The queue rule's alone (AH10; the server leaves them): the house's offers of the item at the auctioneer (none
-    // away, R1), the house, the item class (AuctionStateBy::ItemClass), a crafter's cost to make a unit of a product
-    // (AH.17; 0 none) and the draw's factor on the belief
+    // The house's offers of the item at the auctioneer (none away, R1), the house, a crafter's cost to make a unit of a
+    // product (AH.17; 0 none), whether the lot was made for sale (not for skill or use) and the draw's factor on the
+    // belief
     AuctionIndex::CurrentOffers const* shelf{nullptr};
     std::uint8_t houseId{0};  // 0: the shelf's lots of every house
-    std::uint32_t itemClass{0};
     std::uint64_t costToMake{0};
+    bool madeForSale{false};
     double beliefFactor{1.0};
 };
 
-// The market's state the queue rule read for a listing (AH10); None under today's rule
+// The market's state the queue rule read for a listing (AH10); None before it is read
 enum class ListingState : std::uint8_t
 {
     None,
@@ -282,6 +275,9 @@ struct AskResult
     double p{0.0};
     double expected{0.0};  // ListingValue at the buyout
     ListingState state{ListingState::None};
+    // The seller's (AuctionRules::SellerAsk): the price's choice and the belief it read; the rule's and 0 elsewhere
+    AuctionWords::Reason way{AuctionWords::Reason::Rule};
+    std::uint64_t belief{0};
 };
 
 inline std::uint32_t Units(std::uint32_t count) { return std::max<std::uint32_t>(count, 1); }
@@ -291,36 +287,12 @@ inline std::uint64_t SellTotal(AskInput const& in)
     return static_cast<std::uint64_t>(in.sellPrice) * Units(in.count);
 }
 
-// The duration a listing wants: the first one, or the relist one after an expiry
-inline std::uint32_t ListingHours(AuctionConfig const& config, std::uint32_t expiredSteps)
+// What the lot's disenchant materials bring at auction, one unit's `worthEach` (AH14c): a floor for every seller, so
+// it never lists under it (AH.45); set after AsMade, whose keep worth it raises
+inline void WithDisenchant(AskInput& in, std::uint64_t worthEach)
 {
-    return DurationHours(expiredSteps ? config.RelistDurationHours : config.FirstDurationHours);
-}
-
-inline std::uint32_t ShorterHours(AuctionConfig const& config)
-{
-    return std::min(DurationHours(config.FirstDurationHours), DurationHours(config.RelistDurationHours));
-}
-
-// The lot's sale chance listed for `hours` (a duration the client offers), at the real hours the core lets it stand
-inline double ListingChance(AskInput const& in, AuctionConfig const& config, std::uint32_t hours)
-{
-    return SaleChance(in.itemRecord, in.kindRecord,
-                      static_cast<double>(ExpirySeconds(in.fees, hours)) / static_cast<double>(SECONDS_PER_HOUR),
-                      config);
-}
-
-// The floor holds at the shorter of the two durations, its chance and deposit, whatever the bot's expiries, so its
-// own expiries never lift it; it reads no offers, so offers never lift it either. A listing runs the shorter duration
-// when its ask is not worth the longer one's deposit
-inline std::uint64_t AskFloor(AskInput const& in, AuctionConfig const& config)
-{
-    std::uint32_t const hours = ShorterHours(config);
-    std::uint64_t const listing =
-        ListFloor(in.fees, ListingChance(in, config, hours), in.sellPrice, Units(in.count), in.vendorPayout, hours);
-    if (listing == NEVER_LISTS)
-        return NEVER_LISTS;
-    return std::max({listing, in.keepWorth, SellTotal(in)});
+    in.disenchantWorth = std::min(worthEach * Units(in.count), MAX_LOT_PRICE);
+    in.keepWorth = std::max(in.keepWorth, in.disenchantWorth);
 }
 
 // The lot at the typical price, else at the reference value
@@ -330,96 +302,55 @@ inline std::uint64_t BaseAsk(AskInput const& in)
     return std::min(unit * Units(in.count), MAX_LOT_PRICE);
 }
 
-// The base; an expiry lowers it by a step, a quick sale raises it by one
-inline std::uint64_t EvidenceAsk(AskInput const& in, AuctionConfig const& config)
+// How little the house has seen an item sell, in (0, 1]: 1 never, a half at ESTIMATE_HALF_SALES recent sales
+inline double UnprovenShare(AuctionIndex::Record const& item)
 {
-    double lot = static_cast<double>(BaseAsk(in));
-    double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
-    for (std::uint32_t n = std::min(in.expiredSteps, OUTCOME_STEPS_MAX); n; --n)
-        lot *= 1.0 - step;
-    if (in.quickSale)
-        lot *= 1.0 + step;
-    return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
+    return ESTIMATE_HALF_SALES / (ESTIMATE_HALF_SALES + std::max(item.sales, 0.0));
 }
 
-// The queue rule's belief of the lot's price (AH10): the evidence ask, a crafter's cost to make standing in for the
-// house's price of a product nobody sold (AH.17), times the bot's draw (R11: on the belief, never on a floor). No quick
-// sale step: a lot behind few others sells early in its listing in any market that clears, so it is no sign of a
-// shortage; the queue rule rises on an empty shelf (QueueAsk)
+// A price nobody has proven (AH14b): with the estimate, an item with neither a typical price nor a cost to make (a
+// crafter's own product keeps its marked-up cost, AH.17) asks a made-up price
+inline bool MadeUpPrice(AskInput const& in, AuctionConfig const& config)
+{
+    return config.Imperfect.Estimate && !in.typical.unitPrice && !in.costToMake;
+}
+
+// The share one unsold step lowers the lot by: the configured step, with the estimate (AH14b) growing towards
+// UNPROVEN_STEP as the item is less proven
+inline double UnsoldStep(AskInput const& in, AuctionConfig const& config)
+{
+    double const step = static_cast<double>(std::min<std::uint32_t>(config.RelistStepPercent, 100)) / 100.0;
+    return config.Imperfect.Estimate ? step + (std::max(step, UNPROVEN_STEP) - step) * UnprovenShare(in.itemRecord)
+                                     : step;
+}
+
+// A lot whose floor backs its price, so the queue rule lists it at its floor where its own price lies under it: a lot
+// made for sale where no lot stands ahead (AH.17), and a lot whose price lies under what its disenchant materials
+// bring until an unsold step: then it gives up (AH.45)
+inline bool ListsAtFloor(AskInput const& in, std::uint64_t belief, bool standing)
+{
+    if (in.madeForSale)
+        return !standing;
+    return in.disenchantWorth > belief && !in.expiredSteps;
+}
+
+// The belief of the lot's price (AH10): the base, a crafter's cost to make standing in for the house's price of a
+// product nobody sold (AH.17), an expiry lowering it by a step (UnsoldStep), times the bot's draw (R11: on the belief,
+// never on a floor). No step up after a quick sale: a lot behind few others sells early in its listing in any market
+// that clears, so it is no sign of a shortage; the ask rises on an empty shelf (TopAsk)
 inline std::uint64_t BeliefAsk(AskInput const& in, AuctionConfig const& config)
 {
     AskInput evidence = in;
-    evidence.quickSale = false;
     if (!in.typical.unitPrice && in.costToMake)
         evidence.reference = in.costToMake;
-    double const lot = static_cast<double>(EvidenceAsk(evidence, config)) * std::max(in.beliefFactor, 0.0);
+    double stepped = static_cast<double>(BaseAsk(evidence));
+    double const down = UnsoldStep(in, config);
+    for (std::uint32_t n = std::min(in.expiredSteps, OUTCOME_STEPS_MAX); n; --n)
+        stepped *= 1.0 - down;
+    std::uint64_t const base =
+        stepped >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(stepped);
+    double const lot = static_cast<double>(base) * std::max(in.beliefFactor, 0.0);
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
-}
-
-// The cheapest competing buyout less the undercut, for the lot
-inline std::uint64_t UndercutAsk(std::uint32_t cheapestUnitBuyout, std::uint32_t count, std::uint32_t percent)
-{
-    std::uint64_t const lot = static_cast<std::uint64_t>(cheapestUnitBuyout) * Units(count);
-    return lot * (100 - std::min<std::uint32_t>(percent, 100)) / 100;
-}
-
-// The terms of a decided ask: duration, its sale chance, deposit, cut, start bid and the expected value; it lists
-// unless the price or the offers sit below the floor, no ask is worth listing or the item expired more often than the
-// relist limit
-inline AskResult ListingTerms(AskInput const& in, AuctionConfig const& config, std::uint64_t floor, std::uint64_t ask,
-                              bool belowFloor)
-{
-    AskResult result;
-    result.floor = floor;
-    result.ask = std::min(ask, MAX_LOT_PRICE);
-    std::uint32_t const wanted = ListingHours(config, in.expiredSteps);
-    std::uint32_t const shorter = ShorterHours(config);
-    bool const wantedPays = wanted == shorter || ListFloor(in.fees, ListingChance(in, config, wanted), in.sellPrice,
-                                                           Units(in.count), in.vendorPayout, wanted) <= result.ask;
-    result.hours = wantedPays ? wanted : shorter;
-    result.p = ListingChance(in, config, result.hours);
-    result.deposit = Deposit(in.fees, in.sellPrice, Units(in.count), result.hours * SECONDS_PER_HOUR);
-    result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
-    result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
-    std::uint64_t const share = result.ask * START_BID_PERCENT / 100;
-    result.startBid = std::clamp<std::uint64_t>(floor == NEVER_LISTS ? share : std::max(share, floor), 1,
-                                                std::max<std::uint64_t>(result.ask, 1));
-    if (floor == NEVER_LISTS || belowFloor || result.ask < floor)
-        return result;
-    if (in.expiredSteps > config.RelistLimit)
-    {
-        result.reason = AuctionWords::Reason::Expired;
-        return result;
-    }
-    result.kind = AskResult::Kind::List;
-    result.reason = in.expiredSteps ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
-    return result;
-}
-
-inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config);
-
-// What a bot asks for a lot (PLAN 3.4): the evidence, lowered to undercut the cheapest competing buyout seen, never
-// below the floor (worth listing, the keep worth, the vendor sell price); offers below the floor make it hold. After
-// an expiry the lot goes lower by a step down to the floor and is held below it, never lifted to it: the records count
-// the unsold listing hours, which lower p and lift the floor, so lifting would raise the next ask (WA2 review). A
-// simulation that chose the queue rule gets QueueAsk's
-inline AskResult Ask(AskInput const& in, AuctionConfig const& config)
-{
-    if (config.ListingRule == AuctionListingRule::Queue)
-        return QueueAsk(in, config);
-    std::uint64_t const floor = AskFloor(in, config);
-    std::uint64_t const lowest = floor == NEVER_LISTS ? SellTotal(in) : floor;
-    std::uint64_t ask = EvidenceAsk(in, config);
-    bool belowFloor = false;
-    if (in.cheapestUnitBuyout)
-    {
-        std::uint64_t const undercut = UndercutAsk(in.cheapestUnitBuyout, in.count, config.UndercutPercent);
-        belowFloor = undercut < lowest;
-        ask = std::min(ask, undercut);
-    }
-    if (in.expiredSteps && ask < lowest)
-        belowFloor = true;
-    return ListingTerms(in, config, floor, std::max(ask, lowest), belowFloor);
 }
 
 // ---- what a vendor pays and stock (WA3a, WA.17) ----
@@ -443,18 +374,14 @@ inline std::uint32_t VendorPayout(std::uint32_t sellPrice, std::uint32_t count, 
     return deduction > money ? 1 : money - deduction;
 }
 
-// What listing a lot as stock is worth (PLAN 3.5): Ask's expected value, rounded down, when its evidence (the typical
-// price, else the reference value) is itself worth listing; 0 when the evidence lies below the floor, since Ask then
-// asks the floor, a price nothing backs, or when it holds
-inline std::uint32_t StockWorth(AskInput const& in, AuctionConfig const& config)
+// A listing's expected value as stock, rounded up: a lot lists only where that beats a vendor's payout (ListFloor),
+// and a lot at its floor would round down to the payout; 0 when it holds
+inline std::uint32_t ListedWorth(AskResult const& result)
 {
-    AskResult const result = Ask(in, config);
-    std::uint64_t const evidence =
-        config.ListingRule == AuctionListingRule::Queue ? BeliefAsk(in, config) : EvidenceAsk(in, config);
-    if (result.kind != AskResult::Kind::List || evidence < result.floor || !(result.expected > 0.0))
+    if (result.kind != AskResult::Kind::List || !(result.expected > 0.0))
         return 0;
     return static_cast<std::uint32_t>(
-        std::min(std::floor(result.expected), static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+        std::min(std::ceil(result.expected), static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
 }
 
 // ---- what a bot pays at most, buyout or bid (PLAN 3.4, 3.6, WA.5) ----
@@ -665,13 +592,12 @@ inline BuyChoice ChooseBuy(std::vector<OfferInput> const& offers, BuyInput const
 // shortest listing) 12 h, plenty (a lone lot sells within 24 h) 24 h, slow 48 h. The floor is the listing's own, at
 // its length and its chance behind the lots ahead; a lot whose price falls under it is held and pays no deposit
 constexpr double EVEN_ODDS = 0.5;          // [E] a lot sells before its listing ends when it more likely does than not
-constexpr double ODDS_TOLERANCE = 1e-9;    // a kind never seen sells at exactly even odds in Chance.EvenHours
+constexpr double ODDS_TOLERANCE = 1e-9;    // an item without a record sells at exactly even odds in Chance.EvenHours
 constexpr double DRAW_TRAIT_SHARE = 0.25;  // [E] the greed trait's part of the belief draw, the rest the visit's
 constexpr std::uint64_t QUEUE_OPEN = std::numeric_limits<std::uint64_t>::max();  // every standing lot sells first
 constexpr std::uint32_t ITEM_CLASS_CONTAINER = 1;                                // the core's ItemClass
 constexpr std::uint32_t ITEM_CLASS_WEAPON = 2;
 constexpr std::uint32_t ITEM_CLASS_ARMOR = 4;
-constexpr std::uint32_t ITEM_CLASS_RECIPE = 9;
 
 constexpr std::uint32_t QUALITY_NORMAL = 1;  // the core's ItemQualities, InventoryType and ItemBondingType
 constexpr std::uint32_t INVENTORY_SHIRT = 4;
@@ -715,14 +641,14 @@ inline double RunningHours(Fees const& fees, AuctionConfig const& config, std::u
 
 // The lots of the item the house sells an hour: the sale rate per listed lot (ItemRate) times the lots its record saw
 // standing on average, at least one (its lot hours over the record's weighed time: the half-life, half the history
-// window, over ln 2). An item without a record of its own is one lot at its kind's rate, so a lone lot's chance is
-// SaleChance's
-inline double QueueRate(AuctionIndex::Record const& item, AuctionIndex::Record const& kind, AuctionConfig const& config)
+// window, over ln 2). An item without a record of its own is one lot at the starting rate, so a lone lot's chance
+// is SaleChance's
+inline double QueueRate(AuctionIndex::Record const& item, AuctionConfig const& config)
 {
     if (item.Empty())
-        return KindRate(kind, config);
+        return StartRate(config);
     double const halfLifeHours = static_cast<double>(std::max<std::uint32_t>(config.HistoryDays, 1)) * 12.0;
-    return ItemRate(item, kind, config) * std::max(1.0, item.hours * std::log(2.0) / halfLifeHours);
+    return ItemRate(item, config) * std::max(1.0, item.hours * std::log(2.0) / halfLifeHours);
 }
 
 // The chance a lot behind `ahead` lots sells before its listing ends when the house sells `expected` lots in the
@@ -836,23 +762,6 @@ inline ListingState QueueState(std::uint64_t standing, double shortExpected, dou
     return ListingState::Slow;
 }
 
-// [E] AH.24's alternative: the state by the item class alone. Weapons and armour slow, containers and recipes
-// scarce, the rest plenty
-inline ListingState ClassState(std::uint32_t itemClass)
-{
-    switch (itemClass)
-    {
-        case ITEM_CLASS_WEAPON:
-        case ITEM_CLASS_ARMOR:
-            return ListingState::Slow;
-        case ITEM_CLASS_CONTAINER:
-        case ITEM_CLASS_RECIPE:
-            return ListingState::Scarce;
-        default:
-            return ListingState::Plenty;
-    }
-}
-
 // The length a state lists for: scarce the shortest, plenty the middle, slow the longest
 inline std::uint32_t StateHours(ListingState state)
 {
@@ -870,40 +779,68 @@ inline std::uint64_t TopAsk(std::uint64_t belief, AuctionConfig const& config)
     return lot >= static_cast<double>(MAX_LOT_PRICE) ? MAX_LOT_PRICE : static_cast<std::uint64_t>(lot);
 }
 
-// The queue rule's ask: the belief, lowered under the lots ahead that do not sell before the listing ends; a step
-// above it (the start bid at it) only on an empty shelf. Lots that sell in time are no shortage, so they never lift the
-// ask. Away from the auctioneer (no shelf, R1) the lot asks its belief at the length its sales give
-inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config)
+// What the queue rule reads of a lot before it decides the ask: the lots it would stand behind, the house's sales an
+// hour, the market's state, the length the state lists for and the belief
+struct QueueView
 {
-    Queue const queue = QueueOf(in.shelf, in.houseId);
-    double const rate = QueueRate(in.itemRecord, in.kindRecord, config);
-    auto const expected = [&](std::uint32_t hours) { return rate * RunningHours(in.fees, config, hours); };
-    AskResult result;
-    result.state = config.StateBy == AuctionStateBy::ItemClass
-                       ? ClassState(in.itemClass)
-                       : QueueState(queue.Standing(), expected(LISTING_HOURS[0]), expected(LISTING_HOURS[1]));
-    result.hours = StateHours(result.state);
+    Queue queue;
+    double rate{0.0};
+    ListingState state{ListingState::None};
+    std::uint32_t hours{0};
+    std::uint64_t belief{0};
+};
+
+// The lots the house is expected to sell while a listing of `hours` runs
+inline double ExpectedSales(QueueView const& view, AskInput const& in, AuctionConfig const& config, std::uint32_t hours)
+{
+    return view.rate * RunningHours(in.fees, config, hours);
+}
+
+inline QueueView ViewQueue(AskInput const& in, AuctionConfig const& config)
+{
+    QueueView view;
+    view.queue = QueueOf(in.shelf, in.houseId);
+    view.rate = QueueRate(in.itemRecord, config);
+    view.state = QueueState(view.queue.Standing(), ExpectedSales(view, in, config, LISTING_HOURS[0]),
+                            ExpectedSales(view, in, config, LISTING_HOURS[1]));
+    view.hours = StateHours(view.state);
+    view.belief = BeliefAsk(in, config);
+    return view;
+}
+
+// The terms of a queue-rule listing at a decided ask and length: its chance behind the lots ahead at that price, the
+// floor at that chance, deposit, cut and expected value, the start bid the belief within the floor and the ask. It
+// lists unless the ask lies under the floor or the item expired more often than the relist limit
+inline AskResult QueueTerms(AskInput const& in, AuctionConfig const& config, QueueView const& view, std::uint64_t ask,
+                            std::uint32_t hours)
+{
     std::uint32_t const units = Units(in.count);
-    std::uint64_t const belief = BeliefAsk(in, config);
-    std::uint64_t ask = belief;
-    if (in.shelf)
-    {
-        std::int64_t const ahead = LotsAheadAtEvenOdds(expected(result.hours), queue.Standing());
-        std::uint64_t const unit = queue.Price(static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0)));
-        if (!queue.Standing())
-            ask = TopAsk(belief, config);
-        else if (unit != QUEUE_OPEN)
-            ask = std::min(belief, std::min(unit, MAX_LOT_PRICE) * units);
-    }
+    AskResult result;
+    result.state = view.state;
+    result.hours = hours;
     result.ask = std::min(ask, MAX_LOT_PRICE);
-    result.p = QueueChance(queue.Ahead((result.ask + units / 2) / units), expected(result.hours));
-    std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
-    result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
+    auto const chanceAndFloor = [&]()
+    {
+        result.p =
+            QueueChance(view.queue.Ahead((result.ask + units / 2) / units), ExpectedSales(view, in, config, hours));
+        std::uint64_t const listing = ListFloor(in.fees, result.p, in.sellPrice, units, in.vendorPayout, result.hours);
+        result.floor = listing == NEVER_LISTS ? NEVER_LISTS : std::max({listing, in.keepWorth, SellTotal(in)});
+    };
+    chanceAndFloor();
+    // A lot whose floor backs its price lists at its floor (ListsAtFloor). Behind standing lots the chance is read
+    // again at that price, and the lot holds where the floor at that chance lies above it (AH.36)
+    if (result.floor != NEVER_LISTS && result.ask < result.floor &&
+        ListsAtFloor(in, view.belief, view.queue.Standing()))
+    {
+        result.ask = std::min(result.floor, MAX_LOT_PRICE);
+        chanceAndFloor();
+    }
     result.deposit = Deposit(in.fees, in.sellPrice, units, result.hours * SECONDS_PER_HOUR);
     result.cut = Cut(in.fees, static_cast<std::uint32_t>(result.ask));
     result.expected = ListingValue(result.p, result.ask, result.cut, result.deposit, in.vendorPayout);
     std::uint64_t const lowest = result.floor == NEVER_LISTS ? 1 : std::max<std::uint64_t>(result.floor, 1);
-    result.startBid = std::min(std::max(std::min(belief, result.ask), lowest), std::max<std::uint64_t>(result.ask, 1));
+    result.startBid =
+        std::min(std::max(std::min(view.belief, result.ask), lowest), std::max<std::uint64_t>(result.ask, 1));
     if (result.floor == NEVER_LISTS || result.ask < result.floor)
         return result;
     if (in.expiredSteps > config.RelistLimit)
@@ -914,6 +851,39 @@ inline AskResult QueueAsk(AskInput const& in, AuctionConfig const& config)
     result.kind = AskResult::Kind::List;
     result.reason = in.expiredSteps ? AuctionWords::Reason::Expired : AuctionWords::Reason::AboveVendor;
     return result;
+}
+
+// What a bot asks for a lot (PLAN 3.4, AH10's queue rule): the belief, lowered under the lots ahead that do not sell
+// before the listing ends; a step above it (the start bid at it) only on an empty shelf. Lots that sell in time are no
+// shortage, so they never lift the ask. Away from the auctioneer (no shelf, R1) the lot asks its belief at the length
+// its sales give
+inline AskResult Ask(AskInput const& in, AuctionConfig const& config)
+{
+    QueueView const view = ViewQueue(in, config);
+    std::uint64_t ask = view.belief;
+    if (in.shelf)
+    {
+        std::int64_t const ahead =
+            LotsAheadAtEvenOdds(ExpectedSales(view, in, config, view.hours), view.queue.Standing());
+        std::uint64_t const unit = view.queue.Price(static_cast<std::uint64_t>(std::max<std::int64_t>(ahead, 0)));
+        if (!view.queue.Standing())
+            ask = TopAsk(view.belief, config);
+        else if (unit != QUEUE_OPEN)
+            ask = std::min(view.belief, std::min(unit, MAX_LOT_PRICE) * Units(in.count));
+    }
+    return QueueTerms(in, config, view, ask, view.hours);
+}
+
+// What listing a lot as stock is worth (PLAN 3.5): Ask's expected value, rounded up, when its belief is itself worth
+// listing; 0 when the belief lies below the floor, a price nothing backs, unless the floor backs it (ListsAtFloor, no
+// shelf away), or when it holds
+inline std::uint32_t StockWorth(AskInput const& in, AuctionConfig const& config)
+{
+    AskResult const result = Ask(in, config);
+    std::uint64_t const belief = BeliefAsk(in, config);
+    if (belief < result.floor && !ListsAtFloor(in, belief, false))
+        return 0;
+    return ListedWorth(result);
 }
 
 // ---- the queue rule's buyer, draw and resale (AH10) ----
@@ -991,8 +961,8 @@ inline BuyLine DrawnLine(BuyLine line, double factor)
     return line;
 }
 
-// The resale buyer's ceiling (AH.26; AH22's owner later): per unit, the lot's expected price less the cut, the
-// deposit of its listing and the margin (a share of the price), in copper; no use when nothing is left
+// The resale buyer's ceiling (AH.26; AuctionImperfect.h ResaleLine): per unit, the lot's expected price less the cut,
+// the deposit of its listing and the margin (a share of the price), in copper; no use when nothing is left
 inline CeilingInput ResaleCeiling(Fees const& fees, std::uint64_t lot, std::uint32_t units, std::uint32_t sellPrice,
                                   std::uint32_t hours, double margin)
 {

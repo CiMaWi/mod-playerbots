@@ -51,13 +51,12 @@ enum class State : std::uint8_t
 
 // [E] The unlock bonus in XP: this share of the XP the bot needs for its next level, added to the quest's value. The
 // goal model floors a class option at the best other rate plus (reward + bonus) / minutes (AddClassQuests), so the
-// quest wins the next decision at any distance (J2); the bonus's size decides whether a circuit that takes it beats a
+// quest wins the next decision at any distance (J2); the bonus's size decides whether a route that takes it beats a
 // lone trip to it. A tuning value read from the nights: time from unlock to done (NOTES watchlist)
 constexpr float UNLOCK_BONUS_LEVEL_SHARE = 0.25f;
-constexpr char const* REASON_WORD =
-    "class_quest";                          // the goal and circuit rows' reason (UpkeepRules REASON_CLASS_QUEST)
-constexpr std::uint32_t GIVE_UP_LIMIT = 2;  // a quest given up this often (any cause) is failed
-constexpr int MAX_CHAIN = 16;               // chain steps walked back from a class quest (the join and the walk)
+constexpr char const* REASON_WORD = "class_quest";  // the goal rows' reason (UpkeepRules REASON_CLASS_QUEST)
+constexpr std::uint32_t GIVE_UP_LIMIT = 2;          // a quest given up this often (any cause) is failed
+constexpr int MAX_CHAIN = 16;  // chain steps walked back from a class quest (the join and the walk)
 // The races of each side (QuestIndex.h SIDE_RACE_MASKS; ClassQuestJoin.h asserts they agree): the executor's refusal
 // is per side, and a race of neither side has nothing refused
 constexpr std::array<std::uint32_t, 2> SIDE_RACES = {0x44D, 0x2B2};
@@ -563,31 +562,6 @@ std::vector<std::pair<std::uint32_t, float>> Bonuses(Rows const& rows, BotFacts 
     return out;
 }
 
-// The doable class quests and the steps of the bot's chains in its log: protected from the circuit's abandon once
-// taken
-template <typename TrainerTeaches>
-std::vector<std::uint32_t> Protected(Rows const& rows, std::vector<std::uint32_t> const& inLog, BotFacts const& bot,
-                                     TrainerTeaches const& trainerTeaches)
-{
-    std::vector<std::uint32_t> chains;
-    if (!bot.governed || inLog.empty())
-        return chains;
-    for (Row const& row : rows)
-    {
-        if (!IsClassQuest(row) || !Fits(row, bot) || KnowsSpell(row, bot))
-            continue;
-        Walk const walk = WalkChain(rows, row, bot);
-        if (walk.next && StateFor(row, walk, bot, trainerTeaches) == State::Doable)
-            for (Row const* step : walk.remaining)
-                chains.push_back(step->quest());
-    }
-    std::sort(chains.begin(), chains.end());
-    std::vector<std::uint32_t> out;
-    for (std::uint32_t const quest : inLog)
-        if (Has(chains, quest))
-            out.push_back(quest);
-    return out;
-}
 }  // namespace Planner::ClassQuests
 
 #endif

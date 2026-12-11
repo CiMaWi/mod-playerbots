@@ -120,6 +120,9 @@ public:
         bool usedByPath = false;
     };
     static DisenchantOutlet DisenchantOutletOf(PlayerbotAI* botAI, ItemTemplate const* proto);
+    // What disenchanting the item brings any bot (auction house AH14c, a lot's floor): its yields at a vendor's pay or
+    // a listing's proceeds; 0 while no yield has a typical price at auction or no disenchant process is known
+    static uint32 DisenchantSaleWorthEach(ItemTemplate const* proto);
 };
 
 class ItemUpgradeValue : public ItemUsageValue

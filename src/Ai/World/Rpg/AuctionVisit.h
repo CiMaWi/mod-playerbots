@@ -15,8 +15,21 @@
 
 struct AuctionEntry;
 class ChatHandler;
+class Item;
+struct ItemTemplate;
 class Player;
 class PlayerbotAI;
+
+namespace AuctionIndex
+{
+struct Snapshot;
+}
+
+namespace AuctionRules
+{
+struct Fees;
+struct Table;
+}  // namespace AuctionRules
 
 // The auctioneer visit (auction house WA3b): a selling trip's stop at an auctioneer. Once in reach the bot lists its
 // bag stock (the carried keeps of AuctionStock) one stack per step through the core's sell packet, at the price
@@ -40,6 +53,12 @@ bool HandleAuctionVisitCommand(ChatHandler* handler, char const* args);
 // World thread, the fixture's `grow` verb (a test seam, AH3): a bot under a test constraint whose next listing of the
 // item goes out finds its stack grown by the units right after the sell packet is queued
 void ArmAuctionGrow(Player* bot, uint32 entry, uint32 units);
+// The bot's map thread: what listing the units is worth as stock away from the auctioneer (AH.37, AH11d), the seller's
+// own terms at its belief with the shelf unread, after extraSteps more unsold steps (NR.8's margin): a lot is stock
+// exactly when the visit would list it on an empty shelf (AuctionRules::StockWorthWithin)
+uint32 AwayWorth(PlayerbotAI* botAI, ItemTemplate const* proto, uint32 units, uint32 vendorPayout, uint32 extraSteps,
+                 AuctionRules::Fees const& fees, AuctionRules::Table const* reference,
+                 AuctionIndex::Snapshot const* index);
 }  // namespace BankMail
 
 // The sellers' expiry memories (AuctionMemory.h), one per character that listed since the server start
@@ -47,6 +66,13 @@ namespace AuctionMemory
 {
 // Any thread: what the seller remembers of the item
 ItemMemory Of(uint32 sellerLow, uint32 entry);
+// Any thread: the seller's last made lot of the item (AH11g); copperEach 0: none
+MadeLot MadeOf(uint32 sellerLow, uint32 entry);
+// The bot's map thread (a skill path's inputs, AH11g): a copy of the seller's whole memory, empty without one
+SellerMemory MemoryOf(uint32 sellerLow);
+// The bot's map thread or the world thread, a craft visit's end (AH11g): the materials' cost per unit of the product
+// its casts made, and whether a craft for sale made it
+void Made(uint32 sellerLow, uint32 entry, uint64 copperEach, bool forSale);
 // What the core's hooks took of a bot's own packets, the visit's proof of an answer. Kept for the server's run, apart
 // from the listings above, so a sale or a removal in between loses none of it
 struct Taken
@@ -54,6 +80,7 @@ struct Taken
     uint32 listings{0};   // its listings the add hook saw
     uint32 listed{0};     // the item entry of the last of them
     uint32 boughtOut{0};  // the auction id of its last won buyout
+    uint32 seconds{0};    // the running seconds of the last listing, as the core set its end (AH11c)
 };
 // Any thread
 Taken TakenOf(uint32 botLow);
@@ -70,6 +97,20 @@ void Won(AuctionEntry const* auction, Player* buyer);
 void Outbid(AuctionEntry const* auction, Player* bidder, uint32 newPrice);
 // The bot's map thread: its auctioneer visit held a stack of the item (AuctionMemory.h, SellerMemory::Held)
 void Held(uint32 sellerLow, uint32 entry);
+// World thread, the fixture's `forget` verb (AH11d): the item's last unsold step taken that many seconds earlier; the
+// steps the seller remembers now, none without a step
+std::optional<uint32> Backdate(uint32 sellerLow, uint32 entry, std::int64_t seconds);
+// The bot's map thread (a stack read for the auction): first draws the reactions to its unsold listings (AH11d), then
+// whether this stack is a lot it chose to sell to a vendor, which is no auction stock
+bool UnsoldToVendor(PlayerbotAI* botAI, Item const* item);
+// The bot's map thread, a stack of sale stock read in the bags or the bank (AH11f): whether a holder keeps it in its
+// bank. A carried stack the unsold reaction or the visit marked for the bank is kept while the bank has room; else one
+// judgement per stack, side and hold period (AuctionRules::BanksCarried, KeepsBanked; AuctionRules::HOLD_PERIOD) with
+// its `auction` row `chance` `bank`, and a carried stack the bank gave out to list in the period is not banked again.
+// A read in the bank clears the stack's mark
+bool HolderKeeps(PlayerbotAI* botAI, Item const* item, bool inBank);
+// The bot's map thread: the auction visit held a carried stack for the bank, kept for the next bank stop
+void MarkToBank(PlayerbotAI* botAI, Item const* item);
 }  // namespace AuctionMemory
 
 #endif

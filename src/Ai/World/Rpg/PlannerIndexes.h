@@ -137,6 +137,39 @@ inline bool Serves(PlaceSide service, PlaceSide team)
     return service == PlaceSide::Neutral || (service != PlaceSide::None && service == team);
 }
 
+// LC18g, questing-3 QT45b: a faction's four base reputation rows (Faction.dbc, FactionEntry::BaseRep*)
+constexpr std::size_t BASE_REPUTATION_ROWS = 4;
+struct BaseReputation
+{
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> raceMask{};
+    std::array<std::uint32_t, BASE_REPUTATION_ROWS> classMask{};
+    std::array<std::int32_t, BASE_REPUTATION_ROWS> value{};
+};
+
+// A new player's standing with the faction (ReputationMgr::GetBaseReputation's rule): the first row whose race mask
+// holds the race, or that has no race mask but a class mask, and whose class mask holds the class or is empty; 0
+// without one. Below 0 is unfriendly or worse (ReputationMgr::ReputationToRank)
+inline std::int32_t BaseStanding(BaseReputation const& rows, std::uint32_t raceMask, std::uint32_t classMask)
+{
+    for (std::size_t i = 0; i < BASE_REPUTATION_ROWS; ++i)
+        if (((rows.raceMask[i] & raceMask) || (!rows.raceMask[i] && rows.classMask[i])) &&
+            ((rows.classMask[i] & classMask) || !rows.classMask[i]))
+            return rows.value[i];
+    return 0;
+}
+
+// Questing-3 QT45b: the sides (bit 0 the Alliance, bit 1 the Horde, as QuestPlace::hostileTo) a quest giver of a
+// faction with reputation does not serve, from each side's base standing: a side that starts unfriendly or worse with
+// the faction while the other side does not, so a faction of the other side (a city's, a battleground's, an
+// expedition's). A faction both sides start below neutral with (one a bot earns standing with first) marks neither:
+// the bot's own standing decides there, at the giver
+inline std::uint8_t HostileSidesOf(std::int32_t allianceBase, std::int32_t hordeBase)
+{
+    bool const allianceLow = allianceBase < 0;
+    bool const hordeLow = hordeBase < 0;
+    return static_cast<std::uint8_t>((allianceLow && !hordeLow ? 1u : 0u) | (hordeLow && !allianceLow ? 2u : 0u));
+}
+
 // A town's side from its members' sides (votes indexed by PlaceSide; None counts the members without an answer): the
 // most common side among those with one; a tie at the top is neutral; no member with one, none
 inline PlaceSide VoteSide(std::array<std::uint32_t, PLACE_SIDES> const& votes)

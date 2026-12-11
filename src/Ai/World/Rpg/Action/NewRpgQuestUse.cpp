@@ -405,9 +405,15 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);  // the framework refuses a use in one (form)
         return true;
     }
-    if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < QUEST_USE_RETRY_MS)
+    if (data.useAskedAt && GetMSTimeDiffToNow(data.useAskedAt) < std::max(QUEST_USE_RETRY_MS, data.useWaitMs))
+    {
+        // QT9: the pursuit's clock holds through a cooldown, which ends by itself
+        if (data.useWaitMs > QUEST_USE_RETRY_MS)
+            data.ticking = false;
         return true;
+    }
     data.useAskedAt = getMSTime();
+    data.useWaitMs = 0;
     if (!rule->itemId)
     {
         // A class spell: the bot's own cast at the creature (custom logic, item-use INTERFACE 6.6); the hold waits out
@@ -437,9 +443,11 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
     switch (result.outcome)
     {
         case ItemUse::Outcome::Used:
+            data.lastingPasses = 0;
             data.actedAt = getMSTime();
             return true;
         case ItemUse::Outcome::Pending:
+            data.lastingPasses = 0;
             data.usePending = true;
             Trace(bot, "use_pending", "use", yards, data.questId, {{"entry", static_cast<float>(entry)}});
             return true;
@@ -455,7 +463,11 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
         case Planner::QuestExec::Refusal::PassOver:
             if (go && result.cause == ItemUse::Cause::Sight)
                 LeaveObject(data);  // its last stand point refused too
-            PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
+            if (Planner::QuestExec::LastingEnds(result.cause, data.lastingPasses))
+                RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned,
+                               {.word = Planner::QuestExec::GiveUpWord(result.cause)});
+            else
+                PassOver(data, Planner::QuestExec::GiveUpWord(result.cause));
             return true;
         case Planner::QuestExec::Refusal::Repoint:
             // QS29: the point it stands on is avoided by the next pick; value the points refused at the object
@@ -465,6 +477,12 @@ bool NewRpgDoQuestAction::EngageUse(NewRpgInfo::DoQuest& data)
             data.repointAt = getMSTime();
             Trace(bot, "repoint", Planner::QuestExec::GiveUpWord(result.cause), static_cast<float>(data.sightPoints),
                   data.questId, {{"entry", static_cast<float>(entry)}, {"yards", yards}});
+            return true;
+        case Planner::QuestExec::Refusal::Wait:
+            // QT9: the target is kept and asked again at the cooldown's end; none known: after the retry spacing
+            data.useWaitMs = ItemUse::CooldownLeftMs(bot, result.spellId, rule->itemId);
+            if (data.useWaitMs)
+                botAI->WakeIn(data.useWaitMs);
             return true;
         default:
             ++data.useTries;

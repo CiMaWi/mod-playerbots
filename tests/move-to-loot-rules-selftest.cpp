@@ -7,7 +7,8 @@
 // Selftest of the move to loot's give-up (src/Ai/Base/Actions/MoveToLootRules.h, needs and errands NR5): a target the
 // bot gets no nearer to is given up 5 s after its first call, also when the calls come 10 s or more apart (the old
 // rule restarted the clock at such a gap and never gave up); a gain restarts the clock, jitter does not; a reached
-// target is never given up; a new target starts its own clock. Where the bot stands is a live test (nr-loot-mounted).
+// target is never given up; a new target starts its own clock; a chest the chest rule took (QT41) restarts its clock
+// after a pause between calls. Where the bot stands is a live test (nr-loot-mounted).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/Base/Actions tests/move-to-loot-rules-selftest.cpp
 
@@ -118,6 +119,29 @@ int main()
         Check(!GiveUp(watch, OTHER, 8.0f, 8999, CONTACT), "its clock starts at its own first call");
         Check(GiveUp(watch, OTHER, 8.0f, 9000, CONTACT), "and gives up 5 s after it");
         Check(!GiveUp(watch, CORPSE, 8.0f, 9500, CONTACT), "after a give-up the old target starts afresh");
+    }
+
+    // A chest the chest rule took (QT41, pauseRestarts): a call 5 s or more after the one before (a fight on the way)
+    // restarts the clock from where the bot stands; calls that keep coming without a gain still give it up
+    {
+        Watch watch;
+        GiveUp(watch, CORPSE, 20.0f, 0, CONTACT, true);
+        Check(!GiveUp(watch, CORPSE, 22.0f, 30000, CONTACT, true), "chest: a fight's pause restarts the clock");
+        Check(!GiveUp(watch, CORPSE, 22.0f, 34999, CONTACT, true), "chest: 5 s counted from the resumed call");
+        Check(GiveUp(watch, CORPSE, 22.0f, 35000, CONTACT, true), "chest: no gain since the resume: given up");
+
+        Watch plain;
+        GiveUp(plain, CORPSE, 20.0f, 0, CONTACT);
+        Check(GiveUp(plain, CORPSE, 22.0f, 30000, CONTACT), "another target: the pause counts, given up");
+
+        Watch steady;
+        Check(GivenUpAfter(steady, CORPSE, 8.0f, 0, 1000, 30000) == 5000, "chest rule off: calls 1 s apart, 5 s");
+        Watch chestSteady;
+        long givenAt = -1;
+        for (std::uint32_t t = 0; t <= 30000 && givenAt < 0; t += 1000)
+            if (GiveUp(chestSteady, CORPSE, 8.0f, t, CONTACT, true))
+                givenAt = static_cast<long>(t);
+        Check(givenAt == 5000, "chest: calls 1 s apart without a gain: given up at 5 s");
     }
 
     // The millisecond clock wraps (getMSTime): the difference is unsigned

@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-#include "QuestCircuit.h"
+#include "QuestPlanTypes.h"
 #include "RouteRules.h"
 
 // The planner's price of a way (planning WN1a, PLAN 3.20): the seconds of the route a trip would take there, from one
@@ -29,9 +29,9 @@
 // planner-pool-selftest.cpp run it on fixture graphs.
 namespace Planner
 {
-// Searches one goals job may run. A job asks a few dozen places at most (four next-zone hubs, the deliveries' enders,
-// the circuit's move targets, the class quests' givers); a search over the shipped graph takes some 0.1-0.4 ms, so 24
-// keep a job within a few ms. WN1c sets it from the measured cost
+// Searches one goals job may run. A job asks a few places at most (the class quests' givers, the way back from the
+// bind; the next-zone hubs, deliveries and the circuit's moves asked too until questing-3 QT6b); a search over the
+// shipped graph takes some 0.1-0.4 ms, so 24 keep a job within a few ms. WN1c sets it from the measured cost
 constexpr std::uint32_t ROUTE_SEARCHES_PER_JOB = 24;
 constexpr float NO_ROUTE_SECONDS = TRAVEL_NO_ROUTE;
 
@@ -79,7 +79,7 @@ public:
             _onEnd(_counts);
     }
 
-    // CircuitContext::travel over this cost; empty while the graph is not ready (the callers' straight yards)
+    // RouteContext::travel over this cost; empty while the graph is not ready (the callers' straight yards)
     static TravelCost Hook(std::shared_ptr<RouteCost> const& cost)
     {
         if (!cost || !cost->_graph.IsReady())

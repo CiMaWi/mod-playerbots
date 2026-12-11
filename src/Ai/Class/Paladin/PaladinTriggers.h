@@ -23,7 +23,6 @@ public:
 BUFF_TRIGGER(RighteousFuryTrigger, "righteous fury");
 
 BUFF_TRIGGER(RetributionAuraTrigger, "retribution aura");
-BUFF_TRIGGER(SanctityAuraTrigger, "sanctity aura");
 
 class CrusaderAuraTrigger : public BuffTrigger
 {
@@ -42,34 +41,13 @@ public:
 };
 
 // judgements
-DEBUFF_TRIGGER(JudgementTrigger, "judgement");
-DEBUFF_TRIGGER(JudgementOfLightTrigger, "judgement of light");
-DEBUFF_TRIGGER(JudgementOfWisdomTrigger, "judgement of wisdom");
-
-DEBUFF_TRIGGER(ConsecrationTrigger, "consecration");
 
 // repentance triggers
-INTERRUPT_HEALER_TRIGGER(RepentanceOnHealerTrigger, "repentance on enemy healer");
-SNARE_TRIGGER(RepentanceSnareTrigger, "repentance on snare target");
-INTERRUPT_TRIGGER(RepentanceInterruptTrigger, "repentance");
-
-class HammerOfJusticeInterruptSpellTrigger : public InterruptSpellTrigger
-{
-public:
-    HammerOfJusticeInterruptSpellTrigger(PlayerbotAI* botAI)
-        : InterruptSpellTrigger(botAI, "hammer of justice") {}
-};
 
 class HammerOfJusticeSnareTrigger : public SnareTargetTrigger
 {
 public:
     HammerOfJusticeSnareTrigger(PlayerbotAI* botAI) : SnareTargetTrigger(botAI, "hammer of justice") {}
-};
-
-class ArtOfWarTrigger : public HasAuraTrigger
-{
-public:
-    ArtOfWarTrigger(PlayerbotAI* botAI) : HasAuraTrigger(botAI, "the art of war") {}
 };
 
 class ShadowResistanceAuraTrigger : public BuffTrigger
@@ -137,19 +115,6 @@ public:
         : PartyMemberNeedCureTrigger(botAI, "cleanse", DISPEL_MAGIC) {}
 };
 
-class HammerOfJusticeEnemyHealerTrigger : public InterruptEnemyHealerTrigger
-{
-public:
-    HammerOfJusticeEnemyHealerTrigger(PlayerbotAI* botAI)
-        : InterruptEnemyHealerTrigger(botAI, "hammer of justice") {}
-};
-
-class DivineFavorTrigger : public BuffTrigger
-{
-public:
-    DivineFavorTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "divine favor") {}
-};
-
 class DivineShieldLowHealthTrigger : public Trigger
 {
 public:
@@ -169,10 +134,8 @@ public:
 class TurnUndeadTrigger : public HasCcTargetTrigger
 {
 public:
-    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn undead") {}
+    TurnUndeadTrigger(PlayerbotAI* botAI) : HasCcTargetTrigger(botAI, "turn evil") {}
 };
-
-DEBUFF_TRIGGER(AvengerShieldTrigger, "avenger's shield");
 
 class BeaconOfLightOnMainTankTrigger : public BuffOnMainTankTrigger
 {

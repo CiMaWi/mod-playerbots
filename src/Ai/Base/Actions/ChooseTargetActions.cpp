@@ -6,6 +6,7 @@
 
 #include "ChooseTargetActions.h"
 
+#include "Awareness.h"
 #include "Battleground.h"
 #include "ChooseRpgTargetAction.h"
 #include "Event.h"
@@ -20,6 +21,18 @@
 #include "ServerFacade.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
+
+namespace
+{
+// The grind's walk to the wait's point, never on a quest order: there the executor walks its own wait (AW54d,
+// NewRpgDoQuestAction::WaitAside) so its looks go on every 2 s, and this walk would hold the bot from them (AW54c: a
+// wait begun before the order held the bot up to 30 s into it)
+bool GrindWaitPoint(PlayerbotAI* botAI, Position& point)
+{
+    NewRpgInfo::DoQuest const* const quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return !(quest && quest->order) && Awareness::WaitPoint(botAI, point);
+}
+}  // namespace
 
 bool AttackEnemyPlayerAction::isUseful()
 {
@@ -101,6 +114,10 @@ bool DropTargetAction::Execute(Event /*event*/)
     }
     bot->AttackStop();
 
+    // A kill with no enemy left: the bot lets its last swing play out before it turns to the loot (QT39)
+    if (target && target->isDead())
+        botAI->HoldAfterKill(target->GetGUID());
+
     // if (Pet* pet = bot->GetPet())
     // {
     //     if (CreatureAI* creatureAI = ((Creature*)pet)->AI())
@@ -137,6 +154,18 @@ bool TargetRequesterAction::Execute(Event event)
 
 bool AttackAnythingAction::Execute(Event event)
 {
+    // AW54: no grind target while the pick waits: to the wait's clear point, and stay there while the wait lasts (else
+    // the status action walks the bot off)
+    if (!GetTarget())
+    {
+        Position point;
+        if (!GrindWaitPoint(botAI, point))
+            return false;
+        if (bot->GetExactDist2d(point.GetPositionX(), point.GetPositionY()) > AwarenessRules::WAIT_ARRIVED_YARDS)
+            MoveTo(bot->GetMapId(), point.GetPositionX(), point.GetPositionY(), point.GetPositionZ());
+        return true;
+    }
+
     bool result = AttackAction::Execute(event);
     if (result)
     {
@@ -152,7 +181,7 @@ bool AttackAnythingAction::Execute(Event event)
                 Planner::QuestFields::KillValues const* const values = botAI->planner.killValues.get();
                 bool const valued = values && values->Of(Planner::FieldKind::Creature, creature->GetEntry()) > 0.0f;
                 WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "grind", valued ? "value" : "plain",
-                                   static_cast<float>(creature->GetEntry()));
+                                   static_cast<float>(creature->GetEntry()), {}, Awareness::WorthHundredths(botAI));
             }
         }
     }
@@ -175,7 +204,12 @@ bool AttackAnythingAction::isUseful()
         return false;
 
     Unit* target = GetTarget();
-    if (!target || !target->IsInWorld())  // Checks if the target is valid and in the world
+    if (!target)
+    {
+        Position point;
+        return GrindWaitPoint(botAI, point);
+    }
+    if (!target->IsInWorld())
         return false;
 
     std::string const name = std::string(target->GetName());
@@ -191,7 +225,11 @@ bool AttackAnythingAction::isUseful()
     return true;
 }
 
-bool AttackAnythingAction::isPossible() { return GetTarget() && AttackAction::isPossible(); }
+bool AttackAnythingAction::isPossible()
+{
+    Position point;
+    return GetTarget() ? AttackAction::isPossible() : GrindWaitPoint(botAI, point);
+}
 
 bool DpsAssistAction::isUseful()
 {

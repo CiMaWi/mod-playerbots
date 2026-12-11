@@ -6,21 +6,24 @@
 
 // Offline proof of the quest log's needs and takes (questing WQ14, QuestFields.h) and a kill's worth (questing-2
 // QS24a, KillValues.h): generated logs (the seed is printed; argv[1] replays it) checked against the step's
-// invariants, plus hand-built cases whose sums are worked by hand. Weights are the circuit's neutral ones
-// (CircuitWeights{}). What a node offers the needs is node-route-selftest.cpp's.
+// invariants, plus hand-built cases whose sums are worked by hand. Weights are the route's neutral ones
+// (RouteWeights{}). What a node offers the needs is node-route-selftest.cpp's.
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Ai/World/Rpg /I src/Bot /I src/Mgr/Travel /I src/Ai/Awareness
 //     tests/quest-fields-selftest.cpp
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "FarTaste.h"
 #include "KillValues.h"
 #include "QuestFields.h"
 #include "QuestOrderTypes.h"
@@ -218,7 +221,7 @@ World Generate(Gen& gen)
         for (int j = 0; j < objectives; ++j)
         {
             int roll = gen.Int(0, 6);
-            if (slots >= Circuit::KILL_SLOTS && (roll == 0 || roll == 2 || roll == 4 || roll == 5))
+            if (slots >= QuestPlan::KILL_SLOTS && (roll == 0 || roll == 2 || roll == 4 || roll == 5))
                 roll = 3;
             std::uint32_t const at = static_cast<std::uint32_t>(quest.objectives.size());
             switch (roll)
@@ -314,7 +317,7 @@ World Generate(Gen& gen)
         {
             QuestSlot slot;
             slot.quest = quest.id;
-            slot.state = gen.Chance(0.2f) ? Circuit::SLOT_COMPLETE : 0;
+            slot.state = gen.Chance(0.2f) ? QuestPlan::SLOT_COMPLETE : 0;
             for (std::uint16_t& counter : slot.counters)
                 counter = static_cast<std::uint16_t>(gen.Int(0, 22));
             for (std::uint16_t& held : slot.items)  // QS24a: items held for the item objectives
@@ -336,10 +339,17 @@ World Generate(Gen& gen)
 // The needs a quest's slot must give, worked out again from the step's text
 // WQ34: a ready quest gives its hand-in, whatever its kind; an open one that is refused or listed (WQ38) gives nothing,
 // an open elite, group or instance quest nothing to a lone bot
-std::size_t ExpectedNeeds(QuestRecord const& quest, QuestSlot const& slot, std::uint8_t team, std::uint32_t groupSize)
+bool AnyEnder(QuestIndex const& index, QuestRecord const& quest, std::uint8_t team)
 {
-    if (slot.state & Circuit::SLOT_COMPLETE)
-        return 1;
+    return std::any_of(quest.enders.begin(), quest.enders.end(), [&](std::uint32_t at)
+                       { return !index.places[at].otherPhase && !(index.places[at].hostileTo & (1u << team)); });
+}
+
+std::size_t ExpectedNeeds(QuestIndex const& index, QuestRecord const& quest, QuestSlot const& slot, std::uint8_t team,
+                          std::uint32_t groupSize)
+{
+    if (slot.state & QuestPlan::SLOT_COMPLETE)
+        return AnyEnder(index, quest, team) ? 1 : 0;
     if (quest.refused[team] || !quest.impossible.empty())
         return 0;
     bool const waits =
@@ -355,7 +365,7 @@ std::size_t ExpectedNeeds(QuestRecord const& quest, QuestSlot const& slot, std::
             continue;
         std::uint32_t left = std::max<std::uint32_t>(objective.count, 1);
         if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) &&
-            objective.poiIndex >= 0 && objective.poiIndex < Circuit::KILL_SLOTS)
+            objective.poiIndex >= 0 && objective.poiIndex < QuestPlan::KILL_SLOTS)
         {
             std::uint32_t const done = slot.counters[static_cast<std::size_t>(objective.poiIndex)];
             left = done >= objective.count ? 0 : objective.count - done;
@@ -397,7 +407,8 @@ void GeneratedLogs(std::uint32_t seed)
     Gen gen{std::mt19937(seed)};
     Pricing const pricing{};
     Invariant emptyLog{"the needs of an empty log are empty"};
-    Invariant perQuest{"a ready quest gives one hand-in, a refused open one none, an open one a need per objective"};
+    Invariant perQuest{
+        "a ready quest gives one hand-in at a usable ender, a refused open one none, else one per objective"};
     Invariant needShape{"every need has a count left, a finite worth per credit, its seconds, chances in (0, 1]"};
     Invariant same{"the same input gives the same needs"};
     std::size_t needCount = 0;
@@ -421,9 +432,9 @@ void GeneratedLogs(std::uint32_t seed)
                     ++mine;
                     handIns += need.kind == NeedKind::HandIn ? 1 : 0;
                 }
-            std::size_t const expected = quest ? ExpectedNeeds(*quest, slot, w.team, w.groupSize) : 0;
-            bool const ready = quest && (slot.state & Circuit::SLOT_COMPLETE);
-            perQuest.Note(mine == expected && handIns == (ready ? 1u : 0u), logIndex,
+            std::size_t const expected = quest ? ExpectedNeeds(w.index, *quest, slot, w.team, w.groupSize) : 0;
+            bool const ready = quest && (slot.state & QuestPlan::SLOT_COMPLETE);
+            perQuest.Note(mine == expected && handIns == (ready ? expected : 0u), logIndex,
                           "quest " + std::to_string(slot.quest) + ": " + std::to_string(mine) + " needs, expected " +
                               std::to_string(expected));
         }
@@ -561,7 +572,7 @@ void Colours()
           "colours: an orange quest counts 0.3 of a yellow one of its size");
     Check(std::fabs(worth(73) - worth(71)) < 1e-4f * worth(70),
           "colours: a green quest counts as an orange one of its size");
-    std::vector<QuestSlot> const ready = {{72, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{72, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(index, ready, 0, at20, ALONE).empty(), "colours: a ready red quest waits too");
     Check(Needs(index, log, 0, Pricing{}, ALONE).size() == 4, "colours: no bot level, no colour");
     Check(std::fabs(QuestWorth(index.quests[1], at20, index) - 0.3f * Take::LevelXp(20)) < 0.01f &&
@@ -617,8 +628,8 @@ void ChainWorth()
 }
 
 // QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
-// may lift an orange quest above an equal green one; it adds at most 1 - the side colour share of the quest's own worth
-// as a yellow quest, so no gain lifts an orange quest above an equal yellow one
+// may lift an orange quest above an equal green one. Questing-3 QT.13: it adds at most the quest's own base by its
+// colour, so an upgrade at most doubles a quest and an orange quest with one reaches 0.6 of an equal yellow one
 void UpgradeWorth()
 {
     QuestIndex index;
@@ -631,35 +642,40 @@ void UpgradeWorth()
     // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
     index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
     constexpr std::uint32_t COPPER = 3000;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}, {88, COPPER}};
+    constexpr std::uint32_t SMALL = 300;  // below every cap here
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}};
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> const smallUpgrades = {{87, SMALL}, {88, SMALL}};
     Pricing plain;
     plain.level = 10;
     Pricing pricing = plain;
     pricing.upgrades = upgrades;
-    float const item = static_cast<float>(COPPER) * pricing.weights.copper;
-    auto const atLeast = [](float a, float b) { return a >= b - 1e-4f * std::max(1.0f, std::fabs(b)); };
+    Pricing small = plain;
+    small.upgrades = smallUpgrades;
+    float const item = static_cast<float>(SMALL) * pricing.weights.copper;
     auto const worth = [&index](std::uint32_t id, Pricing const& with)
     { return QuestWorth(*index.Find(id), with, index); };
-    float const cap = 1.0f - Take::SIDE_COLOUR_SHARE;
     Check(Near(worth(86, pricing), worth(86, plain)) &&
-              Near(worth(87, pricing) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
-              Near(worth(88, pricing) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
-          "QS5: an upgrade adds its copper at the copper weight, by the quest's colour, the same for orange quests of "
-          "two levels (no level factor); a quest without one is unchanged");
-    Check(item > cap * worth(85, plain) && Near(worth(85, pricing), (1.0f + cap) * worth(85, plain)),
-          "QS5: a yellow quest's upgrade adds at most 1 - the side colour share of its own worth");
-    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, pricing),
+              Near(worth(87, small) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, small) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
+          "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
+          "orange quests of two levels (no level factor); a quest without one is unchanged");
+    Check(static_cast<float>(COPPER) * pricing.weights.copper > worth(85, plain) &&
+              Near(worth(85, pricing), 2.0f * worth(85, plain)),
+          "QT26: a yellow quest's upgrade adds at most its own worth again (twice the plain worth)");
+    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, plain),
           "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
-    // A very large gain: the orange quest rises to its own size as a yellow quest and no further, so it stays below
-    // (88: two levels above, a smaller size) or at (86 as orange's size) an equal yellow quest
+    // A very large gain: the orange quest rises to twice its own worth, 0.6 of a yellow quest of its size, and stays
+    // below an equal yellow quest (86, 85 without its upgrade)
     Pricing huge = plain;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
     huge.upgrades = hugeUpgrades;
     float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
-    Check(Near(worth(87, huge), orangeSize) && atLeast(worth(85, plain), worth(87, huge)) &&
-              atLeast(worth(86, plain), worth(88, huge)),
-          "QS5: an orange quest's upgrade, however large, lifts it to a yellow quest of its size and not above an "
-          "equal yellow quest");
+    Check(Near(worth(87, huge), 2.0f * worth(87, plain)) &&
+              Near(worth(87, huge), 2.0f * Take::SIDE_COLOUR_SHARE * orangeSize) &&
+              Near(worth(88, huge), 2.0f * worth(88, plain)) && worth(87, huge) < worth(85, plain) &&
+              worth(88, huge) < worth(86, plain),
+          "QT26: an orange quest's upgrade, however large, lifts it to twice its own worth (0.6 of a yellow quest of "
+          "its size) and below an equal yellow quest");
 }
 
 // The log's needs by kind: a refused quest gives no need; a ready quest is a hand-in at its ender
@@ -673,24 +689,38 @@ void Kinds()
     QuestRecord refused = MakeQuest(72, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
     refused.refused[0] = static_cast<std::uint8_t>(QuestExec::Work::Escort) + 1;
     QuestRecord ready = MakeQuest(73, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
-    ready.enders = {0};
-    QuestIndex index = FixedIndex(
-        {MakeQuest(70, 300, {MakeObjective(ObjectiveKind::Explore, 4001, 0, POI_NONE), talk}), refused, ready},
-        SourceGather{});
+    ready.enders = {0, 1, 2};
+    // questing-3 QT7: every ender of this one is hostile to the bot's side
+    QuestRecord unwelcome = MakeQuest(74, 300, {MakeObjective(ObjectiveKind::Kill, TALKER, 3, 0)});
+    unwelcome.enders = {1};
+    QuestIndex index = FixedIndex({MakeQuest(70, 300, {MakeObjective(ObjectiveKind::Explore, 4001, 0, POI_NONE), talk}),
+                                   refused, ready, unwelcome},
+                                  SourceGather{});
     QuestPlace place;
     place.mapId = MAP_A;
     place.x = Mid(1);
     place.y = Mid(1);
     place.entry = ENDER;
     index.places.push_back(place);
-    std::vector<QuestSlot> const log = {{70, 0, {}}, {72, 0, {}}, {73, Circuit::SLOT_COMPLETE, {3, 0, 0, 0}}};
+    place.entry = ENDER + 1;
+    place.hostileTo = 1u << 0;
+    index.places.push_back(place);
+    place.entry = ENDER + 2;
+    place.hostileTo = 0;
+    place.otherPhase = true;
+    index.places.push_back(place);
+    std::vector<QuestSlot> const log = {{70, 0, {}},
+                                        {72, 0, {}},
+                                        {73, QuestPlan::SLOT_COMPLETE, {3, 0, 0, 0}},
+                                        {74, QuestPlan::SLOT_COMPLETE, {3, 0, 0, 0}}};
     std::vector<Need> const needs = Needs(index, log, 0, Pricing{}, ALONE);
     Check(needs.size() == 3 && needs[0].kind == NeedKind::Explore && needs[1].kind == NeedKind::Talk &&
               needs[1].sources.size() == 1 && needs[1].sources[0].entry == TALKER &&
               needs[2].kind == NeedKind::HandIn && needs[2].objective == HAND_IN && needs[2].sources.size() == 1 &&
-              needs[2].sources[0].entry == ENDER && needs[2].seconds == Circuit::TURNIN_SECONDS &&
+              needs[2].sources[0].entry == ENDER && needs[2].seconds == QuestPlan::TURNIN_SECONDS &&
               Near(needs[2].worthPerCredit, 300.0 * 0.5),
-          "explore and talk listed, the refused quest left out, the ready one a hand-in at its ender");
+          "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
+          "where every ender is hostile");
 }
 
 // WQ17b: a quest's worth by step: the take 10 %, the credits 40 % spread over them, the hand-in 50 %; a quest without
@@ -702,8 +732,10 @@ void Steps()
         90, 1000,
         {MakeObjective(ObjectiveKind::Kill, WOLF, 4, 0), MakeObjective(ObjectiveKind::Explore, 4002, 0, POI_NONE)});
     worked.givers = {0};
+    worked.enders = {0};
     QuestRecord bare = MakeQuest(91, 1000, {});
     bare.givers = {0};
+    bare.enders = {0};
     QuestIndex index = FixedIndex({worked, bare}, SourceGather{});
     QuestPlace giver;
     giver.mapId = MAP_A;
@@ -712,7 +744,8 @@ void Steps()
     giver.entry = FIRST_ENDER;
     index.places.push_back(giver);
     std::vector<QuestSlot> const open = {{90, 0, {}}};
-    std::vector<QuestSlot> const ready = {{90, Circuit::SLOT_COMPLETE, {4, 0, 0, 0}}, {91, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{90, QuestPlan::SLOT_COMPLETE, {4, 0, 0, 0}},
+                                          {91, QuestPlan::SLOT_COMPLETE, {}}};
     std::vector<Need> const credits = Needs(index, open, 0, Pricing{}, ALONE);
     std::vector<Need> const handIns = Needs(index, ready, 0, Pricing{}, ALONE);
     std::optional<Need> const take = TakeNeed(index, index.quests[0], 0, Pricing{});
@@ -818,13 +851,16 @@ void ListedAndAlone()
     QuestRecord dungeon = MakeQuest(43, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
     dungeon.flags = QuestFlag::DUNGEON;
     QuestRecord plain = MakeQuest(44, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
-    QuestIndex const index = FixedIndex({listed, elite, group, dungeon, plain}, SourceGather{});
+    for (QuestRecord* quest : {&listed, &elite, &group, &dungeon, &plain})
+        quest->enders = {0};
+    QuestIndex index = FixedIndex({listed, elite, group, dungeon, plain}, SourceGather{});
+    index.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const open = {{40, 0, {}}, {41, 0, {}}, {42, 0, {}}, {43, 0, {}}, {44, 0, {}}};
-    std::vector<QuestSlot> const ready = {{40, Circuit::SLOT_COMPLETE, {}},
-                                          {41, Circuit::SLOT_COMPLETE, {}},
-                                          {42, Circuit::SLOT_COMPLETE, {}},
-                                          {43, Circuit::SLOT_COMPLETE, {}},
-                                          {44, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const ready = {{40, QuestPlan::SLOT_COMPLETE, {}},
+                                          {41, QuestPlan::SLOT_COMPLETE, {}},
+                                          {42, QuestPlan::SLOT_COMPLETE, {}},
+                                          {43, QuestPlan::SLOT_COMPLETE, {}},
+                                          {44, QuestPlan::SLOT_COMPLETE, {}}};
     auto const quests = [](std::vector<Need> const& needs)
     {
         std::vector<std::uint32_t> ids;
@@ -849,9 +885,11 @@ void ListedAndAlone()
     // questing-2 QS30: a quest every ender of which is inside a dungeon gives a lone bot neither
     QuestRecord inside = MakeQuest(45, 400, {MakeObjective(ObjectiveKind::Kill, BOAR, 5, 0)});
     inside.flags = QuestFlag::DUNGEON_ENDER;
-    QuestIndex const inner = FixedIndex({inside}, SourceGather{});
+    inside.enders = {0};
+    QuestIndex inner = FixedIndex({inside}, SourceGather{});
+    inner.places.push_back(QuestPlace{});
     std::vector<QuestSlot> const unfinished = {{45, 0, {}}};
-    std::vector<QuestSlot> const finished = {{45, Circuit::SLOT_COMPLETE, {}}};
+    std::vector<QuestSlot> const finished = {{45, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(inner, unfinished, 0, Pricing{}, ALONE).empty() && Needs(inner, finished, 0, Pricing{}, ALONE).empty(),
           "dungeon ender: a lone bot has no objective need and no hand-in");
     std::vector<Need> const grouped = Needs(inner, finished, 0, Pricing{}, 2);
@@ -867,7 +905,9 @@ void GeneratedSteps(std::uint32_t seed)
     Invariant sums{"the shares of every quest sum to its worth (take, credits, hand-in)"};
     Invariant handIn{"a ready quest's hand-in is worth more than one of its credits was"};
     Invariant takeLog{"a quest in the log gives no take"};
-    Invariant takeRule{"a quest Take::May refuses gives no need, one it allows with a giver on the map exactly one"};
+    Invariant takeRule{
+        "a quest Take::May refuses gives no need, one it allows with a giver on the map it takes at (LT1a2) exactly "
+        "one"};
     std::size_t takeCount = 0;
     std::size_t refusedCount = 0;
     for (std::size_t logIndex = 0; logIndex < LOGS; ++logIndex)
@@ -956,7 +996,10 @@ void GeneratedSteps(std::uint32_t seed)
             for (std::uint32_t const at : quest.givers)
             {
                 QuestPlace const& place = w.index.places[at];
-                giver = giver || (place.mapId == w.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)));
+                // LT1a2: below 10 only a giver in the race's start zone, a class quest's anywhere (the generated
+                // places have no zone: none counts then)
+                giver = giver || (place.mapId == w.mapId && !place.otherPhase && !(place.hostileTo & (1u << w.team)) &&
+                                  FarTaste::TakesIn(place.zoneId, facts.race, facts.level, quest.classMask != 0));
             }
             std::optional<Take::Reason> const why = Take::May(quest, strict);
             refusedCount += why ? 1 : 0;
@@ -969,7 +1012,7 @@ void GeneratedSteps(std::uint32_t seed)
             float const worth = QuestWorth(quest, pricing, w.index);
             QuestShares const shares = SharesOf(quest, pricing, w.index);
             std::array<QuestSlot, 1> const open = {QuestSlot{quest.id, 0, {}}};
-            std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, Circuit::SLOT_COMPLETE, {}}};
+            std::array<QuestSlot, 1> const ready = {QuestSlot{quest.id, QuestPlan::SLOT_COMPLETE, {}}};
             std::vector<Need> const credits = Needs(w.index, open, w.team, pricing, PARTY);
             std::vector<Need> const handIns = Needs(w.index, ready, w.team, pricing, PARTY);
             std::optional<Need> const take = TakeNeed(w.index, quest, w.team, pricing);
@@ -980,8 +1023,9 @@ void GeneratedSteps(std::uint32_t seed)
                 sum += static_cast<double>(need.left) * need.worthPerCredit;
                 most = std::max(most, need.worthPerCredit);
             }
-            sum += handIns.size() == 1 ? handIns[0].worthPerCredit : 0.0f;
-            sums.Note(handIns.size() == 1 &&
+            bool const ender = AnyEnder(w.index, quest, w.team);
+            sum += handIns.size() == 1 ? handIns[0].worthPerCredit : shares.handIn;
+            sums.Note(handIns.size() == (ender ? 1u : 0u) &&
                           std::fabs(sum - worth) <= 1e-3 * std::max(1.0, std::fabs(static_cast<double>(worth))),
                       logIndex, "quest " + std::to_string(quest.id));
             if (worth > 0.0f && !credits.empty() && handIns.size() == 1)
@@ -1066,8 +1110,8 @@ void KillWorth()
               elsewhere.size() == 1 && elsewhere[0].left == 2,
           "kill worth: an item held lowers the count left, not a kill's worth");
 
-    Check(SecondsPerTarget(FieldKind::Creature) == Circuit::KILL_SECONDS &&
-              SecondsPerTarget(FieldKind::Object) == Circuit::OBJECT_SECONDS,
+    Check(SecondsPerTarget(FieldKind::Creature) == QuestPlan::KILL_SECONDS &&
+              SecondsPerTarget(FieldKind::Object) == QuestPlan::OBJECT_SECONDS,
           "kill worth: a kill and an item's kill cost the same seconds, an object's use its own");
 }
 
@@ -1185,6 +1229,478 @@ void GrindOrder(std::uint32_t seed)
 }
 }  // namespace
 
+// Questing-3 QT45 (QT.35, QT.36): a bot's taste for a zone is fixed for its guid and the zone; over 10,000 bots its
+// mean is 1, it stays within the limits and its spread grows with curiosity; no zone and every taste at 1 give 1
+void TasteOfZone()
+{
+    using namespace FarTaste;
+    constexpr std::uint32_t ZONE = 12;
+    constexpr std::uint32_t BOTS = 10000;
+    Numbers const numbers = FIRST_NUMBERS;
+    Bot const bot{.guid = 4711};
+    Check(Taste(bot, ZONE, numbers) == Taste(bot, ZONE, numbers) &&
+              Taste(bot, ZONE, numbers) != Taste(bot, ZONE + 2, numbers) &&
+              Taste(bot, ZONE, numbers) != Taste(Bot{.guid = 4712}, ZONE, numbers),
+          "taste: fixed for a bot and a zone, another for another zone or another bot");
+    Check(Taste(bot, 0, numbers) == 1.0f && Taste(bot, ZONE, Flat(numbers)) == 1.0f,
+          "taste: no zone, or every taste at 1, gives 1");
+    struct Spread
+    {
+        double mean{0.0};
+        double deviation{0.0};
+        float low{2.0f};
+        float high{0.0f};
+    };
+    auto const spreadOf = [&](float curiosity)
+    {
+        Spread spread;
+        double sum = 0.0;
+        double squares = 0.0;
+        for (std::uint32_t guid = 1; guid <= BOTS; ++guid)
+        {
+            float const taste = Taste(Bot{.guid = guid, .curiosity = curiosity}, ZONE, numbers);
+            sum += taste;
+            squares += static_cast<double>(taste) * taste;
+            spread.low = std::min(spread.low, taste);
+            spread.high = std::max(spread.high, taste);
+        }
+        spread.mean = sum / BOTS;
+        spread.deviation = std::sqrt(std::max(0.0, squares / BOTS - spread.mean * spread.mean));
+        return spread;
+    };
+    Spread const least = spreadOf(-1.0f);
+    Spread const neutral = spreadOf(0.0f);
+    Spread const most = spreadOf(1.0f);
+    std::printf(
+        "taste over %u bots: deviation %.3f / %.3f / %.3f (least curious / neutral / most), means %.4f / %.4f "
+        "/ %.4f, most curious %.2f to %.2f\n",
+        BOTS, least.deviation, neutral.deviation, most.deviation, least.mean, neutral.mean, most.mean, most.low,
+        most.high);
+    Check(
+        std::fabs(least.mean - 1.0) < 0.01 && std::fabs(neutral.mean - 1.0) < 0.01 && std::fabs(most.mean - 1.0) < 0.01,
+        "taste: its mean over 10,000 bots is 1");
+    Check(least.low >= 0.5f && neutral.low >= 0.5f && most.low == 0.5f && least.high <= 1.5f && neutral.high <= 1.5f &&
+              most.high == 1.5f,
+          "taste: within 0.5 and 1.5, which the most curious bots reach");
+    Check(least.deviation > 0.095 && least.deviation < 0.105 && neutral.deviation > 0.19 && neutral.deviation < 0.21 &&
+              most.deviation > 0.26 && most.deviation < 0.3,
+          "taste: deviation 0.1 for the least curious bot, 0.2 for a neutral one, 0.3 cut by the limits for the most");
+}
+
+// Questing-3 QT45 (QT.35): the taste is one factor on a quest's worth by the zone of its giver, in every part; no
+// taste and every taste at 1 leave every price of today
+void TasteInPrices()
+{
+    constexpr std::uint32_t MOB = 330;
+    auto const quest = [](std::uint32_t id, std::uint32_t xp, std::vector<std::uint32_t> givers)
+    {
+        QuestRecord record = MakeQuest(id, xp, {MakeObjective(ObjectiveKind::Kill, MOB, 6, 0)});
+        record.copperReward = 150;
+        record.givers = std::move(givers);
+        return record;
+    };
+    // 90 given in zone 12, 91 in zone 14 (its first giver's zone unknown), 92 by no spawn
+    QuestIndex index = FixedIndex({quest(90, 400, {0}), quest(91, 700, {2, 1}), quest(92, 300, {})}, SourceGather{});
+    index.places.resize(3);
+    index.places[0].zoneId = 12;
+    index.places[1].zoneId = 14;
+    Pricing plain{};
+    plain.level = 10;
+    plain.weights.copper = 0.5f;
+    FarTaste::Numbers const numbers = FarTaste::FIRST_NUMBERS;
+    FarTaste::Numbers const flatNumbers = FarTaste::Flat(numbers);
+    bool flatSame = true;
+    bool tasted = true;
+    bool parts = true;
+    for (std::uint32_t guid = 1; guid <= 50; ++guid)
+    {
+        FarTaste::Bot const bot{.guid = guid, .curiosity = 0.4f};
+        Pricing flat = plain;
+        flat.taste = &flatNumbers;
+        flat.tasteBot = bot;
+        Pricing pricing = plain;
+        pricing.taste = &numbers;
+        pricing.tasteBot = bot;
+        for (QuestRecord const& record : index.quests)
+        {
+            float const today = QuestWorth(record, plain, index);
+            std::uint32_t const zone = record.id == 90 ? 12 : record.id == 91 ? 14 : 0;
+            float const taste = FarTaste::Taste(bot, zone, numbers);
+            QuestShares const before = SharesOf(record, plain, index);
+            QuestShares const after = SharesOf(record, pricing, index);
+            flatSame = flatSame && QuestWorth(record, flat, index) == today &&
+                       SharesOf(record, flat, index).take == before.take;
+            tasted = tasted && GiverZone(record, index) == zone &&
+                     Near(QuestWorth(record, pricing, index), today * taste) && Near(after.take, before.take * taste) &&
+                     Near(after.perCredit, before.perCredit * taste);
+            parts = parts && QuestParts(record, pricing, index).Sum() == QuestWorth(record, pricing, index);
+        }
+    }
+    Check(flatSame, "taste in prices: every taste at 1 leaves every price of today");
+    Check(tasted,
+          "taste in prices: a quest's worth and its shares are today's times the taste for its giver's zone; "
+          "no giver's zone, today's");
+    Check(parts, "taste in prices: the parts carry the taste, so they sum to the worth");
+}
+
+// Questing-3 QT45 (PLAN 3.2 point 10): a zone's content is the worth, by colour and taste, of the quests the bot may
+// take with a giver there and of the needs it holds there
+void ZoneContent()
+{
+    constexpr std::uint32_t MOB = 340;
+    auto const quest = [](std::uint32_t id, std::int32_t level, std::uint32_t giver)
+    {
+        QuestRecord record = MakeQuest(id, static_cast<std::uint32_t>(Take::LevelXp(level)),
+                                       {MakeObjective(ObjectiveKind::Kill, MOB, 6, 0)});
+        record.level = level;
+        record.givers = {giver};
+        return record;
+    };
+    // 93 and 94 (orange) in zone 12, 95 in zone 14, 96 in zone 12 but not in the game's answer, 97 at an unknown zone
+    QuestIndex index = FixedIndex(
+        {quest(93, 10, 0), quest(94, 13, 0), quest(95, 10, 1), quest(96, 10, 0), quest(97, 10, 2)}, SourceGather{});
+    index.places.resize(3);
+    index.places[0].zoneId = 12;
+    index.places[1].zoneId = 14;
+    std::vector<std::uint32_t> const takeable = {97, 95, 94, 93};
+    Take::Facts facts;
+    facts.race = HUMAN;
+    facts.level = 10;
+    facts.takeable = takeable;
+    FarTaste::Numbers const numbers = FarTaste::FIRST_NUMBERS;
+    Pricing pricing{};
+    pricing.level = 10;
+    pricing.taste = &numbers;
+    pricing.tasteBot = FarTaste::Bot{.guid = 77};
+    std::vector<ZoneWorth> const held = {{14, 50.0f}, {20, 30.0f}, {0, 99.0f}};
+    std::vector<ZoneWorth> const contents = ZoneContents(index, facts, pricing, held);
+    auto const worth = [&](std::uint32_t id) { return QuestWorth(*index.Find(id), pricing, index); };
+    Check(contents.size() == 3 && contents[0].zone == 12 && contents[1].zone == 14 && contents[2].zone == 20,
+          "zone content: one entry per zone ascending; no zone and an unknown one are none");
+    Check(Near(ContentOf(contents, 12), worth(93) + worth(94)) && Near(ContentOf(contents, 14), worth(95) + 50.0) &&
+              Near(ContentOf(contents, 20), 30.0) && ContentOf(contents, 13) == 0.0f,
+          "zone content: the takeable quests' worth by colour and taste and the held needs' worth, by zone");
+    Check(worth(94) < worth(93) && worth(93) != Take::LevelXp(10),
+          "zone content: an orange quest counts less, the taste is in the worth");
+
+    // A giver the bot's side cannot use (hostile to it, or in another phase) gives it nothing: 98's only giver in zone
+    // 16 is hostile to the Alliance, 99's first giver too but its second (zone 14) is usable, 100's only giver is in
+    // another phase. A Horde bot may use 98's giver
+    QuestRecord twoGivers = quest(99, 10, 3);
+    twoGivers.givers = {3, 1};
+    QuestIndex sided = FixedIndex({quest(93, 10, 0), quest(98, 10, 3), twoGivers, quest(100, 10, 4)}, SourceGather{});
+    sided.places.resize(5);
+    sided.places[0].zoneId = 12;
+    sided.places[1].zoneId = 14;
+    sided.places[3].zoneId = 16;
+    sided.places[3].hostileTo = 1u << 0;
+    sided.places[4].zoneId = 18;
+    sided.places[4].otherPhase = true;
+    std::vector<std::uint32_t> const sidedTakeable = {93, 98, 99, 100};
+    Take::Facts sidedFacts = facts;
+    sidedFacts.takeable = sidedTakeable;
+    std::vector<ZoneWorth> const alliance = ZoneContents(sided, sidedFacts, pricing);
+    auto const sidedWorth = [&](std::uint32_t id) { return QuestWorth(*sided.Find(id), pricing, sided); };
+    Check(alliance.size() == 2 && Near(ContentOf(alliance, 12), sidedWorth(93)) &&
+              Near(ContentOf(alliance, 14), sidedWorth(99)) && ContentOf(alliance, 16) == 0.0f &&
+              ContentOf(alliance, 18) == 0.0f,
+          "zone content: only givers the bot's side can use count, in the zone of the usable giver");
+    sidedFacts.race = ORC;
+    std::vector<ZoneWorth> const horde = ZoneContents(sided, sidedFacts, pricing);
+    Check(ContentOf(horde, 16) > 0.0f && ContentOf(horde, 18) == 0.0f,
+          "zone content: a giver hostile to the other side counts for this one");
+}
+
+// LT1a2 (the user, 2026-12-10): below 10 a bot takes quests only at givers in its race's start zone. Givers in Elwynn
+// Forest (12) and Stormwind City (1519): at 1 and 9 a human's takes are Elwynn's and the class quest's in Stormwind; a
+// held quest's hand-in in Stormwind stays; a giver template the quest also names in Stormwind gives nothing; at 10
+// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn
+void FirstZoneTakes()
+{
+    constexpr std::uint32_t ELWYNN = 12;
+    constexpr std::uint32_t STORMWIND = 1519;
+    constexpr std::uint32_t HOME_GIVER = 760;
+    constexpr std::uint32_t CITY_GIVER = 761;
+    constexpr std::uint32_t TRAINER = 762;
+    constexpr std::uint32_t CITY_ENDER = 763;
+    constexpr std::uint32_t BOTH_GIVER = 764;
+    constexpr std::uint32_t WARRIOR = 1;
+    auto const place = [](std::uint32_t entry, std::uint32_t zone, float x)
+    {
+        QuestPlace at;
+        at.mapId = MAP_A;
+        at.x = x;
+        at.y = Mid(0);
+        at.entry = entry;
+        at.zoneId = zone;
+        return at;
+    };
+    auto const build = [&](std::uint8_t level)
+    {
+        auto const quest = [level](std::uint32_t id, std::vector<std::uint32_t> givers)
+        {
+            QuestRecord record = MakeQuest(id, static_cast<std::uint32_t>(Take::LevelXp(level)), {});
+            record.level = level;
+            record.givers = std::move(givers);
+            return record;
+        };
+        QuestRecord classQuest = quest(122, {2});
+        classQuest.classMask = 1u << (WARRIOR - 1);
+        QuestRecord held = quest(123, {0});
+        held.enders = {3};
+        QuestIndex index =
+            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5})}, SourceGather{});
+        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)), place(CITY_GIVER, STORMWIND, Mid(9)),
+                        place(TRAINER, STORMWIND, Mid(9)), place(CITY_ENDER, STORMWIND, Mid(9)),
+                        place(BOTH_GIVER, ELWYNN, Mid(1)), place(BOTH_GIVER, STORMWIND, Mid(9))};
+        return index;
+    };
+    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124};
+    std::array<std::uint32_t, 1> const inLog = {123};
+    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124};
+    auto const takes = [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds)
+    {
+        QuestIndex const index = build(level);
+        Take::Facts facts;
+        facts.race = HUMAN;
+        facts.level = level;
+        if (holds)
+            facts.inLog = inLog;
+        facts.takeable = takeable;
+        std::string ids;
+        for (Need const& need : TakeNeeds(index, facts, mapId, candidates, Pricing{}))
+            ids += std::to_string(need.quest) + ":" + std::to_string(need.sources.size()) + ":" +
+                   std::to_string(need.sources.empty() ? 0u : need.sources[0].entry) + " ";
+        return ids;
+    };
+    std::string const one = takes(1, MAP_A, true);
+    std::string const nine = takes(9, MAP_A, true);
+    std::string const ten = takes(10, MAP_A, true);
+    std::string const home = "120:1:760 122:1:762 ";
+    Check(one == home && nine == home,
+          "first zone takes (LT1a2): at 1 and 9 a human takes only at its Elwynn giver and the class quest's in "
+          "Stormwind; a giver it shares with Stormwind none (" +
+              one + "| " + nine + ")");
+    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 ",
+          "first zone takes (LT1a2): at 10 every take counts (" + ten + ")");
+
+    QuestIndex const nineIndex = build(9);
+    std::vector<QuestSlot> const log = {{123, QuestPlan::SLOT_COMPLETE, {}}};
+    std::vector<Need> const handIn = Needs(nineIndex, log, 0, Pricing{}, ALONE);
+    Check(handIn.size() == 1 && handIn[0].kind == NeedKind::HandIn && handIn[0].sources.size() == 1 &&
+              handIn[0].sources[0].entry == CITY_ENDER,
+          "first zone takes (LT1a2): a held quest's hand-in at its ender in Stormwind stays at 9");
+
+    std::string const near = takes(3, MAP_A, false);
+    std::string const far = takes(3, std::nullopt, false);
+    Check(near == home && far == home,
+          "first zone takes (LT1a2): a human at 3 in Stormwind with nothing held takes, on its map or on every map, "
+          "only in Elwynn and the class quest (" +
+              near + "| " + far + ")");
+
+    using FarTaste::TakesIn;
+    bool const table = FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 &&
+                       FarTaste::StartZoneOf(0) == 0 && TakesIn(ELWYNN, HUMAN, 1, false) &&
+                       !TakesIn(STORMWIND, HUMAN, 9, false) && TakesIn(STORMWIND, HUMAN, 9, true) &&
+                       TakesIn(STORMWIND, HUMAN, 10, false) && TakesIn(STORMWIND, HUMAN, 0, false) &&
+                       TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
+                       TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false);
+    Check(table,
+          "first zone takes (LT1a2): the start zone table, class quests, level 0 and a race without a start "
+          "zone unbound, an unknown giver zone outside");
+}
+
+// Questing-3 QT45 (PLAN 3.2 points 10 and 11, QT.36): a move's worth per minute is the far route's rate times
+// T / (T + trip), T the minutes the zone's content lasts at it up to 4 hours; curiosity counts the trip between in
+// full and by half, an unseen zone up to 30 % more for a curious bot; an explorer counts no trip and a zone up to 30 %
+// more the farther it is
+void MoveRules()
+{
+    using namespace FarTaste;
+    Numbers const numbers = FIRST_NUMBERS;
+    Bot const least{.guid = 1, .curiosity = -1.0f};
+    Bot const neutral{.guid = 1};
+    Bot const most{.guid = 1, .curiosity = 1.0f};
+    Bot const explorer{.guid = 1, .curiosity = -1.0f, .explorer = true};
+    auto const per = [&](float trip, float content, Bot const& bot, bool unseen = false)
+    {
+        return WorthOfMove(Move{.rate = 2.0f, .content = content, .tripMinutes = trip, .unseen = unseen}, bot, numbers);
+    };
+    // content 360: three hours at the rate 2
+    Check(std::fabs(per(10.0f, 360.0f, least).perMinute - 0.95f * 2.0f) < 0.01f &&
+              std::fabs(per(30.0f, 360.0f, least).perMinute - 0.86f * 2.0f) < 0.01f &&
+              Near(per(60.0f, 360.0f, least).perMinute, 0.75 * 2.0) && Near(per(0.0f, 360.0f, least).perMinute, 2.0),
+          "move: three hours of content, the whole trip counted: trip 10 / 30 / 60 min gives 0.95 / 0.86 / 0.75 of the "
+          "rate; no trip, the rate");
+    MoveWorth const capped = per(60.0f, 2000.0f, least);
+    Check(Near(capped.contentMinutes, 240.0) && Near(capped.perMinute, 2.0 * 240.0 / 300.0),
+          "move: the content is counted up to 4 hours");
+    Check(Near(per(60.0f, 360.0f, most).perMinute, 2.0 * 180.0 / 210.0) &&
+              Near(per(60.0f, 360.0f, neutral).perMinute, 2.0 * 180.0 / 225.0) &&
+              Near(per(60.0f, 360.0f, most).countedTrip, 30.0) && Near(TripShare(neutral, numbers), 0.75),
+          "move: the most curious bot counts half the trip, a neutral one three quarters");
+    Check(
+        Near(per(60.0f, 360.0f, most, true).perMinute, 1.3 * 2.0 * 180.0 / 210.0) &&
+            Near(per(60.0f, 360.0f, least, true).perMinute, 2.0 * 180.0 / 240.0) &&
+            Near(per(60.0f, 360.0f, neutral, true).perMinute, 2.0 * 180.0 / 225.0),
+        "move: an unseen zone counts 30 % more for the most curious bot, nothing more for a neutral or incurious one");
+    Check(Near(per(0.0f, 360.0f, explorer).explorer, 1.0) && Near(per(30.0f, 360.0f, explorer).explorer, 1.15) &&
+              Near(per(60.0f, 360.0f, explorer).explorer, 1.3) && Near(per(120.0f, 360.0f, explorer).explorer, 1.3) &&
+              per(120.0f, 360.0f, explorer).countedTrip == 0.0f && per(60.0f, 360.0f, most).explorer == 1.0f,
+          "move: an explorer counts no trip, and a zone up to 30 % more, in full from an hour's trip");
+    Check(Near(per(0.0f, 360.0f, explorer).perMinute, 2.0) && Near(per(60.0f, 360.0f, explorer).perMinute, 2.0) &&
+              Near(per(120.0f, 360.0f, explorer).perMinute, 2.0),
+          "move (QT5a, QT.46 b): the explorer's factor picks where to go, it is not in the worth against the stay "
+          "(mutant: perMinute times the explorer factor)");
+    Check(per(30.0f, 0.0f, most).perMinute == 0.0f &&
+              WorthOfMove(Move{.content = 360.0f, .tripMinutes = 30.0f}, most, numbers).perMinute == 0.0f,
+          "move: no content or no rate, no worth");
+    MoveWorth const parts = per(45.0f, 300.0f, most, true);
+    Check(parts.countedTrip == CountedTrip(45.0f, most, numbers) &&
+              parts.zoneFactor == ZoneFactor(0, 45.0f, true, most, numbers) &&
+              Near(parts.plainPerMinute * parts.zoneFactor, parts.perMinute) && parts.plainPerMinute < parts.perMinute,
+          "move: its counted trip and zone factor are the rules a far place's choice can read; its worth without the "
+          "zone's factors times them is its worth");
+    Check(Near(RateOf(60.0f, 40.0f, 10.0f), 2.0) && RateOf(10.0f, 10.0f, 10.0f) == 0.0f,
+          "move: the rate is the far route's worth over its minutes after the trip");
+    TraitRules::BotTraits traits;
+    traits.Values[TraitRules::Index(TraitRules::Trait::Curiosity)] = TraitRules::MAX_VALUE / 2;
+    traits.Interests[1] = static_cast<std::uint8_t>(TraitRules::Interest::Exploring) + 1;
+    Bot const rolled = BotOf((std::uint64_t{1} << 40) | 321, traits);
+    Bot const plain = BotOf(321, std::nullopt);
+    Check(rolled.guid == 321 && Near(rolled.curiosity, 0.5) && rolled.explorer && plain.guid == 321 &&
+              plain.curiosity == 0.0f && !plain.explorer,
+          "move: the bot's curiosity and interest Exploring from its traits; without traits neutral");
+}
+
+// Questing-3 QT45c (QT.40): a zone tied to the bot's race counts 50 / 35 / 20 % more by its tier, in full up to the
+// zone's level band, then less in a line to nothing 10 levels above the band's top; another race's zone, a zone
+// without a tie, a bot without a race and numbers without the bias give 1; the bias is one of the zone's factors
+void RaceBiasRules()
+{
+    using namespace FarTaste;
+    constexpr std::uint8_t HUMAN = 1, ORC = 2, DWARF = 3, NIGHT_ELF = 4, UNDEAD = 5, GNOME = 7, TROLL = 8;
+    constexpr std::uint32_t LOCH_MODAN = 38, WESTFALL = 40, BARRENS = 17, SILVERPINE = 130, ASHENVALE = 331;
+    constexpr std::uint32_t DUSKWOOD = 10, STRANGLETHORN = 33, ELWYNN = 12, DARKSHORE = 148;
+    Numbers const numbers = FIRST_NUMBERS;
+    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, numbers), 4.0) && Near(ZoneBias(LOCH_MODAN, GNOME, 10, numbers), 4.0),
+          "race bias: Loch Modan is tier 1 for dwarves and gnomes with its own strength, 300 % more up to its band "
+          "(QT.41)");
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, numbers), 1.5) && Near(ZoneBias(DARKSHORE, NIGHT_ELF, 10, numbers), 1.5) &&
+              Near(ZoneBias(BARRENS, ORC, 5, numbers), 1.5),
+          "race bias: another tier 1 row without its own strength keeps the tier's 50 %");
+    Check(Near(ZoneBias(DUSKWOOD, HUMAN, 12, numbers), 1.35) && Near(ZoneBias(STRANGLETHORN, TROLL, 12, numbers), 1.2),
+          "race bias: Duskwood is tier 2 for humans (35 %), Stranglethorn Vale tier 3 for trolls (20 %)");
+    Check(ZoneBias(LOCH_MODAN, ORC, 5, numbers) == 1.0f && ZoneBias(BARRENS, DWARF, 5, numbers) == 1.0f &&
+              ZoneBias(SILVERPINE, HUMAN, 5, numbers) == 1.0f && ZoneBias(WESTFALL, UNDEAD, 5, numbers) == 1.0f &&
+              Near(ZoneBias(ASHENVALE, NIGHT_ELF, 5, numbers), 1.35) &&
+              Near(ZoneBias(ASHENVALE, ORC, 5, numbers), 1.35) && ZoneBias(ASHENVALE, HUMAN, 5, numbers) == 1.0f,
+          "race bias: no Alliance race gets a Horde race's zone or the other way; a zone of both sides, each its own");
+    Check(ZoneBias(ELWYNN, HUMAN, 5, numbers) == 1.0f && ZoneBias(LOCH_MODAN, 0, 5, numbers) == 1.0f &&
+              ZoneBias(0, DWARF, 5, numbers) == 1.0f,
+          "race bias: a zone without a tie, a bot without a race, no zone: 1");
+    // Loch Modan's band 10-20: full to 10, half at 20, a quarter at 25, none from 30
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 10, numbers), 1.5) && Near(ZoneBias(WESTFALL, HUMAN, 15, numbers), 1.375) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 20, numbers), 1.25) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 25, numbers), 1.125) && ZoneBias(WESTFALL, HUMAN, 30, numbers) == 1.0f &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 10, numbers), 4.0) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 15, numbers), 3.25) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 20, numbers), 1.0 + 3.0 * 0.5) &&
+              Near(ZoneBias(LOCH_MODAN, DWARF, 25, numbers), 1.0 + 3.0 * 0.25) &&
+              ZoneBias(LOCH_MODAN, DWARF, 30, numbers) == 1.0f && ZoneBias(LOCH_MODAN, DWARF, 60, numbers) == 1.0f,
+          "race bias fades: full up to the band (10), falling in a line (20: half), none 10 levels above its top (30)");
+    bool falling = true;
+    for (std::uint8_t level = 2; level <= 80; ++level)
+        falling = falling && ZoneBias(STRANGLETHORN, TROLL, level, numbers) <=
+                                 ZoneBias(STRANGLETHORN, TROLL, static_cast<std::uint8_t>(level - 1), numbers);
+    Check(falling && Near(ZoneBias(STRANGLETHORN, TROLL, 30, numbers), 1.2) &&
+              ZoneBias(STRANGLETHORN, TROLL, 55, numbers) == 1.0f,
+          "race bias fades: never rises with the level (Stranglethorn Vale, band 30-45: full at 30, none at 55)");
+    Numbers doubled = numbers;
+    for (float& bias : doubled.raceBias)
+        bias *= 2.0f;
+    doubled.raceFadeLevels = 20.0f;
+    doubled.raceZoneScale = 2.0f;
+    Check(Near(ZoneBias(WESTFALL, HUMAN, 5, doubled), 2.0) && Near(ZoneBias(WESTFALL, HUMAN, 25, doubled), 1.5),
+          "race bias: each number is the numbers' (bias doubled: tier 1 twice as much; fade over 20 levels)");
+    Numbers halved = numbers;
+    halved.raceZoneScale = 0.5f;
+    for (float& bias : halved.raceBias)
+        bias *= 0.5f;
+    Check(Near(ZoneBias(LOCH_MODAN, DWARF, 5, halved), 2.5) && Near(ZoneBias(LOCH_MODAN, DWARF, 5, doubled), 7.0) &&
+              Near(ZoneBias(WESTFALL, HUMAN, 5, halved), 1.25) &&
+              ZoneBias(LOCH_MODAN, DWARF, 5, NoZoneBias(numbers)) == 1.0f,
+          "race bias: a row's own strength scales with the half and double arms; without the bias 1");
+    bool flat = true;
+    for (ZoneTie const& tie : ZONE_TIES)
+        for (std::uint8_t race = 1; race <= 11; ++race)
+            flat = flat && ZoneBias(tie.zone, race, 1, Flat(numbers)) == 1.0f &&
+                   ZoneBias(tie.zone, race, 1, NoZoneBias(numbers)) == 1.0f;
+    Check(flat, "race bias: numbers flat or without the bias give 1 for every zone and race");
+    Bot const dwarf{.guid = 9, .curiosity = 1.0f, .race = DWARF, .level = 5};
+    Bot const raceless{.guid = 9, .curiosity = 1.0f};
+    Check(Near(ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, numbers), 1.3 * 4.0) &&
+              ZoneFactor(LOCH_MODAN, 45.0f, true, dwarf, NoZoneBias(numbers)) ==
+                  ZoneFactor(LOCH_MODAN, 45.0f, true, raceless, numbers) &&
+              Near(PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, dwarf, numbers),
+                   4.0 * PickValue(300.0f, 20.0f, 30.0f, LOCH_MODAN, false, raceless, numbers)),
+          "race bias: one of the zone's factors, so in a far place's pick; without the bias today's factor");
+    Move const move{.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = LOCH_MODAN};
+    Check(Near(WorthOfMove(move, dwarf, numbers).perMinute, 4.0 * WorthOfMove(move, raceless, numbers).perMinute) &&
+              WorthOfMove(move, dwarf, Flat(numbers)).perMinute == WorthOfMove(move, raceless, Flat(numbers)).perMinute,
+          "race bias: in a move's worth; with flat numbers the worth is today's");
+    // QT5a (QT.46 a): a move counts its destination's bias over the bias of the zone the bot stands in
+    Bot const human{.guid = 9, .race = HUMAN, .level = 12};
+    auto const from = [&](std::uint32_t stand, std::uint32_t to)
+    {
+        return WorthOfMove({.rate = 2.0f, .content = 360.0f, .tripMinutes = 30.0f, .zone = to, .standZone = stand},
+                           human, numbers);
+    };
+    Check(
+        Near(ZoneBias(WESTFALL, HUMAN, 12, numbers), 1.45) && Near(from(WESTFALL, DARKSHORE).zoneFactor, 1.0 / 1.45) &&
+            Near(from(WESTFALL, DUSKWOOD).zoneFactor, 1.35 / 1.45) && Near(from(WESTFALL, DARKSHORE).standBias, 1.45) &&
+            Near(from(ELWYNN, WESTFALL).zoneFactor, 1.45) && from(ELWYNN, DARKSHORE).zoneFactor == 1.0f &&
+            Near(from(0, WESTFALL).zoneFactor, 1.45) && from(0, DARKSHORE).standBias == 1.0f &&
+            Near(from(WESTFALL, DARKSHORE).plainPerMinute, from(ELWYNN, DARKSHORE).plainPerMinute) &&
+            Near(from(WESTFALL, DARKSHORE).perMinute * 1.45, from(ELWYNN, DARKSHORE).perMinute),
+        "race bias (QT5a, QT.46 a): from Westfall a level-12 human counts Darkshore x1/1.45 and Duskwood x1.35/1.45; "
+        "from Elwynn (no bias) and from an unknown zone as before; the worth without the zone's factors is the same "
+        "(mutant: no divisor)");
+    std::vector<std::uint32_t> zones;
+    bool rows = true;
+    for (ZoneTie const& tie : ZONE_TIES)
+    {
+        zones.push_back(tie.zone);
+        rows = rows && tie.zone && tie.tier >= 1 && tie.tier <= 3 && tie.bandLow < tie.bandHigh;
+    }
+    std::sort(zones.begin(), zones.end());
+    Check(rows && std::adjacent_find(zones.begin(), zones.end()) == zones.end() && ZONE_TIES.size() == 25,
+          "race bias: 25 zones, each once, with races, a tier of 1 to 3 and a level band");
+    // QT45d (QT.41): the general zone bias, on a table of its own rows (the real table has no race-free row yet)
+    constexpr std::array<ZoneTie, 3> OWN{{{500, 0, 0, 10, 20, -0.5f},  // every race, half the factor's excess less
+                                          {501, Races::ORC, 0, 10, 20, 1.0f},  // orcs only, +100 %
+                                          {502, 0, 1, 10, 20}}};               // every race, tier 1
+    auto const own = [&](std::uint32_t zone, std::uint8_t race, std::uint8_t level, Numbers const& n)
+    { return ZoneBiasIn(OWN, zone, race, level, n); };
+    Check(
+        Near(own(500, DWARF, 5, numbers), 0.5) && Near(own(500, ORC, 5, numbers), 0.5) &&
+            own(500, 0, 5, numbers) < 1.0f && Near(own(502, UNDEAD, 5, numbers), 1.5) &&
+            Near(own(502, 0, 5, numbers), 1.5),
+        "zone bias: a row without races applies to every race (also a bot without one); a negative strength lowers it");
+    Check(
+        Near(own(501, ORC, 5, numbers), 2.0) && own(501, DWARF, 5, numbers) == 1.0f && own(501, 0, 5, numbers) == 1.0f,
+        "zone bias: a row with races applies to those only");
+    Check(Near(own(500, DWARF, 15, numbers), 0.625) && own(500, DWARF, 40, numbers) == 1.0f,
+          "zone bias: a race-free row fades with the level by the same rule");
+    Numbers strong = numbers;
+    strong.raceZoneScale = 10.0f;
+    Check(own(500, DWARF, 5, strong) == ZONE_BIAS_FLOOR && own(500, DWARF, 5, NoZoneBias(numbers)) == 1.0f &&
+              own(500, DWARF, 5, Flat(numbers)) == 1.0f && ZoneBiasIn(OWN, 0, DWARF, 5, numbers) == 1.0f,
+          "zone bias: never below the floor (0.25); numbers flat or without the bias, and no zone, give 1");
+    Bot const made = BotOf(77, std::nullopt, DWARF, 12);
+    Check(made.race == DWARF && made.level == 12, "race bias: the bot's race and level come with it");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1204,6 +1720,12 @@ int main(int argc, char** argv)
     KillWorth();
     WideNeeds();
     GrindOrder(seed);
+    TasteOfZone();
+    TasteInPrices();
+    ZoneContent();
+    FirstZoneTakes();
+    MoveRules();
+    RaceBiasRules();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -136,6 +136,8 @@ protected:
     Planner::TargetJudgement Judge(NewRpgInfo::DoQuest& data, Creature* creature);
     void ClearTarget(NewRpgInfo::DoQuest& data);
     void PassOver(NewRpgInfo::DoQuest& data, char const* reason);
+    // awareness AW54d: an arrived order holds off after a look that left everything (NewRpgQuestWait.cpp)
+    bool WaitAside(NewRpgInfo::DoQuest& data);
     // questing WQ33: a refused stand point or walk at a held target counts against its need, an act at one clears the
     // count (QuestFieldExec::StandRefused): the third closes the need (an order's) or ends the status (a lone quest's)
     void StandRefusal(NewRpgInfo::DoQuest& data);
@@ -154,7 +156,8 @@ protected:
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
     bool SeekTalk(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTalk(NewRpgInfo::DoQuest& data);
-    bool EngageTrigger(NewRpgInfo::DoQuest& data);
+    // centre: the trigger's (an order keeps its aim in data.pos, questing-3 QT32)
+    bool EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)
     bool SeekUse(NewRpgInfo::DoQuest& data, float maxYards, uint32 only = 0);
     bool EngageUse(NewRpgInfo::DoQuest& data);
@@ -167,6 +170,11 @@ protected:
     bool DoOrder(NewRpgInfo::DoQuest& data);
     bool LookOrder(NewRpgInfo::DoQuest& data);
     bool PickNeed(NewRpgInfo::DoQuest& data, uint32 need);
+    // Questing-3 QT32 (QT.20): an arrived order's walk into the trigger of an open explore need (QuestFieldExec::
+    // PickTrigger; look: the look is due, so a need is picked anew), and the close of the worked one whose trigger
+    // gave nothing (CloseNeed)
+    bool WorkTrigger(NewRpgInfo::DoQuest& data, bool look);
+    void CloseTrigger(NewRpgInfo::DoQuest& data);
     // questing WQ20: whether the order takes a target where it stands (QuestFieldExec::OnOrder: one of its place, or on
     // the way within the allowance); ValidTarget and the seeks ask it, so a nearer target off the way is not held.
     // nodes: Planner::Nodes(), taken once per check or look (questing-2 QS25a)

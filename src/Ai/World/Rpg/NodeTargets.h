@@ -254,14 +254,17 @@ public:
     }
 
     // Empty when the dataset fits the loaded graph, else the reason it is refused whole: the build row's node count
-    // differs from the graph's, a row names a node id the graph lacks (joined or not), or a row has an unknown kind.
+    // differs from the graph's, its graph tag is another than the graph's round name (when both are set), a row names
+    // a node id the graph lacks (joined or not), or a row has an unknown kind.
     // known(id): the graph holds that playerbots_travelnode.id
     template <typename Known>
-    std::string Refusal(std::size_t graphNodes, Known const& known) const
+    std::string Refusal(std::size_t graphNodes, std::string const& graphName, Known const& known) const
     {
         if (_build.graphNodes != graphNodes)
             return "its build row names a graph of " + std::to_string(_build.graphNodes) +
                    " nodes, the loaded graph has " + std::to_string(graphNodes);
+        if (!_build.graphTag.empty() && !graphName.empty() && _build.graphTag != graphName)
+            return "its build row names the graph " + _build.graphTag + ", the loaded graph is " + graphName;
         std::uint32_t unknown = 0;
         std::uint32_t firstUnknown = 0;
         for (std::uint32_t const node : _rowNodes)

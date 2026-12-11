@@ -57,6 +57,7 @@ struct BankKnowledge
     uint16 freeSlots{0};         // free bank slots: the 28 item slots and the plain bank bags' slots (WR17)
     uint16 slots{0};             // the bank's 28 item slots and its plain bags' slots
     uint32 stockGain{0};         // NR12b: the banked sale stock's listing worth above a vendor's payout, copper
+    uint16 stockLots{0};         // AH11f: the bank's stacks of sale stock, a holder's banked lots
     bool built{false};           // set at login (BuildBankKnowledge)
 };
 
@@ -113,6 +114,15 @@ struct CraftVisitData
     uint32 fire{0};           // the spell that lights the station where the bot stands first (WR15); 0: none or lit
 };
 
+// What the rows of an ask say beside its terms (auction house AH14c): whether its price was made up, the percent one
+// unsold step lowers it by now and the lot's disenchant worth (copper)
+struct AuctionAskNotes
+{
+    bool madeUp{false};
+    uint32 stepPercent{0};
+    uint32 disenchant{0};
+};
+
 // The auction's own data of an auctioneer visit (AuctionVisit.h, auction house WA3b; the lifecycle is
 // BotBankMail::visit). The bag stock is read anew at every step; this keeps the stacks looked at, so none is listed or
 // held twice, and the awaited listing, whose stack the next read no longer finds once the core took it. The buy step
@@ -125,12 +135,23 @@ struct AuctionVisitData
     uint32 awaitingEntry{0};
     uint32 ask{0};  // its buyout, copper
     uint32 floor{0};
-    uint32 chance{0};           // its sale chance at its duration, permille (the chance row, AH6)
-    uint32 hours{0};            // its duration
-    uint32 listingsBefore{0};   // the add hook's count of the bot's listings when it was queued (AuctionMemory::Taken)
-    uint32 moneyBefore{0};      // the bot's copper when it was queued
-    bool relist{false};         // listed again after an expiry
-    std::vector<uint32> tried;  // item low guids listed, held or refused on this visit
+    uint32 chance{0};          // its sale chance at its duration, permille (the chance row, AH6)
+    uint32 hours{0};           // its duration
+    uint32 listingsBefore{0};  // the add hook's count of the bot's listings when it was queued (AuctionMemory::Taken)
+    uint32 moneyBefore{0};     // the bot's copper when it was queued
+    bool relist{false};        // listed again after an expiry
+    AuctionAskNotes notes;     // its rows' notes
+    // Its terms (AH11c, the terms row): the price's choice (AuctionWords::Reason), the start bid, the belief (copper,
+    // the lot) and the state's nominal hours
+    uint8 way{0};
+    uint32 startBid{0};
+    uint32 belief{0};
+    uint32 stateHours{0};
+    // The stack listed in lots of the bot's size (AuctionRules::LotUnits): its low guid and the lot's units
+    uint32 lotStack{0};
+    uint32 lotUnits{0};
+    std::vector<uint32> tried;  // item low guids listed, held or refused on this visit; a stack listed in lots once
+                                // its last lot is asked
     uint32 posted{0};
     uint32 held{0};
     uint32 refused{0};   // listings the core did not take (a refused purchase writes a `refused` row, AH19)
@@ -145,6 +166,11 @@ struct AuctionVisitData
     std::vector<AuctionRules::BuyLine> gearLines;
     bool gearBuilt{false};
     bool gearTaken{false};
+    // Resale (AH22): a flipper's lines, built once after the gear lines (AuctionVisit.cpp BuildResaleLines); one
+    // purchase per visit
+    std::vector<AuctionRules::BuyLine> resaleLines;
+    bool resaleBuilt{false};
+    bool resaleTaken{false};
     std::vector<uint64> decided;          // the lines decided on this visit (AuctionRules::DecidedKey)
     std::vector<uint32> refusedAuctions;  // auctions the core refused on this visit: no line chooses them again
     uint64 awaitKey{0};                   // the awaited line's DecidedKey: a refusal opens the line again
@@ -156,8 +182,12 @@ struct AuctionVisitData
     uint8 awaitKind{0};                   // AuctionRules::BuyKind
     uint8 awaitReason{0};                 // AuctionWords::Reason of a bid: why not the buyout
     uint32 awaitFactor{0};                // the line's need factor against the exchange, percent (the factor row, AH9)
+    uint8 awaitOwner{0};                  // AuctionRules::LineOwner (the factor row, AH11e)
+    uint32 awaitWorth{0};  // the drawn worth for the units the lot covers, copper at the neutral exchange
+    uint32 awaitUnits{0};  // the lot's units
     bool awaitBag{false};
     bool awaitGear{false};
+    bool awaitResale{false};
     uint32 awaitAge{0};  // seconds since the index publication its offer came from (AH19)
     uint32 bidError{0};  // the core's AuctionError answer to it; 0 = none (PlayerbotAI::HandleBotOutgoingPacket)
     uint32 bought{0};    // buyouts the core took

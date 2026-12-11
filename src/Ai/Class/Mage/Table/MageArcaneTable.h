@@ -1,0 +1,41 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_MAGEARCANETABLE_H
+#define PLAYERBOTS_MAGEARCANETABLE_H
+
+#include "MageRows.h"
+#include "SpecTable.h"
+#include "Strategy.h"
+
+// The Arcane mage's combat (combat-foundation CFK9), one table at every level: rows in band order, the rotation in the
+// old list's order; a spell not learned yet stands unknown and the next row plays. The role's flee answers the dead
+// zone below Blink
+
+namespace mage
+{
+inline constexpr auto ArcaneRows = spec::Rows(
+    // Survive, Dispel, Interrupt, Move
+    SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    // Rotation
+    ManaRows, CcRow,
+    // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image
+    spec::Cooldown("arcane power").Instead("arcane power").Option("boost"),
+    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"),
+    spec::Cooldown("mirror image").Instead("mirror image").Option("boost"), ChannelRow, AoeRows, ArmorRows,
+    // Missile Barrage on four Arcane Blast stacks
+    spec::Proc("arcane missiles", "missile barrage").When(spec::Has("arcane blast", 4)),
+    // the old defaults; Arcane Barrage where Arcane Blast cannot be cast, again while moving
+    spec::Spender("arcane blast"), spec::Spender("arcane barrage"), spec::Spender("arcane missiles"),
+    spec::Spender("arcane barrage"), spec::Spender("fire blast"), spec::Spender("frostbolt"),
+    // Filler
+    FillerRows);
+
+inline constexpr spec::Table ArcaneTable{"arcane", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
+                                         ArcaneRows};
+}  // namespace mage
+
+#endif

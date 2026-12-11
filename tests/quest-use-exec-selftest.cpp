@@ -208,6 +208,7 @@ using AwaitFn = std::function<bool(QuestObjective const&, std::uint32_t)>;
 using SightFn = std::function<Refusal(ItemUse::Cause, std::uint8_t, bool, std::uint8_t)>;
 using LeftSet = std::array<std::uint64_t, LEFT_TARGETS>;
 using LeaveFn = std::function<void(LeftSet&, std::uint8_t&, std::uint64_t)>;
+using LastingFn = std::function<bool(ItemUse::Cause, std::uint8_t&)>;
 
 struct Impl
 {
@@ -224,6 +225,7 @@ struct Impl
     AwaitFn awaits;
     SightFn sight;
     LeaveFn leave;
+    LastingFn lasting;
 };
 
 bool RealStall(QuestRecord const& quest, std::vector<PlaceKey> const& tried, PlaceKey key)
@@ -243,7 +245,8 @@ Impl const REAL{[](QuestObjective const& objective) { return WorkOf(objective); 
                 TalksAfterUse,
                 AwaitsBroughtForth,
                 AfterUseRefusal,
-                [](LeftSet& left, std::uint8_t& next, std::uint64_t id) { Leave(left, next, id); }};
+                [](LeftSet& left, std::uint8_t& next, std::uint64_t id) { Leave(left, next, id); },
+                LastingEnds};
 
 QuestObjective WithUse(ObjectiveKind kind, UseHow how, UseKind useKind)
 {
@@ -494,7 +497,8 @@ void Causes(Impl const& impl)
         ItemUse::Cause const cause = static_cast<ItemUse::Cause>(i);
         Refusal const refusal = RefusalOf(cause);
         std::string const word(ItemUse::CAUSE_WORDS[i]);
-        Check(refusal == Refusal::Retry || refusal == Refusal::PassOver || refusal == Refusal::GiveUp,
+        Check(refusal == Refusal::Retry || refusal == Refusal::PassOver || refusal == Refusal::GiveUp ||
+                  refusal == Refusal::Wait,
               "cause " + word + " is classified");
         std::string const end = GiveUpWord(cause);
         Check(cause == ItemUse::Cause::NoItem ? end == NO_ITEM : end == "refused:" + word,
@@ -511,6 +515,14 @@ void Causes(Impl const& impl)
     Check(RefusalOf(ItemUse::Cause::Level) == Refusal::GiveUp, "level ends the order");
     Check(RefusalOf(ItemUse::Cause::BadTarget) == Refusal::PassOver, "a refused target is passed over");
     Check(RefusalOf(ItemUse::Cause::Busy) == Refusal::Retry, "busy is waited for");
+    // QT9: a cooldown is waited out at any try count and passes no target over
+    bool cooldownWaits = true;
+    for (int tries = 0; tries <= 255; ++tries)
+    {
+        Refusal const waited = impl.after(ItemUse::Cause::NotReady, static_cast<std::uint8_t>(tries));
+        cooldownWaits = cooldownWaits && waited == Refusal::Wait;
+    }
+    Check(cooldownWaits, "a cooldown is waited out, never passed over");
     Check(RefusalOf(ItemUse::Cause::Flight) == Refusal::Retry, "a taxi flight is waited out");
     Check(RefusalOf(ItemUse::Cause::InFight) == Refusal::Retry, "a fight is waited out: the rows follow the causes");
     Check(RefusalOf(static_cast<ItemUse::Cause>(200)) == Refusal::GiveUp, "an unknown cause ends the order");
@@ -698,6 +710,33 @@ void Sights(Impl const& impl)
     Check(once[0] == 7 && once[1] == 9 && onceNext == 2, "an object is left once; no empty id is kept");
 }
 
+// (QT48) a lasting refusal at LASTING_TARGETS targets with no use between ends the order; no other cause counts
+void Lasting(Impl const& impl)
+{
+    std::uint8_t targets = 0;
+    for (int target = 1; target < LASTING_TARGETS; ++target)
+        Check(!impl.lasting(ItemUse::Cause::Engine, targets), "a lasting refusal passes a target over");
+    Check(impl.lasting(ItemUse::Cause::Engine, targets), "the lasting refusal's last target ends the order");
+
+    targets = 0;
+    impl.lasting(ItemUse::Cause::Handler, targets);
+    impl.lasting(ItemUse::Cause::Engine, targets);
+    targets = 0;  // a use between
+    Check(!impl.lasting(ItemUse::Cause::Handler, targets), "a use between starts the count again");
+
+    bool others = true;
+    for (std::size_t i = 0; i < ItemUse::CAUSE_COUNT; ++i)
+    {
+        ItemUse::Cause const cause = static_cast<ItemUse::Cause>(i);
+        if (cause == ItemUse::Cause::Engine || cause == ItemUse::Cause::Handler)
+            continue;
+        std::uint8_t count = 0;
+        for (int target = 0; target < 10; ++target)
+            others = others && !impl.lasting(cause, count) && count == 0;
+    }
+    Check(others, "the causes that waiting changes never end the order");
+}
+
 void RealRules()
 {
     WorkRows(REAL);
@@ -711,6 +750,7 @@ void RealRules()
     Chains(REAL);
     Credits(REAL);
     Sights(REAL);
+    Lasting(REAL);
     Picks();
 }
 
@@ -753,6 +793,9 @@ void Mutants()
     };
     Impl unbounded = REAL;
     unbounded.after = [](ItemUse::Cause cause, std::uint8_t) { return RefusalOf(cause); };
+    Impl cooldownTries = REAL;
+    cooldownTries.after = [](ItemUse::Cause cause, std::uint8_t tries)
+    { return AfterRefusal(cause == ItemUse::Cause::NotReady ? ItemUse::Cause::Busy : cause, tries); };
     Impl rowAtEnd = REAL;
     rowAtEnd.row = [](ItemUse::Outcome outcome, ItemUse::Cause cause)
     { return outcome == ItemUse::Outcome::Pending ? std::string() : UseRowWord(outcome, cause); };
@@ -782,12 +825,19 @@ void Mutants()
     { return AfterUseRefusal(cause, tries, true, points); };
     Impl stallTries = REAL;
     stallTries.stall = [](QuestRecord const&, std::vector<PlaceKey> const&, PlaceKey) { return true; };
+    Impl neverEnds = REAL;
+    neverEnds.lasting = [](ItemUse::Cause, std::uint8_t&) { return false; };
+    Impl everyCause = REAL;
+    everyCause.lasting = [](ItemUse::Cause, std::uint8_t& targets) { return ++targets >= LASTING_TARGETS; };
     std::vector<Mutant> const mutants = {
+        {"a lasting refusal never ends the order", neverEnds, [](Impl const& i) { Lasting(i); }},
+        {"a waiting cause counted as lasting", everyCause, [](Impl const& i) { Lasting(i); }},
         {"a rule ignored (WorkOf by kind)", byKind, [](Impl const& i) { IndexPlaces(i); }},
         {"a dead rule accepting a living target", anyLife, [](Impl const& i) { Verdicts(i); }},
         {"no pending wait", noWait, [](Impl const& i) { Verdicts(i); }},
         {"another player's target used", shared, [](Impl const& i) { Verdicts(i); }},
         {"unbounded retries", unbounded, [](Impl const& i) { Causes(i); }},
+        {"a cooldown counted as a try", cooldownTries, [](Impl const& i) { Causes(i); }},
         {"a timed use's row at its end", rowAtEnd, [](Impl const& i) { Rows(i); }},
         {"a quest channel left to the fight AI", fightsOn, [](Impl const& i) { Holds(i); }},
         {"a stall tries the only place", stallTries, [](Impl const& i) { Stalls(i); }},

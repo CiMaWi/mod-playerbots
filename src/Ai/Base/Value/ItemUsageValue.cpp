@@ -626,17 +626,26 @@ uint32 ItemUsageValue::SmallestBagSize(Player* bot)
     return smallest;
 }
 
-ItemUsageValue::DisenchantOutlet ItemUsageValue::DisenchantOutletOf(PlayerbotAI* botAI, ItemTemplate const* proto)
+namespace
 {
-    DisenchantOutlet outlet;
-    if (!botAI || !proto || !proto->DisenchantID || !Planner::RecipeIndexReady())
-        return outlet;
+// A disenchant's yields at their worth: to the bot (what its skill path would pay, a vendor or a listing), or with no
+// bot to any bot (a vendor or a listing); `listed` whether a yield has a listing's proceeds
+struct DisenchantYields
+{
+    ItemUsageValue::DisenchantOutlet outlet;
+    bool listed = false;
+};
+
+DisenchantYields DisenchantYieldsOf(PlayerbotAI* botAI, ItemTemplate const* proto)
+{
+    DisenchantYields out;
+    if (!proto || !proto->DisenchantID || !Planner::RecipeIndexReady())
+        return out;
     std::shared_ptr<Recipes::RecipeIndex const> const index = Planner::CurrentRecipeIndex();
     Recipes::Process const* process = index ? index->DisenchantOf(proto->DisenchantID) : nullptr;
     if (!process)
-        return outlet;
-
-    SkillPath::Path const* path = Planner::KeptPath(botAI);
+        return out;
+    SkillPath::Path const* path = botAI ? Planner::KeptPath(botAI) : nullptr;
     Market::View const market = Planner::MarketView();
     std::vector<WorldTravel::OutletYield> yields;
     yields.reserve(process->yields.size());
@@ -645,13 +654,29 @@ ItemUsageValue::DisenchantOutlet ItemUsageValue::DisenchantOutletOf(PlayerbotAI*
         ItemTemplate const* yieldProto = sObjectMgr->GetItemTemplate(yield.item);
         uint32 const vendor = yieldProto ? yieldProto->SellPrice : 0;  // plain copper, as the item's sale (WR14d)
         SkillPath::Material const* material = path ? SkillPath::MaterialOf(*path, yield.item) : nullptr;
-        outlet.usedByPath = outlet.usedByPath || material;
+        out.outlet.usedByPath = out.outlet.usedByPath || material;
         // the other buyer is the auction: a listing's proceeds (WA7a), 0 without a typical price
-        yields.push_back({yield.expected, WorldTravel::YieldWorthEach(material ? material->copperEach : 0, vendor,
-                                                                      Planner::MarketProceeds(market, yield.item))});
+        uint32 const proceeds = Planner::MarketProceeds(market, yield.item);
+        out.listed = out.listed || proceeds;
+        yields.push_back(
+            {yield.expected, WorldTravel::YieldWorthEach(material ? material->copperEach : 0, vendor, proceeds)});
     }
-    outlet.worthEach = WorldTravel::DisenchantWorth(yields);
-    return outlet;
+    out.outlet.worthEach = WorldTravel::DisenchantWorth(yields);
+    return out;
+}
+}  // namespace
+
+ItemUsageValue::DisenchantOutlet ItemUsageValue::DisenchantOutletOf(PlayerbotAI* botAI, ItemTemplate const* proto)
+{
+    if (!botAI)
+        return {};
+    return DisenchantYieldsOf(botAI, proto).outlet;
+}
+
+uint32 ItemUsageValue::DisenchantSaleWorthEach(ItemTemplate const* proto)
+{
+    DisenchantYields const yields = DisenchantYieldsOf(nullptr, proto);
+    return yields.listed ? yields.outlet.worthEach : 0;
 }
 
 uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uint32 count, float sellMultiplier,

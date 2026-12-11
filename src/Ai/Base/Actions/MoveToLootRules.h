@@ -17,26 +17,31 @@ constexpr std::uint32_t NO_PROGRESS_MS = 5000;  // give up on a target after 5 s
 constexpr float PROGRESS_YARDS = 0.5f;          // a smaller gain is distance jitter
 constexpr float REACHED_MARGIN_YARDS = 2.0f;    // this near the contact distance the target is reached
 
-// The target watched (its raw guid, 0: none), the nearest distance reached and when it was reached
+// The target watched (its raw guid, 0: none), the nearest distance reached, when it was reached and the last call
 struct Watch
 {
     std::uint64_t target = 0;
     float distance = 0.0f;
     std::uint32_t sinceMs = 0;
+    std::uint32_t lastMs = 0;
 };
 
 // One call of the move to `target`, `distance` yards away: true (and the watch cleared) when the bot has got no
 // nearer for NO_PROGRESS_MS since the target's first call. The clock runs between calls however far apart they come,
-// so a target whose calls are seconds apart (another action claiming the ticks between) is given up too.
-inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint32_t nowMs, float contactYards)
+// so a target whose calls are seconds apart (another action claiming the ticks between) is given up too. With
+// pauseRestarts (a chest the chest rule took, QT41: tried once, so a fight on the way must not count against it) a
+// call NO_PROGRESS_MS or more after the one before restarts the clock from where the bot stands then.
+inline bool GiveUp(Watch& watch, std::uint64_t target, float distance, std::uint32_t nowMs, float contactYards,
+                   bool pauseRestarts = false)
 {
     if (target != watch.target)
-        watch = Watch{target, distance, nowMs};
-    else if (distance < watch.distance - PROGRESS_YARDS)
+        watch = Watch{target, distance, nowMs, nowMs};
+    else if (distance < watch.distance - PROGRESS_YARDS || (pauseRestarts && nowMs - watch.lastMs >= NO_PROGRESS_MS))
     {
         watch.distance = distance;
         watch.sinceMs = nowMs;
     }
+    watch.lastMs = nowMs;
 
     if (distance <= contactYards + REACHED_MARGIN_YARDS || nowMs - watch.sinceMs < NO_PROGRESS_MS)
         return false;

@@ -29,8 +29,8 @@ namespace AuctionIndex
 {
 constexpr std::size_t OFFER_LINES_MAX = 5;  // the cheapest auctions per item a snapshot lists
 constexpr std::size_t SALES_MAX = 48;       // sales kept per item, the newest
-constexpr std::size_t EXPIRIES_MAX = 48;    // expiries kept per item, the newest
 constexpr std::int64_t SECONDS_PER_DAY = 86400;
+constexpr std::int64_t RECENT_WINDOW_PARTS = 4;  // [E] the short memory's window is this part of the long one
 
 // Copper per unit of a stack, rounded half up; a count of 0 is read as 1
 inline std::uint32_t UnitPrice(std::uint32_t copper, std::uint32_t count)
@@ -68,13 +68,6 @@ struct SaleRecord
     std::uint32_t auctionId = 0;
 };
 
-struct ExpiryRecord
-{
-    std::int64_t time = 0;
-    std::uint32_t count = 0;
-    std::uint32_t auctionId = 0;
-};
-
 // The standing price (AH8, PLAN 3.4): the lowest unit buyout among an item's offers that had stood the standing time,
 // as of the last publication that saw one; it leaves with the window as a sale does
 struct StandingPrice
@@ -86,23 +79,21 @@ struct StandingPrice
 struct ItemHistory
 {
     std::vector<SaleRecord> sales;
-    std::vector<ExpiryRecord> expiries;
     StandingPrice standing;
 };
 
 // One stored record of an item's history (WA1d), a row of playerbots_auction_history: the records themselves, not a
 // summary, so a load puts the book where it was and the median keeps re-weighting as time passes. A standing price
-// (AH8) is one row per item: Count 1, AuctionId 0
+// (AH8) is one row per item: Count 1, AuctionId 0. Kind 1 is not used, so stored kinds keep their meaning
 constexpr std::uint8_t HISTORY_SALE = 0;
-constexpr std::uint8_t HISTORY_EXPIRY = 1;
 constexpr std::uint8_t HISTORY_STANDING = 2;
 
 struct HistoryRow
 {
     std::uint32_t item = 0;
     std::uint8_t kind = HISTORY_SALE;
-    std::int64_t time = 0;        // game time, s
-    std::uint32_t unitPrice = 0;  // 0 for an expiry
+    std::int64_t time = 0;  // game time, s
+    std::uint32_t unitPrice = 0;
     std::uint32_t count = 0;
     std::uint32_t auctionId = 0;
 };
@@ -111,7 +102,6 @@ struct HistoryRow
 struct HistoryCounts
 {
     std::uint64_t sales = 0;
-    std::uint64_t expiries = 0;
     std::uint32_t standing = 0;
     std::uint32_t items = 0;
 };
@@ -144,7 +134,6 @@ struct TypicalPrice
     std::uint32_t unitPrice = 0;  // 0 = neither a sale nor a standing price in the window
     std::uint32_t sample = 0;     // sales in the window
     double weight = 0.0;          // their summed recency weights (1 = one sale of now)
-    std::uint32_t expiries = 0;   // expiries in the window
     PriceBasis basis = PriceBasis::None;
 };
 
@@ -211,7 +200,10 @@ struct CurrentOffers
 
 struct ItemEntry
 {
-    TypicalPrice typical;
+    TypicalPrice typical;  // the long memory, over the window
+    // The short memory (AH26): the same median over the window's last RECENT_WINDOW_PARTS-th part, weighed by
+    // half of that; without a sale there it is the long one. Only the market simulation reads it until AH11
+    TypicalPrice recent;
     CurrentOffers offers;
     Record record;  // the item's own
     KindKey kind;   // its kind as the book resolved it at an add or a credit; none for an item only loaded
@@ -222,6 +214,7 @@ struct ItemEntry
 struct Evidence
 {
     TypicalPrice typical;
+    TypicalPrice recent;  // ItemEntry::recent
     std::uint32_t cheapestUnitBuyout = 0;
     Record item;
     Record kind;
@@ -265,6 +258,7 @@ struct Snapshot
         if (ItemEntry const* entry = Find(item))
         {
             evidence.typical = entry->typical;
+            evidence.recent = entry->recent;
             evidence.cheapestUnitBuyout = entry->offers.cheapestUnitBuyout;
             evidence.item = entry->record;
         }
@@ -311,17 +305,11 @@ public:
         _historyDirty = true;
     }
 
-    void Expire(AuctionFacts const& facts, std::int64_t now)
+    void Expire(AuctionFacts const& facts)
     {
         Drop(facts.id);
-        ExpiryRecord record;
-        record.time = now;
-        record.count = facts.count;
-        record.auctionId = facts.id;
-        InsertCapped(_items[facts.item].history.expiries, record, EXPIRIES_MAX);
         _outcomes.push_back(facts.id);
         ++_expiries;
-        _historyDirty = true;
     }
 
     void Remove(std::uint32_t id)
@@ -428,6 +416,19 @@ public:
         return it->second.offers.size();
     }
 
+    // The test seam (AuctionFixture `aged`, AH11f): the item's sales taken that many seconds earlier, so a case sets
+    // the long memory apart from the short one without waiting. The sales moved
+    std::size_t AgeSales(std::uint32_t item, std::int64_t seconds)
+    {
+        auto const it = _items.find(item);
+        if (it == _items.end())
+            return 0;
+        for (SaleRecord& sale : it->second.history.sales)
+            sale.time -= seconds;
+        _historyDirty = _historyDirty || !it->second.history.sales.empty();
+        return it->second.history.sales.size();
+    }
+
     // History older than the window goes, then items with nothing left (no offer, no history, a forgotten record) and
     // forgotten kinds; an outcome whose Remove never came is forgotten (the core removes right after the outcome hook,
     // so none is pending between two publications)
@@ -440,8 +441,6 @@ public:
             ItemHistory& history = it->second.history;
             std::size_t erased =
                 std::erase_if(history.sales, [oldest](SaleRecord const& sale) { return sale.time < oldest; });
-            erased +=
-                std::erase_if(history.expiries, [oldest](ExpiryRecord const& expiry) { return expiry.time < oldest; });
             if (history.standing.unitPrice && history.standing.time < oldest)
             {
                 history.standing = {};
@@ -449,8 +448,8 @@ public:
             }
             if (erased)
                 _historyDirty = true;
-            if (it->second.offers.empty() && history.sales.empty() && history.expiries.empty() &&
-                !history.standing.unitPrice && Forgotten(it->second.record, now, _recordHalfLife))
+            if (it->second.offers.empty() && history.sales.empty() && !history.standing.unitPrice &&
+                Forgotten(it->second.record, now, _recordHalfLife))
                 it = _items.erase(it);
             else
                 ++it;
@@ -474,7 +473,8 @@ public:
         {
             ItemEntry& entry = out.items[item];
             FillOffers(entry.offers, book.offers);
-            FillTypical(entry.typical, book.history, now, windowSeconds);  // the standing price taken before
+            // the standing price taken before
+            FillTypical(entry.typical, entry.recent, book.history, now, windowSeconds);
             entry.record = WeighedAt(book.record, now, halfLife);
             entry.kind = book.kind;
         }
@@ -559,8 +559,6 @@ public:
         {
             for (SaleRecord const& sale : book.history.sales)
                 rows.push_back({item, HISTORY_SALE, sale.time, sale.unitPrice, sale.count, sale.auctionId});
-            for (ExpiryRecord const& expiry : book.history.expiries)
-                rows.push_back({item, HISTORY_EXPIRY, expiry.time, 0, expiry.count, expiry.auctionId});
             StandingPrice const& standing = book.history.standing;
             if (standing.unitPrice)
                 rows.push_back({item, HISTORY_STANDING, standing.time, standing.unitPrice, 1, 0});
@@ -574,16 +572,15 @@ public:
         for (auto const& [item, book] : _items)
         {
             counts.sales += book.history.sales.size();
-            counts.expiries += book.history.expiries.size();
             bool const standing = book.history.standing.unitPrice != 0;
             counts.standing += standing ? 1 : 0;
-            if (!book.history.sales.empty() || !book.history.expiries.empty() || standing)
+            if (!book.history.sales.empty() || standing)
                 ++counts.items;
         }
         return counts;
     }
 
-    // A sale, an expiry, a standing price taken or a prune that dropped records changed the history since the last save
+    // A sale, a standing price taken or a prune that dropped records changed the history since the last save
     bool HistoryDirty() const { return _historyDirty; }
     // A sale, an accrual or a credit fed a record, or a load corrected one, since the last save (AH6)
     bool RecordsDirty() const { return _recordsDirty; }
@@ -720,13 +717,23 @@ private:
 
     // Each sale weighs 2^(-age / half the window): a sale half the window old counts half a fresh one. The median is
     // the lowest price at which the sorted weights reach half the total; ties sort by time and auction id. Without a
-    // sale in the window the standing price in the window is the price (AH.2)
-    static void FillTypical(TypicalPrice& typical, ItemHistory const& history, std::int64_t now,
+    // sale in the window the standing price in the window is the price (AH.2). The short memory is the same over
+    // the window's last part, from the same sort
+    static void FillTypical(TypicalPrice& typical, TypicalPrice& recent, ItemHistory const& history, std::int64_t now,
                             std::int64_t windowSeconds)
     {
+        struct Weighted
+        {
+            SaleRecord const* sale;
+            double weight;
+            double recentWeight;  // 0: older than the short window
+        };
         std::int64_t const oldest = now - windowSeconds;
+        std::int64_t const recentWindow = windowSeconds / RECENT_WINDOW_PARTS;
+        std::int64_t const recentOldest = now - recentWindow;
         double const halfLife = static_cast<double>(std::max<std::int64_t>(windowSeconds / 2, 1));
-        std::vector<std::pair<SaleRecord const*, double>> weighted;
+        double const recentHalfLife = static_cast<double>(std::max<std::int64_t>(recentWindow / 2, 1));
+        std::vector<Weighted> weighted;
         weighted.reserve(history.sales.size());
         for (SaleRecord const& sale : history.sales)
         {
@@ -734,12 +741,15 @@ private:
                 continue;
             double const age = static_cast<double>(std::max<std::int64_t>(now - sale.time, 0));
             double const weight = std::exp2(-age / halfLife);
-            weighted.emplace_back(&sale, weight);
+            double const recentWeight = sale.time >= recentOldest ? std::exp2(-age / recentHalfLife) : 0.0;
+            weighted.push_back({&sale, weight, recentWeight});
             typical.weight += weight;
+            if (sale.time >= recentOldest)
+            {
+                recent.weight += recentWeight;
+                ++recent.sample;
+            }
         }
-        for (ExpiryRecord const& expiry : history.expiries)
-            if (expiry.time >= oldest)
-                ++typical.expiries;
         typical.sample = static_cast<std::uint32_t>(weighted.size());
         if (weighted.empty())
         {
@@ -748,27 +758,44 @@ private:
                 typical.unitPrice = history.standing.unitPrice;
                 typical.basis = PriceBasis::Offers;
             }
+            recent = typical;
             return;
         }
         typical.basis = PriceBasis::Sales;
         std::sort(weighted.begin(), weighted.end(),
-                  [](auto const& a, auto const& b)
+                  [](Weighted const& a, Weighted const& b)
                   {
-                      return std::tie(a.first->unitPrice, a.first->time, a.first->auctionId) <
-                             std::tie(b.first->unitPrice, b.first->time, b.first->auctionId);
+                      return std::tie(a.sale->unitPrice, a.sale->time, a.sale->auctionId) <
+                             std::tie(b.sale->unitPrice, b.sale->time, b.sale->auctionId);
                   });
         double reached = 0.0;
-        for (auto const& [sale, weight] : weighted)
+        for (Weighted const& entry : weighted)
         {
-            reached += weight;
+            reached += entry.weight;
             if (reached * 2.0 >= typical.weight)
             {
-                typical.unitPrice = sale->unitPrice;
+                typical.unitPrice = entry.sale->unitPrice;
                 break;
             }
         }
         if (!typical.unitPrice)
-            typical.unitPrice = weighted.back().first->unitPrice;  // rounding left the last sum short
+            typical.unitPrice = weighted.back().sale->unitPrice;  // rounding left the last sum short
+        if (!recent.sample)
+        {
+            recent = typical;
+            return;
+        }
+        recent.basis = PriceBasis::Sales;
+        reached = 0.0;
+        for (Weighted const& entry : weighted)
+        {
+            if (!(entry.recentWeight > 0.0))
+                continue;
+            recent.unitPrice = entry.sale->unitPrice;
+            reached += entry.recentWeight;
+            if (reached * 2.0 >= recent.weight)
+                break;
+        }
     }
 
     template <typename Record>
@@ -793,7 +820,7 @@ private:
     // item holds a later one. False when the row was skipped, set to now, or the cap dropped a record
     bool LoadRow(HistoryRow const& row, std::int64_t now)
     {
-        if (row.kind != HISTORY_SALE && row.kind != HISTORY_EXPIRY && row.kind != HISTORY_STANDING)
+        if (row.kind != HISTORY_SALE && row.kind != HISTORY_STANDING)
             return false;
         if (row.kind == HISTORY_STANDING && !row.unitPrice)
             return false;
@@ -808,20 +835,12 @@ private:
             history.standing = {row.unitPrice, time};
             return !replaced && !future;
         }
-        if (row.kind == HISTORY_SALE)
-        {
-            SaleRecord record;
-            record.time = time;
-            record.unitPrice = row.unitPrice;
-            record.count = row.count;
-            record.auctionId = row.auctionId;
-            return InsertNew(history.sales, record, SALES_MAX) && !future;
-        }
-        ExpiryRecord record;
+        SaleRecord record;
         record.time = time;
+        record.unitPrice = row.unitPrice;
         record.count = row.count;
         record.auctionId = row.auctionId;
-        return InsertNew(history.expiries, record, EXPIRIES_MAX) && !future;
+        return InsertNew(history.sales, record, SALES_MAX) && !future;
     }
 
     template <typename Record>
@@ -874,8 +893,9 @@ inline std::string Dump(Snapshot const& snapshot)
     {
         out << item << ": offers " << entry->offers.auctions << " units " << entry->offers.units << " cheapest "
             << entry->offers.cheapestUnitBuyout << " typical " << entry->typical.unitPrice << " sample "
-            << entry->typical.sample << " weight " << entry->typical.weight << " expiries " << entry->typical.expiries
-            << " basis " << BasisWord(entry->typical.basis) << "\n";
+            << entry->typical.sample << " weight " << entry->typical.weight << " basis "
+            << BasisWord(entry->typical.basis) << " recent " << entry->recent.unitPrice << " sample "
+            << entry->recent.sample << " basis " << BasisWord(entry->recent.basis) << "\n";
         for (OfferLine const& line : entry->offers.cheapest)
             out << "  " << line.id << " x" << line.count << " bid " << line.bid << "/" << line.startBid << " buyout "
                 << line.buyout << " end " << line.endTime << " bidder " << line.bidder << " house "

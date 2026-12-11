@@ -578,6 +578,33 @@ void AddAreaTestPlaces(GatherInput& in, bool closed)
     add(-9500.0f, 2500.0f, NpcFlag::INNKEEPER);
 }
 
+// Questing-3 QT45b round 4: a new player's base standing and the sides a quest giver of a faction with reputation will
+// not serve (QuestPlace::hostileTo), on rows as Faction.dbc holds them (Darnassus, Undercity, Timbermaw Hold, Kurenai)
+void GiverSides()
+{
+    constexpr std::uint32_t HUMAN = 1u << 0;
+    constexpr std::uint32_t ORC = 1u << 1;
+    constexpr std::uint32_t WARRIOR = 1u << 0;
+    constexpr std::uint32_t ROGUE = 1u << 3;
+    constexpr std::uint32_t ALLIANCE_RACES = 1101;  // human, dwarf, night elf, gnome, draenei
+    constexpr std::uint32_t HORDE_RACES = 690;      // orc, undead, tauren, troll, blood elf
+    BaseReputation const darnassus{.raceMask = {ALLIANCE_RACES, HORDE_RACES, 0, 0}, .value = {3100, -42000, 0, 0}};
+    Check(BaseStanding(darnassus, HUMAN, WARRIOR) == 3100 && BaseStanding(darnassus, ORC, WARRIOR) == -42000,
+          "base standing: Darnassus' rows, 3100 for a human, -42000 for an orc");
+    BaseReputation const byClass{
+        .raceMask = {0, ALLIANCE_RACES, 0, 0}, .classMask = {ROGUE, 0, 0, 0}, .value = {-500, 2000, 0, 0}};
+    Check(BaseStanding(byClass, HUMAN, ROGUE) == -500 && BaseStanding(byClass, HUMAN, WARRIOR) == 2000 &&
+              BaseStanding(byClass, ORC, WARRIOR) == 0,
+          "base standing: a row by class only first, else the race's row, else 0");
+    Check(HostileSidesOf(BaseStanding(darnassus, HUMAN, WARRIOR), BaseStanding(darnassus, ORC, WARRIOR)) == 2,
+          "giver sides: a Darnassus giver is hostile to the Horde only");
+    Check(HostileSidesOf(-42000, 500) == 1, "giver sides: an Undercity giver is hostile to the Alliance only");
+    Check(HostileSidesOf(-3500, -3500) == 0 && HostileSidesOf(-1200, -42000) == 0,
+          "giver sides: a faction both sides start below neutral with (Timbermaw Hold, Kurenai) marks neither");
+    Check(HostileSidesOf(0, 0) == 0 && HostileSidesOf(0, -42000) == 2,
+          "giver sides: a neutral faction marks neither, a battleground's the side it starts hated by");
+}
+
 void AreaLocks(GatherInput const& input)
 {
     ContentLocks::LockSet locks;
@@ -623,6 +650,7 @@ int main()
     Radii(idx);
     Locks(input);
     AreaLocks(input);
+    GiverSides();
     std::vector<Nearby> const near = idx.Nearest(ServiceKind::Vendor, MAP_A, 100.0f, 100.0f, 10.0f, 3, NEAR_YARDS);
     std::printf("PLANNER indexes selftest: %zu services, %zu hubs, about %llu bytes; nearest vendor %.1f yd\n",
                 idx.services.size(), idx.hubs.size(), static_cast<unsigned long long>(idx.stats.estimatedBytes),
