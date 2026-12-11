@@ -795,7 +795,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Update internal AI
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
-        PerfMonitorScope scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::UpdateAIInternal (scope)"));
+        // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
+        StallScope const wrapperScope("NaturalTiming::UpdateAIInternal (scope)",
+                                      sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::UpdateAIInternal (scope)"));
         UpdateAIInternal(elapsed, minimal);
     }
     else
