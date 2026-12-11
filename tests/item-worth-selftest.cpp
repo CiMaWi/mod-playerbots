@@ -594,6 +594,78 @@ void CheckProfessionMaterials()
 }
 }  // namespace
 
+// NQ23: one answer to what a vendor visit sells. The count (one walk, SaleWalk) and the sale (which counts the bags
+// again at each stack) free the same stacks, whatever is kept
+void CheckSaleKeeps()
+{
+    using WorldTravel::SaleKeep;
+    using WorldTravel::SaleKeeps;
+    struct Result
+    {
+        uint32_t counted = 0;  // the stacks the count calls sold whole
+        uint32_t freed = 0;    // the stacks the sale leaves empty
+        uint32_t sold = 0;     // units sold
+        SaleKeep why = SaleKeep::None;
+    };
+    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags, bool worn = false)
+    {
+        Result result;
+        uint32_t carried = 0;
+        for (uint32_t stack : bags)
+            carried += stack;
+        WorldTravel::SaleWalk walk{keeps, carried};
+        for (uint32_t stack : bags)
+        {
+            WorldTravel::SaleAnswer const answer = walk.Take(stack, worn);
+            result.counted += answer.Sell == stack;
+            if (answer.Why != SaleKeep::None)
+                result.why = answer.Why;
+        }
+        for (uint32_t& stack : bags)
+        {
+            uint32_t now = 0;
+            for (uint32_t other : bags)
+                now += other;
+            SaleKeeps mine = keeps;
+            mine.Worn = worn;
+            uint32_t const sell = WorldTravel::SaleOf(mine, stack, now).Sell;
+            stack -= sell;
+            result.sold += sell;
+            result.freed += sell && !stack;
+        }
+        return result;
+    };
+    auto const is = [](Result const& result, uint32_t stacks, uint32_t units, SaleKeep why)
+    { return result.counted == stacks && result.freed == stacks && result.sold == units && result.why == why; };
+
+    SaleKeeps quest;
+    quest.Quest = 40;
+    SaleKeeps reagent;
+    reagent.Reagent = 40;
+    SaleKeeps stock;
+    stock.Stock = 40;
+    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
+        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}};
+    for (auto const& [keeps, why] : kinds)
+    {
+        std::string const name = WorldTravel::SaleKeepWord(why);
+        Check(is(run(keeps, {20, 20}), 0, 0, why), "sale " + name + ": all kept sells and counts nothing");
+        Check(is(run(keeps, {20, 20, 5}), 0, 5, why),
+              "sale " + name + ": an excess below one stack sells part and frees no slot");
+        Check(is(run(keeps, {5, 20, 20}), 1, 5, why), "sale " + name + ": a stack that is the excess is sold whole");
+        Check(is(run(keeps, {20, 20, 20, 7}), 1, 27, why),
+              "sale " + name + ": several stacks, one whole and one partly, by a running total");
+    }
+    Check(is(run(SaleKeeps{}, {20, 7}), 2, 27, SaleKeep::None), "sale: nothing kept sells every stack whole");
+    Check(is(run(SaleKeeps{}, {1}, true), 0, 0, SaleKeep::Worn), "sale: a worn stack is kept");
+    SaleKeeps most;
+    most.Quest = 5;
+    most.Reagent = 40;
+    most.Stock = 10;
+    Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
+    Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
+}
+
 int main()
 {
     CheckBands();
@@ -605,6 +677,7 @@ int main()
     CheckBagPurchase();
     CheckErrands();
     CheckGreys();
+    CheckSaleKeeps();
     CheckProfessionMaterials();
 
     std::cout << passed << " passed, " << failed << " failed\n";

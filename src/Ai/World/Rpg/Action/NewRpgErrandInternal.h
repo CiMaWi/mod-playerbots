@@ -88,8 +88,8 @@ bool OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, Err
 uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);
 // NQ20: the record of failed attempts refuses the spawn's place (in memory; the bot's map thread)
 bool SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn);
-// The stacks the sell action would take from the general slots (as the destroy rule counts them); gear kept for a
-// later level is not among them. The errand start's count and the planner's live Situation (WT63c)
+// The general slots a vendor visit's sale would free (SellAction::ReadSale, which the destroy rule reads too); gear
+// kept for a later level is not among them. The errand start's count and the planner's live Situation (WT63c)
 uint32 SellableSlots(PlayerbotAI* botAI);
 // Errands and trainers: the errand trip's helpers, called by the errand start, the errand visit and the trainer visits
 bool BuysAtVendors(PlayerbotAI* botAI);

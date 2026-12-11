@@ -742,6 +742,7 @@ struct BotGoals
     // NR14: the planner's errand to a stop of its own (Goals::OwnStopReason) got what it went for there (the spells,
     // the rank or its mount, the tame); a goal's start clears it
     bool ownStopDone{false};
+    bool sold{false};                  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
@@ -1379,7 +1380,8 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
 // failure (PlannedEnd). An interlude that finished without its result missed it, as a failure: a bag trip without its
 // bag (bagBought unset), an errand with the repair still due (repairDue, read at that end: a repairer dead or gone, a
 // stand point off the mesh; the due repair ranks first and would start the same trip again at once), an errand to a
-// stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as the repair does).
+// stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as the repair does),
+// an errand for full bags that sold nothing (sold unset, NQ23: the same bags would start the same trip again).
 // Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end of the
 // status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
 // while the errand still holds the slot, and says nothing about it
@@ -1392,8 +1394,9 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
     std::uint32_t& failed = goals.failedMs[static_cast<std::size_t>(kind)];
     bool const finished = outcome == StatusEnd::Outcome::Finished;
     bool const ownStop = Goals::OwnStopReason(goal.reason) && !goals.ownStopDone;
+    bool const unsold = std::string_view(goal.reason).starts_with("bags_full") && !goals.sold;
     bool const missed = finished && ((kind == Goals::GoalKind::BuyBag && !goals.bagBought) ||
-                                     (kind == Goals::GoalKind::Errand && (repairDue || ownStop)));
+                                     (kind == Goals::GoalKind::Errand && (repairDue || ownStop || unsold)));
     if (!missed && (outcome == StatusEnd::Outcome::Arrived || finished))
     {
         failed = 0;

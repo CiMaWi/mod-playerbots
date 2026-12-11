@@ -3510,6 +3510,36 @@ int main()
                   !repairEnd(GoalKind::BuyBag, Outcome::Finished, true, NOW + 1),
               "a due repair stamps only a finished errand: an end from outside and a bag trip with its bag stamp "
               "nothing");
+        // NQ23: an errand for full bags that finished with nothing sold misses, as a repair still due does: the same
+        // full bags would start the same trip again at once
+        auto const bagEnd = [](char const* reason, bool sold, bool& waits, bool& missed)
+        {
+            BotGoals goals;
+            Goals::Option option;
+            option.kind = GoalKind::Errand;
+            option.reason = reason;
+            Active const goal = FromOption(option, Source::Planner, NOW);
+            goals.slot.Set(goal);
+            goals.sold = sold;
+            NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, NOW + 1);
+            waits = RetryWaits(goals, GoalKind::Errand, NOW + 2);
+            missed = MissedWaits(goals, goal, 0, NOW + 2);
+        };
+        bool bagWaits = false;
+        bool bagMissed = false;
+        bool bagRight = true;
+        for (char const* reason : {"bags_full", "bags_full_vendor_near"})
+        {
+            bagEnd(reason, false, bagWaits, bagMissed);
+            bagRight = bagRight && bagWaits && bagMissed;
+            bagEnd(reason, true, bagWaits, bagMissed);
+            bagRight = bagRight && !bagWaits && !bagMissed;
+        }
+        Check(bagRight,
+              "a bag errand that finished with nothing sold waits and counts as the goal's miss, one that sold clears "
+              "it (mutant: any finished errand clears)");
+        bagEnd("repair", false, bagWaits, bagMissed);
+        Check(!bagWaits && !bagMissed, "another errand reads nothing of what was sold");
         // NR14: an errand to a stop of its own (riding, training, the tame) that finished without what it went for
         // waits out the retry time as the due repair does: the due stop ranks first and would start the trip again
         auto const ownEnd = [](char const* reason, bool done, Outcome outcome)
@@ -3526,9 +3556,9 @@ int main()
         for (char const* reason : {Goals::TRAINING_REASON, Goals::RIDING_REASON, Goals::PET_REASON})
             ownMissed = ownMissed && ownEnd(reason, false, Outcome::Finished) &&
                         !ownEnd(reason, true, Outcome::Finished) && !ownEnd(reason, false, Outcome::Interrupted);
-        Check(ownMissed && !ownEnd("bags_full", false, Outcome::Finished),
+        Check(ownMissed && !ownEnd("repair", false, Outcome::Finished),
               "an errand to a stop of its own that finished without its result waits out the retry time, one that got "
-              "it clears; an end from outside and a sale errand read nothing of it (mutant: any finish clears, the "
+              "it clears; an end from outside and another errand read nothing of it (mutant: any finish clears, the "
               "due stop restarts the trip at once)");
         // NR14c: the missed goal's own wait doubles per miss in a row (5, 10, 20, then 40 min): a due stop that keeps
         // failing, or whose start keeps refusing, is tried less and less often; its success, a miss of another goal

@@ -32,6 +32,7 @@
 #include "PlayerbotSpellRepository.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
+#include "SellAction.h"
 #include "ServerFacade.h"
 #include "TestConstraints.h"
 #include "TravelLegRules.h"
@@ -83,7 +84,6 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
     float const sellMultiplier = static_cast<float>(sRandomPlayerbotMgr.GetSellMultiplier(bot));
     std::vector<WorldTravel::SpaceCandidate> candidates;
     candidates.reserve(visitor.items.size());
-    uint32 sellableSlots = 0;
     for (Item* item : visitor.items)
     {
         WorldTravel::SpaceCandidate candidate;
@@ -103,9 +103,6 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
                 usage == ITEM_USAGE_DISENCHANT
                     ? ItemUsageValue::DisenchantOutletOf(botAI, item->GetTemplate()).worthEach
                     : 0);
-            if (WorldTravel::CountsAsSellable(item->GetTemplate()->Quality == ITEM_QUALITY_POOR,
-                                              usage == ITEM_USAGE_VENDOR || usage == ITEM_USAGE_AH))
-                ++sellableSlots;
         }
 
         candidates.push_back(candidate);
@@ -127,8 +124,8 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
         input.TripWorthIt = WorldTravel::LootWaitsForTrip(
             WorldTravel::ErrandMayStart(botAI), measure, AI_VALUE(uint8, "bag space"), getMSTime(),
             WorldTravel::MakeTripInput(measure, config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())],
-                                       WorldTravel::FreeGeneralSlots(bot), sellableSlots, walkMinutes,
-                                       config.ErrandNextStopMinutes));
+                                       WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
+                                       walkMinutes, config.ErrandNextStopMinutes));
     }
     input.LootWorth = lootWorth;
     input.VictimWorth = candidates[victim].Worth;

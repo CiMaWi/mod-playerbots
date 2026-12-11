@@ -504,6 +504,83 @@ inline float WalkMinutes(float yards, float yardsPerSecond)
 // no stock: the module sells them at the loot)
 inline bool CountsAsSellable(bool grey, bool vendorOrAuction) { return vendorOrAuction && !grey; }
 
+// Why a vendor visit keeps units of a stack marked for sale. SaleOf is the one answer to what is sold (NQ23): the sale
+// sells by it and every count of sellable stacks counts by it
+enum class SaleKeep : uint8_t
+{
+    None,
+    Worn,
+    Quest,
+    Reagent,
+    Stock
+};
+
+// What the bot keeps of an item: a worn PvP or displaced PvE stack as a whole, else the most of the units its quests
+// ask for, its spells' reagents and its stock, held over all bag stacks of the item
+struct SaleKeeps
+{
+    bool Worn = false;
+    uint32_t Quest = 0;
+    uint32_t Reagent = 0;
+    uint32_t Stock = 0;
+
+    uint32_t Most() const { return std::max({Quest, Reagent, Stock}); }
+};
+
+struct SaleAnswer
+{
+    uint32_t Sell = 0;              // units of the stack the visit sells
+    SaleKeep Why = SaleKeep::None;  // set when units of the stack stay
+};
+
+// A stack of `stack` units while the bags carry `carried` of the item: only the excess over the keep is sold
+inline SaleAnswer SaleOf(SaleKeeps const& keeps, uint32_t stack, uint32_t carried)
+{
+    if (keeps.Worn)
+        return {0, SaleKeep::Worn};
+
+    uint32_t const keep = keeps.Most();
+    uint32_t const sell = std::min(stack, carried > keep ? carried - keep : 0);
+    if (sell == stack)
+        return {sell, SaleKeep::None};
+
+    return {sell, keep == keeps.Quest ? SaleKeep::Quest : keep == keeps.Reagent ? SaleKeep::Reagent : SaleKeep::Stock};
+}
+
+// A count's walk over an item's stacks in the sale's order: what is carried falls by each sale before, as the bags do
+struct SaleWalk
+{
+    SaleKeeps Keeps;
+    uint32_t Carried = 0;
+
+    SaleAnswer Take(uint32_t stack, bool worn)
+    {
+        SaleKeeps keeps = Keeps;
+        keeps.Worn = worn;
+        SaleAnswer const answer = SaleOf(keeps, stack, Carried);
+        Carried -= std::min(answer.Sell, Carried);
+        return answer;
+    }
+};
+
+// The world log's reason word of a stack kept though marked for sale
+inline char const* SaleKeepWord(SaleKeep keep)
+{
+    switch (keep)
+    {
+        case SaleKeep::Worn:
+            return "kept_worn";
+        case SaleKeep::Quest:
+            return "kept_quest";
+        case SaleKeep::Reagent:
+            return "kept_reagent";
+        case SaleKeep::Stock:
+            return "kept_stock";
+        default:
+            return "";
+    }
+}
+
 struct TripInput
 {
     SlotRates Rates;

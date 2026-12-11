@@ -47,6 +47,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SellAction.h"
 #include "Upkeep.h"
 #include "UpkeepIndex.h"
 #include "UpkeepNeedRules.h"
@@ -340,6 +341,14 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
         if (shopping)
             UpkeepNeeds::SampleUse(measure, StockLevelsOf(botAI), bot->getClass(), bot->GetLevel(), getMSTime());
+        // NQ23: what the sale will keep though marked for sale, to see what a bag errand cannot sell
+        if (!data->keptLogged)
+        {
+            data->keptLogged = true;
+            for (VendorSale::Kept const& kept : SellAction(botAI).ReadSale().kept)
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "sell",
+                                   WorldTravel::SaleKeepWord(kept.why), kept.count, {}, kept.entry);
+        }
         // At the vendor it stands at (WR30: a scan of the nearest npcs filters by line of sight, which a tall bot
         // on Thurman Mullby's spot lacked, so its sale failed silently while the shop step reached him)
         botAI->DoSpecificAction("sell", Event("sell", vendor->GetGUID()), true);
@@ -596,20 +605,7 @@ bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes con
     return false;
 }
 
-uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI)
-{
-    Player* bot = botAI->GetBot();
-    AiObjectContext* context = botAI->GetAiObjectContext();
-    BankMail::RefreshCarriedKeeps(botAI);
-    uint32 slots = 0;
-    for (ItemUsage const usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
-        for (Item* item :
-             AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(static_cast<uint32>(usage))))
-            if (WorldTravel::InGeneralSlot(bot, item) &&
-                WorldTravel::CountsAsSellable(item->GetTemplate()->Quality == ITEM_QUALITY_POOR, true))
-                ++slots;
-    return slots;
-}
+uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI) { return SellAction(botAI).ReadSale().slots; }
 
 bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn)
 {
