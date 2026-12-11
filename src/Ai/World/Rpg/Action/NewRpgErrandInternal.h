@@ -62,11 +62,10 @@ bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
 // errand at the inn is the next plan's. False when the stone cannot be cast (not ready, a fight, the air, a group, an
 // instance) or the bot is not handed over
 bool StartSickHearth(PlayerbotAI* botAI, char const* word);
-// What the bind entry is asked (planning 3.19 (3.3)): the inn trigger's start (order false) or an order of the planner
-// (its innkeeper named) or the bridge (none named: the entry picks)
+// What the bind entry is asked (planning 3.19 (3.3)): an order of the planner (its innkeeper named) or the bridge
+// (none named: the entry picks)
 struct BindOrder
 {
-    bool order{false};        // skips the trigger's errand row and status refusals, not what cannot be done
     uint32 innkeeper{0};      // the inn the planner chose (the innkeeper's creature entry); 0 = the entry's pick
     char const* word{"inn"};  // the start's Status row word (a running status ends as interrupted)
     // NQ1: the planner's home ratings of its inn and of the present home (Goals::AddHearth), for the inn row
@@ -74,8 +73,8 @@ struct BindOrder
     uint16 homeRating{0};
 };
 // The bind entry, on the bot's map thread over the immutable indexes: a trip to the inn's bind spot, bound on arrival
-// (the trip's arrive arm). False when it cannot be done (for the trigger: ErrandMayStart; for an order: a visit, a
-// fight, death, sickness, a group, an instance) or no inn fits within the inn walk
+// (the trip's arrive arm). False when it cannot be done (a visit, a fight, death, sickness, a group, an
+// instance) or no inn fits within the inn walk
 bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // The bind on arrival (NewRpgErrandVisit.cpp; the trip's arrive arm): an innkeeper in reach casts the bind on the bot.
 // True when the bind point now lies at the bot (WorldTravel::BindTook); else `why` says what failed, and a cast that

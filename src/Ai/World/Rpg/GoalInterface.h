@@ -734,9 +734,7 @@ struct BotGoals
     std::array<std::uint32_t, static_cast<std::size_t>(Goals::GoalKind::Count)> failedMs{};
     Missed missed;                  // the same goal's own, longer wait after misses in a row (MissedWaits)
     std::uint16_t bagSlotsSeen{0};  // the bag capacity as the errand trigger last saw it (BagSlotsChanged); 0 = not yet
-    std::uint8_t bindSeen{0};  // the bind as the inn trigger last saw it (BindFarChanged): 1 near, 2 far; 0 = not yet
     bool sickOpenSeen{false};  // recover's hand-over of a sick bot as the errand trigger last saw it (SickOpenChanged)
-    std::vector<Goals::InnStay> innStays;  // the inns the bot is near and since when (NR.5)
     bool bagBought{
         false};  // the planner's bag purchase bought its bag (Planner::NoteBagBought); a goal's start clears it
     // NR14: the planner's errand to a stop of its own (Goals::OwnStopReason) got what it went for there (the spells,
@@ -778,15 +776,6 @@ inline bool BagSlotsChanged(BotGoals& goals, std::uint16_t slots)
 // Recover's hand-over of a sick bot now (Planner::NoteSickOpen, NR3): true only where it turned open, so the planner
 // plans from the hand-over once and not at every check; a healthy bot or one not handed over is seen closed
 inline bool SickOpenChanged(BotGoals& goals, bool open) { return !std::exchange(goals.sickOpenSeen, open) && open; }
-
-// The bind now (Planner::NoteBindFar): true when a bind seen near turned far or one seen far turned near (a plan
-// taken before the bind is then stale); the first look records it (the goals' first snapshot weighs the bind as it is)
-inline bool BindFarChanged(BotGoals& goals, bool bindFar)
-{
-    std::uint8_t const now = bindFar ? 2 : 1;
-    std::uint8_t const seen = std::exchange(goals.bindSeen, now);
-    return seen != 0 && seen != now;
-}
 
 // A bot's goal and newest plan as its map thread last published them (PlannerService's view), copied for a reader on
 // another thread; the plan is immutable and the copy keeps it alive

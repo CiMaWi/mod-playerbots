@@ -17,7 +17,6 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
-#include "RpgMemos.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
@@ -220,24 +219,4 @@ bool InventoryPressureTrigger::IsActive()
                               ? Acore::StringFormat("due {} index {}", dueWord, Planner::UpkeepIndexReady() ? 1 : 0)
                               : "needs_checked " + std::to_string((nowMs - measure.NeedsCheckMs) / IN_MILLISECONDS));
     return due;
-}
-
-bool InnBindTrigger::IsActive()
-{
-    if (!sRandomPlayerbotMgr.IsRandomBot(bot))
-        return false;
-
-    bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
-    float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
-    bool const bindFar = WorldTravel::BindIsFar(sameMap, yards);
-    // A planner bot's bind is the planner's (planning 3.19): a bind seen near that turned far only tells it that the
-    // situation changed, in any status; the planner weighs the inn and starts the bind (its own retry time after a
-    // failure). Looked at for every bot with planner goals, so a change while a test held the planner counts at its
-    // release
-    Planner::NoteBindFar(botAI, bindFar);
-    if (Planner::Owns(botAI))
-        return false;
-
-    return bindFar && WorldTravel::ErrandMayStart(botAI) &&
-           WorldTravel::InnCheckDue(botAI->rpgMemos.lastInnMs, getMSTime());
 }

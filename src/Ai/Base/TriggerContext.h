@@ -287,7 +287,6 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
-        creators["inn bind"] = &TriggerContext::inn_bind;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
@@ -539,7 +538,6 @@ private:
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
-    static Trigger* inn_bind(PlayerbotAI* botAI) { return new InnBindTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }

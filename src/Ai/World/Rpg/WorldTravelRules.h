@@ -353,8 +353,6 @@ inline bool TeleportRebinds(bool honest, bool hearth) { return hearth && !honest
 
 // Inn binding as an errand. The bind is "far" past ShouldHomeBindValue's 1000 yd, or on another map than the bot's
 constexpr float INN_BIND_FAR_YARDS = 1000.0f;
-// A persistent bot checks at most this often (ms), the first check is due at once
-constexpr uint32_t INN_RETRY_MS = 30 * 60 * 1000;
 // The inn must lie within this much walking at run speed
 constexpr float INN_MAX_WALK_SECONDS = 600.0f;
 // The inn's bind spot: this far in front of its innkeeper, this much above his spawn (the bind trip walks there)
@@ -362,12 +360,6 @@ constexpr float INN_FRONT_YARDS = 5.0f;
 constexpr float INN_FRONT_RISE = 0.5f;
 
 inline bool BindIsFar(bool sameMap, float yardsToBind) { return !sameMap || yardsToBind > INN_BIND_FAR_YARDS; }
-
-// lastCheckMs 0 = never checked (the stamp is kept non-zero)
-inline bool InnCheckDue(uint32_t lastCheckMs, uint32_t nowMs)
-{
-    return RetryDue(lastCheckMs != 0, nowMs - lastCheckMs, INN_RETRY_MS);
-}
 
 // One inn of the bot's team on the bot's map: the straight yards from the bot, and whether its zone fits the level
 struct InnCandidate

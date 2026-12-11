@@ -126,8 +126,6 @@ constexpr char const* QUESTING_ONLY_REASON = "questing_only";
 // (rest; a sick bot keeps the sick gate): every other option is dropped with this word
 constexpr char const* PURPOSE_REASON = "purpose";
 
-constexpr float HEARTH_USES = 1.0f;
-constexpr float BIND_MINUTES = 0.5f;
 // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
 // back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
 constexpr std::uint32_t HOME_RATING_MIN = 3;
@@ -461,11 +459,10 @@ struct Inn
     std::uint32_t id{0};
     Place place;
     float yards{0.0f};
-    bool fits{false};      // its zone fits the bot's level
-    bool usual{false};     // the bind is not far from it: a bind there saves nothing (InterludeInputs.h UsualInn)
-    bool unstayed{false};  // the bot has not stayed near it for the dwell (InterludeInputs.h MarkUnstayed, NR.5)
-    bool safe{false};      // NR3, a sick bot's only: the inn lies in the bot's safe area (Vendor::safe)
-    bool capital{false};   // NQ1: it stands in one of the bot's own side's capitals (InnSeen::capital)
+    bool fits{false};     // its zone fits the bot's level
+    bool usual{false};    // the bind is not far from it: a bind there saves nothing (InterludeInputs.h UsualInn)
+    bool safe{false};     // NR3, a sick bot's only: the inn lies in the bot's safe area (Vendor::safe)
+    bool capital{false};  // NQ1: it stands in one of the bot's own side's capitals (InnSeen::capital)
     // NQ1: the quests that call the bot back near it, and its home rating (that count, a capital's at least
     // HOME_RATING_MIN): RateInns fills both in the planner job, a harness hands them in
     std::uint32_t quests{0};
@@ -608,10 +605,7 @@ struct Situation
     std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus XP), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
-    // The way back from a far bind by the travel cost (PlanGoals asks it): negative = no route; unset without a cost
-    // (straight yards on the bot's map, no saving across maps)
-    std::optional<float> bindSeconds;
-    RouteGaps routeGaps;  // PlanGoals: the candidates its fills left out for want of a route
+    RouteGaps routeGaps;                        // PlanGoals: the candidates its fills left out for want of a route
     // Assembly (groups and guilds WS12c): the bot's open offers, the roles its spec fills (a mask as OfferRoleFits
     // reads it), whether it is dead, and a test's joins (TestConstraints): each offer it may take is a forced Join
     std::vector<JoinOffer> offers;
@@ -1686,24 +1680,6 @@ private:
         _options.push_back(std::move(option));
     }
 
-    // Where the next planned goal lies: the route's first order, else the far stop of the far route it picks
-    std::optional<Place> NextPlannedPlace() const
-    {
-        RoutePlan const* route = _situation.route;
-        if (!route)
-            return std::nullopt;
-        if (!route->orders.empty())
-        {
-            QuestOrder const& first = route->orders.front();
-            return Place{first.mapId, first.x, first.y, first.node ? first.z : 0.0f};
-        }
-        RoutePlan const* away = BestFarRoute(*route, _bot.race, _bot.level);
-        if (!away)
-            return std::nullopt;
-        QuestOrder const& stop = away->orders.front();
-        return Place{stop.mapId, stop.x, stop.y, stop.z};
-    }
-
     // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): a bind is a side task of a town visit, never a trip of its own. The
     // map thread lists the inns of the town the bot stands in once it did something there (an errand's stop, a
     // hand-in, a take); the bot binds at the best rated (then nearest) when its home is far (BindIsFar, from the bot
@@ -1740,7 +1716,7 @@ private:
         option.kind = GoalKind::Hearth;
         option.target = inn.id;
         option.place = inn.place;
-        option.minutes = WorldTravel::WalkMinutes(inn.yards, _model.runSpeed) + BIND_MINUTES;
+        option.minutes = WorldTravel::WalkMinutes(inn.yards, _model.runSpeed);
         option.expected = static_cast<float>(inn.rating);
         option.due = true;
         option.reason = inn.capital && inn.quests < HOME_RATING_MIN ? "capital" : "home";
@@ -1916,13 +1892,6 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     context.unlockBonus = situation.classBonus;
 }
 
-// A bind far enough that binding here saves its way back (WT9's rule)
-inline bool BindFar(Snapshot const& bot)
-{
-    float const yards = std::hypot(bot.hearth.x - bot.position.x, bot.hearth.y - bot.position.y);
-    return std::isfinite(yards) && WorldTravel::BindIsFar(bot.hearth.map == bot.position.map, yards);
-}
-
 // NQ1 (plan 3.2): the home rating of a place: the quests of the bot's log that call it back there (QuestFields::
 // QuestsNear within INN_BIND_FAR_YARDS, the index's own tests of what the bot can use), at least HOME_RATING_MIN in
 // one of its own side's capitals. Pure over the immutable index and the snapshot
@@ -2001,7 +1970,7 @@ inline void FillCityWay(Snapshot const& bot, RouteContext const& context, float 
 }
 
 // The planner job: every goal with the bot's own weights. The ways are asked near before far, so the job's search
-// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, the route, the way back from the bind
+// cap (PlannerRouteCost.h) cuts the farthest first: the class quests' givers, then the route
 inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation situation,
                           RouteBuild const& buildRoute = {})
 {
@@ -2013,8 +1982,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.classBonus = situation.classBonus;
     plan.classFailed = situation.classFailed;
     context.weights = RouteWeightsFor(model);
-    // The route's searches are the job's first after the class quests' (whose bonus prices it); the bind keeps what
-    // the job's cap then leaves it
+    // The route's searches are the job's first after the class quests' (whose bonus prices it)
     if (situation.route)
         plan.route = *situation.route;
     else if (buildRoute)
@@ -2022,13 +1990,6 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     situation.route = &plan.route;
     if (context.quests && !situation.inns.empty())
         RateInns(*context.quests, bot, situation);
-    if (context.travel && !situation.bindSeconds && bot.hasHearthstone && !situation.inns.empty() && BindFar(bot))
-    {
-        float const seconds = context.travel(bot.hearth, bot.position);
-        situation.bindSeconds = std::isfinite(seconds) && seconds >= 0.0f ? seconds : TRAVEL_NO_ROUTE;
-        if (*situation.bindSeconds < 0.0f)
-            situation.routeGaps.Note(RouteCaller::Bind, seconds);
-    }
     FillOfferWays(bot, context, model.runSpeed, situation);
     plan.routeGaps = situation.routeGaps;
     plan.ranked = Rank(bot, situation);

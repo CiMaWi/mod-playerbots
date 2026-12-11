@@ -869,8 +869,6 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
 bool NewRpgStartErrandsAction::Execute(Event /*event*/) { return StartErrand(botAI, {}); }
 
-bool NewRpgStartInnAction::Execute(Event /*event*/) { return StartBind(botAI, {}); }
-
 bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
 {
     constexpr uint32 HEARTHSTONE_SPELL = 8690;  // the stone's spell (NewRpgBaseAction.cpp's HEARTHSTONE_CAST_SPELL)
@@ -910,21 +908,16 @@ bool NewRpgInternal::StartBind(PlayerbotAI* botAI, BindOrder const& order)
             LOG_INFO("playerbots", "[Probe] {} bind start {}", bot->GetName(), word);
     };
     // A sick bot's order passes once recover has handed it over (NR3: the sick gate chose an inn in its safe area)
-    if (order.order ? (BankMail::VisitRuns(botAI->bankMail) || bot->IsInCombat() || !bot->IsAlive() ||
-                       (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && !WorldTravel::SickErrandOpen(botAI)) ||
-                       bot->GetGroup() || bot->GetMap()->Instanceable())
-                    : !WorldTravel::ErrandMayStart(botAI))
+    if (BankMail::VisitRuns(botAI->bankMail) || bot->IsInCombat() || !bot->IsAlive() ||
+        (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && !WorldTravel::SickErrandOpen(botAI)) || bot->GetGroup() ||
+        bot->GetMap()->Instanceable())
     {
         probe("refused");
         return false;
     }
 
-    // The trigger checks at most every INN_RETRY_MS, whatever comes of it; an order leaves its time alone (a planner
-    // bot's retry after a failed bind is the planner's)
-    RpgMemos& memo = botAI->rpgMemos;
-    uint32 const now = std::max<uint32>(getMSTime(), 1);
-    if (!order.order)
-        memo.lastInnMs = now;
+    // A planner bot's retry after a failed bind is the planner's
+    uint32 const now = getMSTime();
 
     // The inns of the planner's index the bot can use on its map within the inn walk (straight line at run speed): the
     // order's, else the nearest whose zone fits the bot's level (the planner weighs the same list, PlannerService)

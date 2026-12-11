@@ -159,7 +159,7 @@ struct Row
 constexpr Row ROWS[] = {
     {"planner", Kind::Hold, PLANNER, "planner hook and idle gate"},
     {"status", Kind::Hold, STATUS, "idle status pick"},
-    {"errand", Kind::Hold, ERRAND, "errand and inn triggers (an order passes)"},
+    {"errand", Kind::Hold, ERRAND, "the errand trigger (an order passes)"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
      "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},

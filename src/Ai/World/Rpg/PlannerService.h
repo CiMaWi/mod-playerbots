@@ -135,10 +135,6 @@ void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list);
 // The errand trigger's bag edge for a planner bot: a change of the bag capacity (a bag lost, sold, bought or put on)
 // changes what the bag offers are worth, so it is a changed situation (GoalApply::BagSlotsChanged). O(bag slots)
 void NoteBagSlots(PlayerbotAI* botAI);
-// The inn trigger's edge for a bot with planner goals (planning WT63d): a bind that turned far or near
-// (GoalApply::BindFarChanged) is a changed situation: the planner weighs the bind at an inn, a stale plan goes. So is
-// a stay near an inn that reached its dwell under a far bind (NR.5); the stays the bot left end here. O(1): a few inns
-void NoteBindFar(PlayerbotAI* botAI, bool bindFar);
 // The errand trigger's edge for a sick planner bot (NR3): recover's hand-over that turned open
 // (GoalApply::SickOpenChanged) is a changed situation, the plan that rested until then goes; its upkeep row sick_area
 // names the safe area the bot stands in (Upkeep::SafeAreaWord). O(1) but at the edge

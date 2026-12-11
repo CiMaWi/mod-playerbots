@@ -79,7 +79,6 @@ constexpr std::uint32_t NEXT_ZONE_QUESTS = 800;     // quest ids of the next-zon
 constexpr std::uint32_t NEXT_ZONE_ENTRIES = 91000;  // its creature entries
 constexpr float BOT_X = -9465.0f;                   // Bot()'s spot
 constexpr float BOT_Y = 40.0f;
-constexpr float FAR_BIND_SECONDS = 900.0f;  // the route back from a bind on another map
 
 struct Check
 {
@@ -1359,50 +1358,6 @@ inline void HearthInvariant(std::vector<Check>& checks)
         twice == 0 && binds > 0 && both > 0,
         "binds " + std::to_string(binds) + " both " + std::to_string(both) + " twice " + std::to_string(twice) + " " +
             first);
-}
-
-// NR.5's stays near inns, two inns 1426 yd apart and a work spot more than 1000 yd from both (NR2's back and forth, in
-// Tanaris). NQ1's bind reads them no more; NQ24 removes them
-inline void HearthStays(std::vector<Check>& checks)
-{
-    constexpr std::uint32_t first = 7733;
-    constexpr std::uint32_t second = 18542;
-    constexpr std::uint32_t minute = 60000;
-    constexpr std::uint32_t dwell = 15 * minute;
-    Place const atFirst{1, -7159.0f, -3842.0f, 9.0f};
-    Place const atSecond{1, -8159.0f, -4859.0f, -25.0f};
-    Place const work{1, -7021.0f, -4873.0f, -3.5f};
-
-    auto const seenFrom = [&](Place const& at)
-    {
-        auto const yards = [&at](Place const& to) { return std::hypot(to.x - at.x, to.y - at.y); };
-        return std::vector<InnSeen>{{first, atFirst, yards(atFirst), true, 0},
-                                    {second, atSecond, yards(atSecond), true, 0}};
-    };
-
-    // The stay rule
-    std::vector<InnStay> stays;
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, minute);
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, 5 * minute);
-    bool const entered = stays.size() == 1 && stays.front().entry == first && stays.front().sinceMs == minute;
-    std::vector<Inn> inns = InnInputs(seenFrom(atFirst), work, {});
-    MarkUnstayed(inns, stays, minute + dwell - 1, dwell);
-    bool const waits = inns[0].unstayed && inns[1].unstayed;
-    MarkUnstayed(inns, stays, minute + dwell, dwell);
-    bool const stayed = !inns[0].unstayed && inns[1].unstayed;
-    MarkUnstayed(inns, stays, minute, 0);
-    bool const noDwell = !inns[0].unstayed && !inns[1].unstayed && !StayRipened(stays, minute, 0);
-    bool const early = StayRipened(stays, minute + dwell - 1, dwell);
-    bool const due = StayRipened(stays, minute + dwell, dwell);
-    bool const again = StayRipened(stays, minute + 2 * dwell, dwell);
-    DropLeftStays(stays, work);
-    bool const left = stays.empty();
-    NoteInnStays(stays, seenFrom(atFirst), atFirst, minute);
-    DropLeftStays(stays, {0, atFirst.x, atFirst.y, atFirst.z});
-    Add(checks,
-        "inn stay: starts in range, counts from the first look, reaches the dwell once, ends out of range and on "
-        "another map; dwell 0 marks no inn",
-        entered && waits && stayed && noDwell && !early && due && !again && left && stays.empty(), "stays");
 }
 
 // WR13b: the planner's gather circuit (GatherRules.h CircuitOption) from a herbalist's place
@@ -2854,7 +2809,6 @@ inline void QuestingOnly(std::vector<Check>& checks)
                                 situation.craft = {1000000.0f, 3.0f, 2.0f};
                                 situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
                                 situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
-                                situation.bindSeconds = FAR_BIND_SECONDS;
                             }
                             situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
                             situation.nodes = {herb};
@@ -3247,7 +3201,6 @@ inline std::vector<Check> SyntheticChecks()
     NoFlapping(checks);
     RestAndHearth(checks);
     HearthInvariant(checks);
-    HearthStays(checks);
     Gathering(checks);
     Fishing(checks);
     Robust(checks);

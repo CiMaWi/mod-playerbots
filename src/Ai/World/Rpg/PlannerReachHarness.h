@@ -361,8 +361,8 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
         std::to_string(trips.classTrips.size()) + " trips, without a cost " +
             std::to_string(bareTrips.classTrips.size()) + "; " + GoalHarness::Summary(orcPlan.plan.ranked));
 
-    // The bind across the sea (NQ1): weighed by the home ratings, not by the way back, so a capital's inn binds with
-    // a cost and without one. The job still searches the way back (NQ24 removes that search)
+    // The bind across the sea (NQ1): weighed by the home ratings, so a capital's inn binds with a route cost and
+    // without one
     Snapshot away = BotAt(HOME, 15, 0);
     away.hearth = {FAR_MAP, CampX(FAR), BOT_Y, 0.0f};
     Situation inn;
@@ -370,25 +370,23 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
     inn.inns.front().capital = true;
     Run const bind = Plan(world, graph, away, true, ROUTE_SEARCHES_PER_JOB, inn);
     Run const bindBare = Plan(world, graph, away, true, 0, inn);
-    std::optional<float> const back = bind.cost->Answer(away.hearth, away.position);
     auto const hearth = [](Ranked const& ranked)
     {
         return std::any_of(ranked.options.begin(), ranked.options.end(),
                            [](Option const& option) { return option.kind == GoalKind::Hearth; });
     };
     Add(checks, "reach bind (NQ1): a bind across the sea is weighed by its ratings, with a route cost or without",
-        back && *back > 0.0f && hearth(bind.plan.ranked) && hearth(bindBare.plan.ranked),
-        "way back " + std::to_string(back ? *back : -1.0f) + " s; " + GoalHarness::Summary(bind.plan.ranked));
+        hearth(bind.plan.ranked) && hearth(bindBare.plan.ranked), GoalHarness::Summary(bind.plan.ranked));
 
     // The rows of a plan's way gaps
     RouteGaps gaps;
     gaps.Note(RouteCaller::ClassQuest, TRAVEL_NO_ROUTE);
     gaps.Note(RouteCaller::ClassQuest, TRAVEL_NO_ROUTE);
-    gaps.Note(RouteCaller::Bind, TRAVEL_CAPPED);
+    gaps.Note(RouteCaller::ClassQuest, TRAVEL_CAPPED);
     std::vector<GapRow> const gapRows = RouteGapRows(gaps);
     Add(checks, "reach rows: a plan's way gaps as plan:no_route and plan:capped rows per asker",
         gapRows.size() == 2 && gapRows[0].choice == "plan:no_route" && gapRows[0].reason == "class_quest" &&
-            gapRows[0].value == 2.0f && gapRows[1].choice == "plan:capped" && gapRows[1].reason == "bind" &&
+            gapRows[0].value == 2.0f && gapRows[1].choice == "plan:capped" && gapRows[1].reason == "class_quest" &&
             RouteGapRows(RouteGaps{}).empty(),
         RowText(gapRows));
 }
