@@ -62,6 +62,8 @@ struct State
     std::uint64_t takenAtSample = 0;
     // the share of the bot's last combat tick (the engine does not tick during a cast; the self row reads this)
     CombatTally::Share lastShare{};
+    // the combat engine's last traced tick, or the fight's open before it (combat_offengine's unit and return rows)
+    std::uint32_t combatTickMs = 0;
 
     void NewFight() { rejectSeen.reset(); }
 

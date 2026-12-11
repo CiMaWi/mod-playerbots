@@ -24,6 +24,10 @@ void KeepConstraints(Player* bot, uint64 constraints);  // a TestConstraints::Se
 // walkflush (TestConstraints::FlushesWalks): the bot's MeshMiss rows written now, where a walk is ordered or ends.
 // One bit test for a bot without the row; map thread
 void FlushWalk(PlayerbotAI* botAI);
+// A near teleport keeps the AI's combat target and the bot chases it across the map: the bot drops its own target and
+// goes back to the non-combat engine (as HandleTeleportAck's far branch does). nofight's first apply and `route
+// stopfight`; on the bot's map thread, or the world thread between map updates (a console command)
+void DropOwnTarget(Player& bot);
 }  // namespace TravelOrders
 
 #endif

@@ -478,6 +478,9 @@ void OnFightHurt(PlayerbotAI* botAI);
 // the units fighting the bot and at each fall of FIGHT_JUDGE_STEP, never per tick); null outside a fight. The trigger
 // `fight lost` reads it (AW17)
 AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
+// The judgement's leave not yet taken (the trigger `fight lost`, and the engine rule's hold `leaving`, CF9e): its
+// verdict is leave, no flight is under way, the bot may retreat, has no client master and lives. O(1)
+bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
 // AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
@@ -487,8 +490,14 @@ bool LeftFight(PlayerbotAI* botAI);
 // bot walks to it (MoveTo); with the walk under way it stops its attack, its casts and its target and its pets and
 // guardians with pet controls are held passive (else it fights on, AW.56). The fight is marked fled and judged again
 // (`stay`, scope Fled); a `Retreat take` row, and the take's own step (Cornered: no usable point, or the walk
-// refused). False: no open fight, or one fled
-bool TakeFlight(PlayerbotAI* botAI);
+// refused). False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e: attackers the bot
+// cannot fight) is not held back by a flight this fight had
+enum class FlightCause : std::uint8_t
+{
+    Lost,        // the fight judgement's leave
+    Unfightable  // the engine rule's leave unfightable
+};
+bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport and has a store. O(1)
 void KeepTrail(PlayerbotAI* botAI);

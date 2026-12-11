@@ -25,6 +25,7 @@
 #include "Playerbots.h"
 #include "Queue.h"
 #include "SpecTable.h"
+#include "StallLog.h"
 #include "Strategy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -209,8 +210,10 @@ void Engine::Init()
 
 bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
 {
-    PerfMonitorScope tickScope(PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick")
-                                                        : nullptr);
+    // A stall scope keeps the row: a slow tick names its longest action, trigger or value (StallLog.h)
+    StallScope const tickScope("Engine tick",
+                               PerfMonitor::IsEnabled() ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Engine tick") : nullptr,
+                               botAI->GetBot());
     LogAction("--- AI Tick ---");
 
     if (TestProbe::On(botAI->testConstraints))

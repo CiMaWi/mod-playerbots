@@ -22,6 +22,7 @@
 
 #include "JsonUtils.h"
 #include "Playerbots.h"
+#include "StallRecord.h"
 
 namespace
 {
@@ -49,6 +50,7 @@ std::string MetricName(PerformanceMetric metric)
 
 namespace
 {
+static_assert(StallRecord::KINDS == PERF_MON_TOTAL + 1, "a stall record keeps one operation per PerformanceMetric");
 static_assert((PerformanceData::ShardCount & (PerformanceData::ShardCount - 1)) == 0,
               "PerformanceData::ShardCount must be a power of two");
 
@@ -213,7 +215,8 @@ void PopStack(PerformanceStack& stack, PerformanceData const* data)
 }
 }  // namespace
 
-PerformanceData::PerformanceData(std::string name, std::string chain) : Name(std::move(name)), Chain(std::move(chain))
+PerformanceData::PerformanceData(std::string name, std::string chain, uint8_t kind)
+    : Name(std::move(name)), Chain(std::move(chain)), Kind(kind)
 {
 }
 
@@ -289,7 +292,7 @@ PerformanceData* PerfMonitor::GetOrCreate(PerformanceMetric metric, PerformanceD
     std::lock_guard<std::mutex> guard(_registryLock);
     PerformanceData*& row = _rows[metric][label];
     if (!row)
-        row = new PerformanceData(std::string(name), std::move(chain));
+        row = new PerformanceData(std::string(name), std::move(chain), static_cast<uint8_t>(metric));
 
     return row;
 }
@@ -343,6 +346,7 @@ PerfMonitorOperation* PerfMonitor::start(PerformanceMetric metric, std::string_v
     PerfMonitorOperation* operation = AcquireOperation();
     operation->_data = row;
     operation->_stack = stack;
+    operation->_stall = StallRecord::innermost;
     operation->_started = Now();
 
     return operation;
@@ -717,7 +721,11 @@ void PerfMonitor::Reset()
 
 void PerfMonitorOperation::finish()
 {
-    _data->Record((Now() - _started).count());
+    uint64_t const elapsed = (Now() - _started).count();
+    _data->Record(elapsed);
+    // One pointer test while no stall scope was open at the start
+    if (_stall)
+        StallRecord::Note(_stall, _data->Kind, _data->Name.c_str(), _started.count(), elapsed);
 
     if (_stack)
         PopStack(*_stack, _data);
@@ -730,6 +738,7 @@ PerfMonitorScope::PerfMonitorScope(PerformanceData* data) : data(data)
     if (!data)
         return;
 
+    stall = StallRecord::innermost;
     started = Now();
 }
 
@@ -738,5 +747,8 @@ PerfMonitorScope::~PerfMonitorScope()
     if (!data)
         return;
 
-    data->Record((Now() - started).count());
+    uint64_t const elapsed = (Now() - started).count();
+    data->Record(elapsed);
+    if (stall)
+        StallRecord::Note(stall, data->Kind, data->Name.c_str(), started.count(), elapsed);
 }

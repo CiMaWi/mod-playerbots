@@ -17,11 +17,13 @@
 #include "Awareness.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
+#include "Creature.h"
 #include "DBCStores.h"
 #include "EventLog.h"
 #include "GenericSpellActions.h"
 #include "Group.h"
 #include "MovementActions.h"
+#include "NewRpgSoughtTarget.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotSpellRepository.h"
@@ -43,6 +45,13 @@ constexpr std::string_view CHOICE_EXECUTED = "executed";
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
 constexpr std::string_view OFFENGINE_RAN = "ran";
+constexpr std::string_view OFFENGINE_UNIT = "unit";
+constexpr std::string_view OFFENGINE_RETURN = "return";
+constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
+// the salts of combat_offengine's other marks: a unit's guid, a return's word, a cast's spell
+constexpr std::size_t SALT_UNIT = 0x756e6974u;
+constexpr std::size_t SALT_RETURN = 0x726574u;
+constexpr std::size_t SALT_CAST = 0x63617374u;
 constexpr std::array<std::string_view, 12> REJECT_WORDS = {"unknown",    "useless", "vetoed",   "not_known",
                                                            "cooldown",   "range",   "sight",    "target",
                                                            "impossible", "failed",  "no_power", "power_gate"};
@@ -95,6 +104,101 @@ bool OffEngineDue(PlayerbotAI* botAI, std::string const& name, std::size_t reaso
     return CombatRecord::StateOf(botAI).RejectDue(pair, getMSTime());
 }
 
+// The same table for a unit, a return or a cast (CFM13b): the key with its kind's salt, past the reject words' pairs
+bool MarkDue(PlayerbotAI* botAI, std::size_t key, std::size_t salt, uint32 nowMs)
+{
+    return CombatRecord::StateOf(botAI).RejectDue((key ^ salt) * 37 + REJECT_WORDS.size() + 1, nowMs);
+}
+
+// Since the combat engine's last traced tick (the fight's open when it has not ticked)
+uint32 SinceCombatTick(PlayerbotAI* botAI, uint32 nowMs)
+{
+    return getMSTimeDiff(CombatRecord::StateOf(botAI).combatTickMs, nowMs);
+}
+
+// AttackersValue::IsPossibleTarget's clauses (1) to (3) for a creature (AttackersValue.cpp:214-244)
+bool Claimable(PlayerbotAI* botAI, Player* bot, Creature* creature)
+{
+    Player* const master = botAI->GetMaster();
+    bool const leaderHasThreat = bot->GetGroup() && master && creature->GetThreatMgr().GetThreat(master) != 0.0f;
+    if (leaderHasThreat || creature->isTappedBy(bot) || creature->IsInCombatWith(bot))
+        return true;
+
+    if (!creature->hasLootRecipient())
+    {
+        Unit* const victim = creature->GetVictim();
+        Player* const victimOwner = victim ? victim->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!victim || !victimOwner || victimOwner == bot || victimOwner == master ||
+            (bot->GetGroup() && bot->GetGroup() == victimOwner->GetGroup()))
+            return true;
+    }
+
+    return botAI->HasStrategy("attack tagged", BOT_STATE_NON_COMBAT);
+}
+
+// The attackers value's tests of a unit, each as AttackersValue.cpp makes it (the lines in UnitFacts), read without
+// calling the value: its PvP branch stops pets (:185-199)
+CombatRecordRules::UnitFacts FactsOf(PlayerbotAI* botAI, Player* bot, Unit* unit, bool onThreatList)
+{
+    CombatRecordRules::UnitFacts facts;
+    facts.onThreatList = onThreatList;
+    facts.validAttack = bot->IsValidAttackTarget(unit);
+    facts.inRange = bot->GetDistance2d(unit) < sPlayerbotAIConfig.SightDistance;
+    facts.realThreat = unit->IsInWorld() && unit->IsAlive() && !unit->IsPolymorphed() && !unit->IsFriendlyTo(bot);
+    facts.visible = unit->IsVisible() && unit->IsInWorld() && unit->GetMapId() == bot->GetMapId();
+    facts.dead = unit->isDead() || unit->HasSpiritOfRedemptionAura();
+    facts.nonAttackable = unit->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NON_ATTACKABLE_2);
+    facts.immunePc = unit->HasUnitFlag(UNIT_FLAG_IMMUNE_TO_PC);
+    facts.notSelectable = unit->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE);
+    facts.immuneAll =
+        unit->IsImmunedToDamage(SPELL_SCHOOL_MASK_NORMAL) && unit->IsImmunedToDamage(SPELL_SCHOOL_MASK_MAGIC);
+    facts.friendly = unit->IsFriendlyTo(bot);
+    facts.critter = unit->GetCreatureType() == CREATURE_TYPE_CRITTER && !unit->IsInCombat() &&
+                    !SoughtTarget::Engaging(botAI->rpgInfo, unit->GetGUID());
+    facts.seen = bot->CanSeeOrDetect(unit);
+    bool const duelOpponent = bot->duel && bot->duel->Opponent == unit;
+    facts.pvpProhibited = (unit->GetGUID().IsPlayer() || unit->GetGUID().IsPet()) && !duelOpponent &&
+                          (sPlayerbotAIConfig.IsPvpProhibited(unit->GetZoneId(), unit->GetAreaId()) ||
+                           sPlayerbotAIConfig.IsPvpProhibited(bot->GetZoneId(), bot->GetAreaId()));
+    facts.unflagged = unit->IsPlayer() && !unit->IsPvP() && !unit->IsFFAPvP() && !duelOpponent;
+    if (Creature* const creature = unit->ToCreature())
+    {
+        facts.creature = true;
+        facts.evading = creature->IsInEvadeMode();
+        facts.claimable = Claimable(botAI, bot, creature);
+    }
+    facts.inSight = bot->IsWithinLOSInMap(unit);
+    return facts;
+}
+
+CombatRecordRules::UnitVictim VictimOf(Player* bot, Unit* victim)
+{
+    using CombatRecordRules::UnitVictim;
+    if (!victim)
+        return UnitVictim::None;
+    if (victim == bot)
+        return UnitVictim::Bot;
+    return victim->GetCharmerOrOwnerGUID() == bot->GetGUID() ? UnitVictim::Pet : UnitVictim::Other;
+}
+
+// The cast wait row's target: none, the bot, its victim, another unit
+enum class CastAim : uint8
+{
+    None,
+    Bot,
+    Victim,
+    Other
+};
+
+CastAim AimOf(Player* bot, Unit* target)
+{
+    if (!target)
+        return CastAim::None;
+    if (target == bot)
+        return CastAim::Bot;
+    return target == bot->GetVictim() ? CastAim::Victim : CastAim::Other;
+}
+
 std::string_view TargetKind(Player* bot, Unit* target)
 {
     if (!target)
@@ -111,7 +215,7 @@ std::string_view TargetKind(Player* bot, Unit* target)
 
 namespace CombatTally
 {
-void OnEnter(Player* player)
+void OnEnter(Player* player, Unit* enemy)
 {
     if (!player)
         return;
@@ -139,7 +243,7 @@ void OnEnter(Player* player)
     {
         CombatRecord::OnEnter(botAI, now);
         if (opens)
-            CombatTrace::OffEngineOpen(botAI);
+            CombatTrace::OffEngineOpen(botAI, enemy);
     }
 }
 
@@ -302,7 +406,7 @@ void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uin
     }
 }
 
-void OffEngineOpen(PlayerbotAI* botAI)
+void OffEngineOpen(PlayerbotAI* botAI, Unit* enemy)
 {
     Player* const bot = botAI->GetBot();
     BotState const state = botAI->GetState();
@@ -311,7 +415,8 @@ void OffEngineOpen(PlayerbotAI* botAI)
 
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatOffengine, StateWord(state), OFFENGINE_OPEN,
                        CombatRefs(bot),
-                       {{"mounted", bot->IsMounted() ? 1.0f : 0.0f}, {"moving", bot->isMoving() ? 1.0f : 0.0f}});
+                       {{"mounted", bot->IsMounted() ? 1.0f : 0.0f}, {"moving", bot->isMoving() ? 1.0f : 0.0f}},
+                       enemy && !enemy->IsPlayer() ? enemy->GetEntry() : 0);
 }
 
 void OffEngineStill(PlayerbotAI* botAI)
@@ -328,6 +433,103 @@ void OffEngineStill(PlayerbotAI* botAI)
                        {{"attackers", static_cast<float>(attackers)},
                         {"mounted", bot->IsMounted() ? 1.0f : 0.0f},
                         {"moving", bot->isMoving() ? 1.0f : 0.0f}});
+}
+
+void OffEngineUnits(PlayerbotAI* botAI, uint32 nowMs)
+{
+    Player* const bot = botAI->GetBot();
+    BotState const state = botAI->GetState();
+    if (!WorldLog::Active() || (state == BOT_STATE_COMBAT && SinceCombatTick(botAI, nowMs) < ENGINE_STALL_MS))
+        return;
+
+    // The units first, then their tests (pointers of this call only): no test walks the maps they came from
+    struct Held
+    {
+        Unit* unit = nullptr;
+        bool pvp = false;
+        bool suppressed = false;
+    };
+    std::array<Held, UNITS_PER_SAMPLE> held{};
+    std::size_t count = 0;
+    CombatManager const& combat = bot->GetCombatManager();
+    for (auto const& [guid, ref] : combat.GetPvECombatRefs())
+        if (count < held.size())
+            held[count++] = {ref->GetOther(bot), false, ref->IsSuppressedFor(bot)};
+    for (auto const& [guid, ref] : combat.GetPvPCombatRefs())
+        if (count < held.size())
+            held[count++] = {ref->GetOther(bot), true, ref->IsSuppressedFor(bot)};
+
+    auto const& threatened = bot->GetThreatMgr().GetThreatenedByMeList();
+    auto const onList = [&threatened](Unit const* unit)
+    {
+        return std::any_of(threatened.begin(), threatened.end(),
+                           [unit](auto const& entry) { return entry.second && entry.second->GetOwner() == unit; });
+    };
+    for (auto const& [guid, ref] : threatened)
+    {
+        Unit* const owner = ref ? ref->GetOwner() : nullptr;
+        if (!owner || count == held.size() ||
+            std::any_of(held.begin(), held.begin() + count, [owner](Held const& h) { return h.unit == owner; }))
+            continue;
+        held[count++] = {owner, false, false};
+    }
+
+    using namespace CombatRecordRules;
+    Unit* const botVictim = bot->GetVictim();
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        Unit* const unit = held[i].unit;
+        if (!unit || !MarkDue(botAI, std::hash<uint64>{}(unit->GetGUID().GetRawValue()), SALT_UNIT, nowMs))
+            continue;
+
+        UnitFacts const facts = FactsOf(botAI, bot, unit, onList(unit));
+        uint32 const mask =
+            (unit->IsPlayer() ? UNIT_FACT_PLAYER : 0) | (held[i].pvp ? UNIT_FACT_PVP_REF : 0) |
+            (facts.onThreatList ? UNIT_FACT_THREAT_LIST : 0) | (facts.inSight ? UNIT_FACT_IN_SIGHT : 0) |
+            (facts.evading ? UNIT_FACT_EVADING : 0) | (facts.immunePc ? UNIT_FACT_IMMUNE_PC : 0) |
+            (facts.notSelectable ? UNIT_FACT_NOT_SELECTABLE : 0) |
+            (facts.nonAttackable ? UNIT_FACT_NON_ATTACKABLE : 0) | (facts.seen ? UNIT_FACT_SEEN : 0) |
+            (held[i].suppressed ? UNIT_FACT_SUPPRESSED : 0) | (unit->IsInCombat() ? UNIT_FACT_IN_COMBAT : 0) |
+            (unit == botVictim ? UNIT_FACT_BOT_VICTIM : 0);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatOffengine, UnitDropWord(FirstDrop(facts)),
+                           OFFENGINE_UNIT, bot->GetDistance2d(unit),
+                           {{"victim", static_cast<float>(VictimOf(bot, unit->GetVictim()))},
+                            {"facts", static_cast<float>(mask)},
+                            {"state", static_cast<float>(state)}},
+                           unit->IsPlayer() ? 0 : unit->GetEntry());
+    }
+}
+
+void OffEngineReturn(PlayerbotAI* botAI, std::string_view word)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot || !botAI->combatRecord || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active())
+        return;
+
+    uint32 const nowMs = getMSTime();
+    if (!MarkDue(botAI, std::hash<std::string_view>{}(word), SALT_RETURN, nowMs))
+        return;
+
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatOffengine, word, OFFENGINE_RETURN,
+                       static_cast<float>(botAI->CheckDelayMs()),
+                       {{"state", static_cast<float>(botAI->GetState())},
+                        {"refs", CombatRefs(bot)},
+                        {"idle_ms", static_cast<float>(SinceCombatTick(botAI, nowMs))}});
+}
+
+void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spellId, Unit* target, uint32 ownLeftMs)
+{
+    Player* const bot = botAI->GetBot();
+    if (!bot || !botAI->combatRecord || !TestConstraints::CombatTraced(botAI->testConstraints) || !WorldLog::Active() ||
+        !MarkDue(botAI, spellId, SALT_CAST, getMSTime()))
+        return;
+
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatOffengine, branch, OFFENGINE_CAST_WAIT,
+                       static_cast<float>(ownLeftMs),
+                       {{"state", static_cast<float>(botAI->GetState())},
+                        {"refs", CombatRefs(bot)},
+                        {"target", static_cast<float>(AimOf(bot, target))}},
+                       spellId);
 }
 
 void OffEngineRan(PlayerbotAI* botAI, Action* action, float relevance)

@@ -546,15 +546,22 @@ void Sample(Player* bot, State& state, CombatTally::Share share)
     WorldLogFormat::Alternatives self;
     self.Add({CombatKinds::PowerWord(power), static_cast<float>(CombatRecord::PowerOf(bot))});
     self.Add({"taken", static_cast<float>(since)});
+    // extra: the runes' mask (death knight) or the combo points (rogue, druid), plus MOUNTED_BIT while the bot is
+    // mounted (CF9e, for CF9d's T3); a class with neither writes it only when mounted
+    std::uint32_t extra = bot->IsMounted() ? CombatKinds::MOUNTED_BIT : 0;
+    bool const classExtra =
+        bot->getClass() == CLASS_DEATH_KNIGHT || bot->getClass() == CLASS_ROGUE || bot->getClass() == CLASS_DRUID;
     if (bot->getClass() == CLASS_DEATH_KNIGHT)
     {
         std::array<uint32, MAX_RUNES> cooldowns{};
         for (uint8 i = 0; i < MAX_RUNES; ++i)
             cooldowns[i] = bot->GetRuneCooldown(i);
-        self.Add({"extra", static_cast<float>(CombatKinds::RuneMask(cooldowns))});
+        extra += CombatKinds::RuneMask(cooldowns);
     }
-    else if (bot->getClass() == CLASS_ROGUE || bot->getClass() == CLASS_DRUID)
-        self.Add({"extra", static_cast<float>(bot->GetComboPoints())});
+    else if (classExtra)
+        extra += bot->GetComboPoints();
+    if (classExtra || extra)
+        self.Add({"extra", static_cast<float>(extra)});
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_SAMPLE_SELF,
                        CombatKinds::SHARE_WORDS[static_cast<std::size_t>(share)], bot->GetHealthPct(), self,
                        KeyOf(target));
@@ -724,7 +731,12 @@ std::uint32_t PowerOf(Unit const* unit)
     return CombatKinds::Points(power, unit->GetPower(power));
 }
 
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share) { StateOf(botAI).lastShare = share; }
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share)
+{
+    State& state = StateOf(botAI);
+    state.lastShare = share;
+    state.combatTickMs = getMSTime();
+}
 
 void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
 {
@@ -734,12 +746,14 @@ void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
     PerfMonitorScope scope(RecordPerf());
     Sample(botAI->GetBot(), state, state.lastShare);
     CombatTrace::OffEngineStill(botAI);
+    CombatTrace::OffEngineUnits(botAI, nowMs);
 }
 
 void OnEnter(PlayerbotAI* botAI, uint32 nowMs)
 {
     State& state = StateOf(botAI);
     state.sample.Start(nowMs);
+    state.combatTickMs = nowMs;
     {
         std::lock_guard<std::mutex> guard(state.lock);
         state.takenAtSample = state.dealt.totals.taken;
