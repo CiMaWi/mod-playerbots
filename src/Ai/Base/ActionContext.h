@@ -38,6 +38,7 @@
 #include "GenericSpellActions.h"
 #include "GiveItemAction.h"
 #include "GreetAction.h"
+#include "GroupProvisions.h"
 #include "GuildAcceptAction.h"
 #include "GuildCreateActions.h"
 #include "GuildManagementActions.h"
@@ -131,6 +132,7 @@ public:
         creators["healing potion"] = &ActionContext::healing_potion;
         creators["mana potion"] = &ActionContext::mana_potion;
         creators["eat"] = &ActionContext::eat;
+        creators["buy provisions"] = &ActionContext::buy_provisions;
         creators["use buff items"] = &ActionContext::use_buff_items;
         creators["drink"] = &ActionContext::drink;
         creators["recover"] = &ActionContext::recover;
@@ -412,6 +414,7 @@ private:
     static Action* tank_assist(PlayerbotAI* botAI) { return new TankAssistAction(botAI); }
     static Action* drink(PlayerbotAI* botAI) { return new DrinkAction(botAI); }
     static Action* eat(PlayerbotAI* botAI) { return new EatAction(botAI); }
+    static Action* buy_provisions(PlayerbotAI* botAI) { return new BuyProvisionsAction(botAI); }
     static Action* recover(PlayerbotAI* botAI) { return new RecoverAction(botAI); }
     static Action* way_danger(PlayerbotAI* botAI) { return new WayDangerAction(botAI); }
     static Action* leave_danger(PlayerbotAI* botAI) { return new LeaveDangerAction(botAI); }

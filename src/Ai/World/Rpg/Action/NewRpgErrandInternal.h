@@ -145,6 +145,10 @@ enum class StableStep : uint8
 
 StableStep StableAtMaster(PlayerbotAI* botAI, Creature* master, NewRpgInfo::ErrandStop& stop, uint32& stored);
 
+// Lots of one vendor row through the core's purchase, judged by the item count; returns the lots bought
+// (NewRpgVendor.cpp; also the group's provisions, NQ27)
+uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 lots);
+
 // The shopping list at the errand's vendor, called by the errand visit (NewRpgVendor.cpp defines it)
 void ShopAtVendor(PlayerbotAI* botAI, Creature* vendor, bool repaired, uint32 mountRank);
 }  // namespace NewRpgInternal

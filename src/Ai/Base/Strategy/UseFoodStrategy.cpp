@@ -20,6 +20,8 @@ void UseFoodStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     // AW38b: a risen bot judges once whether it leaves (INTERFACE.md §3.6), before the way, the recovery and the
     // sickness rule (`new rpg status update` 11.0): a sick bot's trip goal is recorded before that rule ends the trip
     triggers.push_back(new TriggerNode("leaving", {NextAction("leave danger", 15.0f)}));
+    // NQ27: a grouped bot fills up its food and water at a vendor where the group stands, after a meal it needs
+    triggers.push_back(new TriggerNode("provision vendor", {NextAction("buy provisions", 4.0f)}));
     // Decided when the strategies are built; a master joining or leaving rebuilds them (ResetStrategies)
     if (Upkeep::FoodCheat(botAI))
     {

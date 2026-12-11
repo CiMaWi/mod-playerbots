@@ -7,9 +7,11 @@
 #include "FoodActions.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GroupProvisions.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
 #include "Upkeep.h"
+#include "WorldLog.h"
 #include <algorithm>
 
 namespace
@@ -91,6 +93,22 @@ bool IsDisallowedFoodState(PlayerbotAI* botAI, Player* bot)
 
     return bot->getClass() == CLASS_PRIEST && bot->GetShapeshiftForm() == FORM_SPIRITOFREDEMPTION;
 }
+// Without a refused attempt for this long, the next one is another rest
+constexpr uint32 NO_MEAL_REST_GAP_MS = 30 * IN_MILLISECONDS;
+
+// A grouped bot that should eat or drink and has nothing to (NQ27, NQ.8): one row a rest. A sitting bot may be
+// finishing its last piece
+void NoteNoMeal(Player* bot, uint32& lastMs, char const* reason, float percent)
+{
+    if (!Provisions::Grouped(bot) || bot->IsSitState())
+        return;
+
+    uint32 const now = getMSTime();
+    bool const newRest = !lastMs || getMSTimeDiff(lastMs, now) > NO_MEAL_REST_GAP_MS;
+    lastMs = now;
+    if (newRest)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest", reason, percent);
+}
 } // end anonymous namespace
 
 bool DrinkAction::Execute(Event event)
@@ -126,7 +144,13 @@ bool DrinkAction::isPossible()
         return false;
     }
 
-    return Upkeep::FoodCheat(botAI) || UseItemAction::isPossible();
+    if (Upkeep::FoodCheat(botAI) || UseItemAction::isPossible())
+        return true;
+
+    if (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.MediumMana)
+        NoteNoMeal(bot, _noMealMs, "no_water", bot->GetPowerPct(POWER_MANA));
+
+    return false;
 }
 
 bool EatAction::Execute(Event event)
@@ -159,5 +183,11 @@ bool EatAction::isPossible()
         return false;
     }
 
-    return Upkeep::FoodCheat(botAI) || UseItemAction::isPossible();
+    if (Upkeep::FoodCheat(botAI) || UseItemAction::isPossible())
+        return true;
+
+    if (bot->GetHealthPct() < sPlayerbotAIConfig.LowHealth)
+        NoteNoMeal(bot, _noMealMs, "no_food", bot->GetHealthPct());
+
+    return false;
 }

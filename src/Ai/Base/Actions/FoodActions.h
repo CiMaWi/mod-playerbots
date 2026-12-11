@@ -26,6 +26,9 @@ protected:
         : UseItemAction(botAI, name, false, "drink", ItemUse::Caller::Upkeep)
     {
     }
+
+private:
+    uint32 _noMealMs{0};  // the last refusal for want of a drink (NQ27's rest row)
 };
 
 class EatAction : public UseItemAction
@@ -37,6 +40,9 @@ public:
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override;
+
+private:
+    uint32 _noMealMs{0};  // the last refusal for want of food (NQ27's rest row)
 };
 
 #endif

@@ -505,6 +505,95 @@ inline std::uint32_t StockTarget(Snapshot const& snapshot, NeedRates const& rate
     return StockUnits(use, TraitUnit(snapshot, TraitRules::Trait::Thrift), StockCap(kind));
 }
 
+// Food and water in a group (NQ27, NQ.8): a group rests far more often than a bot alone, so a grouped bot wants the cap
+// of each kind its class uses: food for all but the mage, water for the mana classes but the mage (it conjures both)
+inline bool ProvidesFor(std::uint8_t cls, UpkeepStock kind)
+{
+    return cls != CLASS_MAGE && (kind == UpkeepStock::Food || (kind == UpkeepStock::Water && UsesWater(cls)));
+}
+
+// The grouped amount: the cap of a kind the bot provides for, else none
+inline std::uint32_t ProvisionAmount(UpkeepStock kind, std::uint8_t cls)
+{
+    return ProvidesFor(cls, kind) ? StockCap(kind) : 0;
+}
+
+// Below half of the grouped amount: the bot fills up at a vendor the group is at
+inline bool ProvisionShort(UpkeepStock kind, std::uint8_t cls, std::uint32_t held)
+{
+    return static_cast<std::uint64_t>(held) * 2 < ProvisionAmount(kind, cls);
+}
+
+// Half of the grouped amount of food and of water or more (for the gathering of a dungeon party)
+inline bool ProvisionedOf(std::uint8_t cls, std::uint32_t food, std::uint32_t water)
+{
+    return !ProvisionShort(UpkeepStock::Food, cls, food) && !ProvisionShort(UpkeepStock::Water, cls, water);
+}
+
+struct ProvisionBot
+{
+    std::uint8_t cls{0};
+    std::uint8_t race{0};
+    std::uint8_t level{1};
+    bool grouped{false};  // a group with another member
+    bool inCombat{false};
+    std::uint64_t money{0};
+    std::uint32_t food{0};  // level-usable food and water in the bags
+    std::uint32_t water{0};
+};
+
+struct ProvisionLine
+{
+    UpkeepStock kind{UpkeepStock::Food};
+    VendorOffer const* offer{nullptr};  // none: the vendor sells no fitting item of the kind
+    std::uint32_t lots{0};              // 0 with an offer: the money pays no lot
+    std::uint32_t lotSize{1};
+    std::uint32_t units{0};  // wanted: up to the grouped amount
+    std::uint32_t target{0};
+    std::uint64_t copper{0};
+};
+
+// A grouped bot outside combat at a vendor (NQ27, NQ.15: the vendor is where the group stands; nothing else is bought
+// there): each kind it is short of, food first, at the vendor's best fitting offer (BestOffer's rule), whole lots
+// within the grouped amount, paid from its own money. offers: the vendor's offers of the kind
+inline std::vector<ProvisionLine> PlanProvisions(ProvisionBot const& bot, std::vector<VendorOffer> const& foodOffers,
+                                                 std::vector<VendorOffer> const& waterOffers)
+{
+    std::vector<ProvisionLine> lines;
+    if (!bot.grouped || bot.inCombat)
+        return lines;
+    Snapshot snapshot;
+    snapshot.cls = bot.cls;
+    snapshot.race = bot.race;
+    snapshot.level = bot.level;
+    std::uint64_t money = bot.money;
+    for (UpkeepStock const kind : {UpkeepStock::Food, UpkeepStock::Water})
+    {
+        std::uint32_t const held = kind == UpkeepStock::Food ? bot.food : bot.water;
+        if (!ProvisionShort(kind, bot.cls, held))
+            continue;
+        ProvisionLine line;
+        line.kind = kind;
+        line.target = ProvisionAmount(kind, bot.cls);
+        line.units = line.target - held;
+        for (VendorOffer const& offer : kind == UpkeepStock::Food ? foodOffers : waterOffers)
+            if (BetterOffer(offer, line.offer) && OfferUsable(offer, snapshot, kind))
+                line.offer = &offer;
+        if (line.offer)
+        {
+            line.lotSize = std::max<std::uint32_t>(line.offer->buyCount, 1);
+            std::uint64_t lots = line.units / line.lotSize;
+            if (line.offer->buyPrice)
+                lots = std::min<std::uint64_t>(lots, money / line.offer->buyPrice);
+            line.lots = static_cast<std::uint32_t>(std::min<std::uint64_t>(lots, 255));
+            line.copper = static_cast<std::uint64_t>(line.lots) * line.offer->buyPrice;
+            money -= line.copper;
+        }
+        lines.push_back(line);
+    }
+    return lines;
+}
+
 // The stock rule's verdict on a carried item (WU28), one rule for the shopping list and the sell: below the target the
 // bot buys more and keeps all; at it, the kind keeps its target and one lot less one (the list buys whole lots), the
 // better grade first, then the lower item id; the rest is surplus and sold

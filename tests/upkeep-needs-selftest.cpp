@@ -2533,6 +2533,116 @@ void SickTrip()
           "the tame and the stable's swap start a fight, a sale and a repair do not");
 }
 
+// NQ27: a grouped bot's food and water at a vendor where the group stands (alone or grouped, class, stock, money,
+// combat), and Provisioned's half
+std::vector<VendorOffer> OffersAt(UpkeepIndex const& index, UpkeepStock kind, std::uint32_t vendor)
+{
+    std::vector<VendorOffer> offers;
+    for (VendorOffer const& offer : index.Offers(kind))
+        if (offer.vendorEntry == vendor)
+            offers.push_back(offer);
+    return offers;
+}
+
+ProvisionLine const* LineOf(std::vector<ProvisionLine> const& lines, UpkeepStock kind)
+{
+    for (ProvisionLine const& line : lines)
+        if (line.kind == kind)
+            return &line;
+    return nullptr;
+}
+
+void GroupProvisions(UpkeepIndex const& index)
+{
+    std::cout << "Scenario: grouped bots at the inn's vendor (NQ27)\n";
+    std::vector<VendorOffer> const food = OffersAt(index, UpkeepStock::Food, VENDOR_INN);
+    std::vector<VendorOffer> const water = OffersAt(index, UpkeepStock::Water, VENDOR_INN);
+    auto const bot = [](std::uint8_t cls, std::uint8_t level, bool grouped, std::uint64_t money, std::uint32_t held,
+                        std::uint32_t drink)
+    {
+        ProvisionBot input;
+        input.cls = cls;
+        input.race = RACE_HUMAN;
+        input.level = level;
+        input.grouped = grouped;
+        input.money = money;
+        input.food = held;
+        input.water = drink;
+        return input;
+    };
+    auto const show = [](char const* what, std::vector<ProvisionLine> const& lines)
+    {
+        std::cout << "  " << what << ":";
+        for (ProvisionLine const& line : lines)
+            std::cout << " " << ShopWord(line.kind) << " item " << (line.offer ? line.offer->item : 0) << " lots "
+                      << line.lots << "x" << line.lotSize << " of " << line.units << " to " << line.target << " for "
+                      << line.copper;
+        std::cout << (lines.empty() ? " nothing\n" : "\n");
+    };
+
+    Check(ProvisionAmount(UpkeepStock::Food, CLASS_WARRIOR) == 40 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_PRIEST) == 40 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_WARRIOR) == 0 &&
+              ProvisionAmount(UpkeepStock::Food, CLASS_MAGE) == 0 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_MAGE) == 0,
+          "the grouped amount: 40 of each kind the class uses, none for a mage");
+
+    std::vector<ProvisionLine> const alone = PlanProvisions(bot(CLASS_WARRIOR, 20, false, 10 * GOLD, 0, 0), food, water);
+    show("warrior 20 alone, empty bags", alone);
+    Check(alone.empty(), "alone: nothing is bought at a vendor in passing");
+
+    ProvisionBot fighting = bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0);
+    fighting.inCombat = true;
+    Check(PlanProvisions(fighting, food, water).empty(), "in combat: nothing is bought");
+
+    std::vector<ProvisionLine> const warrior = PlanProvisions(bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0), food, water);
+    show("warrior 20 grouped, empty bags", warrior);
+    ProvisionLine const* warriorFood = LineOf(warrior, UpkeepStock::Food);
+    Check(warriorFood && warriorFood->offer && warriorFood->offer->item == ITEM_GOOD_BREAD && warriorFood->lots == 40 &&
+              warriorFood->copper == 40 * 200 && !LineOf(warrior, UpkeepStock::Water),
+          "grouped warrior: 40 of the best bread for its level, no water");
+
+    std::vector<ProvisionLine> const low = PlanProvisions(bot(CLASS_PRIEST, 10, true, 10 * GOLD, 0, 0), food, water);
+    show("priest 10 grouped, empty bags", low);
+    ProvisionLine const* lowFood = LineOf(low, UpkeepStock::Food);
+    ProvisionLine const* lowWater = LineOf(low, UpkeepStock::Water);
+    Check(lowFood && lowFood->offer && lowFood->offer->item == ITEM_BREAD && lowFood->lots == 40 && lowWater &&
+              lowWater->offer && lowWater->offer->item == ITEM_WATER && lowWater->lots == 40,
+          "grouped priest 10: 40 of the bread it can eat (not the level 15 one) and 40 water");
+
+    std::vector<ProvisionLine> const half = PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 20, 19), food, water);
+    show("priest 20 grouped, 20 food, 19 water", half);
+    ProvisionLine const* halfWater = LineOf(half, UpkeepStock::Water);
+    Check(!LineOf(half, UpkeepStock::Food) && halfWater && halfWater->units == 21 && halfWater->lots == 21,
+          "half or more is enough: no food; 19 water is short and is filled up to 40");
+
+    Check(PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 40, 40), food, water).empty(),
+          "a full stock buys nothing");
+    Check(PlanProvisions(bot(CLASS_MAGE, 20, true, 10 * GOLD, 0, 0), food, water).empty(),
+          "a grouped mage buys nothing: it conjures");
+
+    std::vector<ProvisionLine> const poor = PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
+    show("priest 20 grouped, empty bags, 60.50 silver", poor);
+    ProvisionLine const* poorFood = LineOf(poor, UpkeepStock::Food);
+    ProvisionLine const* poorWater = LineOf(poor, UpkeepStock::Water);
+    Check(poorFood && poorFood->lots == 30 && poorWater && poorWater->lots == 2 && poorWater->copper == 50,
+          "short money: food first as far as it pays, then water from the rest");
+    Check(PlanProvisions(bot(CLASS_PRIEST, 20, true, 10, 0, 0), food, water).size() == 2 &&
+              PlanProvisions(bot(CLASS_PRIEST, 20, true, 10, 0, 0), food, water).front().lots == 0,
+          "no money: the lines stand without a lot (the budget row)");
+
+    std::vector<ProvisionLine> const elsewhere =
+        PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 0, 0), OffersAt(index, UpkeepStock::Food, VENDOR_ARMS),
+                       OffersAt(index, UpkeepStock::Water, VENDOR_ARMS));
+    Check(elsewhere.size() == 2 && !elsewhere[0].offer && !elsewhere[1].offer,
+          "a vendor without food or water: no offer, nothing bought");
+
+    Check(ProvisionedOf(CLASS_PRIEST, 20, 20) && !ProvisionedOf(CLASS_PRIEST, 20, 19) &&
+              ProvisionedOf(CLASS_WARRIOR, 20, 0) && !ProvisionedOf(CLASS_WARRIOR, 19, 0) &&
+              ProvisionedOf(CLASS_MAGE, 0, 0),
+          "Provisioned: half of the grouped amount of each kind the class uses");
+}
+
 int main(int argc, char** argv)
 {
     std::uint64_t const seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 2811;
@@ -2548,6 +2658,7 @@ int main(int argc, char** argv)
     RepairDueRule();
     PartialRepair(index);
     AmmoAndWater(index);
+    GroupProvisions(index);
     PetDiet(index);
     Training(index);
     TrainingGold(index);
