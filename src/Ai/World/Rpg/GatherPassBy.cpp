@@ -20,6 +20,7 @@
 #include "MoveSpline.h"
 #include "NewRpgInfo.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"

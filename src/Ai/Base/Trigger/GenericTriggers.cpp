@@ -11,6 +11,7 @@
 #include "ArenaInterrupt.h"
 #include "Awareness.h"
 #include "BotTactics.h"
+#include "CombatTallyState.h"
 #include "Corpse.h"
 #include "CreatureAI.h"
 #include "DefensiveTacticStrategy.h"

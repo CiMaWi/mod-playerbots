@@ -51,6 +51,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RouteService.h"
+#include "RpgMemos.h"
 #include "SkillPathBridge.h"
 #include "StartingHistoryRules.h"
 #include "StringConvert.h"

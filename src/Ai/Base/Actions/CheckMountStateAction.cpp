@@ -5,6 +5,7 @@
  */
 
 #include "CheckMountStateAction.h"
+#include "BankMailState.h"
 #include "PlayerbotsDatabase.h"
 #include "AreaDefines.h"
 #include "Awareness.h"

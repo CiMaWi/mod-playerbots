@@ -31,6 +31,7 @@
 #include "Playerbots.h"
 #include "PursuitRules.h"
 #include "QuestGiveUp.h"
+#include "RpgMemos.h"
 #include "TestConstraintStates.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
