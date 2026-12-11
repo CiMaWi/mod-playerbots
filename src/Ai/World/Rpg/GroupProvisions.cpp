@@ -46,27 +46,6 @@ Planner::StockMask KindsOf(Player const* bot, ItemTemplate const* proto)
            (Planner::StockBit(Planner::UpkeepStock::Food) | Planner::StockBit(Planner::UpkeepStock::Water));
 }
 
-// The food and the water in the bags
-std::pair<uint32, uint32> Held(Player* bot)
-{
-    std::pair<uint32, uint32> held{0, 0};
-    auto const add = [bot, &held](Item const* item)
-    {
-        Planner::StockMask const kinds = item ? KindsOf(bot, item->GetTemplate()) : 0;
-        if (kinds & Planner::StockBit(Planner::UpkeepStock::Food))
-            held.first += item->GetCount();
-        else if (kinds & Planner::StockBit(Planner::UpkeepStock::Water))
-            held.second += item->GetCount();
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        add(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag const* bag = bot->GetBagByPos(bagSlot))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                add(bag->GetItemByPos(static_cast<uint8>(slot)));
-    return held;
-}
-
 // The vendors the bot can talk to from where it stands
 GuidVector VendorsInReach(PlayerbotAI* botAI)
 {
@@ -95,7 +74,7 @@ bool BuyAt(Player* bot, Creature* vendor, Planner::UpkeepIndex const& index)
     if (!rows || !rows->GetItemCount())
         return false;
 
-    std::pair<uint32, uint32> const held = Held(bot);
+    std::pair<uint32, uint32> const held = Provisions::Held(bot);
     UpkeepNeeds::ProvisionBot input;
     input.cls = bot->getClass();
     input.race = bot->getRace();
@@ -166,9 +145,29 @@ bool Provisions::Grouped(Player const* bot)
     return group && group->GetMembersCount() > 1;
 }
 
+std::pair<uint32, uint32> Provisions::Held(Player* bot)
+{
+    std::pair<uint32, uint32> held{0, 0};
+    auto const add = [bot, &held](Item const* item)
+    {
+        Planner::StockMask const kinds = item ? KindsOf(bot, item->GetTemplate()) : 0;
+        if (kinds & Planner::StockBit(Planner::UpkeepStock::Food))
+            held.first += item->GetCount();
+        else if (kinds & Planner::StockBit(Planner::UpkeepStock::Water))
+            held.second += item->GetCount();
+    };
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        add(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag const* bag = bot->GetBagByPos(bagSlot))
+            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                add(bag->GetItemByPos(static_cast<uint8>(slot)));
+    return held;
+}
+
 bool Provisions::Provisioned(Player* bot)
 {
-    std::pair<uint32, uint32> const held = Held(bot);
+    std::pair<uint32, uint32> const held = Provisions::Held(bot);
     return UpkeepNeeds::ProvisionedOf(bot->getClass(), held.first, held.second);
 }
 

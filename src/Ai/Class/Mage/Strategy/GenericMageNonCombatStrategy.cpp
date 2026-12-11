@@ -41,6 +41,9 @@ void GenericMageNonCombatStrategy::InitTriggers(std::vector<TriggerNode*>& trigg
     // A mage outside the food cheat makes its own food and water (PLAN 3.6); the triggers stay quiet under the cheat
     triggers.push_back(new TriggerNode("no drink", { NextAction("conjure water", 16.0f) }));
     triggers.push_back(new TriggerNode("no food", { NextAction("conjure food", 15.0f) }));
+    // It hands a bot member that is short a stack (needs and errands NQ28), before it conjures more
+    triggers.push_back(new TriggerNode("give water", { NextAction("give water", 18.0f) }));
+    triggers.push_back(new TriggerNode("give food", { NextAction("give food", 17.0f) }));
 }
 
 void MageCureStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

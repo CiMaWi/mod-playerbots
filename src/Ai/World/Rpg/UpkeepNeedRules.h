@@ -530,6 +530,53 @@ inline bool ProvisionedOf(std::uint8_t cls, std::uint32_t food, std::uint32_t wa
     return !ProvisionShort(UpkeepStock::Food, cls, food) && !ProvisionShort(UpkeepStock::Water, cls, water);
 }
 
+// A mage's hand-over (NQ28): it keeps a stack of each kind for itself, so it gives only while it holds two
+constexpr std::uint32_t HANDOUT_STACKS = 2;
+
+struct HandoutMember
+{
+    std::uint8_t cls{0};
+    std::uint32_t held{0};  // level-usable food or water of the kind in its bags
+    bool bot{false};        // a real player asks or trades
+    bool reach{false};      // alive, within spell range and standing
+    bool takes{false};      // can use the mage's item and has room for it
+    bool healer{false};
+};
+
+// Short of the kind (NQ27's half of the grouped amount) and a hand-over would reach it
+inline bool HandoutShort(UpkeepStock kind, HandoutMember const& member)
+{
+    return member.bot && member.reach && member.takes && ProvisionShort(kind, member.cls, member.held);
+}
+
+// Whom the mage serves next: a healer first (it drinks after most fights), else who holds the least, else the first;
+// members.size() when nobody is short
+inline std::size_t NextHandout(UpkeepStock kind, std::vector<HandoutMember> const& members)
+{
+    std::size_t next = members.size();
+    for (std::size_t at = 0; at < members.size(); ++at)
+    {
+        HandoutMember const& member = members[at];
+        if (!HandoutShort(kind, member))
+            continue;
+        if (next == members.size() || (member.healer && !members[next].healer) ||
+            (member.healer == members[next].healer && member.held < members[next].held))
+            next = at;
+    }
+    return next;
+}
+
+// Whether the mage conjures a kind: its own stock first (none under the food cheat), then, while a member near it is
+// short, until it holds a stack to give. No free bag slot: no conjuring
+inline bool ConjureWanted(std::uint32_t stacks, bool freeSlot, bool foodCheat, bool memberShort)
+{
+    if (!freeSlot)
+        return false;
+    if (!stacks && !foodCheat)
+        return true;
+    return memberShort && stacks < HANDOUT_STACKS;
+}
+
 struct ProvisionBot
 {
     std::uint8_t cls{0};

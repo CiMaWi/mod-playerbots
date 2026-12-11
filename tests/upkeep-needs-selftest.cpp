@@ -2643,6 +2643,56 @@ void GroupProvisions(UpkeepIndex const& index)
           "Provisioned: half of the grouped amount of each kind the class uses");
 }
 
+// A mage's hand-over (NQ28): who is short, who is served first, and when it conjures
+void MageHandout()
+{
+    auto const member = [](std::uint8_t cls, std::uint32_t held, bool healer = false)
+    {
+        UpkeepNeeds::HandoutMember out;
+        out.cls = cls;
+        out.held = held;
+        out.healer = healer;
+        out.bot = out.reach = out.takes = true;
+        return out;
+    };
+    std::uint32_t const half = UpkeepNeeds::ProvisionAmount(UpkeepStock::Water, CLASS_PRIEST) / 2;
+
+    Check(UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_PRIEST, half - 1)) &&
+              !UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_PRIEST, half)),
+          "short below half of the grouped amount, not at it");
+    Check(!UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_WARRIOR, 0)) &&
+              UpkeepNeeds::HandoutShort(UpkeepStock::Food, member(CLASS_WARRIOR, 0)) &&
+              !UpkeepNeeds::HandoutShort(UpkeepStock::Food, member(CLASS_MAGE, 0)),
+          "a warrior is short of food, never of water; a mage of neither");
+    UpkeepNeeds::HandoutMember person = member(CLASS_PRIEST, 0);
+    person.bot = false;
+    UpkeepNeeds::HandoutMember gone = member(CLASS_PRIEST, 0);
+    gone.reach = false;
+    UpkeepNeeds::HandoutMember young = member(CLASS_PRIEST, 0);
+    young.takes = false;
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Water, {person, gone, young}) == 3,
+          "a real player, a member far or walking and one who cannot use the item are passed over");
+
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 5), member(CLASS_ROGUE, 0)}) == 1,
+          "the one holding the least first");
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 0), member(CLASS_PRIEST, 10, true)}) == 1,
+          "a healer before one holding less");
+    Check(
+        UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_PRIEST, half, true), member(CLASS_WARRIOR, 0)}) == 1,
+        "a healer with enough is not served");
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 3), member(CLASS_ROGUE, 3)}) == 0,
+          "a tie goes to the first");
+
+    using UpkeepNeeds::ConjureWanted;
+    Check(ConjureWanted(0, true, false, false) && !ConjureWanted(1, true, false, false),
+          "alone a mage conjures only when it has none");
+    Check(ConjureWanted(1, true, false, true) && !ConjureWanted(2, true, false, true),
+          "for a short member it conjures until it holds a stack to give");
+    Check(!ConjureWanted(0, true, true, false) && ConjureWanted(0, true, true, true),
+          "under the food cheat only for others");
+    Check(!ConjureWanted(0, false, false, true), "full bags: nothing");
+}
+
 int main(int argc, char** argv)
 {
     std::uint64_t const seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 2811;
@@ -2699,6 +2749,8 @@ int main(int argc, char** argv)
     MarketNeeds();
     MarketKeptNeeds(index);
     DemandStockNeeds();
+
+    MageHandout();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

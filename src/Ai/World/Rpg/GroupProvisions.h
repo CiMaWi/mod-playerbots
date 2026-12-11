@@ -7,6 +7,8 @@
 #ifndef _PLAYERBOT_GROUPPROVISIONS_H
 #define _PLAYERBOT_GROUPPROVISIONS_H
 
+#include <utility>
+
 #include "Action.h"
 #include "ObjectGuid.h"
 #include "Trigger.h"
@@ -23,6 +25,8 @@ namespace Provisions
 bool Grouped(Player const* bot);
 // Half of the grouped amount of food and of water or more: for the gathering of a dungeon party; no caller yet
 bool Provisioned(Player* bot);
+// The level-usable food and water in the bags
+std::pair<uint32, uint32> Held(Player* bot);
 }  // namespace Provisions
 
 // A grouped bot outside combat within reach of a vendor it has not met in this visit; a vendor out of reach is

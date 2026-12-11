@@ -8,40 +8,40 @@
 #define PLAYERBOTS_GIVEITEMACTION_H
 
 #include "InventoryAction.h"
+#include "UpkeepNeedRules.h"
 
 class PlayerbotAI;
 
+// A mage hands a bot member a conjured stack (needs and errands NQ28): the fullest one it can use, never the mage's
+// last
 class GiveItemAction : public InventoryAction
 {
 public:
-    GiveItemAction(PlayerbotAI* botAI, std::string const name, std::string const item)
-        : InventoryAction(botAI, name), item(item)
+    GiveItemAction(PlayerbotAI* botAI, std::string const name, Planner::UpkeepStock kind)
+        : InventoryAction(botAI, name), kind(kind)
     {
     }
 
     bool Execute(Event event) override;
     bool isUseful() override;
-    Unit* GetTarget() override;
 
 protected:
-    std::string const item;
+    Planner::UpkeepStock const kind;
 };
 
 class GiveFoodAction : public GiveItemAction
 {
 public:
-    GiveFoodAction(PlayerbotAI* botAI) : GiveItemAction(botAI, "give food", "conjured food") {}
+    GiveFoodAction(PlayerbotAI* botAI) : GiveItemAction(botAI, "give food", Planner::UpkeepStock::Food) {}
 
-    bool isUseful() override;
     Unit* GetTarget() override;
 };
 
 class GiveWaterAction : public GiveItemAction
 {
 public:
-    GiveWaterAction(PlayerbotAI* botAI) : GiveItemAction(botAI, "give water", "conjured water") {}
+    GiveWaterAction(PlayerbotAI* botAI) : GiveItemAction(botAI, "give water", Planner::UpkeepStock::Water) {}
 
-    bool isUseful() override;
     Unit* GetTarget() override;
 };
 
