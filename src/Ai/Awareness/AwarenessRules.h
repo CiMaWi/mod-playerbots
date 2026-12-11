@@ -2165,6 +2165,381 @@ constexpr FlightEnd FlightStep(FlightFacts const& facts)
     return FlightEnd::On;
 }
 
+// The flight on the layer (AS11a; INTERFACE.md §19.2, AS.26, AS.27): its entries, the forecast of the chasers' reset,
+// the take and the ends. The flight above stays as it is until AS11c; AS11b calls these
+
+#ifdef AWARENESS_FLIGHT_MUTANTS
+// The selftest's wrong rules (PLAN AS11a), switched at run time; none of it exists outside the test's build
+enum class FlightMutant : std::uint8_t
+{
+    None,
+    SlowForEver,     // a slow on the bot counted for the whole forecast
+    TimerFromBlow,   // the timer restarted by the chaser's own blows (a chaser within its strike reach of the bot)
+    ReachAboveHome,  // the strike reach ranked above the home distance
+};
+inline FlightMutant flightMutant = FlightMutant::None;
+#endif
+
+// The core's CreatureLeashRadius (30): a creature farther than this from its home (planar, its own place) gives up
+// once its timer has run (Creature::CanCreatureAttack)
+constexpr float FLIGHT_LEASH_RADIUS_YARDS = 30.0f;
+// AS.26 (2): the bot keeps farther than this from each chaser's home
+constexpr float FLIGHT_HOME_YARDS = 35.0f;
+// Tuning value: the trail's entry is met within this many yards of its point, and the point before it is taken
+constexpr float FLIGHT_TRAIL_YARDS = 3.0f;
+// The ready tools a forecast counts (AS.28; AS12b fills the list)
+constexpr std::size_t FLIGHT_TOOLS_MAX = 8;
+// A length the bot never covers (no speed)
+constexpr std::uint32_t FLIGHT_NEVER_MS = 0xFFFFFFFFu;
+
+// The flight's rows of the layer's rank table, highest first; AS11b maps them into Steering::Rank below the layer's
+// default keep-out (AS.26 (1))
+enum class FlightRank : std::uint8_t
+{
+    Home,   // AS.26 (2): farther than FLIGHT_HOME_YARDS from each chaser's home; above the reach by AS.27's goal
+    Reach,  // AS.26 (3): farther than each chaser's strike reach or shooting range
+    Trail,  // AS.26 (4), AS.7: within FLIGHT_TRAIL_YARDS of the next point of the way the bot came
+    Count
+};
+
+enum class FlightAnchor : std::uint8_t
+{
+    Unit,
+    Point
+};
+
+enum class FlightKind : std::uint8_t
+{
+    FartherThan,
+    Within
+};
+
+// One entry of the flight: Steering::Entry's shape (SteeringRules.h), which AS11b converts it to
+struct FlightEntry
+{
+    FlightAnchor anchor = FlightAnchor::Point;
+    std::uint64_t unitId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    FlightKind kind = FlightKind::FartherThan;
+    float range = 0.0f;
+    FlightRank rank = FlightRank::Count;
+    std::uint32_t endsAtMs = 0;
+};
+
+struct FlightEntries
+{
+    std::array<FlightEntry, 2 * FIGHT_UNITS_MAX + 1> entries{};
+    std::uint8_t count = 0;
+};
+
+// A creature that fought the bot at the take, or joined since
+struct FlightChaser
+{
+    std::uint64_t guid = 0;
+    float x = 0.0f;  // its place
+    float y = 0.0f;
+    float homeX = 0.0f;  // where it gives up from: a patrol's reset point, else its home
+    float homeY = 0.0f;
+    float reachYards = 0.0f;  // its strike reach, or its shooting range for one that attacks from range
+    bool fightsBot = true;    // one that fights someone else gets no entry and counts in no forecast
+    std::uint32_t timerSeconds = LEASH_TIMER_SECONDS;  // LeashTimerSeconds of its template's minlevel, as the core
+    std::uint32_t lastStrikeMs = 0;  // the bot's last strike on it: the take, or a later tool that damaged it
+    double costPerSecond = 0.0;      // the share of the bot's health it costs per second while it chases
+};
+
+struct FlightChasers
+{
+    std::array<FlightChaser, FIGHT_UNITS_MAX> units{};
+    std::uint8_t count = 0;
+};
+
+enum class FlightToolKind : std::uint8_t
+{
+    Hold,    // a root or stun on a chaser: it costs nothing for its length
+    Speed,   // the bot's speed raised by `amount` (a share) for its length
+    Health,  // a shield or heal: `amount` of the bot's health as a share
+};
+
+// A ready tool, counted as used at once (AS.28)
+struct FlightTool
+{
+    FlightToolKind kind = FlightToolKind::Hold;
+    std::uint8_t chaser = 0;  // Hold: the chaser's index in FlightChasers
+    std::uint32_t ms = 0;     // Hold and Speed: its length from now
+    float amount = 0.0f;
+};
+
+struct FlightTools
+{
+    std::array<FlightTool, FLIGHT_TOOLS_MAX> tools{};
+    std::uint8_t count = 0;
+};
+
+// The bot as the forecast reads it
+struct FlightSelf
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    double health = 1.0;       // a share of its maximum
+    float speed = 0.0f;        // yd/s on foot, a slow on it not counted
+    float slowShare = 0.0f;    // the share of its speed a slow on it takes (1 for a root)
+    std::uint32_t slowMs = 0;  // and the slow's remaining length; no slow to come is assumed
+};
+
+// Per chaser the ms until it resets, and whether the bot lives through those resets
+struct FlightForecast
+{
+    std::array<std::uint32_t, FIGHT_UNITS_MAX> resetMs{};  // from now; 0 for a unit that does not fight the bot
+    std::uint32_t nextResetMs = 0;                         // the soonest among the chasers that fight the bot
+    std::uint32_t lastResetMs = 0;                         // and the latest
+    std::uint8_t chasing = 0;                              // the chasers that fight the bot
+    double lost = 0.0;       // the health share the chasers cost, each until its own reset
+    double healthEnd = 0.0;  // the bot's health and its tools' less `lost`
+    bool lives = false;      // healthEnd above 0
+};
+
+// The bot's speed at `atMs` from now: less a slow's share while it lasts, raised by the strongest speed tool running
+inline double FlightPaceAt(FlightSelf const& self, FlightTools const& tools, double atMs)
+{
+    double pace = std::max(0.0f, self.speed);
+    bool slowed = atMs < self.slowMs;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::SlowForEver)
+        slowed = self.slowMs > 0;
+#endif
+    if (slowed)
+        pace *= 1.0 - std::clamp(static_cast<double>(self.slowShare), 0.0, 1.0);
+    double boost = 0.0;
+    for (std::size_t i = 0; i < std::min<std::size_t>(tools.count, FLIGHT_TOOLS_MAX); ++i)
+        if (tools.tools[i].kind == FlightToolKind::Speed && atMs < tools.tools[i].ms)
+            boost = std::max(boost, static_cast<double>(tools.tools[i].amount));
+    return pace * (1.0 + boost);
+}
+
+// The ms the bot needs to cover `yards` at its pace (FlightPaceAt), which changes only where the slow or a speed tool
+// ends; FLIGHT_NEVER_MS when it cannot
+inline std::uint32_t FlightCoverMs(double yards, FlightSelf const& self, FlightTools const& tools)
+{
+    if (yards <= 0.0)
+        return 0;
+    std::array<double, FLIGHT_TOOLS_MAX + 2> ends{};
+    std::size_t count = 0;
+    ends[count++] = self.slowMs;
+    for (std::size_t i = 0; i < std::min<std::size_t>(tools.count, FLIGHT_TOOLS_MAX); ++i)
+        if (tools.tools[i].kind == FlightToolKind::Speed)
+            ends[count++] = tools.tools[i].ms;
+    std::sort(ends.begin(), ends.begin() + count);
+    ends[count++] = static_cast<double>(FLIGHT_NEVER_MS);
+    double covered = 0.0;
+    double atMs = 0.0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (ends[i] <= atMs)
+            continue;
+        double const pace = FlightPaceAt(self, tools, atMs);
+        if (pace > 0.0)
+        {
+            double const reachedMs = atMs + (yards - covered) / pace * 1000.0;
+            if (reachedMs <= ends[i])
+                return static_cast<std::uint32_t>(std::min(std::ceil(reachedMs), static_cast<double>(FLIGHT_NEVER_MS)));
+            covered += pace * (ends[i] - atMs) / 1000.0;
+        }
+        atMs = ends[i];
+    }
+    return FLIGHT_NEVER_MS;
+}
+
+// AS.27: the ms until a chaser resets, the later of (a) the bot has led it FLIGHT_LEASH_RADIUS_YARDS from its home at
+// the bot's pace (it follows the bot straight away from its home) and (b) its timer, counted from the bot's last strike
+// on it. The core restarts the timer only when the creature is struck or attacked (Unit.cpp DealDamage, Unit::Attack,
+// AtTargetAttacked), never by its own blows
+inline std::uint32_t FlightResetMs(FlightChaser const& chaser, FlightSelf const& self, FlightTools const& tools,
+                                   std::uint32_t nowMs)
+{
+    double const home = PlanarDistance(chaser.x, chaser.y, chaser.homeX, chaser.homeY);
+    std::uint32_t const lead = FlightCoverMs(FLIGHT_LEASH_RADIUS_YARDS - home, self, tools);
+    std::int64_t from = chaser.lastStrikeMs;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::TimerFromBlow &&
+        PlanarDistance(chaser.x, chaser.y, self.x, self.y) <= chaser.reachYards)
+        from = nowMs;
+#endif
+    std::int64_t const timer = std::clamp<std::int64_t>(
+        from + static_cast<std::int64_t>(chaser.timerSeconds) * 1000 - static_cast<std::int64_t>(nowMs), 0,
+        FLIGHT_NEVER_MS);
+    return std::max(lead, static_cast<std::uint32_t>(timer));
+}
+
+// The forecast (AS.27): each chaser that fights the bot costs its share per second until its own reset, less the time
+// a hold keeps it out; the bot's health and its health tools against that sum
+inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf const& self, FlightTools const& tools,
+                                     std::uint32_t nowMs)
+{
+    FlightForecast forecast;
+    double health = std::max(0.0, self.health);
+    std::size_t const toolCount = std::min<std::size_t>(tools.count, FLIGHT_TOOLS_MAX);
+    for (std::size_t t = 0; t < toolCount; ++t)
+        if (tools.tools[t].kind == FlightToolKind::Health)
+            health += std::max(0.0f, tools.tools[t].amount);
+    std::size_t const count = std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        if (!chaser.fightsBot)
+            continue;
+        std::uint32_t const reset = FlightResetMs(chaser, self, tools, nowMs);
+        std::uint32_t held = 0;
+        for (std::size_t t = 0; t < toolCount; ++t)
+            if (tools.tools[t].kind == FlightToolKind::Hold && tools.tools[t].chaser == i)
+                held = std::max(held, tools.tools[t].ms);
+        forecast.resetMs[i] = reset;
+        forecast.nextResetMs = forecast.chasing ? std::min(forecast.nextResetMs, reset) : reset;
+        forecast.lastResetMs = std::max(forecast.lastResetMs, reset);
+        ++forecast.chasing;
+        forecast.lost += std::max(0.0, chaser.costPerSecond) * (reset - std::min(reset, held)) / 1000.0;
+    }
+    forecast.healthEnd = health - forecast.lost;
+    forecast.lives = forecast.healthEnd > 0.0;
+    return forecast;
+}
+
+// The cost per second by the leave judgement's estimate: JudgeFight's flight cost C over its T, for one chaser. AS11a's
+// replay of AS2's chases took it over the loss seen in the flight (scratchpad/awareness-2/AS11a-record.md)
+inline double FlightCostEstimate(std::uint8_t playerClass, Rank rank, int levelDiff)
+{
+    double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(rank), STRENGTH.rank.size() - 1)];
+    return FlightRate(playerClass) / 1000.0 * StrengthByShare(base, levelDiff, 1.0) / 1000.0;
+}
+
+// The take (AS.27): the judgement's leave (JudgeFight) with the forecast in place of the fixed flight price per
+// class: rule (a), the units would not be taken, and (b), the flight keeps more health than staying; (b) holds only
+// when the forecast says the bot lives through the resets
+inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecast)
+{
+    if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || Takes(judged.ours, judged.theirs))
+        return false;
+    return forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, judged.stayEnd);
+}
+
+// The trail's point `step` places back from its newest
+inline TrailPoint const& TrailBack(Trail const& trail, std::uint8_t step)
+{
+    return trail.points[(trail.next + 2 * TRAIL_POINTS - 1 - step % TRAIL_POINTS) % TRAIL_POINTS];
+}
+
+// The step of the way the bot came after it stands at (x, y): back past every point within FLIGHT_TRAIL_YARDS of it.
+// `taken` is the trail as kept at the take, so the flight's own way adds no point to it
+inline std::uint8_t FlightTrailStep(Trail const& taken, std::uint8_t step, float x, float y)
+{
+    while (step < taken.count &&
+           PlanarDistance(TrailBack(taken, step).x, TrailBack(taken, step).y, x, y) <= FLIGHT_TRAIL_YARDS)
+        ++step;
+    return step;
+}
+
+// AS.26's entries, in rank order: farther than FLIGHT_HOME_YARDS from the home of each chaser that fights the bot,
+// farther than each one's strike reach, then within FLIGHT_TRAIL_YARDS of the trail's point `step` when there is one
+// kept on `mapId` at most TRAIL_AGE_MS before the take. A creature that fights someone else gets none
+inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Trail const& taken, std::uint8_t step,
+                            std::uint32_t mapId, std::uint32_t takeMs, std::uint32_t endsAtMs)
+{
+    FlightRank homeRank = FlightRank::Home;
+    FlightRank reachRank = FlightRank::Reach;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::ReachAboveHome)
+        std::swap(homeRank, reachRank);
+#endif
+    out.count = 0;
+    std::size_t const count = std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        if (chaser.fightsBot)
+            out.entries[out.count++] =
+                FlightEntry{FlightAnchor::Point, 0,        chaser.homeX, chaser.homeY, FlightKind::FartherThan,
+                            FLIGHT_HOME_YARDS,   homeRank, endsAtMs};
+    }
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FlightChaser const& chaser = chasers.units[i];
+        if (chaser.fightsBot)
+            out.entries[out.count++] = FlightEntry{FlightAnchor::Unit,      chaser.guid,       0.0f,      0.0f,
+                                                   FlightKind::FartherThan, chaser.reachYards, reachRank, endsAtMs};
+    }
+    if (step >= taken.count || taken.mapId != mapId)
+        return;
+    TrailPoint const& point = TrailBack(taken, step);
+    if (takeMs - point.ms > TRAIL_AGE_MS)
+        return;
+    out.entries[out.count++] = FlightEntry{
+        FlightAnchor::Point, 0, point.x, point.y, FlightKind::Within, FLIGHT_TRAIL_YARDS, FlightRank::Trail, endsAtMs};
+}
+
+// How a flight on the layer ends; On while it goes on (FlightEnd above is the old flight's)
+enum class FlightOutcome : std::uint8_t
+{
+    On,
+    Reset,  // no creature fights the bot any more
+    Died,
+    Caught,  // the forecast says the bot does not live through the resets: it turns and the fight is judged again
+    Bound,   // FLIGHT_BOUND_TIMERS leash timers passed since the take
+    Count
+};
+
+constexpr char const* Word(FlightOutcome outcome)
+{
+    switch (outcome)
+    {
+        case FlightOutcome::On:
+            return "on";
+        case FlightOutcome::Reset:
+            return "reset";
+        case FlightOutcome::Died:
+            return "died";
+        case FlightOutcome::Caught:
+            return "caught";
+        case FlightOutcome::Bound:
+            return "bound";
+        default:
+            return "?";
+    }
+}
+
+// The flight as its next step reads it, the chasers read again
+struct FlightNow
+{
+    bool dead = false;
+    std::uint8_t fighting = 0;  // creatures that fight the bot now; a joiner is a chaser under the same bound
+    bool lives = false;         // the forecast's
+    std::uint32_t takeMs = 0;
+    std::uint32_t boundMs = 0;  // FlightBoundOf at the take
+    std::uint32_t nowMs = 0;
+};
+
+// The bound of a flight taken from these chasers: FLIGHT_BOUND_TIMERS of the longest timer among them
+inline std::uint32_t FlightBoundOf(FlightChasers const& chasers)
+{
+    std::uint32_t timer = 0;
+    for (std::size_t i = 0; i < std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX); ++i)
+        if (chasers.units[i].fightsBot)
+            timer = std::max(timer, chasers.units[i].timerSeconds);
+    return FlightBoundMs(timer);
+}
+
+constexpr FlightOutcome FlightNext(FlightNow const& now)
+{
+    if (now.dead)
+        return FlightOutcome::Died;
+    if (now.fighting == 0)
+        return FlightOutcome::Reset;
+    if (!now.lives)
+        return FlightOutcome::Caught;
+    if (now.nowMs - now.takeMs >= now.boundMs)
+        return FlightOutcome::Bound;
+    return FlightOutcome::On;
+}
+
 // What the moments of active fleeing read (§3.10 part 5)
 struct FleeFacts
 {

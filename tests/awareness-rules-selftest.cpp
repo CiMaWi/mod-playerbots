@@ -33,6 +33,8 @@
 #include <tuple>
 #include <vector>
 
+// The flight's wrong rules (PLAN AS11a), switched on by TestAs11aMutants
+#define AWARENESS_FLIGHT_MUTANTS
 #include "AwarenessRules.h"
 #include "DangerFold.h"
 #include "DangerRules.h"
@@ -11090,6 +11092,600 @@ void TestWadeAndEnd()
     Check(!EndRowDue(on, none, order, false), "end: an order that wrote no wait row writes no end");
 }
 
+// AS11a: the flight on the layer (INTERFACE.md §19.2): its entries, the forecast of the chasers' reset, the take and
+// the ends. The three wrong rules of PLAN AS11a are switched on in TestAs11aMutants; each must fail its case
+FlightChaser FlightChaserAt(std::uint64_t guid, float x, float y, std::uint32_t timerSeconds,
+                            std::uint32_t lastStrikeMs, double costPerSecond, float reach = 5.0f)
+{
+    FlightChaser chaser;
+    chaser.guid = guid;
+    chaser.x = x;
+    chaser.y = y;
+    chaser.reachYards = reach;
+    chaser.timerSeconds = timerSeconds;
+    chaser.lastStrikeMs = lastStrikeMs;
+    chaser.costPerSecond = costPerSecond;
+    return chaser;  // its home at 0, 0
+}
+
+FlightSelf FlightSelfOf(double health, float speed = 7.0f, float slowShare = 0.0f, std::uint32_t slowMs = 0)
+{
+    FlightSelf self;
+    self.health = health;
+    self.speed = speed;
+    self.slowShare = slowShare;
+    self.slowMs = slowMs;
+    return self;
+}
+
+FlightChasers FlightChasersOf(std::initializer_list<FlightChaser> list)
+{
+    FlightChasers chasers;
+    for (FlightChaser const& chaser : list)
+        chasers.units[chasers.count++] = chaser;
+    return chasers;
+}
+
+constexpr char const* FLIGHT_SLOW_CASE =
+    "flight: a slow counts for its remaining seconds only (50 % for 4 s, the lead of 30 yd at 7 yd/s: 6.29 s, not "
+    "8.57)";
+constexpr char const* FLIGHT_TIMER_CASE =
+    "flight: the timer counts from the bot's last strike, not the chaser's blows (struck 5 s ago, in reach: 6 s)";
+constexpr char const* FLIGHT_RANK_CASE =
+    "flight: every home-distance entry ranks above every strike-reach entry, both above the trail (AS.26, AS.27)";
+
+bool FlightSlowCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.0)});
+    return ForecastFlight(chasers, FlightSelfOf(1.0, 7.0f, 0.5f, 4000), FlightTools{}, 0).resetMs[0] == 6286;
+}
+
+bool FlightTimerCase()
+{
+    FlightChasers const chasers = FlightChasersOf({FlightChaserAt(1, 32.0f, 0.0f, 11, 5000, 0.0)});
+    FlightSelf self = FlightSelfOf(1.0);
+    self.x = 31.0f;
+    return ForecastFlight(chasers, self, FlightTools{}, 10000).resetMs[0] == 6000;
+}
+
+// The entries' ranks against their shapes: a home distance is a point farther than FLIGHT_HOME_YARDS, a strike reach
+// a unit, the trail a point within
+bool FlightRanksHold(FlightEntries const& out)
+{
+    int homeLowest = -1;
+    int reachHighest = static_cast<int>(FlightRank::Count);
+    int reachLowest = -1;
+    int trailHighest = static_cast<int>(FlightRank::Count);
+    for (std::size_t i = 0; i < out.count; ++i)
+    {
+        FlightEntry const& entry = out.entries[i];
+        int const rank = static_cast<int>(entry.rank);
+        if (rank >= static_cast<int>(FlightRank::Count) || (i && entry.rank < out.entries[i - 1].rank))
+            return false;
+        if (entry.anchor == FlightAnchor::Unit)
+        {
+            reachHighest = std::min(reachHighest, rank);
+            reachLowest = std::max(reachLowest, rank);
+        }
+        else if (entry.kind == FlightKind::FartherThan)
+            homeLowest = std::max(homeLowest, rank);
+        else
+            trailHighest = std::min(trailHighest, rank);
+    }
+    return homeLowest < reachHighest && reachLowest < trailHighest;
+}
+
+Trail FlightTrailOf(std::uint32_t mapId, std::initializer_list<TrailPoint> points)
+{
+    Trail trail;
+    for (TrailPoint const& point : points)
+        KeepOnTrail(trail, mapId, point.x, point.y, point.ms);
+    return trail;
+}
+
+bool FlightRankCase()
+{
+    FlightChasers chasers =
+        FlightChasersOf({FlightChaserAt(1, 5.0f, 0.0f, 11, 0, 0.01), FlightChaserAt(2, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
+                         FlightChaserAt(3, 5.0f, 5.0f, 11, 0, 0.01)});
+    chasers.units[1].homeX = 40.0f;
+    chasers.units[2].fightsBot = false;
+    Trail const trail = FlightTrailOf(0, {{-40.0f, 0.0f, 1000}, {-20.0f, 0.0f, 2000}, {0.0f, 0.0f, 3000}});
+    FlightEntries out;
+    FlightEntriesOf(out, chasers, trail, 0, 0, 3000, 0);
+    return out.count == 5 && FlightRanksHold(out) &&
+           static_cast<int>(FlightRank::Home) < static_cast<int>(FlightRank::Reach) &&
+           static_cast<int>(FlightRank::Reach) < static_cast<int>(FlightRank::Trail);
+}
+
+void TestAs11aNamed()
+{
+    Check(FlightSlowCase(), FLIGHT_SLOW_CASE);
+    Check(FlightTimerCase(), FLIGHT_TIMER_CASE);
+    Check(FlightRankCase(), FLIGHT_RANK_CASE);
+
+    // The reset: the later of the lead and the timer
+    FlightChasers beyond = FlightChasersOf({FlightChaserAt(1, 40.0f, 0.0f, 11, 0, 0.05)});
+    FlightForecast forecast = ForecastFlight(beyond, FlightSelfOf(0.01), FlightTools{}, 20000);
+    Check(forecast.resetMs[0] == 0 && forecast.lives,
+          "flight: a chaser beyond the radius whose timer has run resets now and costs nothing");
+    FlightChasers atHome = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 5000, 0.05)});
+    Check(ForecastFlight(atHome, FlightSelfOf(1.0), FlightTools{}, 5000).resetMs[0] == 11000,
+          "flight: struck at the take, a chaser at its home resets at its timer (11 s, the lead 4.29 s)");
+    FlightChasers quick = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.05)});
+    Check(ForecastFlight(quick, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0] == 4286,
+          "flight: a timer that ends first waits for the lead (30 yd at 7 yd/s: 4.29 s)");
+    Check(ForecastFlight(quick, FlightSelfOf(1.0, 7.0f, 1.0f, 3000), FlightTools{}, 0).resetMs[0] == 7286,
+          "flight: a 3 s root delays the lead by 3 s");
+    Check(ForecastFlight(quick, FlightSelfOf(1.0, 0.0f), FlightTools{}, 0).resetMs[0] == FLIGHT_NEVER_MS &&
+              !ForecastFlight(quick, FlightSelfOf(1.0, 0.0f), FlightTools{}, 0).lives,
+          "flight: a bot that cannot move never leads its chaser away and is caught");
+    // Lives against the cost per second over the seconds to the resets
+    FlightChasers one = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.05)});
+    Check(!ForecastFlight(one, FlightSelfOf(0.5), FlightTools{}, 0).lives &&
+              ForecastFlight(one, FlightSelfOf(0.6), FlightTools{}, 0).lives,
+          "flight: 5 % a second for 11 s catches a bot at half health and spares one at 60 %");
+    FlightChasers two =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.02), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.02)});
+    forecast = ForecastFlight(two, FlightSelfOf(1.0), FlightTools{}, 0);
+    Check(std::fabs(forecast.lost - 0.52) < 1e-9 && forecast.nextResetMs == 11000 && forecast.lastResetMs == 15000 &&
+              forecast.chasing == 2,
+          "flight: each chaser costs until its own reset (2 % for 11 s and for 15 s: 52 %)");
+    two.units[1].fightsBot = false;
+    forecast = ForecastFlight(two, FlightSelfOf(1.0), FlightTools{}, 0);
+    Check(forecast.resetMs[1] == 0 && forecast.chasing == 1 && std::fabs(forecast.lost - 0.22) < 1e-9,
+          "flight: a creature that fights someone else counts in no forecast");
+    // The tools' shape (AS12b fills the list)
+    FlightTools tools;
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f};
+    Check(std::fabs(ForecastFlight(one, FlightSelfOf(1.0), tools, 0).lost - 0.35) < 1e-9,
+          "flight: a 4 s hold takes the chaser out for its length (5 % for 7 of its 11 s)");
+    tools = FlightTools{};
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Speed, 0, 2000, 1.0f};
+    Check(ForecastFlight(quick, FlightSelfOf(1.0), tools, 0).resetMs[0] == 2286,
+          "flight: a speed tool shortens the lead (twice the speed for 2 s: 28 yd, the rest at 7 yd/s)");
+    tools = FlightTools{};
+    tools.tools[tools.count++] = FlightTool{FlightToolKind::Health, 0, 0, 0.2f};
+    forecast = ForecastFlight(one, FlightSelfOf(0.5), tools, 0);
+    Check(forecast.lives && std::fabs(forecast.healthEnd - 0.15) < 1e-6, "flight: a shield or heal adds its health");
+    Check(FlightTools{}.count == 0, "flight: the tool list starts empty");
+    // The engine's timer by the creature template's minlevel (Creature::GetLeashTimer), as AS2 logged it
+    Check(LeashTimerSeconds(8) == 11 && LeashTimerSeconds(43) == 13 && LeashTimerSeconds(69) == 15 &&
+              LeashTimerSeconds(70) == 16,
+          "flight: the leash timer by the template's minlevel is AS2's 11, 13, 15 and 16 s");
+    Check(std::fabs(FlightCostEstimate(1, Rank::Normal, 0) - 0.0077) < 1e-9 &&
+              std::fabs(FlightCostEstimate(2, Rank::Normal, 1) - 0.0092 * 1.2) < 1e-6,
+          "flight: the estimate is the class's flight rate times the chaser's strength at full health");
+    // The take: the judgement's leave with the forecast in place of the price per class
+    FightAnswer judged;
+    judged.chaserCount = 1;
+    judged.ours = 500;
+    judged.theirs = 2000;
+    judged.stayEnd = -0.5;
+    FlightForecast lives;
+    lives.lives = true;
+    lives.healthEnd = 0.3;
+    FlightForecast caught;
+    caught.healthEnd = -0.1;
+    FightAnswer taken = judged;
+    taken.ours = 2000;
+    FightAnswer player = judged;
+    player.scope = FightScope::Player;
+    FightAnswer better = judged;
+    better.stayEnd = 0.4;
+    Check(TakesFlight(judged, lives) && !TakesFlight(judged, caught) && !TakesFlight(taken, lives) &&
+              !TakesFlight(player, lives) && !TakesFlight(better, lives),
+          "flight: taken only when lost, forecast to live, and keeping more health than staying");
+    // The ends
+    FlightNow now{false, 1, true, 1000, 30000, 2000};
+    FlightNow dead = now;
+    dead.dead = true;
+    dead.fighting = 0;
+    FlightNow reset = now;
+    reset.fighting = 0;
+    FlightNow caughtNow = now;
+    caughtNow.lives = false;
+    FlightNow bound = now;
+    bound.nowMs = 31000;
+    Check(FlightNext(now) == FlightOutcome::On && FlightNext(dead) == FlightOutcome::Died &&
+              FlightNext(reset) == FlightOutcome::Reset && FlightNext(caughtNow) == FlightOutcome::Caught &&
+              FlightNext(bound) == FlightOutcome::Bound && AllWordsDistinct<FlightOutcome>(),
+          "flight: the ends died, reset, caught and bound, else on");
+    FlightChasers three =
+        FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.0), FlightChaserAt(2, 0.0f, 0.0f, 15, 0, 0.0),
+                         FlightChaserAt(3, 0.0f, 0.0f, 20, 0, 0.0)});
+    three.units[2].fightsBot = false;
+    Check(FlightBoundOf(three) == 30000, "flight: the bound is two timers of the longest chaser's (15 s: 30 s)");
+    // The entries
+    FlightChasers chasers = FlightChasersOf({FlightChaserAt(7, 5.0f, 0.0f, 11, 0, 0.01, 2.5f),
+                                             FlightChaserAt(8, 0.0f, 5.0f, 11, 0, 0.01, 30.0f),
+                                             FlightChaserAt(9, 5.0f, 5.0f, 11, 0, 0.01)});
+    chasers.units[1].homeX = 40.0f;
+    chasers.units[2].fightsBot = false;
+    Trail const trail = FlightTrailOf(3, {{-40.0f, 0.0f, 1000}, {-20.0f, 0.0f, 2000}, {0.0f, 0.0f, 3000}});
+    FlightEntries out;
+    FlightEntriesOf(out, chasers, trail, 1, 3, 3000, 4500);
+    bool named = out.count == 5;
+    for (std::size_t i = 0; i < out.count; ++i)
+        named = named && out.entries[i].unitId != 9 && out.entries[i].endsAtMs == 4500;
+    named = named && out.entries[1].x == 40.0f && out.entries[1].range == FLIGHT_HOME_YARDS &&
+            out.entries[3].unitId == 8 && out.entries[3].range == 30.0f && out.entries[4].x == -20.0f &&
+            out.entries[4].kind == FlightKind::Within && out.entries[4].rank == FlightRank::Trail;
+    Check(named, "flight: two chasers' home distances, their strike reaches, then the trail's point");
+    FlightEntriesOf(out, chasers, trail, 1, 4, 3000, 4500);
+    Check(out.count == 4, "flight: no trail entry on another map");
+    FlightEntriesOf(out, chasers, trail, 1, 3, 3000 + TRAIL_AGE_MS + 1000, 4500);
+    Check(out.count == 4, "flight: no trail entry for a point kept too long before the take");
+    FlightEntriesOf(out, chasers, trail, 3, 3, 3000, 4500);
+    Check(out.count == 4, "flight: no trail entry past the trail's oldest point");
+    Check(FlightTrailStep(trail, 0, 1.0f, 1.0f) == 1 && FlightTrailStep(trail, 1, -19.0f, 2.0f) == 2 &&
+              FlightTrailStep(trail, 0, -10.0f, 0.0f) == 0,
+          "flight: the trail's step moves past each point the bot reached, and only those");
+}
+
+FlightChasers FlightChasersRandom(Generator& generator, std::uint32_t nowMs)
+{
+    FlightChasers chasers;
+    chasers.count = static_cast<std::uint8_t>(1 + generator.Next() % 4);
+    for (std::uint8_t i = 0; i < chasers.count; ++i)
+    {
+        FlightChaser chaser =
+            FlightChaserAt(100 + i, generator.Range(-60.0f, 60.0f), generator.Range(-60.0f, 60.0f),
+                           LeashTimerSeconds(static_cast<int>(1 + generator.Next() % 83)),
+                           nowMs - generator.Next() % 20000, generator.Range(0.0f, 0.1f), generator.Range(2.0f, 35.0f));
+        chaser.homeX = generator.Range(-60.0f, 60.0f);
+        chaser.homeY = generator.Range(-60.0f, 60.0f);
+        chaser.fightsBot = generator.Next() % 5 != 0;
+        chasers.units[i] = chaser;
+    }
+    return chasers;
+}
+
+FlightTool FlightToolRandom(Generator& generator, std::uint8_t chasers, bool speed)
+{
+    FlightToolKind kind = static_cast<FlightToolKind>(generator.Next() % 3);
+    if (!speed && kind == FlightToolKind::Speed)
+        kind = FlightToolKind::Hold;
+    float const amount = kind == FlightToolKind::Health ? generator.Range(0.0f, 0.5f) : generator.Range(0.0f, 1.0f);
+    return FlightTool{kind, static_cast<std::uint8_t>(generator.Next() % chasers), generator.Next() % 10000, amount};
+}
+
+FlightTools FlightToolsRandom(Generator& generator, std::uint8_t chasers, bool speed)
+{
+    FlightTools tools;
+    tools.count = static_cast<std::uint8_t>(generator.Next() % 4);
+    for (std::uint8_t i = 0; i < tools.count; ++i)
+        tools.tools[i] = FlightToolRandom(generator, chasers, speed);
+    return tools;
+}
+
+struct FlightBroken
+{
+    int health = 0;
+    int tool = 0;
+    int slow = 0;
+    int beyond = 0;
+    int bound = 0;
+    int ranks = 0;
+};
+
+// AS11a's invariants on 2000 generated flights (seed SEED); the first counterexample of each is printed when `print`
+FlightBroken FlightGenerated(bool print)
+{
+    Generator generator;
+    FlightBroken broken;
+    auto show = [print](int& count, char const* what, int i)
+    {
+        if (print && !count)
+            std::printf("flight %s: counterexample at case %d (seed %u)\n", what, i, SEED);
+        ++count;
+    };
+    for (int i = 0; i < 2000; ++i)
+    {
+        std::uint32_t const nowMs = 100000 + generator.Next() % 100000;
+        FlightChasers chasers = FlightChasersRandom(generator, nowMs);
+        FlightSelf self = FlightSelfOf(generator.Range(0.01f, 1.0f), generator.Range(3.0f, 14.0f));
+        self.x = generator.Range(-60.0f, 60.0f);
+        self.y = generator.Range(-60.0f, 60.0f);
+        if (generator.Next() % 2)
+        {
+            self.slowShare = generator.Range(0.0f, 1.0f);
+            self.slowMs = generator.Next() % 10000;
+        }
+        FlightTools tools = FlightToolsRandom(generator, chasers.count, true);
+        FlightForecast const base = ForecastFlight(chasers, self, tools, nowMs);
+
+        // More health never turns "lives" into "caught"
+        FlightSelf healthier = self;
+        healthier.health += generator.Range(0.0f, 0.5f);
+        if (base.lives && !ForecastFlight(chasers, healthier, tools, nowMs).lives)
+            show(broken.health, "more health", i);
+
+        // A tool never makes a forecast worse
+        FlightTools more = tools;
+        more.tools[more.count++] = FlightToolRandom(generator, chasers.count, true);
+        FlightForecast const helped = ForecastFlight(chasers, self, more, nowMs);
+        bool worse = helped.healthEnd < base.healthEnd - 1e-9 || (base.lives && !helped.lives);
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            worse = worse || helped.resetMs[c] > base.resetMs[c];
+        if (worse)
+            show(broken.tool, "a tool", i);
+
+        // A slow with t seconds left moves no reset by more than t (no speed tool spent under it)
+        FlightTools const plain = FlightToolsRandom(generator, chasers.count, false);
+        FlightSelf const unslowed = FlightSelfOf(self.health, self.speed);
+        FlightSelf const slowed =
+            FlightSelfOf(self.health, self.speed, generator.Range(0.01f, 1.0f), 1 + generator.Next() % 10000);
+        FlightForecast const freeForecast = ForecastFlight(chasers, unslowed, plain, nowMs);
+        FlightForecast const slowForecast = ForecastFlight(chasers, slowed, plain, nowMs);
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            if (slowForecast.resetMs[c] < freeForecast.resetMs[c] ||
+                slowForecast.resetMs[c] - freeForecast.resetMs[c] > slowed.slowMs + 1)
+            {
+                show(broken.slow, "a slow", i);
+                break;
+            }
+
+        // A chaser beyond the radius whose timer has run counts 0 seconds to its reset
+        FlightChasers gone = chasers;
+        FlightChaser& out = gone.units[generator.Next() % gone.count];
+        out.x = out.homeX + generator.Range(30.5f, 60.0f);
+        out.y = out.homeY;
+        out.lastStrikeMs = nowMs - out.timerSeconds * 1000 - generator.Next() % 5000;
+        FlightForecast const goneForecast = ForecastFlight(gone, self, tools, nowMs);
+        if (out.fightsBot && goneForecast.resetMs[&out - &gone.units[0]] != 0)
+            show(broken.beyond, "beyond the radius", i);
+
+        // Every flight ends: at the bound at the latest, for any input
+        std::uint32_t const takeMs = nowMs - generator.Next() % 100000;
+        std::uint32_t const boundMs = FlightBoundOf(chasers);
+        FlightNow const late{generator.Next() % 2 == 0,
+                             static_cast<std::uint8_t>(generator.Next() % 3),
+                             generator.Next() % 2 == 0,
+                             takeMs,
+                             boundMs,
+                             takeMs + boundMs + generator.Next() % 60000};
+        FlightNow const any{generator.Next() % 2 == 0,
+                            static_cast<std::uint8_t>(generator.Next() % 3),
+                            generator.Next() % 2 == 0,
+                            takeMs,
+                            boundMs,
+                            takeMs + generator.Next() % 100000};
+        if (FlightNext(late) == FlightOutcome::On || FlightNext(any) >= FlightOutcome::Count ||
+            boundMs > FLIGHT_BOUND_TIMERS * LeashTimerSeconds(83) * 1000)
+            show(broken.bound, "the bound", i);
+
+        // The entries' ranks; a creature that fights someone else gets none
+        Trail trail;
+        int const kept = static_cast<int>(generator.Next() % 12);
+        for (int k = 0; k < kept; ++k)
+            KeepOnTrail(trail, 0, generator.Range(-80.0f, 80.0f), generator.Range(-80.0f, 80.0f),
+                        nowMs - generator.Next() % 200000);
+        FlightEntries entries;
+        FlightEntriesOf(entries, chasers, trail, static_cast<std::uint8_t>(generator.Next() % 9), 0, nowMs, nowMs);
+        std::size_t fighting = 0;
+        bool named = true;
+        for (std::size_t c = 0; c < chasers.count; ++c)
+            fighting += chasers.units[c].fightsBot ? 1 : 0;
+        for (std::size_t e = 0; e < entries.count; ++e)
+            for (std::size_t c = 0; c < chasers.count; ++c)
+                if (!chasers.units[c].fightsBot && entries.entries[e].unitId == chasers.units[c].guid)
+                    named = false;
+        if (!FlightRanksHold(entries) || entries.count < 2 * fighting || entries.count > 2 * fighting + 1 || !named)
+            show(broken.ranks, "the ranks", i);
+    }
+    return broken;
+}
+
+void TestAs11aGenerated()
+{
+    FlightBroken const broken = FlightGenerated(true);
+    Check(!broken.health, "flight: 2000 generated flights, more health never turns lives into caught");
+    Check(!broken.tool, "flight: 2000 generated flights, a tool never makes a forecast worse");
+    Check(!broken.slow, "flight: 2000 generated flights, a slow with t seconds left moves no reset by more than t");
+    Check(!broken.beyond, "flight: 2000 generated flights, a chaser beyond the radius whose timer has run resets now");
+    Check(!broken.bound, "flight: 2000 generated flights, every flight ends at its bound at the latest");
+    Check(!broken.ranks, "flight: 2000 generated flights, the entries keep AS.26's ranks and skip other fights");
+}
+
+// PLAN AS11a's three wrong rules: each must fail its named case (and the slow and the ranks their generated ones)
+void TestAs11aMutants()
+{
+    flightMutant = FlightMutant::SlowForEver;
+    Check(!FlightSlowCase() && FlightGenerated(false).slow, "mutant: a slow counted for ever fails its cases");
+    flightMutant = FlightMutant::TimerFromBlow;
+    Check(!FlightTimerCase(), "mutant: the timer counted from the chaser's own blow fails its case");
+    flightMutant = FlightMutant::ReachAboveHome;
+    Check(!FlightRankCase() && FlightGenerated(false).ranks,
+          "mutant: the strike reach ranked above the home distance fails its cases");
+    flightMutant = FlightMutant::None;
+}
+
+// The replay's other cost source, the one not taken: the health share lost since the take over its seconds (0 at the
+// take, when nothing is seen yet)
+double FlightCostSeen(double lostShare, std::uint32_t sinceTakeMs)
+{
+    return sinceTakeMs ? std::max(0.0, lostShare) * 1000.0 / sinceTakeMs : 0.0;
+}
+
+// AS11a step 4: AS2's measured chases through the forecast, the cost per second by the estimate and by the loss seen
+// (the measure: scratchpad/awareness-2/AS11a-record.md). Prints the totals; the table per cell goes to `tableFile`
+void TestAs11aReplay(char const* file, char const* tableFile)
+{
+    std::ifstream in(file);
+    std::string line;
+    if (!in || !std::getline(in, line))
+    {
+        std::printf("AS11a replay: no data (%s)\n", file);
+        Check(false, "flight replay: tests/data/as-chase-cases.tsv is read");
+        return;
+    }
+    std::vector<std::string> const head = Cells(line, '\t');
+    char const* const names[] = {"case",   "arm",       "tool",   "class", "minlevel", "chasers", "hp_start",
+                                 "hp_max", "speed_bot", "walked", "end",   "end_ms",   "blows"};
+    std::array<int, 13> col{};
+    bool header = true;
+    for (std::size_t i = 0; i < col.size(); ++i)
+        header = header && (col[i] = ColumnOf(head, names[i])) >= 0;
+    Check(header, "flight replay: the header names its columns");
+    if (!header)
+        return;
+    enum Column
+    {
+        Case,
+        Arm,
+        Tool,
+        Class,
+        MinLevel,
+        ChaserCount,
+        HpStart,
+        HpMax,
+        SpeedBot,
+        Walked,
+        End,
+        EndMs,
+        Blows
+    };
+    struct Cell
+    {
+        int scored = 0, deadline = 0, path = 0;
+        std::array<int, 2> agree{}, falseCatch{}, miss{};
+        std::vector<double> forecastS, measuredS;
+    };
+    std::map<std::string, Cell> cells;
+    std::map<std::string, Cell> arms;
+    int rows = 0;
+    while (std::getline(in, line))
+    {
+        std::vector<std::string> const cell = Cells(line, '\t');
+        if (cell.size() != head.size())
+            continue;
+        ++rows;
+        auto const at = [&](Column c) { return cell[col[c]]; };
+        Cell& row = cells[at(Case)];
+        Cell& arm = arms[at(Arm)];
+        if (std::atof(at(Walked).c_str()) < 5.0)
+        {
+            ++row.path;
+            ++arm.path;
+            continue;
+        }
+        std::string const end = at(End);
+        if (end != "reset" && end != "died")
+        {
+            ++row.deadline;
+            ++arm.deadline;
+            continue;
+        }
+        int const chaserCount = std::max(1, std::atoi(at(ChaserCount).c_str()));
+        double const hpMax = std::atof(at(HpMax).c_str());
+        double const hpStart = std::atof(at(HpStart).c_str());
+        float const speed = static_cast<float>(std::atof(at(SpeedBot).c_str()));
+        float const walked = static_cast<float>(std::atof(at(Walked).c_str()));
+        std::uint32_t const endMs = static_cast<std::uint32_t>(std::atol(at(EndMs).c_str()));
+        std::uint32_t const timer = LeashTimerSeconds(std::atoi(at(MinLevel).c_str()));
+        double const estimate =
+            FlightCostEstimate(static_cast<std::uint8_t>(std::atoi(at(Class).c_str())), Rank::Normal, 0);
+        // The moments: the take, then each blow before the end with the health after it
+        std::vector<std::pair<std::uint32_t, double>> moments{{0, hpStart}};
+        if (at(Blows) != "-")
+            for (std::string const& blow : Cells(at(Blows), ','))
+            {
+                std::size_t const colon = blow.find(':');
+                std::uint32_t const ms = static_cast<std::uint32_t>(std::atol(blow.substr(0, colon).c_str()));
+                if (ms < endMs)
+                    moments.emplace_back(ms, std::atof(blow.substr(colon + 1).c_str()));
+            }
+        bool const died = end == "died";
+        for (int source = 0; source < 2; ++source)
+        {
+            bool caught = false;
+            for (auto const& [ms, hp] : moments)
+            {
+                double const seen = FlightCostSeen((hpStart - hp) / hpMax, ms) / chaserCount;
+                float const away = std::min(speed * static_cast<float>(ms) / 1000.0f, walked);
+                FlightChasers chasers;
+                for (int c = 0; c < chaserCount && c < static_cast<int>(FIGHT_UNITS_MAX); ++c)
+                    chasers.units[chasers.count++] = FlightChaserAt(static_cast<std::uint64_t>(c + 1), away, 0.0f,
+                                                                    timer, 0, source ? seen : estimate);
+                FlightTools tools;
+                if (at(Tool) == "root" && ms < 4000)
+                    tools.tools[tools.count++] = FlightTool{FlightToolKind::Hold, 0, 4000 - ms, 0.0f};
+                caught = caught || !ForecastFlight(chasers, FlightSelfOf(hp / hpMax, speed), tools, ms).lives;
+            }
+            for (Cell* c : {&row, &arm})
+            {
+                if (caught == died)
+                    ++c->agree[source];
+                else if (caught)
+                    ++c->falseCatch[source];
+                else
+                    ++c->miss[source];
+            }
+        }
+        ++row.scored;
+        ++arm.scored;
+        if (!died)
+        {
+            FlightChasers chasers = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, timer, 0, 0.0)});
+            double const forecastS =
+                ForecastFlight(chasers, FlightSelfOf(1.0, speed), FlightTools{}, 0).lastResetMs / 1000.0;
+            for (Cell* c : {&row, &arm})
+            {
+                c->forecastS.push_back(forecastS);
+                c->measuredS.push_back(endMs / 1000.0);
+            }
+        }
+    }
+    auto median = [](std::vector<double> values)
+    {
+        if (values.empty())
+            return -1.0;
+        std::sort(values.begin(), values.end());
+        return values[(values.size() - 1) / 2];
+    };
+    Cell all;
+    for (auto const& [name, c] : arms)
+    {
+        all.scored += c.scored;
+        all.deadline += c.deadline;
+        all.path += c.path;
+        for (int source = 0; source < 2; ++source)
+        {
+            all.agree[source] += c.agree[source];
+            all.falseCatch[source] += c.falseCatch[source];
+            all.miss[source] += c.miss[source];
+        }
+        all.forecastS.insert(all.forecastS.end(), c.forecastS.begin(), c.forecastS.end());
+        all.measuredS.insert(all.measuredS.end(), c.measuredS.begin(), c.measuredS.end());
+    }
+    arms["all"] = all;
+    auto rowText = [&](std::string const& name, Cell const& c)
+    {
+        char text[200];
+        std::snprintf(text, sizeof(text), "%-26s %3d %3d %3d | %3d %3d %3d | %3d %3d %3d | %5.1f %5.1f\n", name.c_str(),
+                      c.scored, c.deadline, c.path, c.agree[0], c.falseCatch[0], c.miss[0], c.agree[1], c.falseCatch[1],
+                      c.miss[1], median(c.forecastS), median(c.measuredS));
+        return std::string(text);
+    };
+    std::string const title =
+        "cell                       scored deadline path | estimate agree falsecatch miss | "
+        "seen agree falsecatch miss | reset s forecast measured (medians)\n";
+    if (tableFile)
+    {
+        std::ofstream table(tableFile);
+        table << title;
+        for (auto const& [name, c] : cells)
+            table << rowText(name, c);
+        for (auto const& [name, c] : arms)
+            table << rowText("arm " + name, c);
+    }
+    std::fputs(title.c_str(), stdout);
+    for (auto const& [name, c] : arms)
+        std::fputs(rowText("AS11a replay arm " + name, c).c_str(), stdout);
+    Check(rows == 342, "flight replay: AS2's 342 bots are read");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -11162,6 +11758,10 @@ int main(int argc, char** argv)
     TestLt1bTrail();
     TestAw56Flight();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
+    TestAs11aNamed();
+    TestAs11aGenerated();
+    TestAs11aMutants();
+    TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
