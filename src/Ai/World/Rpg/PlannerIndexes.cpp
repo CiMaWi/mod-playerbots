@@ -255,6 +255,7 @@ GatherInput GatherWorld()
         spawn.spawnId = guid;
         spawn.npcFlags = static_cast<uint32>(creature->npcflag);
         spawn.factionTemplate = creature->faction;
+        spawn.civilian = creature->flags_extra & CREATURE_FLAG_EXTRA_CIVILIAN;
         auto const [known, added] = reactions.try_emplace(creature->faction);
         if (added)
             known->second.answered =

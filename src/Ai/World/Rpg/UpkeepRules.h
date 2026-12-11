@@ -219,15 +219,17 @@ constexpr bool LowZoneSafe(uint32_t zoneHigh, bool ownSide, uint32_t greyLevel)
     return ownSide && zoneHigh > 0 && zoneHigh <= greyLevel;
 }
 
-// A hub member counts as hostile at the reputation rank hostile or below (ReputationRank: hated 0, hostile 1)
+// A hub member counts as hostile at the reputation rank hostile or below (ReputationRank: hated 0, hostile 1); a
+// civilian (the core's flag) never does, it does not attack (NQ.6)
 constexpr int32_t HUB_HOSTILE_RANK = 1;
-constexpr bool HostileMember(int32_t reaction) { return reaction <= HUB_HOSTILE_RANK; }
+constexpr bool HostileMember(bool civilian, int32_t reaction) { return !civilian && reaction <= HUB_HOSTILE_RANK; }
 
-// A hub is safe when it is not the other side's (its own, neutral or of no side), offers a flight master or an
-// innkeeper, and none of its creature members is hostile to the bot
-constexpr bool HubSafe(bool otherSide, bool flightOrInn, bool hostileMember)
+// The town of the bot's home is safe for it without any test (NQ.6). Any other hub is safe when it is not the other
+// side's (its own, neutral or of no side), offers a flight master or an innkeeper, and none of its creature members is
+// hostile to the bot
+constexpr bool HubSafe(bool home, bool otherSide, bool flightOrInn, bool hostileMember)
 {
-    return !otherSide && flightOrInn && !hostileMember;
+    return home || (!otherSide && flightOrInn && !hostileMember);
 }
 
 // Awareness AW38c: a hub asked for a road from the bot's place is safe for it, does not hold the bot, lies outside the

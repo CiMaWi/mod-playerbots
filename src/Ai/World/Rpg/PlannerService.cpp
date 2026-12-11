@@ -899,7 +899,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         }
         case GoalApply::Executor::Errand:
         {
-            // A sick bot outside every safe area goes in by its hearthstone (NR3); its errand at the inn comes next
+            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next
             if (goal.source == GoalApply::Source::Planner && goal.reason == Goals::SICK_HEARTH_REASON)
                 return NewRpgInternal::StartSickHearth(botAI, word);
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
@@ -1304,15 +1304,22 @@ constexpr std::size_t BAG_VENDORS_SEEN = 4;  // the nearest bag vendors, each wi
 
 static_assert(REP_HOSTILE == Upkeep::HUB_HOSTILE_RANK, "the hub's hostile rank is the core's REP_HOSTILE");
 
-// NR3: a hub is safe for the bot (Upkeep::HubSafe): not the other side's, a flight master or an innkeeper, no creature
-// member hostile to the bot by its reputation. Map thread: the reactions read the bot's reputation
+bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
+{
+    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+}
+
+// NR3: a hub is safe for the bot (Upkeep::HubSafe): its home's town; else not the other side's, a flight master or an
+// innkeeper, no creature member that attacks hostile to the bot by its reputation. Map thread: the reactions read the
+// bot's reputation
 bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
 {
+    bool const home = HubHolds(hub, bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY);
     PlaceSide const other = bot->GetTeamId() == TEAM_ALLIANCE ? PlaceSide::Horde : PlaceSide::Alliance;
     bool const otherSide = hub.side == other;
     bool const flightOrInn = hub.Has(ServiceKind::FlightMaster) || hub.Has(ServiceKind::Innkeeper);
     bool const hostile =
-        !otherSide && flightOrInn &&
+        !home && !otherSide && flightOrInn &&
         std::any_of(
             hub.members.begin(), hub.members.end(),
             [bot, &indexes](uint32_t member)
@@ -1321,14 +1328,10 @@ bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
                 FactionTemplateEntry const* faction = service.mailbox || service.focus
                                                           ? nullptr
                                                           : sFactionTemplateStore.LookupEntry(service.factionTemplate);
-                return faction && Upkeep::HostileMember(static_cast<int32>(bot->GetFactionReactionTo(faction, bot)));
+                return faction && Upkeep::HostileMember(service.civilian,
+                                                        static_cast<int32>(bot->GetFactionReactionTo(faction, bot)));
             });
-    return Upkeep::HubSafe(otherSide, flightOrInn, hostile);
-}
-
-bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
-{
-    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+    return Upkeep::HubSafe(home, otherSide, flightOrInn, hostile);
 }
 
 // NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every one
@@ -1376,10 +1379,9 @@ Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& i
 }
 
 // NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city and the low zone from the
-// point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot (not the
-// other side's, a flight master or an innkeeper, no creature member hostile to the bot by its reputation), or with
-// `among` only the hubs of that list (a stop's, against the bot's own). Only for a sick bot, once per situation and
-// stop; map thread: the reactions read the bot's reputation
+// point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot
+// (HubSafeFor), or with `among` only the hubs of that list (a stop's, against the bot's own). Only for a sick bot,
+// once per situation and stop; map thread: the reactions read the bot's reputation
 Upkeep::SafeAreas SafeAreasAt(Player* bot, PlannerIndexes const& indexes, uint32 mapId, float x, float y, uint32 zoneId,
                               uint32 areaId, std::vector<uint32_t> const* among)
 {
@@ -1711,21 +1713,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.givenUpQuests = QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
     if (std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr)
     {
-        // NR3 (NR.4): a sick bot's safe areas, where it stands and where its hearthstone is bound
+        // NR3 (NR.4): a sick bot's safe areas where it stands
         std::optional<Upkeep::SafeAreas> sick;
         if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
         {
             sick = SafeAreasHere(bot, *indexes);
-            situation.sickSafeHere = Upkeep::IsSafe(*sick);
             // Questing-3 QT8: the route's test of a giver or ender, on the job with the facts copied (SafeWalk's)
             situation.sickSafePlace = [indexes, here = *sick, facts = SafeFactsOf(bot)](
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
-            AreaTableEntry const* bindArea = sAreaTableStore.LookupEntry(bot->m_homebindAreaId);
-            uint32 const bindZone = bindArea ? (bindArea->zone ? bindArea->zone : bindArea->ID) : 0;
-            situation.sickHearthSafe =
-                Upkeep::IsSafe(SafeAreasAt(bot, *indexes, bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY,
-                                           bindZone, bot->m_homebindAreaId, nullptr));
         }
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
@@ -1735,8 +1731,9 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     return situation;
 }
 
-// The upkeep row sick_area at recover's hand-over of a sick bot (NR3): the safe area it stands in, the sickness left
-void WriteSickArea(PlayerbotAI* botAI)
+// The upkeep row sick_area at recover's hand-over of a sick bot (NR3): the safe area it stands in, the sickness left,
+// and the stone's word as its alternative (Goals::SickStoneWord), from the facts the plan reads
+void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
 {
     if (!WorldLog::Active())
         return;
@@ -1746,7 +1743,8 @@ void WriteSickArea(PlayerbotAI* botAI)
     float const seconds =
         sickness ? static_cast<float>(std::max<int32>(sickness->GetDuration(), 0)) / IN_MILLISECONDS : 0.0f;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "sick_area",
-                       indexes ? Upkeep::SafeAreaWord(SafeAreasHere(bot, *indexes)) : "unknown", seconds);
+                       indexes ? Upkeep::SafeAreaWord(SafeAreasHere(bot, *indexes)) : "unknown", seconds,
+                       {{Goals::SickStoneWord(snapshot, Goals::FromTraits(snapshot)), 0.0f}});
 }
 
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
@@ -1760,7 +1758,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // trigger had seen it open waited 290 s for another change; an errand begun on the snapshot's hand-over wrote its
     // row only at its end)
     if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
-        WriteSickArea(botAI);
+        WriteSickArea(botAI, inputs.snapshot);
     Compute compute = GoalsCompute(inputs.situation, inputs.rates, std::move(inputs.pathInputs));
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
@@ -2492,7 +2490,13 @@ void NoteSickOpen(PlayerbotAI* botAI, bool open)
     if (!state.goals || !GoalApply::SickOpenChanged(*state.goals, open))
         return;
     SituationChanged(botAI);
-    WriteSickArea(botAI);
+    if (!WorldLog::Active())
+        return;
+    Snapshot snapshot = FillSnapshot(botAI->GetBot(), state.stateVersion);
+    // As the job's inputs (GoalsInputsOf): a test keeping the hearth off holds no stone
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+        snapshot.hasHearthstone = false;
+    WriteSickArea(botAI, snapshot);
 }
 
 bool SafeRouteRuns(PlayerbotAI* botAI)

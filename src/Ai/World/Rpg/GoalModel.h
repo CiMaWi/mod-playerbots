@@ -106,7 +106,7 @@ constexpr float DEATH_MINUTES = 5.0f;  // a corpse run
 constexpr float REST_MINUTES = 0.5f;
 constexpr float MINUTE_MS = 60000.0f;
 constexpr char const* SICK_REASON = "sick";  // a sick bot rests; the sick gate drops what it may not take (NR3)
-// NR3 (NR.4): a sick bot outside every safe area with an errand wanted, its hearthstone ready and bound in a safe area:
+// NR3 (NR.4, NQ.6): a sick bot with no errand in reach, one wanted and its hearthstone ready:
 // it uses the stone, then runs its errand at the inn (the errand option's place is the bind)
 constexpr char const* SICK_HEARTH_REASON = "sick_hearth";
 // NR14 (NR.14): an errand to a stop of its own (OwnStop), named by the stop it starts with
@@ -581,10 +581,6 @@ struct Situation
     std::optional<Place> home;
     bool homeCapital{false};
     std::uint32_t homeRating{0};
-    // NR3 (NR.4), a sick bot's only (Upkeep::SafeAreas on the map thread): it stands in a safe area; its bind lies in
-    // one
-    bool sickSafeHere{false};
-    bool sickHearthSafe{false};
     // Questing-3 QT8 (NR.4), a sick bot's only: whether its walk to a quest's giver or ender (map, x, y, zone, area)
     // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
     // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
@@ -879,6 +875,29 @@ inline std::uint32_t ErrandPressurePercent(Weights const& weights)
         static_cast<float>(WorldTravel::ERRAND_PRESSURE_PERCENT) - ORDER_PRESSURE_PERCENT * weights.orderliness;
     return static_cast<std::uint32_t>(
         std::clamp(percent, static_cast<float>(PRESSURE_MIN_PERCENT), static_cast<float>(WorldTravel::PERCENT)));
+}
+
+// The bags are used to the share at which an errand is wanted
+inline bool BagsPressed(Snapshot const& bot, Weights const& weights)
+{
+    std::uint32_t const usedPercent =
+        bot.bagSlots ? (bot.bagSlots - std::min(bot.bagFree, bot.bagSlots)) * WorldTravel::PERCENT / bot.bagSlots : 0;
+    return bot.bagSlots && usedPercent >= ErrandPressurePercent(weights);
+}
+
+// NR3 (NR.4, NQ.6): what the hearthstone gives a sick bot with no errand in reach, and the word of the row sick_area:
+// no stone, on cooldown, nothing due (no repair, no pressed bags), or offered. A home needs no safety test
+constexpr std::string_view SICK_STONE_OFFERED = "offered";
+inline std::string_view SickStoneWord(Snapshot const& bot, Weights const& weights)
+{
+    if (!bot.hasHearthstone)
+        return "no_stone";
+    if (bot.hearthCooldownMs)
+        return "cooling";
+    if (!UpkeepNeeds::RepairErrandDue(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money) &&
+        !BagsPressed(bot, weights))
+        return "nothing_due";
+    return SICK_STONE_OFFERED;
 }
 
 inline Model Prepare(Snapshot const& bot, Situation const& situation)
@@ -1363,7 +1382,7 @@ private:
     {
         Bags const& bags = _situation.bags;
         // A sick bot (NR3, NR.4) walks only to the vendors, the repairer and the station in the safe area it stands in
-        // (their `safe`); outside every safe area its errand goes by the hearthstone (AddSickHearthErrand)
+        // (their `safe`); with no errand from those it goes by the hearthstone (AddSickHearthErrand)
         bool const sick = Sick();
         auto const known = [sick](Vendor const& vendor)
         { return vendor.walkMinutes >= 0.0f && std::isfinite(vendor.walkMinutes) && (!sick || vendor.safe); };
@@ -1381,15 +1400,7 @@ private:
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
-        std::uint32_t const usedPercent = _bot.bagSlots ? (_bot.bagSlots - std::min(_bot.bagFree, _bot.bagSlots)) *
-                                                              WorldTravel::PERCENT / _bot.bagSlots
-                                                        : 0;
-        bool const bagsPressed = _bot.bagSlots && usedPercent >= ErrandPressurePercent(W());
-        if (sick && !_situation.sickSafeHere)
-        {
-            AddSickHearthErrand(repairWanted, bagsPressed, rates);
-            return;
-        }
+        bool const bagsPressed = BagsPressed(_bot, W());
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet);
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
@@ -1414,7 +1425,11 @@ private:
             first = std::min(first, i);
         }
         if (!known(bags.vendor) && !repair && !craft && !ownDue)
+        {
+            if (sick)
+                AddSickHearthErrand(repairWanted, rates);
             return;
+        }
 
         Option option;
         option.kind = GoalKind::Errand;
@@ -1488,6 +1503,8 @@ private:
         }
         if (!option.reason.empty())
             Add(std::move(option), {});
+        else if (sick)
+            AddSickHearthErrand(repairWanted, rates);
     }
 
     // The worth of the bag slots a vendor stop frees until the bot passes a vendor anyway, in copper
@@ -1498,14 +1515,13 @@ private:
                WorldTravel::MINUTES_PER_HOUR;
     }
 
-    // NR3 (NR.4): a sick bot outside every safe area takes the one safe way in, its hearthstone, when the stone is
-    // ready and bound in a safe area and an errand is wanted (the repair rule, or bags at the pressure); its errand
-    // then runs at the inn, planned there from the new place. No stone: no option, the bot rests at a clear point.
-    // Never a walk to the nearest safe area
-    void AddSickHearthErrand(bool repairWanted, bool bagsPressed, WorldTravel::SlotRates const& rates)
+    // NR3 (NR.4): a sick bot with no errand in reach takes the one safe way to one, its hearthstone, when the stone is
+    // ready and an errand is wanted (SickStoneWord; a home's town is safe, NQ.6); its errand then runs at the inn,
+    // planned there from the new place. Else no option, the bot rests at a clear point. Never a walk to the nearest
+    // safe area
+    void AddSickHearthErrand(bool repairWanted, WorldTravel::SlotRates const& rates)
     {
-        if (!_bot.hasHearthstone || _bot.hearthCooldownMs || !_situation.sickHearthSafe ||
-            !(repairWanted || bagsPressed))
+        if (SickStoneWord(_bot, W()) != SICK_STONE_OFFERED)
             return;
         Option option;
         option.kind = GoalKind::Errand;

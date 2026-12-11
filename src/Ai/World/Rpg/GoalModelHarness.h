@@ -1991,8 +1991,8 @@ inline void RepairFirst(std::vector<Check>& checks)
     // then, and with nothing the gate passes, it rests (forced) as before
     Snapshot sick = worn(1, 0, 90, FLUSH);
     sick.sickMs = 60000;
+    sick.hasHearthstone = false;
     Situation inside = situation;
-    inside.sickSafeHere = true;
     inside.bags.repairer.safe = true;
     Ranked const rests = Rank(sick, inside);
     Option const* restTop = Top(rests);
@@ -2073,7 +2073,6 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     // The bot's situation as the map thread fills it: its own areas and those of the vendor's spot
     auto const placed = [](Situation situation, Upkeep::SafeAreas const& here, Upkeep::SafeAreas const& vendor)
     {
-        situation.sickSafeHere = Upkeep::IsSafe(here);
         bool const safe = Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, here, vendor);
         situation.bags.vendor.safe = safe;
         situation.bags.repairer.safe = safe;
@@ -2098,9 +2097,16 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "safe: a hub of the other side is not safe, nor one without a flight master or an innkeeper, nor one "
         "with a member hostile to the bot; its own or a neutral hub with an inn is",
-        !Upkeep::HubSafe(true, true, false) && !Upkeep::HubSafe(false, false, false) &&
-            !Upkeep::HubSafe(false, true, true) && Upkeep::HubSafe(false, true, false) && Upkeep::HostileMember(0) &&
-            Upkeep::HostileMember(1) && !Upkeep::HostileMember(2),
+        !Upkeep::HubSafe(false, true, true, false) && !Upkeep::HubSafe(false, false, false, false) &&
+            !Upkeep::HubSafe(false, false, true, true) && Upkeep::HubSafe(false, false, true, false) &&
+            Upkeep::HostileMember(false, 0) && Upkeep::HostileMember(false, 1) && !Upkeep::HostileMember(false, 2),
+        "");
+    Add(checks,
+        "safe: a civilian of the other side does not count against its hub, a guard does; the home's hub is safe "
+        "with that guard",
+        Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(true, 0)) &&
+            !Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(false, 0)) &&
+            Upkeep::HubSafe(true, false, true, Upkeep::HostileMember(false, 0)),
         "");
     Add(checks,
         "safe: a zone ending at 20 is low for a level 60 bot of its side, not for the other side, not at level 20",
@@ -2148,6 +2154,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
 
     // A zone of its level outside every hub, a repair due 300 yd away: rest at the clear point recover walks it to
     Snapshot outside = sickBot(20);
+    outside.hasHearthstone = false;
     outside.brokenItems = 1;
     outside.lowestDurabilityPercent = 0;
     outside.repairCheapest = 40;
@@ -2168,29 +2175,35 @@ inline void SickSafeAreas(std::vector<Check>& checks)
             !rests.sickGoal,
         Summary(rests));
 
-    // The same bot with its stone ready and bound in a safe hub: the stone, then its errand at the inn
+    // The same bot with its stone ready: the stone, then its errand at the inn
     Snapshot stone = outside;
     stone.hasHearthstone = true;
     stone.hearthCooldownMs = 0;
     stone.hearth = {EASTERN, -9460.0f, 42.0f, 0.0f};
-    Situation bound = away;
-    bound.sickHearthSafe = Upkeep::SafeLeg(Upkeep::SafeLegKind::Hearthstone, low(LEVEL_ZONE, 25, true, 20), hubA);
-    Ranked const hearths = Rank(stone, bound);
+    Ranked const hearths = Rank(stone, away);
     Option const* hearthTop = Top(hearths);
-    Add(checks, "sick: the same bot with its hearthstone ready and bound in a safe hub takes the stone to its errand",
+    Add(checks, "sick: the same bot with its hearthstone ready takes the stone to its errand",
         hearthTop && hearthTop->kind == GoalKind::Errand && hearthTop->reason == SICK_HEARTH_REASON &&
             hearthTop->place.x == stone.hearth.x && hearthTop->place.y == stone.hearth.y && hearths.sickGoal,
         Summary(hearths));
     Snapshot cooling = stone;
     cooling.hearthCooldownMs = 600000;
-    Situation unbound = bound;
-    unbound.sickHearthSafe = false;
-    Ranked const cooled = Rank(cooling, bound);
-    Ranked const elsewhere = Rank(stone, unbound);
-    Add(checks, "sick: a stone on cooldown or bound outside every safe area gives no way in: the bot rests",
-        Top(cooled) && Top(cooled)->kind == GoalKind::Rest && Top(cooled)->forced && Top(elsewhere) &&
-            Top(elsewhere)->kind == GoalKind::Rest && Top(elsewhere)->forced,
-        Summary(cooled) + " / " + Summary(elsewhere));
+    Snapshot sound = stone;
+    sound.brokenItems = 0;
+    sound.lowestDurabilityPercent = 100;
+    Ranked const cooled = Rank(cooling, away);
+    Ranked const nothing = Rank(sound, away);
+    Add(checks, "sick: a stone on cooldown, no stone, or nothing due gives no way in: the bot rests",
+        Top(cooled) && Top(cooled)->kind == GoalKind::Rest && Top(cooled)->forced && Top(rests) &&
+            Top(rests)->kind == GoalKind::Rest && Top(nothing) && Top(nothing)->kind == GoalKind::Rest,
+        Summary(cooled) + " / " + Summary(nothing));
+    auto const word = [](Snapshot const& bot) { return SickStoneWord(bot, FromTraits(bot)); };
+    Add(checks, "sick: the row's stone word is no_stone without one", word(outside) == "no_stone", "");
+    Add(checks, "sick: the row's stone word is cooling on cooldown", word(cooling) == "cooling", "");
+    Add(checks, "sick: the row's stone word is nothing_due with sound gear and free bags", word(sound) == "nothing_due",
+        "");
+    Add(checks, "sick: the row's stone word is offered with a ready stone and a repair due",
+        word(stone) == SICK_STONE_OFFERED, "");
 
     // Awareness AW38c, S1 to S5: a road, a safe hub that a quiet way on foot joins to the bot's place (a grave in the
     // open country). The map thread asks a hub when RoadAsked passes it and adds it when the way the search answers is
@@ -2222,13 +2235,14 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         Summary(otherHub));
     Add(checks, "S3 road: two places that each have a road to H share nothing",
         !Upkeep::ShareArea(road, road) && !Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, road, road), "");
+    Ranked const roadWithoutRepairer = Rank(stone, toOther);
+    Add(checks, "road: to a hub without a repairer the ready stone is offered",
+        Top(roadWithoutRepairer) && Top(roadWithoutRepairer)->kind == GoalKind::Errand &&
+            Top(roadWithoutRepairer)->reason == SICK_HEARTH_REASON,
+        Summary(roadWithoutRepairer));
     Upkeep::SafeAreas const passable = grave(false, true, false, false);
-    Situation noRoad = placed(away, passable, hubA);
-    noRoad.sickHearthSafe = true;
-    Ranked const stoneIn = Rank(stone, noRoad);
-    Situation roadStone = toHub;
-    roadStone.sickHearthSafe = true;
-    Ranked const roadNoStone = Rank(stone, roadStone);
+    Ranked const stoneIn = Rank(stone, placed(away, passable, hubA));
+    Ranked const roadNoStone = Rank(stone, toHub);
     Add(checks,
         "S4 road: without a road (the way passable) the grave is outside and the stone in is offered as today; with "
         "the road the errand in H comes first",
@@ -2239,8 +2253,8 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "S5 road: RoadAsked is false for a hub that is not safe (a town of the other side), that holds the bot, that "
         "lies in the bot's own area or beyond the walk's reach",
-        Upkeep::RoadAsked(Upkeep::HubSafe(false, true, false), false, false, true) &&
-            !Upkeep::RoadAsked(Upkeep::HubSafe(true, true, false), false, false, true) &&
+        Upkeep::RoadAsked(Upkeep::HubSafe(false, false, true, false), false, false, true) &&
+            !Upkeep::RoadAsked(Upkeep::HubSafe(false, true, true, false), false, false, true) &&
             !Upkeep::RoadAsked(true, true, false, true) && !Upkeep::RoadAsked(true, false, true, true) &&
             !Upkeep::RoadAsked(true, false, false, false) && !Upkeep::IsSafe(grave(true, false, false, false)) &&
             !Upkeep::IsSafe(grave(true, true, true, false)) && !Upkeep::IsSafe(grave(true, true, false, true)),
@@ -2352,7 +2366,6 @@ inline void Routes(std::vector<Check>& checks)
         RoutePlan safe = route;
         safe.safeVisits = true;
         Situation sickSafe = questing;
-        sickSafe.sickSafeHere = true;
         sickSafe.route = &safe;
         Ranked const visits = Goals::Rank(sick, sickSafe);
         Option const* visit = routeOf(visits);
@@ -3065,7 +3078,6 @@ inline void OwnStops(std::vector<Check>& checks)
     sickHunter.sickMs = 60000;
     sickHunter.sickErrandOpen = true;
     Situation sickTame = tame;
-    sickTame.sickSafeHere = true;
     Ranked const sickRanked = Rank(sickHunter, sickTame);
     Situation held = tame;
     held.fightsHeld = true;
@@ -3083,9 +3095,7 @@ inline void OwnStops(std::vector<Check>& checks)
     sickBot.sickMs = 60000;
     sickBot.sickErrandOpen = true;
     Situation safe = filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}, true);
-    safe.sickSafeHere = true;
     Situation unsafe = filled(base, {riding(RIDING_PRICE, RIDING_TRAINER)}, false);
-    unsafe.sickSafeHere = true;
     Ranked const sickSafe = Rank(sickBot, safe);
     Ranked const sickUnsafe = Rank(sickBot, unsafe);
     Add(checks, "own stop: a sick bot handed over gets the due riding trip to a trainer in its safe area, none outside",

@@ -58,7 +58,7 @@ struct ErrandOrder
 // visit, a fight, death, sickness, a group, an instance) and, for the trigger's start only, by its worth rules
 bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
 // NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
-// handed over by recover outside every safe area casts its hearthstone, in a rest the planner ends at the bind; its
+// handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its
 // errand at the inn is the next plan's. False when the stone cannot be cast (not ready, a fight, the air, a group, an
 // instance) or the bot is not handed over
 bool StartSickHearth(PlayerbotAI* botAI, char const* word);
