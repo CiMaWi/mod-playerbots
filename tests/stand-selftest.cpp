@@ -10,10 +10,12 @@
 // must fail it. The search itself is the core's (Acore::CornerPath::FindRegion, tests of the core); it is proven live
 // by the stand scenarios and offline by `route check targets`; the sight cases model it (ToySearch: the cheapest end
 // of a sampled ring by straight walk and the side's price, clear of the occupants and the blind ends).
-// Usage: stand-selftest
+// Usage: stand-selftest [replay]; `replay` runs only the replays of marked stands (questing QU19), which fail on the
+// main line's rules and stay outside the default run until their fix (QU20)
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -568,10 +570,121 @@ void Lift_(Counts& counts)
     counts.Check(!Near(nearestLayer(56.5f, twoLayers), lift),
                  "mutant killed: the layer nearest the base taken (the ground under the smithy's floor)");
 }
+
+// Replays of marked stands (questing QU19): a mark's target, the stand row's ring and where the bot came from,
+// searched by the sight cases' model widened to the ring's band (every degree, every quarter yard from the least to
+// the greatest; the cheapest end by straight walk plus its search sector's price, as ToySearch). Each prints the
+// cheapest end per sector, so the taken end's weight stands beside the others', and expects the end on the side the
+// bot came from. Read from the night: the target, its facing, the ring (the row's least and reach) and the bot's last
+// turn before its straight walk to the ring (the trail's, where the core's search on that night's mesh turns too:
+// `corner region`, QU19's notes). Modelled: the walk from that turn is straight and the creature no obstacle (the
+// mesh holds no creature: the core's way at #22 passes within a yard of the deputy's centre). Not modelled: the mesh
+// itself, the sight asks, occupants
+struct Replay
+{
+    char const* name;
+    float x;  // the target's place (world yards); the replay moves it to 0, 0
+    float y;
+    float facing;
+    float fromX;  // the bot's last turn before its straight walk to the ring (world yards)
+    float fromY;
+    float least;  // the stand row's ring
+    float greatest;
+};
+
+struct ReplayEnd
+{
+    bool found{false};
+    float x{0.0f};
+    float y{0.0f};
+    float walk{0.0f};
+    float price{0.0f};
+
+    float Cost() const { return walk + price; }
+};
+
+void PrintEnd(char const* what, Target const& target, ReplayEnd const& end)
+{
+    if (!end.found)
+    {
+        std::printf("    %-14s none\n", what);
+        return;
+    }
+    float const degrees = std::atan2(end.y, end.x) * 180.0f / PI;
+    std::printf("    %-14s %.2f yd at %6.1f deg (%5.1f off the facing, %s): walk %5.1f + price %4.1f = %5.1f\n", what,
+                std::sqrt(end.x * end.x + end.y * end.y), degrees, OffFacing(target, end.x, end.y),
+                Word(SideOf(target, end.x, end.y)), end.walk, end.price, end.Cost());
+}
+
+void ReplayOne(Replay const& replay, Counts& counts)
+{
+    Target target;
+    target.facing = replay.facing;
+    target.faced = true;
+    float const fromX = replay.fromX - replay.x;
+    float const fromY = replay.fromY - replay.y;
+    ReplayEnd taken;
+    ReplayEnd sectors[3];  // the cheapest end in front, beside and behind (the search's sectors)
+    int const radii = static_cast<int>(std::ceil((replay.greatest - replay.least) / 0.25f));
+    for (int step = 0; step < 360; ++step)
+    {
+        float const angle = static_cast<float>(step) * PI / 180.0f;
+        for (int ring = 0; ring <= radii; ++ring)
+        {
+            float const across = ring == radii ? replay.greatest : replay.least + 0.25f * static_cast<float>(ring);
+            ReplayEnd end;
+            end.found = true;
+            end.x = across * std::cos(angle);
+            end.y = across * std::sin(angle);
+            end.walk = Distance(end.x, end.y, 0.0f, fromX, fromY, 0.0f);
+            // the sector by whole degrees, as ToySearch
+            float const degrees = std::round(OffFacing(target, end.x, end.y));
+            int const sector = degrees <= SEARCH_FRONT_DEGREES ? 0 : (degrees <= SEARCH_BEHIND_DEGREES ? 1 : 2);
+            end.price = sector == 0 ? 0.0f : (sector == 1 ? BESIDE_PRICE_YARDS : BEHIND_PRICE_YARDS);
+            if (!sectors[sector].found || end.Cost() < sectors[sector].Cost())
+                sectors[sector] = end;
+            if (!taken.found || end.Cost() < taken.Cost())
+                taken = end;
+        }
+    }
+    Side const came = SideOf(target, fromX, fromY);
+    Side const took = SideOf(target, taken.x, taken.y);
+    std::printf("replay %s: ring %.2f to %.2f yd, the bot from %.1f yd at %.1f deg (%s)\n", replay.name, replay.least,
+                replay.greatest, std::sqrt(fromX * fromX + fromY * fromY), std::atan2(fromY, fromX) * 180.0f / PI,
+                Word(came));
+    PrintEnd("front sector", target, sectors[0]);
+    PrintEnd("beside sector", target, sectors[1]);
+    PrintEnd("behind sector", target, sectors[2]);
+    PrintEnd("taken", target, taken);
+    counts.Check(took == came, std::string("replay ") + replay.name + ": the end on the side the bot came from (" +
+                                   Word(came) + "), taken " + Word(took));
+}
+
+// The marks (QU19): #22, Northshire's abbey (lab25-20261210-152743, the bot Trenz): it walked past Deputy Willem (823)
+// and talked to him from the other side, on both walks to him (rows 1796917678679 and 1796917708383; the mark fell
+// on the second). #3053, Stormwind (lab25-20261210-173108, Trenz, row 1796945866760): it walked behind a counter to
+// Clavicus Knavingham (14722); the bot came onto his floor up a ramp and in front of him, so the side is not what
+// went wrong there: the counter lies in no data the server holds (no game object but a sign within 15 yd; the
+// mesh's floor runs straight from the ramp's top to the end) and is not modelled. This case passes
+int Replays()
+{
+    Counts counts;
+    Replay const replays[]{
+        {"#22 first walk", -8947.64f, -132.32f, 3.334f, -8924.1f, -135.7f, 2.05f, 3.05f},
+        {"#22 second walk", -8947.64f, -132.32f, 3.334f, -8919.7f, -137.3f, 2.3f, 3.3f},
+        {"#3053", -8942.03f, 785.8f, 0.209f, -8934.7f, 788.5f, 1.5f, 2.28f},
+    };
+    for (Replay const& replay : replays)
+        ReplayOne(replay, counts);
+    std::cout << "stand replay: " << counts.passed << " passed, " << counts.failures << " failed\n";
+    return counts.failures ? 1 : 0;
+}
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string(argv[1]) == "replay")
+        return Replays();
     Counts counts;
     Reach(counts);
     Front(counts);
