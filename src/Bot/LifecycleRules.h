@@ -68,6 +68,10 @@ constexpr Kind KindOf(bool persistentBot, bool arenaLab, bool arenaServer)
 // The lasting mark of a created persistent bot (an event of the manager that never expires; upkeep WU35)
 constexpr char const* CreatedEvent = "created";
 
+// Whether the factory sets a bot's gold at its level (NQ4): a level-1 character keeps its start money, as the
+// level-1 stream's bots do; from level 2 the factory's own range applies. Creation and Refresh both ask.
+inline bool FactorySetsMoney(uint32_t level) { return level >= 2; }
+
 // Creation happens once (upkeep WU35). What a persistent bot's creation asks of the manager: nothing (created, or a
 // character that has played an hour or more), the creation, or the drop of a made_at_level mark on a character that
 // has played (one decision row upkeep created/skipped_played, no factory call). The mark never expires, so a marked
