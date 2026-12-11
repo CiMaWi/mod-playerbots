@@ -301,16 +301,14 @@ void CheckSickErrandOpen()
     Check(!Upkeep::ErrandMayStart(7, true, open(low, true)) && Upkeep::RestEnds(true, false) &&
               !Upkeep::RestEnds(true, true),
           "a closed hand-over leaves the old rule: the sick bot rests until the sickness ends");
-    // The upkeep row sick_area (NR3): the city before a hub before a low zone, outside in none
+    // The upkeep row sick_area (NR3): the city before a hub, outside in none
     Upkeep::SafeAreas areas;
     std::string const outside = Upkeep::SafeAreaWord(areas);
-    areas.lowZone = 12;
-    std::string const lowZone = Upkeep::SafeAreaWord(areas);
     areas.hubs.push_back(3);
     std::string const hub = Upkeep::SafeAreaWord(areas);
     areas.city = 1519;
     std::string const city = Upkeep::SafeAreaWord(areas);
-    Check(outside == "outside" && lowZone == "low_zone" && hub == "hub" && city == "city",
+    Check(outside == "outside" && hub == "hub" && city == "city",
           "NR3: the sick_area word names the widest safe area the bot stands in");
 }
 }  // namespace

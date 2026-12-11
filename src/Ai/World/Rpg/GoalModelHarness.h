@@ -2047,7 +2047,6 @@ inline void RepairFirst(std::vector<Check>& checks)
 inline void SickSafeAreas(std::vector<Check>& checks)
 {
     constexpr std::uint32_t STORMWIND = 1519;
-    constexpr std::uint32_t LOW_ZONE = 40;    // an own side's zone whose range ends at 20
     constexpr std::uint32_t LEVEL_ZONE = 44;  // a zone of the bot's level
     constexpr std::uint32_t SANCTUARY = 3703;
     auto const sickBot = [](std::uint8_t level)
@@ -2061,12 +2060,6 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     {
         Upkeep::SafeAreas areas;
         areas.city = zone;
-        return areas;
-    };
-    auto const low = [](std::uint32_t zone, std::uint32_t high, bool own, std::uint32_t level)
-    {
-        Upkeep::SafeAreas areas;
-        areas.lowZone = Upkeep::LowZoneSafe(high, own, GreyLevel(level)) ? zone : 0;
         return areas;
     };
     Upkeep::SafeAreas const nowhere;
@@ -2107,11 +2100,6 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(true, 0)) &&
             !Upkeep::HubSafe(false, false, true, Upkeep::HostileMember(false, 0)) &&
             Upkeep::HubSafe(true, false, true, Upkeep::HostileMember(false, 0)),
-        "");
-    Add(checks,
-        "safe: a zone ending at 20 is low for a level 60 bot of its side, not for the other side, not at level 20",
-        low(LOW_ZONE, 20, true, 60).lowZone == LOW_ZONE && !low(LOW_ZONE, 20, false, 60).lowZone &&
-            !low(LOW_ZONE, 20, true, 20).lowZone && !low(LOW_ZONE, 0, true, 60).lowZone,
         "");
     Add(checks, "safe: an own capital and a sanctuary (zone or area) are cities, the other side's capital is not",
         Upkeep::SafeCity(STORMWIND, 0, true, false, false) == STORMWIND &&
@@ -2163,7 +2151,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     outside.sickRest = clear;
     Situation away = Base(20);
     away.bags.repairer = {78, WorldTravel::WalkMinutes(300.0f, 7.0f), true};
-    away = placed(away, low(LEVEL_ZONE, 25, true, 20), city(STORMWIND));
+    away = placed(away, nowhere, city(STORMWIND));
     Ranked const rests = Rank(outside, away);
     Option const* restTop = Top(rests);
     bool const atClear =
@@ -2259,15 +2247,6 @@ inline void SickSafeAreas(std::vector<Check>& checks)
             !Upkeep::RoadAsked(true, false, false, false) && !Upkeep::IsSafe(grave(true, false, false, false)) &&
             !Upkeep::IsSafe(grave(true, true, true, false)) && !Upkeep::IsSafe(grave(true, true, false, true)),
         "");
-
-    // A level 60 bot in its side's zone that ends at 20: the zone is safe, its errand runs there
-    Snapshot old = sickBot(60);
-    old.bagFree = 0;
-    Situation lowZone = placed(base, low(LOW_ZONE, 20, true, 60), low(LOW_ZONE, 20, true, 60));
-    lowZone.route = nullptr;
-    Ranked const oldSells = Rank(old, lowZone);
-    Add(checks, "sick: a level 60 bot in a zone of its side that ends at level 20 gets its errand",
-        Top(oldSells) && Top(oldSells)->kind == GoalKind::Errand && oldSells.sickGoal, Summary(oldSells));
 
     // A healthy bot's options do not read the sick facts
     Snapshot healthy = full;

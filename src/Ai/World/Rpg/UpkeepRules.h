@@ -194,13 +194,11 @@ constexpr bool ErrandMayStart(uint32_t status, bool sick, bool sickErrandOpen)
 
 // NR3 (NR.4, stage 1): where a sick bot is safe. A place is safe in its own side's capital or a sanctuary city, inside
 // the circle of a planner hub that is not the other side's, has a flight master or an innkeeper and no creature member
-// hostile to the bot by its own reputation, or in its own side's zone whose level range ends at or below the bot's grey
-// level. Contested zones and the other side's are never low. The map thread fills the facts (PlannerService), the
-// planner job and the trip read the answers
+// hostile to the bot by its own reputation. The map thread fills the facts (PlannerService), the planner job and the
+// trip read the answers
 struct SafeAreas
 {
     uint32_t city = 0;           // the own capital or sanctuary the place lies in: the zone's id, or a sanctuary area's
-    uint32_t lowZone = 0;        // the own side's low zone the place lies in
     std::vector<uint32_t> hubs;  // the safe hubs whose circle holds the place (planner hub indices)
     // Awareness AW38c: the safe hubs a quiet way on foot joins to the place (planner hub indices). Only the bot's own
     // place has any (Planner::SafeAreasHere, Awareness::QuietWalk)
@@ -211,12 +209,6 @@ struct SafeAreas
 constexpr uint32_t SafeCity(uint32_t zoneId, uint32_t areaId, bool ownCapital, bool zoneSanctuary, bool areaSanctuary)
 {
     return ownCapital || zoneSanctuary ? zoneId : areaSanctuary ? areaId : 0;
-}
-
-// A low zone: the bot's own side's, its range known and ending at or below the bot's grey level
-constexpr bool LowZoneSafe(uint32_t zoneHigh, bool ownSide, uint32_t greyLevel)
-{
-    return ownSide && zoneHigh > 0 && zoneHigh <= greyLevel;
 }
 
 // A hub member counts as hostile at the reputation rank hostile or below (ReputationRank: hated 0, hostile 1); a
@@ -233,7 +225,7 @@ constexpr bool HubSafe(bool home, bool otherSide, bool flightOrInn, bool hostile
 }
 
 // Awareness AW38c: a hub asked for a road from the bot's place is safe for it, does not hold the bot, lies outside the
-// bot's own city and low zone (there it adds nothing) and has its circle within the errand walk's reach. The bot's
+// bot's own city (there it adds nothing) and has its circle within the errand walk's reach. The bot's
 // sickness is the caller's. The nearest SICK_ROAD_HUBS of those are asked (tuning: one route search each)
 constexpr bool RoadAsked(bool hubSafe, bool holdsBot, bool inOwnArea, bool withinReach)
 {
@@ -241,27 +233,20 @@ constexpr bool RoadAsked(bool hubSafe, bool holdsBot, bool inOwnArea, bool withi
 }
 constexpr uint32_t SICK_ROAD_HUBS = 3;
 
-inline bool IsSafe(SafeAreas const& place)
-{
-    return place.city || place.lowZone || !place.hubs.empty() || !place.roads.empty();
-}
+inline bool IsSafe(SafeAreas const& place) { return place.city || !place.hubs.empty() || !place.roads.empty(); }
 
 // The world log's word for where a sick bot was handed over (the upkeep row sick_area): the city first, then a hub,
-// then a low zone, then a road; `outside` in none
+// then a road; `outside` in none
 inline char const* SafeAreaWord(SafeAreas const& place)
 {
-    return place.city             ? "city"
-           : !place.hubs.empty()  ? "hub"
-           : place.lowZone        ? "low_zone"
-           : !place.roads.empty() ? "road"
-                                  : "outside";
+    return place.city ? "city" : !place.hubs.empty() ? "hub" : !place.roads.empty() ? "road" : "outside";
 }
 
-// Two places lie in one safe area: the same city, the same low zone or a hub circle holding both, or a hub circle
+// Two places lie in one safe area: the same city or a hub circle holding both, or a hub circle
 // holding one that a road joins to the other. Two places that each have a road to one hub share nothing
 inline bool ShareArea(SafeAreas const& a, SafeAreas const& b)
 {
-    if ((a.city && a.city == b.city) || (a.lowZone && a.lowZone == b.lowZone))
+    if (a.city && a.city == b.city)
         return true;
     auto const anyIn = [](std::vector<uint32_t> const& some, std::vector<uint32_t> const& other)
     {

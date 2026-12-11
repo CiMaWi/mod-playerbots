@@ -1344,20 +1344,16 @@ uint32 HubAt(PlannerIndexes const& indexes, Place const& at)
     return NO_HUB;
 }
 
-// The bot's facts a point's safe areas read besides the point (NR3): its side and its grey level. Plain values, so the
+// The bot's facts a point's safe areas read besides the point (NR3): its side. Plain values, so the
 // planner job judges a point among known hubs without the Player (questing-3 QT8)
 struct SafeFacts
 {
     bool alliance{false};
-    uint32 greyLevel{0};
 };
 
-SafeFacts SafeFactsOf(Player* bot)
-{
-    return {bot->GetTeamId() == TEAM_ALLIANCE, static_cast<uint32>(Acore::XP::GetGrayLevel(bot->GetLevel()))};
-}
+SafeFacts SafeFactsOf(Player* bot) { return {bot->GetTeamId() == TEAM_ALLIANCE}; }
 
-// The city and the low zone a point lies in, and with `among` the hubs of that list whose circle holds it. Any thread:
+// The city a point lies in, and with `among` the hubs of that list whose circle holds it. Any thread:
 // the area store and the indexes are read only
 Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& indexes, uint32 mapId, float x, float y,
                                  uint32 zoneId, uint32 areaId, std::vector<uint32_t> const* among)
@@ -1367,10 +1363,6 @@ Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& i
     AreaTableEntry const* area = areaId ? sAreaTableStore.LookupEntry(areaId) : nullptr;
     areas.city = Upkeep::SafeCity(zoneId, areaId, PlayerbotBridge::Knowledge::IsOwnCapital(zoneId, facts.alliance),
                                   zone && zone->IsSanctuary(), area && area->IsSanctuary());
-    if (ZoneRecord const* record = indexes.FindZone(zoneId))
-        if (Upkeep::LowZoneSafe(record->high, record->side == (facts.alliance ? ZoneSide::Alliance : ZoneSide::Horde),
-                                facts.greyLevel))
-            areas.lowZone = zoneId;
     if (among)
         for (uint32_t const hub : *among)
             if (HubHolds(indexes.hubs[hub], mapId, x, y))
@@ -1378,7 +1370,7 @@ Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& i
     return areas;
 }
 
-// NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city and the low zone from the
+// NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city from the
 // point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot
 // (HubSafeFor), or with `among` only the hubs of that list (a stop's, against the bot's own). Only for a sick bot,
 // once per situation and stop; map thread: the reactions read the bot's reputation
@@ -2437,8 +2429,7 @@ Upkeep::SafeAreas SafeAreasHere(Player* bot, PlannerIndexes const& indexes)
         if (hub.mapId != mapId)
             continue;
         float const edge = std::hypot(hub.x - x, hub.y - y) - hub.radius;
-        bool const inOwnArea = (areas.city && (hub.zoneId == areas.city || hub.areaId == areas.city)) ||
-                               (areas.lowZone && hub.zoneId == areas.lowZone);
+        bool const inOwnArea = areas.city && (hub.zoneId == areas.city || hub.areaId == areas.city);
         if (Upkeep::RoadAsked(true, edge <= 0.0f, inOwnArea, edge <= reach))
             nearest.emplace_back(edge, static_cast<uint32_t>(i));
     }
