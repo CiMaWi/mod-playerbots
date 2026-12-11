@@ -50,8 +50,8 @@ inline constexpr auto HornRows = spec::Rows(spec::Renewal("horn of winter", Subj
 // The diseases on the target while the bot's own is missing: the old triggers read them (INTERFACE 15.29); Blood and
 // Frost play these rows
 inline constexpr auto DiseaseRows =
-    spec::Rows(spec::Renewal("icy touch", Subject::TargetMine).Instead("icy touch"),
-               spec::Renewal("plague strike", Subject::TargetMine).Instead("plague strike"));
+    spec::Rows(spec::Renewal("icy touch", Subject::TargetMine).Effect("frost fever"),
+               spec::Renewal("plague strike", Subject::TargetMine).Effect("blood plague"));
 }  // namespace deathknight
 
 #endif

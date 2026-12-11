@@ -42,6 +42,7 @@ constexpr std::string_view TARGET_NONE = "none";
 constexpr std::string_view TARGET_SELF = "self";
 constexpr std::string_view CHOICE_KNOWN = "known";
 constexpr std::string_view CHOICE_EXECUTED = "executed";
+constexpr std::string_view CHOICE_STACKS = "stacks";  // a Renewal row's stack target (CF.79)
 constexpr std::string_view OFFENGINE_OPEN = "open";
 constexpr std::string_view OFFENGINE_STILL = "still";
 constexpr std::string_view OFFENGINE_RAN = "ran";
@@ -651,6 +652,8 @@ void Rows(PlayerbotAI* botAI, bool write)
             SpecTableStrategy::RowCount const& count = table->Counts()[i];
             WorldLogFormat::Alternatives alternatives;
             alternatives.Add({CHOICE_EXECUTED, static_cast<float>(count.executed)});
+            if (view.rows[i].kind == spec::Kind::Renewal)
+                alternatives.Add({CHOICE_STACKS, static_cast<float>(view.rows[i].stacks)});
             WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatRows, view.rows[i].action,
                                spec::KindWord(view.rows[i].kind), static_cast<float>(count.live), alternatives,
                                static_cast<uint32>(i));

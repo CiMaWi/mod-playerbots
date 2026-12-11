@@ -46,7 +46,8 @@ inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc").Instead(
                                           spec::Control("fear on cc").Instead("fear").Option("cc"));
 
 // Life Tap while the glyph's buff is missing
-inline constexpr auto GlyphTapRow = spec::Rows(spec::Renewal("life tap", Subject::Self).Instead("life tap glyph buff"));
+inline constexpr auto GlyphTapRow =
+    spec::Rows(spec::Renewal("life tap", Subject::Self).When(spec::Has("glyph of life tap")));
 
 // The curses other than Agony, each under its own strategy (one curse at a time); Elements and Weakness not over a
 // debuff that replaces them
@@ -78,9 +79,8 @@ inline constexpr auto AoeRows =
                spec::Aoe("rain of fire", spec::Centre::Ground, 3).Option("aoe"));
 
 // Option "curse of agony": the curse on an attacker without it, then on the target, among the specs' renewals
-inline constexpr auto AgonyOnAttackerRow = spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Target)
-                                                          .Instead("curse of agony on attacker")
-                                                          .Option("curse of agony"));
+inline constexpr auto AgonyOnAttackerRow =
+    spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Option("curse of agony"));
 inline constexpr auto AgonyRow =
     spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Instead("curse of agony").Option("curse of agony"));
 

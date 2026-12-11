@@ -132,8 +132,10 @@ bool CastAuraSpellAction::isUseful()
     if (!GetTarget() || !CastSpellAction::isUseful())
         return false;
 
+    // A Renewal row asks within its lead (CF.79): the action does not refuse what the rule made due
     Aura* aura = botAI->GetAura(spell, GetTarget(), isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::isUseful()
@@ -143,7 +145,8 @@ bool CastBuffSpellAction::isUseful()
         return false;
 
     Aura* aura = botAI->GetAura(spell, target, isOwner, checkDuration);
-    return BuffBelowRefreshTarget(botAI, aura, beforeDuration);
+    return BuffBelowRefreshTarget(botAI, aura, beforeDuration) ||
+           ai::buff::WithinRenewalLead(bot, aura, AI_VALUE2(uint32, "spell id", spell));
 }
 
 bool CastBuffSpellAction::Execute(Event /*event*/)

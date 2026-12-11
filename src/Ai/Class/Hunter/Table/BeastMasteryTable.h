@@ -24,8 +24,9 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     spec::Cooldown("bestial wrath"), spec::Cooldown("kill command").When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Recover("viper sting", spec::ManaTier::Low),
-    spec::Renewal("serpent sting", Subject::TargetMine).Instead("no stings"),
-    spec::Renewal("serpent sting on attacker", Subject::Target).Instead("serpent sting on attacker"),
+    spec::Renewal("serpent sting", Subject::TargetMine)
+        .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
+    spec::Renewal("serpent sting on attacker", Subject::Attacker),
     // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
     spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
     spec::Spender("aimed shot"), spec::Spender("arcane shot"), spec::Spender("steady shot"),

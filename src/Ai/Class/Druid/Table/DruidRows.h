@@ -69,10 +69,10 @@ inline constexpr auto HurricaneRows =
                spec::Spender("cancel channel").When(spec::Trigger("hurricane channel check")).Option("aoe"));
 
 // Option "aoe": Insect Swarm, then Moonfire, on an attacker without them
-inline constexpr auto SwarmOnAttackerRow = spec::Rows(
-    spec::Renewal("insect swarm on attacker", Subject::TargetMine).Instead("insect swarm on attacker").Option("aoe"));
-inline constexpr auto MoonfireOnAttackerRow = spec::Rows(
-    spec::Renewal("moonfire on attacker", Subject::TargetMine).Instead("moonfire on attacker").Option("aoe"));
+inline constexpr auto SwarmOnAttackerRow =
+    spec::Rows(spec::Renewal("insect swarm on attacker", Subject::Attacker).Option("aoe"));
+inline constexpr auto MoonfireOnAttackerRow =
+    spec::Rows(spec::Renewal("moonfire on attacker", Subject::Attacker).Option("aoe"));
 
 // Filler: melee, which acts only in reach
 inline constexpr auto FillerRow = spec::Rows(spec::Filler("melee"));

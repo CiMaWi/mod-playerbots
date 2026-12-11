@@ -54,8 +54,10 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Spender("rip").When(spec::Combo(5)), spec::Spender("maim").When(spec::Combo(5)),
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite time")),
     // Mangle and Rake on the target
-    spec::Renewal("mangle (cat)", Subject::Target).Instead("mangle (cat)"),
-    spec::Renewal("rake", Subject::TargetMine).Instead("rake"),
+    spec::Renewal("mangle (cat)", Subject::Target)
+        .When(spec::Lacks("prowl"), spec::TargetLacks("mangle (bear)", spec::Any),
+              spec::TargetLacks("trauma", spec::Any)),
+    spec::Renewal("rake", Subject::TargetMine).When(spec::Lacks("prowl")),
     // the builders, held at five combo points by their rule (CF.78): Shred, then Mangle and Claw on high energy
     spec::Builder("shred"), spec::Builder("mangle (cat)").When(spec::PowerAtLeast(60)),
     spec::Builder("claw").When(spec::PowerAtLeast(60)),

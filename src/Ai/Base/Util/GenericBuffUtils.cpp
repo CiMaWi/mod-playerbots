@@ -11,6 +11,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "SpecTable.h"
 #include "SpellAuras.h"
 #include "SpellMgr.h"
 #include "Unit.h"
@@ -53,6 +54,19 @@ namespace ai::buff
 
         return botAI->forceRebuff.BuffBelowRefreshTarget(
             aura->GetDuration(), aura->GetMaxDuration(), baseBeforeDuration);
+    }
+
+    uint32 RenewalLeadMs(Player* bot, uint32 spellId)
+    {
+        SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+        return spec::RenewalLeadMs(info ? info->CalcCastTime(bot) : 0, bot->GetFloatValue(UNIT_MOD_CAST_SPEED));
+    }
+
+    bool WithinRenewalLead(Player* bot, Aura* aura, uint32 spellId)
+    {
+        if (!aura || aura->GetMaxDuration() <= 0 || aura->GetDuration() < 0)
+            return false;
+        return static_cast<uint32>(aura->GetDuration()) <= RenewalLeadMs(bot, spellId);
     }
 
     static bool HasEnoughSameMapMissingPlayersForGroupVariant(

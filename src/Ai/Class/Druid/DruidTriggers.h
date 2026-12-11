@@ -209,31 +209,6 @@ public:
     }
 };
 
-class LacerateTrigger : public DebuffTrigger
-{
-public:
-    LacerateTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "lacerate") {}
-
-    bool IsActive() override
-    {
-        if (!bot->IsInCombat() || !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr))
-            return false;
-
-        Unit* target = GetTarget();
-        if (!target || !target->IsAlive() || !target->IsInWorld())
-            return false;
-
-        Aura* lacerate = botAI->GetAura("lacerate", target, false, false);
-        if (!lacerate)
-            return true;
-
-        if (lacerate->GetStackAmount() < 5)
-            return true;
-
-        return lacerate->GetDuration() <= 6000;
-    }
-};
-
 class DemoralizeRoarTrigger : public DebuffTrigger
 {
 public:

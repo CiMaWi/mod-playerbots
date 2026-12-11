@@ -37,7 +37,7 @@ inline constexpr auto ArmsRows = spec::Rows(
     spec::Spender("execute").When(spec::TargetHealthBelow(20)), spec::Proc("execute", "sudden death"), ShockwaveAoe,
     spec::Spender("overpower").When(spec::Trigger("overpower")), spec::Proc("overpower", "taste for blood"),
     // the action is no debuff action: the old trigger keeps the rule
-    spec::Renewal("mortal strike", spec::Subject::Target).Instead("mortal strike"),
+    spec::Renewal("mortal strike", spec::Subject::Target),
     // Bloodrage on a cast refused for rage, above its health bound (CF.78)
     spec::Recover("bloodrage", spec::Resource::Rage).When(spec::Trigger("bloodrage")),
     spec::Cooldown("death wish").Instead("death wish"), DemoralizingShoutAoe,

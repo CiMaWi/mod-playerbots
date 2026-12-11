@@ -31,11 +31,11 @@ inline constexpr auto UnholyRows = spec::Rows(
     AoeHeadRows, spec::Cooldown("army of the dead").Instead("army of the dead"), spec::Cooldown("death and decay"),
     spec::Renewal("bone shield", Subject::Self),
     spec::Renewal("icy touch", Subject::TargetMine)
-        .Instead("icy touch 3s")
+        .Effect("frost fever")
         .When(spec::Trigger("death and decay cooldown")),
     EmpowerRow,
     spec::Renewal("plague strike", Subject::TargetMine)
-        .Instead("plague strike 3s")
+        .Effect("blood plague")
         .When(spec::Trigger("death and decay cooldown")),
     PestilenceAoeRow, BloodBoilAoeRow, spec::Builder("icy touch").When(spec::Trigger("high frost rune")),
     spec::Aoe("corpse explosion", spec::Centre::Target, 3).Option("unholy aoe"),

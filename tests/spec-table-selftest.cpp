@@ -918,6 +918,66 @@ void TestBuilderRule()
     Check(!spec::BuilderHeld(spec::BuilderGains{}, 5, 1000, 1000), "a builder of nothing the rule reads is never held");
 }
 
+// The Renewal rule's window (CF.79): the lead's maths and I-C4, a renewal never due at its stack target with more than
+// its lead left
+void TestRenewalWindow()
+{
+    using spec::EffectState;
+    using spec::Subject;
+    uint32_t const instant = spec::RenewalLeadMs(0, 1.0f);
+    Check(instant == 1500, "an instant's lead is one global cooldown, 1.5 s");
+    Check(spec::RenewalLeadMs(2000, 1.0f) == 3500, "a cast's lead adds its cast time now");
+    Check(spec::RenewalLeadMs(0, 0.8f) == 1200 && spec::RenewalLeadMs(1600, 0.8f) == 2800,
+          "haste shortens the global cooldown (the cast time comes hasted from the core)");
+    Check(spec::RenewalLeadMs(0, 0.5f) == 1000, "the global cooldown is at least 1 s");
+
+    Check(spec::RenewalDue(EffectState{}, 1, instant), "a missing effect is due");
+    Check(spec::RenewalDue(EffectState{true, 4, 20000}, 5, instant) &&
+              !spec::RenewalDue(EffectState{true, 5, 20000}, 5, instant),
+          "an effect below its stack target is due with its whole time left; at the target it is not");
+    Check(spec::RenewalDue(EffectState{true, 1, 1500}, 1, instant) &&
+              !spec::RenewalDue(EffectState{true, 1, 1501}, 1, instant),
+          "the lead's boundary: due at the lead, not a millisecond before");
+    Check(spec::RenewalDue(EffectState{true, 1, 3500}, 1, spec::RenewalLeadMs(2000, 1.0f)) &&
+              !spec::RenewalDue(EffectState{true, 1, 3501}, 1, spec::RenewalLeadMs(2000, 1.0f)),
+          "a cast with a cast time is due earlier by its cast time");
+    Check(!spec::RenewalDue(EffectState{true, 1, -1}, 1, instant),
+          "an effect without a duration is never due while it is there");
+
+    // whose effect counts: a mine subject counts only the bot's own; another's effect leaves it missing
+    EffectState const own{};
+    EffectState const another{true, 1, 20000};
+    auto const counted = [&](Subject subject) { return spec::CountsOwnOnly(subject) ? own : another; };
+    Check(spec::RenewalDue(counted(Subject::TargetMine), 1, instant) &&
+              spec::RenewalDue(counted(Subject::Attacker), 1, instant) &&
+              !spec::RenewalDue(counted(Subject::Target), 1, instant) &&
+              !spec::RenewalDue(counted(Subject::Self), 1, instant),
+          "TargetMine and Attacker count the bot's own effect, Target and Self anyone's");
+
+    static_assert(spec::Renewal("lacerate", Subject::TargetMine).Stacks(5).stacks == 5);
+    static_assert(spec::Renewal("rake", Subject::TargetMine).stacks == 1);
+
+    // I-C4 over the whole range: stack targets, stacks, time left, cast times and haste
+    bool holds = true;
+    for (uint32_t target = 1; target <= 5; ++target)
+        for (uint32_t stacks = 0; stacks <= 6; ++stacks)
+            for (int32_t left = -1; left <= 40000; left += left < 0 ? 1 : 125)
+                for (uint32_t cast = 0; cast <= 3500; cast += 500)
+                    for (float const haste : {1.0f, 0.85f, 0.7f, 0.5f})
+                    {
+                        uint32_t const lead = spec::RenewalLeadMs(cast, haste);
+                        EffectState const state{stacks > 0, stacks, left};
+                        bool const due = spec::RenewalDue(state, target, lead);
+                        if (due && state.present && stacks >= target &&
+                            (left < 0 || static_cast<uint32_t>(left) > lead))
+                            holds = false;
+                        if (!due &&
+                            (!state.present || stacks < target || (left >= 0 && static_cast<uint32_t>(left) <= lead)))
+                            holds = false;
+                    }
+    Check(holds, "I-C4: never due at the stack target with more than the lead left; always due otherwise");
+}
+
 // What each Builder of the real tables builds and each Spender spends, of the resources the Builder rule reads
 // (declared here: the spell data is the server's); a Builder missing from the list fails the harness
 enum class Built
@@ -1042,6 +1102,7 @@ int main()
     TestNonSpellRow();
     TestRoleNodes();
     TestBuilderRule();
+    TestRenewalWindow();
     TestRealTables();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

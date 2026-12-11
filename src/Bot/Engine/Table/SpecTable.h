@@ -120,7 +120,8 @@ enum class DispelType : uint8_t
     Poison = 4
 };
 
-// A Renewal row's subject; Totem and Pet are reserved (Instead only)
+// A Renewal row's subject; Totem and Pet are reserved (Instead only). Attacker: an attacker of the bot without the
+// bot's effect (the pick of the old "... on attacker" triggers)
 enum class Subject : uint8_t
 {
     Self,
@@ -128,8 +129,12 @@ enum class Subject : uint8_t
     Target,
     TargetMine,
     Totem,
-    Pet
+    Pet,
+    Attacker
 };
+
+// Whose effect a Renewal row counts: the bot's own on a mine subject, anyone's otherwise
+constexpr bool CountsOwnOnly(Subject subject) { return subject == Subject::TargetMine || subject == Subject::Attacker; }
 
 enum class Who : uint8_t
 {
@@ -319,6 +324,14 @@ struct Row
     {
         Row row = *this;
         row.effect = aura;
+        return row;
+    }
+
+    // A Renewal row's stack target: due while its effect has fewer stacks (CF.79)
+    constexpr Row Stacks(uint32_t target) const
+    {
+        Row row = *this;
+        row.stacks = target;
         return row;
     }
 
@@ -600,6 +613,35 @@ constexpr bool BuilderHeld(BuilderGains const& gains, uint32_t combo, uint32_t p
     if (gains.combo && combo < COMBO_FULL)
         return false;
     return !gains.power || power + gains.power > maxPower;
+}
+
+// The Renewal rule's window (CF.79, INTERFACE §3.1): the lead is the cast time now plus one global cooldown (1.5 s
+// with the bot's haste, at least 1 s). The haste factor is the core's cast speed (1 without haste, below 1 with it)
+constexpr uint32_t RENEWAL_GCD_MS = 1500;
+constexpr uint32_t RENEWAL_GCD_FLOOR_MS = 1000;
+
+constexpr uint32_t RenewalLeadMs(uint32_t castMs, float hasteFactor)
+{
+    float const gcd = static_cast<float>(RENEWAL_GCD_MS) * hasteFactor;
+    return castMs +
+           (gcd > static_cast<float>(RENEWAL_GCD_FLOOR_MS) ? static_cast<uint32_t>(gcd) : RENEWAL_GCD_FLOOR_MS);
+}
+
+// The effect a Renewal row counts on its subject (CountsOwnOnly picks whose)
+struct EffectState
+{
+    bool present = false;
+    uint32_t stacks = 0;
+    int32_t leftMs = -1;  // -1: no duration, it lasts until removed
+};
+
+// Due when the effect is missing, below the stack target or with at most the lead left. I-C4: never at the stack
+// target with more than the lead left
+constexpr bool RenewalDue(EffectState const& effect, uint32_t stackTarget, uint32_t leadMs)
+{
+    if (!effect.present || effect.stacks < stackTarget)
+        return true;
+    return effect.leftMs >= 0 && static_cast<uint32_t>(effect.leftMs) <= leadMs;
 }
 
 // A reserved kind or subject has no rule yet: its row carries Instead
@@ -1038,7 +1080,8 @@ inline std::vector<RowFinding> RowChecks(TableView const& table, RowResolvers co
             spellNamed(spell, false);
         // a target renewal asks no life time itself: its action must (CF.18)
         if (row.kind == Kind::Renewal && row.instead.empty() &&
-            (row.subject == Subject::Target || row.subject == Subject::TargetMine) &&
+            (row.subject == Subject::Target || row.subject == Subject::TargetMine ||
+             row.subject == Subject::Attacker) &&
             !resolve.keepsLifeTime(row.action))
             findings.push_back({"row-life", RowQualifier(table.name, i)});
         if (resolve.handWritten.count(nodes[i].hundredths))
