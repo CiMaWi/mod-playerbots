@@ -200,7 +200,6 @@ struct CompletedQuest
     uint32_t Ender = 0;  // creature or object entry
     bool EnderIsObject = false;
     ErrandPlace Place;  // the ender's nearest spawn
-    float WorthCopper = 0.0f;
 };
 
 struct BagOfferAt
@@ -364,11 +363,12 @@ inline uint32_t VendorServices(ErrandSnapshot const& snapshot, uint32_t vendorEn
     return services;
 }
 
+// Without a worth (NQ.2): the route owns hand-ins, a trip only does those at a place it stops at anyway
 inline void ProvideTurnIns(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
     for (CompletedQuest const& quest : snapshot.Completed)
-        offers.push_back({ErrandKind::TurnIn, SERVICE_QUEST_ENDER, true, quest.Place, quest.WorthCopper, quest.QuestId,
-                          quest.Ender, quest.EnderIsObject});
+        offers.push_back({ErrandKind::TurnIn, SERVICE_QUEST_ENDER, true, quest.Place, 0.0f, quest.QuestId, quest.Ender,
+                          quest.EnderIsObject});
 }
 
 inline void ProvideSale(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
@@ -841,8 +841,8 @@ constexpr char const* PLACE_REFUSED = "place_refused";
 // NR9 (NR8: trips planned to a place where a trip had just died three times): no stop and no placed errand at a place
 // the record of failed attempts refuses (`refusedAt(place)`: a live entry there, FailedAttempts::IsPlaceRefused), so
 // the planner takes the next stop that serves; an errand that only refused stops took is left out too. What it leaves
-// out comes back as refusals with the word PLACE_REFUSED. The ordered stop never passes through it (an order names its
-// vendor); refusedAt is asked once per stop and placed errand
+// out comes back as refusals with the word PLACE_REFUSED; a hand-in is left out without one (the route owns it). The
+// ordered stop never passes through it (an order names its vendor); refusedAt is asked once per stop and placed errand
 template <typename RefusedAt>
 inline std::vector<Refusal> KeepUnrefusedErrands(std::vector<ServiceStop>& stops, std::vector<ErrandOffer>& offers,
                                                  RefusedAt const& refusedAt)
@@ -867,7 +867,7 @@ inline std::vector<Refusal> KeepUnrefusedErrands(std::vector<ServiceStop>& stops
         if (offers[i].Placed)
         {
             placeRefused[i] = refusedAt(offers[i].Place);
-            if (!placeRefused[i])
+            if (!placeRefused[i] && offers[i].Kind != ErrandKind::TurnIn)
                 kept.push_back({offers[i].Place, offers[i].Service, offers[i].Target, 0, false, 0.0f, {}});
         }
     auto const takenAt = [](std::vector<TripStop> const& places, ErrandOffer const& offer)
@@ -881,10 +881,10 @@ inline std::vector<Refusal> KeepUnrefusedErrands(std::vector<ServiceStop>& stops
     {
         ErrandOffer const& offer = offers[i];
         bool const left = offer.Placed ? placeRefused[i] : takenAt(refused, offer) && !takenAt(kept, offer);
-        if (left)
-            out.push_back({offer, PLACE_REFUSED, 0.0f, 0.0f});
-        else
+        if (!left)
             keptOffers.push_back(offer);
+        else if (offer.Kind != ErrandKind::TurnIn)
+            out.push_back({offer, PLACE_REFUSED, 0.0f, 0.0f});
     }
     offers = std::move(keptOffers);
     return out;
@@ -1093,12 +1093,13 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
                     done[i] = true;
                 }
     };
-    // The candidate places: the known service stops, then each errand's own place
+    // The candidate places: the known service stops, then each errand's own place. An ender is none: a hand-in opens no
+    // stop, not even for a craft that is done anywhere
     std::vector<TripStop> candidates;
     for (ServiceStop const& service : known)
         candidates.push_back({service.Place, service.Services, service.Id, service.Trainer, false, 0.0f, {}});
     for (ErrandOffer const& offer : offers)
-        if (offer.Placed)
+        if (offer.Placed && offer.Kind != ErrandKind::TurnIn)
             candidates.push_back({offer.Place, offer.Service, offer.Target, 0, false, 0.0f, {}});
 
     // A riding rank and its mount are one errand (WUL11): while the rank is pending, its stop counts both worths and
@@ -1375,7 +1376,8 @@ inline TripPlan PlanTrip(TripRequest const& request, std::vector<ServiceStop> co
     }
     for (std::size_t i = 0; i < offers.size(); ++i)
     {
-        if (done[i])
+        // A hand-in that no stop took stays the route's: no refusal
+        if (done[i] || offers[i].Kind == ErrandKind::TurnIn)
             continue;
 
         Refusal refusal;

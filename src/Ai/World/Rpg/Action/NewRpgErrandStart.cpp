@@ -18,7 +18,6 @@
 
 #include "AuctionBuyList.h"
 #include "AuctionIndex.h"
-#include "Awareness.h"
 #include "BankMailConfig.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
@@ -235,7 +234,6 @@ void AddCompletedQuests(Player* bot, std::vector<WorldTravel::CompletedQuest>& c
         quest.Ender = ender->entry;
         quest.EnderIsObject = ender->isObject;
         quest.Place = {ender->mapId, ender->x, ender->y, ender->z};
-        quest.WorthCopper = static_cast<float>(std::max<int32>(record->copperReward, 0));
         completed.push_back(quest);
     }
 }
@@ -266,10 +264,8 @@ private:
 // The trip planned with its vendor stops held to the walk limit by their route (NR13): one search each from the bot,
 // asked as the trip's walk asks it (NewRpgTravelAction::RequestRoute) with the flight maps off (no flight search on a
 // map thread, contract C3). Before the travel graph is ready the straight distance stands. The limit is one of time:
-// the route's seconds without what its passable fights add (QS5, awareness's term of each walk link, read back from
-// the answer by Awareness::WayOf); a deadly link's hour stays in them. The route the search picks is not changed. The
-// PerfMonitor rows "errand trip plan" (one per start) and "errand vendor route" (one per search) give the searches per
-// start
+// the route's seconds, a deadly link's hour among them. The route the search picks is not changed. The PerfMonitor rows
+// "errand trip plan" (one per start) and "errand vendor route" (one per search) give the searches per start
 WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripRequest const& request,
                                      std::vector<WorldTravel::ServiceStop> const& stops,
                                      std::vector<WorldTravel::ErrandOffer> const& offers,
@@ -312,15 +308,9 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
                       place.X, place.Y, place.Z);
             return -1.0f;
         }
-        TravelRoute::Point const from{bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
-        TravelRoute::Point const to{place.MapId, place.X, place.Y, place.Z};
-        std::uint8_t const level = static_cast<std::uint8_t>(std::min<uint32>(bot->GetLevel(), 255));
-        DangerRules::DangerPart const danger = Awareness::WayOf(route.legs, from, to, bot->GetTeamId(), level);
-        float const seconds = std::max(0.0f, route.totalSeconds - danger.fightSeconds);
-        LOG_DEBUG("playerbots",
-                  "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): route {:.0f} s, {:.0f} s of it fights",
-                  bot->GetName(), place.X, place.Y, place.Z, route.totalSeconds, danger.fightSeconds);
-        return seconds;
+        LOG_DEBUG("playerbots", "[New RPG] {} errand vendor at ({:.0f}, {:.0f}, {:.0f}): route {:.0f} s",
+                  bot->GetName(), place.X, place.Y, place.Z, route.totalSeconds);
+        return route.totalSeconds;
     };
     return WorldTravel::PlanTripByRoute(request, stops, offers, routeSeconds, dropped);
 }
