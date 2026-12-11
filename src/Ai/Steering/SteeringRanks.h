@@ -1,0 +1,43 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_STEERINGRANKS_H
+#define _PLAYERBOT_STEERINGRANKS_H
+
+#include <cstddef>
+#include <cstdint>
+
+#include "SteeringRules.h"
+
+// The steering layer's one rank table (INTERFACE.md §5). A plan that adds a source adds its rows here and says in its
+// notes why they sit where they sit; no rank is written as a number anywhere else.
+namespace Steering
+{
+// The parts of the AI that add entries; each owns its entries and sees its own part of the report
+enum class Source : std::uint8_t
+{
+    Test,  // the as-steer scenario's source (AS5d)
+    Count
+};
+
+// Highest first: a break of a row is never bought by a row below it
+enum class Rank : std::uint8_t
+{
+    TestKeepOut,     // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
+    TestHoldStill,   // Source::Test: hold still, in the middle (as-steer hold-still)
+    DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
+    TestBand,        // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,       // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Count
+};
+
+static_assert(static_cast<std::size_t>(Rank::Count) <= SteeringRules::RANKS_MAX, "the rule holds RANKS_MAX ranks");
+
+constexpr std::uint8_t RankValue(Rank rank) { return static_cast<std::uint8_t>(rank); }
+constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint8_t>(source); }
+}  // namespace Steering
+
+#endif

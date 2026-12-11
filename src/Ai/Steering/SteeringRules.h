@@ -1,0 +1,1073 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_STEERINGRULES_H
+#define _PLAYERBOT_STEERINGRULES_H
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+#ifdef STEERING_RULES_MUTANTS
+#include <chrono>
+#endif
+
+// The steering layer's rule (INTERFACE.md §2-§6, §9): one movement for the next moment from ranked range entries.
+// Game-free, std only, fixed arrays, for the selftest (tests/steering-rules-selftest.cpp). It writes no row and issues
+// no order; its caller acts. Planar: height comes back from the ground only.
+namespace SteeringRules
+{
+// Tuning values (INTERFACE.md §17)
+constexpr std::size_t UNITS_MAX = 32;                      // the near picture's units
+constexpr std::size_t LIST_MAX = 32;                       // the sources' entries
+constexpr std::size_t ENTRIES_MAX = LIST_MAX + UNITS_MAX;  // with one default per unit
+constexpr std::size_t RANKS_MAX = 16;
+constexpr std::size_t DIRECTIONS = 24;
+constexpr std::size_t CANDIDATES = DIRECTIONS + 1;
+constexpr std::size_t STANDING = DIRECTIONS;          // the candidate index of standing
+constexpr std::size_t GROUND_TESTS_MAX = DIRECTIONS;  // all: invariant 2 then holds over every candidate
+constexpr std::size_t INTERVALS = 6;
+constexpr float HORIZON_SECONDS = 3.0f;
+constexpr float INTERVAL_SECONDS = HORIZON_SECONDS / INTERVALS;
+constexpr float STEP_SECONDS = 0.2f;
+constexpr float ORDER_SECONDS = 0.5f;  // the order's stretch: 3.5 yd on foot
+constexpr float AGGRO_MARGIN_YARDS = 3.0f;
+constexpr float RANK_TOLERANCE_YARDS = 0.25f;
+constexpr float HOLD_YARDS = 1.0f;    // §6.5: how much worse the held last direction may be at a rank broken anyway
+constexpr float KEPT_YARDS = 0.001f;  // a break this small is float noise: the entry is kept
+constexpr float REACH_SLACK_YARDS = 0.01f;
+constexpr float PROGRESS_YARDS = 0.5f;
+constexpr std::uint32_t NO_PROGRESS_MS = 3000;
+constexpr std::uint32_t LAPSE_CAP_MS = 5000;
+
+constexpr float TWO_PI = 6.28318531f;
+constexpr std::uint8_t NO_DIRECTION = 0xFF;
+constexpr std::int8_t NO_UNIT = -1;
+constexpr std::uint8_t DEFAULT_SOURCE = 0xFF;  // the source value of the layer's own entries
+
+#ifdef STEERING_RULES_MUTANTS
+// The selftest's wrong rules (INTERFACE.md §12), switched at run time; none of it exists outside the test's build
+enum class Mutant : std::uint8_t
+{
+    None,
+    NoGround,
+    RanksReversed,
+    RanksSummed,
+    LastOverStanding,
+    TiesByOrder,
+    VelocityFromPlaces,
+    ChaserStraight,
+    NoLapse,
+    NoClock,
+    LastWorld,
+    GroundPerCandidate,
+    ReadsTime,
+    HoldAtKeptRank
+};
+
+inline Mutant mutant = Mutant::None;
+#endif
+
+struct Point
+{
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+inline Point Add(Point a, Point b) { return {a.x + b.x, a.y + b.y}; }
+inline Point Sub(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
+inline Point Scale(Point a, float factor) { return {a.x * factor, a.y * factor}; }
+inline float Dot(Point a, Point b) { return a.x * b.x + a.y * b.y; }
+inline float Length(Point a) { return std::sqrt(Dot(a, a)); }
+
+// The candidate directions, 15 degrees apart from the map's x axis towards y: a table, not a cosine per step
+constexpr std::array<float, 7> COS_15{1.0f, 0.96592583f, 0.8660254f, 0.70710678f, 0.5f, 0.25881905f, 0.0f};
+static_assert(DIRECTIONS == 24, "the direction table holds 24 directions");
+
+constexpr float DirectionCos(std::size_t k)
+{
+    k %= DIRECTIONS;
+    if (k <= 6)
+        return COS_15[k];
+    if (k <= 12)
+        return -COS_15[12 - k];
+    if (k <= 18)
+        return -COS_15[k - 12];
+    return COS_15[24 - k];
+}
+
+inline Point Direction(std::size_t candidate)
+{
+    if (candidate >= DIRECTIONS)
+        return {};
+    return {DirectionCos(candidate), DirectionCos(candidate + 18)};
+}
+
+inline float DirectionAngle(std::size_t candidate) { return static_cast<float>(candidate) * (TWO_PI / DIRECTIONS); }
+
+enum class Side : std::uint8_t
+{
+    Enemy,
+    Ally
+};
+
+enum class UnitState : std::uint8_t
+{
+    Free,
+    FightsBot,
+    FightsOther,
+    RunsHome
+};
+
+// One unit of the near picture (§3): a place and a velocity at its allowed speed, nothing more
+struct Unit
+{
+    std::uint64_t id = 0;
+    Side side = Side::Enemy;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    bool moving = false;
+    float moveAngle = 0.0f;     // the direction of the server's current move (a player's: keys and facing)
+    float allowedSpeed = 0.0f;  // walk, run or mounted with its effects; 0 when it cannot move
+    bool targetsBot = false;    // fill for enemies only: a unit that targets the bot is predicted as chasing
+    UnitState state = UnitState::Free;
+    float aggroReach = 0.0f;  // against this bot's level; 0 if it would not attack on sight
+    float strikeReach = 0.0f;
+    bool attacksFromRange = false;
+    float homeX = 0.0f;  // where it runs home to: a patrol's reset point, else its home position (§4)
+    float homeY = 0.0f;
+    float facing = 0.0f;
+#ifdef STEERING_RULES_MUTANTS
+    float lastX = 0.0f;
+    float lastY = 0.0f;
+#endif
+};
+
+enum class Anchor : std::uint8_t
+{
+    Unit,
+    Point,
+    Offset  // a point offset from a unit by its facing; it moves with the unit
+};
+
+// DefaultRank and DefaultDrop are a source's override of the layer's default for the unit it names (§4)
+enum class Kind : std::uint8_t
+{
+    FartherThan,
+    Within,
+    DefaultRank,
+    DefaultDrop
+};
+
+// One ranked range requirement (§4)
+struct Entry
+{
+    Anchor anchor = Anchor::Point;
+    std::uint64_t unitId = 0;
+    float x = 0.0f;  // Point: the place; Offset: yards ahead of the unit by its facing
+    float y = 0.0f;  // Point: the place; Offset: yards to its left
+    Kind kind = Kind::Within;
+    float range = 0.0f;
+    std::uint8_t rank = 0;  // a value of Steering::Rank; 0 is the highest
+    std::uint8_t source = 0;
+    std::uint32_t endsAtMs = 0;
+};
+
+// The layer's list: the sources' entries, each with its lapse
+struct List
+{
+    std::array<Entry, LIST_MAX> entries{};
+    std::size_t count = 0;
+};
+
+// Whether a time has come, across the wrap of a 32-bit millisecond clock
+inline bool Ended(std::uint32_t endsAtMs, std::uint32_t nowMs)
+{
+    return static_cast<std::int32_t>(endsAtMs - nowMs) <= 0;
+}
+
+inline void Clear(List& list, std::uint8_t source)
+{
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (list.entries[i].source != source)
+            list.entries[kept++] = list.entries[i];
+    list.count = kept;
+}
+
+// Replaces the source's entries; each ends lapseMs from now, capped. False when the list had no room for all
+inline bool Replace(List& list, std::uint8_t source, Entry const* entries, std::size_t count, std::uint32_t nowMs,
+                    std::uint32_t lapseMs)
+{
+    Clear(list, source);
+    std::uint32_t const endsAt = nowMs + std::min(lapseMs, LAPSE_CAP_MS);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        if (list.count == LIST_MAX)
+            return false;
+        Entry& entry = list.entries[list.count++];
+        entry = entries[i];
+        entry.source = source;
+        entry.endsAtMs = endsAt;
+    }
+    return true;
+}
+
+// Every entry not renewed ends by itself
+inline void Lapse(List& list, std::uint32_t nowMs)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::NoLapse)
+        return;
+#endif
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < list.count; ++i)
+        if (!Ended(list.entries[i].endsAtMs, nowMs))
+            list.entries[kept++] = list.entries[i];
+    list.count = kept;
+}
+
+// Death, a teleport and a change of map empty the list (§10)
+inline void Empty(List& list) { list.count = 0; }
+
+inline bool Active(List const& list) { return list.count > 0; }
+
+// Invariant 5: a velocity is the direction of the current move at the allowed speed, never measured
+inline Point Velocity(Unit const& unit)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::VelocityFromPlaces)
+        return {(unit.x - unit.lastX) / STEP_SECONDS, (unit.y - unit.lastY) / STEP_SECONDS};
+#endif
+    if (!unit.moving || unit.allowedSpeed <= 0.0f)
+        return {};
+    return {std::cos(unit.moveAngle) * unit.allowedSpeed, std::sin(unit.moveAngle) * unit.allowedSpeed};
+}
+
+// The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot, farther than the
+// reach plus the margin, at its place while free and at its home while it runs home or fights someone else. A source
+// overrides it for a unit it names: DefaultRank gives it that rank (the highest of several), DefaultDrop drops it
+// unless another source re-ranks it.
+inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
+                               std::uint8_t defaultRank, Entry* out, std::size_t outMax)
+{
+    std::size_t added = 0;
+    for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
+    {
+        Unit const& unit = units[u];
+        if (unit.side != Side::Enemy || unit.aggroReach <= 0.0f || unit.targetsBot ||
+            unit.state == UnitState::FightsBot)
+            continue;
+        bool dropped = false;
+        bool reranked = false;
+        std::uint8_t rank = defaultRank;
+        for (std::size_t i = 0; i < listCount; ++i)
+        {
+            Entry const& entry = list[i];
+            if (entry.anchor != Anchor::Unit || entry.unitId != unit.id)
+                continue;
+            if (entry.kind == Kind::DefaultRank)
+            {
+                rank = reranked ? std::min(rank, entry.rank) : entry.rank;
+                reranked = true;
+            }
+            else if (entry.kind == Kind::DefaultDrop)
+                dropped = true;
+        }
+        if (dropped && !reranked)
+            continue;
+        Entry& made = out[added++];
+        made = Entry{};
+        made.kind = Kind::FartherThan;
+        made.range = unit.aggroReach + AGGRO_MARGIN_YARDS;
+        made.rank = rank;
+        made.source = DEFAULT_SOURCE;
+        if (unit.state == UnitState::Free)
+        {
+            made.anchor = Anchor::Unit;
+            made.unitId = unit.id;
+        }
+        else
+        {
+            made.anchor = Anchor::Point;
+            made.x = unit.homeX;
+            made.y = unit.homeY;
+        }
+    }
+    return added;
+}
+
+struct Bot
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float facing = 0.0f;
+    float speed = 0.0f;  // its allowed speed now: a bot runs or stands
+    bool canMove = true;
+};
+
+// What the rule keeps between steps; the caller hands it back in
+struct Memory
+{
+    bool started = false;
+    std::uint8_t lastDirection = NO_DIRECTION;
+    bool broken = false;  // the no-progress clock: the highest broken rank, its depth, when it last improved
+    std::uint8_t worstRank = 0;
+    float refDepth = 0.0f;
+    std::uint32_t improvedAtMs = 0;
+    std::uint32_t pushedAtMs = 0;  // the last step a keep-out narrowed the choice (the report's quiet)
+};
+
+struct Input
+{
+    Bot bot;
+    Unit const* units = nullptr;
+    std::size_t unitCount = 0;
+    Entry const* entries = nullptr;  // the list, lapsed by the caller
+    std::size_t entryCount = 0;
+    std::uint8_t defaultRank = 0;  // set it to Steering::Rank::DefaultKeepOut: 0 is the top rank
+    Memory memory;
+    std::uint32_t nowMs = 0;
+};
+
+enum class Ground : std::uint8_t
+{
+    Floor,
+    NoFloor,  // the bot stands on no polygon: the report's no ground
+    Unknown   // no mesh or no answer: refused
+};
+
+// The ground call's answer (§8, AS5a): the floor walked from the bot in the direction, up to the length asked
+struct GroundAnswer
+{
+    Ground status = Ground::Unknown;
+    float reached = 0.0f;
+    float endX = 0.0f;
+    float endY = 0.0f;
+    float endZ = 0.0f;
+};
+
+// A candidate passes only when the floor reaches the whole stretch
+inline bool Passes(GroundAnswer const& answer, float yards)
+{
+    return answer.status == Ground::Floor && answer.reached + REACH_SLACK_YARDS >= yards;
+}
+
+// The entries of one decision with their anchors resolved and grouped by rank, highest first
+struct Prepared
+{
+    Bot bot;
+    Unit const* units = nullptr;
+    std::size_t unitCount = 0;
+    std::array<Entry, ENTRIES_MAX> entries{};  // the list, then the defaults; the report's order
+    std::size_t entryCount = 0;
+    std::size_t listCount = 0;
+    std::array<std::int8_t, ENTRIES_MAX> unitOf{};
+    std::array<Point, ENTRIES_MAX> offsets{};
+    std::array<bool, ENTRIES_MAX> measured{};  // a range entry whose anchor is in the picture
+    std::array<std::uint8_t, ENTRIES_MAX> byRank{};
+    std::array<std::uint8_t, RANKS_MAX + 1> rankStart{};
+    std::array<std::uint8_t, RANKS_MAX> ranks{};  // the ranks that hold a measured entry, highest first
+    std::size_t rankCount = 0;
+    std::array<bool, RANKS_MAX> keepOutRank{};
+    bool canMove = false;
+    float yards = 0.0f;  // the order's stretch
+};
+
+inline void Prepare(Input const& in, Prepared& p)
+{
+    p.bot = in.bot;
+    p.units = in.units;
+    p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
+    p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
+    std::copy_n(in.entries, p.listCount, p.entries.begin());
+    p.entryCount = p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank,
+                                             p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
+    p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
+    p.yards = in.bot.speed * ORDER_SECONDS;
+    std::array<std::uint8_t, RANKS_MAX> counts{};
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+    {
+        Entry& entry = p.entries[e];
+        entry.rank = std::min(entry.rank, static_cast<std::uint8_t>(RANKS_MAX - 1));
+        p.unitOf[e] = NO_UNIT;
+        if (entry.kind != Kind::FartherThan && entry.kind != Kind::Within)
+            continue;
+        if (entry.anchor != Anchor::Point)
+        {
+            std::size_t u = 0;
+            while (u < p.unitCount && p.units[u].id != entry.unitId)
+                ++u;
+            if (u == p.unitCount)
+                continue;
+            p.unitOf[e] = static_cast<std::int8_t>(u);
+            if (entry.anchor == Anchor::Offset)
+            {
+                float const c = std::cos(p.units[u].facing);
+                float const s = std::sin(p.units[u].facing);
+                p.offsets[e] = {c * entry.x - s * entry.y, s * entry.x + c * entry.y};
+            }
+        }
+        p.measured[e] = true;
+        ++counts[entry.rank];
+        if (entry.kind == Kind::FartherThan)
+            p.keepOutRank[entry.rank] = true;
+    }
+    std::uint8_t start = 0;
+    for (std::size_t r = 0; r < RANKS_MAX; ++r)
+    {
+        p.rankStart[r] = start;
+        start = static_cast<std::uint8_t>(start + counts[r]);
+        if (counts[r])
+            p.ranks[p.rankCount++] = static_cast<std::uint8_t>(r);
+    }
+    p.rankStart[RANKS_MAX] = start;
+    std::array<std::uint8_t, RANKS_MAX> fill{};
+    std::copy_n(p.rankStart.begin(), RANKS_MAX, fill.begin());
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+        if (p.measured[e])
+            p.byRank[fill[p.entries[e].rank]++] = static_cast<std::uint8_t>(e);
+}
+
+// A direction's stops (§6.3 as built): the bot moves along it for k of the horizon's intervals, then stands. Every
+// (direction, stop) and standing is one option of the narrowing, so a direction is worth its best stop.
+constexpr std::size_t STOPS = INTERVALS;
+constexpr std::size_t OPTIONS = DIRECTIONS * STOPS + 1;
+constexpr std::size_t STANDING_OPTION = OPTIONS - 1;
+static_assert(OPTIONS <= 256, "an option is held in a byte");
+
+inline std::size_t CandidateOf(std::size_t option) { return option == STANDING_OPTION ? STANDING : option / STOPS; }
+
+// The bot's places at the ends of the horizon's intervals: along a candidate for `stop` intervals, then standing
+inline void BotTrack(Bot const& bot, std::size_t candidate, Point* track, std::size_t stop = INTERVALS)
+{
+    Point const velocity = Scale(Direction(candidate), bot.speed);
+    for (std::size_t k = 0; k <= INTERVALS; ++k)
+        track[k] = Add(Point{bot.x, bot.y}, Scale(velocity, static_cast<float>(std::min(k, stop)) * INTERVAL_SECONDS));
+}
+
+inline bool Chases(Unit const& unit)
+{
+    bool chases = unit.targetsBot && unit.allowedSpeed > 0.0f;
+#ifdef STEERING_RULES_MUTANTS
+    chases = chases && mutant != Mutant::ChaserStraight;
+#endif
+    return chases;
+}
+
+// A unit's predicted places (§6.2): along its velocity, or, when it targets the bot, closing on the bot's predicted
+// place at its allowed speed and stopping at its strike reach (invariant 6)
+inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
+{
+    track[0] = {unit.x, unit.y};
+    if (Chases(unit))
+    {
+        float const stride = unit.allowedSpeed * INTERVAL_SECONDS;
+        for (std::size_t k = 1; k <= INTERVALS; ++k)
+        {
+            Point const to = Sub(bot[k], track[k - 1]);
+            float const distance = Length(to);
+            float const step = std::min(stride, std::max(0.0f, distance - unit.strikeReach));
+            track[k] = distance > 0.0f ? Add(track[k - 1], Scale(to, step / distance)) : track[k - 1];
+        }
+        return;
+    }
+    Point const velocity = Velocity(unit);
+    for (std::size_t k = 1; k <= INTERVALS; ++k)
+        track[k] = Add(track[0], Scale(velocity, static_cast<float>(k) * INTERVAL_SECONDS));
+}
+
+inline void AnchorTrack(Prepared const& p, std::size_t e, Point const* bot, Point* track)
+{
+    Entry const& entry = p.entries[e];
+    if (entry.anchor == Anchor::Point)
+    {
+        for (std::size_t k = 0; k <= INTERVALS; ++k)
+            track[k] = {entry.x, entry.y};
+        return;
+    }
+    UnitTrack(p.units[p.unitOf[e]], bot, track);
+    if (entry.anchor == Anchor::Offset)
+        for (std::size_t k = 0; k <= INTERVALS; ++k)
+            track[k] = Add(track[k], p.offsets[e]);
+}
+
+// How far an entry is broken at a distance between the bot and its anchor
+inline float Depth(Entry const& entry, float distance)
+{
+    return entry.kind == Kind::FartherThan ? std::max(0.0f, entry.range - distance)
+                                           : std::max(0.0f, distance - entry.range);
+}
+
+// The nearest the anchor comes to the bot while both move straight from a to b (relative places)
+inline float SegmentMin(Point a, Point b)
+{
+    Point const d = Sub(b, a);
+    float const length2 = Dot(d, d);
+    float const t = length2 > 0.0f ? std::clamp(-Dot(a, d) / length2, 0.0f, 1.0f) : 0.0f;
+    return Length(Add(a, Scale(d, t)));
+}
+
+// A keep-out's distance in one interval: its end, or the closest approach inside it when that is nearer. The start
+// is the previous interval's end, so a bot inside a disc that leaves it at once counts only what it still lacks
+inline float SegmentKeepOut(Point a, Point b)
+{
+    Point const d = Sub(b, a);
+    float const length2 = Dot(d, d);
+    float const t = length2 > 0.0f ? -Dot(a, d) / length2 : 0.0f;
+    return t > 0.0f && t < 1.0f ? Length(Add(a, Scale(d, t))) : Length(b);
+}
+
+// One interval's depth of an entry, from the anchor's place relative to the bot at the interval's start (a) and end
+// (b). A keep-out counts its nearest point after the start, so a pass through a disc between two samples is seen and
+// a bot inside one mends it by leaving soonest; a within counts its farthest point, so it counts as soon as it would
+// break.
+inline float Term(Entry const& entry, Point a, Point b)
+{
+    if (entry.kind == Kind::Within)
+        return std::max(0.0f, std::max(Length(a), Length(b)) - entry.range);
+    return std::max(0.0f, entry.range - SegmentKeepOut(a, b));
+}
+
+// The measure (§6.3, as built): the mean of the interval depths over the horizon, along a bot track that may stop
+inline float Break(Entry const& entry, Point const* anchor, Point const* bot)
+{
+    float sum = 0.0f;
+    for (std::size_t k = 1; k <= INTERVALS; ++k)
+        sum += Term(entry, Sub(anchor[k - 1], bot[k - 1]), Sub(anchor[k], bot[k]));
+    return sum / static_cast<float>(INTERVALS);
+}
+
+// One rank's break for a candidate that stops after `stop` intervals: the sum of its entries' breaks. A keep-out is
+// measured on the whole move, whatever the stop, so the bot does not walk into a corner it could only stop in; a
+// within on the move that stops. Computed on its own, track by track; the rule computes the same numbers for every
+// stop at once (StopBreaks).
+inline float RankBreak(Prepared const& p, std::size_t candidate, std::size_t rank, std::size_t stop = INTERVALS)
+{
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> anchor;
+    float sum = 0.0f;
+    for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
+    {
+        Entry const& entry = p.entries[p.byRank[i]];
+        BotTrack(p.bot, candidate, bot.data(), entry.kind == Kind::Within ? stop : INTERVALS);
+        AnchorTrack(p, p.byRank[i], bot.data(), anchor.data());
+        sum += Break(entry, anchor.data(), bot.data());
+    }
+    return sum;
+}
+
+// One rank's breaks for every stop of a candidate (out[s - 1] for stop s). A keep-out, and standing, has one value
+// for every stop. For a within, an anchor that does not chase moves the same for every stop, so the moving
+// intervals are shared and only the standing tail is added per stop; a chaser follows the bot's stop, so its track is
+// played per stop.
+inline void StopBreaks(Prepared const& p, std::size_t candidate, std::size_t rank, float* out)
+{
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> anchor;
+    BotTrack(p.bot, candidate, bot.data());
+    std::fill_n(out, STOPS, 0.0f);
+    for (std::size_t i = p.rankStart[rank]; i < p.rankStart[rank + 1]; ++i)
+    {
+        std::size_t const e = p.byRank[i];
+        Entry const& entry = p.entries[e];
+        if (candidate == STANDING || entry.kind != Kind::Within)
+        {
+            AnchorTrack(p, e, bot.data(), anchor.data());
+            float const value = Break(entry, anchor.data(), bot.data());
+            for (std::size_t s = 0; s < STOPS; ++s)
+                out[s] += value;
+            continue;
+        }
+        if (entry.anchor != Anchor::Point && Chases(p.units[p.unitOf[e]]))
+        {
+            std::array<Point, INTERVALS + 1> stopped;
+            for (std::size_t s = 1; s <= STOPS; ++s)
+            {
+                BotTrack(p.bot, candidate, stopped.data(), s);
+                AnchorTrack(p, e, stopped.data(), anchor.data());
+                out[s - 1] += Break(entry, anchor.data(), stopped.data());
+            }
+            continue;
+        }
+        AnchorTrack(p, e, bot.data(), anchor.data());
+        float moving = 0.0f;
+        for (std::size_t s = 1; s <= STOPS; ++s)
+        {
+            moving += Term(entry, Sub(anchor[s - 1], bot[s - 1]), Sub(anchor[s], bot[s]));
+            float sum = moving;
+            for (std::size_t k = s + 1; k <= INTERVALS; ++k)
+                sum += Term(entry, Sub(anchor[k - 1], bot[s]), Sub(anchor[k], bot[s]));
+            out[s - 1] += sum / static_cast<float>(INTERVALS);
+        }
+    }
+}
+
+enum class Move : std::uint8_t
+{
+    None,  // no order: the list is empty, the bot cannot move, or it stands on no ground
+    Stand,
+    Go
+};
+
+enum class State : std::uint8_t
+{
+    Inactive,
+    Held,
+    Pressed,
+    Blocked,
+    NoProgress,
+    CannotMove,
+    NoGround
+};
+
+enum class EntryState : std::uint8_t
+{
+    Holds,
+    BreaksIn,
+    Broken,
+    NoAnchor,  // its unit is not in the near picture: not measured
+    Override   // a DefaultRank or DefaultDrop entry
+};
+
+struct EntryReport
+{
+    EntryState state = EntryState::Holds;
+    float seconds = 0.0f;  // BreaksIn: when, on the decided movement
+    float yards = 0.0f;    // Broken: by how much now
+    bool closing = false;  // Broken: whether the decided movement mends it
+};
+
+struct Decision
+{
+    Move move = Move::None;
+    std::uint8_t candidate = NO_DIRECTION;
+    float angle = 0.0f;
+    float yards = 0.0f;  // the order's stretch, passed in full by the ground
+    float endX = 0.0f;   // the end the ground returned, with its height
+    float endY = 0.0f;
+    float endZ = 0.0f;
+};
+
+struct Report
+{
+    State state = State::Inactive;
+    bool noProgress = false;
+    std::uint32_t stuckMs = 0;  // since the highest broken rank last improved
+    std::uint32_t quietMs = 0;  // since a keep-out last narrowed the choice
+    std::array<EntryReport, ENTRIES_MAX> entries{};
+};
+
+struct Output
+{
+    Decision decision;
+    Report report;
+    Memory memory;
+    Prepared prepared;
+    std::uint32_t groundTests = 0;
+    std::uint32_t refused = 0;
+    std::uint32_t measured = 0;  // rank breaks computed
+};
+
+// The breaks two candidates may differ by and be equal at a rank: the tolerance, but no more than the best break
+// itself, so a rank some candidate keeps is kept, and the limit has no jump where the best reaches zero
+inline float Tolerance(float best) { return std::max(KEPT_YARDS, std::min(RANK_TOLERANCE_YARDS, best)); }
+
+// Keeps the candidates equal to the best at this rank
+template <typename Value>
+std::size_t Keep(std::array<std::uint8_t, OPTIONS>& set, std::size_t count, Value&& value)
+{
+    float best = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < count; ++i)
+        best = std::min(best, value(set[i]));
+    float const limit = best + Tolerance(best);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (value(set[i]) <= limit)
+            set[kept++] = set[i];
+    return kept;
+}
+
+// §6.4: rank by rank from the highest, by filtering (a tolerance is not transitive, so no sort)
+template <typename BreakAt>
+std::size_t Narrow(Prepared const& p, std::array<std::uint8_t, OPTIONS>& set, std::size_t count, BreakAt& breakAt,
+                   bool& pushed)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::RanksSummed)
+        return Keep(set, count,
+                    [&](std::size_t c)
+                    {
+                        float sum = 0.0f;
+                        for (std::size_t i = 0; i < p.rankCount; ++i)
+                            sum += breakAt(c, p.ranks[i]);
+                        return sum;
+                    });
+#endif
+    for (std::size_t i = 0; i < p.rankCount && count > 1; ++i)
+    {
+        std::size_t rank = p.ranks[i];
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::RanksReversed)
+            rank = p.ranks[p.rankCount - 1 - i];
+#endif
+        if (p.keepOutRank[rank])
+            for (std::size_t j = 0; j < count && !pushed; ++j)
+                pushed = breakAt(set[j], rank) > KEPT_YARDS;
+        count = Keep(set, count, [&](std::size_t c) { return breakAt(c, rank); });
+    }
+    return count;
+}
+
+// §6.5 among the options left: standing if it is one of them; else the smallest turn from the last direction (none
+// for the last direction itself; from the facing when the bot stood); else the lowest index. A direction is one of
+// them when any of its stops is. The hold (`Holds`) is asked first.
+inline std::size_t Tie(std::array<std::uint8_t, OPTIONS> const& set, std::size_t count, std::uint8_t last, float facing)
+{
+    bool standing = false;
+    bool lastIn = false;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        standing = standing || set[i] == STANDING_OPTION;
+        lastIn = lastIn || CandidateOf(set[i]) == last;
+    }
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::TiesByOrder)
+        return CandidateOf(set[0]);
+    if (mutant == Mutant::LastOverStanding && lastIn)
+        return last;
+#endif
+    if (standing)
+        return STANDING;
+    if (lastIn)
+        return last;
+    float const from = last != NO_DIRECTION ? DirectionAngle(last) : facing;
+    std::size_t best = CandidateOf(set[0]);
+    float bestTurn = std::numeric_limits<float>::max();
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        std::size_t const candidate = CandidateOf(set[i]);
+        float const turn = std::fabs(std::remainder(DirectionAngle(candidate) - from, TWO_PI));
+        if (turn < bestTurn - 1e-5f)
+        {
+            bestTurn = turn;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+// §6.5 the hold (AS.22): over the options the narrowing started from, some stop of the last direction keeps every rank
+// the best keeps and is no more than HOLD_YARDS worse than the best at each rank broken anyway. The best at a rank is
+// that of the ordinary narrowing down to it.
+template <typename BreakAt>
+bool Holds(Prepared const& p, std::array<std::uint8_t, OPTIONS> set, std::size_t count, std::size_t last,
+           BreakAt& breakAt)
+{
+    std::array<std::uint8_t, STOPS> held{};
+    std::size_t heldCount = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        if (CandidateOf(set[i]) == last)
+            held[heldCount++] = set[i];
+    for (std::size_t i = 0; i < p.rankCount && heldCount; ++i)
+    {
+        std::size_t const rank = p.ranks[i];
+        float best = std::numeric_limits<float>::max();
+        for (std::size_t j = 0; j < count; ++j)
+            best = std::min(best, breakAt(set[j], rank));
+        float margin = best > KEPT_YARDS ? HOLD_YARDS : Tolerance(best);
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::HoldAtKeptRank)
+            margin = HOLD_YARDS;
+#endif
+        std::size_t kept = 0;
+        for (std::size_t j = 0; j < heldCount; ++j)
+            if (breakAt(held[j], rank) <= best + margin)
+                held[kept++] = held[j];
+        heldCount = kept;
+        count = Keep(set, count, [&](std::size_t c) { return breakAt(c, rank); });
+    }
+    return heldCount > 0;
+}
+
+#ifdef STEERING_RULES_MUTANTS
+struct MutantWorld
+{
+    Bot bot;
+    std::array<Unit, UNITS_MAX> units{};
+    std::size_t unitCount = 0;
+    bool has = false;
+};
+
+inline MutantWorld mutantLastWorld;
+
+// The wrong report: an entry's depth in the previous step's world
+inline float DepthInLastWorld(Entry const& entry, float depth)
+{
+    MutantWorld const& last = mutantLastWorld;
+    if (!last.has)
+        return depth;
+    Point at{entry.x, entry.y};
+    if (entry.anchor != Anchor::Point)
+    {
+        std::size_t u = 0;
+        while (u < last.unitCount && last.units[u].id != entry.unitId)
+            ++u;
+        if (u == last.unitCount)
+            return depth;
+        at = {last.units[u].x, last.units[u].y};
+    }
+    return Depth(entry, Length(Sub(at, Point{last.bot.x, last.bot.y})));
+}
+#endif
+
+// One step's decision, report and memory (§6, §9). `ground(angle, yards)` returns a GroundAnswer; it is asked in the
+// order of preference, only for what is about to be ordered, until one passes.
+template <typename GroundTest>
+Output Decide(Input const& in, GroundTest&& ground)
+{
+    Output out;
+    std::uint32_t now = in.nowMs;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::ReadsTime)
+        now = static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+#endif
+    if (!in.entryCount)
+        return out;
+    Prepared& p = out.prepared;
+    Prepare(in, p);
+
+    // A candidate's breaks at a rank, for all its stops at once, computed when an option of it first needs them
+    std::array<std::array<std::array<float, STOPS>, RANKS_MAX>, CANDIDATES> cache;
+    std::array<std::uint16_t, CANDIDATES> cached{};
+    auto breakAt = [&](std::size_t option, std::size_t rank)
+    {
+        std::size_t const candidate = CandidateOf(option);
+        std::uint16_t const bit = static_cast<std::uint16_t>(1u << rank);
+        if (!(cached[candidate] & bit))
+        {
+            StopBreaks(p, candidate, rank, cache[candidate][rank].data());
+            cached[candidate] = static_cast<std::uint16_t>(cached[candidate] | bit);
+            ++out.measured;
+        }
+        return cache[candidate][rank][option == STANDING_OPTION ? 0 : option % STOPS];
+    };
+
+    std::array<bool, CANDIDATES> refused{};
+    std::array<bool, CANDIDATES> passed{};
+    std::array<GroundAnswer, CANDIDATES> answers{};
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::GroundPerCandidate && p.canMove)
+        for (std::size_t c = 0; c < DIRECTIONS; ++c)
+        {
+            answers[c] = ground(DirectionAngle(c), p.yards);
+            ++out.groundTests;
+            passed[c] = Passes(answers[c], p.yards);
+            refused[c] = !passed[c];
+        }
+#endif
+    std::size_t pick = STANDING;
+    bool pushed = false;
+    bool noGround = false;
+    std::array<std::uint8_t, OPTIONS> set{};
+    for (;;)
+    {
+        std::size_t count = 0;
+        if (p.canMove)
+            for (std::size_t c = 0; c < DIRECTIONS; ++c)
+                if (!refused[c])
+                    for (std::size_t s = 0; s < STOPS; ++s)
+                        set[count++] = static_cast<std::uint8_t>(c * STOPS + s);
+        set[count++] = static_cast<std::uint8_t>(STANDING_OPTION);
+        std::array<std::uint8_t, OPTIONS> const start = set;
+        std::size_t const startCount = count;
+        count = Narrow(p, set, count, breakAt, pushed);
+        std::uint8_t const last = in.memory.lastDirection;
+        pick = Tie(set, count, last, in.bot.facing);
+        bool hold = pick != STANDING && last != NO_DIRECTION && pick != last && !refused[last];
+#ifdef STEERING_RULES_MUTANTS
+        hold = hold && mutant != Mutant::TiesByOrder;
+#endif
+        if (hold && Holds(p, start, startCount, last, breakAt))
+            pick = last;
+        if (pick == STANDING || passed[pick])
+            break;
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::NoGround)
+        {
+            Point const end = Add(Point{p.bot.x, p.bot.y}, Scale(Direction(pick), p.yards));
+            answers[pick] = GroundAnswer{Ground::Floor, p.yards, end.x, end.y, 0.0f};
+            break;
+        }
+#endif
+        if (out.groundTests >= GROUND_TESTS_MAX)
+        {
+            pick = STANDING;
+            break;
+        }
+        answers[pick] = ground(DirectionAngle(pick), p.yards);
+        ++out.groundTests;
+        if (answers[pick].status == Ground::NoFloor)
+        {
+            noGround = true;
+            pick = STANDING;
+            break;
+        }
+        if (Passes(answers[pick], p.yards))
+            break;
+        refused[pick] = true;
+        ++out.refused;
+    }
+
+    Decision& d = out.decision;
+    if (!p.canMove || noGround)
+        d.move = Move::None;
+    else if (pick == STANDING)
+        d.move = Move::Stand;
+    else
+    {
+        d.move = Move::Go;
+        d.candidate = static_cast<std::uint8_t>(pick);
+        d.angle = DirectionAngle(pick);
+        d.yards = p.yards;
+        d.endX = answers[pick].endX;
+        d.endY = answers[pick].endY;
+        d.endZ = answers[pick].endZ;
+    }
+
+    // The report (§9), from the world handed in and the decided movement
+    std::array<Point, INTERVALS + 1> bot;
+    std::array<Point, INTERVALS + 1> anchor;
+    BotTrack(p.bot, pick, bot.data());
+    std::array<float, ENTRIES_MAX> depthNow{};
+    bool held = true;
+    bool anyBroken = false;
+    std::uint8_t worst = 0;
+    for (std::size_t e = 0; e < p.entryCount; ++e)
+    {
+        Entry const& entry = p.entries[e];
+        EntryReport& r = out.report.entries[e];
+        if (entry.kind == Kind::DefaultRank || entry.kind == Kind::DefaultDrop)
+        {
+            r.state = EntryState::Override;
+            continue;
+        }
+        if (!p.measured[e])
+        {
+            r.state = EntryState::NoAnchor;
+            continue;
+        }
+        AnchorTrack(p, e, bot.data(), anchor.data());
+        float depth = Depth(entry, Length(Sub(anchor[0], bot[0])));
+#ifdef STEERING_RULES_MUTANTS
+        if (mutant == Mutant::LastWorld)
+            depth = DepthInLastWorld(entry, depth);
+#endif
+        depthNow[e] = depth;
+        if (depth > KEPT_YARDS)
+        {
+            r.state = EntryState::Broken;
+            r.yards = depth;
+            r.closing = Depth(entry, Length(Sub(anchor[1], bot[1]))) < depth;
+            if (!anyBroken || entry.rank < worst)
+                worst = entry.rank;
+            anyBroken = true;
+        }
+        else
+            for (std::size_t k = 1; k <= INTERVALS; ++k)
+            {
+                Point const a = Sub(anchor[k - 1], bot[k - 1]);
+                Point const b = Sub(anchor[k], bot[k]);
+                bool const within = entry.kind == Kind::Within;
+                float const beyond =
+                    within ? std::max(Length(a), Length(b)) - entry.range : entry.range - SegmentMin(a, b);
+                if (beyond <= KEPT_YARDS)
+                    continue;
+                // The first crossing of the range in this interval: |a + s (b - a)| = range
+                Point const ab = Sub(b, a);
+                float const qa = Dot(ab, ab);
+                float const qb = 2.0f * Dot(a, ab);
+                float const qc = Dot(a, a) - entry.range * entry.range;
+                float const disc = qb * qb - 4.0f * qa * qc;
+                float s = 0.0f;
+                if (qa > 1e-9f && disc >= 0.0f)
+                    s = std::clamp((-qb + (within ? 1.0f : -1.0f) * std::sqrt(disc)) / (2.0f * qa), 0.0f, 1.0f);
+                r.state = EntryState::BreaksIn;
+                r.seconds = (static_cast<float>(k - 1) + s) * INTERVAL_SECONDS;
+                break;
+            }
+        held = held && r.state == EntryState::Holds;
+    }
+    float worstDepth = 0.0f;
+    if (anyBroken)
+        for (std::size_t e = 0; e < p.entryCount; ++e)
+            if (p.measured[e] && out.report.entries[e].state == EntryState::Broken && p.entries[e].rank == worst)
+                worstDepth += depthNow[e];
+
+    // The no-progress and quiet clocks, on the time handed in (§9; invariants 8 and 11)
+    Memory& m = out.memory;
+    m = in.memory;
+    if (!m.started)
+    {
+        m.started = true;
+        m.pushedAtMs = now;
+    }
+    if (pushed)
+        m.pushedAtMs = now;
+    if (!anyBroken)
+        m.broken = false;
+    else if (!m.broken || worst != m.worstRank)
+    {
+        m.broken = true;
+        m.worstRank = worst;
+        m.refDepth = worstDepth;
+        m.improvedAtMs = now;
+    }
+    else if (worstDepth <= m.refDepth - PROGRESS_YARDS)
+    {
+        m.refDepth = worstDepth;
+        m.improvedAtMs = now;
+    }
+    else if (worstDepth > m.refDepth)
+        m.refDepth = worstDepth;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::NoClock)
+        m.improvedAtMs = now;
+#endif
+    m.lastDirection = d.move == Move::Go ? d.candidate : NO_DIRECTION;
+
+    Report& report = out.report;
+    report.stuckMs = m.broken ? now - m.improvedAtMs : 0;
+    report.noProgress = m.broken && report.stuckMs >= NO_PROGRESS_MS;
+    report.quietMs = now - m.pushedAtMs;
+    if (!p.canMove)
+        report.state = State::CannotMove;
+    else if (noGround)
+        report.state = State::NoGround;
+    else if (report.noProgress)
+        report.state = State::NoProgress;
+    else if (pick == STANDING && out.refused > 0)
+        report.state = State::Blocked;
+    else
+        report.state = held ? State::Held : State::Pressed;
+
+#ifdef STEERING_RULES_MUTANTS
+    mutantLastWorld.bot = in.bot;
+    mutantLastWorld.unitCount = p.unitCount;
+    std::copy_n(p.units, p.unitCount, mutantLastWorld.units.begin());
+    mutantLastWorld.has = true;
+#endif
+    return out;
+}
+}  // namespace SteeringRules
+
+#endif
