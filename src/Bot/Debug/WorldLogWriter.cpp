@@ -191,11 +191,13 @@ uint32 ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
 void CountQuestItem(Player* bot, Item const* item, EventLog::CarryCounts& counts)
 {
     ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
-    if (!proto || (proto->Class != ITEM_CLASS_QUEST && proto->Bonding != BIND_QUEST_ITEM && !proto->StartQuest))
+    if (!proto || !IsQuestItem(*proto))
         return;
 
-    LogItemWant const want = LogWantOfItem(bot, proto->ItemId);
-    switch (EventLog::QuestItemKindOf(want.open, want.ready, StartsTakeableQuest(bot, *proto)))
+    // Of no quest: an item the bot does not own (questing QU14), which it sells or destroys first
+    LogItemWant const want = LogWantOfItem(bot, *proto);
+    bool const starterOwned = WorldTravel::StarterOwned(QuestItemTieOf(bot, *proto, want));
+    switch (EventLog::QuestItemKindOf(want.open, want.ready, starterOwned))
     {
         case EventLog::QuestItemKind::Work:
             ++counts.work;

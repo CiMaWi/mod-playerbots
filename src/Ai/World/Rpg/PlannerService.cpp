@@ -69,6 +69,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
+#include "QuestItemUse.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -347,12 +348,12 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    uint32 questItems = 0;  // questing WQ44: by the template alone, no look at the log
-    auto const count = [&free, &questItems](Item const* item)
+    uint32 questItems = 0;  // questing WQ44, QU14: quest items the bot owns; a look at the log only for those
+    auto const count = [bot, &free, &questItems](Item const* item)
     {
         if (!item)
             ++free;
-        else if (item->GetTemplate()->Class == ITEM_CLASS_QUEST || item->GetTemplate()->Bonding == BIND_QUEST_ITEM)
+        else if (IsQuestItem(*item->GetTemplate()) && OwnsQuestItem(bot, *item->GetTemplate()))
             ++questItems;
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)

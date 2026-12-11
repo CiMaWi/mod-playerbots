@@ -17,6 +17,7 @@
 
 #include "ItemWorthRules.h"
 #include "LootInteraction.h"
+#include "QuestItemRules.h"
 
 using WorldTravel::OutletYield;
 
@@ -140,6 +141,48 @@ void CheckItemWorth()
     Check(WorldTravel::LowestWorthVictim(full) == 2, "full bags: junk goes before a kept item");
     Check(WorldTravel::LowestWorthVictim({{400, false}, {900, false}}) == 0,
           "full bags: the kept item goes only when everything else is worth more");
+
+    // Questing QU14 (QU.3): a quest item the bot owns is kept as one; an unowned one is an ordinary item. Its usage
+    // carries the answer into the facts (ItemUsageValue::ItemWorth)
+    auto const factsOf = [](WorldTravel::QuestItemTie const& tie)
+    {
+        ItemFacts facts;
+        facts.Kept = WorldTravel::OwnedQuestItem(tie);
+        return facts;
+    };
+    WorldTravel::QuestItemTie held;
+    held.wantedByLog = true;
+    Check(WorldTravel::ClassifyForSpace(factsOf(held)) == SpaceClass::Priceless,
+          "owned: an item a held quest wants stays priceless");
+    // A held quest's source item has no price: the log wants it all the same
+    WorldTravel::QuestItemTie source;
+    source.wantedByLog = true;
+    Check(WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(factsOf(source)), 0, 0, 1, 1.0f) ==
+              WorldTravel::WORTH_PRICELESS,
+          "owned: a held quest's source item without a price is never destroyed");
+    WorldTravel::QuestItemTie const loose;  // of the class "quest", wanted by no quest of the log, starts none
+    SpaceClass const looseClass = WorldTravel::ClassifyForSpace(factsOf(loose));
+    Check(looseClass == SpaceClass::Sell && WorldTravel::ItemWorth(looseClass, 125, 0, 2, 1.0f) == 250,
+          "unowned: a quest item with a price sells");
+    uint32_t const boundWorth = WorldTravel::ItemWorth(looseClass, 0, 0, 1, 1.0f);
+    std::vector<SpaceCandidate> const laden = {
+        {WorldTravel::WORTH_PRICELESS, false}, {250, false}, {boundWorth, false}, {40, false}};
+    Check(boundWorth == 0 && WorldTravel::LowestWorthVictim(laden) == 2,
+          "unowned: a bound quest item without a price goes first for space");
+
+    WorldTravel::QuestItemTie starter;
+    starter.startsQuest = true;
+    Check(WorldTravel::OwnedQuestItem(starter),
+          "a starter of a quest the bot could still take is owned (place, level, give-up do not count)");
+    WorldTravel::QuestItemTie done = starter;
+    done.starterDone = true;
+    Check(!WorldTravel::OwnedQuestItem(done), "a starter of a quest the bot has done is unowned");
+    WorldTravel::QuestItemTie barred = starter;
+    barred.starterBarred = true;
+    Check(!WorldTravel::OwnedQuestItem(barred), "a starter its class or race can never take is unowned");
+    done.wantedByLog = true;
+    Check(WorldTravel::OwnedQuestItem(done), "a done quest's starter a held quest wants stays owned");
+    Check(!WorldTravel::StarterOwned(done), "the done starter itself counts as no starter");
 }
 
 void CheckDestroy()

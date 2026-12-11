@@ -62,6 +62,7 @@
 #include "QuestFieldExec.h"
 #include "QuestFields.h"
 #include "QuestGiveUp.h"
+#include "QuestItemUse.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
@@ -790,30 +791,10 @@ namespace
 constexpr uint32 HAND_IN_ROOM_HEARTHSTONE = 6948;
 constexpr uint32 HAND_IN_ROOM_MANA_GEMS = 4;  // ItemLimitCategory.dbc: every mana gem (LootAction's NR6)
 
-// Whether a quest in the log, open or ready, asks for the item or drops it as its source. Not the core's
-// HasQuestForItem(id, 0, true): its turn-in branch answers yes for every item once any quest is ready
-bool LogWantsItem(Player* bot, uint32 itemId)
-{
-    for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(i);
-        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-        QuestStatus const status = quest ? bot->GetQuestStatus(questId) : QUEST_STATUS_NONE;
-        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
-            continue;
-        for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
-            if (quest->RequiredItemId[j] == itemId && quest->RequiredItemCount[j])
-                return true;
-        for (uint8 j = 0; j < QUEST_SOURCE_ITEM_IDS_COUNT; ++j)
-            if (quest->ItemDrop[j] == itemId)
-                return true;
-    }
-    return false;
-}
-
-// questing WQ43: a stack the room before a hand-in never destroys: a quest item, a worn item, a bag, the hearthstone,
-// a profession's tool, a key, a conjured thing the bot uses (its caster conjures it again; mana gems carry no conjured
-// flag), and a thing without vendor value but an unusable conjured one (often one the bot cannot get back)
+// questing WQ43: a stack the room before a hand-in never destroys: a quest item the bot owns (QU14, QuestItemUse.h), a
+// worn item, a bag, the hearthstone, a profession's tool, a key, a conjured thing the bot uses (its caster conjures it
+// again; mana gems carry no conjured flag), and a thing without vendor value, but neither an unusable conjured one
+// (often one the bot cannot get back) nor a quest item the bot does not own, which is an ordinary item
 bool KeptAtHandIn(Player* bot, Item const* item)
 {
     ItemTemplate const* const proto = item->GetTemplate();
@@ -821,13 +802,13 @@ bool KeptAtHandIn(Player* bot, Item const* item)
     bool const tool = proto->TotemCategory != 0 ||
                       (proto->Class == ITEM_CLASS_WEAPON && (proto->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
                                                              proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
-    bool const questItem = proto->Class == ITEM_CLASS_QUEST || proto->Bonding == BIND_QUEST_ITEM || proto->StartQuest ||
-                           LogWantsItem(bot, proto->ItemId);
+    bool const owned = OwnsQuestItem(bot, *proto);
+    bool const unownedQuestItem = !owned && IsQuestItem(*proto);
     bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-    return questItem || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
+    return owned || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
            proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE ||
            PvpGearMgr::Instance().IsWornItem(bot, item) || (conjured && usable) ||
-           (proto->SellPrice == 0 && !(conjured && !usable));
+           (proto->SellPrice == 0 && !(conjured && !usable) && !unownedQuestItem);
 }
 }  // namespace
 
