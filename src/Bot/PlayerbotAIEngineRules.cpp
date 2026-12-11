@@ -198,6 +198,10 @@ void PlayerbotAI::AskEngineRules()
             // One that does not fight the bot's side loses the bot by the core's clock; one that attacks again is
             // left by step 5
             engineDropMarks.Add(victim->GetGUID().GetRawValue(), gameMs);
+            // The drop ends the master's order on the unit (CF.88)
+            ObjectGuid const ordered = aiObjectContext->GetValue<ObjectGuid>("ordered target")->Get();
+            if (ordered && !EngineRules::OrderAfterDrop(ordered.GetRawValue(), victim->GetGUID().GetRawValue()))
+                aiObjectContext->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
             if (aiObjectContext->GetValue<Unit*>("current target")->Get() == victim)
             {
                 DropTargetAction drop(this);

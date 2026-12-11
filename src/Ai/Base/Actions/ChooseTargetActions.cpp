@@ -264,6 +264,8 @@ bool AttackRtiTargetAction::Execute(Event /*event*/)
     if (rtiTarget && rtiTarget->IsInWorld() && rtiTarget->GetMapId() == bot->GetMapId())
     {
         botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({rtiTarget->GetGUID()});
+        // The marked unit is an explicit order (CF.88): exempt from the control clause and the drop's mark
+        context->GetValue<ObjectGuid>("ordered target")->Set(rtiTarget->GetGUID());
         bool result = Attack(botAI->GetUnit(rtiTarget->GetGUID()));
         if (result)
         {

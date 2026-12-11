@@ -134,6 +134,7 @@ public:
         creators["possible triggers"] = &ValueContext::possible_triggers;
         creators["possible adds"] = &ValueContext::possible_adds;
         creators["prioritized targets"] = &ValueContext::prioritized_targets;
+        creators["ordered target"] = &ValueContext::ordered_target;
         creators["all targets"] = &ValueContext::all_targets;
         creators["possible rpg targets"] = &ValueContext::possible_rpg_targets;
         creators["possible new rpg targets"] = &ValueContext::possible_new_rpg_targets;
@@ -476,6 +477,7 @@ private:
     }
     static UntypedValue* possible_adds(PlayerbotAI* botAI) { return new PossibleAddsValue(botAI); }
     static UntypedValue* prioritized_targets(PlayerbotAI* botAI) { return new PrioritizedTargetsValue(botAI); }
+    static UntypedValue* ordered_target(PlayerbotAI* botAI) { return new OrderedTargetValue(botAI); }
     static UntypedValue* all_targets(PlayerbotAI* botAI) { return new AllTargetsValue(botAI); }
     static UntypedValue* party_member_without_aura(PlayerbotAI* botAI)
     {

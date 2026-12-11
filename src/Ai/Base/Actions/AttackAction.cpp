@@ -10,6 +10,7 @@
 
 #include "Awareness.h"
 #include "CheckMountStateAction.h"
+#include "CombatTarget.h"
 #include "CreatureAI.h"
 #include "Event.h"
 #include "LastMovementValue.h"
@@ -52,6 +53,8 @@ bool AttackMyTargetAction::Execute(Event /*event*/)
     }
 
     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({guid});
+    // The master's explicit order (CF.88): its unit is exempt from the control clause and the drop's mark
+    context->GetValue<ObjectGuid>("ordered target")->Set(guid);
     bool result = Attack(botAI->GetUnit(guid));
     if (result)
         context->GetValue<ObjectGuid>("pull target")->Set(guid);
@@ -135,6 +138,11 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     if (IsUnavailableCombatTarget(bot, target))
         return false;
 
+    // The door asks the predicate for every attack, ordered or not (CF.84, CF.88): an order exempts its unit only from
+    // the control clause and the drop's mark (CombatTarget::Ordered)
+    if (CombatTarget::Refusal(bot, target) != EngineRules::Refusal::None)
+        return false;
+
     if (!bot->IsWithinLOSInMap(target))
     {
         if (verbose)
@@ -181,6 +189,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     ObjectGuid guid = target->GetGUID();
+    // The master's order ends at the bot's own attack on another unit (CF.88)
+    ObjectGuid const ordered = AI_VALUE(ObjectGuid, "ordered target");
+    if (ordered && !EngineRules::OrderAfterAttack(ordered.GetRawValue(), guid.GetRawValue()))
+        context->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
     bot->SetSelection(target->GetGUID());
     // awareness AW5: the bot's own attack on a target it picked; the fight's enter edge reads the note
     Awareness::NoteAttack(botAI, guid.GetRawValue(), getName());

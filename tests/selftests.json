@@ -183,6 +183,13 @@
             "success": "PASS \\d+ checks"
         },
         {
+            "file": "cast-veto-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Strategy"
+            ],
+            "success": "cast-veto selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"

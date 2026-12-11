@@ -6,6 +6,7 @@
 
 #include "CombatTarget.h"
 
+#include "AttackersValue.h"
 #include "GameTime.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
@@ -39,8 +40,10 @@ Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
     // Dropped by the engine rule while its mark lasts (step 6, CF9d): a lasting refusal, before the acceptance of a
     // unit the bot is in combat with below, so one still on the bot's references is refused too (I5)
     EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
+    // The master's order lifts the mark for its unit (CF.88)
     if (!dropped.Empty() &&
-        dropped.Holds(attacker->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count())))
+        dropped.Holds(attacker->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count())) &&
+        !Ordered(botAI, attacker))
         return Refusal::Dropped;
 
     // Flag checks
@@ -165,18 +168,33 @@ Refusal CombatTarget::Refusal(Player* bot, Unit* target)
     if (!target->IsAlive())
         return Refusal::Dead;
 
-    if (target->IsPolymorphed())
-        return Refusal::Cc;
-
     // only a mind-controlled teammate is off limits
     if (target->IsCharmed() && target->IsPlayer() && target->ToPlayer()->GetTeamId(true) == bot->GetTeamId(true))
         return Refusal::CharmedAlly;
 
-    if (target->HasFearAura() || target->HasUnitState(UNIT_STATE_ISOLATED))
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (botAI && RefusedForControl(botAI, target))
         return Refusal::Cc;
 
     if (target->IsFriendlyTo(bot))
         return Refusal::Friendly;
 
     return ValidRefusal(target, bot);
+}
+
+bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)
+{
+    ObjectGuid const ordered = botAI->GetAiObjectContext()->GetValue<ObjectGuid>("ordered target")->Get();
+    return EngineRules::Exempts(ordered.GetRawValue(), unit->GetGUID().GetRawValue());
+}
+
+bool CombatTarget::RefusedForControl(PlayerbotAI* botAI, Unit* unit)
+{
+    // The unit's own state first, so a free unit costs no value read
+    bool const banished = unit->HasUnitState(UNIT_STATE_ISOLATED);
+    bool const breakable = !banished && unit->HasBreakableByDamageCrowdControlAura();
+    if (!banished && !breakable)
+        return false;
+    return EngineRules::RefusedForControl(breakable, banished, banished || AttackersValue::FreeEnemy(botAI),
+                                          !banished && Ordered(botAI, unit));
 }

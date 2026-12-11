@@ -145,7 +145,7 @@ CombatRecordRules::UnitFacts FactsOf(PlayerbotAI* botAI, Player* bot, Unit* unit
     facts.onThreatList = onThreatList;
     facts.validAttack = bot->IsValidAttackTarget(unit);
     facts.inRange = bot->GetDistance2d(unit) < sPlayerbotAIConfig.SightDistance;
-    facts.realThreat = unit->IsInWorld() && unit->IsAlive() && !unit->IsPolymorphed() && !unit->IsFriendlyTo(bot);
+    facts.realThreat = unit->IsInWorld() && unit->IsAlive() && !unit->IsFriendlyTo(bot);
     facts.visible = unit->IsVisible() && unit->IsInWorld() && unit->GetMapId() == bot->GetMapId();
     facts.dead = unit->isDead() || unit->HasSpiritOfRedemptionAura();
     facts.nonAttackable = unit->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NON_ATTACKABLE_2);
