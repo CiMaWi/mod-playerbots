@@ -43,6 +43,32 @@ static_assert(spec::BandInfo(spec::Band::Filler).floor == static_cast<uint32>(AC
 
 namespace
 {
+// The bot's current value of a power gate's resource in the gate's points (CombatTally::PowerGate): mana and health
+// in percent, rage and runic power in points; runes 0, their note's evidence is recency alone
+uint32 GatePoints(Player* bot, CombatTally::Resource resource)
+{
+    if (resource == CombatTally::Resource::Health)
+        return CombatTally::Percent(bot->GetHealth(), bot->GetMaxHealth());
+    if (resource == CombatTally::Resource::Runes)
+        return 0;
+    Powers const power = static_cast<Powers>(resource);
+    return CombatTally::PowerPoints(static_cast<CombatTally::PowerKind>(resource), bot->GetPower(power),
+                                    bot->GetMaxPower(power));
+}
+
+// A power gate of any resource unmet within its window and that resource still below its amount
+bool GateUnmet(Player* bot, CombatTally::PowerGate const& gate, uint32 now)
+{
+    uint32 recent = gate.Recent(now);
+    for (uint8 i = 0; recent; ++i, recent >>= 1)
+    {
+        auto const resource = static_cast<CombatTally::Resource>(i);
+        if ((recent & 1) && gate.Unmet(resource, now, GatePoints(bot, resource)))
+            return true;
+    }
+    return false;
+}
+
 // The candidate's cast test starts with no refusal (the fight tally and combat_offengine read it after isPossible);
 // always true
 bool ClearRefusal(PlayerbotAI* botAI, bool watched)
@@ -386,7 +412,8 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                     LogAction("A:%s - FAILED", action->getName().c_str());
                     if (follower)
                         followerFate = "failed";
-                    // CanCastSpell's probe ignores the power cost, so a lack of power shows only in the cast's prepare
+                    // The cast gate (CanCastSpell, CF.77) refuses a cast the bot cannot pay; a no_power here is a
+                    // breach of its invariant I-C1, kept as the witness
                     bool const failedNoPower = castRead && CombatTally::IsCast(action) &&
                                                botAI->LastPrepareResult() == static_cast<int32>(SPELL_FAILED_NO_POWER);
                     noPower |= failedNoPower;
@@ -492,7 +519,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             uint32 const maxPower = bot->GetMaxPower(powerType);
             if (CombatTally::NeedsReach(facts))
             {
-                facts.gateUnmet = botAI->powerGate.Unmet(now, CombatTally::PowerPoints(powerKind, power, maxPower));
+                facts.gateUnmet = GateUnmet(bot, botAI->powerGate, now);
                 Unit* target = bot->GetVictim();
                 if (!target)
                     target = bot->GetSelectedUnit();

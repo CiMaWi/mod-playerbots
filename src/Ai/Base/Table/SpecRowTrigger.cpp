@@ -254,7 +254,8 @@ bool SpecRowTrigger::TermHolds(spec::Term const& term, uint32 now)
             if (PowerOf(bot) >= term.number)
                 return true;
             // The fight tally's waiting evidence (CombatTally::PowerGate); the row's own answer is unchanged
-            botAI->powerGate.Note(term.number, now, static_cast<uint16>(index));
+            botAI->powerGate.Note(static_cast<CombatTally::Resource>(bot->getPowerType()), term.number, now,
+                                  static_cast<uint16>(index));
             return false;
         }
         case spec::Atom::PowerBelow:

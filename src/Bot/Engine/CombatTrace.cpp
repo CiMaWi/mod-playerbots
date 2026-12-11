@@ -52,16 +52,16 @@ constexpr std::string_view OFFENGINE_CAST_WAIT = "cast_wait";
 constexpr std::size_t SALT_UNIT = 0x756e6974u;
 constexpr std::size_t SALT_RETURN = 0x726574u;
 constexpr std::size_t SALT_CAST = 0x63617374u;
-constexpr std::array<std::string_view, 12> REJECT_WORDS = {"unknown",    "useless", "vetoed",   "not_known",
-                                                           "cooldown",   "range",   "sight",    "target",
-                                                           "impossible", "failed",  "no_power", "power_gate"};
+constexpr std::array<std::string_view, 13> REJECT_WORDS = {
+    "unknown", "useless",    "vetoed", "not_known", "cooldown",   "range",   "sight",
+    "target",  "impossible", "failed", "no_power",  "power_gate", "reagents"};
 
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Mana) == POWER_MANA);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Rage) == POWER_RAGE);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Focus) == POWER_FOCUS);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::Energy) == POWER_ENERGY);
 static_assert(static_cast<uint8>(CombatTally::PowerKind::RunicPower) == POWER_RUNIC_POWER);
-static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::PowerGate) + 1);
+static_assert(REJECT_WORDS.size() == static_cast<std::size_t>(CombatTrace::RejectReason::Reagents) + 1);
 
 CombatTally::TickReading ReadingOf(Player* player)
 {
@@ -335,6 +335,10 @@ RejectReason ReasonOf(CombatTally::CastRefusal refusal)
             return RejectReason::Sight;
         case CombatTally::CastRefusal::Target:
             return RejectReason::Target;
+        case CombatTally::CastRefusal::PowerGate:
+            return RejectReason::PowerGate;
+        case CombatTally::CastRefusal::Reagents:
+            return RejectReason::Reagents;
         default:
             return RejectReason::Impossible;
     }
@@ -342,15 +346,15 @@ RejectReason ReasonOf(CombatTally::CastRefusal refusal)
 
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects)
 {
-    CombatTally::PowerGate const& gate = botAI->powerGate;
-    if (!gate.NotedThisTick() || gate.Row() == CombatTally::NO_ROW)
+    std::uint16_t const row = botAI->powerGate.Row();
+    if (row == CombatTally::NO_ROW)
         return;
 
     SpecTableStrategy* const table = SpecTableStrategy::Of(botAI);
-    if (!table || gate.Row() >= table->Table().count)
+    if (!table || row >= table->Table().count)
         return;
 
-    rejects.Add(botAI, nullptr, std::string(table->Table().rows[gate.Row()].action), RejectReason::PowerGate, 0.0f);
+    rejects.Add(botAI, nullptr, std::string(table->Table().rows[row].action), RejectReason::PowerGate, 0.0f);
 }
 
 uint32 SpellOf(PlayerbotAI* botAI, Action* action)

@@ -193,6 +193,13 @@
             "success": "engine-rules selftest: (\\d+)/\\1 checks passed"
         },
         {
+            "file": "spell-id-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "spell-id-rules selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "starter-selftest.cpp",
             "includes": [
                 "src/Bot",
@@ -1081,6 +1088,13 @@
                 "src/Bot/Engine"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "cast-pay-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "cast-pay selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "combat-tally-selftest.cpp",

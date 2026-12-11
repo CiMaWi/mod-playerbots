@@ -32,7 +32,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
     spec::MoveTool("charge", spec::Purpose::Close),
     // Rotation; Thunder Clap's action is no debuff action: the old trigger keeps the rule
-    spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap").When(spec::PowerAtLeast(20)),
+    spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap"),
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),
     spec::Spender("victory rush").When(spec::Trigger("victory rush")), spec::Proc("shield slam", "sword and board"),
     spec::Renewal("commanding shout", spec::Subject::Self),

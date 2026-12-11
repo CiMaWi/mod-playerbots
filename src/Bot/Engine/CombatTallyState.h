@@ -19,7 +19,8 @@
 namespace CombatTally
 {
 // Why PlayerbotAI::CanCastSpell said no, one byte on the bot (MEASURES §2.3); None: not asked since the engine cleared
-// it, or it said yes
+// it, or it said yes. PowerGate and Reagents are the cast gate's (CF.77): the bot cannot pay the power or runes, or
+// lacks a reagent or ammunition
 enum class CastRefusal : std::uint8_t
 {
     None,
@@ -28,8 +29,30 @@ enum class CastRefusal : std::uint8_t
     Range,
     Sight,
     Target,
-    Impossible
+    Impossible,
+    PowerGate,
+    Reagents
 };
+
+// What a gate waits for or a cast lacks (CF.77; INTERFACE §3.1, Recover names one): the core's Powers values first
+// (CombatTally.h's PowerKind), then the bot's health (a spell paid with health), a reagent and ammunition
+enum class Resource : std::uint8_t
+{
+    Mana = 0,
+    Rage = 1,
+    Focus = 2,
+    Energy = 3,
+    Happiness = 4,
+    Runes = 5,
+    RunicPower = 6,
+    Health = 7,
+    Reagent = 8,
+    Ammo = 9
+};
+
+constexpr std::size_t RESOURCE_COUNT = 10;
+// The resources a power gate notes: the powers and health, not a reagent or ammunition (no evidence of waiting)
+constexpr std::size_t GATED_RESOURCES = 8;
 
 // The five shares of a fight's time, in the order the rule tests them last to first
 enum class Share : std::uint8_t
@@ -73,29 +96,50 @@ struct TickReading
     bool atCap = false;
 };
 
-// An unmet power gate (a table row's PowerAtLeast term, the base's rage and energy triggers): one store per unmet
-// check, the lowest amount of a tick wins; evidence of waiting while it is recent and the power still below it
+// An unmet power gate (a table row's PowerAtLeast term, the base's rage and energy triggers, the cast gate's power or
+// runes): per resource, the lowest amount of a tick wins; evidence of waiting while it is recent and that resource
+// still below it. Amounts are in PowerPoints' units (mana and health in percent, rage and runic power in points), a
+// rune note is 1 (recency alone). Also the cast gate's last refusal per resource, for Recover (CF9f).
 class PowerGate
 {
 public:
     // The engine's tick begins (before its triggers)
-    void NewTick() { _thisTick = false; }
+    void NewTick() { ++_tick; }
 
-    // row: the table row whose term was unmet, NO_ROW for a base trigger
-    void Note(std::uint32_t amount, std::uint32_t nowMs, std::uint16_t row = NO_ROW);
+    // resource: a gated one (below GATED_RESOURCES); row: the table row whose term was unmet, NO_ROW for a base
+    // trigger or the cast gate (a note without a row never erases the tick's row)
+    void Note(Resource resource, std::uint32_t amount, std::uint32_t nowMs, std::uint16_t row = NO_ROW);
 
-    bool Unmet(std::uint32_t nowMs, std::uint32_t points) const;
+    // A gate of the resource noted within GATE_WINDOW_MS and points, its current value, still below the amount
+    bool Unmet(Resource resource, std::uint32_t nowMs, std::uint32_t points) const;
+    // The resources noted within GATE_WINDOW_MS (bit 1 << resource): the ones Unmet needs a current value for
+    std::uint32_t Recent(std::uint32_t nowMs) const;
 
-    bool NotedThisTick() const { return _thisTick; }
-    // The amount the tick's gate asked for (the scheduler's wait for the bot's energy)
-    std::uint32_t Amount() const { return _amount; }
-    std::uint16_t Row() const { return _row; }
+    bool NotedThisTick(Resource resource) const;
+    // The amount the tick's gate of the resource asked for (the scheduler's wait for the bot's energy)
+    std::uint32_t Amount(Resource resource) const;
+    // The table row of this tick's lowest row note, NO_ROW without one
+    std::uint16_t Row() const { return _rowTick == _tick ? _row : NO_ROW; }
+
+    // The cast gate refused a cast for the resource (power_gate or reagents)
+    void Refused(Resource resource, std::uint32_t nowMs);
+    bool RefusedWithin(Resource resource, std::uint32_t nowMs, std::uint32_t windowMs) const;
 
 private:
-    std::uint32_t _amount = 0;
-    std::uint32_t _atMs = 0;
+    struct Noted
+    {
+        std::uint32_t amount = 0;
+        std::uint32_t atMs = 0;
+        std::uint32_t tick = 0;
+    };
+
+    std::array<Noted, GATED_RESOURCES> _noted{};
+    std::array<std::uint32_t, RESOURCE_COUNT> _refusedMs{};
+    std::uint32_t _tick = 1;
+    std::uint32_t _rowTick = 0;
+    std::uint32_t _rowAmount = 0;
+    std::uint16_t _refused = 0;  // bit 1 << resource: refused at least once
     std::uint16_t _row = NO_ROW;
-    bool _thisTick = false;
 };
 
 // The open fight of one bot. The time from a tick to the next tick, or to the close, belongs to the earlier tick's

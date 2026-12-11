@@ -32,6 +32,7 @@
 #include "BotTravelInternal.h"
 #include "BridgeQuiet.h"
 #include "BudgetValues.h"
+#include "CastPayRules.h"
 #include "CcState.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
@@ -4034,6 +4035,147 @@ static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
     }
 }
 
+static_assert(MAX_RUNES == CastPay::RUNE_SLOTS && RUNE_DEATH == CastPay::DEATH_RUNE);
+
+// The weapon damage of a ranged weapon spell needs ammunition (Spell's attack type and CheckItems' branch)
+static bool NeedsAmmo(SpellInfo const* spellInfo)
+{
+    bool const ranged =
+        spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED
+            ? spellInfo->IsRangedWeaponSpell()
+            : spellInfo->DmgClass != SPELL_DAMAGE_CLASS_MELEE && spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT);
+    if (!ranged)
+        return false;
+
+    for (SpellEffectInfo const& effect : spellInfo->Effects)
+        if (effect.Effect == SPELL_EFFECT_WEAPON_DAMAGE || effect.Effect == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL)
+            return true;
+    return false;
+}
+
+// CheckItems' ammunition test for the ranged weapon; a missing or broken weapon is the test cast's to refuse
+static bool HasAmmo(Player* bot)
+{
+    Item* weapon = bot->GetWeaponForAttack(RANGED_ATTACK);
+    if (!weapon || weapon->IsBroken())
+        return true;
+
+    uint32 const subClass = weapon->GetTemplate()->SubClass;
+    switch (subClass)
+    {
+        case ITEM_SUBCLASS_WEAPON_THROWN:
+            return bot->HasItemCount(weapon->GetEntry());
+        case ITEM_SUBCLASS_WEAPON_GUN:
+        case ITEM_SUBCLASS_WEAPON_BOW:
+        case ITEM_SUBCLASS_WEAPON_CROSSBOW:
+        {
+            uint32 const ammo = bot->GetUInt32Value(PLAYER_AMMO_ID);
+            if (!ammo)
+                return bot->HasAura(46699);  // Requires No Ammo
+
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(ammo);
+            if (!proto || proto->Class != ITEM_CLASS_PROJECTILE)
+                return false;
+
+            uint32 const fits = subClass == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
+            return proto->SubClass == fits && bot->HasItemCount(ammo);
+        }
+        default:
+            return true;
+    }
+}
+
+// The cast gate's reading of the bot (CF.77; CastPayRules.h): what Spell::CheckItems, CheckPower and CheckRuneCost
+// would ask at the cast, without a spell object (a modifier applies, no charge is used)
+static CastPay::Cost CastCostOf(Player* bot, SpellInfo const* spellInfo, Item* castItem)
+{
+    CastPay::Cost cost;
+    cost.cheatPower = bot->GetCommandStatus(CHEAT_POWER);
+    cost.itemCast = castItem != nullptr;
+    if (!cost.cheatPower && !cost.itemCast)
+    {
+        if (spellInfo->PowerType == POWER_HEALTH)
+        {
+            cost.power = CastPay::Resource::Health;
+            cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+            cost.current = bot->GetHealth();
+        }
+        else if (spellInfo->PowerType < MAX_POWERS)
+        {
+            Powers const power = Powers(spellInfo->PowerType);
+            cost.power = static_cast<CastPay::Resource>(power);
+            cost.cost = spellInfo->CalcPowerCost(bot, spellInfo->GetSchoolMask());
+            cost.current = bot->GetPower(power);
+        }
+
+        SpellRuneCostEntry const* runes = spellInfo->PowerType == POWER_RUNE && spellInfo->RuneCostID &&
+                                                  bot->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_ABILITY)
+                                              ? sSpellRuneCostStore.LookupEntry(spellInfo->RuneCostID)
+                                              : nullptr;
+        if (runes && !runes->NoRuneCost())
+        {
+            cost.runeCost = true;
+            for (uint32 i = 0; i < CastPay::RUNE_KINDS; ++i)
+            {
+                int32 count = runes->RuneCost[i];
+                bot->ApplySpellMod(spellInfo->Id, SPELLMOD_COST, count);
+                cost.runes[i] = count;
+            }
+            for (uint8 i = 0; i < MAX_RUNES; ++i)
+                cost.slots[i] = {static_cast<uint8>(bot->GetCurrentRune(i)), bot->GetRuneCooldown(i) == 0};
+        }
+    }
+
+    cost.reagentFree =
+        (castItem && castItem->GetTemplate()->HasFlag(ITEM_FLAG_NO_REAGENT_COST)) || bot->CanNoReagentCast(spellInfo);
+    for (uint32 i = 0; !cost.reagentFree && cost.reagentsHeld && i < MAX_SPELL_REAGENTS; ++i)
+    {
+        if (spellInfo->Reagent[i] <= 0)
+            continue;
+        uint32 const item = spellInfo->Reagent[i];
+        // a cast item that is its own reagent: CheckItems counts its charges
+        if (castItem && castItem->GetEntry() == item)
+            continue;
+        cost.reagentsHeld = bot->HasItemCount(item, spellInfo->ReagentCount[i]);
+    }
+
+    cost.needsAmmo = NeedsAmmo(spellInfo);
+    if (cost.needsAmmo)
+        cost.hasAmmo = HasAmmo(bot);
+    return cost;
+}
+
+// The cast gate (CF.77, INTERFACE §3.1), before every test cast of the bot's own spells: false when the bot cannot pay
+// for the spell now, the refusal set (power_gate or reagents) and noted with its resource; a power or rune lack is
+// also the fight tally's evidence of waiting (the power gate's note, in its points)
+static bool CanPayFor(Player* bot, SpellInfo const* spellInfo, Item* castItem, CombatTally::CastRefusal& refusal,
+                      CombatTally::PowerGate& gate)
+{
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "Cast gate", nullptr) : nullptr;
+    CastPay::Cost const cost = CastCostOf(bot, spellInfo, castItem);
+    std::optional<CastPay::Resource> const lack = CastPay::FirstLack(cost);
+    if (lack)
+    {
+        uint32 const now = getMSTime();
+        refusal = CastPay::RefusalOf(*lack);
+        gate.Refused(*lack, now);
+        if (refusal == CombatTally::CastRefusal::PowerGate)
+        {
+            uint32 max = 0;
+            if (*lack == CastPay::Resource::Health)
+                max = bot->GetMaxHealth();
+            else if (static_cast<uint32>(*lack) < MAX_POWERS)
+                max = bot->GetMaxPower(static_cast<Powers>(*lack));
+            gate.Note(*lack, CastPay::NotePoints(*lack, static_cast<uint32>(std::max(cost.cost, 0)), max), now);
+        }
+    }
+
+    if (pmo)
+        pmo->finish();
+    return !lack;
+}
+
 bool PlayerbotAI::CanCastSpell(std::string const name, Unit* target, Item* itemTarget)
 {
     return CanCastSpell(aiObjectContext->GetValue<uint32>("spell id", name)->Get(), target, true, itemTarget);
@@ -4170,10 +4312,12 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         }
     }
 
+    if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
+        return false;
+
     Unit* oldSel = bot->GetSelectedUnit();
-    // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST flag for not calling CheckPower in check
-    // which avoids buff charge to be ineffectively reduced (e.g. dk freezing fog for howling blast)
-    /// @TODO: Fix all calls to ApplySpellMod
+    // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST: the test cast does not call CheckPower, whose spell mods would use a
+    // buff's charge (e.g. dk freezing fog for howling blast); the cast gate above asks the cost without a spell object
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
 
     spell->m_targets.SetUnitTarget(target);
@@ -4245,6 +4389,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, GameObject* goTarget, bool checkH
     if (ServerFacade::instance().GetDistance2d(bot, goTarget) > sPlayerbotAIConfig.SightDistance)
         return false;
 
+    if (!CanPayFor(bot, spellInfo, castItem, castRefusal, powerGate))
+        return false;
+
     // ObjectGuid oldSel = bot->GetTarget();
     // bot->SetTarget(goTarget->GetGUID());
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
@@ -4299,6 +4446,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, float x, float y, float z, bool c
         if (bot->GetDistance(x, y, z) > sPlayerbotAIConfig.SightDistance)
             return false;
     }
+
+    if (!CanPayFor(bot, spellInfo, nullptr, castRefusal, powerGate))
+        return false;
 
     Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
 
