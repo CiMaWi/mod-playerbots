@@ -9,6 +9,7 @@
 #include "Awareness.h"
 #include "Battleground.h"
 #include "ChooseRpgTargetAction.h"
+#include "CombatTarget.h"
 #include "Event.h"
 #include "KillValues.h"
 #include "LootObjectStack.h"
@@ -20,6 +21,7 @@
 #include "PvpValues.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
+#include "TestConstraints.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -87,6 +89,11 @@ bool AggressiveTargetAction::isUseful()
 bool DropTargetAction::Execute(Event /*event*/)
 {
     Unit* target = context->GetValue<Unit*>("current target")->Get();
+    // The drop row's unit and cause, asked before the target is cleared (CF.89); the cause only for a traced bot
+    droppedUnit = target ? target->GetGUID().GetCounter() : 0;
+    droppedCause = target && TestConstraints::CombatTraced(botAI->testConstraints)
+                       ? CombatTarget::InvalidCause(botAI, target).Word()
+                       : "none";
     if (target && target->isDead())
     {
         ObjectGuid guid = target->GetGUID();

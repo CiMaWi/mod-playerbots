@@ -11,6 +11,8 @@
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
+#include "TestConstraints.h"
+#include "WorldPvp.h"
 
 using EngineRules::Refusal;
 
@@ -180,6 +182,29 @@ Refusal CombatTarget::Refusal(Player* bot, Unit* target)
         return Refusal::Friendly;
 
     return ValidRefusal(target, bot);
+}
+
+CombatTarget::Cause CombatTarget::InvalidCause(PlayerbotAI* botAI, Unit* target)
+{
+    Player* const bot = botAI->GetBot();
+    if (IsUnavailableCombatTarget(bot, target))
+        return {Clause::Unavailable};
+
+    // A test bot under nofight (TestConstraints) fights no creature: one it held as its target when the constraint
+    // came on is dropped, or its combat engine waits on it for good (WR14e: wr-gather bots idle for 20 minutes)
+    Player* const side = target->GetCharmerOrOwnerPlayerOrPlayerItself();
+    if (!side && !TestConstraints::StartsFights(botAI->testConstraints) && !bot->IsValidAttackTarget(target))
+        return {Clause::NoFight};
+
+    // World PvP (WP24): a bot that left its fight by its enthusiasm leaves alone a unit that does not attack it, a
+    // player or a player's pet
+    if (side && WorldPvp::LeftAlone(botAI, target))
+        return {Clause::LeftAlone};
+
+    EngineRules::Refusal const refusal = CombatTarget::Refusal(bot, target);
+    if (refusal == EngineRules::Refusal::None)
+        return {};
+    return {Clause::Predicate, refusal};
 }
 
 bool CombatTarget::Ordered(PlayerbotAI* botAI, Unit* unit)

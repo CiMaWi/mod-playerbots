@@ -190,6 +190,14 @@
             "success": "cast-veto selftest: \\d+ passed, 0 failed"
         },
         {
+            "file": "attack-door-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value",
+                "src/Bot/Engine"
+            ],
+            "success": "attack-door selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"

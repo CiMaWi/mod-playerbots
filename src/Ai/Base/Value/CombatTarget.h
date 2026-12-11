@@ -24,6 +24,47 @@ EngineRules::Refusal ValidRefusal(Unit* attacker, Player* bot);
 // The current target's test: gone, other map, flags, visibility, the control clause (RefusedForControl), friendly,
 // then ValidRefusal. The attack door (AttackAction::Attack) asks it for every attack
 EngineRules::Refusal Refusal(Player* bot, Unit* target);
+// invalid target's clauses in their order (CF.89); Predicate: the predicate (Refusal) names the cause
+enum class Clause : std::uint8_t
+{
+    None = 0,
+    Unavailable,  // gone, dead or a ghost (IsUnavailableCombatTarget)
+    NoFight,      // a test bot under nofight and a creature the core refuses it (TestConstraints)
+    LeftAlone,    // world PvP (WP24): a player or a player's pet the bot leaves alone
+    Predicate
+};
+
+// The first clause of invalid target's one function that holds, and the predicate's refusal under Predicate
+struct Cause
+{
+    Clause clause = Clause::None;
+    EngineRules::Refusal refusal = EngineRules::Refusal::None;
+
+    constexpr explicit operator bool() const { return clause != Clause::None; }
+
+    // The drop row's reason (MEASURES §8): the clause's word, the predicate's own word, none without a cause
+    constexpr char const* Word() const
+    {
+        switch (clause)
+        {
+            case Clause::Unavailable:
+                return "unavailable";
+            case Clause::NoFight:
+                return "nofight";
+            case Clause::LeftAlone:
+                return "left_alone";
+            case Clause::Predicate:
+                return EngineRules::Word(refusal);
+            default:
+                return "none";
+        }
+    }
+};
+
+// invalid target's one function (CF.89, I-C10): the first cause that holds for the unit, none when the bot may fight
+// it: unavailable, nofight, left_alone, then the predicate (Refusal). `invalid target` and the attack door
+// (AttackAction::Attack) ask it and nothing beside it, so the door admits no unit the value drops in one state
+Cause InvalidCause(PlayerbotAI* botAI, Unit* target);
 // The master's order exempts the unit (CF.88: the "ordered target" value)
 bool Ordered(PlayerbotAI* botAI, Unit* unit);
 // The control clause (CF.88, I-C8): banished; or held by a control damage breaks while the attackers scan found a free

@@ -15,6 +15,7 @@
 #include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "ChooseTargetActions.h"
 #include "CombatRecord.h"
 #include "CombatTally.h"
 #include "Creature.h"
@@ -376,13 +377,17 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
     Player* const bot = botAI->GetBot();
     std::string const name = action->getName();
     Unit* const target = action->GetTarget();
+    // drop target (CF.89): the unit it dropped and its cause, read at its execute (it has cleared its target)
+    DropTargetAction const* const drop = dynamic_cast<DropTargetAction const*>(action);
+    uint32 const unit = drop ? drop->DroppedUnit() : (target ? target->GetGUID().GetCounter() : 0);
+    std::string_view const reason = drop ? std::string_view(drop->DroppedCause()) : TargetKind(bot, target);
     // the resource and health at a cast: the target's key, the bot's health % and power in points
     WorldLogFormat::Alternatives numbers;
-    numbers.Add({"unit", CombatRecordRules::KeyNumber(target ? target->GetGUID().GetCounter() : 0)});
+    numbers.Add({"unit", CombatRecordRules::KeyNumber(unit)});
     numbers.Add({"hp", bot->GetHealthPct()});
     numbers.Add({"power", static_cast<float>(CombatRecord::PowerOf(bot))});
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, TargetKind(bot, target), relevance,
-                       numbers, SpellOf(botAI, action));
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatAction, name, reason, relevance, numbers,
+                       SpellOf(botAI, action));
 
     if (SpecTableStrategy* const table = SpecTableStrategy::Of(botAI))
         if (int const row = spec::RowOfRelevance(table->Table(), name, relevance); row >= 0)

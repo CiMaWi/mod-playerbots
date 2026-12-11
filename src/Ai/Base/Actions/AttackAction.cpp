@@ -135,12 +135,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
     }
 
-    if (IsUnavailableCombatTarget(bot, target))
-        return false;
-
-    // The door asks the predicate for every attack, ordered or not (CF.84, CF.88): an order exempts its unit only from
-    // the control clause and the drop's mark (CombatTarget::Ordered)
-    if (CombatTarget::Refusal(bot, target) != EngineRules::Refusal::None)
+    // The door asks invalid target's one function for every attack, ordered or not (CF.84, CF.88, CF.89: I-C10), so
+    // it admits no unit the value drops a tick later: an order exempts its unit only from the control clause and the
+    // drop's mark (CombatTarget::Ordered)
+    if (CombatTarget::InvalidCause(botAI, target))
         return false;
 
     if (!bot->IsWithinLOSInMap(target))
