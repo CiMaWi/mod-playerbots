@@ -9,6 +9,7 @@
 // under a mutex while a writer thread takes them. Optional argument: a folder that receives one sample segment per
 // server stream (header row and rows: events, state, meta, decisions and a recorder case as the module formats them)
 // for a cross-check through the hub's ingest.
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -54,6 +55,20 @@ void CheckShared()
         Report(false, line);
 
     passes += static_cast<int>(checks - lines.size());
+}
+
+// The row clock's arithmetic: the wall anchor plus the steady time since it, in whole ms
+void CheckRowClock()
+{
+    using namespace std::chrono;
+    system_clock::time_point const wall{duration_cast<system_clock::duration>(milliseconds(SAMPLE_T))};
+    steady_clock::time_point const start{seconds(100)};
+    auto const at = [&](steady_clock::duration since)
+    { return WorldLogFormat::RowClockMs(wall, start, start + since); };
+    Report(at(steady_clock::duration::zero()) == SAMPLE_T, "row clock: the anchor is the wall time");
+    Report(at(milliseconds(1500)) == SAMPLE_T + 1500, "row clock: the steady time since is added");
+    Report(at(microseconds(2999)) == SAMPLE_T + 2 && at(hours(24)) == SAMPLE_T + 86400000,
+           "row clock: whole ms, no re-reading of the wall clock");
 }
 
 void CheckConcurrentAdmit()
@@ -188,6 +203,7 @@ void WriteSample(std::string const& dir)
 int main(int argc, char** argv)
 {
     CheckShared();
+    CheckRowClock();
     CheckConcurrentAdmit();
 
     if (argc > 1)

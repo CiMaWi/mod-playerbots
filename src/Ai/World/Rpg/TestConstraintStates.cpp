@@ -9,6 +9,7 @@
 #include <string>
 #include <type_traits>
 
+#include "BotKind.h"
 #include "BotTravel.h"
 #include "CombatRecord.h"
 #include "EventLog.h"
@@ -48,9 +49,45 @@ void NoFight(Player& bot, bool on)
         SetNoFight(controlled, on);
 }
 
-// A near teleport keeps the AI's combat target and the bot chases it across the map: when nofight is first applied the
-// bot drops its own target once and goes back to the non-combat engine (as HandleTeleportAck's far branch does)
-void DropOwnTarget(Player& bot)
+void ApplyNoFight(Player& bot)
+{
+    bool const first = !bot.IsImmuneToNPC();
+    NoFight(bot, true);
+    if (first)
+        TravelOrders::DropOwnTarget(bot);
+}
+void UndoNoFight(Player& bot) { NoFight(bot, false); }
+void ApplyNoDamage(Player& bot) { bot.SetCommandStatusOn(CHEAT_GOD); }
+void UndoNoDamage(Player& bot) { bot.SetCommandStatusOff(CHEAT_GOD); }
+// clientlog: the core's mark off; back as at a login (Playerbots.cpp OnPlayerLoadFromDB) when it is turned off
+void ApplyClientLog(Player& bot) { bot.SetUnlimitedQuestLog(false); }
+void UndoClientLog(Player& bot) { bot.SetUnlimitedQuestLog(BotKind::NoClientPlays(&bot)); }
+// casttrace on: the combat record's hooks find the bot (a no-op once it is in the record's registry; KeepStates
+// repeats it). Off: out of the registry, and the known abilities are written again once it is set again.
+void ApplyCombatTrace(Player& bot) { CombatRecord::Track(&bot); }
+void UndoCombatTrace(Player& bot)
+{
+    CombatRecord::Untrack(&bot);
+    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
+        botAI->combatKnownTraced = false;
+}
+
+// The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
+constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
+    {TestConstraints::NOFIGHT, ApplyNoFight, UndoNoFight},
+    {TestConstraints::NODAMAGE, ApplyNoDamage, UndoNoDamage},
+    {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
+    {TestConstraints::CLIENTLOG, ApplyClientLog, UndoClientLog},
+};
+static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
+// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
+static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
+                  std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
+                  std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,
+              "a constraint set is stored as TestConstraints::Set");
+}  // namespace
+
+void TravelOrders::DropOwnTarget(Player& bot)
 {
     PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(&bot);
     if (!botAI || !botAI->GetAiObjectContext())
@@ -67,40 +104,6 @@ void DropOwnTarget(Player& bot)
     bot.AttackStop();
     botAI->ChangeEngine(BOT_STATE_NON_COMBAT);
 }
-
-void ApplyNoFight(Player& bot)
-{
-    bool const first = !bot.IsImmuneToNPC();
-    NoFight(bot, true);
-    if (first)
-        DropOwnTarget(bot);
-}
-void UndoNoFight(Player& bot) { NoFight(bot, false); }
-void ApplyNoDamage(Player& bot) { bot.SetCommandStatusOn(CHEAT_GOD); }
-void UndoNoDamage(Player& bot) { bot.SetCommandStatusOff(CHEAT_GOD); }
-// casttrace on: the combat record's hooks find the bot (a no-op once it is in the record's registry; KeepStates
-// repeats it). Off: out of the registry, and the known abilities are written again once it is set again.
-void ApplyCombatTrace(Player& bot) { CombatRecord::Track(&bot); }
-void UndoCombatTrace(Player& bot)
-{
-    CombatRecord::Untrack(&bot);
-    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
-        botAI->combatKnownTraced = false;
-}
-
-// The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
-constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
-    {TestConstraints::NOFIGHT, ApplyNoFight, UndoNoFight},
-    {TestConstraints::NODAMAGE, ApplyNoDamage, UndoNoDamage},
-    {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
-};
-static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
-// A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning
-static_assert(std::is_same_v<decltype(PlayerbotAI::testConstraints), TestConstraints::Set> &&
-                  std::is_same_v<decltype(TravelOrder::on), TestConstraints::Set> &&
-                  std::is_same_v<decltype(TravelOrder::off), TestConstraints::Set>,
-              "a constraint set is stored as TestConstraints::Set");
-}  // namespace
 
 // A test's constraint change: the state rows applied or undone, one Constraint row whose amount is the ms from the
 // command to the take (also on an idle bot). A hold row turning on ends the current status unless a trip comes with
