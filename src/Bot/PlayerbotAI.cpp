@@ -4213,9 +4213,16 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
+    // A pet's spell: CastSpell casts the ones a table names (Spell Lock, Devour Magic) as the bot's own, so the bot
+    // holds their cooldown; on it the cast fails, and a reaction would break the own cast for nothing (CF11 review)
     if (Pet* pet = bot->GetPet())
         if (pet->HasSpell(spellid))
-            return true;
+        {
+            if (!bot->HasSpellCooldown(spellid))
+                return true;
+            castRefusal = CombatTally::CastRefusal::Cooldown;
+            return false;
+        }
 
     if (checkHasSpell && !bot->HasSpell(spellid))
     {
@@ -4353,6 +4360,13 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
 
     switch (result)
     {
+        case SPELL_FAILED_OUT_OF_RANGE:
+            // A reaction that breaks the own cast is cast the moment the cast stops and cannot walk into range first:
+            // out of range it would break the cast for nothing, again on every tick (CF11 review)
+            if (!breakAsk)
+                return true;
+            castRefusal = CombatTally::CastRefusal::Range;
+            return false;
         case SPELL_FAILED_NOT_INFRONT:
         case SPELL_FAILED_NOT_STANDING:
         case SPELL_FAILED_UNIT_NOT_INFRONT:
@@ -4360,7 +4374,6 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         case SPELL_FAILED_TRY_AGAIN:
         case SPELL_CAST_OK:
         case SPELL_FAILED_NOT_SHAPESHIFT:
-        case SPELL_FAILED_OUT_OF_RANGE:
             return true;
         default:
             if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))

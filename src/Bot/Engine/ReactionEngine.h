@@ -50,6 +50,8 @@ struct Reaction
     {
         return breakWhy != CastBreak::Reason::None ? breakWhy : CastBreak::Reason::Other;
     }
+    // A cast reaction (a Defensive or Interrupt row asked while the bot casts), not a cure or the combat-start wake
+    bool IsCastReaction() const { return breakWhy != CastBreak::Reason::None; }
     bool ShouldInterruptMovement() const { return action ? action->ShouldReactionInterruptMovement() : false; }
 
 private:

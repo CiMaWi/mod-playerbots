@@ -220,8 +220,7 @@ bool ReactionEngine::StartReaction()
         if (reactionExecuted)
         {
             // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows
-            if (incomingReaction.BreakReason() != CastBreak::Reason::None &&
-                TestConstraints::CombatTraced(botAI->testConstraints))
+            if (incomingReaction.IsCastReaction() && TestConstraints::CombatTraced(botAI->testConstraints))
                 CombatTrace::Executed(botAI, action, action->getRelevance());
             ongoingReaction = incomingReaction;
         }
