@@ -112,8 +112,8 @@ bool Owns(PlayerbotAI* botAI);
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
 // Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
-// due, so a hand-in at hand is weighed at once, and a job out from before the completion is not used. The first plan
-// taken after it meets a working field order by the ordinary rule (GoalApply::RefreshRoute). O(1)
+// due, and a job out from before the completion is not used. The running order goes on to its own end (questing-4
+// QU34: a completion is no breaking moment, GoalApply::RefreshRoute). O(1)
 void QuestTurnedReady(PlayerbotAI* botAI);
 // Questing-3 QT30 (QT.12, QT.19): the executor's look saw the node of its field order empty
 // (QuestFieldExec::SeesEmpty). The bot's node memory keeps the time (GoalApply::NoteEmpty), a snapshot is due as

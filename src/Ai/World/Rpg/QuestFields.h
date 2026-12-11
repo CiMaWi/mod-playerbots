@@ -399,6 +399,25 @@ inline std::vector<NeedPlace> PlacesOf(QuestObjective const& objective, std::uin
 }
 }  // namespace Detail
 
+// Questing-4 QU34 (QU39's wording): the share of a quest's work still open, the mean over its worked objectives of
+// the credits open by the credits needed; 0 for a complete quest or one without a worked objective
+inline float WorkLeft(QuestRecord const& quest, QuestSlot const& slot)
+{
+    if (slot.state & QuestPlan::SLOT_COMPLETE)
+        return 0.0f;
+    float sum = 0.0f;
+    std::uint32_t worked = 0;
+    for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(quest); ++at)
+    {
+        if (!Detail::Worked(quest, at))
+            continue;
+        QuestObjective const& objective = QuestExec::ObjectiveAt(quest, at);
+        sum += static_cast<float>(Detail::LeftOf(objective, slot)) / std::max<std::uint32_t>(objective.count, 1);
+        ++worked;
+    }
+    return worked ? sum / worked : 0.0f;
+}
+
 // WQ17b: a quest's worth by step: the take's, each credit's (the credits' share spread evenly over them) and the
 // hand-in's; they sum to QuestWorth
 struct QuestShares

@@ -126,8 +126,8 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // not run this order, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
 // with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
 // empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
-// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as a
-// working field order its first stop waits behind; when the executor runs it, one `kept_first` or `kept_working`
+// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as an
+// order its first stop waits behind (questing-4 QU34); when the executor runs it, one `kept_first` or `kept_working`
 // decision row per order and way, and the way goes into the order's QuestOrder row (ORDER_KEPT_*). MarkOrderNeeds
 // (questing-3 QT46): the executor's running order, when it is this one, takes this one's needs, with their takes
 // open; its start and progress stay. A new take aims the order again at once (the arrival is taken anew only where

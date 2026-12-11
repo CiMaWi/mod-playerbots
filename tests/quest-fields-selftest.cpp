@@ -1762,6 +1762,26 @@ void RaceBiasRules()
     Check(made.race == DWARF && made.level == 12, "race bias: the bot's race and level come with it");
 }
 
+// Questing-4 QU34 (QU39's wording): the share of a quest's work still open, the mean over its worked objectives of the
+// credits open by the credits needed
+void WorkShare()
+{
+    QuestRecord const wolves = MakeQuest(62, 500, {MakeObjective(ObjectiveKind::Kill, 612, 8, 0)});
+    QuestRecord const two = MakeQuest(
+        63, 500,
+        {MakeObjective(ObjectiveKind::Kill, 610, 10, 0), MakeObjective(ObjectiveKind::Item, 910, 2, POI_FIRST_ITEM)});
+    QuestSlot oneLeft{62, 0, {}};
+    oneLeft.counters[0] = 7;
+    QuestSlot half{63, 0, {}};
+    half.counters[0] = 5;
+    half.items[0] = 2;
+    QuestSlot const complete{62, QuestPlan::SLOT_COMPLETE, {}};
+    Check(Near(WorkLeft(wolves, oneLeft), 0.125) && Near(WorkLeft(wolves, QuestSlot{62, 0, {}}), 1.0) &&
+              Near(WorkLeft(two, half), 0.25) && WorkLeft(wolves, complete) == 0.0f,
+          "work left: 1 of 8 kills open is 0.125, none done 1, half of one objective and the other done 0.25, a "
+          "complete quest 0");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -1788,6 +1808,7 @@ int main(int argc, char** argv)
     FirstZoneTakes();
     MoveRules();
     RaceBiasRules();
+    WorkShare();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

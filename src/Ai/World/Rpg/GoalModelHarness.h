@@ -726,6 +726,74 @@ inline void NoFlapping(std::vector<Check>& checks)
         joined.verdict == ReplanVerdict::Switch && joined.reason == "opportunity_group", joined.reason);
 }
 
+// Questing-4 QU34 (rule 1): a route order under way runs to its own end. A margin switch waits for it, a due option
+// too when the order's quests have little work left, a forced one never; a stop is picked up as before, and the
+// order's end is a moment of its own (order_end)
+inline void OrderToItsEnd(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    { return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : ""); };
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.situation = true;
+    in.lastPlanMs = 1000;
+    in.nowMs = 2000;
+    in.orderRuns = true;
+    Option route = Made(GoalKind::Quest, 0, 100.0f);
+    route.targetType = TargetType::Route;
+
+    Ranked const better = Fresh({Made(GoalKind::Grind, 41, 300.0f), route});
+    in.fresh = &better;
+    Replan const waits = ReplanDecision(in);
+    in.orderRuns = false;
+    Replan const free = ReplanDecision(in);
+    in.orderRuns = true;
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const atEnd = ReplanDecision(in);
+    Add(checks, "order: a clearly better goal waits for the order under way and starts at its end (P1, P3)",
+        waits.verdict == ReplanVerdict::Stay && waits.deferred && waits.reason == "order_first" &&
+            free.verdict == ReplanVerdict::Switch && !free.deferred && atEnd.verdict == ReplanVerdict::Switch &&
+            atEnd.reason == "order_end" && atEnd.chosen && atEnd.chosen->target == 41,
+        said(waits) + ", " + said(free) + ", " + said(atEnd));
+
+    Option errand = Made(GoalKind::Errand, 7, 50.0f, 5.0f);
+    errand.due = true;
+    errand.reason = "repair_due";
+    Ranked const due = Fresh({errand, route});
+    in.fresh = &due;
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Replan const breaks = ReplanDecision(in);
+    in.finishFirst = true;
+    Replan const finish = ReplanDecision(in);
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const follows = ReplanDecision(in);
+    Add(checks,
+        "order: a due errand breaks an order with much work left, waits for one with little (finish_first) and "
+        "starts at its end",
+        breaks.verdict == ReplanVerdict::Switch && !breaks.deferred && breaks.chosen && breaks.chosen->target == 7 &&
+            finish.verdict == ReplanVerdict::Stay && finish.deferred && finish.reason == "finish_first" &&
+            follows.verdict == ReplanVerdict::Switch && follows.chosen && follows.chosen->target == 7,
+        said(breaks) + ", " + said(finish) + ", " + said(follows));
+
+    Option sick = Made(GoalKind::Rest, 8, 10.0f, 5.0f);
+    sick.forced = true;
+    Ranked const forced = Fresh({sick, route});
+    in.fresh = &forced;
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Replan const rest = ReplanDecision(in);
+    Ranked const stop = Fresh({Made(GoalKind::Errand, 9, 500.0f, 5.0f), route});
+    in.fresh = &stop;
+    Replan const pick = ReplanDecision(in);
+    Add(checks, "order: a forced option breaks any order; a stop worth more is picked up as before",
+        rest.verdict == ReplanVerdict::Switch && rest.chosen && rest.chosen->target == 8 &&
+            pick.verdict == ReplanVerdict::PickUp && !pick.deferred && pick.chosen && pick.chosen->target == 9,
+        said(rest) + ", " + said(pick));
+}
+
 // The next-zone world (WT20-b): quest camps east of the bot's Goldshire spot, each with two quests and a services hub
 // around it. Every zone lies on the bot's map except Darkshore, at the bot's own coordinates on Kalimdor
 struct ZoneCamp
@@ -2908,6 +2976,7 @@ inline std::vector<Check> SyntheticChecks()
     Careful(checks);
     MidTrip(checks);
     NoFlapping(checks);
+    OrderToItsEnd(checks);
     RestAndHearth(checks);
     HearthStays(checks);
     Gathering(checks);

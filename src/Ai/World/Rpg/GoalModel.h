@@ -2032,6 +2032,7 @@ struct Delta
     bool bagsFullNearVendor{false};
     bool group{false};  // a group doing the same quest
     std::optional<PassingGiver> giver;
+    bool orderEnd{false};  // questing-4 QU34: the order a switch waited for ended
 };
 
 struct ReplanInput
@@ -2042,6 +2043,10 @@ struct ReplanInput
     std::uint32_t nowMs{0};
     std::uint32_t lastPlanMs{0};
     Weights weights;
+    // Questing-4 QU34: a route order is under way, which runs to its own end, and whether its quests have so little
+    // work left that a due option waits for that end too
+    bool orderRuns{false};
+    bool finishFirst{false};
 };
 
 struct Replan
@@ -2050,6 +2055,7 @@ struct Replan
     std::string reason;
     std::optional<Option> chosen;
     std::optional<PassingGiver> giver;
+    bool deferred{false};  // questing-4 QU34: a switch waits for the order under way to end
 };
 
 // The share a new goal must beat the current one by: patience raises it, drive lowers it
@@ -2113,6 +2119,8 @@ inline Replan DecideReplan(ReplanInput const& in)
         trigger = "opportunity_group";
     else if (in.delta.situation)
         trigger = "situation";
+    else if (in.delta.orderEnd)
+        trigger = "order_end";
     else if (in.nowMs - in.lastPlanMs >= REPLAN_INTERVAL_MS)
         trigger = "interval";
     if (!trigger)
@@ -2155,9 +2163,19 @@ inline Replan DecideReplan(ReplanInput const& in)
         return replan;
     }
 
+    // Questing-4 QU34: an order under way ends by itself; only a forced option or a due one breaks it, and a due one
+    // waits for the end of an order whose quests have little work left. Its end is a moment of its own (order_end)
+    bool const orderRuns = in.orderRuns && !in.delta.orderEnd;
+
     // A due errand replaces any goal but itself (it is the only due option, so a due current is it)
     if (best != none && options[best].due)
     {
+        if (orderRuns && in.finishFirst)
+        {
+            replan.reason = "finish_first";
+            replan.deferred = true;
+            return replan;
+        }
         replan.verdict = ReplanVerdict::Switch;
         replan.reason = options[best].reason;
         replan.chosen = options[best];
@@ -2191,7 +2209,9 @@ inline Replan DecideReplan(ReplanInput const& in)
             margin *= OPPORTUNITY_MARGIN_SHARE;
         float const required = currentRate * (1.0f + margin) +
                                currentRate * BREAK_OFF_MINUTES / std::max(next.minutes, MIN_OPTION_MINUTES);
-        if (next.valuePerMinute > required)
+        if (next.valuePerMinute > required && orderRuns)
+            replan.deferred = true;
+        else if (next.valuePerMinute > required)
         {
             replan.verdict = ReplanVerdict::Switch;
             if (in.delta.group)
@@ -2218,7 +2238,7 @@ inline Replan DecideReplan(ReplanInput const& in)
         return replan;
     }
 
-    replan.reason = currentForced ? "outside_goal" : "current_best";
+    replan.reason = replan.deferred ? "order_first" : currentForced ? "outside_goal" : "current_best";
     return replan;
 }
 
