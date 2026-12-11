@@ -4289,7 +4289,8 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
                                              tactics->ccState->PickTarget == target->GetGUID() &&
                                              tactics->ccState->KnownSpell[tactics->ccState->PickRow] == spellid &&
                                              !CcImmuneBesidesCyclone(target, spellInfo);
-            if (spellid != 44572 && !chainThroughCyclone)  // Deep Freeze
+            // Deep Freeze; Shattering Throw (64382), which removes the immunity
+            if (spellid != 44572 && spellid != 64382 && !chainThroughCyclone)
             {
                 if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
                     LOG_DEBUG("playerbots", "target is immuned to spell - target name: {}, spellid: {}, bot name: {}",
