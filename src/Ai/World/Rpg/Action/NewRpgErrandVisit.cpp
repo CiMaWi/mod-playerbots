@@ -564,7 +564,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         return true;
     }
 
-    // The stop is done: on to the next
+    // The stop is done: on to the next (NQ1: business in the town it stands in)
+    Planner::NoteBusiness(botAI);
     ++data->stop;
     data->arrived = false;
     data->vendorDone = false;

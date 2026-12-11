@@ -964,6 +964,80 @@ inline NextZoneWorld NextZones()
     return world;
 }
 
+// NQ1: a quest index for the home rating: each quest's ender and its kill objective's area at one place
+struct RatedQuest
+{
+    std::uint32_t id{0};
+    Place at;
+    bool complete{false};
+};
+
+inline QuestIndex RatingIndex(std::vector<RatedQuest> const& quests)
+{
+    QuestIndex index;
+    for (RatedQuest const& rated : quests)
+    {
+        QuestPlace ender;
+        ender.mapId = rated.at.map;
+        ender.x = rated.at.x;
+        ender.y = rated.at.y;
+        ender.z = rated.at.z;
+        ender.entry = 90000 + rated.id;
+        index.places.push_back(ender);
+        QuestRecord quest;
+        quest.id = rated.id;
+        quest.level = 10;
+        quest.minLevel = 1;
+        quest.xpBase = 400;
+        quest.enders = {static_cast<std::uint32_t>(index.places.size() - 1)};
+        QuestObjective objective{ObjectiveKind::Kill, 80000 + rated.id, 5u, 0, {}};
+        AreaPoint area;
+        area.mapId = rated.at.map;
+        area.x = rated.at.x;
+        area.y = rated.at.y;
+        area.z = rated.at.z;
+        area.radius = 20.0f;
+        area.points = 3;
+        objective.areas.push_back(area);
+        quest.objectives.push_back(std::move(objective));
+        index.quests.push_back(std::move(quest));
+    }
+    std::sort(index.quests.begin(), index.quests.end(),
+              [](QuestRecord const& a, QuestRecord const& b) { return a.id < b.id; });
+    return index;
+}
+
+inline std::vector<QuestSlot> RatingLog(std::vector<RatedQuest> const& quests)
+{
+    std::vector<QuestSlot> log;
+    for (RatedQuest const& rated : quests)
+    {
+        QuestSlot slot;
+        slot.quest = rated.id;
+        slot.state = rated.complete ? QuestPlan::SLOT_COMPLETE : 0;
+        log.push_back(slot);
+    }
+    return log;
+}
+
+// NQ1: the bot in a town after its business there, as the map thread's FillInnSeen lists it: the town's inns rated
+// against its home (the job's RateInns), ranked
+inline Ranked VisitTown(QuestIndex const& index, std::vector<QuestSlot> const& log, std::vector<InnSeen> const& town,
+                        Place const& home, bool homeCapital)
+{
+    Snapshot bot = Bot(10, FLUSH);
+    Place const& at = town.front().place;
+    bot.position = {at.map, at.x + 5.0f, at.y, at.z};
+    bot.hearth = home;
+    bot.quests = log;
+    Situation situation = Base();
+    situation.inns = InnInputs(town, home, {});
+    situation.home = home;
+    situation.homeCapital = homeCapital;
+    RateInns(index, bot, situation);
+    return Rank(bot, situation);
+}
+
 inline void RestAndHearth(std::vector<Check>& checks)
 {
     for (int const caution : {STRONG_TRAIT, -STRONG_TRAIT})
@@ -982,35 +1056,113 @@ inline void RestAndHearth(std::vector<Check>& checks)
             Add(checks, "rest: a daring bot fights on", !Has(ranked, GoalKind::Rest), Summary(ranked));
     }
 
-    Snapshot bot = Bot(10, FLUSH);
-    bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: another map
-    Situation situation = Base();
-    situation.bindSeconds = FAR_BIND_SECONDS;  // the way back as the planner's route cost prices it (planning WN1b)
-    Inn nearer{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false};
-    Inn usual{702, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, true};
-    situation.inns = {nearer, usual};
-    Ranked const neutral = Rank(bot, situation);
-    Add(checks, "hearth: a far bind makes the nearest fitting inn a goal",
-        TopIs(neutral, GoalKind::Hearth, 701, "bind_far"), Summary(neutral));
-    Situation boundThere = situation;
-    boundThere.inns[0].usual = true;
-    boundThere.inns[1].usual = false;
-    Ranked const sameInn = Rank(bot, boundThere);
-    Add(checks, "hearth: the inn the bot is bound at is no bind goal (it saves nothing), the next one ranks",
-        TopIs(sameInn, GoalKind::Hearth, 702, "bind_far"), Summary(sameInn));
-    Snapshot atInn = Bot(10, FLUSH);
-    Ranked const bound = Rank(atInn, situation);
-    Add(checks, "hearth: a bind nearby needs no inn", !Has(bound, GoalKind::Hearth), Summary(bound));
-
-    // WT63d: the live inputs (InterludeInputs.h InnInputs) from the innkeepers the bot's map thread found in the index
-    std::vector<InnSeen> const seen = {{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, 12},
-                                       {6740, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, 12}};
-    auto const live = [&situation](std::vector<InnSeen> const& inns, std::vector<FailedAttempts::Entry> const& refused,
-                                   Place const& bind)
+    // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): a bind is a side task of a town visit. Town A (two inns 80 yd apart),
+    // town B 1460 yd east of it, a home on another map; quests call the bot back near A or near B
+    Place const farHome{1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: another map
+    InnSeen const innA{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, 12};
+    InnSeen const innA2{6740, {EASTERN, -9390.0f, 60.0f, 0.0f}, 75.0f, true, 12};
+    InnSeen const innB{5111, {EASTERN, -8000.0f, 20.0f, 0.0f}, 60.0f, true, 40};
+    auto const nearA = [](std::uint32_t id, float west)
+    { return RatedQuest{id, {EASTERN, -9700.0f - west, 120.0f, 0.0f}, id % 2 == 0}; };
+    auto const nearB = [](std::uint32_t id, float east)
+    { return RatedQuest{id, {EASTERN, -7700.0f + east, 120.0f, 0.0f}, id % 2 == 0}; };
+    auto const visitA = [&](std::vector<RatedQuest> const& quests, Place const& home, InnSeen const& inn)
+    { return VisitTown(RatingIndex(quests), RatingLog(quests), {inn}, home, false); };
+    auto const rated = [](Ranked const& ranked, std::uint16_t inn, std::uint16_t home)
     {
-        Situation out = situation;
-        out.inns = InnInputs(inns, bind, refused);
-        return out;
+        Option const* option = Find(ranked, GoalKind::Hearth, ranked.options.empty() ? 0 : ranked.options[0].target);
+        return option && option->due && option->innRating == inn && option->homeRating == home;
+    };
+    std::vector<RatedQuest> const threeA = {nearA(1, 0.0f), nearA(2, 200.0f), nearA(3, 400.0f)};
+    std::vector<RatedQuest> const twoA = {nearA(1, 0.0f), nearA(2, 200.0f)};
+    Ranked const three = visitA(threeA, farHome, innA);
+    Add(checks, "hearth (NQ1): 3 quests here and 0 at home: bind",
+        TopIs(three, GoalKind::Hearth, 295, "home") && rated(three, 3, 0), Summary(three));
+    Ranked const two = visitA(twoA, farHome, innA);
+    Add(checks, "hearth (NQ1): 2 quests here: none", !Has(two, GoalKind::Hearth), Summary(two));
+    InnSeen capitalInn = innA;
+    capitalInn.capital = true;
+    capitalInn.fits = false;  // a capital has no level bracket
+    Ranked const capital = visitA({}, farHome, capitalInn);
+    Add(checks, "hearth (NQ1): a capital with none: bind (its zone's level is not asked)",
+        TopIs(capital, GoalKind::Hearth, 295, "capital") && rated(capital, 3, 0), Summary(capital));
+    std::vector<RatedQuest> homeFour = threeA;
+    for (std::uint32_t id = 11; id <= 14; ++id)
+        homeFour.push_back(nearB(id, 30.0f * id));
+    auto const homeOf = [&innB](std::vector<RatedQuest> const& quests)
+    {
+        Snapshot bot = Bot(10, FLUSH);
+        bot.quests = RatingLog(quests);
+        return HomeRating(RatingIndex(quests), bot, {}, innB.place, false);
+    };
+    Ranked const better = visitA(homeFour, innB.place, innA);
+    Add(checks, "hearth (NQ1): home rated 4, this town 3: none",
+        homeOf(homeFour) == 4 && !Has(better, GoalKind::Hearth), Summary(better));
+    std::vector<RatedQuest> homeThree(homeFour.begin(), homeFour.end() - 1);
+    Ranked const equal = visitA(homeThree, innB.place, innA);
+    Add(checks, "hearth (NQ1): equal: none", homeOf(homeThree) == 3 && !Has(equal, GoalKind::Hearth), Summary(equal));
+    std::vector<RatedQuest> homeTwo(homeFour.begin(), homeFour.end() - 2);
+    Ranked const worse = visitA(homeTwo, innB.place, innA);
+    Add(checks, "hearth (NQ1): home rated 2, this town 3: bind",
+        homeOf(homeTwo) == 2 && TopIs(worse, GoalKind::Hearth, 295, "home") && rated(worse, 3, 2), Summary(worse));
+    Ranked const close = visitA(threeA, {EASTERN, -9460.0f + 900.0f, 20.0f, 0.0f}, innA);
+    Add(checks, "hearth (NQ1): home 900 yd away: none", !Has(close, GoalKind::Hearth), Summary(close));
+
+    // A town passed without business lists no inn (Planner FillInnSeen asks BusinessHere); business there lists them,
+    // the first business of a visit asks the plan once, a town left forgets it, business outside a town marks none
+    std::uint32_t mark = NO_HUB;
+    bool const passed = !BusinessHere(mark, 7);
+    Snapshot passer = Bot(10, FLUSH);
+    passer.hearth = farHome;
+    passer.quests = RatingLog(threeA);
+    Situation untold = Base();
+    if (BusinessHere(mark, 7))
+        untold.inns = InnInputs({innA}, farHome, {});
+    Ranked const passing = Rank(passer, untold);
+    bool const begins = BusinessBegins(mark, 7) && !BusinessBegins(mark, 7) && BusinessHere(mark, 7);
+    bool const leaves = !BusinessHere(mark, 8) && mark == NO_HUB && !BusinessHere(mark, 7);
+    bool const field = !BusinessBegins(mark, NO_HUB) && !BusinessHere(mark, NO_HUB);
+    Add(checks, "hearth (NQ1): a town passed without business: none; business there begins once, leaving forgets it",
+        passed && !Has(passing, GoalKind::Hearth) && begins && leaves && field, Summary(passing));
+
+    // The rating: a quest counts once (an open quest with two objective areas near), a given-up quest and one whose
+    // area or hand-in is beyond 1000 yd or on another map count none; a complete quest counts by its hand-in
+    std::vector<RatedQuest> mixed = {nearA(1, 0.0f),
+                                     nearA(2, 0.0f),
+                                     {3, {EASTERN, -9460.0f - 1010.0f, 20.0f, 0.0f}},
+                                     {4, {1, -9460.0f, 20.0f, 0.0f}},
+                                     nearA(5, 300.0f)};
+    QuestIndex twice = RatingIndex(mixed);
+    QuestObjective second = twice.quests[0].objectives[0];
+    second.target += 1;
+    twice.quests[0].objectives.push_back(second);
+    Snapshot rater = Bot(10, FLUSH);
+    rater.quests = RatingLog(mixed);
+    std::vector<std::uint32_t> const givenUp = {5};
+    std::uint32_t counted = 0;
+    std::uint32_t const plain = HomeRating(twice, rater, {}, innA.place, false, &counted);
+    std::uint32_t const withoutGivenUp = HomeRating(twice, rater, givenUp, innA.place, false);
+    std::uint32_t const floor = HomeRating(twice, rater, givenUp, innA.place, true, &counted);
+    Add(checks,
+        "hearth (NQ1): a quest counts once; a given-up one, one past 1000 yd and one on another map none; a capital "
+        "floors at 3",
+        plain == 3 && withoutGivenUp == 2 && floor == HOME_RATING_MIN && counted == 2,
+        std::to_string(plain) + " " + std::to_string(withoutGivenUp) + " " + std::to_string(floor));
+
+    // Two inns in town: the better rated, then the nearer; a refused one stays out
+    Snapshot farBound = Bot(10, FLUSH);
+    farBound.hearth = farHome;
+    farBound.quests = RatingLog(threeA);
+    QuestIndex const indexA = RatingIndex(threeA);
+    std::vector<InnSeen> const seen = {innA, innA2};
+    auto const inTown =
+        [&](std::vector<InnSeen> const& inns, std::vector<FailedAttempts::Entry> const& refused, Snapshot const& bot)
+    {
+        Situation out = Base();
+        out.inns = InnInputs(inns, bot.hearth, refused);
+        out.home = bot.hearth;
+        RateInns(indexA, bot, out);
+        return Rank(bot, out);
     };
     // The record of failed attempts' live not_bound place of an inn spot (its expiry: failed-attempts-selftest)
     auto const notBoundAt = [](WorldTravel::SightPoint const& spot)
@@ -1021,32 +1173,50 @@ inline void RestAndHearth(std::vector<Check>& checks)
         FailedAttempts::NoteFailure(record, "abort:not_bound", failure, 900, 600000);
         return FailedAttempts::LiveEntries(record, 1000);
     };
-    Snapshot farBound = Bot(10, FLUSH);
-    farBound.hearth = {1, 9950.0f, 2280.0f, 0.0f};
-    Ranked const seenFar = Rank(farBound, live(seen, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): a far bind ranks the nearest seen inn, its innkeeper the target",
-        TopIs(seenFar, GoalKind::Hearth, 295, "bind_far"), Summary(seenFar));
+    Ranked const seenFar = inTown(seen, {}, farBound);
+    Add(checks, "hearth (NQ1): of two inns rated alike the nearer ranks, its innkeeper the target",
+        TopIs(seenFar, GoalKind::Hearth, 295, "home"), Summary(seenFar));
     Snapshot stoneless = farBound;
     stoneless.hasHearthstone = false;
-    Ranked const noStone = Rank(stoneless, live(seen, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no hearthstone, no bind", !Has(noStone, GoalKind::Hearth), Summary(noStone));
-    Ranked const nearBind = Rank(Bot(10, FLUSH), live(seen, {}, Bot(10, FLUSH).hearth));
-    Add(checks, "hearth (live inputs): a bind nearby, no bind", !Has(nearBind, GoalKind::Hearth), Summary(nearBind));
-    std::vector<InnSeen> unfit = seen;
-    for (InnSeen& inn : unfit)
-        inn.fits = false;
-    Ranked const noFit = Rank(farBound, live(unfit, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no inn fits the level, no bind", !Has(noFit, GoalKind::Hearth), Summary(noFit));
-    std::vector<InnSeen> beyond = seen;
-    for (InnSeen& inn : beyond)
-        inn.yards = WorldTravel::INN_MAX_WALK_SECONDS * farBound.runSpeed + 1.0f;
-    Ranked const noReach = Rank(farBound, live(beyond, {}, farBound.hearth));
-    Add(checks, "hearth (live inputs): no inn within the walk, no bind", !Has(noReach, GoalKind::Hearth),
-        Summary(noReach));
+    Ranked const noStone = inTown(seen, {}, stoneless);
+    Add(checks, "hearth (NQ1): no hearthstone, no bind", !Has(noStone, GoalKind::Hearth), Summary(noStone));
+    Snapshot nearBound = Bot(10, FLUSH);
+    nearBound.quests = farBound.quests;
+    Ranked const nearBind = inTown(seen, {}, nearBound);
+    Add(checks, "hearth (NQ1): a bind in this town, no bind", !Has(nearBind, GoalKind::Hearth), Summary(nearBind));
     std::vector<FailedAttempts::Entry> const avoided = notBoundAt({EASTERN, -9461.0f, 21.0f, 0.0f});
-    Ranked const skipped = Rank(farBound, live(seen, avoided, farBound.hearth));
-    Add(checks, "hearth (live inputs): a spot whose bind found no innkeeper lately is skipped, the next inn ranks",
-        TopIs(skipped, GoalKind::Hearth, 6740, "bind_far"), Summary(skipped));
+    Ranked const skipped = inTown(seen, avoided, farBound);
+    Add(checks, "hearth (NQ1): a spot whose bind found no innkeeper lately is skipped, the next inn ranks",
+        TopIs(skipped, GoalKind::Hearth, 6740, "home"), Summary(skipped));
+
+    // The errand goes first: no bind is made beside a due errand, and a due bind waits for a running interlude
+    Snapshot worn = farBound;
+    worn.durabilityPercent = 5;
+    worn.lowestDurabilityPercent = 0;
+    worn.brokenItems = 1;
+    worn.repairCheapest = 40;
+    Situation repairs = Base();
+    repairs.bags.repairer = {78, 1.0f, true};
+    repairs.inns = InnInputs(seen, farHome, {});
+    RateInns(indexA, worn, repairs);
+    Ranked const wornRanked = Rank(worn, repairs);
+    bool const errandDue =
+        !wornRanked.options.empty() && wornRanked.options[0].kind == GoalKind::Errand && wornRanked.options[0].due;
+    ReplanInput onRoute;
+    onRoute.current = {GoalKind::Quest, 0, 1.0f, false, false, TargetType::Route};
+    onRoute.fresh = &seenFar;
+    onRoute.delta.situation = true;
+    Replan const breaksIn = ReplanDecision(onRoute);
+    ReplanInput onErrand = onRoute;
+    onErrand.current = {GoalKind::Errand, 78, 1.0f, false, false, TargetType::Default};
+    Replan const waits = ReplanDecision(onErrand);
+    Add(checks,
+        "hearth (NQ1): no bind beside a due errand; a due bind breaks into the route but waits for a running errand",
+        errandDue && !Has(wornRanked, GoalKind::Hearth) && breaksIn.verdict == ReplanVerdict::Switch &&
+            breaksIn.chosen && breaksIn.chosen->kind == GoalKind::Hearth &&
+            !(waits.chosen && waits.chosen->kind == GoalKind::Hearth),
+        Summary(wornRanked) + " | " + ReplanWord(breaksIn.verdict) + " " + breaksIn.reason + " | " +
+            ReplanWord(waits.verdict) + " " + waits.reason);
 
     // NE3: any live failure at an inn's place drops the inn (the inn trip's goal words, a place another goal failed at
     // within PLACE_YARDS), so a failed inn is not ordered again while its entry lives
@@ -1062,8 +1232,8 @@ inline void RestAndHearth(std::vector<Check>& checks)
     for (char const* word : {"abort:no_route", "abort:unreachable_poi", "trip_deaths", "inn_no_walk"})
     {
         std::vector<FailedAttempts::Entry> const refused = failedAt(word, {EASTERN, -9461.0f, 21.0f, 0.0f});
-        Ranked const dropped = Rank(farBound, live(seen, refused, farBound.hearth));
-        if (refused.empty() || !TopIs(dropped, GoalKind::Hearth, 6740, "bind_far") ||
+        Ranked const dropped = inTown(seen, refused, farBound);
+        if (refused.empty() || !TopIs(dropped, GoalKind::Hearth, 6740, "home") ||
             PickBindInn(InnInputs(seen, farBound.hearth, refused), 295, 1000.0f) != -1)
             kept += std::string(" ") + word;
     }
@@ -1071,12 +1241,10 @@ inline void RestAndHearth(std::vector<Check>& checks)
         "hearth (live inputs): an inn with a live no_route, unreachable_poi, trip_deaths or inn_no_walk entry is "
         "dropped, the next inn ranks",
         kept.empty(), kept);
-    Ranked const beside =
-        Rank(farBound, live(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound.hearth));
-    Ranked const apart =
-        Rank(farBound, live(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound.hearth));
+    Ranked const beside = inTown(seen, failedAt("abort:no_route", {EASTERN, -9452.0f, 20.0f, 0.0f}), farBound);
+    Ranked const apart = inTown(seen, failedAt("abort:no_route", {EASTERN, -9448.0f, 20.0f, 0.0f}), farBound);
     Add(checks, "hearth (live inputs): a failed place 8 yd from an inn's spot drops the inn, one 12 yd off does not",
-        TopIs(beside, GoalKind::Hearth, 6740, "bind_far") && TopIs(apart, GoalKind::Hearth, 295, "bind_far"),
+        TopIs(beside, GoalKind::Hearth, 6740, "home") && TopIs(apart, GoalKind::Hearth, 295, "home"),
         Summary(beside) + " | " + Summary(apart));
     // NE3: an inn is usual when the bind is not far from it (a bind there saves nothing), so a bind that took 12-17 yd
     // off the spot leaves no inn of that town to order
@@ -1100,10 +1268,16 @@ inline void RestAndHearth(std::vector<Check>& checks)
         PickBindInn(boundBeside, 295, 1000.0f) == -1 && PickBindInn(boundBeside, 0, 1000.0f) == -1 &&
             PickBindInn(boundAway, 295, 1000.0f) == 0,
         "pick");
-    Add(checks, "hearth (live inputs): the entry picks the order's innkeeper, else the nearest fitting one",
+    std::vector<InnSeen> unfit = seen;
+    for (InnSeen& inn : unfit)
+        inn.fits = false;
+    Add(checks,
+        "hearth (live inputs): the entry picks the order's innkeeper whatever his zone's level (NQ1), else the nearest "
+        "fitting one",
         PickBindInn(InnInputs(seen, farBound.hearth, {}), 6740, 1000.0f) == 1 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 0, 1000.0f) == 0 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 9999, 1000.0f) == -1 &&
+            PickBindInn(InnInputs(unfit, farBound.hearth, {}), 295, 1000.0f) == 0 &&
             PickBindInn(InnInputs(unfit, farBound.hearth, {}), 0, 1000.0f) == -1 &&
             PickBindInn(InnInputs(seen, farBound.hearth, {}), 0, 50.0f) == -1,
         "pick");
@@ -1112,15 +1286,83 @@ inline void RestAndHearth(std::vector<Check>& checks)
     std::vector<FailedAttempts::Entry> failed;
     if (WorldTravel::InnEndOf(false, WorldTravel::InnStep::Bind).avoid)
         failed = notBoundAt({EASTERN, -9460.0f, 20.0f, 0.0f});
-    Ranked const after = Rank(farBound, live(seen, failed, farBound.hearth));
+    Ranked const after = inTown(seen, failed, farBound);
     Add(checks, "hearth (live inputs): after a bind that did not take, that inn is neither ranked nor started again",
         !failed.empty() && !TopIs(after, GoalKind::Hearth, 295) &&
             PickBindInn(InnInputs(seen, farBound.hearth, failed), 295, 1000.0f) == -1,
         Summary(after));
 }
 
-// NR.5: the bind waits for a stay near the inn. Two inns 1426 yd apart and a work spot more than 1000 yd from both
-// (NR2's back and forth, in Tanaris)
+// NQ1's invariant: with an unchanged log no sequence of visits binds twice at the same inn. Generated logs (a fixed
+// seed): up to 12 quests spread over two towns 1460 yd apart and beyond, open or complete; town A in a capital or not;
+// every sequence of five visits from a home on another map. A bind moves the home to the inn (FillInnSeen rates the
+// home at the innkeeper it was bound at)
+inline void HearthInvariant(std::vector<Check>& checks)
+{
+    InnSeen const innA{295, {EASTERN, -9460.0f, 20.0f, 0.0f}, 0.0f, true, 12};
+    InnSeen const innB{5111, {EASTERN, -8000.0f, 20.0f, 0.0f}, 0.0f, true, 40};
+    std::uint32_t seed = 12345;
+    auto const next = [&seed](std::uint32_t span)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % span;
+    };
+    std::uint32_t binds = 0;
+    std::uint32_t both = 0;
+    std::uint32_t twice = 0;
+    std::string first;
+    for (std::uint32_t log = 0; log < 60; ++log)
+    {
+        std::vector<RatedQuest> quests;
+        std::uint32_t const count = next(13);
+        for (std::uint32_t i = 0; i < count; ++i)
+            quests.push_back(
+                {i + 1,
+                 {EASTERN, -10500.0f + static_cast<float>(next(3500)), -400.0f + static_cast<float>(next(800)), 0.0f},
+                 next(2) == 0});
+        QuestIndex const index = RatingIndex(quests);
+        std::vector<QuestSlot> const slots = RatingLog(quests);
+        for (bool const capital : {false, true})
+        {
+            InnSeen townA = innA;
+            townA.capital = capital;
+            for (std::uint32_t visits = 0; visits < 32; ++visits)  // bit i: the i-th visit is to town B
+            {
+                Place home{1, 9950.0f, 2280.0f, 0.0f};
+                bool homeCapital = false;
+                std::array<std::uint32_t, 2> bound{};
+                for (std::uint32_t step = 0; step < 5; ++step)
+                {
+                    std::size_t const town = (visits >> step) & 1u;
+                    InnSeen const& inn = town ? innB : townA;
+                    if (!TopIs(VisitTown(index, slots, {inn}, home, homeCapital), GoalKind::Hearth, inn.entry))
+                        continue;
+                    ++binds;
+                    ++bound[town];
+                    home = inn.place;
+                    homeCapital = inn.capital;
+                }
+                both += bound[0] && bound[1] ? 1 : 0;
+                if (bound[0] > 1 || bound[1] > 1)
+                {
+                    ++twice;
+                    if (first.empty())
+                        first = "log " + std::to_string(log) + " capital " + std::to_string(capital) + " visits " +
+                                std::to_string(visits);
+                }
+            }
+        }
+    }
+    Add(checks,
+        "hearth invariant (NQ1): with an unchanged log no sequence of visits binds twice at the same inn (60 generated "
+        "logs, two towns, a capital or not)",
+        twice == 0 && binds > 0 && both > 0,
+        "binds " + std::to_string(binds) + " both " + std::to_string(both) + " twice " + std::to_string(twice) + " " +
+            first);
+}
+
+// NR.5's stays near inns, two inns 1426 yd apart and a work spot more than 1000 yd from both (NR2's back and forth, in
+// Tanaris). NQ1's bind reads them no more; NQ24 removes them
 inline void HearthStays(std::vector<Check>& checks)
 {
     constexpr std::uint32_t first = 7733;
@@ -1161,69 +1403,6 @@ inline void HearthStays(std::vector<Check>& checks)
         "inn stay: starts in range, counts from the first look, reaches the dwell once, ends out of range and on "
         "another map; dwell 0 marks no inn",
         entered && waits && stayed && noDwell && !early && due && !again && left && stays.empty(), "stays");
-
-    stays.clear();
-    auto const rankAt =
-        [&](Place const& at, Place const& bind, std::uint32_t nowMs, std::uint32_t dwellMs, Situation situation)
-    {
-        std::vector<InnSeen> const seen = seenFrom(at);
-        NoteInnStays(stays, seen, at, nowMs);
-        Snapshot bot = Bot(45, FLUSH);
-        bot.position = at;
-        bot.hearth = bind;
-        situation.inns = InnInputs(seen, bind, {});
-        MarkUnstayed(situation.inns, stays, nowMs, dwellMs);
-        return Rank(bot, situation);
-    };
-    auto const orders = [](Ranked const& ranked, std::uint32_t inn)
-    { return Find(ranked, GoalKind::Hearth, inn) != nullptr; };
-
-    Ranked const control = rankAt(work, atFirst, minute, 0, Base(45));
-    Add(checks, "inn stay (control): without a dwell the work spot orders the other inn at once",
-        orders(control, second), Summary(control));
-    stays.clear();
-    Ranked const atWork = rankAt(work, atFirst, minute, dwell, Base(45));
-    Add(checks, "inn stay (NR2): bound at one inn, at work far from both: no inn is ordered",
-        !Has(atWork, GoalKind::Hearth), Summary(atWork));
-    rankAt(atSecond, atFirst, 2 * minute, dwell, Base(45));
-    Ranked const shortStay = rankAt(atSecond, atFirst, 4 * minute, dwell, Base(45));
-    Ranked const settled = rankAt(atSecond, atFirst, 2 * minute + dwell, dwell, Base(45));
-    Add(checks, "inn stay: near a new inn the order waits for the dwell, then comes",
-        !Has(shortStay, GoalKind::Hearth) && orders(settled, second), Summary(shortStay) + " | " + Summary(settled));
-    // Bound at the second inn now: back at the first for two minutes, at work, back again
-    Ranked const back = rankAt(atFirst, atSecond, 20 * minute, dwell, Base(45));
-    Ranked const stillBack = rankAt(atFirst, atSecond, 22 * minute, dwell, Base(45));
-    Ranked const workAgain = rankAt(work, atSecond, 30 * minute, dwell, Base(45));
-    Ranked const returned = rankAt(atFirst, atSecond, 40 * minute, dwell, Base(45));
-    Add(checks,
-        "inn stay (NR2): a short stay back near the first inn, at work, back again: no second order of the first",
-        !Has(back, GoalKind::Hearth) && !Has(stillBack, GoalKind::Hearth) && !Has(workAgain, GoalKind::Hearth) &&
-            !Has(returned, GoalKind::Hearth),
-        Summary(back) + " | " + Summary(workAgain) + " | " + Summary(returned));
-
-    RoutePlan route;
-    QuestOrder order;
-    order.mapId = atSecond.map;
-    order.x = atSecond.x;
-    order.y = atSecond.y;
-    route.orders = {order};
-    Situation routed = Base(45);
-    routed.route = &route;
-    stays.clear();
-    Ranked const nextRoute = rankAt(work, atFirst, minute, dwell, routed);
-    RoutePlan onward;
-    QuestOrder farStop = order;
-    farStop.node = 1;
-    onward.orders = {farStop};
-    onward.move.perMinute = 100.0f;
-    RoutePlan moving;
-    moving.farRoutes = {onward};
-    Situation moves = Base(45);
-    moves.route = &moving;
-    stays.clear();
-    Ranked const nextMove = rankAt(work, atFirst, minute, dwell, moves);
-    Add(checks, "inn stay: an inn that holds the next planned goal (route order, far route's stop) needs no stay",
-        orders(nextRoute, second) && orders(nextMove, second), Summary(nextRoute) + " | " + Summary(nextMove));
 }
 
 // WR13b: the planner's gather circuit (GatherRules.h CircuitOption) from a herbalist's place
@@ -2674,6 +2853,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
                                 // The craft queue and the far bind outrank a grind: only beside the quest inputs
                                 situation.craft = {1000000.0f, 3.0f, 2.0f};
                                 situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
+                                situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
                                 situation.bindSeconds = FAR_BIND_SECONDS;
                             }
                             situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
@@ -3066,6 +3246,7 @@ inline std::vector<Check> SyntheticChecks()
     MidTrip(checks);
     NoFlapping(checks);
     RestAndHearth(checks);
+    HearthInvariant(checks);
     HearthStays(checks);
     Gathering(checks);
     Fishing(checks);

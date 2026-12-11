@@ -742,7 +742,10 @@ struct BotGoals
     // NR14: the planner's errand to a stop of its own (Goals::OwnStopReason) got what it went for there (the spells,
     // the rank or its mount, the tame); a goal's start clears it
     bool ownStopDone{false};
-    bool sold{false};                  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
+    bool sold{false};  // NQ23: a vendor took something since the goal started (Planner::NoteSold)
+    // NQ1: the town the bot did something in during its visit (Planner::NoteBusiness, Goals::BusinessHere): its inns
+    // are weighed for a bind then; NO_HUB: none
+    std::uint32_t businessHub{NO_HUB};
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends

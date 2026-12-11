@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "FailedAttemptRules.h"
@@ -71,6 +72,7 @@ struct InnSeen
     float yards{0.0f};
     bool fits{false};  // its zone's level bracket fits the bot's level
     std::uint32_t zoneId{0};
+    bool capital{false};  // NQ1: its zone is one of the bot's own side's capitals (Knowledge::IsOwnCapital)
 };
 
 // An inn whose bind would save nothing: the bot's bind is not far from its spot (BindIsFar, NE3), whether the bot
@@ -157,19 +159,40 @@ inline std::vector<Inn> InnInputs(std::vector<InnSeen> const& seen, Place const&
     inns.reserve(seen.size());
     for (InnSeen const& inn : seen)
         if (!InnRefusal(live, inn.place))
+        {
             inns.push_back({inn.entry, inn.place, inn.yards, inn.fits, UsualInn(bind, inn.place)});
+            inns.back().capital = inn.capital;
+        }
     return inns;
 }
 
-// The bind entry's inn (planning 3.19 (3.3)): the order's innkeeper when it names one, else the nearest inn; either
-// fitting the level within maxYards, never a usual one. -1: none
+// The bind entry's inn (planning 3.19 (3.3)) within maxYards, never a usual one: the order's innkeeper when it names
+// one (NQ1: the planner rated it, its zone's level is not asked, a capital has no level bracket), else the nearest
+// inn whose zone fits the level. -1: none
 inline int PickBindInn(std::vector<Inn> const& inns, std::uint32_t innkeeper, float maxYards)
 {
     std::vector<WorldTravel::InnCandidate> candidates;
     candidates.reserve(inns.size());
     for (Inn const& inn : inns)
-        candidates.push_back({inn.yards, !inn.usual && inn.fits && (!innkeeper || inn.id == innkeeper)});
+        candidates.push_back({inn.yards, !inn.usual && (innkeeper ? inn.id == innkeeper : inn.fits)});
     return WorldTravel::PickInn(candidates, maxYards);
+}
+
+// Needs-and-errands-4 NQ1 (plan 3.2): the town (a planner hub) the bot did something in during its visit, the mark
+// GoalApply::BotGoals::businessHub. No snapshot tells where a hand-in, a take or an errand's stop happened, and a
+// goal's start clears the errands' own marks, so the map thread keeps this one. Business at a place in `hub` (NO_HUB
+// outside every town): true where it begins the visit's business there (the plan is asked once per visit)
+inline bool BusinessBegins(std::uint32_t& mark, std::uint32_t hub)
+{
+    return std::exchange(mark, hub) != hub && hub != NO_HUB;
+}
+
+// Whether the bot standing in `hub` now did something there since it came; a town it left forgets its business
+inline bool BusinessHere(std::uint32_t& mark, std::uint32_t hub)
+{
+    if (mark != hub)
+        mark = NO_HUB;
+    return mark != NO_HUB;
 }
 }  // namespace Planner::Goals
 

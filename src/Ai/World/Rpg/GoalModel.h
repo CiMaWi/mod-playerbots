@@ -15,6 +15,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,7 @@
 #include "FarTaste.h"
 #include "GatherMemoryState.h"
 #include "ItemWorthRules.h"
+#include "QuestFields.h"
 #include "QuestOrderTypes.h"
 #include "QuestPlanTypes.h"
 #include "TraitRules.h"
@@ -126,6 +128,9 @@ constexpr char const* PURPOSE_REASON = "purpose";
 
 constexpr float HEARTH_USES = 1.0f;
 constexpr float BIND_MINUTES = 0.5f;
+// Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): an inn is worth binding at when this many quests of the log call the bot
+// back near it (HomeRating; a first value); an inn in the bot's own capital is rated this at least
+constexpr std::uint32_t HOME_RATING_MIN = 3;
 
 constexpr std::uint32_t REPLAN_INTERVAL_MS = 3 * 60 * 1000;
 constexpr float REPLAN_MARGIN = 0.25f;  // a new goal must beat the current one by this share
@@ -460,6 +465,11 @@ struct Inn
     bool usual{false};     // the bind is not far from it: a bind there saves nothing (InterludeInputs.h UsualInn)
     bool unstayed{false};  // the bot has not stayed near it for the dwell (InterludeInputs.h MarkUnstayed, NR.5)
     bool safe{false};      // NR3, a sick bot's only: the inn lies in the bot's safe area (Vendor::safe)
+    bool capital{false};   // NQ1: it stands in one of the bot's own side's capitals (InnSeen::capital)
+    // NQ1: the quests that call the bot back near it, and its home rating (that count, a capital's at least
+    // HOME_RATING_MIN): RateInns fills both in the planner job, a harness hands them in
+    std::uint32_t quests{0};
+    std::uint32_t rating{0};
 };
 
 // A lone trip to the giver of a class quest with the unlock bonus (upkeep WU20a)
@@ -567,7 +577,13 @@ struct Situation
     bool trainersSkipped{false};
     bool mountVendorsSkipped{false};
     std::vector<BagOffer> bagOffers;
+    // NQ1: the inns of the town the bot stands in, once it did something there and while its bind is far (Planner
+    // FillInnSeen); the home as an inn (the innkeeper it was bound at, else the bind; unset: the snapshot's hearth),
+    // whether it lies in the bot's own capital, and its rating (RateInns)
     std::vector<Inn> inns;
+    std::optional<Place> home;
+    bool homeCapital{false};
+    std::uint32_t homeRating{0};
     // NR3 (NR.4), a sick bot's only (Upkeep::SafeAreas on the map thread): it stands in a safe area; its bind lies in
     // one
     bool sickSafeHere{false};
@@ -645,6 +661,9 @@ struct Goal
     float units{0.0f};
     float fightMinutes{0.0f};
     bool observed{false};  // GatherNode::observed: the estimate's minutes from the observed rate
+    // NQ1: a hearth goal's home ratings, the inn's and the present home's (AddHearth): the bind entry's inn row
+    std::uint16_t innRating{0};
+    std::uint16_t homeRating{0};
 };
 
 // A goal with the numbers that rank it
@@ -661,7 +680,9 @@ struct Option : Goal
     float bonus{0.0f};   // the class-quest unlock bonus in valuePerMinute (AddClassQuests); the stay test takes it off
     bool forced{false};  // ranks above everything and replaces any goal: a sick bot's rest (AddSickRest)
     // ranks right after forced and replaces any goal but itself: the errand for a due repair (NE.3) or a stop of its
-    // own (NR14); AddErrand makes one errand option, so one option at most is due
+    // own (NR14), or a bind in the town the bot visits (NQ1, AddHearth). AddErrand makes one errand option and
+    // AddHearth none while it is due, so one option at most is due; a due bind also waits for a running interlude
+    // (DecideReplan): the errand goes first
     bool due{false};
     // The sick gate's facts (NR3, NR.4): the option starts no fight, and every stop of its route keeps to the safe area
     // (Upkeep::SafeLeg). Only the options that set both pass while the bot is sick; a healthy bot's ignore them
@@ -1683,8 +1704,13 @@ private:
         return Place{stop.mapId, stop.x, stop.y, stop.z};
     }
 
-    // Binding at an inn when the bind is far (WT9's rule): worth the way back it saves on the next hearth. The inn
-    // the bot is bound at saves nothing (WN1c: a bot 1010 yd from its bind was sent to bind there again)
+    // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): a bind is a side task of a town visit, never a trip of its own. The
+    // map thread lists the inns of the town the bot stands in once it did something there (an errand's stop, a
+    // hand-in, a take); the bot binds at the best rated (then nearest) when its home is far (BindIsFar, from the bot
+    // and from the inn: Inn::usual), the inn is rated HOME_RATING_MIN at least and higher than the home. No price and
+    // no stay: a due stop with a nominal value (Add drops a value of 0), so it breaks into any goal but a due errand
+    // (none is made beside one) and waits for a running interlude (DecideReplan). Its zone's level is not asked: a
+    // capital has no level bracket. Reason `capital` where only the capital's floor makes it qualify, else `home`
     void AddHearth()
     {
         if (!_bot.hasHearthstone || _situation.inns.empty())
@@ -1694,41 +1720,32 @@ private:
         float const bindYards = std::hypot(_bot.hearth.x - _bot.position.x, _bot.hearth.y - _bot.position.y);
         if (!std::isfinite(bindYards) || !WorldTravel::BindIsFar(sameMap, bindYards))
             return;
+        if (std::any_of(_options.begin(), _options.end(), [](Option const& option) { return option.due; }))
+            return;
 
-        float const maxYards = WorldTravel::INN_MAX_WALK_SECONDS * _model.runSpeed;
-        std::optional<Place> const next = NextPlannedPlace();
-        std::vector<WorldTravel::InnCandidate> candidates;
-        candidates.reserve(_situation.inns.size());
+        Inn const* best = nullptr;
         for (Inn const& inn : _situation.inns)
         {
-            // NR.5: no bind at an inn the bot has neither stayed near nor goes to next
-            bool const settles =
-                !inn.unstayed ||
-                (next && !WorldTravel::BindIsFar(next->map == inn.place.map,
-                                                 std::hypot(next->x - inn.place.x, next->y - inn.place.y)));
-            candidates.push_back(
-                {inn.yards, settles && !inn.usual && inn.fits && std::isfinite(inn.yards) && inn.yards <= maxYards});
+            if (inn.usual || !std::isfinite(inn.yards) || inn.rating < HOME_RATING_MIN ||
+                inn.rating <= _situation.homeRating)
+                continue;
+            if (!best || inn.rating > best->rating || (inn.rating == best->rating && inn.yards < best->yards))
+                best = &inn;
         }
-        int const pick = WorldTravel::PickInn(candidates, std::numeric_limits<float>::max());
-        if (pick < 0)
+        if (!best)
             return;
-
-        // The way back from the bind is the route's; no route there, or no travel cost on another map: nothing saved
-        float savedMinutes = 0.0f;
-        if (_situation.bindSeconds)
-            savedMinutes = *_situation.bindSeconds / SECONDS_PER_MINUTE;
-        else if (sameMap)
-            savedMinutes = WorldTravel::WalkMinutes(bindYards, _model.runSpeed);
-        if (!std::isfinite(savedMinutes) || savedMinutes <= 0.0f)
-            return;
-        Inn const& inn = _situation.inns[static_cast<std::size_t>(pick)];
+        Inn const& inn = *best;
+        constexpr std::uint32_t RATING_ROW_MAX = std::numeric_limits<std::uint16_t>::max();
         Option option;
         option.kind = GoalKind::Hearth;
         option.target = inn.id;
         option.place = inn.place;
         option.minutes = WorldTravel::WalkMinutes(inn.yards, _model.runSpeed) + BIND_MINUTES;
-        option.expected = savedMinutes * HEARTH_USES * _ranked.referenceRate;
-        option.reason = "bind_far";
+        option.expected = static_cast<float>(inn.rating);
+        option.due = true;
+        option.reason = inn.capital && inn.quests < HOME_RATING_MIN ? "capital" : "home";
+        option.innRating = static_cast<std::uint16_t>(std::min<std::uint32_t>(inn.rating, RATING_ROW_MAX));
+        option.homeRating = static_cast<std::uint16_t>(std::min<std::uint32_t>(_situation.homeRating, RATING_ROW_MAX));
         // The walk to the inn and the bind start no fight; a sick bot takes it only for an inn in its safe area
         option.peaceful = true;
         option.safeStops = inn.safe;
@@ -1906,6 +1923,33 @@ inline bool BindFar(Snapshot const& bot)
     return std::isfinite(yards) && WorldTravel::BindIsFar(bot.hearth.map == bot.position.map, yards);
 }
 
+// NQ1 (plan 3.2): the home rating of a place: the quests of the bot's log that call it back there (QuestFields::
+// QuestsNear within INN_BIND_FAR_YARDS, the index's own tests of what the bot can use), at least HOME_RATING_MIN in
+// one of its own side's capitals. Pure over the immutable index and the snapshot
+inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, std::span<std::uint32_t const> givenUp,
+                                Place const& place, bool capital, std::uint32_t* quests = nullptr)
+{
+    auto const hasSkill = [&bot](std::uint16_t id)
+    {
+        return std::any_of(bot.skills.begin(), bot.skills.end(),
+                           [id](Skill const& skill) { return skill.id == id && skill.value > 0; });
+    };
+    std::uint32_t const calling = QuestFields::QuestsNear(index, bot.quests, bot.team, bot.level, bot.groupSize,
+                                                          givenUp, place, WorldTravel::INN_BIND_FAR_YARDS, hasSkill);
+    if (quests)
+        *quests = calling;
+    return capital ? std::max(calling, HOME_RATING_MIN) : calling;
+}
+
+// NQ1: rates the town's inns and the present home the same way (the job, before Rank)
+inline void RateInns(QuestIndex const& index, Snapshot const& bot, Situation& situation)
+{
+    situation.homeRating =
+        HomeRating(index, bot, situation.givenUpQuests, situation.home.value_or(bot.hearth), situation.homeCapital);
+    for (Inn& inn : situation.inns)
+        inn.rating = HomeRating(index, bot, situation.givenUpQuests, inn.place, inn.capital, &inn.quests);
+}
+
 // The way to each offer's meeting place (groups and guilds WS12c), for the offers whose way is not measured yet (NaN:
 // the service leaves it to the job): the travel cost, else straight yards at the run speed on the bot's map. No way
 // (no route, past the job's searches, another map without a cost) stays negative: the offer is declined no_way
@@ -1976,6 +2020,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     else if (buildRoute)
         plan.route = buildRoute(bot, context, model, situation);
     situation.route = &plan.route;
+    if (context.quests && !situation.inns.empty())
+        RateInns(*context.quests, bot, situation);
     if (context.travel && !situation.bindSeconds && bot.hasHearthstone && !situation.inns.empty() && BindFar(bot))
     {
         float const seconds = context.travel(bot.hearth, bot.position);
@@ -2163,6 +2209,9 @@ inline Replan DecideReplan(ReplanInput const& in)
             currentDue = options[i].due;
             continue;
         }
+        // NQ1: a due bind waits for a running interlude (the errand goes first); the plan after it asks again
+        if (options[i].due && options[i].kind == GoalKind::Hearth && IsInterlude(current.kind))
+            continue;
         best = std::min(best, i);
         if (IsInterlude(options[i].kind))
             stop = std::min(stop, i);
@@ -2179,7 +2228,7 @@ inline Replan DecideReplan(ReplanInput const& in)
         return replan;
     }
 
-    // A due errand replaces any goal but itself (it is the only due option, so a due current is it)
+    // A due errand or bind replaces any goal but itself (it is the only due option, so a due current is it)
     if (best != none && options[best].due)
     {
         replan.verdict = ReplanVerdict::Switch;

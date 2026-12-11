@@ -361,11 +361,13 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
         std::to_string(trips.classTrips.size()) + " trips, without a cost " +
             std::to_string(bareTrips.classTrips.size()) + "; " + GoalHarness::Summary(orcPlan.plan.ranked));
 
-    // The bind across the sea: the way back is the route's; without a cost nothing is saved
+    // The bind across the sea (NQ1): weighed by the home ratings, not by the way back, so a capital's inn binds with
+    // a cost and without one. The job still searches the way back (NQ24 removes that search)
     Snapshot away = BotAt(HOME, 15, 0);
     away.hearth = {FAR_MAP, CampX(FAR), BOT_Y, 0.0f};
     Situation inn;
     inn.inns = {{701, {HOME_MAP, CampX(HOME) + 5.0f, BOT_Y - 20.0f, 0.0f}, 21.0f, true, false}};
+    inn.inns.front().capital = true;
     Run const bind = Plan(world, graph, away, true, ROUTE_SEARCHES_PER_JOB, inn);
     Run const bindBare = Plan(world, graph, away, true, 0, inn);
     std::optional<float> const back = bind.cost->Answer(away.hearth, away.position);
@@ -374,8 +376,8 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
         return std::any_of(ranked.options.begin(), ranked.options.end(),
                            [](Option const& option) { return option.kind == GoalKind::Hearth; });
     };
-    Add(checks, "reach bind: a bind across the sea saves its route back; without a cost no hearth option",
-        back && *back > 0.0f && hearth(bind.plan.ranked) && !hearth(bindBare.plan.ranked),
+    Add(checks, "reach bind (NQ1): a bind across the sea is weighed by its ratings, with a route cost or without",
+        back && *back > 0.0f && hearth(bind.plan.ranked) && hearth(bindBare.plan.ranked),
         "way back " + std::to_string(back ? *back : -1.0f) + " s; " + GoalHarness::Summary(bind.plan.ranked));
 
     // The rows of a plan's way gaps

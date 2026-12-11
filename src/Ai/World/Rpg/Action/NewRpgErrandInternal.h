@@ -69,6 +69,9 @@ struct BindOrder
     bool order{false};        // skips the trigger's errand row and status refusals, not what cannot be done
     uint32 innkeeper{0};      // the inn the planner chose (the innkeeper's creature entry); 0 = the entry's pick
     char const* word{"inn"};  // the start's Status row word (a running status ends as interrupted)
+    // NQ1: the planner's home ratings of its inn and of the present home (Goals::AddHearth), for the inn row
+    uint16 innRating{0};
+    uint16 homeRating{0};
 };
 // The bind entry, on the bot's map thread over the immutable indexes: a trip to the inn's bind spot, bound on arrival
 // (the trip's arrive arm). False when it cannot be done (for the trigger: ErrandMayStart; for an order: a visit, a

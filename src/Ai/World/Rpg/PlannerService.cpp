@@ -893,7 +893,11 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             // the entry picks
             NewRpgInternal::BindOrder order{.order = true, .word = word};
             if (goal.source == GoalApply::Source::Planner)
+            {
                 order.innkeeper = goal.target;
+                order.innRating = goal.innRating;
+                order.homeRating = goal.homeRating;
+            }
             return NewRpgInternal::StartBind(botAI, order);
         }
         case GoalApply::Executor::Errand:
@@ -1330,6 +1334,16 @@ bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
     return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
 }
 
+// NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every one
+constexpr std::size_t HUB_AT_CANDIDATES = 3;
+uint32 HubAt(PlannerIndexes const& indexes, Place const& at)
+{
+    for (Nearby const& found : indexes.NearestHubs(at.map, at.x, at.y, at.z, HUB_AT_CANDIDATES))
+        if (HubHolds(indexes.hubs[found.index], at.map, at.x, at.y))
+            return found.index;
+    return NO_HUB;
+}
+
 // The bot's facts a point's safe areas read besides the point (NR3): its side and its grey level. Plain values, so the
 // planner job judges a point among known hubs without the Player (questing-3 QT8)
 struct SafeFacts
@@ -1560,9 +1574,15 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
             situation.mountVendorsSeen);
 }
 
-// The inns (WT63d, InterludeInputs.h) within the inn walk, only while the bind is far (as the inn trigger sees it): the
-// model weighs a bind at an inn only then (GoalModel AddHearth). The stays near inns (NR.5) are noted either way. A
-// sick bot's (`sick`, NR3) inn is safe when its walk there stays in its safe area
+// NQ1: a bind this near an innkeeper's spot is a bind at his inn (a bind takes 12-17 yd off the spot, NE3): the home
+// is rated at the inn, so the home and its inn rate alike (no bind back at an inn whose rating its bind spot missed)
+constexpr float INN_HOME_YARDS = 30.0f;
+
+// The inns of the town the bot stands in (NQ1, plan 3.2), only once it did something there (NoteBusiness) and while the
+// bind is far: the planner rates them against its home (GoalModel RateInns, AddHearth); the home is the innkeeper's
+// spot within INN_HOME_YARDS of the bind, else the bind. A town the bot left forgets its business. The stays near inns
+// (NR.5, until NQ24) are noted as before; no rule reads them. A sick bot's (`sick`, NR3) inn is safe when its walk
+// there stays in its safe area
 void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                  Upkeep::SafeAreas const* sick)
 {
@@ -1570,23 +1590,38 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
     float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
     bool const bindFar = WorldTravel::BindIsFar(sameMap, yards);
     GoalApply::BotGoals* const goals = botAI->planner.goals.get();
-    if (!bindFar && (!goals || !InnDwellMs()))
+    if (!goals)
         return;
-    float const reach = bindFar ? WorldTravel::INN_MAX_WALK_SECONDS * std::max(bot->GetSpeed(MOVE_RUN), 1.0f)
-                                : WorldTravel::INN_BIND_FAR_YARDS;
-    std::vector<Goals::InnSeen> const seen = InnsNear(bot, indexes, PlaceOf(bot), reach);
+    Place const here = PlaceOf(bot);
     uint32 const now = getMSTime();
-    if (goals)
-        Goals::NoteInnStays(goals->innStays, seen, PlaceOf(bot), now);
-    if (!bindFar)
+    if (InnDwellMs())
+    {
+        float const reach = bindFar ? WorldTravel::INN_MAX_WALK_SECONDS * std::max(bot->GetSpeed(MOVE_RUN), 1.0f)
+                                    : WorldTravel::INN_BIND_FAR_YARDS;
+        Goals::NoteInnStays(goals->innStays, InnsNear(bot, indexes, here, reach), here, now);
+    }
+    if (goals->businessHub == NO_HUB)
         return;
+    uint32 const hub = HubAt(indexes, here);
+    if (!Goals::BusinessHere(goals->businessHub, hub) || !bindFar)
+        return;
+    std::vector<Goals::InnSeen> const seen =
+        InnsNear(bot, indexes, here, 2.0f * indexes.hubs[hub].radius + WorldTravel::INN_FRONT_YARDS, hub);
     Place const bind{bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     FailedAttempts::Record const& record = botAI->GetTravel().Failures();
     std::vector<FailedAttempts::Entry> const live = FailedAttempts::LiveEntries(record, now);
     situation.inns = Goals::InnInputs(seen, bind, live);
-    std::vector<Goals::InnStay> const none;
-    std::vector<Goals::InnStay> const& stays = goals ? goals->innStays : none;
-    Goals::MarkUnstayed(situation.inns, stays, now, InnDwellMs());
+    if (!situation.inns.empty())
+    {
+        std::vector<Goals::InnSeen> const atHome = InnsNear(bot, indexes, bind, INN_HOME_YARDS);
+        situation.home = atHome.empty() ? bind : atHome.front().place;
+        if (!atHome.empty())
+            situation.homeCapital = atHome.front().capital;
+        else if (AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->m_homebindAreaId))
+            situation.homeCapital = PlayerbotBridge::Knowledge::IsOwnCapital(area->zone ? area->zone : area->ID,
+                                                                             bot->GetTeamId() == TEAM_ALLIANCE);
+    }
+    std::vector<Goals::InnStay> const& stays = goals->innStays;
     if (sick)
         for (Goals::Inn& inn : situation.inns)
         {
@@ -1599,8 +1634,9 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
         return;
     // A test bot's trace (WT63d); per seen inn (NE3, the inn list's causes B and C): usual, the refusing entry's cause,
     // the nearest live place entry's yards and cause (-1 none) and the record's entry count (full at MAX_ENTRIES)
-    LOG_INFO("playerbots", "[Probe] {} inns seen {} weighed {} first {}", bot->GetName(), seen.size(),
-             situation.inns.size(), situation.inns.empty() ? 0 : situation.inns.front().id);
+    LOG_INFO("playerbots", "[Probe] {} inns seen {} weighed {} first {} town {} home capital {}", bot->GetName(),
+             seen.size(), situation.inns.size(), situation.inns.empty() ? 0 : situation.inns.front().id, hub,
+             situation.homeCapital ? 1 : 0);
     for (Goals::InnSeen const& inn : seen)
     {
         float nearest = -1.0f;
@@ -1794,14 +1830,19 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     return inputs;
 }
 
-std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards)
+static_assert(NO_HUB == std::numeric_limits<std::uint32_t>::max(), "InnsNear's default onlyHub is NO_HUB");
+
+std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
+                                     std::uint32_t onlyHub)
 {
     std::vector<Goals::InnSeen> inns;
     uint32 const level = bot->GetLevel();
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
     for (Nearby const& found : indexes.NearestAll(ServiceKind::Innkeeper, at.map, at.x, at.y, at.z, maxYards))
     {
         Service const& innkeeper = indexes.services[found.index];
-        if (!Usable(bot, innkeeper.factionTemplate, innkeeper.zoneId))
+        if ((onlyHub != NO_HUB && innkeeper.hub != onlyHub) ||
+            !Usable(bot, innkeeper.factionTemplate, innkeeper.zoneId))
             continue;
         // The bind spot in front of him, as TravelMgr's inn list has it
         Place const spot{innkeeper.mapId, innkeeper.x + std::cos(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,
@@ -1812,7 +1853,8 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
         float const dy = spot.y - at.y;
         float const dz = spot.z - at.z;
         inns.push_back({innkeeper.entry, spot, std::sqrt(dx * dx + dy * dy + dz * dz),
-                        zone && StartingHistory::BracketFits(level, {zone->low, zone->high}), innkeeper.zoneId});
+                        zone && StartingHistory::BracketFits(level, {zone->low, zone->high}), innkeeper.zoneId,
+                        PlayerbotBridge::Knowledge::IsOwnCapital(innkeeper.zoneId, alliance)});
     }
     return inns;
 }
@@ -2565,6 +2607,25 @@ void NoteSold(PlayerbotAI* botAI)
 {
     if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
         goals->sold = true;
+}
+
+void NoteBusiness(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* const goals = botAI->planner.goals.get();
+    std::shared_ptr<PlannerIndexes const> const indexes = goals && IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !Owns(botAI))
+        return;
+    Player* bot = botAI->GetBot();
+    uint32 const hub = HubAt(*indexes, PlaceOf(bot));
+    if (!Goals::BusinessBegins(goals->businessHub, hub) || !indexes->hubs[hub].Has(ServiceKind::Innkeeper))
+        return;
+    bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
+    float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
+    if (!WorldTravel::BindIsFar(sameMap, yards))
+        return;
+    if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (NQ1)
+        LOG_INFO("playerbots", "[Probe] {} business in town {}", bot->GetName(), hub);
+    SituationChanged(botAI);
 }
 
 bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)

@@ -941,15 +941,26 @@ bool NewRpgInternal::StartBind(PlayerbotAI* botAI, BindOrder const& order)
             : std::vector<Planner::Goals::Inn>{};
     int const pick = Planner::Goals::PickBindInn(inns, order.innkeeper, maxYards);
     // The world log's decision row: the three nearest other inns in walk seconds (inn_usual: the bind is not far from
-    // it, no bind target; inn_unfit: not for the bot's level)
+    // it, no bind target; inn_unfit: not for the bot's level). NQ1: the planner's inn puts its home rating and the
+    // present home's first (inn_rating, home_rating), then the nearest other inn
     WorldLogFormat::Alternatives others;
     if (WorldLog::Active())
+    {
+        WorldLogFormat::Alternatives nearest;
         for (size_t i = 0; i < inns.size(); ++i)
             if (static_cast<int>(i) != pick)
             {
                 char const* word = inns[i].usual ? "inn_usual" : (inns[i].fits ? "inn" : "inn_unfit");
-                others.Offer({word, WorldLogFormat::WalkSeconds(inns[i].yards, runSpeed)}, true);
+                nearest.Offer({word, WorldLogFormat::WalkSeconds(inns[i].yards, runSpeed)}, true);
             }
+        if (order.innkeeper && pick >= 0)
+        {
+            others.Add({"inn_rating", static_cast<float>(order.innRating)});
+            others.Add({"home_rating", static_cast<float>(order.homeRating)});
+        }
+        for (size_t i = 0; i < nearest.Count(); ++i)
+            others.Add(nearest[i]);
+    }
     if (pick < 0)
     {
         probe("no_inn");
