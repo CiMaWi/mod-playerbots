@@ -56,7 +56,7 @@ struct Log
 struct Stop
 {
     QuestOrder order;
-    float worth{0.0f};  // the expected credits' worth
+    float worth{0.0f};  // the stop's count: its credits' pull and its hand-ins (a take counts nothing itself)
 };
 
 inline float StopValue(float worth, float walkMinutes, float stayMinutes)
@@ -83,11 +83,18 @@ inline std::vector<QuestFields::Need> NeedsOf(QuestIndex const& index, Ask const
                               ask.givenUp);
 }
 
+// The needs a take opens: the quest's objectives, or its hand-in at once when it has none
+inline std::vector<QuestFields::Need> Opened(QuestIndex const& index, Ask const& ask, std::uint32_t quest)
+{
+    std::vector<QuestFields::Need> opened = NeedsOf(index, ask, quest, false);
+    return opened.empty() ? NeedsOf(index, ask, quest, true) : opened;
+}
+
 }  // namespace Detail
 
-// The log after an order as the plan expects it: the expected credits off their needs; a taken quest gets its
-// objective needs (its hand-in at once when it has none); a quest whose credits are then all expected gets its
-// hand-in need
+// The log after an order as the plan expects it: the expected credits off their needs, the pull of each quest worked
+// read anew (QuestFields::Repull, questing-4 QU39); a taken quest gets its objective needs (Detail::Opened); a quest
+// whose credits are then all expected gets its hand-in need
 inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrder const& order)
 {
     std::vector<std::uint32_t> worked;
@@ -106,9 +113,7 @@ inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrde
             continue;
         if (expected.objective == ORDER_TAKE)
         {
-            std::vector<QuestFields::Need> opened = Detail::NeedsOf(index, ask, expected.quest, false);
-            if (opened.empty())
-                opened = Detail::NeedsOf(index, ask, expected.quest, true);
+            std::vector<QuestFields::Need> const opened = Detail::Opened(index, ask, expected.quest);
             log.needs.insert(log.needs.end(), opened.begin(), opened.end());
         }
         else
@@ -116,6 +121,7 @@ inline void Advance(QuestIndex const& index, Ask const& ask, Log& log, QuestOrde
     }
     for (std::uint32_t const quest : worked)
     {
+        QuestFields::Repull(log.needs, quest);
         bool open = false;
         bool handIn = false;
         for (QuestFields::Need const& need : log.needs)

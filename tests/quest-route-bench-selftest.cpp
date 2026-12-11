@@ -859,18 +859,6 @@ struct Switches
             walk = name == "walk-1.33" ? 1.33f : 0.75f;
         else if (name == "item-0.5" || name == "item-out")
             rough.itemCeiling = name == "item-out" ? 0.0f : 0.5f * Take::ITEM_CEILING_QUESTS;
-        else if (name == "shares-10-60-30")
-        {
-            rough.takeShare = 0.1f;
-            rough.creditsShare = 0.6f;
-            rough.handInShare = 0.3f;
-        }
-        else if (name == "shares-thirds")
-        {
-            rough.takeShare = 1.0f / 3.0f;
-            rough.creditsShare = 1.0f / 3.0f;
-            rough.handInShare = 1.0f / 3.0f;
-        }
         else
             return false;
         names.push_back(name);

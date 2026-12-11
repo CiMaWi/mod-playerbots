@@ -37,7 +37,8 @@
 // the planner keeps the best few with a reason word each, and ReplanDecision says when to leave the current goal.
 // Questing-4 QU37 (QU.21): the order of kinds (Tier) decides between kinds; the value per minute ranks only the options
 // of one place in it. Pure and Player-free: a function of the Snapshot and the Situation the caller fills (WT16 fills
-// the live inputs). Values are in XP-equivalent units. The tuning constants are estimates [E] until the nights measure
+// the live inputs). A quest option's value is in quests (a yellow quest 1, questing-4 QU38), the other kinds' in
+// XP-equivalent units. The tuning constants are estimates [E] until the nights measure
 // them.
 namespace Planner
 {
@@ -2171,7 +2172,7 @@ struct PassingGiver
     std::uint32_t giver{0};
     std::uint32_t quest{0};
     float detourMinutes{0.0f};
-    float value{0.0f};      // the quest's value (its XP + copper x need)
+    float value{0.0f};      // the quest's value in quests (QuestFields::QuestWorth)
     bool wouldTake{false};  // the take rules hold for it
 };
 

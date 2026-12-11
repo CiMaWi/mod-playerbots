@@ -354,13 +354,10 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    uint32 questItems = 0;  // questing WQ44, QU14: quest items the bot owns; a look at the log only for those
-    auto const count = [bot, &free, &questItems](Item const* item)
+    auto const count = [&free](Item const* item)
     {
         if (!item)
             ++free;
-        else if (IsQuestItem(*item->GetTemplate()) && OwnsQuestItem(bot, *item->GetTemplate()))
-            ++questItems;
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
         count(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
@@ -374,7 +371,6 @@ void FillBags(Player* bot, Snapshot& snapshot)
             count(bag->GetItemByPos(static_cast<uint8>(slot)));
     }
     snapshot.bagFree = static_cast<uint16>(free);
-    snapshot.questItemSlots = static_cast<uint16>(questItems);
     snapshot.unarmed = !bot->GetWeaponForAttack(BASE_ATTACK);
 
     GearWear const wear = ReadGearWear(bot);

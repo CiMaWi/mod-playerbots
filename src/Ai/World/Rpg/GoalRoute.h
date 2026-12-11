@@ -84,11 +84,8 @@ struct Depth
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
 inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& context, Depth const& depth = {})
 {
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
     return {.weights = context.weights,
             .unlockBonus = context.unlockBonus,
-            .questItemShare = questItemShare,
             .level = bot.level,
             .race = bot.race,
             .cls = bot.cls,

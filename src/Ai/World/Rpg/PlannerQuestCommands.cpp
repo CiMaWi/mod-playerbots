@@ -1511,7 +1511,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     // (Take::Worth, at the copper weight of the band's exchange, as RouteWeightsFor gives it; without the class bonus)
     RouteWeights weights;
     weights.copper = plan.ranked.need.exchange;
-    QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
+    QuestFields::Pricing const without{weights, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
     with.upgrades = snapshot.upgrades;
     with.chainUpgrades = snapshot.chainUpgrades;  // questing-4 QU12
