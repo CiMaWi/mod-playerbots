@@ -774,6 +774,16 @@
             "success": "mix: made \\d+ arms[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
+            "file": "quest-value-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "quest-value: worth [\\s\\S]*\\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-take-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

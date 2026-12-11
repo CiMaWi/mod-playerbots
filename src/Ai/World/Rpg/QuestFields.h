@@ -121,6 +121,7 @@ struct RoughFigures
     float moneyCap{Take::MONEY_CAP_SHARE};
     float itemCeiling{Take::ITEM_CEILING_QUESTS};
     bool colourAlone{false};  // Take::PartsOf's colourAlone
+    float rate{1.0f};         // questing-4 QU15: times the going rate (QuestValue::RateOf)
 };
 
 // The factor RoughFigures puts on a need's seconds per credit: an object's on objects and chests, a kill's on the

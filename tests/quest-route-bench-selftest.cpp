@@ -42,7 +42,11 @@
 // the far places as node:map:zone:zone_rank:trip:stops:worth:minutes:per_min joined by ';' ('-' for none), and the
 // print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
 // nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
-// QuestRecord::zoneOrSort) and how often its route is the best far route
+// QuestRecord::zoneOrSort) and how often its route is the best far route. questing-4 QU15: --values <file> reads every
+// held and takeable quest (the takes the route lists from the state's place) by QuestValue.h at half, one and two times
+// the going rate, the same quest fresh and three quarters done, and every node a search from the state's place prices
+// on its map by the rough walk (straight at run speed) beside the search's seconds; the file gets one TSV line per
+// quest
 
 #include <algorithm>
 #include <array>
@@ -71,6 +75,7 @@
 #include "QuestBenchFixture.h"
 #include "QuestExecRules.h"
 #include "QuestTakeFixture.h"
+#include "QuestValue.h"
 #include "RouteRules.h"
 #include "TravelGraphSql.h"
 
@@ -116,7 +121,13 @@ constexpr float GOLDSHIRE_X = -9465.0f;
 constexpr float GOLDSHIRE_Y = 62.0f;
 constexpr float GOLDSHIRE_YARDS = 300.0f;
 constexpr std::uint32_t NORTHREND_MAP = 571;  // questing-3 QT2b: its far places are counted by kind (sealed)
-constexpr std::size_t FAR_RANKS = 4;          // a far place's zone: the nearest far zone, 2nd or 3rd, later, none
+// questing-4 QU15: the going rate's factors read, and a rough walk off when it misses the search by more than half
+constexpr std::array<float, 3> VALUE_RATES = {0.5f, 1.0f, 2.0f};
+constexpr std::size_t VALUE_RATE_COUNT = VALUE_RATES.size();
+constexpr float WALK_OFF_SHARE = 0.5f;
+constexpr float AT_HAND_SECONDS = 1.0f;  // a node the search prices below this is where the bot stands: no ratio
+constexpr std::uint32_t QUARTER = 4;
+constexpr std::size_t FAR_RANKS = 4;  // a far place's zone: the nearest far zone, 2nd or 3rd, later, none
 // questing-3 QT36b: the prototype's print; the verdicts say why the key kept the stop under way or not
 constexpr std::size_t UNDER_WAY_LAST_WORD = static_cast<std::size_t>(NodeRoute::TieWord::COUNT) - 1;
 enum class UnderWayVerdict : std::uint8_t
@@ -789,6 +800,57 @@ std::pair<float, float> MedianP90(std::vector<float> values)
     return {values[values.size() / 2], values[std::min(values.size() - 1, values.size() * 9 / 10)]};
 }
 
+// The q quantile of a list, the nearest rank (0 for none)
+float QuantileOf(std::vector<float> values, float q)
+{
+    if (values.empty())
+        return 0.0f;
+    std::sort(values.begin(), values.end());
+    float const rank = q * static_cast<float>(values.size() - 1);
+    return values[std::min(values.size() - 1, static_cast<std::size_t>(std::lround(rank)))];
+}
+
+std::string ShareOf(std::size_t part, std::size_t whole)
+{
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f%%", whole ? 100.0 * static_cast<double>(part) / whole : 0.0);
+    return text;
+}
+
+// questing-4 QU15: a quest just taken (one without credits to earn is ready at once), and one with a quarter of each
+// counted objective left, rounded up (explores and uses keep their count)
+QuestSlot FreshSlot(QuestRecord const& quest)
+{
+    QuestSlot slot;
+    slot.quest = quest.id;
+    if (!QuestFields::Detail::ObjectiveCredits(quest))
+        slot.state = QuestPlan::SLOT_COMPLETE;
+    return slot;
+}
+
+QuestSlot QuarterSlot(QuestRecord const& quest)
+{
+    QuestSlot slot = FreshSlot(quest);
+    for (QuestObjective const& objective : quest.objectives)
+    {
+        std::uint32_t const count = std::max<std::uint32_t>(objective.count, 1);
+        auto const done = static_cast<std::uint16_t>(count - (count + QUARTER - 1) / QUARTER);
+        std::int32_t const item = objective.poiIndex - POI_FIRST_ITEM;
+        if ((objective.kind == ObjectiveKind::Kill || objective.kind == ObjectiveKind::Object) &&
+            objective.poiIndex >= 0 && objective.poiIndex < QuestPlan::KILL_SLOTS)
+            slot.counters[static_cast<std::size_t>(objective.poiIndex)] = done;
+        else if (objective.kind == ObjectiveKind::Item && item >= 0 && item < static_cast<std::int32_t>(QUEST_ITEMS))
+            slot.items[static_cast<std::size_t>(item)] = done;
+    }
+    return slot;
+}
+
+std::size_t OffCount(std::vector<float> const& ratios)
+{
+    return static_cast<std::size_t>(std::count_if(
+        ratios.begin(), ratios.end(), [](float ratio) { return std::fabs(ratio - 1.0f) > WALK_OFF_SHARE; }));
+}
+
 struct Totals
 {
     std::size_t states{0};
@@ -988,6 +1050,28 @@ struct Bench
     std::size_t farNearChecked{0};
     std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
     std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
+    // questing-4 QU15 (--values): the quests' values, held and takeable apart
+    struct ValueGroup
+    {
+        std::size_t listed{0};
+        std::size_t skipped{0};    // the needs give it none: no value (red, listed, refused, a group's, no ender)
+        std::size_t unknown{0};    // its work, or every ender, only on another map
+        std::size_t worthless{0};  // a worth of 0 before any rate
+        std::array<std::size_t, VALUE_RATE_COUNT> atZero{};
+        std::vector<float> worths;
+        std::vector<float> minutes;
+        std::array<std::vector<float>, VALUE_RATE_COUNT> values{};
+    };
+    std::array<ValueGroup, 2> valueGroups{};  // held, takeable
+    std::vector<float> freshMinutes{};
+    std::vector<float> quarterMinutes{};
+    std::array<std::vector<float>, VALUE_RATE_COUNT> freshValues{};
+    std::array<std::vector<float>, VALUE_RATE_COUNT> quarterValues{};
+    std::vector<float> walkRatios{};    // the rough walk over the search's seconds, every node priced on the map
+    std::vector<float> pickedRatios{};  // the same for the nodes a quest's time left walked to first
+    std::size_t pickedAtHand{0};
+    std::size_t pickedUnpriced{0};  // beyond the search's bound or without a way
+    std::vector<std::string> valueLines{};
 
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
@@ -1052,6 +1136,196 @@ struct Bench
                 "round 4: Goldshire first in %zu of %zu level 4 states; quest %u at 6 of 8 finished and handed in "
                 "first in %zu of %zu\n",
                 round4Goldshire, round4Level4, ROUND4_QUEST, round4Finished, round4Kobolds);
+    }
+
+    // questing-4 QU15: one quest's reading from the state's place, the log being this one slot
+    QuestValue::Reading ReadSlot(QuestSlot const& slot, QuestRecord const& quest, Snapshot const& bot,
+                                 QuestFields::Pricing const& pricing, QuestValue::Context const& where,
+                                 float rate) const
+    {
+        std::array<QuestSlot, 1> const log = {slot};
+        std::vector<QuestFields::Need> const needs =
+            QuestFields::Needs(world.index, log, bot.team, pricing, bot.groupSize);
+        return QuestValue::ReadingOf(quest, needs, where, bot.position, pricing, rate);
+    }
+
+    void Values(State const& state)
+    {
+        Snapshot bot = state.bot;
+        TakeFixture::Answer(bot, world.index);
+        Goals::Situation situation;
+        Goals::Model const model = Goals::Prepare(bot, situation);
+        RouteContext context;
+        context.quests = &world.index;
+        context.weights = Goals::RouteWeightsFor(model);
+        QuestFields::Pricing const pricing = GoalRoute::PricingOf(bot, context, switches.depth);
+        float const rate = QuestValue::RateOf(pricing);
+        QuestValue::Context const where{world.index, world.nodes, graph, bot.team, NodeSearchSpeed(bot.route)};
+        std::vector<std::uint32_t> picked;
+        auto const note = [&](std::size_t group, QuestRecord const& quest, QuestValue::Reading const& reading)
+        {
+            ValueGroup& values = valueGroups[group];
+            ++values.listed;
+            bool const valued = reading.counted && reading.left.known && reading.worth > 0.0f;
+            char const* status = !reading.counted      ? "skipped"
+                                 : !reading.left.known ? "unknown"
+                                 : !valued             ? "worthless"
+                                                       : "valued";
+            values.skipped += reading.counted ? 0 : 1;
+            values.unknown += reading.counted && !reading.left.known ? 1 : 0;
+            values.worthless += reading.counted && reading.left.known && !valued ? 1 : 0;
+            float const minutes = reading.left.known ? reading.left.seconds / QuestValue::SECONDS_PER_MINUTE : -1.0f;
+            std::array<float, VALUE_RATE_COUNT> at{};
+            for (std::size_t r = 0; r < VALUE_RATE_COUNT; ++r)
+                at[r] = QuestValue::ValueOf(reading.worth, reading.left, VALUE_RATES[r] * rate);
+            float freshMin = -1.0f;
+            float quarterMin = -1.0f;
+            float freshValue = 0.0f;
+            float quarterValue = 0.0f;
+            if (valued)
+            {
+                values.worths.push_back(reading.worth);
+                values.minutes.push_back(minutes);
+                for (std::size_t r = 0; r < VALUE_RATE_COUNT; ++r)
+                {
+                    values.values[r].push_back(at[r]);
+                    values.atZero[r] += at[r] <= 0.0f ? 1 : 0;
+                }
+                if (reading.left.node)
+                    picked.push_back(reading.left.node);
+                QuestValue::Reading const fresh = ReadSlot(FreshSlot(quest), quest, bot, pricing, where, rate);
+                QuestValue::Reading const quarter = ReadSlot(QuarterSlot(quest), quest, bot, pricing, where, rate);
+                if (fresh.counted && fresh.left.known && quarter.counted && quarter.left.known)
+                {
+                    freshMin = fresh.left.seconds / QuestValue::SECONDS_PER_MINUTE;
+                    quarterMin = quarter.left.seconds / QuestValue::SECONDS_PER_MINUTE;
+                    freshValue = fresh.value;
+                    quarterValue = quarter.value;
+                    freshMinutes.push_back(freshMin);
+                    quarterMinutes.push_back(quarterMin);
+                    for (std::size_t r = 0; r < VALUE_RATE_COUNT; ++r)
+                    {
+                        freshValues[r].push_back(QuestValue::ValueOf(fresh.worth, fresh.left, VALUE_RATES[r] * rate));
+                        quarterValues[r].push_back(
+                            QuestValue::ValueOf(quarter.worth, quarter.left, VALUE_RATES[r] * rate));
+                    }
+                }
+            }
+            char line[256];
+            std::snprintf(line, sizeof(line),
+                          "%llu\t%u\t%s\t%u\t%s\t%.1f\t%.2f\t%.1f\t%.1f\t%.1f\t%u\t%.2f\t%.1f\t%.2f\t%.1f",
+                          static_cast<unsigned long long>(bot.bot), static_cast<unsigned>(bot.level),
+                          group ? "take" : "held", quest.id, status, reading.worth, minutes, at[0], at[1], at[2],
+                          reading.left.node, freshMin, freshValue, quarterMin, quarterValue);
+            valueLines.emplace_back(line);
+        };
+
+        std::vector<QuestFields::Need> const needs =
+            QuestFields::Needs(world.index, bot.quests, bot.team, pricing, bot.groupSize);
+        std::vector<std::uint32_t> inLog;
+        for (QuestSlot const& slot : bot.quests)
+            if (QuestRecord const* quest = slot.quest ? world.index.Find(slot.quest) : nullptr)
+            {
+                inLog.push_back(quest->id);
+                note(0, *quest, QuestValue::ReadingOf(*quest, needs, where, bot.position, pricing, rate));
+            }
+        std::sort(inLog.begin(), inLog.end());
+        Take::Facts const facts{.race = bot.race,
+                                .level = bot.level,
+                                .eliteGroup = false,
+                                .rewarded = bot.rewardedQuests,
+                                .inLog = inLog,
+                                .givenUp = {},
+                                .takeable = bot.takeable};
+        std::vector<std::uint32_t> const candidates = QuestFields::TakeCandidates(
+            world.index, bot.position.map, bot.position.x, bot.position.y, GoalRoute::WHOLE_MAP_YARDS);
+        std::vector<std::uint32_t> takes;
+        for (QuestFields::Need const& take :
+             QuestFields::TakeNeeds(world.index, facts, bot.position.map, candidates, pricing))
+            takes.push_back(take.quest);
+        std::sort(takes.begin(), takes.end());
+        takes.erase(std::unique(takes.begin(), takes.end()), takes.end());
+        for (std::uint32_t const id : takes)
+            if (QuestRecord const* quest = world.index.Find(id))
+                note(1, *quest, ReadSlot(FreshSlot(*quest), *quest, bot, pricing, where, rate));
+
+        // The rough walk beside the search's seconds, from the state's place, on its map
+        TravelRoute::NodeCosts const costs = NodeSearch(graph, bot.route, RouteCostInputs{})(
+            bot.position, NodeRoute::BOUND_MINUTES * QuestValue::SECONDS_PER_MINUTE);
+        auto const roughOf = [&bot, &where](TravelGraphNode const& node)
+        {
+            return std::hypot(node.x - bot.position.x, node.y - bot.position.y, node.z - bot.position.z) /
+                   std::max(where.runSpeed, 1.0f);
+        };
+        for (std::uint32_t at = 0; at < costs.seconds.size(); ++at)
+        {
+            float const seconds = costs.seconds[at];
+            TravelGraphNode const& node = graph.GetNode(at);
+            if (seconds < TravelRoute::UNREACHED && seconds >= AT_HAND_SECONDS && node.mapId == bot.position.map)
+                walkRatios.push_back(roughOf(node) / seconds);
+        }
+        std::sort(picked.begin(), picked.end());
+        picked.erase(std::unique(picked.begin(), picked.end()), picked.end());
+        for (std::uint32_t const id : picked)
+        {
+            std::uint32_t const at = graph.IndexOfId(id);
+            float const seconds = at < costs.seconds.size() ? costs.seconds[at] : TravelRoute::UNREACHED;
+            if (seconds >= TravelRoute::UNREACHED)
+                ++pickedUnpriced;
+            else if (seconds < AT_HAND_SECONDS)
+                ++pickedAtHand;
+            else
+                pickedRatios.push_back(roughOf(graph.GetNode(at)) / seconds);
+        }
+    }
+
+    void PrintValues() const
+    {
+        std::printf(
+            "values (questing-4 QU15, QuestValue.h): the worth less the going rate (QU30's yellow quests per hour by "
+            "level band, each a quest of the bot's level's XP) times the time left, never below 0, at %.1f, %.1f and "
+            "%.1f times the rate. A time left summed quest by quest counts shared walks twice, so it may read too "
+            "long; the rough walk (straight distance at run speed) may be far from the searches' seconds\n",
+            VALUE_RATES[0], VALUE_RATES[1], VALUE_RATES[2]);
+        std::vector<float> worths;
+        for (std::size_t g = 0; g < valueGroups.size(); ++g)
+        {
+            ValueGroup const& group = valueGroups[g];
+            worths.insert(worths.end(), group.worths.begin(), group.worths.end());
+            std::size_t const valued = group.worths.size();
+            std::printf(
+                "values %s: %zu listed, %zu without a need, %zu unknown (work or ender on another map), %zu "
+                "of worth 0, %zu valued: worth median %.0f p90 %.0f, minutes left median %.1f p10 %.1f p90 "
+                "%.1f\n",
+                g ? "takeable" : "held", group.listed, group.skipped, group.unknown, group.worthless, valued,
+                QuantileOf(group.worths, 0.5f), QuantileOf(group.worths, 0.9f), QuantileOf(group.minutes, 0.5f),
+                QuantileOf(group.minutes, 0.1f), QuantileOf(group.minutes, 0.9f));
+            for (std::size_t r = 0; r < VALUE_RATE_COUNT; ++r)
+                std::printf(
+                    "  at %.1fx the rate: %s of the valued at 0 (%zu of %zu; %s with those of worth 0), value "
+                    "median %.0f p10 %.0f p90 %.0f\n",
+                    VALUE_RATES[r], ShareOf(group.atZero[r], valued).c_str(), group.atZero[r], valued,
+                    ShareOf(group.atZero[r] + group.worthless, valued + group.worthless).c_str(),
+                    QuantileOf(group.values[r], 0.5f), QuantileOf(group.values[r], 0.1f),
+                    QuantileOf(group.values[r], 0.9f));
+        }
+        std::printf(
+            "values fresh and three quarters done (%zu held and takeable quests with a worth, median %.0f): "
+            "minutes left median %.1f and %.1f\n",
+            freshMinutes.size(), QuantileOf(worths, 0.5f), QuantileOf(freshMinutes, 0.5f),
+            QuantileOf(quarterMinutes, 0.5f));
+        for (std::size_t r = 0; r < VALUE_RATE_COUNT; ++r)
+            std::printf("  at %.1fx the rate: value median fresh %.0f, three quarters done %.0f\n", VALUE_RATES[r],
+                        QuantileOf(freshValues[r], 0.5f), QuantileOf(quarterValues[r], 0.5f));
+        std::printf(
+            "values walk: %zu nodes priced on the bot's map within %.0f min: rough over searched median %.2f "
+            "p10 %.2f p90 %.2f, off by more than half %s; the nodes walked to first: %zu priced, median %.2f "
+            "p10 %.2f p90 %.2f, off by more than half %s (%zu at hand, %zu beyond the bound or without a "
+            "way)\n",
+            walkRatios.size(), NodeRoute::BOUND_MINUTES, QuantileOf(walkRatios, 0.5f), QuantileOf(walkRatios, 0.1f),
+            QuantileOf(walkRatios, 0.9f), ShareOf(OffCount(walkRatios), walkRatios.size()).c_str(), pickedRatios.size(),
+            QuantileOf(pickedRatios, 0.5f), QuantileOf(pickedRatios, 0.1f), QuantileOf(pickedRatios, 0.9f),
+            ShareOf(OffCount(pickedRatios), pickedRatios.size()).c_str(), pickedAtHand, pickedUnpriced);
     }
 
     void Measure(State const& state)
@@ -1433,7 +1707,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--values <file>]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1442,7 +1716,8 @@ int main(int argc, char** argv)
     std::filesystem::path fixturePath;
     std::filesystem::path statesPath;
     std::filesystem::path perStatePath;
-    std::filesystem::path gatesDir;  // the portal links' gates (tests/PortalGateFiles.h); none: every portal open
+    std::filesystem::path valuesPath;  // questing-4 QU15
+    std::filesystem::path gatesDir;    // the portal links' gates (tests/PortalGateFiles.h); none: every portal open
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
     Switches switches;
@@ -1461,6 +1736,8 @@ int main(int argc, char** argv)
             perStatePath = argv[i + 1];
         else if (option == "--gates")
             gatesDir = argv[i + 1];
+        else if (option == "--values")
+            valuesPath = argv[i + 1];
         else if (option == "--switch" && !switches.Add(argv[i + 1]))
         {
             std::printf("quest-route-bench-selftest: no switch %s\n", argv[i + 1]);
@@ -1599,10 +1876,23 @@ int main(int argc, char** argv)
     bench.switches = switches;
     for (State const& state : states)
         bench.Measure(state);
+    if (!valuesPath.empty())
+        for (State const& state : states)
+            bench.Values(state);
     bench.Print();
     bench.PrintRound4();
     bench.PrintUnderWay();
     bench.PrintFar();
+    if (!valuesPath.empty())
+    {
+        bench.PrintValues();
+        std::ofstream out(valuesPath, std::ios::binary);
+        out << "bot\tlevel\tgroup\tquest\tstatus\tworth\tminutes\tvalue_half\tvalue_one\tvalue_two\tnode\tfresh_"
+               "minutes\tfresh_value\tquarter_minutes\tquarter_value\n";
+        for (std::string const& line : bench.valueLines)
+            out << line << '\n';
+        Check(static_cast<bool>(out), "the value lines are written to " + valuesPath.string());
+    }
     bench.Checks();
     if (!perStatePath.empty())
     {
