@@ -974,11 +974,11 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     ExternalEventHelper helper(aiObjectContext);
 
-    // chat replies, chat commands and packets: named parts of a slow update (StallLog.h)
+    // chat replies, chat commands and packets: named parts of a slow update (StallLog.h). Their rows must not contain
+    // "PlayerbotAI::UpdateAIInternal": the pmon report sums those rows as the bots' total time
     if (!chatReplies.empty())
     {
-        PerfMonitorScope const repliesScope(
-            sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal replies"));
+        PerfMonitorScope const repliesScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI replies"));
         for (auto it = chatReplies.begin(); it != chatReplies.end();)
         {
             time_t checkTime = it->m_time;
@@ -995,8 +995,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
 
     if (!chatCommands.empty())
     {
-        PerfMonitorScope const commandsScope(
-            sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal commands"));
+        PerfMonitorScope const commandsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI commands"));
         HandleCommands();
     }
 
@@ -1037,8 +1036,7 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     }
 
     {
-        PerfMonitorScope const packetsScope(
-            sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal packets"));
+        PerfMonitorScope const packetsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI packets"));
         botOutgoingPacketHandlers.Handle(helper);
         masterIncomingPacketHandlers.Handle(helper);
         masterOutgoingPacketHandlers.Handle(helper);
