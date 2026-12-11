@@ -1403,10 +1403,11 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
 }
 
 // An interlude whose start was refused (StartActive's Refused; a rest's refusal is none to wait on) counts as its
-// miss: the errand start, which computes the needs, is not tried again at every plan
+// miss: the errand start, which computes the needs, is not tried again at every plan. Not the sick hearth's (NQ5):
+// what refuses its cast passes, and the goal model offers it only while the stone is held and ready
 inline void NoteRefused(BotGoals& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
 {
-    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::Rest)
+    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::Rest && goal.reason != Goals::SICK_HEARTH_REASON)
         NoteMissed(goals, goal, level, nowMs);
 }
 
@@ -1570,7 +1571,8 @@ enum class StartResult : std::uint8_t
     NoExecutor,  // nothing starts it from here (Executor::None)
     Stalled,     // its key stalled at this log (MayStart)
     Refused,     // its executor cannot start it now (no place, the errand entry's refusal)
-    Retry        // its kind failed as an interlude within the retry time (RetryWaits)
+    Retry,       // its kind failed as an interlude within the retry time (RetryWaits)
+    NotYet       // it cannot be tried this second (StartFacts::notYet): no failure, the next plan tries again
 };
 
 // What a goal's start reads besides the goal: its stall key, the log and XP now, the clock and the block time
@@ -1583,6 +1585,7 @@ struct StartFacts
     std::uint32_t nowMs{0};    // the planner's clock (getMSTime)
     std::uint32_t blockMs{0};  // how long a block holds (Planner.BlockMinutes); 0: none holds
     std::uint64_t gain{0};     // the bot's copper plus its bag items' count (GainNow)
+    bool notYet{false};        // an errand or bind order that cannot start this second (ErrandBlocked)
 };
 
 // One goal started by its executor (3.5): `start` (StartGoal) returns false having ended nothing, and then the goals
@@ -1596,6 +1599,8 @@ inline StartResult StartActive(BotGoals& goals, Goals::GoalKind kind, Executor e
 {
     if (executor == Executor::None)
         return StartResult::NoExecutor;
+    if (facts.notYet)
+        return StartResult::NotYet;
     if (Goals::IsInterlude(kind))
     {
         if (!start())

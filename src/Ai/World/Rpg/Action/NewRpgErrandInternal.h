@@ -53,9 +53,12 @@ struct ErrandOrder
     char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
     char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
 };
+// NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
+// indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure
+char const* ErrandBlocked(PlayerbotAI* botAI);
 // The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
-// once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also a
-// visit, a fight, death, sickness, a group, an instance) and, for the trigger's start only, by its worth rules
+// once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also
+// ErrandBlocked, a group, an instance) and, for the trigger's start only, by its worth rules
 bool StartErrand(PlayerbotAI* botAI, ErrandOrder const& order);
 // NR3 (NR.4): the planner's sick_hearth errand (GoalModel AddSickHearthErrand), on the bot's map thread: a sick bot
 // handed over by recover with no errand in reach casts its hearthstone, in a rest the planner ends at the bind; its
@@ -73,8 +76,8 @@ struct BindOrder
     uint16 homeRating{0};
 };
 // The bind entry, on the bot's map thread over the immutable indexes: a trip to the inn's bind spot, bound on arrival
-// (the trip's arrive arm). False when it cannot be done (a visit, a fight, death, sickness, a group, an
-// instance) or no inn fits within the inn walk
+// (the trip's arrive arm). False when it cannot be done (ErrandBlocked, a group, an instance) or no inn fits within
+// the inn walk
 bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // The bind on arrival (NewRpgErrandVisit.cpp; the trip's arrive arm): an innkeeper in reach casts the bind on the bot.
 // True when the bind point now lies at the bot (WorldTravel::BindTook); else `why` says what failed, and a cast that

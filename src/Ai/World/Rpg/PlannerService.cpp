@@ -548,6 +548,7 @@ void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind 
                              : result == GoalApply::StartResult::NoExecutor ? "no_executor"
                              : result == GoalApply::StartResult::Stalled    ? "stalled"
                              : result == GoalApply::StartResult::Retry      ? "retry"
+                             : result == GoalApply::StartResult::NotYet     ? "not_yet"
                                                                             : "refused";
     EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, word, static_cast<uint32>(kind));
 }
@@ -1029,9 +1030,16 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     }
     GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
-    GoalApply::StartResult const result =
-        GoalApply::StartActive(goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot)},
-                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
+    char const* const blocked = executor == GoalApply::Executor::Errand || executor == GoalApply::Executor::Bind
+                                    ? NewRpgInternal::ErrandBlocked(botAI)
+                                    : nullptr;
+    if (blocked)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", blocked,
+                           static_cast<float>(goal.kind));
+    GoalApply::StartResult const result = GoalApply::StartActive(
+        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr},
+        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     NoteStalled(bot, goals);
     if (result == GoalApply::StartResult::Stalled)
         stalledSkips.fetch_add(1, std::memory_order_relaxed);

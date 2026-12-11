@@ -321,16 +321,31 @@ WorldTravel::TripPlan PlanErrandTrip(PlayerbotAI* botAI, WorldTravel::TripReques
 }
 }  // namespace
 
+char const* NewRpgInternal::ErrandBlocked(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    if (BankMail::VisitRuns(botAI->bankMail))
+        return "visit";
+    if (bot->IsInCombat())
+        return "combat";
+    if (!bot->IsAlive())
+        return "dead";
+    // A sick bot's order passes once recover has handed it over (NR3: the goal model's sick gate chose it)
+    if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && !WorldTravel::SickErrandOpen(botAI))
+        return "sick";
+    if (!Planner::IndexesReady())
+        return "indexes";
+    return nullptr;
+}
+
 bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 {
     Player* bot = botAI->GetBot();
     AiObjectContext* context = botAI->GetAiObjectContext();
     // A held errand row refuses the trigger's trip, also one fired before the hold was taken (WU15a); an order passes
-    // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart); a sick
-    // bot's order passes only once recover has handed it over (NR3: the goal model's sick gate chose the errand)
-    if (order.order ? (BankMail::VisitRuns(botAI->bankMail) || bot->IsInCombat() || !bot->IsAlive() ||
-                       (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && !WorldTravel::SickErrandOpen(botAI)) ||
-                       bot->GetGroup() || bot->GetMap()->Instanceable())
+    // it. An order skips the trigger's worth rules, not its refusals of what cannot be done (ErrandMayStart,
+    // ErrandBlocked)
+    if (order.order ? (ErrandBlocked(botAI) || bot->GetGroup() || bot->GetMap()->Instanceable())
                     : !TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
@@ -891,7 +906,12 @@ bool NewRpgInternal::StartSickHearth(PlayerbotAI* botAI, char const* word)
               bot->GetName(), cast, mountSpell, bot->IsMounted(), static_cast<uint32>(bot->getStandState()),
               casting ? casting->GetSpellInfo()->Id : 0);
     if (!cast)
+    {
+        // NQ5: the use itself failed (a moving bot is only stopped by it): the next plan casts
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", "stone",
+                           static_cast<float>(Planner::Goals::GoalKind::Errand));
         return false;
+    }
     // The cast runs in a rest that ends at the bind (GoalApply::PlannedEnd, hearth_bind); the bot stands while it casts
     RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "sick_hearth", "cast",
@@ -907,10 +927,7 @@ bool NewRpgInternal::StartBind(PlayerbotAI* botAI, BindOrder const& order)
         if (TestProbe::On(botAI->testConstraints))
             LOG_INFO("playerbots", "[Probe] {} bind start {}", bot->GetName(), word);
     };
-    // A sick bot's order passes once recover has handed it over (NR3: the sick gate chose an inn in its safe area)
-    if (BankMail::VisitRuns(botAI->bankMail) || bot->IsInCombat() || !bot->IsAlive() ||
-        (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS) && !WorldTravel::SickErrandOpen(botAI)) || bot->GetGroup() ||
-        bot->GetMap()->Instanceable())
+    if (ErrandBlocked(botAI) || bot->GetGroup() || bot->GetMap()->Instanceable())
     {
         probe("refused");
         return false;

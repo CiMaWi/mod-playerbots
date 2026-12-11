@@ -2976,6 +2976,22 @@ int main()
             StartActive(refusedErrand, order.kind, Executor::Errand, {NEW_KEY, LOG}, refuses) == StartResult::Refused &&
                 unchanged(refusedErrand),
             "an errand the entry refuses changes nothing");
+        // NQ5: a start that cannot be tried this second calls no executor and notes nothing, plan after plan
+        {
+            StartFacts facts{NEW_KEY, LOG, 0, true, 1000, BLOCK};
+            facts.notYet = true;
+            BotGoals later = running();
+            calls = 0;
+            bool all = true;
+            for (int plan = 0; plan < 100; ++plan)
+                all =
+                    all && StartActive(later, order.kind, Executor::Errand, facts, refuses) == StartResult::NotYet &&
+                    StartActive(later, Goals::GoalKind::Hearth, Executor::Bind, facts, refuses) == StartResult::NotYet;
+            Check(all && calls == 0 && unchanged(later) && !later.stallRow && !later.situationChanged &&
+                      !RetryWaits(later, order.kind, 1001) && !MissedWaits(later, order, 20, 1001),
+                  "a start that cannot begin this second leaves no wait and no block and asks for no plan "
+                  "(mutant: it counts as a refusal)");
+        }
 
         // The bridge's errand goal starts through the entry, as an interlude
         Place const here{0, 1.0f, 2.0f, 3.0f};
@@ -3612,6 +3628,13 @@ int main()
                       !MissedWaits(rested, GoalOf(GoalKind::Rest, 0, Source::Planner), LEVEL, NOW + 1),
                   "a refused start waits as a miss and grows the same way; it holds back only that goal, a rest's "
                   "refusal nothing (mutant: refusals stamp nothing, every plan runs the errand start again)");
+            Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);
+            stone.reason = Goals::SICK_HEARTH_REASON;
+            BotGoals stoneRefused;
+            NoteRefused(stoneRefused, stone, LEVEL, NOW);
+            Check(!MissedWaits(stoneRefused, stone, LEVEL, NOW + 1) &&
+                      !RetryWaits(stoneRefused, GoalKind::Errand, NOW + 1),
+                  "a refused sick hearth is tried again at the next plan (mutant: it waits 5 minutes as a miss)");
         }
         bool rest = true;
         for (Outcome outcome : {Outcome::TimedOut, Outcome::Stuck, Outcome::Abandoned, Outcome::Finished})
