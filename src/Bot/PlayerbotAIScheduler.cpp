@@ -95,6 +95,13 @@ void PlayerbotAI::TakeEvents(bool isCasting)
         Awareness::OnFightHurt(this);
 
     wokenBy |= seen;
+    // The engine rule's ask (CF9e): at a combat edge or a victim gone at once, at a hit one reaction time later and
+    // only while the combat engine does not run
+    if (seen & (BotEvents::CombatBegin | BotEvents::VictimGone))
+        DueEngineAsk(0);
+    else if ((seen & BotEvents::Damage) && currentState != BOT_STATE_COMBAT)
+        DueEngineAsk(EventReactMs());
+
     BotEvents::Wake const wake = BotEvents::WakeFor(seen, (seen & ~BotEvents::SURPRISE) ? 0 : EventReactMs());
     if (wake.urgent && !isCasting && !killHeld)
     {

@@ -393,6 +393,9 @@ constexpr std::uint32_t RuneMask(std::array<std::uint32_t, 6> const& cooldowns)
     return mask;
 }
 
+// The self row's extra while the bot is mounted (CF9e): bit 6, above the rune mask and the combo points
+constexpr std::uint32_t MOUNTED_BIT = 64;
+
 // Whom an enemy attacks, from the sampled bot's view
 enum class Victim : std::uint8_t
 {

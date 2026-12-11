@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <string>
+#include <string_view>
 
 #include "CombatTallyState.h"
 #include "Define.h"
@@ -17,12 +18,14 @@
 class Action;
 class Player;
 class PlayerbotAI;
+class Unit;
 
 // The fight tally's edges (combat-foundation CF1, CFM2): the core's combat edges in WorldLogHooks.cpp, beside the
 // bots' record. Bots only; a fight opens only while the world log is on, and its close writes the Fight pair.
 namespace CombatTally
 {
-void OnEnter(Player* player);
+// enemy: the unit the core's enter edge names (combat_offengine's open row reads its entry)
+void OnEnter(Player* player, Unit* enemy = nullptr);
 void OnLeave(Player* player, bool logout);
 // The bot's update while its fight is open (PlayerbotAI::UpdateAI, CF.32): once the part has lasted SPLIT_MS, the
 // running pair, and the next part starts unticked with this update's health and power as its pull
@@ -64,6 +67,10 @@ RejectReason ReasonOf(CombatTally::CastRefusal refusal);
 // renewals that fail above them on every tick (CFK11)
 constexpr std::size_t REJECTS_PER_TICK = 12;
 constexpr std::size_t REJECTS_BEFORE_ACTION = 3;  // a tick that acted: the abilities passed over
+// combat_offengine's unit rows (CFM13b): a combat engine this long without a tick counts as stopped; at most this many
+// units per sample
+constexpr uint32 ENGINE_STALL_MS = 3000;
+constexpr std::size_t UNITS_PER_SAMPLE = 8;
 
 struct Reject
 {
@@ -108,9 +115,21 @@ void Rows(PlayerbotAI* botAI, bool write = true);
 // combat_offengine (CF.31, MEASURES §1): a casttrace bot's open fight while its state is not BOT_STATE_COMBAT.
 // open: the enter edge when the tally newly opens (fields only, no AI value: the edge can run in the core's damage
 // call); still: the record's sample clock, also the size of the attackers value (Get()). choice: the state's word,
-// value: the core's combat references, numbers: attackers (still), mounted, moving.
-void OffEngineOpen(PlayerbotAI* botAI);
+// value: the core's combat references, numbers: attackers (still), mounted, moving; ref (open): the entering enemy's
+// entry (0 for a player or none).
+void OffEngineOpen(PlayerbotAI* botAI, Unit* enemy);
 void OffEngineStill(PlayerbotAI* botAI);
+// unit (CFM13b): at the record's sample while the state is not the combat engine's or the combat engine has not ticked
+// for ENGINE_STALL_MS, a row per unit the core holds the bot in a fight with (its combat references' other units, then
+// the owners on its threatened-by-me list; 8 at most): the attackers value's first filter that drops it
+// (CombatRecordRules::FirstDrop), each unit the first time in the fight, then once every REJECT_REPEAT_MS
+void OffEngineUnits(PlayerbotAI* botAI, uint32 nowMs);
+// return (CFM13b): an update of a casttrace bot with an open fight that returns before the current engine runs, any
+// state; word: the return's site. Each word the first time in the fight, then once every REJECT_REPEAT_MS
+void OffEngineReturn(PlayerbotAI* botAI, std::string_view word);
+// cast_wait (CFM13b): the cast wait's return with the fight open; branch: queued, yield, sleep; target: the spell's
+// unit target. Each spell the first time in the fight, then once every REJECT_REPEAT_MS
+void OffEngineCastWait(PlayerbotAI* botAI, std::string_view branch, uint32 spellId, Unit* target, uint32 ownLeftMs);
 // A tick of the current engine (Engine::DoNextAction, the flag read before its actions run): ran, an action that ran
 // (ref: the spell of a cast); a candidate rejected before it with combat_reject's words. Each pair of action and reason
 // the first time in the fight, then once every CombatRecord::REJECT_REPEAT_MS. Tests nothing a second time.

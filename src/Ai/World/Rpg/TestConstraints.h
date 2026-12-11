@@ -135,6 +135,8 @@ constexpr Set FLIPPER = Set{1} << 44;
 // the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
 // arm of `aw-retreat`)
 constexpr Set NORETREAT = Set{1} << 45;
+// The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
+constexpr Set CLIENTLOG = Set{1} << 48;  // 46 and 47 are taken on unlanded plan branches
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -229,6 +231,8 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
     {"noretreat", Kind::Other, NORETREAT,
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
+    {"clientlog", Kind::Other, CLIENTLOG,
+     "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -244,7 +248,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest

@@ -74,6 +74,12 @@ namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
 }
+namespace EngineRules
+{
+// EngineRules.h
+class DropMarks;
+struct Memory;
+}
 namespace CombatTally
 {
 // CombatTallyState.h
@@ -738,6 +744,8 @@ public:
     void NoteExecuted(Action* action) { chainRan = action; }
     // After the kill of `killed` with no enemy left: the bot's next check waits BotEvents::KILL_HOLD_MS (QT39)
     void HoldAfterKill(ObjectGuid killed);
+    // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
+    EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -925,6 +933,21 @@ protected:
     void TakeEvents(bool isCasting);
     // The bot's reaction time to a surprise (0 where a reaction model or a real player's pace times it)
     uint32 EventReactMs();
+    // The engine rule (EngineRules.h, CF9e): its memory, the ask an event made due and when, the last ask, the victim
+    // whose health it watches, that health and when it last fell (or the victim was picked)
+    EngineRules::Memory& engineMemory;
+    bool engineAskDue = false;
+    uint32 engineAskAtMs = 0;
+    uint32 engineAskedMs = 0;
+    ObjectGuid engineVictim;
+    uint32 engineVictimHealth = 0;
+    uint32 engineVictimFallMs = 0;
+    // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
+    EngineRules::DropMarks& engineDropMarks;
+    // An event makes the ask due in inMs (an earlier due time stays)
+    void DueEngineAsk(uint32 inMs);
+    // The ask, when due or once a second in combat: the rule's facts, its step and what the step does
+    void AskEngineRules();
     // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
     void Sleep();
     void SleepUntil(uint32 timerMs);

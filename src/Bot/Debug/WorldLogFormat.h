@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -726,6 +727,16 @@ public:
 private:
     std::array<StreamCounters, STREAM_COUNT> _counters{};
 };
+
+// A row's t in UTC ms: the wall clock as it was read once, plus the steady clock since then, so a wall clock set back
+// while the server runs never makes row times step back
+inline std::uint64_t RowClockMs(std::chrono::system_clock::time_point wallAnchor,
+                                std::chrono::steady_clock::time_point steadyAnchor,
+                                std::chrono::steady_clock::time_point steadyNow)
+{
+    auto const sinceEpoch = wallAnchor.time_since_epoch() + (steadyNow - steadyAnchor);
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(sinceEpoch).count());
+}
 }  // namespace WorldLogFormat
 
 #endif

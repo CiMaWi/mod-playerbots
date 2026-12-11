@@ -19,6 +19,7 @@
 
 #include "AiObjectContext.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "ChatHelper.h"
@@ -2269,6 +2270,10 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightAnswer = AwarenessRules::FightAnswer{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
+    // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
+    // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight"
+    if (!chosen)
+        BotWatch::NoteAttacked(bot, first);
     JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
     if (!EventLog::Wanted(EventLog::EventType::FightScene))
         return;
@@ -2480,11 +2485,12 @@ bool LeftFight(PlayerbotAI* botAI)
     return heard;
 }
 
-bool TakeFlight(PlayerbotAI* botAI)
+bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     Store* store = botAI ? botAI->awareness.get() : nullptr;
-    if (!bot || !store || !store->fightOpen || store->fleeing || store->fled || !bot->IsInWorld() || !bot->IsAlive())
+    if (!bot || !store || !store->fightOpen || store->fleeing || (store->fled && cause != FlightCause::Unfightable) ||
+        !bot->IsInWorld() || !bot->IsAlive())
         return false;
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;
