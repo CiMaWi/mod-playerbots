@@ -2485,11 +2485,12 @@ bool LeftFight(PlayerbotAI* botAI)
     return heard;
 }
 
-bool TakeFlight(PlayerbotAI* botAI)
+bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
 {
     Player* bot = botAI ? botAI->GetBot() : nullptr;
     Store* store = botAI ? botAI->awareness.get() : nullptr;
-    if (!bot || !store || !store->fightOpen || store->fleeing || store->fled || !bot->IsInWorld() || !bot->IsAlive())
+    if (!bot || !store || !store->fightOpen || store->fleeing || (store->fled && cause != FlightCause::Unfightable) ||
+        !bot->IsInWorld() || !bot->IsAlive())
         return false;
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;

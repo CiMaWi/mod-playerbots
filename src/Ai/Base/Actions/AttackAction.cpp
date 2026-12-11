@@ -6,7 +6,10 @@
 
 #include "AttackAction.h"
 
+#include <algorithm>
+
 #include "Awareness.h"
+#include "CheckMountStateAction.h"
 #include "CreatureAI.h"
 #include "Event.h"
 #include "LastMovementValue.h"
@@ -60,6 +63,12 @@ bool AttackAction::ExecuteExactTarget(Unit* target)
 {
     verbose = false;
     return Attack(target, true, true);
+}
+
+bool AttackAction::EnterFight(Unit* target)
+{
+    verbose = false;
+    return Attack(target, true, false);
 }
 
 bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immediate)
@@ -165,12 +174,6 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
     }
 
-    // if (bot->IsMounted() && bot->IsWithinLOSInMap(target))
-    // {
-    //     WorldPacket emptyPacket;
-    //     bot->GetSession()->HandleCancelMountAuraOpcode(emptyPacket);
-    // }
-
     if (immediate && (!bot->IsInMap(target) || !bot->InSamePhase(target)))
         return false;
 
@@ -198,6 +201,22 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     // G2a: the natural turn where it applies (the swing waits for the core's arc), else the snap
     if (botAI->CanMove() && !bot->HasInArc(CAST_ANGLE_IN_FRONT, target))
         botAI->FaceTarget(target, TurnSnapSite::Attack);
+
+    // Off the mount on the ground before the attack: the core refuses a mounted player's attack (Unit::Attack), so a
+    // mounted bot ticked its engine with no victim (CF9d; upstream's commented dismount here). One in the air is left
+    // alone: the mount action flies it down first (TravelLegs::FightStepOf, as CheckMountStateAction reads it)
+    if (bot->IsMounted())
+    {
+        bool const flyer = bot->HasIncreaseMountedFlightSpeedAura() || bot->HasFlyAura();
+        float floorZ = TravelLegs::FLY_NO_GROUND;
+        if (flyer)
+        {
+            auto const [groundZ, waterZ] = CheckMountStateAction::FloorBelow(bot);
+            floorZ = std::max(groundZ, waterZ);
+        }
+        if (TravelLegs::FightStepOf(flyer, bot->GetPositionZ(), floorZ, true, true) == TravelLegs::FightStep::Dismount)
+            CheckMountStateAction::Dismount(bot, MountRules::How::Plain);
+    }
 
     botAI->ChangeEngine(BOT_STATE_COMBAT);
 

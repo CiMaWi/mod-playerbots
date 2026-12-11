@@ -1,0 +1,246 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+// The engine rule's ask (EngineRules.h, combat-foundation CF9e): its facts from the core's own references, its step
+// and what steps 1 to 6 do
+#include <algorithm>
+#include <variant>
+#include <vector>
+
+#include "AiObjectContext.h"
+#include "AttackAction.h"
+#include "Awareness.h"
+#include "ChooseTargetActions.h"
+#include "CombatTarget.h"
+#include "Creature.h"
+#include "EngineRules.h"
+#include "GameTime.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "NewRpgInfo.h"
+#include "PerfMonitor.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "QuestUseExecRules.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "TestConstraints.h"
+#include "Timer.h"
+#include "UpkeepNeedRules.h"
+#include "WorldLog.h"
+#include "WorldPvp.h"
+
+namespace
+{
+// A hold's channel (step 3, channel): the tests of NewRpgErrandsAction::HoldTameChannel and
+// NewRpgDoQuestAction::HoldUseChannel while their channel runs, without their stops (those run in UpdateAI's cast
+// wait). Tame Beast's channel holds until the break-off health; the quest use's while its use is pending
+bool HoldsChannel(PlayerbotAI* botAI, Player* bot, Spell const* channel)
+{
+    if (!channel || channel->getState() != SPELL_STATE_CASTING)
+        return false;
+    bool const breaksOff = UpkeepNeeds::TameBreaksOff(bot->GetHealthPct());
+    if (channel->GetSpellInfo()->Id == UpkeepNeeds::SPELL_TAME_BEAST)
+        return !breaksOff;
+    auto const* data = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    return Planner::QuestExec::HoldsUseChannel(data && data->usePending, true, breaksOff);
+}
+
+// What holds the bot (step 3), the first that applies
+EngineRules::Held HeldOf(PlayerbotAI* botAI, Player* bot, bool holdsChannel)
+{
+    uint64 const constraints = botAI->testConstraints;
+    // leaving: a flight under way, the judgement's leave not yet taken, world PvP's leave, constraints flee,
+    // nofight, passive
+    if (Awareness::Fleeing(botAI) || Awareness::LeaveWaits(botAI) || WorldPvp::LeavesFlee(botAI) ||
+        TestConstraints::Flees(constraints) || !TestConstraints::StartsFights(constraints) ||
+        !TestConstraints::ActsOnItsOwn(constraints))
+        return EngineRules::Held::Leaving;
+    // order: a strategy that holds the bot passive, by name (pull's multiplier is named passive and is no order)
+    for (BotState const state : {BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT})
+        if (botAI->HasStrategy("passive", state) || botAI->HasStrategy("move from group", state))
+            return EngineRules::Held::Order;
+    // carried: the attack action's own refusals (a taxi flight, a vehicle seat without the attack flag)
+    if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == FLIGHT_MOTION_TYPE ||
+        bot->HasUnitState(UNIT_STATE_IN_FLIGHT) || (botAI->IsInVehicle() && !botAI->IsInVehicle(false, false, true)))
+        return EngineRules::Held::Carried;
+    return holdsChannel ? EngineRules::Held::Channel : EngineRules::Held::None;
+}
+}  // namespace
+
+void PlayerbotAI::DueEngineAsk(uint32 inMs)
+{
+    uint32 const atMs = getMSTime() + inMs;
+    if (!engineAskDue || static_cast<int32>(atMs - engineAskAtMs) < 0)
+        engineAskAtMs = atMs;
+    engineAskDue = true;
+}
+
+void PlayerbotAI::AskEngineRules()
+{
+    uint32 const nowMs = getMSTime();
+    bool const due = engineAskDue && static_cast<int32>(nowMs - engineAskAtMs) >= 0;
+    bool const regular =
+        (inCombat || currentState == BOT_STATE_COMBAT) && getMSTimeDiff(engineAskedMs, nowMs) >= EngineRules::ASK_MS;
+    if (!due && !regular)
+        return;
+    engineAskDue = false;
+    engineAskedMs = nowMs;
+    if (!bot->IsAlive())
+    {
+        engineMemory = EngineRules::Memory{};
+        return;
+    }
+
+    PerfMonitorOperation* pmo =
+        PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_TOTAL, "EngineRules ask", nullptr) : nullptr;
+
+    // The attackers: on the bot's PvE references, alive, not evading, not a player's, striking the bot or a unit it
+    // owns (a victimless creature is none); each judged by the predicate, then the rule's own tests
+    EngineRules::Facts facts;
+    std::vector<Creature*> units;
+    ObjectGuid const own = bot->GetGUID();
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
+    {
+        Unit* other = ref->GetOther(bot);
+        Creature* creature = other ? other->ToCreature() : nullptr;
+        if (!creature || !creature->IsAlive() || creature->IsEvadingAttacks() ||
+            creature->GetCharmerOrOwnerPlayerOrPlayerItself())
+            continue;
+        Unit const* victim = creature->GetVictim();
+        if (!victim || (victim != bot && victim->GetCharmerOrOwnerGUID() != own))
+            continue;
+        float const distance = bot->GetDistance(creature);
+        EngineRules::Refusal refusal = CombatTarget::Refusal(bot, creature);
+        // The predicate tested line of sight (AttackersValue::IsValidTarget): a unit it accepts is in sight
+        if (refusal == EngineRules::Refusal::None)
+            refusal = EngineRules::Judge(refusal, bot->IsValidAttackTarget(creature), true,
+                                         distance <= sPlayerbotAIConfig.SightDistance);
+        facts.attackers.push_back({refusal, distance});
+        units.push_back(creature);
+    }
+
+    facts.engineInCombat = currentState == BOT_STATE_COMBAT;
+    facts.flag = bot->IsInCombat();
+    facts.instanced = bot->GetMap()->Instanceable();
+    facts.noRetreat = !TestConstraints::Retreats(testConstraints);
+
+    // The running cast: a cast in its cast time, else a channel
+    Spell* generic = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    Spell* channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    CurrentSpellTypes container = CURRENT_GENERIC_SPELL;
+    Spell* cast = nullptr;
+    if (generic && generic->getState() == SPELL_STATE_PREPARING)
+    {
+        cast = generic;
+        facts.cast.state = EngineRules::CastState::Preparing;
+    }
+    else if (channel && channel->getState() == SPELL_STATE_CASTING)
+    {
+        cast = channel;
+        container = CURRENT_CHANNELED_SPELL;
+        facts.cast.state = EngineRules::CastState::Running;
+    }
+    if (cast)
+        facts.cast.msLeft = static_cast<std::uint32_t>(std::max(0, cast->GetCastTimeRemaining()));
+    bool const holdsChannel = HoldsChannel(this, bot, channel);
+    facts.cast.hold = holdsChannel && cast == channel;
+    facts.held = HeldOf(this, bot, holdsChannel);
+
+    // The victim: its health at its pick and when it last fell (I4's fight in progress, step 6)
+    Unit* victim = bot->GetVictim();
+    if (!victim)
+        engineVictim.Clear();
+    else
+    {
+        if (victim->GetGUID() != engineVictim || victim->GetHealth() < engineVictimHealth)
+        {
+            engineVictim = victim->GetGUID();
+            engineVictimFallMs = nowMs;
+        }
+        engineVictimHealth = victim->GetHealth();
+        facts.victim = true;
+        facts.victimCreature = victim->IsCreature() && !victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+        facts.victimStillMs = getMSTimeDiff(engineVictimFallMs, nowMs);
+    }
+
+    std::uint64_t const gameMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
+    EngineRules::Decision const decision = EngineRules::Next(facts, engineMemory, gameMs);
+    Creature* unit = decision.unit >= 0 ? units[decision.unit] : nullptr;
+    // The row's reference: the unit, or the victim for a drop (read before the drop lets it go)
+    uint32 const ref =
+        unit ? unit->GetEntry() : (decision.unit == EngineRules::VICTIM && victim ? victim->GetEntry() : 0);
+    // Read before an interrupt lets the spell go
+    uint32 const spellId = cast ? cast->GetSpellInfo()->Id : 0;
+    bool row = decision.row;
+    switch (decision.act)
+    {
+        case EngineRules::Act::Interrupt:
+            bot->InterruptSpell(container);
+            break;
+        case EngineRules::Act::Enter:
+        {
+            // A refusal of the attack action writes no row; the next ask tries again
+            AttackAction attack(this, "attack");
+            row = row && attack.EnterFight(unit);
+            break;
+        }
+        case EngineRules::Act::Leave:
+            Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
+            break;
+        case EngineRules::Act::Drop:
+        {
+            // Marked first, so no action enters it again while the mark lasts (I5: CombatTarget::PossibleRefusal),
+            // then dropped: the drop-target action when it is the engine's target, else the bot only stops attacking.
+            // One that does not fight the bot's side loses the bot by the core's clock; one that attacks again is
+            // left by step 5
+            engineDropMarks.Add(victim->GetGUID().GetRawValue(), gameMs);
+            if (aiObjectContext->GetValue<Unit*>("current target")->Get() == victim)
+            {
+                DropTargetAction drop(this);
+                drop.Execute(Event());
+            }
+            else
+                bot->AttackStop();
+            break;
+        }
+        default:
+            break;
+    }
+
+    if (row)
+    {
+        char const* reason = EngineRules::Word(decision.refusal);
+        float value = static_cast<float>(decision.valueMs) / 1000.0f;
+        WorldLogFormat::Alternatives alternatives;
+        switch (decision.step)
+        {
+            case EngineRules::Step::StuckCast:
+            case EngineRules::Step::NonCombatCast:
+                reason = container == CURRENT_CHANNELED_SPELL ? "channel" : "cast";
+                value = static_cast<float>(decision.valueMs);
+                alternatives.Add({"spell", static_cast<float>(spellId)});
+                break;
+            case EngineRules::Step::Held:
+                reason = EngineRules::Word(decision.held);
+                value = 0.0f;
+                break;
+            case EngineRules::Step::Enter:
+                value = unit ? facts.attackers[decision.unit].distance : 0.0f;
+                break;
+            case EngineRules::Step::Drop:
+                reason = "no_progress";
+                break;
+            default:
+                break;
+        }
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice(decision), reason, value,
+                           alternatives, ref);
+    }
+
+    if (pmo)
+        pmo->finish();
+}
