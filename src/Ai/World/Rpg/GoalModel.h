@@ -674,6 +674,9 @@ struct Option : Goal
     bool ownInterest{false};
     // The sickness rest while another option passed the sick gate (AddSickRest, NR.4): the plan's fallback, last
     bool fallback{false};
+    // Questing-4 QU37c: a gather of the bot's gathering profession or a fishing trip of its fishing skill, which a
+    // checkpoint may take as variation (Ranked::variation)
+    bool profession{false};
     std::vector<std::string> traitNotes;
 };
 
@@ -733,6 +736,10 @@ struct Ranked
     // (GoalApply::OnFreshPlan)
     bool sickGoal{false};
     std::vector<OfferAnswer> offerAnswers;  // one per offer of the situation, in its order
+    // Questing-4 QU37c: the best option of the bot's profession (Option::profession), kept beside the first RANK_KEEP,
+    // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
+    std::optional<Option> variation;
+    float variationChance{0.0f};
 };
 
 struct RiskInput
@@ -922,6 +929,46 @@ inline bool RankBefore(Option const& a, Option const& b)
     if (a.target != b.target)
         return a.target < b.target;
     return a.targetType < b.targetType;
+}
+
+// Questing-4 QU37c (3.6 rule 4, QU.21): a trip for the bot's gathering or fishing profession is variation between two
+// quest orders, not a rival by rate. At a checkpoint (a route order done) a bot on its quest goal draws once whether it
+// takes the best such trip of the fresh plan (Ranked::variation), at most once between two quest orders done
+// (GoalApply::BotGoals::variationTaken). The chance is VARIATION_CHANCE times the bot's taste, a share 0..1 drawn once
+// from its guid (normal around VARIATION_TASTE_MEAN, as FarTaste::Taste draws), raised for a fishing trip by the
+// Fishing interest. The draw's seed is the bot's guid and its count of quest orders done folded to 32 bits: the goal
+// row's ref, so the draw replays from the row (VariationDrawn)
+constexpr char const* VARIATION_REASON = "variation";
+constexpr float VARIATION_CHANCE = 0.3f;  // at a taste of 1; a bot of the mean taste: about one in seven checkpoints
+constexpr float VARIATION_TASTE_MEAN = 0.5f;
+constexpr float VARIATION_TASTE_SPREAD = 0.25f;
+constexpr float VARIATION_INTEREST_FACTOR = 1.5f;  // the Fishing interest, for a fishing trip
+// Other salts than the traits' and the zone taste's (TraitRules::SEED_SALT, FarTaste::TASTE_SALT)
+constexpr std::uint64_t VARIATION_TASTE_SALT = 0x3C6EF372FE94F82BULL;
+constexpr std::uint64_t VARIATION_DRAW_SALT = 0xA54FF53A5F1D36F1ULL;
+
+inline float VariationTaste(std::uint32_t botKey)
+{
+    std::uint64_t state = static_cast<std::uint64_t>(botKey) ^ VARIATION_TASTE_SALT;
+    float const taste = VARIATION_TASTE_MEAN + VARIATION_TASTE_SPREAD * static_cast<float>(TraitRules::NormalZ(state));
+    return std::clamp(taste, 0.0f, 1.0f);
+}
+
+inline float VariationChance(std::uint32_t botKey, bool interest)
+{
+    return std::min(1.0f, VARIATION_CHANCE * VariationTaste(botKey) * (interest ? VARIATION_INTEREST_FACTOR : 1.0f));
+}
+
+inline std::uint32_t VariationSeed(std::uint32_t botKey, std::uint32_t ordersDone)
+{
+    std::uint64_t state = ((static_cast<std::uint64_t>(botKey) << 32) | ordersDone) ^ VARIATION_DRAW_SALT;
+    return static_cast<std::uint32_t>(TraitRules::NextRandom(state) >> 32);
+}
+
+inline bool VariationDrawn(std::uint32_t seed, float chance)
+{
+    std::uint64_t state = seed;
+    return TraitRules::Uniform(state) < static_cast<double>(chance);
 }
 
 inline float RestThreshold(Weights const& weights)
@@ -1307,16 +1354,16 @@ private:
                            [this](std::uint16_t id) { return FindSkill(id) != nullptr; });
     }
 
-    bool OwnsFish() const
+    bool FishingInterest() const
     {
-        if (FindSkill(FISHING_SKILL))
-            return true;
         if (!_bot.traits)
             return false;
         std::uint8_t const fishing = static_cast<std::uint8_t>(TraitRules::Interest::Fishing) + 1;
         auto const& interests = _bot.traits->Interests;
         return std::find(interests.begin(), interests.end(), fishing) != interests.end();
     }
+
+    bool OwnsFish() const { return FindSkill(FISHING_SKILL) || FishingInterest(); }
 
     void AddNodes()
     {
@@ -1365,6 +1412,9 @@ private:
             else
                 option.reason = skillUp ? "skill_up" : "node";
             option.ownInterest = own && option.kind == GoalKind::Gather;
+            option.profession =
+                option.kind == GoalKind::Gather && skill &&
+                std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) != GATHERING_SKILLS.end();
             Apply(option, Factor(W().greed, GREED_GATHER_SPAN), W().greed, "greedy", "content");
             ApplyCuriosity(option, node.explored);
             Add(std::move(option), {node.levelsAbove, node.eliteShare, 0.0f, 0.0f});
@@ -1376,11 +1426,13 @@ private:
     void AddWaters()
     {
         bool const own = !_situation.waters.empty() && OwnsFish();
+        bool const fisher = !_situation.waters.empty() && FindSkill(FISHING_SKILL);
         for (GatherNode const& water : _situation.waters)
         {
             Option option;
             option.kind = GoalKind::Fish;
             option.ownInterest = own;
+            option.profession = fisher;
             option.target = water.id;
             option.place = water.place;
             option.minutes = water.walkMinutes + water.gatherMinutes;
@@ -1812,6 +1864,15 @@ private:
     Ranked Finish()
     {
         std::sort(_options.begin(), _options.end(), RankBefore);
+        // Questing-4 QU37c: the best trip of the bot's profession, kept beside the first ones for a checkpoint's draw
+        auto const trip =
+            std::find_if(_options.begin(), _options.end(), [](Option const& option) { return option.profession; });
+        if (trip != _options.end())
+        {
+            _ranked.variation = *trip;
+            _ranked.variationChance = VariationChance(static_cast<std::uint32_t>(_bot.bot),
+                                                      trip->kind == GoalKind::Fish && FishingInterest());
+        }
         for (Option& option : _options)
         {
             if (_ranked.options.size() >= RANK_KEEP)
@@ -2145,6 +2206,11 @@ struct ReplanInput
     // work left that a due option waits for that end too
     bool orderRuns{false};
     bool finishFirst{false};
+    // Questing-4 QU37c: the variation's draw: the bot's guid counter, its quest orders done and whether a variation
+    // was taken since the last one (GoalApply::BotGoals)
+    std::uint32_t botKey{0};
+    std::uint32_t ordersDone{0};
+    bool variationTaken{false};
 };
 
 struct Replan
@@ -2153,7 +2219,8 @@ struct Replan
     std::string reason;
     std::optional<Option> chosen;
     std::optional<PassingGiver> giver;
-    bool deferred{false};  // questing-4 QU34: a switch waits for the order under way to end
+    bool deferred{false};                        // questing-4 QU34: a switch waits for the order under way to end
+    std::optional<std::uint32_t> variationSeed;  // questing-4 QU37c: the chosen trip is a variation, drawn by it
 };
 
 // The share a new goal must beat the current one by: patience raises it, drive lowers it
@@ -2302,7 +2369,23 @@ inline Replan ReplanDecision(ReplanInput const& in)
     };
     float const currentRate = now.valuePerMinute;
     KindPlace const place = KindPlaceOf(now);
-    if (best != none && KindPlaceOf(options[best]) < place)
+    bool const higher = best != none && KindPlaceOf(options[best]) < place;
+    // Questing-4 QU37c (3.6 rule 4): at a checkpoint of the quest goal, with nothing above it, the trip of the bot's
+    // profession by its draw, once between two quest orders done (a checkpoint ends the order that ran)
+    if (!higher && in.delta.checkpoint && (place.tier == Tier::Quest || place.tier == Tier::ClassQuest) &&
+        !in.variationTaken && in.fresh->variation && !IsCurrent(*in.fresh->variation, current))
+    {
+        std::uint32_t const seed = VariationSeed(in.botKey, in.ordersDone);
+        if (VariationDrawn(seed, in.fresh->variationChance))
+        {
+            replan.verdict = ReplanVerdict::Switch;
+            replan.reason = VARIATION_REASON;
+            replan.chosen = *in.fresh->variation;
+            replan.variationSeed = seed;
+            return replan;
+        }
+    }
+    if (higher)
     {
         Option const& next = options[best];
         if (!orderRuns)

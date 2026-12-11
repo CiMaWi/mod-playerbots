@@ -1020,6 +1020,19 @@ void RouteSwitch()
               "uses the plan (mutant: NextOrder without ResumeRoute)");
     }
     {
+        // Questing-4 QU37c: an order done counts for the variation's seed and ends the variation taken; another end
+        // does neither, so a second variation waits for a quest order done
+        BotGoals goals = running({a, b});
+        goals.variationTaken = true;
+        EndRouteOrder(goals, a, QuestOrderEnd::Time, LOG0, 2000, BLOCK_MS);
+        bool const keptOnTime = goals.variationTaken && goals.ordersDone == 0;
+        bool const next = sameAs(NextOrder(goals, anyOpen, none), b);
+        EndRouteOrder(goals, b, QuestOrderEnd::Done, LOG0, 3000, BLOCK_MS);
+        Check(keptOnTime && next && !goals.variationTaken && goals.ordersDone == 1 && goals.checkpoint,
+              "switch: an order done counts one and ends the variation taken, a timed-out order neither (mutant: the "
+              "flag cleared at every order end)");
+    }
+    {
         BotGoals goals = running({a, b});
         QuestOrder const way = OrderAt(0, 0, Word::Way, {});
         bool const elsewhere = !EndRouteOrder(goals, c, QuestOrderEnd::Dry, LOG0, 2000, BLOCK_MS);

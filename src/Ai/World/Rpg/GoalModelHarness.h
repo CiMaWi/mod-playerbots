@@ -3263,10 +3263,205 @@ inline void KindOrder(std::vector<Check>& checks)
         said(keeps) + ", " + said(moves));
 }
 
+// Questing-4 QU37c (3.6 rule 4): a trip of the bot's profession is variation at a checkpoint of its quest goal. The
+// same seed gives the same draw, never two without a quest order done between (the flag; goal-apply checks that an
+// order done clears it), never without the profession, and the share over generated bots follows their taste
+inline void Variation(std::vector<Check>& checks)
+{
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason +
+               (replan.chosen ? " " + ChoiceWord(*replan.chosen) : "");
+    };
+
+    // The ranking keeps the trip of the bot's profession, not a kill circuit's (no skill) nor a fishing interest's
+    Snapshot herbalist = Bot(20, FLUSH);
+    herbalist.skills = {{HERBALISM, 100, 150}};
+    Snapshot const unskilled = Bot(20, FLUSH);
+    Situation nodes = Base(20);
+    RoutePlan const nearRoute = NearRoute(herbalist, nodes, 600.0f, 0.0f, 6.0f);
+    nodes.route = &nearRoute;
+    GatherNode herb;
+    herb.id = 81;
+    herb.skill = HERBALISM;
+    herb.required = 50;
+    herb.walkMinutes = 0.5f;
+    herb.copperWorth = 60.0f;
+    GatherNode kills;
+    kills.id = 82;
+    kills.walkMinutes = 0.5f;
+    kills.copperWorth = 60.0f;
+    kills.stops = {1, 2};
+    nodes.nodes = {herb, kills};
+    Ranked const herbs = Rank(herbalist, nodes);
+    Ranked const noHerbs = Rank(unskilled, nodes);
+    GatherNode water;
+    water.id = 40;
+    water.walkMinutes = 1.0f;
+    water.gatherMinutes = 10.0f;
+    water.copperWorth = 300.0f;
+    water.pleasureMinutes = 5.0f;
+    Situation waters = Base(20);
+    waters.route = &nearRoute;
+    waters.waters = {water};
+    Snapshot fisher = Bot(20, FLUSH);
+    fisher.skills = {{FISHING_SKILL, 100, 150}};
+    TraitRules::BotTraits fond;
+    fond.Interests[0] = static_cast<std::uint8_t>(TraitRules::Interest::Fishing) + 1;
+    Snapshot dreamer = Bot(20, FLUSH);
+    dreamer.traits = fond;
+    Snapshot keen = fisher;
+    keen.traits = fond;
+    Ranked const fished = Rank(fisher, waters);
+    Ranked const dreamed = Rank(dreamer, waters);
+    Ranked const keenly = Rank(keen, waters);
+    bool const kept = herbs.variation && herbs.variation->kind == GoalKind::Gather && herbs.variation->target == 81 &&
+                      fished.variation && fished.variation->kind == GoalKind::Fish;
+    bool const notWithout = !noHerbs.variation && Has(dreamed, GoalKind::Fish) && !dreamed.variation;
+    Add(checks,
+        "variation: the plan keeps the trip of the bot's gathering or fishing profession, never one without it (a kill "
+        "circuit, a fishing interest alone; mutant: ownInterest for the profession)",
+        kept && notWithout && fished.variationChance > 0.0f &&
+            std::fabs(keenly.variationChance - std::min(1.0f, fished.variationChance * VARIATION_INTEREST_FACTOR)) <
+                1e-6f,
+        Summary(herbs) + " / " + Summary(noHerbs) + " / " + Summary(dreamed));
+
+    // The decision: taken at a checkpoint of the quest goal; not again before an order done, not at another moment,
+    // not on the trip itself, not below a need, not without a trip of the profession
+    Option route = Made(GoalKind::Quest, 0, 100.0f, 10.0f);
+    route.targetType = TargetType::Route;
+    route.reason = ROUTE_REASON;
+    Option gather = Made(GoalKind::Gather, 81, 1000.0f, 10.0f);
+    gather.profession = true;
+    Option errand = Made(GoalKind::Errand, 4, 1.0f, 10.0f);
+    errand.reason = "bags_full";
+    Ranked sure = Fresh({route, gather});
+    sure.variation = gather;
+    sure.variationChance = 1.0f;
+    Ranked needFirst = Fresh({errand, route, gather});
+    needFirst.variation = gather;
+    needFirst.variationChance = 1.0f;
+    Ranked const noTrip = Fresh({route, gather});
+    ReplanInput in;
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta.checkpoint = true;
+    in.botKey = 7;
+    in.ordersDone = 3;
+    in.fresh = &sure;
+    Replan const taken = ReplanDecision(in);
+    in.variationTaken = true;
+    Replan const twice = ReplanDecision(in);
+    in.variationTaken = false;
+    in.delta = {};
+    in.delta.orderEnd = true;
+    Replan const atOrderEnd = ReplanDecision(in);
+    in.delta = {};
+    in.delta.stall = true;
+    Replan const atStall = ReplanDecision(in);
+    in.delta = {};
+    in.delta.checkpoint = true;
+    in.current = {GoalKind::Gather, 81, 1000.0f, false, false};
+    Replan const onTrip = ReplanDecision(in);
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.fresh = &needFirst;
+    Replan const need = ReplanDecision(in);
+    in.fresh = &noTrip;
+    Replan const without = ReplanDecision(in);
+    Add(checks,
+        "variation: a checkpoint of the quest goal takes the trip by its draw; not again before an order done, not at "
+        "an order's end or a stall without a checkpoint, not on the trip, not below a need, not without the trip",
+        taken.verdict == ReplanVerdict::Switch && taken.reason == VARIATION_REASON && taken.chosen &&
+            taken.chosen->target == 81 && taken.variationSeed == VariationSeed(7, 3) &&
+            twice.verdict == ReplanVerdict::Stay && !twice.variationSeed && !atOrderEnd.variationSeed &&
+            !atStall.variationSeed && !onTrip.variationSeed && need.verdict == ReplanVerdict::PickUp && need.chosen &&
+            need.chosen->kind == GoalKind::Errand && without.verdict == ReplanVerdict::Stay,
+        said(taken) + ", " + said(twice) + ", " + said(atOrderEnd) + ", " + said(atStall) + ", " + said(onTrip) + ", " +
+            said(need) + ", " + said(without));
+
+    // The same seed gives the same draw, and the goal row's ref replays it
+    in.fresh = &sure;
+    sure.variationChance = 0.5f;
+    std::size_t same = 0;
+    std::size_t replayed = 0;
+    std::size_t drawn = 0;
+    std::vector<std::uint32_t> seeds;
+    constexpr std::uint32_t COUNTS = 400;
+    for (std::uint32_t count = 0; count < COUNTS; ++count)
+    {
+        in.ordersDone = count;
+        Replan const first = ReplanDecision(in);
+        Replan const second = ReplanDecision(in);
+        std::uint32_t const seed = VariationSeed(in.botKey, count);
+        seeds.push_back(seed);
+        same += first.verdict == second.verdict && first.variationSeed == second.variationSeed &&
+                seed == VariationSeed(in.botKey, count);
+        if (!first.variationSeed)
+        {
+            replayed += !VariationDrawn(seed, sure.variationChance);
+            continue;
+        }
+        ++drawn;
+        std::vector<GoalLog::Row> const rows = GoalLog::VariationRows(sure, *first.chosen, *first.variationSeed);
+        replayed += rows.size() == 1 && rows[0].ref == seed && rows[0].reason == VARIATION_REASON &&
+                    rows[0].choice == ChoiceWord(gather) && !rows[0].alternatives.empty() &&
+                    rows[0].alternatives[0].choice == ChoiceWord(route) && VariationDrawn(rows[0].ref, 0.5f);
+    }
+    std::sort(seeds.begin(), seeds.end());
+    std::size_t const distinct = static_cast<std::size_t>(std::unique(seeds.begin(), seeds.end()) - seeds.begin());
+    Add(checks,
+        "variation: the same seed gives the same draw, the goal row carries the seed as ref and replays the draw, "
+        "and each order count draws anew",
+        same == COUNTS && replayed == COUNTS && distinct == COUNTS && drawn > COUNTS / 4 && drawn < COUNTS * 3 / 4,
+        std::to_string(same) + " same, " + std::to_string(replayed) + " replayed, " + std::to_string(distinct) +
+            " seeds, " + std::to_string(drawn) + " drawn of " + std::to_string(COUNTS));
+
+    // The share over generated bots follows the taste: all within 3 %, each quarter of the tastes within 6 % of its
+    // chance, the quarters' shares rising; the taste's mean near VARIATION_TASTE_MEAN, the interest raising each chance
+    constexpr std::uint32_t BOTS = 4000;
+    constexpr std::uint32_t DRAWS = 50;
+    std::array<double, 4> expected{};
+    std::array<double, 4> got{};
+    std::array<double, 4> draws{};
+    double tasteSum = 0.0;
+    bool interestRaises = true;
+    for (std::uint32_t key = 1; key <= BOTS; ++key)
+    {
+        float const taste = VariationTaste(key);
+        float const chance = VariationChance(key, false);
+        tasteSum += taste;
+        interestRaises = interestRaises && std::fabs(VariationChance(key, true) -
+                                                     std::min(1.0f, chance * VARIATION_INTEREST_FACTOR)) < 1e-6f;
+        std::size_t const quarter = taste < 0.35f ? 0 : taste < 0.5f ? 1 : taste < 0.65f ? 2 : 3;
+        for (std::uint32_t count = 0; count < DRAWS; ++count)
+            got[quarter] += VariationDrawn(VariationSeed(key, count), chance) ? 1.0 : 0.0;
+        expected[quarter] += static_cast<double>(chance) * DRAWS;
+        draws[quarter] += DRAWS;
+    }
+    double const allGot = got[0] + got[1] + got[2] + got[3];
+    double const allExpected = expected[0] + expected[1] + expected[2] + expected[3];
+    bool quarters = true;
+    std::string text = "taken " + std::to_string(static_cast<long>(allGot)) + " of expected " +
+                       std::to_string(static_cast<long>(allExpected)) + "; shares";
+    for (std::size_t i = 0; i < got.size(); ++i)
+    {
+        quarters = quarters && expected[i] > 0.0 && std::fabs(got[i] / expected[i] - 1.0) < 0.06 &&
+                   (i == 0 || got[i] / draws[i] > got[i - 1] / draws[i - 1]);
+        text += " " + std::to_string(draws[i] > 0.0 ? got[i] / draws[i] : 0.0);
+    }
+    double const meanTaste = tasteSum / BOTS;
+    Add(checks,
+        "variation: over 4000 generated bots the share taken follows the taste (all within 3 %, each quarter of "
+        "tastes within 6 % and rising; mutant: a chance without the taste)",
+        std::fabs(allGot / allExpected - 1.0) < 0.03 && quarters &&
+            std::fabs(meanTaste - VARIATION_TASTE_MEAN) < 0.02 && interestRaises,
+        text + "; mean taste " + std::to_string(meanTaste));
+}
+
 inline std::vector<Check> SyntheticChecks()
 {
     std::vector<Check> checks;
     KindOrder(checks);
+    Variation(checks);
     Broke(checks);
     FirstZone(checks);
     Errands(checks);

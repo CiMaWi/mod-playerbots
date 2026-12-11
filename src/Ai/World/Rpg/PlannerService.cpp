@@ -927,17 +927,20 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
     }
 }
 
-// The goal row, then one `quest_field option` row per route option of the ranking (questing-3 QT3c)
-void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& route)
+// The goal row, then one `quest_field option` row per route option of the ranking (questing-3 QT3c). A variation
+// (questing-4 QU37c) writes its own goal row, with the draw's seed
+void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& route,
+             Goals::Option const* variation = nullptr, uint32 seed = 0)
 {
     if (!WorldLog::Active())
         return;
-    for (GoalLog::Row const& row : GoalLog::Rows(ranked))
+    for (GoalLog::Row const& row : variation ? GoalLog::VariationRows(ranked, *variation, seed) : GoalLog::Rows(ranked))
     {
         WorldLogFormat::Alternatives alternatives;
         for (GoalLog::Alt const& alt : row.alternatives)
             alternatives.Add({alt.choice, alt.value});
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Goal, row.choice, row.reason, row.value, alternatives);
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Goal, row.choice, row.reason, row.value, alternatives,
+                           row.ref);
     }
     for (GoalLog::OptionRow const& row : GoalLog::RouteOptionRows(ranked, route))
     {
@@ -1019,7 +1022,8 @@ bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPe
 // signature at this plan). An interlude keeps the run and progress of the goal it interrupts
 GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
                                    Goals::Option const& option, std::size_t index, uint32 now, uint64 log,
-                                   QuestTests const& tests, char const* word)
+                                   QuestTests const& tests, char const* word,
+                                   std::optional<uint32> variationSeed = std::nullopt)
 {
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
@@ -1045,7 +1049,9 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     goals.ownStopDone = false;
     goals.slot.Set(std::move(goal));
     GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
-    if (goals.plan)
+    if (goals.plan && variationSeed)
+        LogGoal(bot, goals.plan->ranked, goals.plan->route, &option, *variationSeed);
+    else if (goals.plan)
         LogGoal(bot, GoalApply::ChosenFirst(goals.plan->ranked, index), goals.plan->route);
     return result;
 }
@@ -1173,6 +1179,10 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         };
         in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, workLeft);
     }
+    // Questing-4 QU37c: the variation's draw
+    in.botKey = bot->GetGUID().GetCounter();
+    in.ordersDone = goals.ordersDone;
+    in.variationTaken = goals.variationTaken;
     Goals::Replan const replan = Goals::ReplanDecision(in);
     GoalApply::SpendMoments(goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
@@ -1185,8 +1195,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     std::size_t index = 0;
     while (index < ranked.options.size() && !Goals::SameTarget(ranked.options[index], *replan.chosen))
         ++index;
-    GoalApply::StartResult const result =
-        StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests, SWITCH_WORD);
+    GoalApply::StartResult const result = StartOption(botAI, bot, goals, *replan.chosen, index, now, LogNow(bot), tests,
+                                                      SWITCH_WORD, replan.variationSeed);
     probe(static_cast<int>(replan.verdict), replan.reason, &*replan.chosen, static_cast<int>(result));
     GoalApply::NoteReplan(goals, replan, result == GoalApply::StartResult::Started);
     if (result != GoalApply::StartResult::Started)
@@ -1194,6 +1204,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         NoteNotStarted(bot, result, replan.chosen->kind);
         return;
     }
+    goals.variationTaken = goals.variationTaken || replan.variationSeed.has_value();
     goals.planUsed = true;  // a plan starts at most one new goal
     goalSwitches.fetch_add(1, std::memory_order_relaxed);
 }

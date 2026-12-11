@@ -760,8 +760,12 @@ struct BotGoals
     bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
     bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
     bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
-    QuestLog::Round pickups;       // a bot on an order: the accepts since its last plan (NotePickup)
-    bool paused{false};            // the bridge paused the bot's plan (BridgePause)
+    // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
+    // last one; memory only, a logout starts both anew
+    std::uint32_t ordersDone{0};
+    bool variationTaken{false};
+    QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
+    bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
     std::uint32_t publishedChanges{0};  // the slot's change count and the pause as last published (MarkPublished)
     bool publishedPaused{false};
@@ -1252,6 +1256,11 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
     goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;  // questing-4 QU35: the activity's checkpoint
+    if (end == QuestOrderEnd::Done)  // questing-4 QU37c: a quest order between two variations
+    {
+        ++goals.ordersDone;
+        goals.variationTaken = false;
+    }
     return EndOrder(goals, end, log, nowMs, blockMs, reached);
 }
 
