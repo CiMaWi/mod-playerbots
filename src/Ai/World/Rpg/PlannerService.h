@@ -186,8 +186,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
 // running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
-// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing. O(1)
+// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
+// where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1)
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
+void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
 // failed order's, with the cause `dry`, `danger` or `unreached`, as that order's own end would (GoalApply::FailOfEnd,
 // RememberOrder: the same GoalStalled row), or as seen empty now (`empty`, QT30: GoalApply::NoteEmpty, no row), and a

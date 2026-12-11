@@ -714,6 +714,7 @@ constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
         case QuestOrderEnd::Dry:
         case QuestOrderEnd::Bags:    // WQ18b: the bags refused the hand-ins; no failure row either
         case QuestOrderEnd::Danger:  // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
+        case QuestOrderEnd::Stall:   // questing-4 QU35: the stall net
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::Replaced:
             return StatusEnd::Outcome::Ordered;
@@ -913,7 +914,7 @@ inline std::optional<QuestOrderEnd> OwnEnd(char const* word, StatusEnd::Outcome 
         return std::nullopt;
     for (QuestOrderEnd const own :
          {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry, QuestOrderEnd::Replaced,
-          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
+          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::Stall})
         if (std::string_view(word) == QuestOrderEndName(own) && OutcomeOf(own) == outcome)
             return own;
     return std::nullopt;
@@ -1149,14 +1150,15 @@ inline std::int64_t StallRowAmount(std::uint32_t minutes, std::uint64_t cell)
 // The QuestOrder row's source: the order's word and its end, "field:done"
 inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
 {
-    static constexpr char const* SOURCES[3][8] = {
+    static constexpr char const* SOURCES[3][9] = {
         {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags",
-         "field:danger"},
+         "field:danger", "field:stall_net"},
         {"hand_in:done", "hand_in:arrived", "hand_in:time", "hand_in:dry", "hand_in:replaced", "hand_in:no_ender",
-         "hand_in:bags", "hand_in:danger"},
-        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger"}};
+         "hand_in:bags", "hand_in:danger", "hand_in:stall_net"},
+        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger",
+         "way:stall_net"}};
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
-    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 7);
+    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 8);
     return SOURCES[w][e];
 }
 }  // namespace QuestFieldExec

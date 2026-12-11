@@ -560,6 +560,7 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         if (yards <= Planner::QuestFieldExec::POINT_YARDS)
             ResetWalk(data);
         run.arrivedAt = Planner::QuestFieldExec::Stamp(now);
+        Planner::NoteProgress(botAI);  // questing-4 QU35: an arrival is progress (the stall net)
         Trace(bot, "place_reached", "order", yards, data.questId,
               {{"open", static_cast<float>(run.open.size())}, {"credits", static_cast<float>(run.wayCredits)}});
         NoteExploreNeeds(bot, run, yards);

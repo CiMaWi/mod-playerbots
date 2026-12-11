@@ -128,7 +128,10 @@ constexpr std::uint64_t SLOW_JOB_US = 1000000;
 std::atomic<uint64> slowJobs{0};
 // Jobs by what asked for them (Planner::AskClass), and the status-end asks whose bot went on with its goal meanwhile
 constexpr std::array<char const*, static_cast<std::size_t>(AskClass::Count)> ASK_ROWS = {
-    "planner ask first", "planner ask situation", "planner ask other", "planner ask status end", "planner ask renewal"};
+    "planner ask first", "planner ask situation", "planner ask other", "planner ask status end", "planner ask stall"};
+// The plan_moment row's word of a job's class (questing-4 QU35)
+constexpr std::array<char const*, static_cast<std::size_t>(AskClass::Count)> ASK_WORDS = {"first", "situation", "other",
+                                                                                          "status_end", "stall"};
 std::array<std::atomic<uint64>, static_cast<std::size_t>(AskClass::Count)> asks{};
 std::atomic<uint64> asksSpare{0};
 
@@ -692,12 +695,13 @@ bool StartRoute(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uin
     GoalApply::RouteNext const next = GoalApply::NextOrderOnMap(goals, open, memory, bot->GetMapId());
     if (next.step == GoalApply::RouteStep::Done)
         return false;
+    bool const moved = GoalApply::MovedFrom(goals.route.left, SpotOf(bot));  // questing-4 QU35, review note 1
     if (NewRpgInternal::StartRouteOrder(botAI, bot, *next.order, word))
     {
         GoalApply::NoteRouteStart(goals, SpotOf(bot), log);
         Planner::BotState const& state = botAI->planner;
         GoalApply::NoteOrderBegun(goals.route, before && SameOrder(*before, *next.order),
-                                  state.snapshotDue || state.pending);
+                                  state.snapshotDue || state.pending, moved);
         return true;
     }
     GoalApply::OrderNotStarted(goals);
@@ -1112,8 +1116,8 @@ bool Preemptible(NewRpgStatus status)
 // ends the running status as interrupted; an option that cannot start ends nothing (counted)
 void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, uint32 now, QuestTests const& tests)
 {
-    bool const situation = std::exchange(goals.situationChanged, false);
-    bool const orderEnded = std::exchange(goals.orderEnded, false);
+    // Questing-4 QU35 (review note 2): the moments since the last plan that decided; a Keep leaves them to the next
+    Goals::Delta const moments = GoalApply::MomentsOf(goals);
     NewRpgStatus const status = botAI->rpgInfo.GetStatus();
     GoalApply::FreshPlan const fresh = GoalApply::OnFreshPlan(goals, Preemptible(status));
     // A test bot's trace (WT63c): what the fresh plan did; verdict -1 = no replan, result -1 = no start tried
@@ -1123,13 +1127,14 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
             LOG_INFO("playerbots",
                      "[Probe] {} switch fresh {} status {} situation {} verdict {} reason {} chosen {}:{} "
                      "result {}",
-                     bot->GetName(), static_cast<int>(fresh), static_cast<int>(status), situation, verdict, reason,
-                     chosen ? static_cast<int>(chosen->kind) : -1, chosen ? chosen->target : 0, result);
+                     bot->GetName(), static_cast<int>(fresh), static_cast<int>(status), moments.situation, verdict,
+                     reason, chosen ? static_cast<int>(chosen->kind) : -1, chosen ? chosen->target : 0, result);
     };
     if (fresh == GoalApply::FreshPlan::Take)
     {
         FirstRefusal first;
         bool const started = ApplyPlan(botAI, bot, goals, now, tests, SWITCH_WORD, &first);
+        GoalApply::SpendMoments(goals);
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
@@ -1146,10 +1151,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     Goals::ReplanInput in;
     in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
     in.fresh = &goals.plan->ranked;
-    in.delta.situation = situation;
-    in.delta.orderEnd = orderEnded;
-    in.nowMs = now;
-    in.lastPlanMs = goals.lastPlanMs;
+    in.delta = moments;
     Snapshot traits;
     traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     in.weights = Goals::FromTraits(traits);
@@ -1171,6 +1173,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, workLeft);
     }
     Goals::Replan const replan = Goals::ReplanDecision(in);
+    GoalApply::SpendMoments(goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
         GoalApply::NoteReplan(goals, replan, false);
@@ -1217,11 +1220,13 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     bool const wasReplaced = GoalApply::OrderReplaced(goals);
     std::shared_ptr<Goals::GoalPlan const> const lastPlan = goals.plan;
     // Questing-4 QU34: the breaking moments since the last plan taken. A plan taken answers the bot's state version, so
-    // the first one after a node seen empty or a death was asked after it (NodeSeenEmpty and PlannerHook move the
-    // version on). The stall net's is QU35's
+    // the first one after a node seen empty, a death or a stall was asked after it (NodeSeenEmpty, PlannerHook and the
+    // stall net move the version on). A stall is a moment of the plan's switch too (QU35)
     GoalApply::OrderAtPlan at;
     at.emptied = std::exchange(botAI->planner.emptied, false);
     at.died = std::exchange(botAI->planner.died, false);
+    at.stalled = std::exchange(botAI->planner.stalled, false);
+    goals.stall = goals.stall || at.stalled;
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
     // A plan with no option starts no goal, so no start writes its row: written here, so every plan taken that ranked
@@ -1756,6 +1761,14 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     state.jobClass = AskClassOf(!state.lastSnapshotMs, state.dueWhy);
     asks[static_cast<std::size_t>(state.jobClass)].fetch_add(1, std::memory_order_relaxed);
     CountRow(ASK_ROWS[static_cast<std::size_t>(state.jobClass)]);
+    // Questing-4 QU35: one row a job, its moment and the seconds since the bot's previous job, so the nights count
+    // plans by moment
+    if (WorldLog::Active())
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::PlanMoment, ASK_WORDS[static_cast<std::size_t>(state.jobClass)],
+            Goals::KindWord(goals.slot.Query().kind),
+            state.lastSnapshotMs ? static_cast<float>(getMSTimeDiff(state.lastSnapshotMs, now)) / IN_MILLISECONDS
+                                 : 0.0f);
     // A count noted while this job was only due (OnIdle) is this job's; one noted for a job that was out is not
     state.spareNoted = state.spareNoted && !state.pending;
     state.lastSnapshotMs = std::max<uint32>(now, 1);
@@ -2324,9 +2337,12 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
 {
     Planner::BotState& state = botAI->planner;
     Player* const bot = botAI->GetBot();
-    if (!state.goals || !bot || !GoalApply::FailsOrder(outcome))
+    if (!state.goals || !bot)
         return;
     GoalApply::BotGoals& goals = *state.goals;
+    GoalApply::NoteOrderLeft(goals, order, outcome, SpotOf(bot));  // a take-over: where the bot left its order
+    if (!GoalApply::FailsOrder(outcome))
+        return;
     bool const route = GoalApply::IsRouteOrder(goals, order);
     uint64 const log = LogNow(bot);
     uint32 const now = getMSTime();
@@ -2404,6 +2420,8 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
     state.emptied = true;
     return true;
 }
+
+void NoteProgress(PlayerbotAI* botAI) { RestartStall(botAI->planner.stallNet); }
 
 void SituationChanged(PlayerbotAI* botAI)
 {
@@ -2627,6 +2645,37 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
     return true;
 }
 
+namespace
+{
+// Questing-4 QU35 (3.6 rule 3): the stall net's tick (StallNet.h). Watched: a planner goal of a kind without a hard end
+// of its own while its run and the status that carries it out run and the bot lives. A full window without progress
+// asks once (ASK_STALL, a breaking moment: OrderAtPlan) and ends the status as the order's own ends do, stall_net: a
+// route order's end remembers its node (GoalApply::FailOfEnd), any other run ends timed out and EndRun judges it. The
+// bot's progress is read at a window's start and end only
+void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint32 now)
+{
+    GoalApply::BotGoals const& goals = *state.goals;
+    GoalApply::Active const& goal = goals.slot.Query();
+    bool const watched = goal.source == GoalApply::Source::Planner && goals.run.running && bot->IsAlive() &&
+                         GoalApply::StallWatched(goal.kind, static_cast<uint32>(botAI->rpgInfo.GetStatus()));
+    StallStep const step = StepStall(state.stallNet, watched, bot->IsInCombat(), now);
+    if (step == StallStep::None)
+        return;
+    ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};
+    if (step == StallStep::Begin)
+    {
+        state.stallNet.mark = mark;
+        return;
+    }
+    if (!JudgeStall(state.stallNet, mark, goals.run.xpCounts, goals.run.gainCounts, now))
+        return;
+    ++state.stateVersion;  // a job out from before the stall would answer for the order it ends
+    state.AskPlan(ASK_STALL);
+    state.stalled = true;
+    RpgStatus::End(botAI, StatusEnd::Outcome::TimedOut, {.word = QuestOrderEndName(QuestOrderEnd::Stall)});
+}
+}  // namespace
+
 void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> const& workable)
 {
     RowTimer const timer("planner hook");
@@ -2659,8 +2708,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
             state.goals->situationChanged = true;
     }
 
-    WorldTravelConfig const& config = sPlayerbotAIConfig.WorldTravel;
     uint32 const now = getMSTime();
+    if (state.goals)
+        StepStallNet(botAI, bot, state, now);
 
     if (state.pending)
     {
@@ -2692,8 +2742,9 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
         else if (getMSTimeDiff(state.lastSnapshotMs, now) > RESULT_KEEP_MS &&
                  !Pool().Outstanding(bot->GetGUID().GetRawValue()))
         {
-            state.pending = false;  // the bot keeps today's pick and asks again when due
+            state.pending = false;  // the bot keeps today's pick and asks again (questing-4 QU35: no clock would)
             state.spareNoted = false;
+            state.AskPlan(ASK_OTHER);
             if (goals)
             {
                 goals->jobOut = false;
@@ -2713,8 +2764,7 @@ void PlannerHook(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> co
 
     uint32 const sinceSnapshot = getMSTimeDiff(state.lastSnapshotMs, now);
     bool const first = !state.lastSnapshotMs;
-    bool const due =
-        first || state.snapshotDue || sinceSnapshot >= config.PlannerSnapshotMinutes * MINUTE * IN_MILLISECONDS;
+    bool const due = first || state.snapshotDue;  // questing-4 QU35: asked for at moments only (AskPlan), no clock
     if (GoalsDataReady())
     {
         if (!due || (!first && sinceSnapshot < GoalApply::MIN_SNAPSHOT_MS))
@@ -2830,6 +2880,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     FirstRefusal first;
     if (decision.action == GoalApply::IdleAction::Apply)
     {
+        GoalApply::SpendMoments(goals);  // questing-4 QU35: the idle step's full choice decides
         if (ApplyPlan(botAI, bot, goals, now, tests, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
@@ -3050,9 +3101,9 @@ std::vector<std::string> PlannerStatus()
     auto const asked = [](AskClass c) { return asks[static_cast<std::size_t>(c)].load(std::memory_order_relaxed); };
     lines.push_back(
         Acore::StringFormat("PLANNER asks: jobs asked for by first {}, situation {}, status end {} ({} while the "
-                            "goal went on), other {}, renewal {}; {} jobs over 1 s",
+                            "goal went on), other {}, stall {}; {} jobs over 1 s",
                             asked(AskClass::First), asked(AskClass::Situation), asked(AskClass::StatusEnd),
-                            asksSpare.load(std::memory_order_relaxed), asked(AskClass::Other), asked(AskClass::Renewal),
+                            asksSpare.load(std::memory_order_relaxed), asked(AskClass::Other), asked(AskClass::Stall),
                             slowJobs.load(std::memory_order_relaxed)));
     std::size_t plannerBots = 0;
     {

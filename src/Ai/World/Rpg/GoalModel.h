@@ -127,7 +127,6 @@ constexpr char const* PURPOSE_REASON = "purpose";
 constexpr float HEARTH_USES = 1.0f;
 constexpr float BIND_MINUTES = 0.5f;
 
-constexpr std::uint32_t REPLAN_INTERVAL_MS = 3 * 60 * 1000;
 constexpr float REPLAN_MARGIN = 0.25f;  // a new goal must beat the current one by this share
 constexpr float PATIENCE_MARGIN_SPAN = 0.6f;
 constexpr float DRIVE_MARGIN_SPAN = 0.3f;
@@ -2032,7 +2031,9 @@ struct Delta
     bool bagsFullNearVendor{false};
     bool group{false};  // a group doing the same quest
     std::optional<PassingGiver> giver;
-    bool orderEnd{false};  // questing-4 QU34: the order a switch waited for ended
+    bool orderEnd{false};    // questing-4 QU34: the order a switch waited for ended
+    bool checkpoint{false};  // questing-4 QU35: a checkpoint of the activity (a route order done)
+    bool stall{false};       // questing-4 QU35: the stall net asked
 };
 
 struct ReplanInput
@@ -2040,8 +2041,6 @@ struct ReplanInput
     CurrentGoal current;
     Ranked const* fresh{nullptr};
     Delta delta;
-    std::uint32_t nowMs{0};
-    std::uint32_t lastPlanMs{0};
     Weights weights;
     // Questing-4 QU34: a route order is under way, which runs to its own end, and whether its quests have so little
     // work left that a due option waits for that end too
@@ -2119,10 +2118,12 @@ inline Replan DecideReplan(ReplanInput const& in)
         trigger = "opportunity_group";
     else if (in.delta.situation)
         trigger = "situation";
+    else if (in.delta.stall)
+        trigger = "stall";
     else if (in.delta.orderEnd)
         trigger = "order_end";
-    else if (in.nowMs - in.lastPlanMs >= REPLAN_INTERVAL_MS)
-        trigger = "interval";
+    else if (in.delta.checkpoint)
+        trigger = "checkpoint";
     if (!trigger)
     {
         replan.reason = "no_trigger";
@@ -2164,8 +2165,9 @@ inline Replan DecideReplan(ReplanInput const& in)
     }
 
     // Questing-4 QU34: an order under way ends by itself; only a forced option or a due one breaks it, and a due one
-    // waits for the end of an order whose quests have little work left. Its end is a moment of its own (order_end)
-    bool const orderRuns = in.orderRuns && !in.delta.orderEnd;
+    // waits for the end of an order whose quests have little work left. Its end is a moment of its own (order_end), and
+    // so are a checkpoint and the stall net (QU35): the order that ran has ended
+    bool const orderRuns = in.orderRuns && !in.delta.orderEnd && !in.delta.checkpoint && !in.delta.stall;
 
     // A due errand replaces any goal but itself (it is the only due option, so a due current is it)
     if (best != none && options[best].due)

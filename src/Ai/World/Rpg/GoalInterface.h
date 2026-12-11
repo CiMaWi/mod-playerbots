@@ -28,6 +28,7 @@
 #include "QuestLogRules.h"
 #include "QuestOrderTypes.h"
 #include "SkillPathTypes.h"
+#include "StallNet.h"
 #include "StatusEndRules.h"
 
 // WT16: the goals interface (3.12) and the rules for applying the planner's answers. Player-free, so the offline
@@ -446,6 +447,14 @@ inline bool FallbackStatus(std::uint32_t status)
     return false;
 }
 
+// Where a bot stands: its map and the ground's x and y
+struct BotSpot
+{
+    std::uint32_t mapId{0};
+    float x{0.0f};
+    float y{0.0f};
+};
+
 // A route goal's own progress (questing WQ18a), kept across plans: the order its executor runs
 // and how far the held route (the newest plan's) is walked. A new goal starts it anew (StartActive)
 struct RouteGoal
@@ -467,6 +476,9 @@ struct RouteGoal
     std::size_t heldAt{0};
     bool provisional{false};  // P2: it began while a plan was asked, which keeps or replaces it (NoteOrderBegun)
     bool switchWaits{false};  // a switch waits for the running order's end (NoteReplan)
+    // Questing-4 QU35 (review note 1): where the bot was taken from the running order (NoteOrderLeft); the order given
+    // again elsewhere (MovedFrom) is the asked plan's again (NoteOrderBegun)
+    std::optional<BotSpot> left;
 };
 
 enum class RouteStep : std::uint8_t
@@ -587,14 +599,6 @@ constexpr float IN_PLACE_YD = 10.0f;
 constexpr std::uint8_t IN_PLACE_ENDS = 3;
 constexpr char const* IN_PLACE_WORD = "in_place";  // the GoalStalled row's note: abandoned/in_place
 
-// Where a bot stands: its map and the ground's x and y
-struct BotSpot
-{
-    std::uint32_t mapId{0};
-    float x{0.0f};
-    float y{0.0f};
-};
-
 // The ends in place counted so far, and the spot and log at the start of the first of them (NoteRouteStart)
 struct InPlaceEnds
 {
@@ -643,6 +647,26 @@ inline bool XpIsProgress(Goals::GoalKind kind)
 inline bool GainIsProgress(Goals::GoalKind kind)
 {
     return kind == Goals::GoalKind::Gather || kind == Goals::GoalKind::Money;
+}
+
+// Questing-4 QU35: the stall net watches the kinds without a hard end of their own while the status that carries the
+// goal out runs (`status`: StatusEnd::STATUS_*); an interlude, a trip, a fallback or flight is none of them
+inline bool StallWatched(Goals::GoalKind kind, std::uint32_t status)
+{
+    switch (kind)
+    {
+        case Goals::GoalKind::Quest:
+            return status == StatusEnd::STATUS_DO_QUEST;
+        case Goals::GoalKind::Grind:
+            return status == StatusEnd::STATUS_GO_GRIND || status == StatusEnd::STATUS_WANDER_RANDOM;
+        case Goals::GoalKind::Money:
+            return status == StatusEnd::STATUS_GO_GRIND || status == StatusEnd::STATUS_WANDER_RANDOM ||
+                   status == StatusEnd::STATUS_DO_GATHER;
+        case Goals::GoalKind::Gather:
+            return status == StatusEnd::STATUS_DO_GATHER;
+        default:
+            return false;
+    }
 }
 
 // The goal in the slot (no interlude) while its executor runs: its key, the log signature and the experience (level
@@ -706,7 +730,6 @@ struct BotGoals
     Slot slot;
     std::shared_ptr<Goals::GoalPlan const> plan;  // the newest plan taken
     std::uint32_t planMs{0};                      // its snapshot's time; 0 = none
-    std::uint32_t lastPlanMs{0};                  // the plan before it
     bool planUsed{false};                         // a plan starts at most one new goal
     RouteGoal route;                              // the current route goal's progress, across plans
     InPlaceEnds inPlace;                          // route orders ended in place, across goals (EndInPlace)
@@ -724,8 +747,10 @@ struct BotGoals
     Fallback lastFallback{Fallback::None};
     std::uint32_t lastFallbackMs{0};
     std::uint32_t planVersion{0};  // the bot's state version its plan answers (Planner::BotState::stateVersion)
-    bool situationChanged{false};  // level, zone, life or group changed since the last plan
-    bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since the last plan
+    bool situationChanged{false};  // level, zone, life or group changed since the last plan decided (MomentsOf)
+    bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
+    bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
+    bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
     QuestLog::Round pickups;       // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};            // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -868,7 +893,6 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
 {
     goals.lastRejected = false;
     goals.lastFailed = false;
-    goals.lastPlanMs = goals.planMs;
     goals.plan = std::move(plan);
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     goals.planMs = planMs;
@@ -876,11 +900,25 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
 }
 
 // Questing-4 QU34 (P2): an order that begins while a plan is asked and not yet taken belongs to that plan, which keeps
-// it as its first stop or replaces it (RefreshRoute); one given again after an interlude stays as it was
-inline void NoteOrderBegun(RouteGoal& goal, bool again, bool planAsked)
+// it as its first stop or replaces it (RefreshRoute); one given again after an interlude stays as it was, unless the
+// bot comes back to it from elsewhere (QU35 review note 1, `moved`: a town errand, a bind trip; a rest beside the way
+// keeps it)
+inline void NoteOrderBegun(RouteGoal& goal, bool again, bool planAsked, bool moved = false)
 {
-    if (!again)
+    if (!again || moved)
         goal.provisional = planAsked;
+    goal.left.reset();
+}
+
+// Questing-4 QU35: the bot stands elsewhere than where it left its order (NoteOrderLeft): another map, or farther than
+// IN_PLACE_YD
+inline bool MovedFrom(std::optional<BotSpot> const& left, BotSpot const& at)
+{
+    if (!left)
+        return false;
+    float const dx = at.x - left->x;
+    float const dy = at.y - left->y;
+    return at.mapId != left->mapId || dx * dx + dy * dy > IN_PLACE_YD * IN_PLACE_YD;
 }
 
 // Questing-4 QU34: a route order is under way and runs to its own end (not replaced, no far goal's)
@@ -925,6 +963,27 @@ inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool starte
     if (started && replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen &&
         (replan.chosen->forced || replan.chosen->due))
         BreakOrder(goals.route);
+}
+
+// Questing-4 QU35 (review note 2): the moments a fresh plan is put up against (Goals::Delta). They are spent only where
+// a plan decides (a Take, a Replan, the idle step's full choice): a Keep leaves them for the next plan, since no clock
+// ranks the goal again
+inline Goals::Delta MomentsOf(BotGoals const& goals)
+{
+    Goals::Delta moments;
+    moments.situation = goals.situationChanged;
+    moments.orderEnd = goals.orderEnded;
+    moments.checkpoint = goals.checkpoint;
+    moments.stall = goals.stall;
+    return moments;
+}
+
+inline void SpendMoments(BotGoals& goals)
+{
+    goals.situationChanged = false;
+    goals.orderEnded = false;
+    goals.checkpoint = false;
+    goals.stall = false;
 }
 
 // NeedShort (upkeep §3.14): a taken plan's shortfall opens a window when there was none and closes it when it is back
@@ -1065,6 +1124,8 @@ constexpr OrderFail FailOfEnd(QuestOrderEnd end, bool reached)
         return OrderFail::Dry;
     if (end == QuestOrderEnd::Danger)
         return OrderFail::Danger;
+    if (end == QuestOrderEnd::Stall)  // questing-4 QU35: the stall net
+        return reached ? OrderFail::Dry : OrderFail::Unreached;
     return end == QuestOrderEnd::Time && !reached ? OrderFail::Unreached : OrderFail::None;
 }
 
@@ -1180,6 +1241,7 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
     if (!IsRouteOrder(goals, ended))
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
+    goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;  // questing-4 QU35: the activity's checkpoint
     return EndOrder(goals, end, log, nowMs, blockMs, reached);
 }
 
@@ -1192,6 +1254,14 @@ inline bool FailRouteOrder(BotGoals& goals, QuestOrder const& ended, StatusEnd::
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
     return FailOrder(goals, outcome, note, log, nowMs, blockMs);
+}
+
+// Questing-4 QU35 (review note 1): the route's running order ended by a take-over (an interlude, a switch, a hold: no
+// failure, FailsOrder) where the bot stood then; it is given again (NextOrder), and NoteOrderBegun asks from where
+inline void NoteOrderLeft(BotGoals& goals, QuestOrder const& ended, StatusEnd::Outcome outcome, BotSpot const& at)
+{
+    if (!FailsOrder(outcome) && IsRouteOrder(goals, ended))
+        goals.route.left = at;
 }
 
 // A route order started where the bot stands (StartRoute), at this log: the first of a count sets where it began
@@ -1630,8 +1700,8 @@ inline void EndRun(BotGoals& goals, std::uint64_t log, std::uint64_t xp, std::ui
     }
     if (IsRouteKey(goals.run.key))
         return;
-    if (!danger && (outside || (goals.run.xpCounts && xp > goals.run.startXp) ||
-                    (goals.run.gainCounts && gain > goals.run.startGain)))
+    ProgressMark const start{goals.run.startLog, goals.run.startXp, goals.run.startGain};
+    if (!danger && (outside || MarkProgressed(start, {log, xp, gain}, goals.run.xpCounts, goals.run.gainCounts)))
         return;
     if (BlockKey(goals, goals.run.key, log, nowMs, blockMs))
         goals.stallRow = StallRow{goals.run.kind, goals.run.judged, goals.run.lastOutcome, goals.run.lastNote};

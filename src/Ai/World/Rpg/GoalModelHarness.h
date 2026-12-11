@@ -25,6 +25,7 @@
 #include "InterludeInputs.h"
 #include "NeedGoalBridge.h"
 #include "QuestTakeFixture.h"
+#include "StallNet.h"
 #include "UpkeepRules.h"
 
 // The goal model's scenarios (travel plan WT14): synthetic bots and places, one check per decision. Proof is
@@ -608,8 +609,6 @@ inline void MidTrip(std::vector<Check>& checks)
 {
     ReplanInput in;
     in.current = {GoalKind::Quest, 30, 100.0f, false, true};
-    in.lastPlanMs = 1000;
-    in.nowMs = 2000;
 
     Ranked const same = Fresh({Made(GoalKind::Quest, 30, 100.0f)});
     in.fresh = &same;
@@ -653,12 +652,22 @@ inline void MidTrip(std::vector<Check>& checks)
     Add(checks, "replan: no trigger, no re-planning",
         quiet.verdict == ReplanVerdict::Stay && quiet.reason == "no_trigger", quiet.reason);
 
-    in.nowMs = in.lastPlanMs + REPLAN_INTERVAL_MS;
+    // Questing-4 QU35: no clock ranks a goal again, however long it ran (no input says its age); a moment does
     in.fresh = &better;
     in.current.travelling = false;
-    Replan const interval = ReplanDecision(in);
-    Add(checks, "replan: every few minutes the bot re-plans",
-        interval.verdict == ReplanVerdict::Switch && interval.reason == "interval", interval.reason);
+    Replan const old = ReplanDecision(in);
+    Add(checks, "replan: a goal 20 minutes old without a moment is not ranked again (mutant: a re-rank every 3 min)",
+        old.verdict == ReplanVerdict::Stay && old.reason == "no_trigger", old.reason);
+    in.delta.checkpoint = true;
+    Replan const checkpoint = ReplanDecision(in);
+    in.delta.checkpoint = false;
+    in.delta.stall = true;
+    Replan const stall = ReplanDecision(in);
+    in.delta.stall = false;
+    Add(checks, "replan: a checkpoint or a stall ranks the goal again (mutant: only a crossing or an opportunity)",
+        checkpoint.verdict == ReplanVerdict::Switch && checkpoint.reason == "checkpoint" &&
+            stall.verdict == ReplanVerdict::Switch && stall.reason == "stall",
+        checkpoint.reason + " " + stall.reason);
 
     in.current.ended = true;
     Replan const ended = ReplanDecision(in);
@@ -666,6 +675,65 @@ inline void MidTrip(std::vector<Check>& checks)
         ended.verdict == ReplanVerdict::Switch && ended.reason == "goal_ended" && ended.chosen &&
             ended.chosen->target == 31,
         ended.reason);
+}
+
+// Questing-4 QU35 (3.6 rule 3): the stall net asks at a full window without progress, once, and again only after
+// another; progress or an arrival starts the window anew; it runs only while watched, and a fight delays its ask
+inline void StallNetRules(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t T0 = 1000;
+    ProgressMark const still{7, 100, 50};
+    StallNet net;
+    bool const begins = StepStall(net, true, false, T0) == StallStep::Begin;
+    net.mark = still;
+    bool const early = StepStall(net, true, false, T0 + STALL_MS - 1) == StallStep::None;
+    bool const full = StepStall(net, true, false, T0 + STALL_MS) == StallStep::Judge;
+    bool const asks = JudgeStall(net, still, false, false, T0 + STALL_MS);
+    bool const once = StepStall(net, true, false, T0 + STALL_MS + 1) == StallStep::None &&
+                      StepStall(net, true, false, T0 + 2 * STALL_MS - 1) == StallStep::None;
+    bool const again = StepStall(net, true, false, T0 + 2 * STALL_MS) == StallStep::Judge &&
+                       JudgeStall(net, still, false, false, T0 + 2 * STALL_MS);
+    Add(checks,
+        "stall net: a run without progress asks at a full window, once, and again only after another window (mutant: "
+        "it asks at every tick past the window)",
+        begins && early && full && asks && once && again, "");
+
+    auto const asksAt = [&still](ProgressMark const& now, bool xpCounts, bool gainCounts)
+    {
+        StallNet judged;
+        StepStall(judged, true, false, T0);
+        judged.mark = still;
+        return StepStall(judged, true, false, T0 + STALL_MS) == StallStep::Judge &&
+               JudgeStall(judged, now, xpCounts, gainCounts, T0 + STALL_MS);
+    };
+    bool const progress = !asksAt({8, 100, 50}, false, false) && !asksAt({7, 101, 50}, true, false) &&
+                          asksAt({7, 101, 50}, false, false) && !asksAt({7, 100, 51}, false, true) &&
+                          asksAt({7, 100, 51}, true, false);
+    Add(checks,
+        "stall net: a changed log or level is progress for every kind, more XP only for a kind judged by it, a gain "
+        "only for one judged by it (mutant: XP lifts a quest goal's stall)",
+        progress, "");
+
+    StallNet arrived;
+    StepStall(arrived, true, false, T0);
+    RestartStall(arrived);  // an order's arrival, half a window in
+    bool const anew = StepStall(arrived, true, false, T0 + STALL_MS / 2) == StallStep::Begin &&
+                      StepStall(arrived, true, false, T0 + STALL_MS) == StallStep::None &&
+                      StepStall(arrived, true, false, T0 + STALL_MS / 2 + STALL_MS) == StallStep::Judge;
+    StallNet held;
+    StepStall(held, true, false, T0);
+    bool const off = StepStall(held, false, false, T0 + STALL_MS) == StallStep::None &&  // an interlude, a trip
+                     StepStall(held, true, false, T0 + STALL_MS + 5) == StallStep::Begin &&
+                     StepStall(held, true, false, T0 + 2 * STALL_MS) == StallStep::None;
+    StallNet fight;
+    StepStall(fight, true, false, T0);
+    bool const delayed = StepStall(fight, true, true, T0 + STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, true, T0 + 3 * STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, false, T0 + 3 * STALL_MS) == StallStep::Judge;
+    Add(checks,
+        "stall net: an arrival starts the window anew; a run not watched (an interlude, a trip, death) runs none and "
+        "starts it anew on resuming; a fight delays the ask (mutant: the window counts through an interlude)",
+        anew && off && delayed, "");
 }
 
 inline void NoFlapping(std::vector<Check>& checks)
@@ -736,8 +804,6 @@ inline void OrderToItsEnd(std::vector<Check>& checks)
     ReplanInput in;
     in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
     in.delta.situation = true;
-    in.lastPlanMs = 1000;
-    in.nowMs = 2000;
     in.orderRuns = true;
     Option route = Made(GoalKind::Quest, 0, 100.0f);
     route.targetType = TargetType::Route;
@@ -1609,8 +1675,8 @@ inline void OutsideGoal(std::vector<Check>& checks)
     std::string last;
     for (std::uint32_t round = 0; round < 10; ++round)
     {
-        in.lastPlanMs = round * REPLAN_INTERVAL_MS;
-        in.nowMs = in.lastPlanMs + REPLAN_INTERVAL_MS;
+        in.delta.checkpoint = round % 2 == 0;  // questing-4 QU35: a moment at every round, no clock
+        in.delta.stall = round % 2 == 1;
         Replan const replan = ReplanDecision(in);
         if (replan.verdict == ReplanVerdict::Switch && replan.chosen)
         {
@@ -1619,10 +1685,11 @@ inline void OutsideGoal(std::vector<Check>& checks)
         }
         last = replan.reason;
     }
-    Add(checks, "outside goal: an LLM goal stays at every interval until it ends", !switches && last == "outside_goal",
-        std::to_string(switches) + " switches in 10 intervals, last " + last);
+    Add(checks, "outside goal: an LLM goal stays at every moment until it ends (mutant: a moment ranks it)",
+        !switches && last == "outside_goal", std::to_string(switches) + " switches in 10 moments, last " + last);
 
     in.current = {GoalKind::TravelElsewhere, OUTSIDE_TARGET, 0.0f, false, true};
+    in.delta = {};
     in.delta.situation = true;
     Ranked hurt = Fresh({outside, Made(GoalKind::Rest, 0, 500.0f, 0.5f), Made(GoalKind::Grind, 41, 120.0f)});
     hurt.referenceRate = 120.0f;
@@ -2975,6 +3042,7 @@ inline std::vector<Check> SyntheticChecks()
     Errands(checks);
     Careful(checks);
     MidTrip(checks);
+    StallNetRules(checks);
     NoFlapping(checks);
     OrderToItsEnd(checks);
     RestAndHearth(checks);

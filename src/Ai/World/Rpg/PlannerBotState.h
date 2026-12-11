@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Define.h"
+#include "StallNet.h"
 
 namespace Planner::GoalApply
 {
@@ -34,16 +35,18 @@ enum Ask : uint8
     ASK_SITUATION = 1 << 0,   // level, zone, life or group changed, or a place the plan rests on (SituationChanged)
     ASK_STATUS_END = 1 << 1,  // a status ended and left the bot idle
     ASK_OTHER = 1 << 2,       // a due stop the snapshot left out, a test's order, the bridge's resume, a quest ready
+    ASK_STALL = 1 << 3,       // questing-4 QU35: the stall net (StallNet.h), no progress for STALL_MINUTES
 };
 
-// A job's class, one a job: the bot's first, else the strongest reason it was asked for, else the regular renewal
+// A job's class, one a job: the bot's first, else the strongest reason it was asked for (questing-4 QU35: every job is
+// asked for at a moment; no clock asks one)
 enum class AskClass : uint8
 {
     First,
     Situation,
     Other,
     StatusEnd,  // nothing but a status's end asked for it
-    Renewal,    // Planner.SnapshotMinutes since the last one
+    Stall,      // questing-4 QU35: the stall net asked for it (ASK_STALL)
     Count
 };
 
@@ -53,9 +56,11 @@ inline AskClass AskClassOf(bool first, uint8 why)
         return AskClass::First;
     if (why & ASK_SITUATION)
         return AskClass::Situation;
+    if (why & ASK_STALL)
+        return AskClass::Stall;
     if (why & ASK_OTHER)
         return AskClass::Other;
-    return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Renewal;
+    return why & ASK_STATUS_END ? AskClass::StatusEnd : AskClass::Other;
 }
 
 struct BotState
@@ -86,6 +91,8 @@ struct BotState
     // as seen empty (questing-3 QT30, NodeSeenEmpty), the bot died (PlannerHook)
     bool emptied{false};
     bool died{false};
+    bool stalled{false};  // questing-4 QU35: the stall net asked (StepStallNet), a breaking moment too
+    StallNet stallNet;    // its window
     std::shared_ptr<Planner::GoalApply::BotGoals> goals;  // the goal and plan of a planner bot (WT16)
     // Questing-2 QS25b: what a kill or use of each kind is worth to the bot's open needs, built from them on its thread
     // (NewRpgInternal::KeepKillValues); null: none built yet

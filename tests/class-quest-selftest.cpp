@@ -1179,13 +1179,13 @@ G::Situation OnRoute(G::Situation situation, G::RoutePlan const& route)
     return situation;
 }
 
-G::ReplanInput Interval(G::CurrentGoal const& current, G::GoalPlan const& plan)
+// A plan put up against the goal at a moment (questing-4 QU35: an order's checkpoint; no clock ranks a goal again)
+G::ReplanInput AtMoment(G::CurrentGoal const& current, G::GoalPlan const& plan)
 {
     G::ReplanInput in;
     in.current = current;
     in.fresh = &plan.ranked;
-    in.nowMs = G::REPLAN_INTERVAL_MS + 10;
-    in.lastPlanMs = 1;
+    in.delta.checkpoint = true;
     return in;
 }
 
@@ -1229,14 +1229,14 @@ void Wiring()
     G::GoalPlan const mid =
         G::PlanGoals(Planner::TakeFixture::Answered(running, farContext), farContext, OnRoute(GovernedAt(), plain));
     G::CurrentGoal current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
-    G::Replan const stays = G::ReplanDecision(Interval(current, mid));
-    G::Replan const bare = G::DecideReplan(Interval(current, mid));
+    G::Replan const stays = G::ReplanDecision(AtMoment(current, mid));
+    G::Replan const bare = G::DecideReplan(AtMoment(current, mid));
     std::printf("info: mid-route: %s; with the bonus-less stay test: %s; without it: %s\n", Ranked(mid).c_str(),
                 Verdict(stays).c_str(), Verdict(bare).c_str());
     Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay,
           "wiring: a bot mid-route finishes its route first (" + Verdict(stays) + ")");
     current.ended = true;
-    G::Replan const after = G::ReplanDecision(Interval(current, mid));
+    G::Replan const after = G::ReplanDecision(AtMoment(current, mid));
     Check(after.verdict == G::ReplanVerdict::Switch && after.chosen && after.chosen->reason == REASON_WORD,
           "wiring: when the route ends the next decision takes the class trip (" + Verdict(after) + ")");
 
@@ -1417,9 +1417,9 @@ void Decisions(std::uint32_t seed)
             G::Situation plainSituation = situation;
             plainSituation.governed = false;
             G::GoalPlan const without = G::PlanGoals(answered, context, plainSituation);
-            G::ReplanInput in = Interval(current, plan);
+            G::ReplanInput in = AtMoment(current, plan);
             if (rng() % 3 == 0)
-                in.lastPlanMs = in.nowMs - 1000;  // no interval trigger
+                in.delta.checkpoint = false;  // no moment
             in.delta.situation = rng() % 4 == 0;
             G::Replan const with = G::ReplanDecision(in);
             G::ReplanInput plainIn = in;
