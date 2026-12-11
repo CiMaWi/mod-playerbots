@@ -16,6 +16,7 @@
 #include "BankMailState.h"
 #include "BankRulesInput.h"
 #include "BankVisit.h"
+#include "BotTravel.h"
 #include "CellImpl.h"
 #include "CraftVisit.h"
 #include "Creature.h"
@@ -584,7 +585,7 @@ bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes con
                             bot->GetPositionZ()))
     {
         Planner::Service const& vendor = indexes.services[found.index];
-        if (vendor.entry != order.vendor)
+        if (vendor.entry != order.vendor || SpawnRefused(botAI, vendor))  // NQ20: another spawn of the entry
             continue;
         NewRpgInfo::ErrandStop stop;
         stop.pos = WorldPosition(vendor.mapId, vendor.x, vendor.y, vendor.z);
@@ -610,14 +611,24 @@ uint32 NewRpgInternal::SellableSlots(PlayerbotAI* botAI)
     return slots;
 }
 
-uint32 NewRpgInternal::BagVendorOf(Player* bot, Planner::PlannerIndexes const& indexes, uint32 item)
+bool NewRpgInternal::SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn)
 {
+    return !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
+                                           WorldTravel::SightPoint{spawn.mapId, spawn.x, spawn.y, spawn.z}, getMSTime())
+                .empty();
+}
+
+uint32 NewRpgInternal::BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item)
+{
+    Player* bot = botAI->GetBot();
     for (Planner::Nearby const& found :
          indexes.NearestAll(Planner::ServiceKind::BagVendor, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                             bot->GetPositionZ()))
     {
         Planner::Service const& vendor = indexes.services[found.index];
-        if (bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(vendor.factionTemplate), bot) <= REP_UNFRIENDLY)
+        if (bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(vendor.factionTemplate), bot) <=
+                REP_UNFRIENDLY ||
+            SpawnRefused(botAI, vendor))
             continue;
         VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(vendor.entry);
         if (items && std::any_of(items->m_items.begin(), items->m_items.end(),

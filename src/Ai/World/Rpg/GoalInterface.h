@@ -163,6 +163,7 @@ public:
             _shiftedMs = 0;
         }
         _current = std::move(goal);
+        _endNoted = false;
         ++_changes;
         return true;
     }
@@ -190,6 +191,7 @@ public:
         _current = {};
         _previous.reset();
         _shiftedMs = 0;
+        _endNoted = false;
         ++_changes;
         return true;
     }
@@ -202,6 +204,7 @@ public:
         if (_current.Is() || _previous)
             ++_changes;
         _bounded = false;
+        _endNoted = false;
         if (_previous)  // set only while an interlude holds the slot
         {
             _current = std::move(*_previous);
@@ -218,6 +221,10 @@ public:
         _shiftedMs = 0;
         return false;
     }
+
+    // NQ20: true once per goal set: the first status end after Set is the one of the status the goal started (the
+    // start ends the old status before it sets the goal); every later one is another status's
+    bool TakeEnd() { return !std::exchange(_endNoted, true); }
 
     // Questing-3 QT5a: the current goal goes on under another target and reason (a far route's goal that arrived is
     // the near route's from then on, ArrivedAsNear); its clock, value and source stay
@@ -244,6 +251,7 @@ private:
     std::uint32_t _interruptedMs{0};  // when the interlude that set _previous began
     std::uint32_t _shiftedMs{0};      // how far the interludes moved the goal's clock so far (at most the bound)
     bool _bounded{false};
+    bool _endNoted{false};  // TakeEnd
     std::uint32_t _changes{0};
 };
 
@@ -1372,11 +1380,13 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
 // bag (bagBought unset), an errand with the repair still due (repairDue, read at that end: a repairer dead or gone, a
 // stand point off the mesh; the due repair ranks first and would start the same trip again at once), an errand to a
 // stop of its own without what it went for (ownStopDone unset, NR14: the due stop ranks first as the repair does).
-// Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count
+// Every failure is also the goal's miss (NoteMissed), a success of that goal ends its count. Only the end of the
+// status the goal started is judged (NQ20, TakeEnd): the walk away from the danger that ended an errand arrives
+// while the errand still holds the slot, and says nothing about it
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
                              bool repairDue = false, std::uint8_t level = 0)
 {
-    if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::Rest)
+    if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::Rest || !goals.slot.TakeEnd())
         return;
     Active const& goal = goals.slot.Query();
     std::uint32_t& failed = goals.failedMs[static_cast<std::size_t>(kind)];

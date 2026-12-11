@@ -25,7 +25,8 @@ struct VendorSeen
     std::uint32_t entry{0};
     float yards{0.0f};
     bool repairs{false};
-    bool safe{false};  // NR3, a sick bot's only: in its safe area (Vendor::safe)
+    bool safe{false};     // NR3, a sick bot's only: in its safe area (Vendor::safe)
+    bool refused{false};  // NQ20: the record of failed attempts refuses its place
 };
 
 // A bag on a bag vendor's list that trades with the bot
@@ -45,6 +46,8 @@ inline void FillErrandInputs(Situation& situation, std::vector<VendorSeen> const
 {
     for (VendorSeen const& vendor : vendors)
     {
+        if (vendor.refused)
+            continue;
         float const minutes = WorldTravel::WalkMinutes(vendor.yards, runSpeed);
         if (situation.bags.vendor.walkMinutes < 0.0f)
             situation.bags.vendor = {vendor.entry, minutes, vendor.repairs, vendor.safe};

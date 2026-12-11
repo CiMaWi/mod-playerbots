@@ -906,7 +906,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
                     order.item = goal.target;
-                    order.vendor = indexes ? NewRpgInternal::BagVendorOf(bot, *indexes, goal.target) : 0;
+                    order.vendor = indexes ? NewRpgInternal::BagVendorOf(botAI, *indexes, goal.target) : 0;
                 }
             }
             return NewRpgInternal::StartErrand(botAI, order);
@@ -1403,6 +1403,8 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
 {
     auto const usable = [&](Service const& service)
     { return Trades(bot, service) && (!sick || SafeWalk(bot, indexes, *sick, service)); };
+    // NQ20: a refused place would be dropped by the trip at once; the next one is priced by its own distance
+    auto const refused = [botAI](Service const& service) { return NewRpgInternal::SpawnRefused(botAI, service); };
     float const runSpeed = bot->GetSpeed(MOVE_RUN);
     float const reach = WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed;
     uint32 const mapId = bot->GetMapId();
@@ -1412,23 +1414,23 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     std::vector<Goals::VendorSeen> vendors;
     for (Nearby const& found : indexes.Nearest(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, reach))
         if (Service const& vendor = indexes.services[found.index]; usable(vendor))
-            vendors.push_back(
-                {vendor.entry, found.distance, (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0, sick != nullptr});
+            vendors.push_back({vendor.entry, found.distance, (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0,
+                               sick != nullptr, refused(vendor)});
     for (Nearby const& found : indexes.Nearest(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, reach))
         if (Service const& repairer = indexes.services[found.index]; usable(repairer))
         {
-            Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr};
+            Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr, refused(repairer)};
             vendors.insert(std::upper_bound(vendors.begin(), vendors.end(), seen,
                                             [](Goals::VendorSeen const& a, Goals::VendorSeen const& b)
                                             { return a.yards < b.yards; }),
                            seen);
-            break;
         }
     std::vector<Goals::BagSeen> bags;
     for (Nearby const& found : indexes.Nearest(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, reach))
     {
         Service const& vendor = indexes.services[found.index];
-        VendorItemData const* items = Trades(bot, vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
+        VendorItemData const* items =
+            Trades(bot, vendor) && !refused(vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
         if (!items)
             continue;
         // Each size's cheapest bag: the largest alone hid the smaller bags a bot can afford (WT63c run 2)

@@ -672,7 +672,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
             { return Planner::SafeWalkTo(bot, *indexes, here, place.MapId, place.X, place.Y, place.Z); });
     }
     // NR9: no stop at a place the record of failed attempts refuses (a trip's third death there, a route none): the
-    // next stop that serves is planned instead (the ordered stop below is not filtered)
+    // next stop that serves is planned instead (the ordered stop below skips refused spawns itself, NQ20)
     std::vector<WorldTravel::Refusal> placeRefused;
     FailedAttempts::Record const& failures = botAI->GetTravel().Failures();
     if (failures.count)

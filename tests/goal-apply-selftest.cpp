@@ -3091,6 +3091,7 @@ int main()
               "after the failed errand the interrupted goal resumes with its run and does not stall");
         NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Interrupted, NOW + 5);
         Check(RetryWaits(goals, Goals::GoalKind::Errand, NOW + 6), "an end from outside leaves the stamp as it was");
+        goals.slot.Set(errand);  // its next start (NQ20: one judged end per start)
         NoteInterludeEnd(goals, Goals::GoalKind::Errand, Outcome::Finished, NOW + 10);
         Check(!RetryWaits(goals, Goals::GoalKind::Errand, NOW + 11), "a finished errand clears the stamp");
         BotGoals other;
@@ -3103,6 +3104,7 @@ int main()
         Check(!RetryWaits(other, Goals::GoalKind::Rest, NOW + 1),
               "a rest that ran its time stamps nothing (mutant: every rest waits out the retry time)");
         constexpr std::uint32_t LATE = 0xFFFFFF00u;
+        other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
         NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
         Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
         // WT63d: a bind that failed (the trip timed out, got stuck or was abandoned) stamps the hearth kind; the goal
@@ -3149,12 +3151,28 @@ int main()
                          WorldTravel::InnEndOf(false, WorldTravel::InnStep::Fail).outcome, NOW);
         BotGoals took;
         NoteInterludeEnd(took, Goals::GoalKind::Hearth, Outcome::Abandoned, NOW);
+        took.slot.Set(bind);
         NoteInterludeEnd(took, Goals::GoalKind::Hearth, WorldTravel::InnEndOf(true, WorldTravel::InnStep::Bind).outcome,
                          NOW + 1);
         Check(unboundStamps && RetryWaits(stuckOut, Goals::GoalKind::Hearth, NOW + 1) &&
                   !RetryWaits(took, Goals::GoalKind::Hearth, NOW + 2),
               "an unbound arrival at the inn stamps the hearth's retry time, a bind that took clears it (mutant: the "
               "unbound end arrives)");
+
+        // NQ20: only the interlude's own end is judged: the walk away from the danger that ended the errand arrives,
+        // another status ends, and the same errand still waits; a new start of it is judged again
+        BotGoals fled;
+        Active const sale = GoalOf(Goals::GoalKind::Errand, 77, Source::Planner);
+        fled.slot.Set(sale);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Danger, NOW);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + 1);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Finished, NOW + 2);
+        bool const waits = RetryWaits(fled, sale.kind, NOW + RETRY - 1) && MissedWaits(fled, sale, 0, NOW + RETRY - 1);
+        fled.slot.Set(sale);
+        NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + RETRY);
+        Check(waits && !RetryWaits(fled, sale.kind, NOW + RETRY + 1),
+              "an errand ended by danger still waits after later statuses end; its next start is judged (mutant: any "
+              "status end is the goal's)");
     }
 
     // A plan that arrives during a fallback status is taken at once; other goal-less statuses stay
@@ -3525,6 +3543,7 @@ int main()
             goals.slot.Set(Active{riding});
             auto const missAt = [&goals](std::uint32_t at)
             {
+                goals.slot.Set(Active{goals.slot.Query()});  // the goal's next start
                 goals.ownStopDone = false;
                 NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at, false, LEVEL);
             };
@@ -3549,6 +3568,7 @@ int main()
             Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1),
                   "a new level starts the count anew: its due needs are new (mutant: the level is not compared)");
             missAt(at);
+            goals.slot.Set(Active{riding});
             goals.ownStopDone = true;
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at + 1, false, LEVEL);
             bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2);

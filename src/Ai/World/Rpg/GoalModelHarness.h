@@ -578,6 +578,21 @@ inline void Errands(std::vector<Check>& checks)
     buyer.bagFree = 2;
     Ranked const liveBags = Rank(buyer, live);
     Add(checks, "live inputs: the bag offer is weighed", Has(liveBags, GoalKind::BuyBag), Summary(liveBags));
+    // NQ20: a vendor whose place is refused is not picked: the next one is priced by its own distance
+    Situation second = Base();
+    FillErrandInputs(second, {{78, 60.0f, true, false, true}, {79, 400.0f, true}}, {}, RUN_YARDS_PER_SECOND, 4);
+    Add(checks, "live inputs: the nearest vendor refused, the second picked",
+        second.bags.vendor.id == 79 && second.bags.repairer.id == 79 &&
+            second.bags.vendor.walkMinutes == WorldTravel::WalkMinutes(400.0f, RUN_YARDS_PER_SECOND),
+        std::to_string(second.bags.vendor.id) + " " + std::to_string(second.bags.repairer.id));
+    Situation none = Base();
+    FillErrandInputs(none, {{78, 60.0f, true, false, true}, {79, 400.0f, true, false, true}}, {}, RUN_YARDS_PER_SECOND,
+                     4);
+    Ranked const noneRanked = Rank(worn, none);
+    Add(checks, "live inputs: every vendor refused, no errand",
+        none.bags.vendor.walkMinutes < 0.0f && none.bags.repairer.walkMinutes < 0.0f &&
+            !Has(noneRanked, GoalKind::Errand),
+        Summary(noneRanked));
 }
 
 inline void Careful(std::vector<Check>& checks)

@@ -80,12 +80,14 @@ bool StartBind(PlayerbotAI* botAI, BindOrder const& order);
 // innkeeper's sight names him in `outOfSight`, whom the bot then walks up to (WT63e-b)
 bool BindAtInn(PlayerbotAI* botAI, char const*& why, ObjectGuid& outOfSight);
 // The order's anchor (NewRpgErrandVisit.cpp): its vendor is the trip's first stop, at the spawn nearest the bot on its
-// map when no stop has it yet. True when it was added
+// map that is not refused (NQ20) when no stop has it yet. True when it was added
 bool OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, ErrandOrder const& order,
                  std::vector<NewRpgInfo::ErrandStop>& stops);
-// The bag vendor nearest the bot on its map that trades with it and sells the bag (the index, the vendor lists in
-// memory); 0 = none
-uint32 BagVendorOf(Player* bot, Planner::PlannerIndexes const& indexes, uint32 item);
+// The bag vendor nearest the bot on its map that trades with it, is not refused and sells the bag (the index, the
+// vendor lists in memory); 0 = none
+uint32 BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, uint32 item);
+// NQ20: the record of failed attempts refuses the spawn's place (in memory; the bot's map thread)
+bool SpawnRefused(PlayerbotAI* botAI, Planner::Service const& spawn);
 // The stacks the sell action would take from the general slots (as the destroy rule counts them); gear kept for a
 // later level is not among them. The errand start's count and the planner's live Situation (WT63c)
 uint32 SellableSlots(PlayerbotAI* botAI);
