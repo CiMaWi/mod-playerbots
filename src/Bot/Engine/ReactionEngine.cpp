@@ -17,6 +17,7 @@
 #include "Event.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
+#include "PetCast.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
@@ -116,19 +117,23 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
                 if (reactionNode)
                 {
                     Action* reaction = InitializeAction(reactionNode);
-                    // A cast reaction breaks the own cast: a Defensive always, an Interrupt where note 1 says so
+                    // A cast reaction breaks the own cast: a Defensive always, an Interrupt where note 1 says so. An
+                    // answer the pet casts plays at once and breaks nothing; note 1 weighs a break, so it is not asked
                     CastBreak::Reason breakWhy = CastBreak::Reason::None;
+                    bool byPet = false;
                     if (reaction && own)
                     {
-                        if (CastBreak::Asker const* asker = CastAskerOf(reactionNode->getName()))
+                        if (CastAsker const* asker = CastAskerOf(reactionNode->getName()))
                         {
-                            breakWhy = *asker == CastBreak::Asker::Defensive ? CastBreak::Reason::Defensive
-                                                                             : CastBreak::Reason::Interrupt;
-                            if (*asker == CastBreak::Asker::Interrupt && !InterruptBreaksNow(reaction, own->leftMs))
+                            breakWhy = asker->asker == CastBreak::Asker::Defensive ? CastBreak::Reason::Defensive
+                                                                                   : CastBreak::Reason::Interrupt;
+                            byPet = asker->spellId && PetCasts(botAI->GetBot(), asker->spellId->Get());
+                            if (!byPet && asker->asker == CastBreak::Asker::Interrupt &&
+                                !InterruptBreaksNow(reaction, own->leftMs))
                                 reaction = nullptr;
                         }
                     }
-                    asksToBreak = breakWhy != CastBreak::Reason::None;
+                    asksToBreak = breakWhy != CastBreak::Reason::None && !byPet;
                     if (reaction)
                     {
                         reaction->setRelevance(reactionRelevance);
@@ -159,7 +164,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow 
 
                                 incomingReaction.SetAction(reaction);
                                 incomingReaction.SetEvent(reactionEvent);
-                                incomingReaction.SetBreak(breakWhy);
+                                incomingReaction.SetBreak(breakWhy, byPet);
                                 asksToBreak = false;
                                 delete reactionNode;
                                 break;
@@ -400,9 +405,14 @@ void ReactionEngine::BuildCastReactions()
         {
             spec::Row const& row = view.rows[i];
             if (spec::IsCastReaction(row.kind))
-                castAskers.emplace_back(std::string(row.action), row.kind == spec::Kind::Defensive
-                                                                     ? CastBreak::Asker::Defensive
-                                                                     : CastBreak::Asker::Interrupt);
+            {
+                CastSpellAction* const answer =
+                    dynamic_cast<CastSpellAction*>(aiObjectContext->GetAction(std::string(row.action)));
+                castAskers.push_back(
+                    {std::string(row.action),
+                     row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
+                     answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
+            }
             if (row.kind != spec::Kind::Aoe)
                 continue;
             CastSpellAction* const cast =
@@ -418,11 +428,11 @@ void ReactionEngine::BuildCastReactions()
     }
 }
 
-CastBreak::Asker const* ReactionEngine::CastAskerOf(std::string const& action) const
+ReactionEngine::CastAsker const* ReactionEngine::CastAskerOf(std::string const& action) const
 {
-    for (auto const& entry : castAskers)
-        if (entry.first == action)
-            return &entry.second;
+    for (CastAsker const& entry : castAskers)
+        if (entry.action == action)
+            return &entry;
     return nullptr;
 }
 

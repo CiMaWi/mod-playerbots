@@ -29,6 +29,7 @@ struct Reaction
         action = nullptr;
         duration = 0U;
         breakWhy = CastBreak::Reason::None;
+        byPet = false;
     }
 
     bool Update(uint32 elapsed);
@@ -40,11 +41,16 @@ struct Reaction
     Event& GetEvent() { return event; }
 
     void SetDuration(uint32 inDuration) { duration = inDuration; }
-    // A cast reaction's kind breaks the bot's own cast (CF.81); any other reaction where its action asks to
-    void SetBreak(CastBreak::Reason why) { breakWhy = why; }
+    // A cast reaction's kind breaks the bot's own cast (CF.81), unless the pet casts its answer (CF.90); any other
+    // reaction where its action asks to
+    void SetBreak(CastBreak::Reason why, bool pet)
+    {
+        breakWhy = why;
+        byPet = pet;
+    }
     bool ShouldInterruptCast() const
     {
-        return action && (breakWhy != CastBreak::Reason::None || action->ShouldReactionInterruptCast());
+        return action && ((breakWhy != CastBreak::Reason::None && !byPet) || action->ShouldReactionInterruptCast());
     }
     CastBreak::Reason BreakReason() const
     {
@@ -59,6 +65,7 @@ private:
     Action* action = nullptr;
     uint32 duration = 0U;
     CastBreak::Reason breakWhy = CastBreak::Reason::None;
+    bool byPet = false;  // the pet casts the answer: traced as a cast reaction, breaks nothing (CF.90)
 };
 
 class ReactionEngine : public Engine
@@ -86,6 +93,14 @@ private:
         bool channel = false;
         uint32 leftMs = 0;
     };
+    // A Defensive or Interrupt row of the combat engine's tables: its action, its kind and its spell's id (a spell the
+    // pet has is the pet's cast, CF.90)
+    struct CastAsker
+    {
+        std::string action;
+        CastBreak::Asker asker = CastBreak::Asker::Defensive;
+        Value<uint32>* spellId = nullptr;
+    };
     // An AoE row's spell and its kind's rule (the count), for the base's area rule
     struct AreaRow
     {
@@ -105,7 +120,7 @@ private:
     OwnCastNow CastNow() const;
     void BuildCastReactions();
     void ClearCastReactions();
-    CastBreak::Asker const* CastAskerOf(std::string const& action) const;
+    CastAsker const* CastAskerOf(std::string const& action) const;
     bool InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) const;
     bool AreaChannelEnds(Spell const* channel) const;
 
@@ -118,7 +133,7 @@ private:
     // CF11: the combat engine's reaction rows (its tables' InitReactionTriggers), asked only while the bot casts or
     // channels in a fight; rebuilt when the combat engine is
     std::vector<TriggerNode*> castTriggers;
-    std::vector<std::pair<std::string, CastBreak::Asker>> castAskers;
+    std::vector<CastAsker> castAskers;
     std::vector<AreaRow> areaRows;
     uint32 castBuild = 0;
     bool castBuilt = false;

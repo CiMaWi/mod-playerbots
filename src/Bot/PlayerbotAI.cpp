@@ -90,6 +90,7 @@
 #include "ObjectMgr.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "PetCast.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotGuildMgr.h"
@@ -4038,6 +4039,50 @@ static CombatTally::CastRefusal CastRefusalOf(SpellCastResult result)
     }
 }
 
+bool PetCasts(Player const* bot, uint32 spellId)
+{
+    Pet* const pet = bot ? bot->GetPet() : nullptr;
+    return spellId && pet && pet->HasSpell(spellId);
+}
+
+// The ranks of the pet spells the tables name (Spell Lock, Devour Magic): the bot presses them on the pet bar (CF.90).
+// The other pet spells reach CastSpell as an autocast toggle
+static bool PetBarSpell(uint32 spellId)
+{
+    switch (spellId)
+    {
+        case 19244:  // Spell Lock rank 1
+        case 19647:  // Spell Lock rank 2
+        case 19505:  // Devour Magic rank 1
+        case 19731:  // Devour Magic rank 2
+        case 19734:  // Devour Magic rank 3
+        case 19736:  // Devour Magic rank 4
+        case 27276:  // Devour Magic rank 5
+        case 27277:  // Devour Magic rank 6
+        case 48011:  // Devour Magic rank 7
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The pet's check as the core's pet action asks it (WorldSession::HandlePetActionHelper): the pet not casting, its
+// owner alive, the pet's cooldown and global cooldown, then the cast from the pet (range, sight, silence)
+static SpellCastResult PetCastCheck(Pet* pet, SpellInfo const* spellInfo, Unit* target)
+{
+    Spell* const spell = new Spell(pet, spellInfo, TRIGGERED_NONE);
+    spell->LoadScripts();
+    SpellCastResult const result = spell->CheckPetCast(target);
+    delete spell;
+    return result;
+}
+
+// Castable where the core's pet action casts: on OK and on "not in front", for the action turns the pet
+static bool PetCastable(SpellCastResult result)
+{
+    return result == SPELL_CAST_OK || result == SPELL_FAILED_UNIT_NOT_INFRONT;
+}
+
 static_assert(MAX_RUNES == CastPay::RUNE_SLOTS && RUNE_DEATH == CastPay::DEATH_RUNE);
 
 // The weapon damage of a ranged weapon spell needs ammunition (Spell's attack type and CheckItems' branch)
@@ -4213,16 +4258,31 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    // A pet's spell: CastSpell casts the ones a table names (Spell Lock, Devour Magic) as the bot's own, so the bot
-    // holds their cooldown; on it the cast fails, and a reaction would break the own cast for nothing (CF11 review)
-    if (Pet* pet = bot->GetPet())
-        if (pet->HasSpell(spellid))
+    // A spell the pet has is the pet's cast (CF.90): one the bot presses on the pet bar is asked as the core's pet
+    // action asks it, from where the pet stands (a table row sends it nowhere); the others are an autocast toggle
+    if (PetCasts(bot, spellid))
+    {
+        SpellInfo const* const petSpell = PetBarSpell(spellid) ? sSpellMgr->GetSpellInfo(spellid) : nullptr;
+        if (!petSpell)
+            return true;
+        SpellCastResult const result = PetCastCheck(bot->GetPet(), petSpell, target);
+        if (PetCastable(result))
+            return true;
+        switch (result)
         {
-            if (!bot->HasSpellCooldown(spellid))
-                return true;
-            castRefusal = CombatTally::CastRefusal::Cooldown;
-            return false;
+            case SPELL_FAILED_NOT_READY:
+                castRefusal = CombatTally::CastRefusal::Cooldown;
+                break;
+            case SPELL_FAILED_OUT_OF_RANGE:
+            case SPELL_FAILED_LINE_OF_SIGHT:
+                castRefusal = CombatTally::CastRefusal::Range;
+                break;
+            default:
+                castRefusal = CombatTally::CastRefusal::Impossible;
+                break;
         }
+        return false;
+    }
 
     if (checkHasSpell && !bot->HasSpell(spellid))
     {
@@ -4532,44 +4592,38 @@ bool PlayerbotAI::CastSpell(uint32 spellId, Unit* target, Item* itemTarget)
     if (!spellInfo)
         return false;
 
-    Pet* pet = bot->GetPet();
-    if (pet && pet->HasSpell(spellId))
+    // A spell the pet has is the pet's cast (CF.90). The ones the tables name (Spell Lock, Devour Magic) are the press
+    // on the pet bar, through the core's pet action after the pet's check: the pet casts from its place on its own
+    // cooldown and global cooldown, and nothing of the bot's own cast runs (selection, facing, standing up, the global
+    // cooldown, the next check's delay, the cast rows). The other pet spells toggle their autocast
+    if (PetCasts(bot, spellId))
     {
-        // List of spell IDs for which we do NOT want to toggle auto-cast or send message
-        // We are excluding Spell Lock and Devour Magic because they are cast from the warlock's combat table
-        // Without this exclusion, the skill would be togged for auto-cast and the player would
-        // be spammed with messages about enabling/disabling auto-cast
-        switch (spellId)
+        Pet* const pet = bot->GetPet();
+        if (PetBarSpell(spellId))
         {
-            case 19244:  // Spell Lock rank 1
-            case 19647:  // Spell Lock rank 2
-            case 19505:  // Devour Magic rank 1
-            case 19731:  // Devour Magic rank 2
-            case 19734:  // Devour Magic rank 3
-            case 19736:  // Devour Magic rank 4
-            case 27276:  // Devour Magic rank 5
-            case 27277:  // Devour Magic rank 6
-            case 48011:  // Devour Magic rank 7
-                // No message - just break out of the switch and let normal cast logic continue
-                break;
-            default:
-                bool autocast = false;
-                for (unsigned int& m_autospell : pet->m_autospells)
-                {
-                    if (m_autospell == spellId)
-                    {
-                        autocast = true;
-                        break;
-                    }
-                }
-
-                pet->ToggleAutocast(spellInfo, !autocast);
-                std::ostringstream out;
-                out << (autocast ? "|cffff0000|Disabling" : "|cFF00ff00|Enabling") << " pet auto-cast for ";
-                out << chatHelper.FormatSpell(spellInfo);
-                TellMaster(out);
-                return true;
+            if (!PetCastable(PetCastCheck(pet, spellInfo, target)))
+                return false;
+            bot->GetSession()->HandlePetActionHelper(pet, pet->GetGUID(), spellId, ACT_ENABLED, target->GetGUID());
+            // the action set the pet's cooldown when it cast (the check above left none)
+            return pet->HasSpellCooldown(spellId);
         }
+
+        bool autocast = false;
+        for (unsigned int& m_autospell : pet->m_autospells)
+        {
+            if (m_autospell == spellId)
+            {
+                autocast = true;
+                break;
+            }
+        }
+
+        pet->ToggleAutocast(spellInfo, !autocast);
+        std::ostringstream out;
+        out << (autocast ? "|cffff0000|Disabling" : "|cFF00ff00|Enabling") << " pet auto-cast for ";
+        out << chatHelper.FormatSpell(spellInfo);
+        TellMaster(out);
+        return true;
     }
 
     // aiObjectContext->GetValue<LastMovement&>("last movement")->Get().Set(nullptr);

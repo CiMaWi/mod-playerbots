@@ -13,11 +13,15 @@
 //     stop without a name (`other`) and a stop by someone else (none); the list's words are distinct.
 //  3. Note 1 is reused, not restated: InterruptBreaks follows StopOwnCastForKick with the base's parameters.
 //  4. The grep: no `cancel channel` row or action and no `<spell> channel check` trigger remains under src/.
+//  5. I-C6 as CF.90 amends it: an answer the bot's pet casts (Spell Lock) never breaks, a Defensive or an Interrupt,
+//     over a hard cast or a channel, the GCD running or not, the enemy's time left from 0 to beyond the own cast's;
+//     the same asks without it decide as before.
 // Reads files relative to the current directory (the module root, as the selftests runner sets it).
 // Build (Git Bash, module root):
 //   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine /I src/Bot/Tactics /I <core>/src/common
 //     tests/cast-break-selftest.cpp
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -207,6 +211,64 @@ void TestNoteOne()
     Check(bad == 0, "InterruptBreaks follows StopOwnCastForKick");
 }
 
+// CF.90: the pet's answer is the pet's cast and breaks none; without byPet the same asks still break where they did
+void TestPet()
+{
+    std::uint32_t const owns[] = {0, 200, 800, 2000, 6000};
+    std::uint32_t const lefts[] = {0, 100, 900, 1500, 2500, 7000};
+    int combos = 0;
+    int petBreaks = 0;
+    int ownBreaks = 0;
+    for (Asker asker : {Asker::Defensive, Asker::Interrupt})
+        for (bool channel : {false, true})
+            for (bool gcd : {false, true})
+                for (bool onGcd : {false, true})
+                    for (bool natural : {false, true})
+                        for (std::uint32_t own : owns)
+                            for (std::uint32_t left : lefts)
+                            {
+                                CastBreak::Ask ask =
+                                    asker == Asker::Defensive
+                                        ? Defensive(onGcd)
+                                        : Interrupt(onGcd, std::max<std::uint32_t>(left, 2000), left, natural);
+                                CastBreak::OwnCast const cast{channel, own, gcd};
+                                CastBreak::Verdict const before = CastBreak::Decide(cast, ask);
+                                ask.byPet = true;
+                                CastBreak::Verdict const v = CastBreak::Decide(cast, ask);
+                                ++combos;
+                                if (v.breaks || v.why != Reason::None || v.gcdEnds)
+                                    ++petBreaks;
+                                if (before.breaks)
+                                    ++ownBreaks;
+                            }
+    Check(combos > 0 && petBreaks == 0,
+          "pet's answer over " + std::to_string(combos) + " asks: " + std::to_string(petBreaks) + " breaks");
+    Check(ownBreaks > 0, "the same asks without byPet still break (" + std::to_string(ownBreaks) + ")");
+
+    // The table's own cases, by the pet: none breaks; the area rule is the bot's channel and keeps its decision
+    Check(!CastBreak::Decide(HardEarly,
+                             []
+                             {
+                                 CastBreak::Ask a = Interrupt(false, 2000, 1000);
+                                 a.byPet = true;
+                                 return a;
+                             }())
+               .breaks,
+          "pet interrupt over a hard cast the own interrupt would break");
+    Check(!CastBreak::Decide(ChannelLate,
+                             []
+                             {
+                                 CastBreak::Ask a = Defensive(true);
+                                 a.byPet = true;
+                                 return a;
+                             }())
+               .breaks,
+          "pet defensive over a channel the own defensive would break");
+    Check(CastBreak::Decide(HardEarly, Interrupt(false, 2000, 1000)).breaks &&
+              CastBreak::Decide(ChannelLate, Defensive(true)).breaks,
+          "the own answers in those cases break");
+}
+
 // The grep: the class rows and triggers the area rule replaced are gone (comments included)
 void TestGrep()
 {
@@ -248,6 +310,7 @@ int main()
     TestTable();
     TestInvariant();
     TestNoteOne();
+    TestPet();
     TestGrep();
     std::printf("cast-break selftest: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;

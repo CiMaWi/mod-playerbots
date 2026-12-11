@@ -16,7 +16,8 @@
 // What may break the bot's own cast (combat-foundation CF11, CF.81; the user's P3, CF.87). The rows of a reaction kind
 // (Defensive, Interrupt) are asked by the reaction engine while the bot casts or channels; a Defensive breaks the own
 // cast, an Interrupt only where the user's note 1 says so; the base ends an area channel whose row's count no longer
-// holds. I-C6: the bot's own cast stops only for a reason of the list below, each recorded on the trace's stopped row
+// holds. I-C6: the bot's own cast stops only for a reason of the list below, each recorded on the trace's stopped row,
+// and an answer the bot's pet casts stops none (CF.90)
 namespace CastBreak
 {
 // The stopped row's `why` (MEASURES §6.1, world-log.md combat_cast): the index of the word. None: not an own stop
@@ -88,6 +89,7 @@ struct Ask
     std::uint32_t enemyLeftMs = 0;
     bool naturalBusyStop = false;
     bool areaRowHolds = true;
+    bool byPet = false;  // the answer is a spell the bot's pet casts: the pet's cast, beside the own (CF.90)
 };
 
 struct Verdict
@@ -97,10 +99,13 @@ struct Verdict
     bool gcdEnds = false;  // the break ends the own cast's global cooldown
 };
 
-// The decision for one ask while the bot casts or channels, as the engine takes it from the pieces above
+// The decision for one ask while the bot casts or channels, as the engine takes it from the pieces above. An answer
+// the pet casts breaks nothing, hard cast or channel (I-C6 as CF.90 amends it)
 inline Verdict Decide(OwnCast const& own, Ask const& ask)
 {
     Verdict verdict;
+    if (ask.byPet)
+        return verdict;
     switch (ask.asker)
     {
         case Asker::Defensive:
