@@ -975,6 +975,8 @@ void StartQuestIndex()
                 QuestExec::MarkRefusals(index->quests);  // WT36a: before the publish, so every reader sees it
                 // questing-4 QU5: a class quest version for its home's races
                 std::uint32_t const narrowed = ClassQuests::NarrowToHomes(*index);
+                // questing-4 QU6: the class quests a race has no version of outside another's start zone
+                auto const abroad = ClassQuests::MarkAbroad(*index);
                 ClassQuests::JoinInto(*index);  // WU38: after the refusals; the planner job reads the rows
                 index->stats.gatherMs = gatherMs;
                 index->stats.buildMs = MsSince(buildStart);
@@ -991,6 +993,12 @@ void StartQuestIndex()
                          "{} not in the index, {} narrowed to their home's races",
                          classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing,
                          narrowed);
+                std::string takenAbroad;
+                for (auto const& [quest, races] : abroad)
+                    takenAbroad += " " + std::to_string(quest) + ":" + std::to_string(races);
+                LOG_INFO("playerbots",
+                         "Quest index: {} class quests a race may take in another's start zone (quest:races):{}",
+                         abroad.size(), takenAbroad);
                 LogCapabilityCensus(*index);
                 QuestUseStats const& u = index->uses.stats;
                 LOG_INFO("playerbots",

@@ -323,6 +323,9 @@ struct QuestRecord
     // CONDITION_WORLD_STATE), which other threads write; set on the world thread at the gather. The map thread's take
     // set does not ask the game for it, so it is never in the answer (its givers are event spawns the index leaves out)
     bool worldState{false};
+    // questing-4 QU6: the races (as raceMask) that may take it in another race's start zone, a class quest they have no
+    // version of elsewhere; set once on the index's worker (ClassQuestJoin.h MarkAbroad)
+    std::uint32_t abroadRaces{0};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
     // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which

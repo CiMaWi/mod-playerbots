@@ -126,12 +126,14 @@ bool LogAccept::Allows(Quest const* quest)
         _built = true;
         _grayLevel = Acore::XP::GetGrayLevel(_bot->GetLevel());
         _givenUp = OrderRecord(GET_PLAYERBOT_AI(_bot), _bot)->givenUp;
-        _takeZone = Planner::FarTaste::TakeZone(_bot->getRace(), _bot->GetLevel());
         _index = Planner::Quests();
     }
-    // LT1a2: in its first zone a bot takes only in its race's start zone, where it stands at the giver (a follow-up an
-    // ender outside offers too); a class quest anywhere (FarTaste::TakesIn)
-    if (_takeZone && !quest->GetRequiredClasses() && _bot->GetZoneId() != _takeZone)
+    // Where it stands at the giver decides (a follow-up an ender offers too): FarTaste::TakesIn
+    // While the index builds no class quest is taken abroad
+    Planner::QuestRecord const* record = _index ? _index->Find(quest->GetQuestId()) : nullptr;
+    if (!Planner::FarTaste::TakesIn(_bot->GetZoneId(), _bot->getRace(), _bot->GetLevel(),
+                                    quest->GetRequiredClasses() != 0,
+                                    record && (record->abroadRaces & _bot->getRaceMask())))
         return false;
     Planner::QuestLog::Facts const facts{.grayLevel = _grayLevel, .givenUp = _givenUp};
     return Planner::QuestLog::Accepts(OfferOf(_bot, quest, _index.get()), facts);

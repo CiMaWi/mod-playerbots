@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "ClassQuestJoin.h"
 #include "FarTaste.h"
 #include "KillValues.h"
 #include "QuestFields.h"
@@ -1436,7 +1437,10 @@ void ZoneContent()
 // LT1a2 (the user, 2026-12-10): below 10 a bot takes quests only at givers in its race's start zone. Givers in Elwynn
 // Forest (12) and Stormwind City (1519): at 1 and 9 a human's takes are Elwynn's and the class quest's in Stormwind; a
 // held quest's hand-in in Stormwind stays; a giver template the quest also names in Stormwind gives nothing; at 10
-// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn
+// every take counts. A human at 3 in Stormwind with nothing held finds its takes, near or far, only in Elwynn.
+// questing-4 QU6 (QU.5): a giver in another race's start zone (Azuremyst Isle, 3524) gives nothing at any level; a
+// draenei takes there and not in Elwynn. A class quest there is refused when the race has a version elsewhere (126, its
+// exclusive group's 127 in Elwynn) or QU5 narrowed it to others (129), and taken when it has none (128)
 void FirstZoneTakes()
 {
     constexpr std::uint32_t ELWYNN = 12;
@@ -1446,6 +1450,9 @@ void FirstZoneTakes()
     constexpr std::uint32_t TRAINER = 762;
     constexpr std::uint32_t CITY_ENDER = 763;
     constexpr std::uint32_t BOTH_GIVER = 764;
+    constexpr std::uint32_t ISLE_GIVER = 765;
+    constexpr std::uint32_t AZUREMYST = 3524;
+    constexpr std::uint8_t DRAENEI = 11;
     constexpr std::uint32_t WARRIOR = 1;
     auto const place = [](std::uint32_t entry, std::uint32_t zone, float x)
     {
@@ -1470,21 +1477,39 @@ void FirstZoneTakes()
         classQuest.classMask = 1u << (WARRIOR - 1);
         QuestRecord held = quest(123, {0});
         held.enders = {3};
-        QuestIndex index =
-            FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5})}, SourceGather{});
-        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)), place(CITY_GIVER, STORMWIND, Mid(9)),
-                        place(TRAINER, STORMWIND, Mid(9)), place(CITY_ENDER, STORMWIND, Mid(9)),
-                        place(BOTH_GIVER, ELWYNN, Mid(1)), place(BOTH_GIVER, STORMWIND, Mid(9))};
+        QuestRecord isleClass = quest(126, {6});
+        isleClass.classMask = classQuest.classMask;
+        isleClass.exclusiveGroup = 126;
+        QuestRecord homeClass = quest(127, {0});
+        homeClass.classMask = classQuest.classMask;
+        homeClass.exclusiveGroup = 126;
+        QuestRecord onlyClass = quest(128, {6});
+        onlyClass.classMask = classQuest.classMask;
+        QuestRecord narrowedClass = quest(129, {6});
+        narrowedClass.classMask = classQuest.classMask;
+        narrowedClass.raceMask = 1u << (DRAENEI - 1);
+        QuestRecord crumbClass = quest(130, {6});
+        crumbClass.classMask = classQuest.classMask;
+        crumbClass.breadcrumbFor = 127;
+        QuestIndex index = FixedIndex({quest(120, {0}), quest(121, {1}), classQuest, held, quest(124, {4, 5}),
+                                       quest(125, {6}), isleClass, homeClass, onlyClass, narrowedClass, crumbClass},
+                                      SourceGather{});
+        index.places = {place(HOME_GIVER, ELWYNN, Mid(0)),   place(CITY_GIVER, STORMWIND, Mid(9)),
+                        place(TRAINER, STORMWIND, Mid(9)),   place(CITY_ENDER, STORMWIND, Mid(9)),
+                        place(BOTH_GIVER, ELWYNN, Mid(1)),   place(BOTH_GIVER, STORMWIND, Mid(9)),
+                        place(ISLE_GIVER, AZUREMYST, Mid(2))};
+        ClassQuests::MarkAbroad(index);
         return index;
     };
-    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124};
+    std::vector<std::uint32_t> const takeable = {120, 121, 122, 124, 125, 126, 127, 128, 129};
     std::array<std::uint32_t, 1> const inLog = {123};
-    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124};
-    auto const takes = [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds)
+    std::vector<std::uint32_t> const candidates = {120, 121, 122, 123, 124, 125, 126, 127, 128, 129};
+    auto const takes =
+        [&](std::uint8_t level, std::optional<std::uint32_t> mapId, bool holds, std::uint8_t race = HUMAN)
     {
         QuestIndex const index = build(level);
         Take::Facts facts;
-        facts.race = HUMAN;
+        facts.race = race;
         facts.level = level;
         if (holds)
             facts.inLog = inLog;
@@ -1498,13 +1523,24 @@ void FirstZoneTakes()
     std::string const one = takes(1, MAP_A, true);
     std::string const nine = takes(9, MAP_A, true);
     std::string const ten = takes(10, MAP_A, true);
-    std::string const home = "120:1:760 122:1:762 ";
+    std::string const home = "120:1:760 122:1:762 127:1:760 128:1:765 ";
     Check(one == home && nine == home,
           "first zone takes (LT1a2): at 1 and 9 a human takes only at its Elwynn giver and the class quest's in "
           "Stormwind; a giver it shares with Stormwind none (" +
               one + "| " + nine + ")");
-    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 ",
+    Check(ten == "120:1:760 121:1:761 122:1:762 124:1:764 127:1:760 128:1:765 ",
           "first zone takes (LT1a2): at 10 every take counts (" + ten + ")");
+
+    std::string const human = takes(12, MAP_A, true);
+    std::string const draenei = takes(12, MAP_A, true, DRAENEI);
+    Check(human == ten && draenei == "121:1:761 122:1:762 125:1:765 126:1:765 128:1:765 129:1:765 ",
+          "foreign start zone takes (QU6): at 12 a human takes from the Azuremyst giver only the class quest it has "
+          "no version of elsewhere; a draenei takes there and not in Elwynn (" +
+              human + "| " + draenei + ")");
+
+    QuestIndex const marks = build(12);
+    Check(marks.Find(128)->abroadRaces && !marks.Find(130)->abroadRaces,
+          "foreign start zone takes (QU6): a class breadcrumb is no step and is never taken abroad");
 
     QuestIndex const nineIndex = build(9);
     std::vector<QuestSlot> const log = {{123, QuestPlan::SLOT_COMPLETE, {}}};
@@ -1521,15 +1557,18 @@ void FirstZoneTakes()
               near + "| " + far + ")");
 
     using FarTaste::TakesIn;
-    bool const table = FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 &&
-                       FarTaste::StartZoneOf(0) == 0 && TakesIn(ELWYNN, HUMAN, 1, false) &&
-                       !TakesIn(STORMWIND, HUMAN, 9, false) && TakesIn(STORMWIND, HUMAN, 9, true) &&
-                       TakesIn(STORMWIND, HUMAN, 10, false) && TakesIn(STORMWIND, HUMAN, 0, false) &&
-                       TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
-                       TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false);
+    bool const table =
+        FarTaste::StartZoneOf(HUMAN) == ELWYNN && FarTaste::StartZoneOf(ORC) == 14 && FarTaste::StartZoneOf(0) == 0 &&
+        TakesIn(ELWYNN, HUMAN, 1, false) && !TakesIn(STORMWIND, HUMAN, 9, false) &&
+        TakesIn(STORMWIND, HUMAN, 9, true) && TakesIn(STORMWIND, HUMAN, 10, false) &&
+        TakesIn(STORMWIND, HUMAN, 0, false) && TakesIn(STORMWIND, 0, 3, false) && !TakesIn(ELWYNN, ORC, 5, false) &&
+        TakesIn(14, ORC, 5, false) && !TakesIn(0, HUMAN, 5, false) && !TakesIn(AZUREMYST, HUMAN, 12, false) &&
+        !TakesIn(AZUREMYST, HUMAN, 80, true) && !TakesIn(AZUREMYST, HUMAN, 0, false) &&
+        TakesIn(AZUREMYST, DRAENEI, 12, false) && TakesIn(AZUREMYST, 0, 12, false) &&
+        TakesIn(AZUREMYST, HUMAN, 12, true, true) && !TakesIn(STORMWIND, HUMAN, 9, false, false);
     Check(table,
-          "first zone takes (LT1a2): the start zone table, class quests, level 0 and a race without a start "
-          "zone unbound, an unknown giver zone outside");
+          "first zone takes (LT1a2, QU6): the start zone table, class quests, level 0 and a race without a start "
+          "zone unbound, an unknown giver zone outside, another race's start zone refused at every level");
 }
 
 // Questing-3 QT45 (PLAN 3.2 points 10 and 11, QT.36): a move's worth per minute is the far route's rate times

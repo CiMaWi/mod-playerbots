@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "ClassQuestRules.h"
+#include "FarTaste.h"
 #include "QuestIndex.h"
 
 // Upkeep 3.11 (WU38): the class-quest table on the quest index. The table keeps its own columns; the limits, the
@@ -155,6 +156,57 @@ inline std::uint32_t NarrowToHomes(QuestIndex& index)
             record.raceMask = mask;
         }
     return narrowed;
+}
+
+constexpr std::uint8_t LAST_RACE = 11;  // draenei
+
+// questing-4 QU6 (QU.5, its exception): a class quest given in another race's start zone is still taken there by a race
+// that has no version of it elsewhere. The versions of a step are the quest itself and the database's alternatives to
+// it (its positive exclusive group) that the race and the class may take; NarrowToHomes' masks leave another home's
+// version out. A breadcrumb is no step (the quest it leads to is taken without it) and is never marked. Sets
+// QuestRecord::abroadRaces, once per index on its worker after NarrowToHomes; the quests marked, with those races
+inline std::vector<std::pair<std::uint32_t, std::uint32_t>> MarkAbroad(QuestIndex& index)
+{
+    std::map<std::int32_t, std::vector<QuestRecord const*>> alternatives;
+    for (QuestRecord const& record : index.quests)
+        if (record.classMask && record.exclusiveGroup > 0)
+            alternatives[record.exclusiveGroup].push_back(&record);
+    // Whether a giver the race can use stands in another's start zone (abroad), or outside every such zone (not)
+    auto const given = [&index](QuestRecord const& record, std::uint8_t race, bool abroad)
+    {
+        return std::any_of(record.givers.begin(), record.givers.end(),
+                           [&](std::uint32_t at)
+                           {
+                               return at < index.places.size() && EnderUsable(index.places[at], SideOfRace(race)) &&
+                                      FarTaste::OtherStartZone(index.places[at].zoneId, race) == abroad;
+                           });
+    };
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> marked;
+    for (QuestRecord& record : index.quests)
+    {
+        if (!record.classMask || record.breadcrumbFor)
+            continue;
+        for (std::uint8_t race = 1; race <= LAST_RACE; ++race)
+        {
+            std::uint32_t const bit = 1u << (race - 1);
+            if (!FarTaste::StartZoneOf(race) || !record.AllowsRaces(bit) || !given(record, race, true) ||
+                given(record, race, false))
+                continue;
+            auto const group = alternatives.find(record.exclusiveGroup);
+            if (group != alternatives.end() && std::any_of(group->second.begin(), group->second.end(),
+                                                           [&](QuestRecord const* other)
+                                                           {
+                                                               return (other->classMask & record.classMask) &&
+                                                                      other->AllowsRaces(bit) &&
+                                                                      given(*other, race, false);
+                                                           }))
+                continue;
+            record.abroadRaces |= bit;
+        }
+        if (record.abroadRaces)
+            marked.emplace_back(record.id, record.abroadRaces);
+    }
+    return marked;
 }
 
 // Join and keep the rows with the index; before the index is published (its worker), after MarkRefusals and
