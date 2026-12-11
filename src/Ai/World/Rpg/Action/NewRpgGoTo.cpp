@@ -35,6 +35,7 @@
 #include "RpgMemos.h"
 #include "RpgNavMeshSnap.h"
 #include "StandRules.h"
+#include "Steering.h"
 #include "TestConstraintStates.h"
 #include "Timer.h"
 #include "TravelLegRules.h"
@@ -440,9 +441,10 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     // On its end the bot turns to its target (pathing PA161), once: then the target lies in the arc
     if (answer == ::GoTo::Answer::There && !bot->HasInArc(StandRules::FACE_DEGREES * StandRules::PI / 180.0f, object))
     {
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
-        bot->SetFacingToObject(object);
+        if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+            bot->SetFacingToObject(object);
     }
     return answer;
 }

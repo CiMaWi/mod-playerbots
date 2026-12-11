@@ -94,6 +94,7 @@ enum class EventType : uint8_t
     Starter,
     StarterDrop,
     Status,
+    Steer,  // the steering layer took a bot, changed its state, wobbled or handed it back (awareness-2 AS5c)
     Stuck,
     SwitchNotStarted,
     TaxiNode,
@@ -236,6 +237,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},
+    {EventType::Steer, "Steer", ROW_ONLY},
     {EventType::Stuck, "Stuck", RECORDER_ROW},
     {EventType::SwitchNotStarted, "SwitchNotStarted", ROW_ONLY},
     {EventType::TaxiNode, "TaxiNode", RECORD_ROW},

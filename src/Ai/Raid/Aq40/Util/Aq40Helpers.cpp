@@ -18,6 +18,7 @@
 #include "Spell.h"
 #include "SpellAuras.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "TotemsShamanStrategy.h"
 #include <algorithm>
@@ -633,8 +634,11 @@ bool Passive(Unit* unit)
 
 void StopMoving(PlayerbotAI* botAI)
 {
-    botAI->GetBot()->GetMotionMaster()->Clear();
-    botAI->GetBot()->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        botAI->GetBot()->GetMotionMaster()->Clear();
+        botAI->GetBot()->StopMoving();
+    }
     botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
 }
 

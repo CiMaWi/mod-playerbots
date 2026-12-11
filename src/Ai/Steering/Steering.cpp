@@ -17,10 +17,15 @@
 #include <utility>
 #include <vector>
 
+#include "AiObjectContext.h"
+#include "BotEvents.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "Creature.h"
+#include "EventLog.h"
+#include "EventWanted.h"
 #include "GridNotifiers.h"
+#include "LastMovementValue.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -31,6 +36,7 @@
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -54,8 +60,12 @@ constexpr float SAME_END_YARDS = 0.1f;
 // A test post its constraint never reached is dropped (as TravelOrders drops an order not taken in a minute)
 constexpr std::uint32_t POST_TTL_MS = 60 * 1000;
 constexpr float DEGREE = SteeringRules::TWO_PI / 360.0f;
+// No rank at or above WAKE_RANK is broken (Store::brokenHigh)
+constexpr std::uint8_t NO_BREAK = 0xFF;
+// At most one `Steer wobble` row per bot in this time (AS5c): one case to draw, not a row per step
+constexpr std::uint32_t WOBBLE_ROW_GAP_MS = 10 * 1000;
 
-// Server-wide counters (§13); refused raw orders stay 0 until the refusal (AS5c)
+// Server-wide counters (§13)
 std::atomic<std::uint64_t> stepsAll{0};
 std::atomic<std::uint64_t> ordersAll{0};
 std::atomic<std::uint64_t> groundAll{0};
@@ -104,6 +114,7 @@ struct Item
 struct Post
 {
     bool clear = false;
+    bool withAi = false;  // the bot's own AI goes on beside the entries (no passive): its raw orders meet the refusal
     bool once = false;
     std::uint32_t lapseMs = 0;
     std::vector<Item> items;
@@ -121,7 +132,7 @@ Store& StoreOf(PlayerbotAI* botAI)
     return *botAI->steering;
 }
 
-// Death, a teleport, a change of map (§10): the list and the test source's entries go
+// The list and the test source's entries go, with the rule's memory and the last step's state
 void Empty(Store& store)
 {
     SteeringRules::Empty(store.list);
@@ -131,6 +142,129 @@ void Empty(Store& store)
     store.ordered = false;
     store.last.report = SteeringRules::Report{};
     store.last.decision = SteeringRules::Decision{};
+    store.brokenHigh = NO_BREAK;
+    store.cleared = false;
+    store.moveA = SteeringRules::NO_MOVE_YET;
+    store.moveB = SteeringRules::NO_MOVE_YET;
+    store.refusedBefore = 0;
+}
+
+// How the layer's time with the bot ended (§10): its entries were cleared or lapsed (the step), the bot died or left
+// the map or was teleported (the update, the teleport)
+enum class EndWhy : std::uint8_t
+{
+    Cleared,
+    Lapsed,
+    Died,
+    Moved
+};
+
+// The wake (§9): the scheduler's event, so the check it brings shows as one (cause event, woken by steer) and never
+// comes before a wait an action asked for
+void WakeAI(PlayerbotAI* botAI, Store& store)
+{
+    botAI->Notify(BotEvents::Steer);
+    ++store.wakes;
+}
+
+// The world log's `Steer` rows (AS5c): on changes only, never per step; src is the word and what follows it, amount
+// the ms since the layer took the bot
+char const* SourceWord(std::uint8_t source)
+{
+    switch (static_cast<Source>(source))
+    {
+        case Source::Test:
+            return "test";
+        default:
+            return "other";
+    }
+}
+
+char const* StateWord(SteeringRules::State state)
+{
+    switch (state)
+    {
+        case SteeringRules::State::Inactive:
+            return "inactive";
+        case SteeringRules::State::Held:
+            return "held";
+        case SteeringRules::State::Pressed:
+            return "pressed";
+        case SteeringRules::State::Blocked:
+            return "blocked";
+        case SteeringRules::State::NoProgress:
+            return "noprogress";
+        case SteeringRules::State::CannotMove:
+            return "cannotmove";
+        case SteeringRules::State::NoGround:
+            return "noground";
+    }
+    return "other";
+}
+
+char const* EndWord(EndWhy why)
+{
+    switch (why)
+    {
+        case EndWhy::Cleared:
+            return "cleared";
+        case EndWhy::Lapsed:
+            return "lapsed";
+        case EndWhy::Died:
+            return "died";
+        case EndWhy::Moved:
+            return "moved";
+    }
+    return "other";
+}
+
+// `begin <sources>`: each source with entries once, in the list's order; id the entries
+void BeginRow(Player* bot, Store const& store)
+{
+    if (!EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::string text = "begin";
+    std::uint32_t seen = 0;
+    for (std::size_t i = 0; i < store.list.count; ++i)
+    {
+        std::uint8_t const source = store.list.entries[i].source;
+        std::uint32_t const bit = source < 32 ? 1u << source : 0x80000000u;
+        if (seen & bit)
+            continue;
+        seen |= bit;
+        text += ' ';
+        text += SourceWord(source);
+    }
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.list.count), 0);
+}
+
+// `state <word>`; id the entries
+void StateRow(Player* bot, Store const& store, std::uint32_t now)
+{
+    if (!EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::string const text = std::string("state ") + StateWord(store.last.report.state);
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), static_cast<std::uint32_t>(store.list.count),
+                   getMSTimeDiff(store.beginMs, now));
+}
+
+// `wobble ...` (SteeringRules::WobbleText, AS.23): the step's place is the row's; id the entries written, at most one
+// row in WOBBLE_ROW_GAP_MS
+void WobbleRow(Player* bot, Store& store, std::uint8_t move, std::uint32_t now)
+{
+    ++store.wobbles;
+    if (store.wobbleRows && getMSTimeDiff(store.wobbleRowMs, now) < WOBBLE_ROW_GAP_MS)
+        return;
+    if (!EventLog::Wanted(EventLog::EventType::Steer))
+        return;
+    std::array<char, SteeringRules::WOBBLE_TEXT_MAX> text{};
+    SteeringRules::WobbleCut const made =
+        SteeringRules::WobbleText(text.data(), text.size(), store.moveA, store.moveB, move, store.last.prepared,
+                                  store.refusedNow, store.reached.data());
+    EventLog::Emit(bot, EventLog::EventType::Steer, text.data(), static_cast<std::uint32_t>(made.written),
+                   static_cast<std::int64_t>(made.cut));
+    ++store.wobbleRows;
+    store.wobbleRowMs = now;
 }
 
 bool CanMove(Unit const* unit)
@@ -379,6 +513,43 @@ void Order(Player* bot, Store& store, SteeringRules::Decision const& decision)
     ordersAll.fetch_add(1, std::memory_order_relaxed);
 }
 
+// The end (§10): the list is empty. The layer's own order under way ends with a clear or a lapse; when the layer had
+// the bot, it hands it back: "last movement" is cleared, so no wait for a move given before the layer took over and no
+// duplicate test of it holds the bot, and the AI is woken. Pathing's follower plans from where the bot stands
+void End(PlayerbotAI* botAI, Player* bot, Store& store, EndWhy why)
+{
+    if ((why == EndWhy::Cleared || why == EndWhy::Lapsed) && OwnOrderRuns(bot, store))
+    {
+        bot->StopMoving();
+        ++store.stops;
+    }
+    bool const handBack = store.running;
+    Empty(store);
+    if (!handBack)
+        return;
+    store.running = false;
+    if (EventLog::Wanted(EventLog::EventType::Steer))
+    {
+        std::string const text = std::string("end ") + EndWord(why);
+        EventLog::Emit(bot, EventLog::EventType::Steer, text.c_str(), 0, getMSTimeDiff(store.beginMs, getMSTime()));
+    }
+    botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get().clear();
+    WakeAI(botAI, store);
+}
+
+// The highest rank at or above WAKE_RANK the last step found broken
+std::uint8_t HighestBroken(SteeringRules::Output const& out)
+{
+    std::uint8_t highest = NO_BREAK;
+    for (std::size_t i = 0; i < out.prepared.entryCount; ++i)
+    {
+        std::uint8_t const rank = out.prepared.entries[i].rank;
+        if (out.report.entries[i].state == SteeringRules::EntryState::Broken && rank <= RankValue(WAKE_RANK))
+            highest = std::min(highest, rank);
+    }
+    return highest;
+}
+
 void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
 {
     store.due = false;
@@ -389,14 +560,14 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     SteeringRules::Lapse(store.list, now);
     if (!SteeringRules::Active(store.list))
     {
-        // The lapse: the layer's own order under way ends with it
-        if (OwnOrderRuns(bot, store))
-        {
-            bot->StopMoving();
-            ++store.stops;
-        }
-        Empty(store);
+        End(botAI, bot, store, store.cleared ? EndWhy::Cleared : EndWhy::Lapsed);
         return;
+    }
+    if (!store.running)
+    {
+        store.running = true;
+        store.beginMs = now;
+        BeginRow(bot, store);
     }
     ++store.steps;
     if (store.steps > 1)
@@ -426,7 +597,9 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.nowMs = now;
 
     G3D::Vector3 const from(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
-    auto ground = [bot, &from](float angle, float yards)
+    // The ground's refusals, for the wobble row: the directions that did not pass, with the yards the floor reached
+    store.refusedNow = 0;
+    auto ground = [bot, &from, &store](float angle, float yards)
     {
         PerfMonitorScope const scope(Row(2));
         PathGenerator::StraightLine const line = PathGenerator::StraightStep(bot, from, angle, yards);
@@ -447,8 +620,16 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
         answer.endX = line.end.x;
         answer.endY = line.end.y;
         answer.endZ = line.end.z;
+        if (!SteeringRules::Passes(answer, yards))
+        {
+            long const index = std::lround(angle / (SteeringRules::TWO_PI / SteeringRules::DIRECTIONS));
+            std::size_t const k = static_cast<std::size_t>(index) % SteeringRules::DIRECTIONS;
+            store.refusedNow |= 1u << k;
+            store.reached[k] = answer.reached;
+        }
         return answer;
     };
+    SteeringRules::State const before = store.last.report.state;
     {
         PerfMonitorScope const scope(Row(1));
         store.last = SteeringRules::Decide(in, ground);
@@ -458,6 +639,20 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     store.groundTests += store.last.groundTests;
     groundAll.fetch_add(store.last.groundTests, std::memory_order_relaxed);
     Order(bot, store, store.last.decision);
+    // The wake (§9): a change of the state, or a rank at or above the mark that breaks where none that high was broken
+    std::uint8_t const brokenHigh = HighestBroken(store.last);
+    if (store.last.report.state != before || brokenHigh < store.brokenHigh)
+        WakeAI(botAI, store);
+    store.brokenHigh = brokenHigh;
+    if (store.last.report.state != before)
+        StateRow(bot, store, now);
+    // The wobble (AS.23): the moves went A, B, then back to A, and the ground did not force it
+    std::uint8_t const move = SteeringRules::MoveOf(store.last.decision);
+    if (SteeringRules::Wobbles(store.moveA, store.moveB, move, store.refusedBefore, store.refusedNow))
+        WobbleRow(bot, store, move, now);
+    store.moveA = store.moveB;
+    store.moveB = move;
+    store.refusedBefore = store.refusedNow;
 }
 
 // The test source takes its posts: a set waits for its constraint (posted with it), a clear never does
@@ -667,12 +862,12 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
     lines.push_back(Acore::StringFormat(
         "[AW] {} steer: active {} state {} at {:.1f} {:.1f} moving {} list {} units {} decision {} {:.0f} deg "
         "{:.1f} yd quiet {} ms stuck {} ms; steps {} orders {} stops {} ground tests {} launches lost {} walked {:.1f} "
-        "yd "
-        "moving {} ms; {}",
+        "yd moving {} ms raw held {} wakes {} woken checks {} wobbles {} rows {}; {}",
         name, SteeringRules::Active(store->list) ? "true" : "false", StateName(last.report.state), bot->GetPositionX(),
         bot->GetPositionY(), bot->movespline->Finalized() ? "no" : "yes", store->list.count, store->unitCount, move,
         decision.angle / DEGREE, decision.yards, last.report.quietMs, last.report.stuckMs, store->steps, store->orders,
-        store->stops, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs, all));
+        store->stops, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs,
+        store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
     if (!SteeringRules::Active(store->list))
         return lines;
     SteeringRules::Prepared const& prepared = last.prepared;
@@ -694,6 +889,11 @@ bool ParseFloat(std::vector<std::string_view> const& words, std::size_t& at, flo
 
 bool ParseItems(std::vector<std::string_view> const& words, std::size_t at, Post& post)
 {
+    if (at < words.size() && words[at] == "free")
+    {
+        post.withAi = true;
+        ++at;
+    }
     if (at < words.size() && words[at] == "once")
     {
         float ms = 0.0f;
@@ -743,6 +943,7 @@ void Set(PlayerbotAI* botAI, Source source, Entry const* entries, std::size_t co
         store.instanceId = bot->GetInstanceId();
     }
     SteeringRules::Replace(store.list, SourceValue(source), entries, count, getMSTime(), lapseMs);
+    store.cleared = false;
     store.due = true;
     botAI->AddWork(BotWork::Steer);
 }
@@ -752,6 +953,7 @@ void Clear(PlayerbotAI* botAI, Source source)
     if (!botAI->steering)
         return;
     SteeringRules::Clear(botAI->steering->list, SourceValue(source));
+    botAI->steering->cleared = !SteeringRules::Active(botAI->steering->list);
     botAI->steering->due = true;
 }
 
@@ -762,6 +964,19 @@ SteeringRules::Report const* Read(PlayerbotAI const* botAI)
 
 bool Active(PlayerbotAI const* botAI) { return botAI->steering && SteeringRules::Active(botAI->steering->list); }
 
+bool Refuses(PlayerbotAI* botAI, Raw raw)
+{
+    if (!botAI || !botAI->steering || !SteeringRules::Active(botAI->steering->list))
+        return false;
+    if (raw == Raw::Turn && botAI->GetBot()->movespline->Finalized())
+        return false;
+    ++botAI->steering->refusedRaw;
+    refusedRawAll.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool Refuses(Player* bot, Raw raw) { return bot && Refuses(GET_PLAYERBOT_AI(bot), raw); }
+
 void Update(PlayerbotAI* botAI, Player* bot)
 {
     std::uint32_t const now = getMSTime();
@@ -769,9 +984,14 @@ void Update(PlayerbotAI* botAI, Player* bot)
         TakePosts(botAI, bot, now);
     if (Store* store = botAI->steering.get())
     {
+        // The checks the layer's wakes brought: the last check's events name it
+        bool const woken = (botAI->LastWokenBy() & BotEvents::Steer) != 0;
+        if (woken && !store->wakeSeen)
+            ++store->wokenChecks;
+        store->wakeSeen = woken;
         if (!bot->IsAlive() || bot->GetMapId() != store->mapId || bot->GetInstanceId() != store->instanceId)
         {
-            Empty(*store);
+            End(botAI, bot, *store, bot->IsAlive() ? EndWhy::Moved : EndWhy::Died);
             store->mapId = bot->GetMapId();
             store->instanceId = bot->GetInstanceId();
         }
@@ -788,7 +1008,7 @@ void Update(PlayerbotAI* botAI, Player* bot)
 void Teleported(PlayerbotAI* botAI)
 {
     if (botAI->steering)
-        Empty(*botAI->steering);
+        End(botAI, botAI->GetBot(), *botAI->steering, EndWhy::Moved);
 }
 
 bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
@@ -824,12 +1044,14 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
     else if (words[0] != "set" || !ParseItems(words, 1, post))
     {
         handler->SendErrorMessage(
-            "Usage: .playerbots aw steer <bot> [print [<tag>] | clear | set [once <ms>] <item> ..]; items: place <x> "
+            "Usage: .playerbots aw steer <bot> [print [<tag>] | clear | set [free] [once <ms>] <item> ..]; items: "
+            "place <x> "
             "<y> <range> | "
             "away <degrees> <yd> <range> | farther <entry> <yd> | within <entry> <yd> | hold");
         return false;
     }
     bool const clear = post.clear;
+    bool const withAi = post.withAi;
     {
         std::lock_guard<std::mutex> guard(postsLock);
         posts[bot->GetGUID().GetRawValue()].push_back(std::move(post));
@@ -838,10 +1060,11 @@ bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view re
     botAI->AddWork(BotWork::Steer);
     if (!clear)
     {
-        // The constraints with the entries: the post waits for steer, the bot's own AI stays still under passive
+        // The constraints with the entries: the post waits for steer; the bot's own AI stays still under passive, or
+        // goes on beside the layer with free. No place: a named place makes the order a trip, which would replace the
+        // bot's own trip
         TravelOrder order;
-        order.on = TestConstraints::PASSIVE | TestConstraints::STEER;
-        order.place = "aw steer";
+        order.on = withAi ? TestConstraints::STEER : TestConstraints::PASSIVE | TestConstraints::STEER;
         order.postedMs = getMSTime();
         TravelOrders::Post(botAI, std::move(order));
     }

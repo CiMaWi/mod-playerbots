@@ -85,6 +85,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -457,7 +458,7 @@ bool MountToFly(Player* bot, PlayerbotAI* botAI, TravelLegs::Trip& trip, uint32 
         return true;
     if (step == MountRules::FlyTry::Settle)
     {
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (!bot->IsStandState())
             bot->SetStandState(UNIT_STAND_STATE_STAND);

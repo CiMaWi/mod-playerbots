@@ -36,6 +36,10 @@ enum class Rank : std::uint8_t
 
 static_assert(static_cast<std::size_t>(Rank::Count) <= SteeringRules::RANKS_MAX, "the rule holds RANKS_MAX ranks");
 
+// The wake's mark (INTERFACE.md §9): an entry of this rank or a higher one that breaks wakes the bot's AI. The
+// keep-outs sit above it; a goal below it (a band, a place) is broken whenever the bot is on its way and wakes nothing
+constexpr Rank WAKE_RANK = Rank::DefaultKeepOut;
+
 constexpr std::uint8_t RankValue(Rank rank) { return static_cast<std::uint8_t>(rank); }
 constexpr std::uint8_t SourceValue(Source source) { return static_cast<std::uint8_t>(source); }
 }  // namespace Steering

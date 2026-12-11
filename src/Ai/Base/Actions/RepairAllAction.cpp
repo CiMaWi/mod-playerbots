@@ -5,10 +5,12 @@
  */
 
 #include "RepairAllAction.h"
+
 #include "ChatHelper.h"
 #include "Event.h"
 #include "EventLog.h"
 #include "Playerbots.h"
+#include "Steering.h"
 
 bool RepairAllAction::Execute(Event event)
 {
@@ -25,7 +27,8 @@ bool RepairAllAction::Execute(Event event)
         if (bot->HasUnitState(UNIT_STATE_DIED))
             bot->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
-        bot->SetFacingToObject(unit);
+        if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+            bot->SetFacingToObject(unit);
         float discountMod = bot->GetReputationPriceDiscount(unit);
 
         uint32 botMoney = bot->GetMoney();

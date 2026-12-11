@@ -41,7 +41,8 @@ enum Kind : std::uint32_t
     VictimGone = 1u << 13,  // the unit it attacked is no longer its victim (the edge)
     Packet = 1u << 14,      // a packet it waits for came (the loot window)
     Died = 1u << 15,        // it died
-    KindEnd = 1u << 16
+    Steer = 1u << 16,       // the steering layer's state changed, an entry of a high rank broke, or it handed back
+    KindEnd = 1u << 17
 };
 
 // What ends a wait an action asked for too (a meal, a pause), unless the bot casts: as upstream's combat edges did
@@ -175,6 +176,8 @@ inline char const* Name(std::uint32_t bit)
             return "packet";
         case Died:
             return "died";
+        case Steer:
+            return "steer";
         default:
             return "?";
     }

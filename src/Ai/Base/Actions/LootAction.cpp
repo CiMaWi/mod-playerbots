@@ -33,6 +33,7 @@
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TravelLegRules.h"
 #include "UseItemAction.h"
@@ -289,7 +290,7 @@ struct OpenLootAction::InteractionAdapter
 
     bool PrepareMotion()
     {
-        if (Bot.isMoving())
+        if (Bot.isMoving() && !Steering::Refuses(Action.botAI))
         {
             Bot.StopMoving();
             Action.botAI->SetNextCheckDelay(sPlayerbotAIConfig.LootDelay);

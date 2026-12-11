@@ -5,6 +5,7 @@
  */
 
 #include "RpgSubActions.h"
+
 #include "BudgetValues.h"
 #include "ChooseRpgTargetAction.h"
 #include "EmoteAction.h"
@@ -18,6 +19,7 @@
 #include "Playerbots.h"
 #include "PossibleRpgTargetsValue.h"
 #include "SocialMgr.h"
+#include "Steering.h"
 
 void RpgHelper::OnExecute(std::string nextAction)
 {
@@ -66,7 +68,8 @@ ObjectGuid RpgHelper::guid() { return (ObjectGuid)guidP(); }
 
 void RpgHelper::setFacingTo(GuidPosition guidPosition)
 {
-    bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingTo(guidPosition.getAngleTo(bot) + static_cast<float>(M_PI));
 }
 
 void RpgHelper::setFacing(GuidPosition guidPosition)
@@ -196,6 +199,8 @@ bool RpgTaxiAction::Execute(Event /*event*/)
         return false;
     }
 
+    if (Steering::Refuses(botAI))
+        return false;
     if (!bot->ActivateTaxiPathTo({entry->from, entry->to}, flightMaster, 0))
     {
         LOG_ERROR("playerbots", "Bot {} cannot fly {} ({} location available)", bot->GetName(), path, nodes.size());

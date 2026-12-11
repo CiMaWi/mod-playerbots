@@ -60,6 +60,7 @@
 #include "QuestPlaceRules.h"
 #include "Random.h"
 #include "StatsWeightCalculator.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "TravelMgr.h"
@@ -1209,8 +1210,11 @@ bool NewRpgAttackQuestTargetAction::Execute(Event /*event*/)
     if (bot->isMoving() && lastMovement.priority < MovementPriority::MOVEMENT_COMBAT && !moveControlled)
     {
         lastMovement.clear();
-        bot->GetMotionMaster()->Clear(false);
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->GetMotionMaster()->Clear(false);
+            bot->StopMoving();
+        }
     }
 
     if (bot->IsMounted())

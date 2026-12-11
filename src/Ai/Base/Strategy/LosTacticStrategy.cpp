@@ -28,6 +28,7 @@
 #include "PvpTestCounters.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "World.h"
 
@@ -172,7 +173,7 @@ void AbortRegain(PlayerbotAI* botAI, Player* bot, LosBotState& state, uint32 now
     {
         LastMovement const& last = botAI->GetAiObjectContext()->GetValue<LastMovement&>("last movement")->Get();
         if (bot->isMoving() && std::fabs(last.lastMoveToX - plan.Point.X) < LOS_AT_POINT_YARDS &&
-            std::fabs(last.lastMoveToY - plan.Point.Y) < LOS_AT_POINT_YARDS)
+            std::fabs(last.lastMoveToY - plan.Point.Y) < LOS_AT_POINT_YARDS && !Steering::Refuses(botAI))
             bot->StopMoving();
 
         plan.Valid = false;

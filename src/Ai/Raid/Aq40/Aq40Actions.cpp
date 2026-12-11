@@ -10,6 +10,7 @@
 #include "MoveSpline.h"
 #include "ObjectMgr.h"
 #include "Playerbots.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "TotemsShamanStrategy.h"
 #include <cmath>
@@ -566,7 +567,8 @@ bool TwinEmperorsLeadEmperorToPlatformAction::Execute(Event /*event*/)
     }
     Position spot = TwinUnstuckSpot(bot, emperor);
     bot->UpdateAllowedPositionZ(spot.GetPositionX(), spot.GetPositionY(), spot.m_positionZ);
-    bot->GetMotionMaster()->MovePoint(0, spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ());
+    if (!Steering::Refuses(botAI))
+        bot->GetMotionMaster()->MovePoint(0, spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ());
     return true;
 }
 
@@ -577,7 +579,7 @@ bool TwinEmperorsWarlockMoveToStartSpotAction::Execute(Event /*event*/)
         return false;
     if (bot->GetExactDist2d(spot) > 2.0f)
     {
-        if (!bot->isMoving() || bot->movespline->Finalized())
+        if ((!bot->isMoving() || bot->movespline->Finalized()) && !Steering::Refuses(botAI))
             bot->GetMotionMaster()->MovePoint(0, spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ());
         return true;
     }
@@ -809,7 +811,7 @@ bool CthunPullerMoveToPullSpotAction::Execute(Event /*event*/)
         return false;
     if (bot->GetExactDist2d(spot) > 2.0f)
     {
-        if (!bot->isMoving() || bot->movespline->Finalized())
+        if ((!bot->isMoving() || bot->movespline->Finalized()) && !Steering::Refuses(botAI))
             bot->GetMotionMaster()->MovePoint(0, spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ());
         return true;
     }
@@ -826,7 +828,7 @@ bool CthunTrailPullerAction::Execute(Event /*event*/)
         return false;
     if (bot->GetExactDist2d(spot) > 2.0f)
     {
-        if (!bot->isMoving() || bot->movespline->Finalized())
+        if ((!bot->isMoving() || bot->movespline->Finalized()) && !Steering::Refuses(botAI))
             bot->GetMotionMaster()->MovePoint(0, spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ());
         return true;
     }
@@ -886,8 +888,11 @@ bool CthunExitStomachAction::Execute(Event /*event*/)
         // Players drop from the stomach entrance into the pool, but a bot hangs where it was teleported and no short
         // step validates from mid-air. Go straight to the exit.
         bot->CastStop();
-        bot->GetMotionMaster()->MovePoint(0, exit.GetPositionX(), exit.GetPositionY(), exit.GetPositionZ(),
-                                          FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+        if (!Steering::Refuses(botAI))
+        {
+            bot->GetMotionMaster()->MovePoint(0, exit.GetPositionX(), exit.GetPositionY(), exit.GetPositionZ(),
+                                              FORCED_MOVEMENT_NONE, 0.0f, 0.0f, false, false);
+        }
         return true;
     }
     StopAttacking(bot);

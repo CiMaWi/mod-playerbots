@@ -34,6 +34,7 @@
 #include "PvpValues.h"
 #include "Random.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "TargetedMovementGenerator.h"
 #include "Timer.h"
 #include "Vehicle.h"
@@ -1732,8 +1733,11 @@ bool BGTactics::Execute(Event /*event*/)
 
         if (!isCarryingFlag)
         {
-            bot->StopMoving();
-            bot->GetMotionMaster()->Clear();
+            if (!Steering::Refuses(botAI))
+            {
+                bot->StopMoving();
+                bot->GetMotionMaster()->Clear();
+            }
             return resetObjective();  // Reset objective to not use "old" data
         }
     }
@@ -2088,8 +2092,11 @@ bool WsgEscortFollowAction::Execute(Event /*event*/)
         Unit* target = follow->GetTarget();
         if (target && target->GetGUID() == guid)
         {
-            bot->StopMoving();
-            bot->GetMotionMaster()->Clear();
+            if (!Steering::Refuses(botAI))
+            {
+                bot->StopMoving();
+                bot->GetMotionMaster()->Clear();
+            }
             context->GetValue<ObjectGuid>("wsg follow carrier")->Set(ObjectGuid::Empty);
             ClearWsgRoute();
             cleared = true;
@@ -4558,7 +4565,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
             bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
         }
 
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
         {
             bot->StopMoving();
         }
@@ -4726,7 +4733,7 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                 bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
             }
 
-            if (bot->isMoving())
+            if (bot->isMoving() && !Steering::Refuses(botAI))
             {
                 bot->StopMoving();
             }
@@ -4841,7 +4848,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                                 // m_spellInfo may be null in some states: protect access
                                 if (currentSpell->m_spellInfo && currentSpell->m_spellInfo->Id == SPELL_CAPTURE_BANNER)
                                 {
-                                    bot->StopMoving();
+                                    if (!Steering::Refuses(botAI))
+                                        bot->StopMoving();
                                     botAI->SetNextCheckDelay(500);
                                     return true;
                                 }
@@ -4855,7 +4863,8 @@ bool BGTactics::atFlag(std::vector<BattleBotPath*> const& vPaths, std::vector<ui
                         Spell* spell = new Spell(bot, spellInfo, TRIGGERED_NONE);
                         spell->m_targets.SetGOTarget(go);
 
-                        bot->StopMoving();
+                        if (!Steering::Refuses(botAI))
+                            bot->StopMoving();
                         spell->prepare(&spell->m_targets);
 
                         botAI->WaitForSpellCast(spell);
@@ -4929,8 +4938,11 @@ bool BGTactics::ClearObsoleteWsgFollow()
     bool stillSupport = assignment.Valid && assignment.Escort;
     if (stillCarrier && stillSupport)
         return false;
-    bot->StopMoving();
-    bot->GetMotionMaster()->Clear();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->StopMoving();
+        bot->GetMotionMaster()->Clear();
+    }
     ownership->Set(ObjectGuid::Empty);
     ClearWsgRoute();
     return true;

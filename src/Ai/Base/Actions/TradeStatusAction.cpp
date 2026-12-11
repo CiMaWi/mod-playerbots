@@ -5,6 +5,7 @@
  */
 
 #include "TradeStatusAction.h"
+
 #include "CraftValue.h"
 #include "Event.h"
 #include "GuildTaskMgr.h"
@@ -16,6 +17,7 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "SetCraftAction.h"
+#include "Steering.h"
 
 bool TradeStatusAction::Execute(Event event)
 {
@@ -125,7 +127,8 @@ bool TradeStatusAction::Execute(Event event)
     }
     else if (status == TRADE_STATUS_BEGIN_TRADE)
     {
-        if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, trader, sPlayerbotAIConfig.SightDistance))
+        if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, trader, sPlayerbotAIConfig.SightDistance) &&
+            !Steering::Refuses(botAI, Steering::Raw::Turn))
             bot->SetFacingToObject(trader);
 
         BeginTrade();

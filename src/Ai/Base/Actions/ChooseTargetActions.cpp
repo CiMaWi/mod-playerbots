@@ -20,6 +20,7 @@
 #include "PvpValues.h"
 #include "RtiTargetValue.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "WorldLog.h"
 #include "WorldPvp.h"
 
@@ -173,7 +174,8 @@ bool AttackAnythingAction::Execute(Event event)
         if (Unit* grindTarget = GetTarget())
         {
             context->GetValue<ObjectGuid>("pull target")->Set(grindTarget->GetGUID());
-            bot->GetMotionMaster()->Clear();
+            if (!Steering::Refuses(botAI))
+                bot->GetMotionMaster()->Clear();
             // bot->StopMoving();
             // Questing-2 QS25b: `decision target grind <value|plain>`, the creature entry as its value, when grind
             // attacks (not when its value is read): `value` when the kind is worth something to the bot's quests

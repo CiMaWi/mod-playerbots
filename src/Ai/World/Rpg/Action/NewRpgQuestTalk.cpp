@@ -28,6 +28,7 @@
 #include "QuestExecRules.h"
 #include "QuestIndex.h"
 #include "SharedDefines.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "WorldLog.h"
 #include "WorldLogFormat.h"
@@ -265,9 +266,10 @@ bool NewRpgDoQuestAction::EngageTalk(NewRpgInfo::DoQuest& data)
 
     // The hello as a client sends it on a click: the handler opens the gossip and runs the creature's hello script
     ResetWalk(data);
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
-    bot->SetFacingToObject(creature);
+    if (!Steering::Refuses(botAI, Steering::Raw::Turn))
+        bot->SetFacingToObject(creature);
     WorldPacket packet(CMSG_GOSSIP_HELLO, 8);
     packet << data.targetGuid;
     bot->GetSession()->HandleGossipHelloOpcode(packet);

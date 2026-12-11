@@ -893,7 +893,7 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool canControl
             if (reaction->ShouldInterruptCast())
                 bot->CastStop();
 
-            if (reaction->ShouldInterruptMovement())
+            if (reaction->ShouldInterruptMovement() && !Steering::Refuses(this))
                 bot->StopMoving();
         }
     }

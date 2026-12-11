@@ -9,6 +9,7 @@
 #include "EventLog.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
+#include "Steering.h"
 #include "Upkeep.h"
 #include <algorithm>
 
@@ -58,7 +59,7 @@ uint32 StartFoodCheatRecovery(Player* bot)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
 
     bot->SetStandState(UNIT_STAND_STATE_SIT);

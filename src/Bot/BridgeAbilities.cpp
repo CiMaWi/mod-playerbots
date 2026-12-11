@@ -54,6 +54,7 @@
 #include "ShareQuestAction.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TestConstraints.h"
 #include "TravelPlaces.h"
 #include "WorldPacket.h"
@@ -411,7 +412,7 @@ Result CastOnce(ActFacts const& act, Refusal& why)
     if (seated)
         bot->SetStandState(UNIT_STAND_STATE_STAND);
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(bot))
         bot->StopMoving();
 
     bool const checked = act.Ai->CanCastSpell(spell->Id, target, true);

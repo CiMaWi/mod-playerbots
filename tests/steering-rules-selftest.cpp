@@ -373,6 +373,14 @@ int MoveValue(Decision const& decision)
 
 bool IsDirection(int value) { return value >= 0 && value < static_cast<int>(DIRECTIONS); }
 
+// The selftest's move value as the header's (the wobble row's): -2 no step yet, -1 no order
+std::uint8_t AsMove(int value)
+{
+    if (value == -2)
+        return NO_MOVE_YET;
+    return value == -1 ? NO_DIRECTION : static_cast<std::uint8_t>(value);
+}
+
 // Invariant 4's measure: two directions more than 7.5 degrees apart; standing and no order are values of their own
 bool Apart(int a, int b)
 {
@@ -737,29 +745,34 @@ Output PlayStep(World& world, Run& run, bool isStatic)
     int const value = MoveValue(d);
     if (!insideNow)
         run.insideWobbled = false;
+    bool const alternates =
+        run.previous[0] != -2 && Apart(run.previous[0], run.previous[1]) && !Apart(run.previous[0], value);
+    bool const forced = alternates && ((IsDirection(run.previous[1]) && (refusedNow & (1u << run.previous[1]))) ||
+                                       (IsDirection(value) && (run.previousRefused & (1u << value))));
+    // The layer's wobble row (AS5c) asks the header's test in every world: the same A, B, A, the same return forced
+    Check(4,
+          Wobbles(AsMove(run.previous[0]), AsMove(run.previous[1]), AsMove(value), run.previousRefused, refusedNow) ==
+              (alternates && !forced),
+          "the wobble row's test differs from invariant 4's");
     if (isStatic)
     {
-        bool const alternates =
-            run.previous[0] != -2 && Apart(run.previous[0], run.previous[1]) && !Apart(run.previous[0], value);
-        bool const ground = alternates && ((IsDirection(run.previous[1]) && (refusedNow & (1u << run.previous[1]))) ||
-                                           (IsDirection(value) && (run.previousRefused & (1u << value))));
         bool const sidestep =
-            alternates && !ground && ((IsDirection(run.previous[1]) && lastForcedOff) || run.previousForcedOff);
-        bool const inside = alternates && !ground && !sidestep && insideNow && run.previousInside && !run.insideWobbled;
-        if (ground || sidestep || inside)
+            alternates && !forced && ((IsDirection(run.previous[1]) && lastForcedOff) || run.previousForcedOff);
+        bool const inside = alternates && !forced && !sidestep && insideNow && run.previousInside && !run.insideWobbled;
+        if (forced || sidestep || inside)
         {
-            std::size_t const kind = ground ? 0 : sidestep ? 1 : 2;
+            std::size_t const kind = forced ? 0 : sidestep ? 1 : 2;
             ++exempted[kind];
             worldExempted[kind] = true;
             run.insideWobbled = run.insideWobbled || inside;
         }
         if (alternates && Traced())
             std::printf("   invariant 4: %d -> %d -> %d, %s\n", run.previous[0], run.previous[1], value,
-                        ground     ? "exempt: the ground forced the return"
+                        forced     ? "exempt: the ground forced the return"
                         : sidestep ? "exempt: a sidestep forced by a rank that can be kept"
                         : inside   ? "exempt: the one wobble getting out of something every option breaks"
                                    : "FAILS");
-        Check(4, !alternates || ground || sidestep || inside,
+        Check(4, !alternates || forced || sidestep || inside,
               "the direction alternates in a world that does not change");
     }
     run.previous[0] = run.previous[1];
@@ -1399,6 +1412,46 @@ void CaseRankOrder()
     Check(2, keeps, "rank-order: the decision keeps the high rank");
 }
 
+// The wobble row's text (AS5c): no comma, the moves and walls first, the entries highest rank first; what a short
+// room cannot hold is cut lowest rank first and counted
+void CaseWobbleRow()
+{
+    currentCase = "wobble-row";
+    World world = OpenWorld({0.0f, 0.0f});
+    Script script;
+    SetPlace(world, script, {0.0f, 10.0f});
+    for (std::size_t i = 0; i < 6; ++i)
+    {
+        float const angle = static_cast<float>(i) * 1.0f;
+        world.bodies.push_back(Enemy(200 + i, {12.0f * std::cos(angle), 12.0f * std::sin(angle)}, 5.0f));
+        script.walk.push_back(UnitEntry(200 + i, Kind::FartherThan, 4.0f, Rank::TestKeepOut));
+    }
+    Output out;
+    Play(world, script, 1, [&](int, Output const& o, Run const&) { out = o; });
+    std::array<float, DIRECTIONS> reached{};
+    reached[3] = 1.5f;
+    std::array<char, WOBBLE_TEXT_MAX> full{};
+    WobbleCut const all = WobbleText(full.data(), full.size(), 2, STANDING, 2, out.prepared, 1u << 3, reached.data());
+    std::size_t const measured = out.prepared.rankStart[RANKS_MAX];
+    Check(4, all.cut == 0 && all.written == measured && measured > 6, "wobble-row: the whole step fits a row");
+    Check(4, std::strncmp(full.data(), "wobble 30 s 30 f", 16) == 0 && std::strstr(full.data(), " w45:1.5;"),
+          "wobble-row: the moves, the facing and the walls lead");
+    Check(4, !std::strchr(full.data(), ','), "wobble-row: a comma would split the row");
+    std::array<char, 96> shortText{};
+    WobbleCut const cut =
+        WobbleText(shortText.data(), shortText.size(), 2, STANDING, 2, out.prepared, 1u << 3, reached.data());
+    char const* const plus = std::strstr(shortText.data(), " +");
+    Check(4, cut.written > 0 && cut.cut > 0 && cut.written + cut.cut == measured && cut.length < shortText.size(),
+          "wobble-row: a short room cuts entries and counts them");
+    Check(4,
+          plus && std::strncmp(full.data(), shortText.data(), static_cast<std::size_t>(plus - shortText.data())) == 0,
+          "wobble-row: the cut keeps the highest ranks (the full text's head)");
+    Check(4,
+          Wobbles(2, 5, 2, 0, 0) && !Wobbles(2, 5, 2, 0, 1u << 5) && !Wobbles(2, 5, 2, 1u << 2, 0) &&
+              Wobbles(2, STANDING, 2, 0, 0) && !Wobbles(NO_MOVE_YET, 5, 2, 0, 0) && !Wobbles(2, 2, 2, 0, 0),
+          "wobble-row: A, B, A wobbles unless the ground forced the return");
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -1419,6 +1472,7 @@ void HandMade()
     CaseCounts();
     CasePure();
     CaseRankOrder();
+    CaseWobbleRow();
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an

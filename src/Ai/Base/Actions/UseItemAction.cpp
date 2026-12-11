@@ -20,6 +20,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 
 static constexpr uint32 SPELL_LEARNING_1 = 483;
 static constexpr uint32 SPELL_LEARNING_2 = 55884;
@@ -132,7 +133,7 @@ bool UseItemAction::UseGameObject(ObjectGuid guid)
     if (!go->IsWithinDistInMap(bot, go->GetInteractionDistance()))
         return fail("gameobject_interact_out_of_range_error", "Move closer to interact with this game object");
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
         bot->StopMoving();
     ServerFacade::instance().SetFacingTo(bot, go);
 
@@ -273,7 +274,7 @@ bool UseItemAction::UseItem(Item* item, ObjectGuid goGuid, Unit* unitTarget)
     bot->ClearUnitState(UNIT_STATE_CHASE);
     bot->ClearUnitState(UNIT_STATE_FOLLOW);
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
@@ -416,8 +417,11 @@ bool UseHearthStone::Execute(Event event)
     if (bot->isMoving())
     {
         MotionMaster& mm = *bot->GetMotionMaster();
-        bot->StopMoving();
-        mm.Clear();
+        if (!Steering::Refuses(botAI))
+        {
+            bot->StopMoving();
+            mm.Clear();
+        }
     }
 
     bool used = UseItemAction::Execute(event);

@@ -17,6 +17,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 #include "Transport.h"
 #include <algorithm>
 #include <array>
@@ -169,6 +170,8 @@ bool FollowAction::Execute(Event /*event*/)
 
                 if (movingAllowed && !dupMove && !waiting)
                 {
+                    if (Steering::Refuses(botAI))
+                        return false;
                     if (bot->IsSitState())
                         bot->SetStandState(UNIT_STAND_STATE_STAND);
 

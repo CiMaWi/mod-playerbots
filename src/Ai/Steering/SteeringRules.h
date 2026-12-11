@@ -12,6 +12,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 
 #ifdef STEERING_RULES_MUTANTS
@@ -1067,6 +1069,129 @@ Output Decide(Input const& in, GroundTest&& ground)
     mutantLastWorld.has = true;
 #endif
     return out;
+}
+
+// The wobble row (AS.23; invariant 4's measure, which the selftest checks against its own): the move of a step as one
+// value, a direction, STANDING, or NO_DIRECTION for no order; NO_MOVE_YET before the first step
+constexpr std::uint8_t NO_MOVE_YET = 0xFE;
+static_assert(TWO_PI / DIRECTIONS > 7.5f * TWO_PI / 360.0f, "two directions are more than 7.5 degrees apart");
+
+inline std::uint8_t MoveOf(Decision const& decision)
+{
+    if (decision.move == Move::None)
+        return NO_DIRECTION;
+    return decision.move == Move::Stand ? static_cast<std::uint8_t>(STANDING) : decision.candidate;
+}
+
+// Two moves apart: two directions more than 7.5 degrees apart, which with 24 directions is any two; standing and no
+// order are values of their own
+inline bool MovesApart(std::uint8_t a, std::uint8_t b) { return a != b; }
+
+// The moves went A, B, then back to A, and the ground did not force the return: it refused B at this step, or A at the
+// step before (the bits of the directions whose ground test did not pass)
+inline bool Wobbles(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint32_t refusedBefore,
+                    std::uint32_t refusedNow)
+{
+    if (a == NO_MOVE_YET || b == NO_MOVE_YET || !MovesApart(a, b) || MovesApart(a, c))
+        return false;
+    bool const forced = (b < DIRECTIONS && (refusedNow & (1u << b))) || (c < DIRECTIONS && (refusedBefore & (1u << c)));
+    return !forced;
+}
+
+constexpr std::size_t WOBBLE_TEXT_MAX = 480;  // the row's text with its end, cut to fit
+
+struct WobbleCut
+{
+    std::size_t length = 0;
+    std::size_t written = 0;  // entries in the text
+    std::size_t cut = 0;      // entries cut, lowest rank first
+};
+
+// The wobble row's text, enough to draw the step again (AS26): `wobble <A> <B> <C> f<facing>` (degrees; `s` standing,
+// `-` no order), ` w<degrees>:<yards>` for each direction the ground refused with the yards it reached, then
+// `; <rank><o|i> <x>/<y> r<range>` for each measured entry, highest rank first: `o` farther than, `i` within, its
+// anchor's place from the bot's, a moving unit's ` v<x>/<y>` (yards a second) and ` c` when it chases the bot. What
+// does not fit is cut by rank, lowest first, and ends the text as ` +<count>`. No comma: it is the row's separator
+inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uint8_t b, std::uint8_t c,
+                            Prepared const& p, std::uint32_t refused, float const* reached)
+{
+    constexpr std::size_t END_ROOM = 8;  // " +<count>"
+    WobbleCut made;
+    if (!out || cap < 2 * END_ROOM)
+        return made;
+    out[0] = '\0';
+    auto move = [](char* text, std::size_t size, std::uint8_t value)
+    {
+        if (value < DIRECTIONS)
+            std::snprintf(text, size, "%u", static_cast<unsigned>(value) * 360u / static_cast<unsigned>(DIRECTIONS));
+        else
+            std::snprintf(text, size, "%s", value == STANDING ? "s" : "-");
+    };
+    auto add = [&](char const* part)
+    {
+        std::size_t const size = std::strlen(part);
+        if (made.length + size + END_ROOM >= cap)
+            return false;
+        std::memcpy(out + made.length, part, size + 1);
+        made.length += size;
+        return true;
+    };
+    std::array<std::array<char, 8>, 3> moves{};
+    move(moves[0].data(), moves[0].size(), a);
+    move(moves[1].data(), moves[1].size(), b);
+    move(moves[2].data(), moves[2].size(), c);
+    std::array<char, 96> part{};
+    float const facing = std::remainder(p.bot.facing, TWO_PI) * 360.0f / TWO_PI;
+    std::snprintf(part.data(), part.size(), "wobble %s %s %s f%.0f", moves[0].data(), moves[1].data(), moves[2].data(),
+                  facing < 0.0f ? facing + 360.0f : facing);
+    add(part.data());
+    for (std::size_t k = 0; k < DIRECTIONS; ++k)
+        if (refused & (1u << k))
+        {
+            std::snprintf(part.data(), part.size(), " w%u:%.1f",
+                          static_cast<unsigned>(k) * 360u / static_cast<unsigned>(DIRECTIONS),
+                          reached ? reached[k] : 0.0f);
+            add(part.data());
+        }
+    std::size_t const measured = p.rankStart[RANKS_MAX];
+    for (std::size_t i = 0; i < measured; ++i)
+    {
+        std::size_t const e = p.byRank[i];
+        Entry const& entry = p.entries[e];
+        Point place{entry.x, entry.y};
+        Point velocity{};
+        bool chases = false;
+        if (entry.anchor != Anchor::Point)
+        {
+            Unit const& unit = p.units[p.unitOf[e]];
+            place = {unit.x, unit.y};
+            if (entry.anchor == Anchor::Offset)
+                place = Add(place, p.offsets[e]);
+            velocity = Velocity(unit);
+            chases = Chases(unit);
+        }
+        int size = std::snprintf(part.data(), part.size(), "; %u%c %.1f/%.1f r%.1f", static_cast<unsigned>(entry.rank),
+                                 entry.kind == Kind::FartherThan ? 'o' : 'i', place.x - p.bot.x, place.y - p.bot.y,
+                                 entry.range);
+        if (size > 0 && (velocity.x != 0.0f || velocity.y != 0.0f))
+            size += std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " v%.1f/%.1f",
+                                  velocity.x, velocity.y);
+        if (size > 0 && chases)
+            std::snprintf(part.data() + size, part.size() - static_cast<std::size_t>(size), " c");
+        if (!add(part.data()))
+        {
+            made.cut = measured - i;
+            break;
+        }
+        ++made.written;
+    }
+    if (made.cut)
+    {
+        int const size = std::snprintf(out + made.length, cap - made.length, " +%zu", made.cut);
+        if (size > 0)
+            made.length += static_cast<std::size_t>(size);
+    }
+    return made;
 }
 }  // namespace SteeringRules
 

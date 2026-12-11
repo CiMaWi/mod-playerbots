@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "Steering.h"
 #include "Vehicle.h"
 #include <ctime>
 #include <fstream>
@@ -1499,8 +1500,11 @@ bool IccPutricideAbominationAction::BecomeAbomination()
                       false, false, false, false, MovementPriority::MOVEMENT_COMBAT);
     }
 
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     bot->SetFacingToObject(go);
     bool hasAura = botAI->HasAura("Mutated Transformation", bot);
     if (!hasAura)

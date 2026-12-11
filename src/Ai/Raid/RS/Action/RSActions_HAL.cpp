@@ -9,6 +9,7 @@
 #include "Playerbots.h"
 #include "RSActions.h"
 #include "RSScripts.h"
+#include "Steering.h"
 #include "ThreatManager.h"
 #include "Timer.h"
 #include "Vehicle.h"
@@ -447,8 +448,11 @@ bool RsHalionEnterPortalAction::Execute(Event )
 
     botPortalTarget.erase(botGuid);
     botAI->RemoveShapeshift();
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     bot->SetFacingToObject(portal);
 
     portal->Use(bot);
@@ -533,7 +537,8 @@ bool RsHalionP2AvoidConesAction::Execute(Event )
         if (portalIt != botPortalTarget.end())
         {
             botPortalTarget.erase(portalIt);
-            if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+            if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE &&
+                !Steering::Refuses(botAI))
             {
                 bot->GetMotionMaster()->Clear();
                 bot->StopMoving();
@@ -698,7 +703,7 @@ bool RsHalionConsumptionAction::Execute(Event )
 
     if (RsHalionIsPhase3(botAI) && bot->HealthBelowPct(RS_HALION_CONSUMPTION_HOLD_PCT))
     {
-        if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE && !Steering::Refuses(botAI))
         {
             bot->GetMotionMaster()->Clear();
             bot->StopMoving();
@@ -712,7 +717,7 @@ bool RsHalionConsumptionAction::Execute(Event )
 
     if (!clearedForConsumption.count(botGuid))
     {
-        if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE)
+        if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() == POINT_MOTION_TYPE && !Steering::Refuses(botAI))
         {
             bot->GetMotionMaster()->Clear();
             bot->StopMoving();

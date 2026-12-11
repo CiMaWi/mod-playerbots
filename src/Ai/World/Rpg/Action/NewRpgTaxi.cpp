@@ -27,6 +27,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "TravelLegRules.h"
 #include "WaypointMovementGenerator.h"
 #include "WorldLogStatus.h"
@@ -182,7 +183,10 @@ NewRpgBaseAction::TaxiStart NewRpgBaseAction::StartTaxi(uint32 masterEntry, Worl
         EventLog::Honesty(bot, EventLog::HonestyKind::Flight, "undiscovered_flight", nodes.empty() ? 0 : nodes.back());
     }
 
-    // Pays the fare; fails when a node is not usable or the purse is short
+    // Pays the fare; fails when a node is not usable or the purse is short. Held by the steering layer it waits as a
+    // walk that did not move (no leg failure)
+    if (Steering::Refuses(botAI))
+        return TaxiStart::Stalled;
     if (!bot->ActivateTaxiPathTo(nodes, flightMaster, 0))
     {
         if (sLog->ShouldLog("playerbots", LOG_LEVEL_DEBUG))
