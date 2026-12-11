@@ -140,6 +140,8 @@ constexpr Set NORETREAT = Set{1} << 45;
 constexpr Set REDIRECT = Set{1} << 47;
 // The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
 constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
+// the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
+constexpr Set STEER = Set{1} << 49;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -238,6 +240,8 @@ constexpr Row ROWS[] = {
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
     {"clientlog", Kind::Other, CLIENTLOG,
      "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
+    {"steer", Kind::Other, STEER,
+     "steering test source (Steering.cpp, awareness-2 AS5b): `aw steer` adds entries only under it; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -476,6 +480,8 @@ inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 // redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
+// steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
+inline bool Steers(Set set) { return (set & STEER) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

@@ -92,6 +92,7 @@
 #include "RouteQuery.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
+#include "Steering.h"
 #include "StringConvert.h"
 #include "Tactics.h"
 #include "TestConstraintStates.h"
@@ -365,6 +366,7 @@ public:
             {"term", HandleAwTermCommand, SEC_GAMEMASTER, Console::Yes},
             {"walk", HandleAwWalkCommand, SEC_GAMEMASTER, Console::Yes},
             {"redirect", HandleAwRedirectCommand, SEC_GAMEMASTER, Console::Yes},
+            {"steer", HandleAwSteerCommand, SEC_GAMEMASTER, Console::Yes},
         };
 
         // Combat foundation CF4: the names no strategy, trigger or action resolves, per class (read-only)
@@ -819,6 +821,14 @@ public:
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         return botAI && AwarenessRedirect::HandleCommand(handler, botAI, std::string_view(rest));
+    }
+
+    // `playerbots aw steer <bot> [clear | set [once <ms>] <item> ..]` (tests, awareness-2 AS5b): the steering layer's
+    // test source; with no verb a print of the bot's list, report and counters (Steering.h)
+    static bool HandleAwSteerCommand(ChatHandler* handler, PlayerIdentifier target, Tail rest)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        return botAI && Steering::HandleCommand(handler, botAI, std::string_view(rest));
     }
 
     // `playerbots route stop <bot>`: ends the bot's trip (RPG_TRAVEL -> IDLE) at its next status update

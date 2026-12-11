@@ -387,6 +387,11 @@ bool RowWorks(Row const& row)
     if (name == "redirect")
         return untouched && Redirects(REDIRECT) && Redirects(HOLD | REDIRECT) && !Redirects(0) &&
                !Redirects(STATES & ~REDIRECT) && !Redirects(HOLD) && (REDIRECT & HOLD) == 0 && !EndsStatus(0, REDIRECT);
+    // Only steer lets the steering layer's test source add entries (awareness-2 AS5b); nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "steer")
+        return untouched && Steers(STEER) && Steers(HOLD | STEER) && !Steers(0) && !Steers(STATES & ~STEER) &&
+               !Steers(HOLD) && (STEER & HOLD) == 0 && !EndsStatus(0, STEER);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -522,7 +527,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, clientlog",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, clientlog, steer",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
