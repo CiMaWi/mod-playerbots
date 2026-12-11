@@ -3224,6 +3224,29 @@ inline void KindOrder(std::vector<Check>& checks)
             restBreaks.reason == "situation" && restStays.verdict == ReplanVerdict::Stay,
         said(sickStays) + ", " + said(restBreaks) + ", " + said(restStays));
 
+    // The rest at its situation moment breaks in though an offer ranks above it: in an order under way (the offer
+    // waits for the order's end, order_first) and in a due goal running (QU37 review)
+    Option const offer = made(GoalKind::Join, 3, TargetType::Default, "offer");
+    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
+    in.delta = {};
+    in.delta.situation = true;
+    in.orderRuns = true;
+    Ranked const offerOnRoute = Fresh({offer, rest, onRoute});
+    in.fresh = &offerOnRoute;
+    Replan const restInOrder = ReplanDecision(in);
+    in.orderRuns = false;
+    in.current = {GoalKind::Errand, 2, 1.0f, false, false};
+    Ranked const offerOnDue = Fresh({due, offer, rest});
+    in.fresh = &offerOnDue;
+    Replan const restInDue = ReplanDecision(in);
+    Add(checks,
+        "replan: a rest at its situation moment breaks in under an offer ranked above it, in an order under way (the "
+        "offer waits for its end) and in a due goal running",
+        restInOrder.verdict == ReplanVerdict::PickUp && restInOrder.deferred && restInOrder.chosen &&
+            restInOrder.chosen->kind == GoalKind::Rest && restInDue.verdict == ReplanVerdict::PickUp &&
+            restInDue.chosen && restInDue.chosen->kind == GoalKind::Rest,
+        said(restInOrder) + ", " + said(restInDue));
+
     // Inside a kind the margin stands (round 3's near and far route)
     in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
     in.delta = {};

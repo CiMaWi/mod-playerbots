@@ -2209,8 +2209,8 @@ inline Replan ReplanDecision(ReplanInput const& in)
         return replan;
     }
 
-    // The current goal as the fresh plan values it, else as it was last valued (its kind's place without flags), and
-    // the best other option
+    // The current goal as the fresh plan values it, else as it was last valued (its kind's place without flags), the
+    // best other option, and a rest at its situation moment (a blocking need, 3.6 rule 1), wherever it ranks
     Option now;
     now.kind = current.kind;
     now.target = current.target;
@@ -2218,12 +2218,18 @@ inline Replan ReplanDecision(ReplanInput const& in)
     now.valuePerMinute = std::isfinite(current.valuePerMinute) ? std::max(current.valuePerMinute, 0.0f) : 0.0f;
     std::size_t const none = options.size();
     std::size_t best = none;
+    std::size_t rest = none;
     for (std::size_t i = 0; i < options.size(); ++i)
     {
         if (IsCurrent(options[i], current))
+        {
             now = options[i];
-        else if (best == none)
+            continue;
+        }
+        if (best == none)
             best = i;
+        if (rest == none && in.delta.situation && options[i].kind == GoalKind::Rest && !options[i].fallback)
+            rest = i;
     }
 
     // A forced goal (a sick bot's rest) replaces any other
@@ -2267,20 +2273,21 @@ inline Replan ReplanDecision(ReplanInput const& in)
     };
 
     // Questing-4 QU37: a forced goal, or a due one running, stays until it ends; every other option ranks below it,
-    // and only a rest at its situation moment breaks in (a blocking need, 3.6 rule 1)
+    // and only a rest at its situation moment breaks in (a blocking need, 3.6 rule 1), an offer ranked above it or not
     if (now.forced || now.due)
     {
-        if (best != none && options[best].kind == GoalKind::Rest && in.delta.situation)
-            return pickUp(options[best]);
+        if (rest != none)
+            return pickUp(options[rest]);
         replan.reason = now.forced ? "outside_goal" : "current_best";
         return replan;
     }
 
     // Questing-4 QU37 (QU.21, QU.29): the order of kinds decides between kinds. The best option of a higher place
     // than the current goal's is taken at this moment, a need as a pick-up, any other as the new goal; neither breaks
-    // an order under way (QU34, Top 2), but a rest at its situation moment (a blocking need, 3.6 rule 1). The best
-    // other goal of the current goal's own place needs a clear margin plus the cost of breaking off, so near-equal
-    // goals never flap (round 3's near and far route); a lower place stays
+    // an order under way (QU34, Top 2), but a rest at its situation moment (a blocking need, 3.6 rule 1), also below
+    // a higher option that waits for the order's end. The best other goal of the current goal's own place needs a
+    // clear margin plus the cost of breaking off, so near-equal goals never flap (round 3's near and far route); a
+    // lower place stays
     auto const switchTo = [&](Option const& option)
     {
         replan.verdict = ReplanVerdict::Switch;
@@ -2298,12 +2305,11 @@ inline Replan ReplanDecision(ReplanInput const& in)
     if (best != none && KindPlaceOf(options[best]) < place)
     {
         Option const& next = options[best];
-        if (orderRuns && !(next.kind == GoalKind::Rest && in.delta.situation))
-            replan.deferred = true;
-        else if (IsInterlude(next.kind))
-            return pickUp(next);
-        else
-            return switchTo(next);
+        if (!orderRuns)
+            return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);
+        replan.deferred = rest != best;
+        if (rest != none && KindPlaceOf(options[rest]) < place)
+            return pickUp(options[rest]);
     }
     else if (best != none && KindPlaceOf(options[best]) == place && !IsInterlude(options[best].kind))
     {
