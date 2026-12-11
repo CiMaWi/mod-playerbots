@@ -219,6 +219,7 @@ void Table()
     constexpr std::uint32_t REPEATABLE = 13;
     constexpr std::uint32_t HOLIDAY = 14;  // a holiday's quest (seasonal), its holiday running or ended
     constexpr std::uint32_t HIGH = 15;     // 6 levels above the bot, the game lets it take it
+    constexpr std::uint32_t LISTED = 16;   // listed as impossible (playerbots_quest_impossible)
 
     QuestRecord refused = Plain(REFUSED);
     refused.refused[0] = 1;
@@ -234,9 +235,11 @@ void Table()
     holiday.flags = QuestFlag::SEASONAL;
     QuestRecord high = Plain(HIGH, 26);
     high.minLevel = 18;
-    QuestIndex const index =
-        IndexOf({Plain(PLAIN), Plain(GREY, 13), refused, elite, Plain(TAKE_REFUSED), Plain(ONCE), Plain(TWICE),
-                 Plain(NO_ENDER), Plain(EDGE, 14), Plain(TAKE_TWICE), dungeon, daily, repeatable, holiday, high});
+    QuestRecord listed = Plain(LISTED);
+    listed.impossible = "ours";
+    QuestIndex const index = IndexOf({Plain(PLAIN), Plain(GREY, 13), refused, elite, Plain(TAKE_REFUSED), Plain(ONCE),
+                                      Plain(TWICE), Plain(NO_ENDER), Plain(EDGE, 14), Plain(TAKE_TWICE), dungeon, daily,
+                                      repeatable, holiday, high, listed});
 
     Rows const rows = {{NO_ENDER, RowOf(1, "no_ender")},
                        {TWICE, RowOf(2, "timeout")},
@@ -278,6 +281,21 @@ void Table()
     Check(may(HIGH), "accept: a quest the game lets it take is taken however high its level");
     Check(is(refusal(DAILY), "repeats") && is(refusal(REPEATABLE), "repeats"),
           "accept: no daily, weekly or repeatable quest (WQ.46 item 5)");
+    Check(!may(LISTED) && is(refusal(LISTED), "listed"), "accept: a quest listed as impossible is refused (QU.11)");
+    Check(QuestLog::Abandon(HeldOf(listed, false), GrayLevel(20)) == Drop::Keep,
+          "abandon: a held listed quest stays until it is grey");
+    // A failed quest's drop notes one give-up of its own word; no other drop does (questing-4 QU28)
+    char const* const failedWord = QuestLog::GiveUpWord(Drop::Failed);
+    Check(failedWord && !QuestLog::GiveUpWord(Drop::Grey) && !QuestLog::GiveUpWord(Drop::HolidayEnded) &&
+              !QuestLog::GiveUpWord(Drop::Keep),
+          "give-up: only the failed drop notes one");
+    auto const retaken = [&](std::uint32_t failures)
+    {
+        QuestFail::Row const row = RowOf(failedWord ? failures : 0, failedWord ? failedWord : "");
+        return !Has(QuestLog::Read({{PLAIN, row}}).givenUp, PLAIN);
+    };
+    Check(retaken(1), "give-up: a quest that failed once may be taken again");
+    Check(!retaken(2), "give-up: a quest that failed twice is not taken again");
     Check(may(HOLIDAY), "accept: a holiday's quest while its holiday runs");
     Check(is(refusal(HOLIDAY, true), "holiday_ended"), "accept: a holiday's quest after its holiday");
     Check(may(TAKE_REFUSED), "accept: a take refused once is taken again, as any cause given up once");
@@ -369,6 +387,8 @@ QuestRecord Generated(std::mt19937& rng, std::uint32_t id)
         quest.breadcrumbFor = pick(1, QUESTS + 1);
     quest.refused[0] = static_cast<std::uint8_t>(roll(8));
     quest.refused[1] = static_cast<std::uint8_t>(roll(8));
+    if (roll(4))
+        quest.impossible = "ours";
     return quest;
 }
 
@@ -585,7 +605,7 @@ bool GameGrey(QuestRecord const& quest, std::uint8_t level)
 bool SpecAccept(QuestRecord const& quest, Log const& log, Ids const& answer)
 {
     return Has(answer, quest.id) && !GameGrey(quest, log.state.level) && !(quest.flags & NO_REPEAT) &&
-           !Has(log.holidayEnded, quest.id) && !Has(log.state.record.givenUp, quest.id);
+           !Has(log.holidayEnded, quest.id) && !Has(log.state.record.givenUp, quest.id) && !Planner::Listed(quest);
 }
 
 bool SpecDrop(QuestRecord const& quest, Log const& log, bool ready)

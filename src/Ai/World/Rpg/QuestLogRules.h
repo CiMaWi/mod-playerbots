@@ -24,12 +24,13 @@
 // The quest log's one accept and one drop (questing WQ34, decision WQ.46 items 2-5; before it WQ31, WQ.40), asked
 // for every bot the plan covers, on an order or not, on every way a quest enters its log (a giver, a start item, a
 // shared quest, a party's escort). The accept: the game lets the bot take the quest, it is not grey by the game's
-// colour line, not daily, weekly or repeatable, its holiday has not ended and the bot has not given it up. Nothing
-// else is asked: not the quest's kind, not whether the executor can do it, not room (WQ40). The drop: a quest that is
-// not complete leaves the log when it is grey, its holiday has ended or the game marks it failed; a complete one never
-// does. The two cannot disagree: whatever the drop reads, the accept refuses. What a held quest is worth is the
-// plan's valuation, not the log's. The plan is due once the givers in reach offer nothing more or PLAN_DUE_MS after
-// the round's first accept. Pure; tests/quest-log-selftest.cpp checks it
+// colour line, not daily, weekly or repeatable, its holiday has not ended, the bot has not given it up and it is not
+// listed as impossible (playerbots_quest_impossible, questing-4 QU28). Nothing else is asked: not the quest's kind,
+// not whether the executor can do it, not room (WQ40). The drop: a quest that is not complete leaves the log when it
+// is grey, its holiday has ended or the game marks it failed (which notes a give-up); a complete one never does, and a
+// held listed one stays. The two cannot disagree: whatever the drop reads, the accept refuses. What a held quest is
+// worth is the plan's valuation, not the log's. The plan is due once the givers in reach offer nothing more or
+// PLAN_DUE_MS after the round's first accept. Pure; tests/quest-log-selftest.cpp checks it
 namespace Planner
 {
 namespace QuestLog
@@ -80,6 +81,7 @@ struct Offer
     bool repeats{false};       // daily, weekly or repeatable (REPEATS)
     bool holidayEnded{false};  // a holiday's quest whose holiday is not running
     bool gameAllows{false};    // the game's answer: the core's CanTakeQuest on the bot's thread (WQ41)
+    bool listed{false};        // listed in playerbots_quest_impossible (QuestIndex's Listed)
 };
 
 inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnded)
@@ -88,7 +90,8 @@ inline Offer OfferOf(QuestRecord const& quest, bool gameAllows, bool holidayEnde
             .level = quest.level,
             .repeats = (quest.flags & REPEATS) != 0,
             .holidayEnded = holidayEnded,
-            .gameAllows = gameAllows};
+            .gameAllows = gameAllows,
+            .listed = Listed(quest)};
 }
 
 // The bot's facts for the accept
@@ -107,10 +110,11 @@ enum class Refusal : std::uint8_t
     Repeats,
     HolidayEnded,
     GivenUp,  // the give-up count bounds the retakes (WQ.33 item 3, WQ.46 item 5)
+    Listed,   // the bot cannot finish it (questing-4 QU28, QU.11)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Refusal::Count)> REFUSALS = {
-    "none", "game", "grey", "repeats", "holiday_ended", "given_up"};
+    "none", "game", "grey", "repeats", "holiday_ended", "given_up", "listed"};
 
 inline char const* Word(Refusal refusal) { return REFUSALS[static_cast<std::size_t>(refusal)]; }
 
@@ -126,6 +130,8 @@ inline Refusal Refuses(Offer const& quest, Facts const& bot)
         return Refusal::HolidayEnded;
     if (std::binary_search(bot.givenUp.begin(), bot.givenUp.end(), quest.id))
         return Refusal::GivenUp;
+    if (quest.listed)
+        return Refusal::Listed;
     return Refusal::None;
 }
 
@@ -169,6 +175,11 @@ inline Drop Abandon(Held const& quest, std::int32_t grayLevel)
         return Drop::Failed;
     return Drop::Keep;
 }
+
+// The give-up a failed quest's drop notes in the bot's failure record, so GIVE_UP_LIMIT failures end its retakes
+// (questing-4 QU28); null: the drop notes none
+constexpr char const* QUEST_FAILED = "quest_failed";
+inline char const* GiveUpWord(Drop drop) { return drop == Drop::Failed ? QUEST_FAILED : nullptr; }
 
 // The accepts of one round: open from the first accept until the plan is due
 struct Round

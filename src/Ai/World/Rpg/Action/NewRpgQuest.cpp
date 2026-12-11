@@ -555,8 +555,9 @@ void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
 
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
 // that is not complete and grey by the game's line, whose holiday has ended or that the game marks failed; never for
-// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). Runs at
-// every tick of the giver search: one pass over the log, no record and no database
+// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). A failed
+// quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every tick of the giver search: one pass over the
+// log, no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
@@ -575,6 +576,8 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
                   Planner::QuestLog::Word(drop));
         DropQuestSlot(bot, i, QuestDropReasonName(reason));
         botAI->RecordQuestDropped(questId, reason);
+        if (char const* cause = Planner::QuestLog::GiveUpWord(drop))
+            QuestFailRecord::Note(bot, questId, cause, 0);
         dropped = true;
     }
     return dropped;
