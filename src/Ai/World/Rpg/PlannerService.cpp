@@ -72,7 +72,6 @@
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
 #include "QuestFields.h"
-#include "QuestItemUse.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"

@@ -45,6 +45,9 @@ struct Ask
     std::uint8_t groupSize{0};
     std::span<std::uint32_t const> givenUp;  // sorted: the bot's given-up quests, which give no need (WQ34)
     QuestFields::Pricing pricing{};
+    // Questing-4 QU39 (QU.33): a sick bot's safe area (Goals::Situation::sickSafePlace, questing-3 QT8): a take opens
+    // only the safe visits (Detail::Opened); null: all it opens
+    QuestFields::PlaceTest const* safe{nullptr};
 };
 
 // The log as the plan expects it to be: the needs (those a stop opens are appended). It has no limit (WQ40)
@@ -56,7 +59,9 @@ struct Log
 struct Stop
 {
     QuestOrder order;
-    float worth{0.0f};  // the stop's count: its credits' pull and its hand-ins (a take counts nothing itself)
+    // The stop's count: its credits' pull and its hand-ins; a take counts nothing itself, the work it opens at the
+    // stop's node in the same stay does (questing-4 QU.32)
+    float worth{0.0f};
 };
 
 inline float StopValue(float worth, float walkMinutes, float stayMinutes)
@@ -83,11 +88,14 @@ inline std::vector<QuestFields::Need> NeedsOf(QuestIndex const& index, Ask const
                               ask.givenUp);
 }
 
-// The needs a take opens: the quest's objectives, or its hand-in at once when it has none
+// The needs a take opens: the quest's objectives, or its hand-in at once when it has none; on a sick bot's route only
+// the safe visits among them (questing-4 QU.33: a sick route holds nothing that needs a fight)
 inline std::vector<QuestFields::Need> Opened(QuestIndex const& index, Ask const& ask, std::uint32_t quest)
 {
     std::vector<QuestFields::Need> opened = NeedsOf(index, ask, quest, false);
-    return opened.empty() ? NeedsOf(index, ask, quest, true) : opened;
+    if (opened.empty())
+        opened = NeedsOf(index, ask, quest, true);
+    return ask.safe ? QuestFields::SafeVisits(index, std::move(opened), ask.team, *ask.safe) : opened;
 }
 
 }  // namespace Detail

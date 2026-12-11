@@ -239,6 +239,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-4 QU39 (QU.33): a sick bot's takes open only safe visits
+    ask.safe = situation.sickSafePlace ? &situation.sickSafePlace : nullptr;
     // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
     // each zone other than its own (QT.39)
     NodeRoute::FarPick farPick;
