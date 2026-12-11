@@ -17,6 +17,7 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "RpgMemos.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"

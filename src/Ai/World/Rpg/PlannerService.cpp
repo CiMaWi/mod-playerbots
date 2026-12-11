@@ -58,6 +58,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerPool.h"
 #include "PlannerPoolSelftest.h"

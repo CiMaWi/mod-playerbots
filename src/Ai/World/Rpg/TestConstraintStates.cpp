@@ -17,6 +17,7 @@
 #include "Log.h"
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
+#include "PlannerBotState.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"

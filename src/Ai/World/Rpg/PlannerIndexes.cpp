@@ -31,6 +31,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MapMgr.h"
+#include "NewRpgInfo.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"

@@ -32,6 +32,7 @@
 #include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "OutdoorPvPMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"

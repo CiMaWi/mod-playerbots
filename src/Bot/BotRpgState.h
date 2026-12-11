@@ -1,0 +1,32 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef PLAYERBOTS_BOTRPGSTATE_H
+#define PLAYERBOTS_BOTRPGSTATE_H
+
+#include "BankMailState.h"
+#include "CombatTallyState.h"
+#include "NewRpgInfo.h"
+#include "PlannerBotState.h"
+#include "PursuitTypes.h"
+#include "RpgMemos.h"
+
+// The feature state of one bot. PlayerbotAI owns it and hands out references to its parts (ai->rpgInfo, ai->bankMail
+// ...), so PlayerbotAI.h, which nearly every file of the module includes, needs none of these headers. Included by
+// PlayerbotAI.cpp alone; a file that uses a part includes that part's own header. PlayerbotAI.h says what each is for.
+struct BotRpgState
+{
+    NewRpgInfo rpgInfo;
+    Planner::BotState planner;
+    BankMail::BotBankMail bankMail;
+    CombatTally::Fight fightTally;
+    CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
+    CombatTally::PowerGate powerGate;
+    RpgMemos rpgMemos;
+    Pursuit::Clocks pursuitClocks;
+};
+
+#endif

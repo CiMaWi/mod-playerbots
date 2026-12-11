@@ -32,6 +32,7 @@
 #include "QuestFields.h"
 #include "QuestLevelRules.h"
 #include "QuestLogRules.h"
+#include "RpgMemos.h"
 #include "TestConstraints.h"
 #include "World.h"
 #include "WorldLog.h"

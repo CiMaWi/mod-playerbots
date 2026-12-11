@@ -25,6 +25,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
@@ -221,6 +222,15 @@ void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
 
 PlayerbotAI::PlayerbotAI()
     : PlayerbotAIBase(true),
+      rpgState(std::make_unique<BotRpgState>()),
+      rpgInfo(rpgState->rpgInfo),
+      planner(rpgState->planner),
+      bankMail(rpgState->bankMail),
+      fightTally(rpgState->fightTally),
+      castRefusal(rpgState->castRefusal),
+      powerGate(rpgState->powerGate),
+      rpgMemos(rpgState->rpgMemos),
+      pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -239,6 +249,15 @@ PlayerbotAI::PlayerbotAI()
 
 PlayerbotAI::PlayerbotAI(Player* bot)
     : PlayerbotAIBase(true),
+      rpgState(std::make_unique<BotRpgState>()),
+      rpgInfo(rpgState->rpgInfo),
+      planner(rpgState->planner),
+      bankMail(rpgState->bankMail),
+      fightTally(rpgState->fightTally),
+      castRefusal(rpgState->castRefusal),
+      powerGate(rpgState->powerGate),
+      rpgMemos(rpgState->rpgMemos),
+      pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),
