@@ -29,6 +29,7 @@
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "ObjectMgr.h"
+#include "PlannerBotState.h"
 #include "PlannerIndexes.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"

@@ -32,6 +32,7 @@ enum class EventType : uint8_t
     BridgeAct,
     BridgeOwnLine,
     CannedLine,
+    CombatClock,  // the core's clock ended the fight with a creature (combat-foundation CF.73)
     Constraint,
     CraftVisit,
     Death,
@@ -89,6 +90,7 @@ enum class EventType : uint8_t
     Sick,
     SkillUp,
     SpellLearn,
+    Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
     Starter,
     StarterDrop,
     Status,
@@ -172,6 +174,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::BridgeAct, "BridgeAct", ROW_ONLY},
     {EventType::BridgeOwnLine, "BridgeOwnLine", ROW_ONLY},
     {EventType::CannedLine, "CannedLine", ROW_ONLY},
+    {EventType::CombatClock, "combat_clock", ROW_ONLY},
     {EventType::Constraint, "Constraint", ROW_ONLY},
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},
     {EventType::Death, "Death", RECORD_ROW | READ_RECORDER},
@@ -229,6 +232,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Sick, "Sick", ROW_ONLY},
     {EventType::SkillUp, "SkillUp", RECORD_ROW},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
+    {EventType::Stall, "Stall", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},

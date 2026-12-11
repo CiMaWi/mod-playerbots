@@ -138,6 +138,8 @@ constexpr Set NORETREAT = Set{1} << 45;
 // the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
 // bit 47: 46 is taken on the awareness branch)
 constexpr Set REDIRECT = Set{1} << 47;
+// The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
+constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -234,6 +236,8 @@ constexpr Row ROWS[] = {
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
+    {"clientlog", Kind::Other, CLIENTLOG,
+     "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -249,7 +253,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest

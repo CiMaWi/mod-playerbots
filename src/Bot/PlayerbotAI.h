@@ -14,31 +14,28 @@
 #include <stack>
 #include <unordered_set>
 
-#include "BankMailState.h"
 #include "BotEventTypes.h"
 #include "Chat.h"
 #include "ChatFilter.h"
 #include "ChatHelper.h"
-#include "CombatTallyState.h"
 #include "CreatureData.h"
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
 #include "LFG.h"
-#include "NewRpgInfo.h"
-#include "NewRpgStrategy.h"
 #include "ObjectGuid.h"
-#include "PlannerBotState.h"
+#include "ObjectMgr.h"
 #include "PlayerbotAIBase.h"
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotSecurity.h"
 #include "PlayerbotTextMgr.h"
-#include "PursuitTypes.h"
+#include "QuestDef.h"
 #include "QuestStatTypes.h"
-#include "RpgMemos.h"
 #include "SpellAuras.h"
 #include "Strategy.h"
 #include "TacticIds.h"
+#include "Timer.h"
+#include "TravelMgr.h"
 #include "Util.h"
 #include "WorldPacket.h"
 
@@ -68,6 +65,36 @@ class SpellInfo;
 class Unit;
 class WorldObject;
 class WorldPosition;
+
+// The bot's feature state (BotRpgState.h): only names here, so an edit of these types does not recompile the module
+struct BotRpgState;
+struct NewRpgInfo;  // NewRpgInfo.h
+struct RpgMemos;    // RpgMemos.h
+namespace BankMail
+{
+struct BotBankMail;  // BankMailState.h
+}
+namespace EngineRules
+{
+// EngineRules.h
+class DropMarks;
+struct Memory;
+}
+namespace CombatTally
+{
+// CombatTallyState.h
+enum class CastRefusal : std::uint8_t;
+struct Fight;
+struct PowerGate;
+}
+namespace Planner
+{
+struct BotState;  // PlannerBotState.h
+}
+namespace Pursuit
+{
+struct Clocks;  // PursuitTypes.h
+}
 
 struct CreatureData;
 struct GameObjectData;
@@ -717,6 +744,8 @@ public:
     void NoteExecuted(Action* action) { chainRan = action; }
     // After the kill of `killed` with no enemy left: the bot's next check waits BotEvents::KILL_HOLD_MS (QT39)
     void HoldAfterKill(ObjectGuid killed);
+    // The units the engine rule dropped while their marks last (EngineRules::DropMarks, CF9d): CombatTarget's refusal
+    EngineRules::DropMarks const& EngineDropMarks() const { return engineDropMarks; }
     // The watch's idle line (BotWatch): the wait to the next check, the part of it an action asked for, the action
     // the engine ran last and when, and what brought the last check (its events for an event's)
     uint32 CheckDelayMs() const { return nextAICheckDelay; }
@@ -776,31 +805,33 @@ public:
     static float GetItemScoreMultiplier(ItemQualities quality);
     static bool IsHealingSpell(uint32 spellFamilyName, flag96 spellFamilyFlags);
     static SpellFamilyNames Class2SpellFamilyName(uint8 cls);
-    NewRpgInfo rpgInfo;
+    // The feature state, and references to its parts; a file that uses a part includes that part's header
+    std::unique_ptr<BotRpgState> const rpgState;
+    NewRpgInfo& rpgInfo;
     // The planner's view of the bot (PlannerBotState.h); a reset starts it fresh
-    Planner::BotState planner;
+    Planner::BotState& planner;
     // Mail and bank knowledge and visits (BankMailState.h); a status change keeps it, so a visit survives it; a far
     // teleport or PlayerbotAI::Reset(true) keeps the knowledge and ends the visit (BankMail::AfterReset)
-    BankMail::BotBankMail bankMail;
+    BankMail::BotBankMail& bankMail;
     // A test's constraints (a TestConstraints::Set, `playerbots route constraint`); a reset keeps them; not saved
     uint64 testConstraints{0};
     // The open fight's tally (CombatTallyState.h; the core's combat edges open and close it, the combat engine's ticks
     // fill it); numbers only
-    CombatTally::Fight fightTally;
+    CombatTally::Fight& fightTally;
     // Why CanCastSpell(spell id, unit) last said no; the combat engine clears it before a candidate's tests
-    CombatTally::CastRefusal castRefusal = CombatTally::CastRefusal::None;
+    CombatTally::CastRefusal& castRefusal;
     // The lowest unmet power gate of the engine's tick (a table row's power term, the base's power triggers)
-    CombatTally::PowerGate powerGate;
+    CombatTally::PowerGate& powerGate;
     // casttrace: the combat record's per-bot block (CombatRecord.h), made at the first traced tick
     std::shared_ptr<CombatRecord::State> combatRecord;
     // casttrace: the known abilities were written (CombatTrace::Known); clearing the constraint clears it
     bool combatKnownTraced = false;
     // The RPG actions' memos (RpgMemos.h): the inn checks, the move-far progress, the ghost's and the quest
     // giver's; a reset starts them fresh
-    RpgMemos rpgMemos;
+    RpgMemos& rpgMemos;
     // The orders' give-up clocks (PursuitRules.h, questing WT35c): kept beside the status data, which an interlude
     // replaces, so the order the bot goes back to resumes its clock; a reset keeps them; not saved
-    Pursuit::Clocks pursuitClocks;
+    Pursuit::Clocks& pursuitClocks;
     NewRpgStatistic rpgStatistic;
     std::unique_ptr<WorldLog::BotLog> worldLog;  // the world log's state (WorldLogBotState.h), lazily
     // World PvP's persistence cache and the ghost's wait (GhostWait.h), lazily
@@ -902,6 +933,21 @@ protected:
     void TakeEvents(bool isCasting);
     // The bot's reaction time to a surprise (0 where a reaction model or a real player's pace times it)
     uint32 EventReactMs();
+    // The engine rule (EngineRules.h, CF9e): its memory, the ask an event made due and when, the last ask, the victim
+    // whose health it watches, that health and when it last fell (or the victim was picked)
+    EngineRules::Memory& engineMemory;
+    bool engineAskDue = false;
+    uint32 engineAskAtMs = 0;
+    uint32 engineAskedMs = 0;
+    ObjectGuid engineVictim;
+    uint32 engineVictimHealth = 0;
+    uint32 engineVictimFallMs = 0;
+    // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
+    EngineRules::DropMarks& engineDropMarks;
+    // An event makes the ask due in inMs (an earlier due time stays)
+    void DueEngineAsk(uint32 inMs);
+    // The ask, when due or once a second in combat: the rule's facts, its step and what the step does
+    void AskEngineRules();
     // The sleep after a check: to the first timer or the regular check (Sleep: the timers the bot's state gives)
     void Sleep();
     void SleepUntil(uint32 timerMs);

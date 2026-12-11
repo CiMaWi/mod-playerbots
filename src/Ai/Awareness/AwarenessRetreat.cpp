@@ -48,13 +48,15 @@ void AwarenessRetreatStrategy::InitMultipliers(std::vector<Multiplier*>& multipl
     multipliers.push_back(new AwarenessRetreatMultiplier(botAI));
 }
 
-bool FightLostTrigger::IsActive()
+bool Awareness::LeaveWaits(PlayerbotAI* botAI)
 {
     AwarenessRules::FightAnswer const* answer = Awareness::FightJudgement(botAI);
     return answer && answer->verdict == AwarenessRules::FightVerdict::Leave && !Awareness::Fleeing(botAI) &&
            TestConstraints::Retreats(botAI->testConstraints) && !botAI->HasGameClientMaster() &&
            botAI->GetBot()->IsAlive();
 }
+
+bool FightLostTrigger::IsActive() { return Awareness::LeaveWaits(botAI); }
 
 bool AwarenessRetreatAction::Execute([[maybe_unused]] Event event) { return Awareness::TakeFlight(botAI); }
 

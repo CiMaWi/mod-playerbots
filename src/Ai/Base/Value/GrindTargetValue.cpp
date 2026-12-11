@@ -16,6 +16,7 @@
 #include "KillValues.h"
 #include "NewRpgInfo.h"
 #include "NewRpgHelpers.h"
+#include "PlannerBotState.h"
 #include "Playerbots.h"
 #include "QuestFieldExec.h"
 #include "ReputationMgr.h"

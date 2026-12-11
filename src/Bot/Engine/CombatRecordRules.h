@@ -207,6 +207,130 @@ struct DealtTable
 
     void Clear() { *this = DealtTable(); }
 };
+
+// combat_offengine's unit row (combat-foundation CFM13b): a unit the core holds the bot in a fight with, as the
+// filters of the attackers value see it. Each fact is one test of AttackersValue.cpp, read by CombatTrace.cpp without
+// calling the value (IsPossibleTarget's PvP branch stops pets)
+struct UnitFacts
+{
+    bool onThreatList = false;   // :98, on the bot's threatened-by-me list (group members' lists are not read)
+    bool validAttack = false;    // :104, IsValidAttackTarget
+    bool inRange = false;        // :105, 2D distance below SightDistance
+    bool realThreat = false;     // :115 and :126-131, hasRealThreat
+    bool visible = false;        // :147, visible, in the world, on the bot's map
+    bool dead = false;           // :150, dead or Spirit of Redemption
+    bool nonAttackable = false;  // :154, NON_ATTACKABLE or NON_ATTACKABLE_2
+    bool immunePc = false;       // :157, IMMUNE_TO_PC
+    bool notSelectable = false;  // :157, NOT_SELECTABLE
+    bool immuneAll = false;      // :161-163, immune to physical and magic damage
+    bool friendly = false;       // :166
+    bool critter = false;        // :171-173, a critter out of combat that the quest executor does not engage
+    bool seen = false;           // :177, CanSeeOrDetect
+    bool pvpProhibited = false;  // :181-184, a player or pet in a zone or area without PvP, no duel between them
+    bool unflagged = false;      // :204-206, a player not flagged for PvP, no duel between them
+    bool creature = false;
+    bool evading = false;    // :212
+    bool claimable = false;  // :215-244, clauses (1) to (3)
+    bool inSight = false;    // :253, line of sight
+};
+
+enum class UnitDrop : std::uint8_t
+{
+    NoThreat,
+    InvalidAttack,
+    Far,
+    NotThreat,
+    Invisible,
+    Dead,
+    NonAttackable,
+    ImmunePc,
+    NotSelectable,
+    ImmuneAll,
+    Friendly,
+    Critter,
+    Undetected,
+    PvpProhibited,
+    Unflagged,
+    Evade,
+    Claimed,
+    Los,
+    Kept
+};
+
+constexpr std::array<std::string_view, 19> UNIT_DROP_WORDS = {
+    "no_threat", "invalid_attack", "far",        "not_threat", "invisible", "dead",       "non_attackable",
+    "immune_pc", "not_selectable", "immune_all", "friendly",   "critter",   "undetected", "pvp_prohibited",
+    "unflagged", "evade",          "claimed",    "los",        "kept"};
+
+// The first filter of the attackers value that drops the unit, in the code's order; Kept when none does
+constexpr UnitDrop FirstDrop(UnitFacts const& facts)
+{
+    if (!facts.onThreatList)
+        return UnitDrop::NoThreat;
+    if (!facts.validAttack)
+        return UnitDrop::InvalidAttack;
+    if (!facts.inRange)
+        return UnitDrop::Far;
+    if (!facts.realThreat)
+        return UnitDrop::NotThreat;
+    if (!facts.visible)
+        return UnitDrop::Invisible;
+    if (facts.dead)
+        return UnitDrop::Dead;
+    if (facts.nonAttackable)
+        return UnitDrop::NonAttackable;
+    if (facts.immunePc)
+        return UnitDrop::ImmunePc;
+    if (facts.notSelectable)
+        return UnitDrop::NotSelectable;
+    if (facts.immuneAll)
+        return UnitDrop::ImmuneAll;
+    if (facts.friendly)
+        return UnitDrop::Friendly;
+    if (facts.critter)
+        return UnitDrop::Critter;
+    if (!facts.seen)
+        return UnitDrop::Undetected;
+    if (facts.pvpProhibited)
+        return UnitDrop::PvpProhibited;
+    if (facts.unflagged)
+        return UnitDrop::Unflagged;
+    if (facts.creature && facts.evading)
+        return UnitDrop::Evade;
+    if (facts.creature && !facts.claimable)
+        return UnitDrop::Claimed;
+    if (!facts.inSight)
+        return UnitDrop::Los;
+    return UnitDrop::Kept;
+}
+
+constexpr std::string_view UnitDropWord(UnitDrop drop) { return UNIT_DROP_WORDS[static_cast<std::size_t>(drop)]; }
+
+// The unit row's facts mask (below 2^24, exact in the row's float)
+enum UnitFactBit : std::uint32_t
+{
+    UNIT_FACT_PLAYER = 1,
+    UNIT_FACT_PVP_REF = 2,
+    UNIT_FACT_THREAT_LIST = 4,
+    UNIT_FACT_IN_SIGHT = 8,
+    UNIT_FACT_EVADING = 16,
+    UNIT_FACT_IMMUNE_PC = 32,
+    UNIT_FACT_NOT_SELECTABLE = 64,
+    UNIT_FACT_NON_ATTACKABLE = 128,
+    UNIT_FACT_SEEN = 256,
+    UNIT_FACT_SUPPRESSED = 512,
+    UNIT_FACT_IN_COMBAT = 1024,
+    UNIT_FACT_BOT_VICTIM = 2048
+};
+
+// The unit row's victim word as a number: none, the bot, the bot's pet or another of its minions, another unit
+enum class UnitVictim : std::uint8_t
+{
+    None,
+    Bot,
+    Pet,
+    Other
+};
 }  // namespace CombatRecordRules
 
 #endif
