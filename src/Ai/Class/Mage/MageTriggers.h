@@ -160,19 +160,6 @@ protected:
     static const std::unordered_set<uint32> FLAMESTRIKE_SPELL_IDS;
 };
 
-class BlizzardChannelCheckTrigger : public Trigger
-{
-public:
-    BlizzardChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "blizzard channel check"), minEnemies(minEnemies) {}
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::unordered_set<uint32> BLIZZARD_SPELL_IDS;
-};
-
 class BlastWaveOffCdTrigger : public SpellNoCooldownTrigger
 {
 public:

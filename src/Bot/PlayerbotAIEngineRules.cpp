@@ -12,8 +12,10 @@
 
 #include "AiObjectContext.h"
 #include "AttackAction.h"
+#include "CastBreakRules.h"
 #include "Awareness.h"
 #include "ChooseTargetActions.h"
+#include "CombatRecord.h"
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "EngineRules.h"
@@ -179,7 +181,9 @@ void PlayerbotAI::AskEngineRules()
     switch (decision.act)
     {
         case EngineRules::Act::Interrupt:
-            bot->InterruptSpell(container);
+            CombatRecord::StopOwnCast(bot, cast,
+                                      decision.step == EngineRules::Step::StuckCast ? CastBreak::Reason::Stuck
+                                                                                    : CastBreak::Reason::NonCombatCast);
             break;
         case EngineRules::Act::Enter:
         {

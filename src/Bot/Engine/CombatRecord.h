@@ -20,8 +20,14 @@
 
 class Player;
 class PlayerbotAI;
+class Spell;
 class SpellInfo;
 class Unit;
+
+namespace CastBreak
+{
+enum class Reason : std::uint8_t;
+}
 
 namespace CombatTally
 {
@@ -112,6 +118,26 @@ struct Known
 Known KnownOf(Player* bot, SpellInfo const* info);
 // A unit's power as a player reads it (CombatKinds::Points of its own power kind)
 std::uint32_t PowerOf(Unit const* unit);
+
+// The bot stops its own cast (CF11, I-C6): its stopped row has by_self 1 and the reason (CastBreakRules.h). Every stop
+// the code names goes through here; any other stop of its own cast inside its own update (OwnUpdate) is `other`. A
+// spell in flight is never stopped
+void StopOwnCast(Player* bot, Spell* spell, CastBreak::Reason why);
+// The generic and the channelled spell (a reaction's break; the automatic attack runs on)
+void StopOwnCasts(Player* bot, CastBreak::Reason why);
+
+// The bot's own update on this thread (PlayerbotAI::UpdateAI): a stop of its own cast inside it is its own
+class OwnUpdate
+{
+public:
+    explicit OwnUpdate(Unit const* bot);
+    ~OwnUpdate();
+    OwnUpdate(OwnUpdate const&) = delete;
+    OwnUpdate& operator=(OwnUpdate const&) = delete;
+
+private:
+    Unit const* previous;
+};
 }  // namespace CombatRecord
 
 #endif

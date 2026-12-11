@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "AllSpellScript.h"
+#include "CastBreakRules.h"
 #include "CombatTrace.h"
 #include "EventWanted.h"
 #include "Item.h"
@@ -145,6 +146,11 @@ std::unordered_map<EffectKey, OpenEffect, EffectKeyHash> openEffects;
 // ModifyHealReceived's amount and spell for the OnHeal of the same call chain
 thread_local CombatRecordRules::HealSlot healSlot;
 
+// The own stops (CF11): the bot whose update runs on this thread, and the stop the code names while it interrupts
+thread_local Unit const* ownUpdate = nullptr;
+thread_local Unit const* stopping = nullptr;
+thread_local CastBreak::Reason stopWhy = CastBreak::Reason::None;
+
 constexpr std::string_view CHOICE_ON = "on";
 constexpr std::string_view CHOICE_OFF = "off";
 constexpr std::string_view CHOICE_START = "start";
@@ -223,7 +229,7 @@ bool CanStop(Unit const* caster, SpellInfo const* info)
 
 // One row per cast: the caster's (a traced bot, its pet), else the traced bot (or its pet's owner) a hostile caster
 // aims at or attacks
-void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, bool bySelf)
+void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, CastBreak::Reason why)
 {
     if (!spell || !caster || !info || spell->IsTriggered())
         return;
@@ -257,7 +263,10 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     alternatives.Add({"unit", KeyNumber(KeyOf(caster))});
     alternatives.Add({"can_stop", CanStop(caster, info) ? 1.0f : 0.0f});
     if (choice == CHOICE_STOPPED)
-        alternatives.Add({"by_self", bySelf ? 1.0f : 0.0f});
+    {
+        alternatives.Add({"by_self", why != CastBreak::Reason::None ? 1.0f : 0.0f});
+        alternatives.Add({"why", static_cast<float>(why)});
+    }
     else
         alternatives.Add({"target", KeyNumber(KeyOf(target))});
     float const value = choice == CHOICE_START ? CombatRecordRules::Seconds(spell->GetCastTime()) : 0.0f;
@@ -458,7 +467,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_START, false);
+        CastRow(spell, caster, spellInfo, CHOICE_START, CastBreak::Reason::None);
     }
 
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
@@ -466,7 +475,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_DONE, false);
+        CastRow(spell, caster, spellInfo, CHOICE_DONE, CastBreak::Reason::None);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool bySelf) override
@@ -474,7 +483,9 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_STOPPED, bySelf);
+        CastBreak::Reason const named = caster && caster == stopping ? stopWhy : CastBreak::Reason::None;
+        CastRow(spell, caster, spellInfo, CHOICE_STOPPED,
+                CastBreak::RowReason(named, caster && caster == ownUpdate, bySelf));
     }
 };
 
@@ -800,6 +811,30 @@ Known KnownOf(Player* bot, SpellInfo const* info)
     known.cost = CombatKinds::Points(info->PowerType, info->CalcPowerCost(bot, info->GetSchoolMask()));
     return known;
 }
+
+void StopOwnCast(Player* bot, Spell* spell, CastBreak::Reason why)
+{
+    if (!bot || !spell)
+        return;
+    Unit const* const previous = std::exchange(stopping, bot);
+    CastBreak::Reason const previousWhy = std::exchange(stopWhy, why);
+    bot->InterruptSpell(spell->GetCurrentContainer(), false);
+    stopping = previous;
+    stopWhy = previousWhy;
+}
+
+void StopOwnCasts(Player* bot, CastBreak::Reason why)
+{
+    if (!bot)
+        return;
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        if (Spell* const spell = bot->GetCurrentSpell(type))
+            StopOwnCast(bot, spell, why);
+}
+
+OwnUpdate::OwnUpdate(Unit const* bot) : previous(std::exchange(ownUpdate, bot)) {}
+
+OwnUpdate::~OwnUpdate() { ownUpdate = previous; }
 }  // namespace CombatRecord
 
 void AddSC_combat_record()

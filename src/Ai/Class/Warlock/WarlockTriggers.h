@@ -260,19 +260,4 @@ public:
         : TwoTriggers(botAI, "enemy too close for spell", "metamorphosis not active") {}
 };
 
-class RainOfFireChannelCheckTrigger : public Trigger
-{
-public:
-    RainOfFireChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "rain of fire channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> RAIN_OF_FIRE_SPELL_IDS;
-};
-
 #endif

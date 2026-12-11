@@ -69,13 +69,12 @@ inline constexpr auto TankRows =
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));
 
-// Option "aoe": the other spells on a pack, a Rain of Fire channel stopped once the pack is gone
+// Option "aoe": the other spells on a pack, then Rain of Fire (the base ends its channel, CF.81)
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("shadowfury", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("shadowflame", spec::Centre::Self, 3).Option("aoe"),
                spec::Aoe("seed of corruption on attacker", spec::Centre::Target, 3).Option("aoe"),
                spec::Aoe("seed of corruption", spec::Centre::Target, 3).Option("aoe"),
-               spec::Spender("cancel channel").When(spec::Trigger("rain of fire channel check")).Option("aoe"),
                spec::Aoe("rain of fire", spec::Centre::Ground, 3).Option("aoe"));
 
 // Option "curse of agony": the curse on an attacker without it, then on the target, among the specs' renewals

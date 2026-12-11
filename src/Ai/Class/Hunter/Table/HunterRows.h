@@ -57,7 +57,6 @@ inline constexpr auto UpkeepRows =
 // Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
 inline constexpr auto UtilityRows = spec::Rows(
     spec::Cooldown("misdirection on main tank").Instead("low tank threat"),
-    spec::Spender("cancel channel").When(spec::Trigger("volley channel check")).Option("aoe"),
     spec::Control("scare beast on cc").Instead("scare beast").Option("cc"),
     spec::Control("freezing trap on cc").Instead("freezing trap").Option("cc"),
     spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),

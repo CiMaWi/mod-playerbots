@@ -101,7 +101,6 @@ public:
         creators["immolation trap no cd"] = &HunterTriggerFactoryInternal::immolation_trap_no_cd;
         creators["tactic interrupt silencing shot"] = &HunterTriggerFactoryInternal::tactic_interrupt_silencing_shot;
         creators["intimidation"] = &HunterTriggerFactoryInternal::intimidation;
-        creators["volley channel check"] = &HunterTriggerFactoryInternal::volley_channel_check;
     }
 
 private:
@@ -132,7 +131,6 @@ private:
         return new TacticInterruptTrigger(botAI, new SilencingShotTrigger(botAI));
     }
     static Trigger* intimidation(PlayerbotAI* botAI) { return new IntimidationTrigger(botAI); }
-    static Trigger* volley_channel_check(PlayerbotAI* botAI) { return new VolleyChannelCheckTrigger(botAI); }
 };
 
 class HunterAiObjectContextInternal : public NamedObjectContext<Action>

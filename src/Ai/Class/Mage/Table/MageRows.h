@@ -64,10 +64,6 @@ inline constexpr auto ManaRows =
 // Option "cc": Polymorph on a crowd-control target
 inline constexpr auto CcRow = spec::Rows(spec::Control("polymorph").Instead("polymorph").Option("cc"));
 
-// Option "aoe": a Blizzard channel stopped once the pack is gone
-inline constexpr auto ChannelRow =
-    spec::Rows(spec::Spender("cancel channel").When(spec::Trigger("blizzard channel check")).Option("aoe"));
-
 // Option "aoe": Blizzard on a pack inside the bot's own Flamestrike, then Flamestrike and Blizzard on a pack
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("blizzard", spec::Centre::Ground, 3).When(spec::Trigger("flamestrike nearby")).Option("aoe"),

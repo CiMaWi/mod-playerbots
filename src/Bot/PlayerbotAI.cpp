@@ -40,6 +40,7 @@
 #include "ChatHelper.h"
 #include "ClassQuestCompletion.h"
 #include "CombatNames.h"
+#include "CastBreakRules.h"
 #include "CombatRecord.h"
 #include "CombatTrace.h"
 #include "Common.h"
@@ -400,6 +401,8 @@ void PlayerbotAI::LogPreGateMisses() const
 void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 {
     LightweightPerf::AiScope perf;
+    // A stop of the bot's own cast in this update is its own (the trace's stopped row, CF11)
+    CombatRecord::OwnUpdate const ownStops(bot);
     // Handle the AI check delay
     TickDelay(elapsed);
 
@@ -633,7 +636,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // G0h3-b where the natural reaction runs (its contexts, combat in a started match, a skill): the opponent memory,
     // the busy bot and the queue-like follow-up
     uint32 const nowMs = getMSTime();
-    bool const busyModel = tactics->stretchOff && tactics->cadenceCombat && pvpSkill != 0;
+    bool const busyModel = tactics->BusyModel(pvpSkill);
     // The tactics' check hook: the opponent memory, the tracking ring and the interrupt, focus and defensive
     // followers, for a bot the live test admits (the meter's count of live AI checks)
     perf.Count(LightweightPerf::LiveAiChecks, tactics->OnCheck(nowMs, busyModel, probed));
@@ -694,7 +697,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 // Interrupt if target is dead or spell can't target dead units
                 if (spellTarget && !spellTarget->IsAlive() && !spellInfo->IsAllowingDeadTarget())
                 {
-                    bot->InterruptSpell(currentSpell->GetCurrentContainer());
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::TargetDead);
                     YieldThread(bot, GetReactDelay());
                     NoteReturn(this, "cast_target_dead");
                     return;
@@ -737,7 +740,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 // Interrupt if target ally has full health (heal by other member)
                 if (isHeal && isSingleTarget && spellTarget && spellTarget->IsFullHealth())
                 {
-                    bot->InterruptSpell(currentSpell->GetCurrentContainer());
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::HealOnFull);
                     YieldThread(bot, GetReactDelay());
                     NoteReturn(this, "cast_full_health");
                     return;
@@ -754,7 +757,7 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
 
                 if (stoppedForKick)
                 {
-                    bot->InterruptSpell(currentSpell->GetCurrentContainer());
+                    CombatRecord::StopOwnCast(bot, currentSpell, CastBreak::Reason::Interrupt);
                     tactics->reactionBusy.CastEndMs = nowMs;
                 }
                 else
@@ -882,7 +885,7 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool canControl
         if (reaction)
         {
             if (reaction->ShouldInterruptCast())
-                bot->CastStop();
+                CombatRecord::StopOwnCasts(bot, reaction->BreakReason());
 
             if (reaction->ShouldInterruptMovement())
                 bot->StopMoving();
@@ -4224,7 +4227,9 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
     }
 
-    if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
+    // A reaction that breaks the own cast passes the channel: the channel stops before it is cast (CF.81)
+    bool const breakAsk = reactionEngine && reactionEngine->AsksToBreak();
+    if (!breakAsk && bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) != nullptr)
     {
         if (!sPlayerbotAIConfig.LogInGroupOnly || (bot->GetGroup() && HasGameClientMaster()))
             LOG_DEBUG("playerbots", "CanCastSpell() target name: {}, spellid: {}, bot name: {}, failed because has current channeled spell",
@@ -4317,9 +4322,15 @@ bool PlayerbotAI::CanCastSpell(uint32 spellid, Unit* target, bool checkHasSpell,
         return false;
 
     Unit* oldSel = bot->GetSelectedUnit();
+    // A break while the own cast prepares ends that cast's GCD (Spell::cancel): a reaction's test skips it (CF.81)
+    Spell const* const preparing = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    bool const gcdEnds =
+        breakAsk && preparing && preparing->getState() == SPELL_STATE_PREPARING && CastBreak::BreakEndsGcd(false);
     // TRIGGERED_IGNORE_POWER_AND_REAGENT_COST: the test cast does not call CheckPower, whose spell mods would use a
     // buff's charge (e.g. dk freezing fog for howling blast); the cast gate above asks the cost without a spell object
-    Spell* spell = new Spell(bot, spellInfo, TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
+    Spell* spell = new Spell(bot, spellInfo,
+                             gcdEnds ? TriggerCastFlags(TRIGGERED_IGNORE_POWER_AND_REAGENT_COST | TRIGGERED_IGNORE_GCD)
+                                     : TRIGGERED_IGNORE_POWER_AND_REAGENT_COST);
 
     spell->m_targets.SetUnitTarget(target);
     spell->m_CastItem = castItem;

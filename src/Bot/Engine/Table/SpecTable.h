@@ -968,6 +968,10 @@ inline bool ParseRowQualifier(std::string_view qualifier, std::string_view& stra
     return true;
 }
 
+// The kinds the reaction engine asks while the bot casts or channels (CF.81): the generator also emits their rows from
+// InitReactionTriggers; the combat engine keeps them for every other moment
+constexpr bool IsCastReaction(Kind kind) { return kind == Kind::Defensive || kind == Kind::Interrupt; }
+
 inline std::vector<Node> Nodes(TableView const& table)
 {
     std::vector<Node> nodes;

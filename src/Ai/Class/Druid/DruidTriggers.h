@@ -274,21 +274,6 @@ public:
     }
 };
 
-class HurricaneChannelCheckTrigger : public Trigger
-{
-public:
-    HurricaneChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 3)
-        : Trigger(botAI, "hurricane channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> HURRICANE_SPELL_IDS;
-};
-
 class NoHealerDpsStrategyTrigger : public Trigger
 {
 public:

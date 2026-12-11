@@ -9,13 +9,27 @@
 #ifndef _PLAYERBOT_REACTIONENGINE_H
 #define _PLAYERBOT_REACTIONENGINE_H
 
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "CastBreakRules.h"
 #include "Engine.h"
+
+class Spell;
+template <class T>
+class Value;
 
 struct Reaction
 {
     bool IsValid() const { return action != nullptr; }
     bool IsActive() const { return IsValid() ? duration > 100U : false; }
-    void Reset() { action = nullptr; duration = 0U; }
+    void Reset()
+    {
+        action = nullptr;
+        duration = 0U;
+        breakWhy = CastBreak::Reason::None;
+    }
 
     bool Update(uint32 elapsed);
 
@@ -26,19 +40,30 @@ struct Reaction
     Event& GetEvent() { return event; }
 
     void SetDuration(uint32 inDuration) { duration = inDuration; }
-    bool ShouldInterruptCast() const { return action ? action->ShouldReactionInterruptCast() : false; }
+    // A cast reaction's kind breaks the bot's own cast (CF.81); any other reaction where its action asks to
+    void SetBreak(CastBreak::Reason why) { breakWhy = why; }
+    bool ShouldInterruptCast() const
+    {
+        return action && (breakWhy != CastBreak::Reason::None || action->ShouldReactionInterruptCast());
+    }
+    CastBreak::Reason BreakReason() const
+    {
+        return breakWhy != CastBreak::Reason::None ? breakWhy : CastBreak::Reason::Other;
+    }
     bool ShouldInterruptMovement() const { return action ? action->ShouldReactionInterruptMovement() : false; }
 
 private:
     Event event;
     Action* action = nullptr;
     uint32 duration = 0U;
+    CastBreak::Reason breakWhy = CastBreak::Reason::None;
 };
 
 class ReactionEngine : public Engine
 {
 public:
     ReactionEngine(PlayerbotAI* botAI, AiObjectContext* factory);
+    ~ReactionEngine() override;
 
     void Init() override;
     void ResetReactions();
@@ -47,9 +72,26 @@ public:
     bool HasIncomingReaction() const { return incomingReaction.IsValid(); }
     void SetReactionDuration(Action const* action);
     Reaction const* GetReaction() const;
+    // True while the engine checks a reaction that breaks the bot's own cast: CanCastSpell lets it past the channel
+    // refusal and, while the cast prepares, past that cast's global cooldown, which the break ends (CF.81)
+    bool AsksToBreak() const { return asksToBreak; }
 
 private:
-    bool FindReaction(bool minimal, bool canControlSelf);
+    // The bot's own cast at the ask: a generic spell preparing, else a channel
+    struct OwnCastNow
+    {
+        Spell* spell = nullptr;
+        bool channel = false;
+        uint32 leftMs = 0;
+    };
+    // An AoE row's spell and its kind's rule (the count), for the base's area rule
+    struct AreaRow
+    {
+        Value<uint32>* spellId = nullptr;
+        Trigger* holds = nullptr;
+    };
+
+    bool FindReaction(bool minimal, bool canControlSelf, OwnCastNow const* own);
     float ApplyMainEngineMultipliers(Action* reaction, float relevance);
     bool StartReaction();
     void StopReaction();
@@ -58,12 +100,27 @@ private:
 
     Action* InitializeAction(ActionNode* actionNode) override;
 
+    OwnCastNow CastNow() const;
+    void BuildCastReactions();
+    void ClearCastReactions();
+    CastBreak::Asker const* CastAskerOf(std::string const& action) const;
+    bool InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) const;
+    bool AreaChannelEnds(Spell const* channel) const;
+
 protected:
     Reaction incomingReaction;
     Reaction ongoingReaction;
 
 private:
     uint32 aiReactionUpdateDelay;
+    // CF11: the combat engine's reaction rows (its tables' InitReactionTriggers), asked only while the bot casts or
+    // channels in a fight; rebuilt when the combat engine is
+    std::vector<TriggerNode*> castTriggers;
+    std::vector<std::pair<std::string, CastBreak::Asker>> castAskers;
+    std::vector<AreaRow> areaRows;
+    uint32 castBuild = 0;
+    bool castBuilt = false;
+    bool asksToBreak = false;
 };
 
 #endif

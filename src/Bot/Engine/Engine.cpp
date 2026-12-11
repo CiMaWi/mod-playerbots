@@ -764,13 +764,13 @@ Strategy* Engine::GetStrategy(std::string const name)
     return i != strategies.end() ? i->second : nullptr;
 }
 
-void Engine::ProcessTriggers(bool minimal)
+void Engine::ProcessTriggers(std::vector<TriggerNode*>& nodes, bool minimal)
 {
     std::unordered_map<Trigger*, Event> fires;
     uint32 now = getMSTime();
     // With no chat command pending every chat command trigger is unset: checking or resetting it is a no-op.
     bool const skipChatCommands = !aiObjectContext->HasPendingChatCommands();
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
     {
         TriggerNode* node = *i;
         if (!node)
@@ -818,7 +818,7 @@ void Engine::ProcessTriggers(bool minimal)
 
     if (!fires.empty())
     {
-        for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+        for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
         {
             TriggerNode* node = *i;
             Trigger* trigger = node->getTrigger();
@@ -830,7 +830,7 @@ void Engine::ProcessTriggers(bool minimal)
         }
     }
 
-    for (std::vector<TriggerNode*>::iterator i = triggers.begin(); i != triggers.end(); i++)
+    for (std::vector<TriggerNode*>::iterator i = nodes.begin(); i != nodes.end(); i++)
     {
         if (skipChatCommands && (*i)->IsChatCommand())
             continue;
