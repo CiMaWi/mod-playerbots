@@ -10,6 +10,8 @@
 #include "CombatTarget.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
+#include "NewRpgInfo.h"
+#include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "ServerFacade.h"

@@ -1559,6 +1559,11 @@ Playerbots.Test.QuestingOnly = 0
 # per bot per RecorderCooldownSeconds (0..86400); a mark (the user's request) ignores it. About 9.5 KB per bot with
 # the defaults (meta start row ring_bytes).
 # Ring sizes apply to rings allocated after a reload; the cooldown too.
+# StallMs (1..60000): a slow update's limit. A bot's update, its engine's tick, the world hook, the random-bot
+# manager's tick or a part of the core's world update that takes longer writes a Stall event (src the longest
+# PerfMonitor operation begun inside it, id the thread's CPU ms, amount the wall ms; bot 0 for the server) and a
+# [Stall] line in Playerbots.log with the bot's status and the longest operation of each kind. Not before the end of
+# startup and the random-bot manager's first logins. Re-read on .reload config.
 # Console: "playerbots worldlog status" (rows written, dropped and waiting per stream; the recorder's rings and cases),
 # "playerbots worldlog selftest", "playerbots worldlog case <bot>" (a case of that bot now). In game (any player):
 # ".wlog mark <text>" (a mark row at your place and a case of each bot within 60 yd).
@@ -1567,6 +1572,7 @@ Playerbots.WorldLog.Dir = ""
 Playerbots.WorldLog.StateSeconds = 60
 Playerbots.WorldLog.SegmentMinutes = 60
 Playerbots.WorldLog.QueueRows = 200000
+Playerbots.WorldLog.StallMs = 250
 
 # Acquaintances
 # The server records which random bots each real player has met and how well: one row per (player, bot)
@@ -4020,7 +4026,8 @@ Playerbots.RandomChangeMultiplier = 1
 Playerbots.TellWhenAvoidAoe = 0
 
 # Enable/Disable performance monitor
-Playerbots.PerfMonEnabled = 0
+# On by default: its timers name the cause of a slow update (Playerbots.WorldLog.StallMs). Read at startup.
+Playerbots.PerfMonEnabled = 1
 
 # Log an error (once per call site) when world-thread-only code runs on another thread, e.g. on a map update thread
 # with MapUpdate.Threads > 1, and log each event cache load that runs off the world thread

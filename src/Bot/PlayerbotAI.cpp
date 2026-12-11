@@ -25,6 +25,7 @@
 #include "BankMailService.h"
 #include "Battleground.h"
 #include "BotEvents.h"
+#include "BotRpgState.h"
 #include "BotTactics.h"
 #include "BotTacticsInternal.h"
 #include "BotTravel.h"
@@ -112,6 +113,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StallLog.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -228,6 +230,15 @@ void PacketHandlingHelper::AddPacket(WorldPacket const& packet)
 
 PlayerbotAI::PlayerbotAI()
     : PlayerbotAIBase(true),
+      rpgState(std::make_unique<BotRpgState>()),
+      rpgInfo(rpgState->rpgInfo),
+      planner(rpgState->planner),
+      bankMail(rpgState->bankMail),
+      fightTally(rpgState->fightTally),
+      castRefusal(rpgState->castRefusal),
+      powerGate(rpgState->powerGate),
+      rpgMemos(rpgState->rpgMemos),
+      pursuitClocks(rpgState->pursuitClocks),
       bot(nullptr),
       master(nullptr),
       accountId(0),
@@ -246,6 +257,15 @@ PlayerbotAI::PlayerbotAI()
 
 PlayerbotAI::PlayerbotAI(Player* bot)
     : PlayerbotAIBase(true),
+      rpgState(std::make_unique<BotRpgState>()),
+      rpgInfo(rpgState->rpgInfo),
+      planner(rpgState->planner),
+      bankMail(rpgState->bankMail),
+      fightTally(rpgState->fightTally),
+      castRefusal(rpgState->castRefusal),
+      powerGate(rpgState->powerGate),
+      rpgMemos(rpgState->rpgMemos),
+      pursuitClocks(rpgState->pursuitClocks),
       forceRebuff(bot),
       bot(bot),
       master(nullptr),
@@ -394,6 +414,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         return;
     }
 
+    // A slow update names its longest timed part (StallLog.h): the parts before the engine have rows of their own
+    StallScope const updateScope("PlayerbotAI::UpdateAI", nullptr, bot);
+
     // A class-quest completion asked before the quest index was ready (upkeep WU21a): one atomic load when none waits
     Planner::ClassQuestCompletion::Drain(bot);
 
@@ -405,49 +428,55 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     uint32 const early = GetWork();
     if (early)
     {
-        // A test's order (TravelOrders) ahead of the reaction and the AI's delays, the engine then runs in this
-        // update; so does it for a bot placed aboard until its placement is decided (below)
-        if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
-            ResetActionDuration();
-
-        // A timed item use is followed to its end (its row), before a new order may meet the bot busy
-        if (GetWork() & BotWork::ItemTimed)
-            ItemUse::Update(this, bot, getMSTime());
-
-        // A test's item use order (playerbots item use): used on this map thread, the outcome is its ItemUse row
-        if (GetWork() & BotWork::ItemOrder)
-            ItemUse::TakeOrders(this, bot);
-
-        // A test's usable print (playerbots item usable): the list, the situation and the offer, on this map thread
-        if (GetWork() & BotWork::ItemUsable)
-            ItemUse::TakeUsablePrints(this, bot);
-
-        // A test's state constraints kept at every update, also on a pet summoned since: the engine passes below can
-        // be a minute apart for an idle bot, time enough for a new pet to start a fight
-        if (GetWork() & BotWork::Constraints)
-            TravelOrders::KeepConstraints(bot, testConstraints);
-
-        // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
-        // engine's one point move is all the bot does until it ends
-        if (TravelOrders::CornerWalking(this))
+        // A test's orders and item uses, one named part of a slow update (StallLog.h)
         {
-            NoteReturn(this, "corner_walk");
-            return;
-        }
+            PerfMonitorScope const ordersScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI orders"));
+            // A test's order (TravelOrders) ahead of the reaction and the AI's delays, the engine then runs in this
+            // update; so does it for a bot placed aboard until its placement is decided (below)
+            if (((early & BotWork::Order) && TravelOrders::TakeAndApply(this, bot)) || (GetWork() & BotWork::Aboard))
+                ResetActionDuration();
 
-        // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which TakeAndApply
-        // above clears when no order waits, so the walk keeps it; the walk is all the bot does until it ends
-        if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
-        {
-            AddWork(BotWork::Order);
-            NoteReturn(this, "aw_walk");
-            return;
+            // A timed item use is followed to its end (its row), before a new order may meet the bot busy
+            if (GetWork() & BotWork::ItemTimed)
+                ItemUse::Update(this, bot, getMSTime());
+
+            // A test's item use order (playerbots item use): used on this map thread, the outcome is its ItemUse row
+            if (GetWork() & BotWork::ItemOrder)
+                ItemUse::TakeOrders(this, bot);
+
+            // A test's usable print (playerbots item usable): the list, the situation and the offer, on this map thread
+            if (GetWork() & BotWork::ItemUsable)
+                ItemUse::TakeUsablePrints(this, bot);
+
+            // A test's state constraints kept at every update, also on a pet summoned since: the engine passes below
+            // can be a minute apart for an idle bot, time enough for a new pet to start a fight
+            if (GetWork() & BotWork::Constraints)
+                TravelOrders::KeepConstraints(bot, testConstraints);
+
+            // A test's corner walk (`route corner`, pathing PA115a; ordered and followed in TakeAndApply above): the
+            // engine's one point move is all the bot does until it ends
+            if (TravelOrders::CornerWalking(this))
+            {
+                NoteReturn(this, "corner_walk");
+                return;
+            }
+
+            // A test's walk away from a fight (`aw walk`, awareness AW16): posted with the order bit, which
+            // TakeAndApply above clears when no order waits, so the walk keeps it; the walk is all the bot does until
+            // it ends
+            if ((early & BotWork::Order) && AwarenessWalk::Update(this, bot))
+            {
+                AddWork(BotWork::Order);
+                NoteReturn(this, "aw_walk");
+                return;
+            }
         }
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
         if (GetWork() & BotWork::Visit)
         {
+            PerfMonitorScope const visitsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI visits"));
             if (BankMail::VisitRuns(bankMail))
                 BankMail::WatchVisits(this);
 
@@ -802,7 +831,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     // Update internal AI
     if (tactics->timingScope && PerfMonitor::IsEnabled())
     {
-        PerfMonitorScope scope(sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::UpdateAIInternal (scope)"));
+        // A stall scope, as every timer that holds other timers (StallLog.h): it keeps the row and names no stall
+        StallScope const wrapperScope("NaturalTiming::UpdateAIInternal (scope)",
+                                      sPerfMonitor.acquire(PERF_MON_TOTAL, "NaturalTiming::UpdateAIInternal (scope)"));
         UpdateAIInternal(elapsed, minimal);
     }
     else
@@ -965,31 +996,43 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             aiObjectContext->GetValue<GuidVector>("fight enemies")->Get();
     }
 
-    // Only build the metric name when the profiler is enabled; start() returns nullptr otherwise.
-    PerfMonitorOperation* pmo = nullptr;
+    // Only build the metric name when the profiler is enabled; acquire() returns nullptr otherwise. A stall scope
+    // keeps the row: a slow update names its longest part inside (StallLog.h)
+    PerformanceData* internalRow = nullptr;
     if (sPerfMonitor.IsEnabled())
     {
         std::string const mapString = WorldPosition(bot).isOverworld() ? std::to_string(bot->GetMapId()) : "I";
-        pmo = sPerfMonitor.start(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal " + mapString);
+        internalRow = sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAIInternal " + mapString);
     }
+
+    StallScope const internalScope("PlayerbotAI::UpdateAIInternal", internalRow, bot);
 
     ExternalEventHelper helper(aiObjectContext);
 
-    // chat replies
-    for (auto it = chatReplies.begin(); it != chatReplies.end();)
+    // chat replies, chat commands and packets: named parts of a slow update (StallLog.h). Their rows must not contain
+    // "PlayerbotAI::UpdateAIInternal": the pmon report sums those rows as the bots' total time
+    if (!chatReplies.empty())
     {
-        time_t checkTime = it->m_time;
-        if (checkTime && time(0) < checkTime)
+        PerfMonitorScope const repliesScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI replies"));
+        for (auto it = chatReplies.begin(); it != chatReplies.end();)
         {
-            ++it;
-            continue;
-        }
+            time_t checkTime = it->m_time;
+            if (checkTime && time(0) < checkTime)
+            {
+                ++it;
+                continue;
+            }
 
-        ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
-        it = chatReplies.erase(it);
+            ChatReplyAction::ChatReplyDo(bot, it->m_type, it->m_guid1, it->m_msg, it->m_chanName, it->m_name);
+            it = chatReplies.erase(it);
+        }
     }
 
-    HandleCommands();
+    if (!chatCommands.empty())
+    {
+        PerfMonitorScope const commandsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI commands"));
+        HandleCommands();
+    }
 
     // logout if logout timer is ready or if instant logout is possible
     if (bot->GetSession()->IsLoggingOut())
@@ -1020,24 +1063,21 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
             PlayerbotWorldThreadProcessor::instance().QueueOperation(
                 std::make_unique<BotLogoutOperation>(bot->GetGUID()));
             SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
-            if (pmo)
-                pmo->finish();
-
             NoteReturn(this, "logout");
             return;
         }
 
         SetNextCheckDelay(sPlayerbotAIConfig.ReactDelay);
-        if (pmo)
-            pmo->finish();
-
         NoteReturn(this, "logout");
         return;
     }
 
-    botOutgoingPacketHandlers.Handle(helper);
-    masterIncomingPacketHandlers.Handle(helper);
-    masterOutgoingPacketHandlers.Handle(helper);
+    {
+        PerfMonitorScope const packetsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "PlayerbotAI::UpdateAI packets"));
+        botOutgoingPacketHandlers.Handle(helper);
+        masterIncomingPacketHandlers.Handle(helper);
+        masterOutgoingPacketHandlers.Handle(helper);
+    }
 
     // awareness AW5: a FightEnemy row for each unit that entered the open fight since the last update, before this
     // update's actions (an attack the bot makes on it now is no cause of its entry); here, not in the engine, so a
@@ -1061,9 +1101,6 @@ void PlayerbotAI::UpdateAIInternal([[maybe_unused]] uint32 elapsed, bool minimal
     if (!minimal && naturalPath.Enable &&
         (naturalPath.StrafeEnable || naturalPath.HopsEnable || naturalPath.WalkEnable))
         FollowNaturalPath(this, bot, getMSTime());
-
-    if (pmo)
-        pmo->finish();
 }
 
 void PlayerbotAI::HandleCommands()

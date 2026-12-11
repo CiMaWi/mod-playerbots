@@ -14,6 +14,7 @@
 #include "Awareness.h"
 #include "BotEvents.h"
 #include "BotTactics.h"
+#include "CombatTallyState.h"
 #include "GameTime.h"
 #include "LastSpellCastValue.h"
 #include "PerfMonitor.h"

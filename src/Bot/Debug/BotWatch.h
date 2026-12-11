@@ -11,6 +11,7 @@
 
 class ChatHandler;
 class Player;
+class Unit;
 
 namespace WorldLogFormat
 {
@@ -19,8 +20,9 @@ struct DecisionRow;
 
 // The watch (questing WQ53, decision WQ.54): every real player in the world watches one named bot. Once a second the
 // player's camera is put on the bot and its body kept near it, the player's level, money, items and quest log are made
-// the bot's, its health and power bar show the bot's kind and share, and the bot's decision rows are sent to the
-// player as system lines. A test tool for test characters on test servers: it changes the watching character freely and
+// the bot's, its health and power bar show the bot's kind and share, and what the bot does and why is said to the
+// player in plain words, made from its decision rows (WatchWords.h, test tools TT25), each sentence also a "[Watch]"
+// line of Playerbots.log. A test tool for test characters on test servers: it changes the watching character freely and
 // restores nothing. The login watch (global progression
 // GP38, Playerbots.Watch.OnLogin, on only on worlds): without a named bot, each real player entering the world watches
 // an online bot of its own race and class (none: a normal login), the next one on "playerbots watch next".
@@ -30,6 +32,8 @@ namespace BotWatch
 void Update(uint32 diff);
 // Any thread: a decision row as it is written; kept for the watchers when it is the watched bot's
 void NoteDecision(WorldLogFormat::DecisionRow const& row);
+// Any thread: a fight the bot did not choose opened on it (it has no decision row)
+void NoteAttacked(Player const* bot, Unit const* attacker);
 // "playerbots watch <bot>|off", without a word the state
 bool HandleCommand(ChatHandler* handler, char const* args);
 // "playerbots watch next [<watcher>]": the login watch's next bot of the player's race and class (a watcher named by
