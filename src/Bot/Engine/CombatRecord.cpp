@@ -262,14 +262,14 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(caster))});
     alternatives.Add({"can_stop", CanStop(caster, info) ? 1.0f : 0.0f});
+    // a row holds three alternatives (DECISION_ALTERNATIVES): a stop's reason code is its value
     if (choice == CHOICE_STOPPED)
-    {
         alternatives.Add({"by_self", why != CastBreak::Reason::None ? 1.0f : 0.0f});
-        alternatives.Add({"why", static_cast<float>(why)});
-    }
     else
         alternatives.Add({"target", KeyNumber(KeyOf(target))});
-    float const value = choice == CHOICE_START ? CombatRecordRules::Seconds(spell->GetCastTime()) : 0.0f;
+    float const value = choice == CHOICE_START     ? CombatRecordRules::Seconds(spell->GetCastTime())
+                        : choice == CHOICE_STOPPED ? static_cast<float>(why)
+                                                   : 0.0f;
     WorldLog::Decision(found.state->key, DecisionKind::CombatCast, choice, reason, value, alternatives, info->Id);
 }
 
