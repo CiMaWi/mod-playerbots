@@ -14,6 +14,7 @@
 #include "EventLog.h"
 #include "EventWanted.h"
 #include "GameObject.h"
+#include "GameTime.h"
 #include "GatherNodeMgr.h"
 #include "Item.h"
 #include "Log.h"
@@ -476,11 +477,14 @@ public:
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatLeave(player, false);
 
-        // The core's clock ended the fight: why, the creature and how long the fight had lasted
+        // The core's clock ended the fight: why, the creature and how long the fight had lasted. Only in the update
+        // the record was made in: Unit::ClearInCombat calls this hook again without an edge (a taxi, a teleport, a
+        // death, a logout), and the record stays until the flag rises
         if (EventLog::Wanted(EventLog::EventType::CombatClock) && GET_PLAYERBOT_AI(player))
             if (auto const& end = player->GetCombatManager().GetClockEnd())
-                EventLog::Emit(player, EventLog::EventType::CombatClock, ClockEndWord(end->Reason), end->Entry,
-                               end->AgeMs / MS_PER_SECOND);
+                if (end->GameTimeMs == uint32(GameTime::GetGameTimeMS().count()))
+                    EventLog::Emit(player, EventLog::EventType::CombatClock, ClockEndWord(end->Reason), end->Entry,
+                                   end->AgeMs / MS_PER_SECOND);
     }
 
     void OnPlayerResurrect(Player* player, float restorePercent, bool& applySickness) override
