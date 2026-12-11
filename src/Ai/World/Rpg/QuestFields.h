@@ -119,7 +119,7 @@ struct RoughFigures
     float creditsShare{CREDITS_SHARE};
     float handInShare{HAND_IN_SHARE};
     float moneyCap{Take::MONEY_CAP_SHARE};
-    float itemCap{Take::ITEM_CAP_SHARE};
+    float itemCeiling{Take::ITEM_CEILING_QUESTS};
     bool colourAlone{false};  // Take::PartsOf's colourAlone
 };
 
@@ -182,7 +182,7 @@ inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pric
         &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
         Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
-        pricing.rough.itemCap, pricing.rough.colourAlone);
+        pricing.rough.itemCeiling, pricing.rough.colourAlone);
     float const taste = TasteOf(quest, pricing, index);
     if (taste != 1.0f)
     {

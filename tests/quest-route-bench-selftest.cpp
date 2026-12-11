@@ -861,7 +861,7 @@ struct Switches
         else if (name == "money-out")
             rough.moneyCap = 0.0f;
         else if (name == "item-0.5" || name == "item-out")
-            rough.itemCap = name == "item-out" ? 0.0f : 0.5f;
+            rough.itemCeiling = name == "item-out" ? 0.0f : 0.5f * Take::ITEM_CEILING_QUESTS;
         else if (name == "shares-10-60-30")
         {
             rough.takeShare = 0.1f;

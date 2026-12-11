@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "GearWorthRules.h"
 #include "GoalModel.h"
 #include "QuestPlanTypes.h"
 #include "QuestTakeRules.h"
@@ -481,9 +482,10 @@ float CopperWeight(std::uint8_t level, std::uint32_t money)
     return Goals::RouteWeightsFor(ModelOf(level, money)).copper;
 }
 
-// QT26: a quest's worth without the bot's purse; an upgrade at most doubles it, money lifts it by a quarter at most;
-// an orange quest with an upgrade and money stays below a yellow quest of its size. A table case, then generated
-// quests (with and without a follow-up and a class bonus) at every level
+// QT26: a quest's worth without the bot's purse; money lifts it by a quarter at most. Questing-4 QU11: its reward
+// item's upgrade adds its copper by the quest's colour, at most Take::ITEM_CEILING_QUESTS yellow quests of the bot's
+// level whatever the quest's own size or colour, more for a larger upgrade below that ceiling and nothing for a quest
+// without XP. A table case, then generated quests (with and without a follow-up and a class bonus) at every level
 void Worths(std::uint32_t seed)
 {
     constexpr std::uint32_t POOR = 0;
@@ -511,15 +513,16 @@ void Worths(std::uint32_t seed)
           "QT26: a bot at 0 copper and at 100 gold get one copper weight, though their need factors differ");
     float const orangeTop = worthOf(table, *table.Find(1), 10, weight, HUGE_UPGRADE, none);
     float const yellowPlain = worthOf(table, *table.Find(2), 10, weight, 0, none);
-    Check(std::abs(yellowPlain - 840.0f) < 0.01f && std::abs(orangeTop - 567.0f) < 0.01f,
-          "QT26: an orange quest with a huge upgrade and money counts 0.3 x (840 + 210) + 0.3 x 840 = 567, below the "
-          "yellow quest of its size (840): " +
+    Check(std::abs(yellowPlain - 840.0f) < 0.01f && std::abs(orangeTop - 4515.0f) < 0.01f,
+          "QU11: an orange quest with a huge upgrade and money counts 0.3 x (840 + 210) + 5 x 840 = 4515, its item at "
+          "the ceiling of 5 yellow quests of the bot's level whatever the quest's colour; a yellow quest of its size "
+          "840: " +
               std::to_string(orangeTop) + " and " + std::to_string(yellowPlain));
 
     std::mt19937 rng(seed ^ 26u);
     auto const pick = [&rng](std::uint32_t low, std::uint32_t high) { return low + rng() % (high - low + 1); };
     auto const tolerance = [](float value) { return 1e-4f * std::max(1.0f, std::fabs(value)); };
-    std::uint32_t oranges = 0;
+    std::uint32_t beyondBase = 0;  // cases whose item adds more than its quest's own base: questing-3's cap bound them
     for (std::uint32_t n = 0; n < WORTH_CASES; ++n)
     {
         std::uint8_t const level = static_cast<std::uint8_t>(pick(1, 80));
@@ -548,9 +551,35 @@ void Worths(std::uint32_t seed)
         Check(poor == rich && plain == worthOf(index, quest, level, rich, 0, bonusOf) &&
                   upgraded == worthOf(index, quest, level, rich, upgrade, bonusOf),
               who + ": the same quest at 0 copper and at 100 gold has one worth");
-        Check(upgraded >= plain && upgraded <= 2.0f * plain + tolerance(plain),
-              who + ": an upgrade at most doubles the quest (" + std::to_string(upgraded) + " against " +
-                  std::to_string(plain) + ")");
+
+        // The item: 0 <= item <= the ceiling, monotone in the copper, 0 without XP
+        float const ceiling = Take::ITEM_CEILING_QUESTS * Take::LevelXp(level);
+        auto const itemOf = [&](std::uint32_t copper)
+        { return Take::PartsOf(&index, quest, level, HUMAN, MAGE, 1.0f, poor, copper, bonusOf).item; };
+        float const item = itemOf(upgrade);
+        float const larger = itemOf(2 * upgrade);
+        float const share = Take::ColourShare(Take::ColourOf(quest, level));
+        bool const counts = quest.xpBase && share > 0.0f;
+        Check(std::fabs(upgraded - plain - item) <= tolerance(upgraded),
+              who + ": the item's part is what the upgrade adds to the quest");
+        Check(item >= 0.0f && item <= ceiling + tolerance(ceiling) && larger <= ceiling + tolerance(ceiling),
+              who + ": an upgrade adds at most the ceiling, 5 yellow quests of the bot's level (" +
+                  std::to_string(item) + " and " + std::to_string(larger) + " against " + std::to_string(ceiling) +
+                  ")");
+        Check(quest.xpBase || item == 0.0f, who + ": a quest without XP gains nothing from its item");
+        Check(larger >= item && (!counts || item >= ceiling - tolerance(ceiling) || larger > item),
+              who + ": a larger upgrade adds more below the ceiling (" + std::to_string(larger) + " against " +
+                  std::to_string(item) + ")");
+        float const whole = std::min(static_cast<float>(upgrade) * share * poor, ceiling);
+        Check(!counts || std::fabs(item - whole) <= tolerance(whole),
+              who +
+                  ": below the ceiling the item counts its whole copper by the quest's colour, whatever the quest's "
+                  "own XP (" +
+                  std::to_string(item) + " against " + std::to_string(whole) + ")");
+        float const base = static_cast<float>(quest.xpBase) * Take::LevelFactor(quest, level);
+        if (counts && item > share * base + tolerance(base))
+            ++beyondBase;
+
         QuestRecord moneyless = quest;
         moneyless.copperReward = 0;
         QuestRecord nextMoneyless = next;
@@ -560,21 +589,68 @@ void Worths(std::uint32_t seed)
         Check(plain >= dry && plain <= 1.25f * dry + tolerance(dry),
               who + ": money lifts the quest by a quarter at most, its follow-up's too (" + std::to_string(plain) +
                   " against " + std::to_string(dry) + ")");
-        // An orange quest without bonus or follow-up, with a huge upgrade and its money, against a yellow quest of
-        // its size: the same XP at the bot's level, without money
-        QuestRecord lone = quest;
-        lone.nextInChain = 0;
-        if (Take::ColourOf(lone, level) != Take::Colour::Orange || !lone.xpBase)
-            continue;
-        ++oranges;
-        QuestIndex const alone = IndexOf({lone});
-        float const top = worthOf(alone, lone, level, poor, HUGE_UPGRADE, none);
-        float const size = static_cast<float>(lone.xpBase) * Take::LevelFactor(lone, level);
-        Check(top < size && top <= Take::SIDE_COLOUR_SHARE * 2.25f * size + tolerance(size),
-              who + ": an orange quest with an upgrade and money stays below a yellow quest of its size (" +
-                  std::to_string(top) + " against " + std::to_string(size) + ")");
     }
-    std::printf("worths=%u oranges=%u\n", WORTH_CASES, oranges);
+    Check(beyondBase > 0, "QU11: some generated upgrades add more than their quest's own XP by its colour");
+    std::printf("worths=%u beyond_base=%u\n", WORTH_CASES, beyondBase);
+}
+
+// Questing-4 QU11: a reward item's upgrade counts by its size, as GearWorth::Worth (the one measure) prices it, for a
+// level 10 bot and a yellow quest of the standard size (840 XP): of two rewards for one slot the larger step is worth
+// more, an item for an empty slot counts its whole score, an item the bot's spec scores low counts low, no upgrade adds
+// more than the ceiling, and a quest without XP gains nothing
+void UpgradeSizes()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    float const copperWeight = RouteWeights{}.copper;
+    auto const none = [](std::uint32_t) { return 0.0f; };
+    QuestRecord yellow;
+    yellow.id = 1;
+    yellow.level = LEVEL;
+    yellow.xpBase = 840;
+    QuestRecord dry = yellow;
+    dry.id = 2;
+    dry.xpBase = 0;
+    QuestIndex const index = IndexOf({yellow, dry});
+    // Scores out of a gear of 1000; the reward has item level 15, worn 8 levels at the band's hours per level
+    auto const copperOf = [](float itemScore, float wornScore)
+    {
+        GearWorth::WorthInput in;
+        in.itemScore = itemScore;
+        in.wornScore = wornScore;
+        in.summedScore = 1000.0f;
+        in.level = LEVEL;
+        in.itemLevel = 15;
+        in.earnCopperPerMinute = 30.0f;
+        in.hoursPerLevel = GearWorth::HoursPerLevel(LEVEL);
+        return GearWorth::Worth(in);
+    };
+    auto const itemOf = [&](std::uint32_t id, std::uint32_t copper)
+    { return Take::PartsOf(&index, *index.Find(id), LEVEL, HUMAN, MAGE, 1.0f, copperWeight, copper, none).item; };
+    float const base = 840.0f;
+    float const ceiling = Take::ITEM_CEILING_QUESTS * Take::LevelXp(LEVEL);
+
+    float const smallStep = itemOf(1, copperOf(250.0f, 100.0f));
+    float const largeStep = itemOf(1, copperOf(600.0f, 100.0f));
+    Check(smallStep > base && largeStep > smallStep && largeStep < ceiling,
+          "QU11: of two rewards for one slot the larger step is worth more, both beyond the quest's own XP (" +
+              std::to_string(largeStep) + " against " + std::to_string(smallStep) + ")");
+    std::uint32_t const emptyCopper = copperOf(200.0f, 0.0f);
+    float const empty = itemOf(1, emptyCopper);
+    float const replacing = itemOf(1, copperOf(200.0f, 100.0f));
+    float const step = itemOf(1, copperOf(400.0f, 200.0f));
+    Check(empty > base && empty == step && empty > replacing &&
+              std::fabs(empty - static_cast<float>(emptyCopper) * copperWeight) <= 1e-3f * empty,
+          "QU11: an item for an empty slot counts its whole score: as much as a step of that score over a worn item, "
+          "more than the same item replacing one (" +
+              std::to_string(empty) + ", " + std::to_string(step) + ", " + std::to_string(replacing) + ")");
+    float const low = itemOf(1, copperOf(120.0f, 100.0f));
+    Check(low > 0.0f && low < 0.2f * base && low < smallStep,
+          "QU11: an item the bot's spec scores low counts low (" + std::to_string(low) + ")");
+    std::uint32_t const hugeCopper = copperOf(1000.0f, 0.0f);
+    Check(static_cast<float>(hugeCopper) * copperWeight > ceiling && itemOf(1, hugeCopper) == ceiling,
+          "QU11: the ceiling holds: a whole gear's gain adds 5 yellow quests of the bot's level (" +
+              std::to_string(itemOf(1, hugeCopper)) + " against " + std::to_string(ceiling) + ")");
+    Check(itemOf(2, copperOf(600.0f, 100.0f)) == 0.0f, "QU11: a quest without XP gains nothing from its item");
 }
 
 int main(int argc, char** argv)
@@ -587,6 +663,7 @@ int main(int argc, char** argv)
     Colours();
     GeneratedCases(seed);
     Worths(seed);
+    UpgradeSizes();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

@@ -628,8 +628,8 @@ void ChainWorth()
 }
 
 // QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
-// may lift an orange quest above an equal green one. Questing-3 QT.13: it adds at most the quest's own base by its
-// colour, so an upgrade at most doubles a quest and an orange quest with one reaches 0.6 of an equal yellow one
+// may lift an orange quest above an equal green one. Questing-4 QU11: it counts by its size up to the ceiling,
+// Take::ITEM_CEILING_QUESTS yellow quests of the bot's level, whatever the quest's own worth or colour
 void UpgradeWorth()
 {
     QuestIndex index;
@@ -660,22 +660,21 @@ void UpgradeWorth()
           "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
           "orange quests of two levels (no level factor); a quest without one is unchanged");
     Check(static_cast<float>(COPPER) * pricing.weights.copper > worth(85, plain) &&
-              Near(worth(85, pricing), 2.0f * worth(85, plain)),
-          "QT26: a yellow quest's upgrade adds at most its own worth again (twice the plain worth)");
+              Near(worth(85, pricing) - worth(85, plain), static_cast<float>(COPPER) * pricing.weights.copper),
+          "QU11: a yellow quest's upgrade below the ceiling adds its whole copper at the copper weight, more than the "
+          "quest's own worth");
     Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, plain),
           "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
-    // A very large gain: the orange quest rises to twice its own worth, 0.6 of a yellow quest of its size, and stays
-    // below an equal yellow quest (86, 85 without its upgrade)
+    // A very large gain: the orange quests rise by the ceiling, not scaled by their colour, above an equal yellow quest
+    // (86, 85 without its upgrade)
     Pricing huge = plain;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
     huge.upgrades = hugeUpgrades;
-    float const orangeSize = worth(87, plain) / Take::SIDE_COLOUR_SHARE;
-    Check(Near(worth(87, huge), 2.0f * worth(87, plain)) &&
-              Near(worth(87, huge), 2.0f * Take::SIDE_COLOUR_SHARE * orangeSize) &&
-              Near(worth(88, huge), 2.0f * worth(88, plain)) && worth(87, huge) < worth(85, plain) &&
-              worth(88, huge) < worth(86, plain),
-          "QT26: an orange quest's upgrade, however large, lifts it to twice its own worth (0.6 of a yellow quest of "
-          "its size) and below an equal yellow quest");
+    float const ceiling = Take::ITEM_CEILING_QUESTS * Take::LevelXp(plain.level) * plain.weights.xp;
+    Check(Near(worth(87, huge) - worth(87, plain), ceiling) && Near(worth(88, huge) - worth(88, plain), ceiling) &&
+              worth(87, huge) > worth(85, plain) && worth(88, huge) > worth(86, plain),
+          "QU11: an orange quest's upgrade, however large, adds the ceiling (5 yellow quests of the bot's level) and "
+          "lifts it above an equal yellow quest");
 }
 
 // The log's needs by kind: a refused quest gives no need; a ready quest is a hand-in at its ender

@@ -2018,7 +2018,8 @@ void ChainOpener()
 }
 
 // QS5 (d): two equal yellow quests at two nodes equally far, one with a reward item that is an upgrade for the bot:
-// its node comes first; an orange quest's very large upgrade does not draw the bot from an equal yellow quest
+// its node comes first. Questing-4 QU11: an orange quest's very large upgrade adds the ceiling (5 yellow quests of the
+// bot's level) and draws the bot from an equal yellow quest
 void UpgradeReward()
 {
     Fixed f;
@@ -2053,9 +2054,9 @@ void UpgradeReward()
     NodeRoute::Plan const bounded = RouteOf(f);
     std::printf("info: route, a yellow quest and an orange one with a very large upgrade: %s\n",
                 RouteText(bounded).c_str());
-    Check(!bounded.stops.empty() && Expects(bounded.stops.front().order, 86, 0) &&
-              !Expects(bounded.stops.front().order, 88, 0),
-          "route QS5: an orange quest's very large upgrade does not draw the bot from an equal yellow quest");
+    Check(!bounded.stops.empty() && Expects(bounded.stops.front().order, 88, 0) &&
+              !Expects(bounded.stops.front().order, 86, 0),
+          "route QU11: an orange quest's very large upgrade, at the ceiling, draws the bot from an equal yellow quest");
 }
 
 // Questing-3 QT24: seven field nodes around the bot, each a quest's; one quest with money, one with an upgrade, one
