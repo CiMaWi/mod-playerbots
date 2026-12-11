@@ -13,6 +13,7 @@
 #include "Action.h"
 #include "BotTactics.h"
 #include "CombatRecord.h"
+#include "CombatTrace.h"
 #include "Event.h"
 #include "GenericSpellActions.h"
 #include "PerfMonitor.h"
@@ -26,6 +27,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Strategy.h"
+#include "TestConstraints.h"
 #include "Value.h"
 
 void Reaction::SetAction(Action* inAction)
@@ -213,9 +215,16 @@ bool ReactionEngine::StartReaction()
         // Engine::ListenAndExecute runs the listeners and the debug output, then hands the
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
-        reactionExecuted = ListenAndExecute(incomingReaction.GetAction(), incomingReaction.GetEvent());
+        Action* const action = incomingReaction.GetAction();
+        reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
         if (reactionExecuted)
+        {
+            // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows
+            if (incomingReaction.BreakReason() != CastBreak::Reason::None &&
+                TestConstraints::CombatTraced(botAI->testConstraints))
+                CombatTrace::Executed(botAI, action, action->getRelevance());
             ongoingReaction = incomingReaction;
+        }
 
         incomingReaction.Reset();
     }
