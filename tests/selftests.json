@@ -276,6 +276,15 @@
             "success": "dk-start: \\d+ passed, 0 failed"
         },
         {
+            "file": "earn-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "earn-rules: \\d+ passed, 0 failed"
+        },
+        {
             "file": "enthusiasm-selftest.cpp",
             "includes": [
                 "src/Ai/World/Pvp"
