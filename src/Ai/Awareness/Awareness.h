@@ -33,8 +33,6 @@ struct Position;
 // Every call runs on the bot's own map thread, or on the world thread between map updates (console commands)
 namespace Awareness
 {
-// Corpses whose entry a test's check can count (Store::deadEntries); more are only counted
-constexpr std::size_t DEAD_KEPT = 32;
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
@@ -132,10 +130,6 @@ struct Store
     bool built = false;
     std::uint32_t fillUs = 0;       // the last fill's duration
     std::uint16_t deadSkipped = 0;  // dead units within the range at the last fill, not in the picture
-    std::array<std::uint32_t, DEAD_KEPT> deadEntries{};
-    // A test's `aw check reach=<entry>`: the reach the picture named for that creature, read by a later `reached=`
-    float namedReach = -1.0f;
-    std::uint32_t namedReachEntry = 0;
     // AW5, the record. The bot's own attack call (NoteAttack): its target, read and cleared at the fight's edges
     std::uint64_t notedTarget = 0;
     AwarenessRules::Caller notedCaller = AwarenessRules::Caller::Other;
@@ -143,6 +137,7 @@ struct Store
     std::array<std::uint64_t, FIGHT_ENEMIES_KEPT> fightEnemies{};
     std::uint8_t fightEnemyCount = 0;
     std::uint32_t fightStartMs = 0;
+    std::uint32_t fightCloseMs = 0;  // the fight's close (OnDeath reads the set only for a while after it)
     // The bot's last rise (OnRise): when and where; AW9: the deaths in a row beside it (INTERFACE.md §3.5) and the
     // last death edge's stamp (OnDeath, wall seconds; 0 after the rise), the death a return belongs to
     bool rose = false;
@@ -167,6 +162,8 @@ struct Store
     // AW38b: a rise not judged by the leaving yet (LeaveDue): set by the rise, ended by the judgement and by a death
     bool leaveDue = false;
     Leaving leaving;
+    // The trip id of a leaving's walk a death cut: ended at the next rise's judgement (0: none)
+    std::uint32_t droppedWalk = 0;
     // AW33b: the self-rise rule's last ask (one per tick), the first ask of a body whose death has no edge's stamp,
     // and the self-resurrection it ordered (the Rise row's `self`); all ended by the rise and by the next death
     std::uint32_t selfRiseAskMs = 0;

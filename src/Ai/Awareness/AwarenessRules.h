@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 // The bot's picture of the units around it, both sides, and the small rules read off it. Game-free for the
 // selftest (tests/awareness-rules-selftest.cpp); a rule here decides nothing, its caller chooses.
@@ -433,6 +434,17 @@ struct EntryFacts
     bool reached = false;        // the bot or its fight came within its reach
 };
 
+// The stored picture says how a unit stood before it entered the fight only while it is young (the bound outside a
+// fight: it was built before this one). Older or never built, it says nothing: neither new nor on a path
+constexpr bool PictureTellsEntry(bool built, std::uint32_t ageMs) { return built && IsFresh(ageMs, false); }
+
+// A death counts the last fight's enemies while that fight is open or closed no longer ago than this
+constexpr std::uint32_t DEATH_FIGHT_MS = 10000;
+constexpr bool DeathReadsFight(bool fightOpen, std::uint32_t sinceCloseMs)
+{
+    return fightOpen || sinceCloseMs <= DEATH_FIGHT_MS;
+}
+
 // The bot's own choice and the enemy's own act come first; then the engine's pulls, the specific call before the
 // general assist and reach; a path and a newcomer only explain what nothing else does
 constexpr Reason WhyInFight(EntryFacts const& facts)
@@ -483,13 +495,9 @@ inline std::int16_t SlotOf(Picture const& picture, std::uint64_t guid)
 // with the most units among the array and the newcomer gives up its farthest one (at equal numbers neither before
 // ally before enemy); that unit is counted in leftOut. Slots change, so Admit keeps no link: LinkUp after the last.
 // `capacity` below PICTURE_SIZE is for the selftest's small arrays
-inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PICTURE_SIZE)
+// The side that gives up a unit when a full array is offered one more, and that side's farthest (may be `unit` itself)
+inline std::pair<std::size_t, Seen const*> GiverOf(Picture const& picture, Seen const& unit)
 {
-    if (picture.count < std::min(capacity, PICTURE_SIZE))
-    {
-        picture.units[picture.count++] = unit;
-        return;
-    }
     constexpr std::size_t SIDES = static_cast<std::size_t>(Side::Count);
     std::size_t const own = static_cast<std::size_t>(unit.side);
     std::array<std::size_t, SIDES> held{};
@@ -508,9 +516,26 @@ inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PIC
     for (std::size_t side = 1; side < SIDES; ++side)
         if (held[side] >= held[giver])
             giver = side;
+    return {giver, farthest[giver]};
+}
+
+// A full array would not keep this unit: only its side, place and guid are read, so the fill asks before it describes
+inline bool LeavesOut(Picture const& picture, Seen const& unit, std::size_t capacity = PICTURE_SIZE)
+{
+    return picture.count >= std::min(capacity, PICTURE_SIZE) && GiverOf(picture, unit).second == &unit;
+}
+
+inline void Admit(Picture& picture, Seen const& unit, std::size_t capacity = PICTURE_SIZE)
+{
+    if (picture.count < std::min(capacity, PICTURE_SIZE))
+    {
+        picture.units[picture.count++] = unit;
+        return;
+    }
+    auto const [giver, farthest] = GiverOf(picture, unit);
     ++picture.leftOut[giver];
-    if (farthest[giver] != &unit)
-        picture.units[static_cast<std::size_t>(farthest[giver] - picture.units.data())] = unit;
+    if (farthest != &unit)
+        picture.units[static_cast<std::size_t>(farthest - picture.units.data())] = unit;
 }
 
 // Sets every link's slot from its guid, once after the last Admit: the bot is THE_BOT, a unit not kept NOT_IN_PICTURE

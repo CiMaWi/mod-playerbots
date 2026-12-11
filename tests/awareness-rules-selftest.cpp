@@ -220,6 +220,15 @@ void TestAge()
           "age: outside a fight fresh up to its limit, stale beyond");
     Check(!IsFresh(1500, true) && IsFresh(1500, false), "age: 1.5 s is stale in a fight and fresh outside");
     Check(IsFresh(0, true) && IsFresh(0, false), "age: a picture just built is fresh");
+    // ReasonOf's bound on the stored picture
+    Check(PictureTellsEntry(true, FRESH_OUTSIDE_MS) && !PictureTellsEntry(true, FRESH_OUTSIDE_MS + 1),
+          "age: the stored picture explains an entry up to the bound outside a fight");
+    Check(!PictureTellsEntry(false, 0), "age: a picture never built explains no entry");
+    // OnDeath's bound on the last fight's enemies, from the fight's close
+    Check(DeathReadsFight(true, DEATH_FIGHT_MS * 10), "age: an open fight's enemies count at a death");
+    Check(DeathReadsFight(false, 0) && DeathReadsFight(false, DEATH_FIGHT_MS),
+          "age: a fight just closed counts at a death, up to the bound");
+    Check(!DeathReadsFight(false, DEATH_FIGHT_MS + 1), "age: a fight closed longer ago does not count at a death");
 }
 
 EntryFacts InLast(Busy busy)
@@ -912,6 +921,33 @@ Picture Fill(std::vector<Seen> const& units, std::size_t capacity = PICTURE_SIZE
     for (Seen const& unit : units)
         Admit(picture, unit, capacity);
     return picture;
+}
+
+// The fill's test before it describes a unit: what LeavesOut names, Admit keeps nowhere, and all else it keeps
+void TestLeavesOut()
+{
+    std::uint32_t random = 12345;
+    bool agrees = true;
+    int dropped = 0;
+    for (int round = 0; round < 200; ++round)
+    {
+        Picture picture;
+        picture.self.guid = BOT;
+        for (int i = 0; i < 40; ++i)
+        {
+            random = random * 1103515245u + 12345u;
+            Seen unit = Unit(static_cast<std::uint64_t>(1000 + i), static_cast<Side>((random >> 8) % 3));
+            unit.x = static_cast<float>((random >> 16) % 50);
+            bool const out = LeavesOut(picture, unit, 6);
+            dropped += out;
+            Admit(picture, unit, 6);
+            bool held = false;
+            for (Seen const& kept : UnitsOf(picture))
+                held = held || kept.guid == unit.guid;
+            agrees = agrees && out != held;
+        }
+    }
+    Check(agrees && dropped > 0, "fill: a unit left out by the test before its description is one Admit drops");
 }
 
 // The fill kept this many of each side of a Row, each side's nearest, and counted the rest
@@ -11035,6 +11071,7 @@ int main(int argc, char** argv)
     TestValues();
     TestDisc();
     TestAge();
+    TestLeavesOut();
     TestReasons();
     TestBusyInLists();
     TestTwoFights();

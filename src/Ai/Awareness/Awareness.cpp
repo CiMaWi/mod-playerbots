@@ -198,6 +198,7 @@ struct Worker
     Player* bot;
     Group* group;
     Store& store;
+    std::vector<std::uint32_t>* dead = nullptr;  // a test's check: the entries of the dead units
 
     void Visit(PlayerMapType& m)
     {
@@ -229,8 +230,8 @@ struct Worker
             return;
         if (!unit->IsAlive())
         {
-            if (store.deadSkipped < DEAD_KEPT)
-                store.deadEntries[store.deadSkipped] = unit->GetEntry();
+            if (dead)
+                dead->push_back(unit->GetEntry());
             ++store.deadSkipped;
             return;
         }
@@ -239,7 +240,33 @@ struct Worker
         // corpse, and without that check it is refused every living creature (core Object.cpp, the corpse rule)
         if (!(bot->IsAlive() ? bot->CanSeeOrDetect(unit) : bot->CanSeeOrDetect(unit, false, true)))
             return;
+        // A full picture drops its farthest: such a unit is counted by its side and not described
+        if (store.picture.count >= AwarenessRules::PICTURE_SIZE)
+        {
+            Seen probe;
+            probe.guid = unit->GetGUID().GetRawValue();
+            probe.side = SideOf(unit, unit->IsHostileTo(bot));
+            probe.x = unit->GetPositionX();
+            probe.y = unit->GetPositionY();
+            if (AwarenessRules::LeavesOut(store.picture, probe))
+            {
+                AwarenessRules::Admit(store.picture, probe);
+                return;
+            }
+        }
         AwarenessRules::Admit(store.picture, Describe(unit, creature));
+    }
+
+    Side SideOf(Unit* unit, bool hostile) const
+    {
+        if (hostile)
+            return Side::Enemy;
+        if (unit->IsFriendlyTo(bot))
+            return Side::Ally;
+        // A neutral unit is an enemy while it fights the bot's side
+        Unit* victim = unit->GetVictim();
+        bool const fightsOurs = unit->IsInCombat() && victim && (victim == bot || victim->IsFriendlyTo(bot));
+        return fightsOurs ? Side::Enemy : Side::Neither;
     }
 
     Seen Describe(Unit* unit, Creature* creature) const
@@ -263,9 +290,9 @@ struct Worker
 
         Unit* victim = unit->GetVictim();
         bool const hostile = unit->IsHostileTo(bot);
-        if (!hostile && unit->IsFriendlyTo(bot))
+        seen.side = SideOf(unit, hostile);
+        if (seen.side == Side::Ally)
         {
-            seen.side = Side::Ally;
             if (player)
                 seen.kind = InGroup(unit->GetGUID()) ? Kind::Group : Kind::Player;
             else if (pet)
@@ -274,17 +301,8 @@ struct Worker
                 seen.kind = creature && creature->IsGuard() ? Kind::Guard : Kind::Creature;
         }
         else if (hostile)
-        {
-            seen.side = Side::Enemy;
             seen.canAttackNow = player && player->GetTeamId() != bot->GetTeamId() && bot->IsValidAttackTarget(unit) &&
                                 unit->IsValidAttackTarget(bot);
-        }
-        else
-        {
-            // A neutral unit is an enemy while it fights the bot's side
-            bool const fightsOurs = unit->IsInCombat() && victim && (victim == bot || victim->IsFriendlyTo(bot));
-            seen.side = fightsOurs ? Side::Enemy : Side::Neither;
-        }
 
         seen.levelDiff = static_cast<std::int16_t>(int(unit->GetLevel()) - int(bot->GetLevel()));
         seen.rank = creature && !pet ? RankOf(creature) : Rank::Normal;
@@ -359,7 +377,8 @@ void FillSelf(PlayerbotAI* botAI, Player* bot, AwarenessRules::Self& self)
     self.worth = botAI->awareness ? AwarenessRules::WorthOf(botAI->awareness->worth) : AwarenessRules::WORTH_START;
 }
 
-void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
+void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs,
+          std::vector<std::uint32_t>* dead = nullptr)
 {
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "surroundings", nullptr) : nullptr;
@@ -369,7 +388,7 @@ void Fill(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
     picture = Picture{};
     store.deadSkipped = 0;
     FillSelf(botAI, bot, picture.self);
-    Worker worker{bot, bot->GetGroup(), store};
+    Worker worker{bot, bot->GetGroup(), store, dead};
     Cell::VisitObjects(bot, worker, SIGHT_YARDS);
     AwarenessRules::LinkUp(picture);
     // Line of sight only for the kept units: a crowded town pays at most PICTURE_SIZE tests
@@ -1520,6 +1539,13 @@ bool HandleLookCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vie
     return true;
 }
 
+namespace
+{
+// A test's `aw check reach=<entry>` by bot guid: the reach the picture named for that creature and its entry, read by a
+// later `reached=`. Commands run on the world thread
+std::unordered_map<std::uint64_t, std::pair<float, std::uint32_t>> testReaches;
+}  // namespace
+
 bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest)
 {
     // Parse first: a malformed check is a fixture fault, before any look
@@ -1534,6 +1560,10 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     if (!store)
         return false;
     Player* bot = botAI->GetBot();
+    // A check that counts spawns fills anew and collects the dead units' entries
+    std::vector<std::uint32_t> dead;
+    if (!wants.entries.empty())
+        Fill(botAI, bot, *store, getMSTime(), &dead);
     for (std::string const& line : Listing(bot, *store))
         LOG_INFO("playerbots", "{}", line);
 
@@ -1580,8 +1610,8 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
         sight += unit.inSight;
         entrySeen += unit.type == UnitType::Creature && listed(unit.entry);
     }
-    for (std::size_t i = 0; i < std::min<std::size_t>(store->deadSkipped, DEAD_KEPT); ++i)
-        entryDead += listed(store->deadEntries[i]);
+    for (std::uint32_t const entry : dead)
+        entryDead += listed(entry);
 
     for (CheckWants::Count const& want : wants.counts)
     {
@@ -1625,8 +1655,7 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
         else
         {
             Seen const& unit = picture.units[slot];
-            store->namedReach = unit.reachYards;
-            store->namedReachEntry = unit.entry;
+            testReaches[bot->GetGUID().GetRawValue()] = {unit.reachYards, unit.entry};
             add(true,
                 Acore::StringFormat("reach {} #{} entry {} guid {} named {:.1f} yd at {:.1f} yd", NameOf(bot, unit),
                                     slot, unit.entry, ObjectGuid(unit.guid).GetCounter(), unit.reachYards,
@@ -1637,14 +1666,15 @@ bool HandleCheckCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_vi
     {
         float const observed = static_cast<float>(*wants.reachedTenths) / 10.0f;
         float const bound = wants.within.value_or(REACH_BOUND_YARDS);
-        if (store->namedReach < 0.0f)
+        auto const named = testReaches.find(bot->GetGUID().GetRawValue());
+        if (named == testReaches.end() || named->second.first < 0.0f)
             add(false, Acore::StringFormat("reached {:.1f} yd: no reach named (reach= first)", observed));
         else
         {
-            float const diff = observed - store->namedReach;
+            float const diff = observed - named->second.first;
             add(std::fabs(diff) <= bound,
                 Acore::StringFormat("reached {:.1f} named {:.1f} (entry {}) diff {:+.1f} within {:.1f}", observed,
-                                    store->namedReach, store->namedReachEntry, diff, bound));
+                                    named->second.first, named->second.second, diff, bound));
         }
     }
 
@@ -2046,10 +2076,11 @@ bool SeekingHelp(Unit* unit)
 AwarenessRules::Reason ReasonOf(Player* bot, Store const& store, Seen const& now, bool chosen, bool struckFirst)
 {
     Picture const& last = store.picture;
-    std::int16_t const slot = store.built ? AwarenessRules::SlotOf(last, now.guid) : AwarenessRules::NOT_IN_PICTURE;
+    bool const tells = AwarenessRules::PictureTellsEntry(store.built, getMSTimeDiff(last.builtMs, getMSTime()));
+    std::int16_t const slot = tells ? AwarenessRules::SlotOf(last, now.guid) : AwarenessRules::NOT_IN_PICTURE;
     Seen const* was = slot >= 0 ? &last.units[slot] : nullptr;
     AwarenessRules::EntryFacts facts;
-    facts.inLastPicture = was != nullptr;
+    facts.inLastPicture = was != nullptr || !tells;
     facts.lastBusy = was ? was->busy : Busy::Idle;
     facts.chosen = chosen;
     facts.struckFirst = struckFirst;
@@ -2069,7 +2100,8 @@ AwarenessRules::Reason ReasonOf(Player* bot, Store const& store, Seen const& now
         if (!other || !other->IsAlive() || !other->IsCreature())
             continue;
         float const yards = AwarenessRules::PlanarDistance(now.x, now.y, other->GetPositionX(), other->GetPositionY());
-        std::int16_t const otherSlot = AwarenessRules::SlotOf(last, store.fightEnemies[i]);
+        std::int16_t const otherSlot =
+            tells ? AwarenessRules::SlotOf(last, store.fightEnemies[i]) : AwarenessRules::NOT_IN_PICTURE;
         float pictured = yards;
         if (was && otherSlot >= 0)
         {
@@ -2308,6 +2340,7 @@ void OnFightClose(PlayerbotAI* botAI)
     if (!bot || !store.fightOpen)
         return;
     store.fightOpen = false;
+    store.fightCloseMs = getMSTime();
     // More enemies than the store keeps: an F it does not know; AW17: a fight with a flight teaches the worth nothing
     if (store.fightEnemyCount >= FIGHT_ENEMIES_KEPT || store.fled)
         return;
@@ -3008,6 +3041,9 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     }
     store.died = std::max<std::uint32_t>(static_cast<std::uint32_t>(time(nullptr)), 1);
     store.leaveDue = false;
+    // The death ends the leaving; its walk is not the bot's own goal and is not walked again after the rise
+    if (LeaveWalks(botAI))
+        store.droppedWalk = botAI->GetTravel().Trip()->tripId;
     store.leaving = Leaving{};
     store.selfRiseAskMs = 0;
     store.selfRiseStartMs = 0;
@@ -3025,7 +3061,11 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
     }
     // The fight's enemies still alive (the core ends the bot's combat before this hook, so no link names it)
     bool killerCounted = false;
-    for (std::uint8_t i = 0; i < store.fightEnemyCount; ++i)
+    std::uint8_t const fought =
+        AwarenessRules::DeathReadsFight(store.fightOpen, getMSTimeDiff(store.fightCloseMs, nowMs))
+            ? store.fightEnemyCount
+            : 0;
+    for (std::uint8_t i = 0; i < fought; ++i)
     {
         Unit* unit = ObjectAccessor::GetUnit(*bot, ObjectGuid(store.fightEnemies[i]));
         if (unit && unit->IsAlive())
@@ -3041,8 +3081,7 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
         row.roseYards = std::min(
             Rounded(AwarenessRules::PlanarDistance(store.roseX, store.roseY, bot->GetPositionX(), bot->GetPositionY())),
             AwarenessRules::YARDS_NONE);
-    AwarenessRules::Helper const helper =
-        AwarenessRules::NearestHelper(picture, store.fightEnemies.data(), store.fightEnemyCount);
+    AwarenessRules::Helper const helper = AwarenessRules::NearestHelper(picture, store.fightEnemies.data(), fought);
     if (helper.found)
         row.helperYards = std::min(Rounded(helper.yards), AwarenessRules::HELPER_NONE - 1);
     EventLog::Emit(bot, EventLog::EventType::DeathScene, AwarenessRules::Word(helper), killerEntry,
@@ -3695,6 +3734,15 @@ void JudgeLeave(PlayerbotAI* botAI)
     if (!store || !bot || !bot->IsAlive())
         return;
     store->leaveDue = false;
+    // The walk a death cut ends first, so the judgement reads no trip: Interrupted writes no Travel row and records
+    // no failed attempt, the Status row names why
+    if (HeldTrip const* const walk = botAI->GetTravel().Trip(); walk && walk->tripId == store->droppedWalk)
+    {
+        StatusEnd::Note note;
+        note.word = "leave_died";
+        RpgStatus::End(botAI, StatusEnd::Outcome::Interrupted, note);
+    }
+    store->droppedWalk = 0;
     AwarenessRules::LeaveFacts facts;
     facts.sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     std::uint8_t const level = static_cast<std::uint8_t>(std::min<std::uint32_t>(bot->GetLevel(), 255));
