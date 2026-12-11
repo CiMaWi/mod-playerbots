@@ -1519,10 +1519,12 @@ void OrderToItsEnd()
     due.options = {errand, route};
     Goals::Ranked better;
     better.ok = true;
-    better.options = {option(Goals::GoalKind::Grind, 30, 400.0f), route};
+    Goals::Option farRoute = option(Goals::GoalKind::Quest, 30, 400.0f);
+    farRoute.targetType = Goals::TargetType::Route;  // QU37: a far route, better by the margin inside the quest goal
+    better.options = {farRoute, route};
     Goals::Ranked stop;
     stop.ok = true;
-    stop.options = {option(Goals::GoalKind::Errand, 8, 500.0f), route};
+    stop.options = {option(Goals::GoalKind::Rest, 0, 500.0f), route};  // QU37: the need an order under way lets in
     // the bot walks to its first order, and a fresh route begins elsewhere but works the order's quest
     auto const walking = [&](QuestOrder const& first)
     {
@@ -1624,7 +1626,7 @@ void OrderToItsEnd()
               atEnd.verdict == Goals::ReplanVerdict::Switch && atEnd.reason == "order_end" &&
               pick.verdict == Goals::ReplanVerdict::PickUp && again,
           "order: a clearly better goal waits for the walk's own end and starts at the plan after it (order_end); "
-          "an opportunity taken gives the walk again (mutant: a margin switch ends the walk)");
+          "a rest taken at its moment gives the walk again (mutant: a margin switch ends the walk)");
 }
 
 void GrindRules()

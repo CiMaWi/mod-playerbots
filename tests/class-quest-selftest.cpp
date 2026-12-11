@@ -1223,22 +1223,27 @@ void Wiring()
     Check(TopRouteTaking(carried, CLASS_QUEST) && !HasClassOption(carried.ranked),
           "wiring: a near route that takes 1498 with the quests near it stands for the class quest");
 
-    // Mid-route: the route goes on (the stay test without the bonus keeps it), the trip comes when the route ends
+    // Mid-order: the order under way goes on (QU34), the trip comes at the order's end (QU37: the class quest is a
+    // kind above the quest goal, taken at the next moment that may change the goal)
     Planner::Snapshot running = bot;
     running.currentGoal = {static_cast<std::uint32_t>(G::GoalKind::Quest), 0, 1};
     G::GoalPlan const mid =
         G::PlanGoals(Planner::TakeFixture::Answered(running, farContext), farContext, OnRoute(GovernedAt(), plain));
-    G::CurrentGoal current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
-    G::Replan const stays = G::ReplanDecision(AtMoment(current, mid));
-    G::Replan const bare = G::DecideReplan(AtMoment(current, mid));
-    std::printf("info: mid-route: %s; with the bonus-less stay test: %s; without it: %s\n", Ranked(mid).c_str(),
-                Verdict(stays).c_str(), Verdict(bare).c_str());
-    Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay,
-          "wiring: a bot mid-route finishes its route first (" + Verdict(stays) + ")");
-    current.ended = true;
-    G::Replan const after = G::ReplanDecision(AtMoment(current, mid));
+    G::CurrentGoal const current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
+    G::ReplanInput midOrder = AtMoment(current, mid);
+    midOrder.delta = {};
+    midOrder.delta.situation = true;
+    midOrder.orderRuns = true;
+    G::Replan const stays = G::ReplanDecision(midOrder);
+    std::printf("info: mid-order: %s; %s\n", Ranked(mid).c_str(), Verdict(stays).c_str());
+    Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay && stays.deferred &&
+              stays.reason == "order_first",
+          "wiring: a bot mid-order finishes its order first (" + Verdict(stays) + ")");
+    midOrder.delta = {};
+    midOrder.delta.orderEnd = true;
+    G::Replan const after = G::ReplanDecision(midOrder);
     Check(after.verdict == G::ReplanVerdict::Switch && after.chosen && after.chosen->reason == REASON_WORD,
-          "wiring: when the route ends the next decision takes the class trip (" + Verdict(after) + ")");
+          "wiring: at the order's end the next decision takes the class trip (" + Verdict(after) + ")");
 
     // A bridge goal outranks the class quest; a sick bot rests first
     G::GoalPlan const bridge = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, GovernedAt());
@@ -1345,7 +1350,7 @@ void Decisions(std::uint32_t seed)
     Planner::Snapshot const base = Orc();
     Planner::QuestIndex const worlds[2] = {World(false, base), World(true, base)};
     int const STATES = 3000;
-    int j1 = 0, j1Flips = 0, j1Held = 0, j1Leaves = 0, j2 = 0, j2Trips = 0, j2Routes = 0;
+    int j1 = 0, j1Orders = 0, j1Breaks = 0, j1Takes = 0, j2 = 0, j2Trips = 0, j2Routes = 0;
     std::string first1, first2;
     for (int n = 0; n < STATES; ++n)
     {
@@ -1413,31 +1418,24 @@ void Decisions(std::uint32_t seed)
 
         if (goal)
         {
-            // J1: what the plan without the bonus keeps, the bot keeps
-            G::Situation plainSituation = situation;
-            plainSituation.governed = false;
-            G::GoalPlan const without = G::PlanGoals(answered, context, plainSituation);
+            // J1 (QU37): a class trip never breaks an order under way; with none under way a moment may take it
             G::ReplanInput in = AtMoment(current, plan);
-            if (rng() % 3 == 0)
-                in.delta.checkpoint = false;  // no moment
-            in.delta.situation = rng() % 4 == 0;
+            in.orderRuns = rng() % 2 == 0;
+            if (in.orderRuns || rng() % 3 == 0)
+                in.delta.checkpoint = false;  // an order under way meets situation moments only; else no moment
+            in.delta.situation = in.orderRuns || rng() % 4 == 0;
             G::Replan const with = G::ReplanDecision(in);
-            G::ReplanInput plainIn = in;
-            plainIn.fresh = &without.ranked;
-            G::Replan const reference = G::ReplanDecision(plainIn);
-            G::Replan const unguarded = G::DecideReplan(in);
+            bool const classTaken =
+                with.verdict != G::ReplanVerdict::Stay && with.chosen && G::TierOf(*with.chosen) == G::Tier::ClassQuest;
             ++j1;
-            if (reference.verdict == G::ReplanVerdict::Stay && with.verdict != G::ReplanVerdict::Stay)
+            j1Orders += in.orderRuns ? 1 : 0;
+            if (in.orderRuns && classTaken)
             {
-                ++j1Flips;
+                ++j1Breaks;
                 if (first1.empty())
-                    first1 = state + ": without the bonus " + Verdict(reference) + ", with it " + Verdict(with) + "; " +
-                             Ranked(plan);
+                    first1 = state + ": under an order " + Verdict(with) + "; " + Ranked(plan);
             }
-            if (reference.verdict == G::ReplanVerdict::Stay && unguarded.verdict != G::ReplanVerdict::Stay)
-                ++j1Held;
-            if (with.verdict != G::ReplanVerdict::Stay)
-                ++j1Leaves;
+            j1Takes += !in.orderRuns && classTaken ? 1 : 0;
             continue;
         }
 
@@ -1458,14 +1456,12 @@ void Decisions(std::uint32_t seed)
             first2 = state + ": " + Ranked(plan);
     }
     std::printf(
-        "info: invariant J1/J2 seed %u, %d states: J1 %d with a running goal (%d leave, %d kept only by the "
-        "bonus-less stay test), J2 %d (%d lone trips, %d routes)\n",
-        seed + 1, STATES, j1, j1Leaves, j1Held, j2, j2Trips, j2Routes);
-    // The stay test subtracts the bonus from the one plan; a plan without the bonus may price its route otherwise, so
-    // the bonus-less rate is an estimate and a flip can happen (WT65: 2 of 2255): allowed in at most 1% of the states
-    Check(j1 > 0 && j1Flips * 100 <= j1,
-          "J1: the bonus rarely ends a running trip or route the bonus-less plan keeps (" + std::to_string(j1Flips) +
-              " of " + std::to_string(j1) + ")" +
+        "info: invariant J1/J2 seed %u, %d states: J1 %d with a running goal (%d under an order, %d take the class "
+        "quest at a moment), J2 %d (%d lone trips, %d routes)\n",
+        seed + 1, STATES, j1, j1Orders, j1Takes, j2, j2Trips, j2Routes);
+    Check(j1Orders > 0 && j1Takes > 0 && !j1Breaks,
+          "J1: a class trip never breaks an order under way and is taken at a moment without one (" +
+              std::to_string(j1Breaks) + " of " + std::to_string(j1Orders) + " orders broken)" +
               (first1.empty() ? std::string() : ": first counterexample " + first1));
     Check(first2.empty() && j2 > 0 && j2Trips > 0 && j2Routes > 0,
           "J2: a governed bot with a takeable class quest picks it or a near route that takes it" +
