@@ -373,7 +373,7 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
     bot.Stops = {{REPAIR_HUB, At(150.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
     std::vector<ErrandOffer> const sale = CollectOffers(bot, TravelProviders());
     float const saleWorth = sale.empty() ? 0.0f : sale[0].WorthCopper;
-    float const cost = DetourCost(bot.Rates, WalkMinutes(150.0f, RUN_YARDS_PER_SECOND));
+    float const cost = DetourCost(bot.Rates, WalkMinutes(150.0f, RUN_YARDS_PER_SECOND), true);
     bot.FlightNodes = {{HUB_QUEST, ENDER, At(150.0f, 0.0f), cost - saleWorth / 2.0f}};
     ErrandSnapshot sellOnly = bot;
     sellOnly.FlightNodes.clear();
@@ -386,6 +386,57 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
         aloneRefused && plan.Stops.size() == 1 && plan.Stops[0].Errands.size() == 2 && plan.Refused.empty();
     Add(checks, "stop: two errands not worth a detour alone share one stop", both,
         std::string(aloneRefused ? "alone refused; " : "alone taken; ") + Describe(plan));
+}
+
+// NQ8: a vendor 10 yd from a stop the trip makes anyway (a route's hand-in) is priced by its walk and visit, not by a
+// usual trip: a sale worth between the two prices joins and opens no trip, one worth less is refused at the walk's
+// price; the same vendor 200 yd from the bot and every stop opens a trip and pays its minutes
+inline void NearStopPricedByWalk(std::vector<Check>& checks)
+{
+    TripStop ender;
+    ender.Place = At(200.0f, 0.0f);
+    ender.Services = SERVICE_QUEST_ENDER;
+    ender.Id = ENDER;
+    // The sale's worth is set by the minutes to the next stop it frees the slots for (SaleWorth is linear in them)
+    auto const plan = [&ender](bool route, float worth)
+    {
+        ErrandSnapshot bot = Bot(6, 5);
+        bot.MinutesToNextStop =
+            worth * MINUTES_PER_HOUR / SlotsWorthPerHour(bot.Rates, bot.FreeSlots, bot.SellableSlots);
+        bot.Stops = {{PLAIN_VENDOR, At(200.0f, 10.0f), SERVICE_VENDOR}};
+        return Plan(bot, Request(bot, route ? std::vector<TripStop>{ender} : std::vector<TripStop>{}));
+    };
+    auto const sold = [](TripPlan const& trip)
+    {
+        for (TripStop const& stop : trip.Stops)
+            if (stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell))
+                return &stop;
+        return static_cast<TripStop const*>(nullptr);
+    };
+    auto const refusedAt = [](TripPlan const& trip)
+    {
+        for (Refusal const& refusal : trip.Refused)
+            if (refusal.Offer.Kind == ErrandKind::Sell && std::string(refusal.Reason) == "detour_not_worth")
+                return refusal.CostCopper;
+        return -1.0f;
+    };
+    SlotRates const rates = Bot(6, 5).Rates;
+    float const nearWalk = WalkMinutes(10.0f, RUN_YARDS_PER_SECOND);
+    float const farWalk = WalkMinutes(Yards(At(0.0f, 0.0f), At(200.0f, 10.0f)), RUN_YARDS_PER_SECOND);
+    float const walkPrice = DetourCost(rates, nearWalk, false);
+    float const tripPrice = DetourCost(rates, nearWalk, true);
+    TripPlan const taken = plan(true, (walkPrice + tripPrice) / 2.0f);
+    TripPlan const cheap = plan(true, walkPrice * 0.9f);
+    TripPlan const far = plan(false, (DetourCost(rates, farWalk, false) + DetourCost(rates, farWalk, true)) / 2.0f);
+    TripStop const* const joined = sold(taken);
+    bool const near = joined && !joined->OpensTrip && !sold(cheap) && std::abs(refusedAt(cheap) - walkPrice) < 0.01f;
+    bool const opens = !sold(far) && std::abs(refusedAt(far) - DetourCost(rates, farWalk, true)) < 0.01f;
+    Add(checks,
+        "stop (NQ8): a vendor 10 yd from a route stop is priced by its walk and visit, one 200 yd away opens a trip",
+        near && opens,
+        "walk price " + std::to_string(walkPrice) + " trip price " + std::to_string(tripPrice) +
+            "; taken: " + Describe(taken) + "; cheap refused at " + std::to_string(refusedAt(cheap)) +
+            "; far refused at " + std::to_string(refusedAt(far)));
 }
 
 // WT3's sale rule is unchanged: a trip just for selling opens exactly when TripWorthIt says so
@@ -465,36 +516,85 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
 }
 
 // An errand trip's end (the status core's errand clean-up): every end stamps the check, only a healthy trip with a
-// visited stop adds its minutes
+// visited stop that opened a trip adds its minutes
 inline void ErrandEnds(std::vector<Check>& checks)
 {
     SlotMeasure aborted;
-    ErrandEndRow const abortRow = ErrandEnd(aborted, 1000, 7.0f, false, false);
+    ErrandEndRow const abortRow = ErrandEnd(aborted, 1000, 7.0f, false, true, false);
     Add(checks, "end: a trip without a visited stop stamps the check, records errand_abort and adds no minutes",
         abortRow == ErrandEndRow::Abort && aborted.ErrandChecked && aborted.ErrandCheckMs == 1000 && !aborted.HasTrip,
         ErrandEndWord(abortRow));
     SlotMeasure run;
-    ErrandEndRow const runRow = ErrandEnd(run, 2000, 7.0f, true, false);
+    ErrandEndRow const runRow = ErrandEnd(run, 2000, 7.0f, true, true, false);
     Add(checks, "end: a trip with a visited stop stamps the check, records errand_run and adds its minutes",
         runRow == ErrandEndRow::Run && run.ErrandChecked && run.HasTrip && run.TripMinutes == 7.0f,
         ErrandEndWord(runRow));
     SlotMeasure sick;
-    ErrandEndRow const sickRow = ErrandEnd(sick, 3000, 7.0f, true, true);
+    ErrandEndRow const sickRow = ErrandEnd(sick, 3000, 7.0f, true, true, true);
     Add(checks, "end: a sick end after a visited stop stamps the check, records errand_sick and adds no minutes",
         sickRow == ErrandEndRow::Sick && sick.ErrandChecked && !sick.HasTrip, ErrandEndWord(sickRow));
     // CS14d: a stuck walk is a not-sick end, now cleaned up (the status core runs this for Outcome::Stuck)
     SlotMeasure stuckEarly;
-    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 4000, 5.0f, false, false);
+    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 4000, 5.0f, false, true, false);
     Add(checks, "end: stuck before any stop stamps the check, records errand_abort and adds no minutes",
         stuckEarlyRow == ErrandEndRow::Abort && stuckEarly.ErrandChecked && stuckEarly.ErrandCheckMs == 4000 &&
             !stuckEarly.HasTrip,
         ErrandEndWord(stuckEarlyRow));
     SlotMeasure stuckLate;
-    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5000, 5.0f, true, false);
+    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5000, 5.0f, true, true, false);
     Add(checks, "end: stuck after a visited stop stamps the check, records errand_run and adds its minutes",
         stuckLateRow == ErrandEndRow::Run && stuckLate.ErrandChecked && stuckLate.HasTrip &&
             stuckLate.TripMinutes == 5.0f,
         ErrandEndWord(stuckLateRow));
+    // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
+    // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
+    SlotBand const& band = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)];
+    ErrandSnapshot handIn = Bot(6, 5);
+    handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
+    TripPlan const atHand = Plan(handIn, Request(handIn));
+    SlotMeasure quick;
+    ErrandEndRow const quickRow = ErrandEnd(quick, 6000, 0.107f, true, TripOpened(atHand), false);
+    bool fullSells = !atHand.Stops.empty() && quickRow == ErrandEndRow::Run;
+    std::string text = "at hand: " + Describe(atHand) + ", " + ErrandEndWord(quickRow) + ", t " +
+                       std::to_string(CurrentRates(quick, band).TripMinutes);
+    for (float const yards : {20.0f, 300.0f})
+    {
+        ErrandSnapshot full = Bot(0, 15);
+        full.Rates = CurrentRates(quick, band);
+        full.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
+        TripPlan const trip = Plan(full, Request(full));
+        fullSells = fullSells && std::any_of(trip.Stops.begin(), trip.Stops.end(), [](TripStop const& stop)
+                                             { return stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell); });
+        text += "; full bags at " + std::to_string(static_cast<int>(yards)) + " yd: " + Describe(trip);
+    }
+    Add(checks,
+        "end (NQ8): a sale at hand records errand_run but not its minutes as t; with full bags the bot still sells at "
+        "20 and 300 yd",
+        fullSells, text);
+    // NQ8 review 2: a trip of its own can still record a t below a visit (a far stop opened it and the status ended
+    // after a stop at hand; a vendor just past the join distance). Freed slots priced by that t were worth less than
+    // the visit a sale costs; read t is floored at a visit (CurrentRates), so a full bot sells at 20 and 300 yd and a
+    // bot with 3 free slots at 20 yd, while the recorded t stays the measured one
+    SlotMeasure brief;
+    ErrandEndRow const briefRow = ErrandEnd(brief, 7000, 0.107f, true, true, false);
+    bool briefSells = briefRow == ErrandEndRow::Run && brief.HasTrip && brief.TripMinutes == 0.107f;
+    std::string briefText = std::string(ErrandEndWord(briefRow)) + ", recorded t " + std::to_string(brief.TripMinutes) +
+                            ", read t " + std::to_string(CurrentRates(brief, band).TripMinutes);
+    for (auto const& [free, yards] : {std::pair{0u, 20.0f}, std::pair{0u, 300.0f}, std::pair{3u, 20.0f}})
+    {
+        ErrandSnapshot bot = Bot(free, 15);
+        bot.Rates = CurrentRates(brief, band);
+        bot.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
+        TripPlan const trip = Plan(bot, Request(bot));
+        briefSells =
+            briefSells && std::any_of(trip.Stops.begin(), trip.Stops.end(), [](TripStop const& stop)
+                                      { return stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell); });
+        briefText += "; " + std::to_string(free) + " free at " + std::to_string(static_cast<int>(yards)) +
+                     " yd: " + Describe(trip);
+    }
+    Add(checks,
+        "end (NQ8): a recorded t below a visit is read as a visit; full bags sell at 20 and 300 yd, 3 free at 20 yd",
+        briefSells, briefText);
 }
 
 // The trigger's needs check (WU27, NeedsCheckDue as InventoryPressureTrigger calls it): "nothing due" is computed once
@@ -1163,8 +1263,8 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         refusedAs(farBankerPlan, "too_far"), Describe(farBankerPlan));
 
     // The banker's detour counts: 1200 c banked with the banker 2000 yd behind is refused as 1200 c in the bags is at
-    // 2000 yd; with the banker beside the auctioneer (one stop) the same gain pays, and with it 100 yd away (a stop of
-    // its own, a second detour) 2500 c do
+    // 2000 yd. A gain of the auction's detour and half a visit pays with the banker beside the auctioneer (one stop),
+    // not with it 100 yd away (a stop of its own, priced by its walk and visit since NQ8); 2500 c do
     ErrandSnapshot behind = banked;
     behind.BankStockWorth = 1200;
     WithServices(
@@ -1175,12 +1275,17 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     bagsFar.AuctionStockWorth = 1200;
     WithServices(bagsFar, {}, {{AUCTIONEER_ID, At(2000.0f, 0.0f), SERVICE_AUCTIONEER}});
     TripPlan const bagsFarPlan = Plan(bagsFar, Request(bagsFar), TripProviders());
+    SlotRates const& rates = behind.Rates;
+    float const halfVisit = 0.5f * STOP_VISIT_MINUTES * rates.EarnCopperPerMinute;
+    uint32_t const betweenStops =
+        static_cast<uint32_t>(DetourCost(rates, WalkMinutes(400.0f, RUN_YARDS_PER_SECOND), true) + halfVisit);
     ErrandSnapshot beside = behind;
+    beside.BankStockWorth = betweenStops;
     WithServices(
         beside, {},
         {{BANKER_ID, At(390.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(400.0f, 0.0f), SERVICE_AUCTIONEER}});
     TripPlan const besidePlan = Plan(beside, Request(beside), TripProviders());
-    ErrandSnapshot onWay = behind;
+    ErrandSnapshot onWay = beside;
     WithServices(
         onWay, {},
         {{BANKER_ID, At(300.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(400.0f, 0.0f), SERVICE_AUCTIONEER}});
@@ -1190,7 +1295,8 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     stockStops(onWayPlan, bankAt, auctionAt);
     Add(checks,
         "NR12b: 1200 c banked pays no 9.5 min bank detour (refused detour_not_worth, as 1200 c in the bags far away); "
-        "it pays at a banker beside the auctioneer, 2500 c pay at one 100 yd before it, 1200 c do not",
+        "the auction's detour and half a visit pay at a banker beside the auctioneer, not at one 100 yd before it; "
+        "2500 c do",
         behindPlan.Stops.empty() && behindPlan.Refused.size() == 1 &&
             std::string(behindPlan.Refused[0].Reason) == "detour_not_worth" &&
             behindPlan.Refused[0].CostCopper > behindPlan.Refused[0].Offer.WorthCopper && bagsFarPlan.Stops.empty() &&
@@ -1199,9 +1305,12 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         Describe(behindPlan) + "; " + Describe(bagsFarPlan) + "; " + Describe(besidePlan) + "; " +
             Describe(onWayLittle) + "; " + Describe(onWayPlan));
 
-    // An auction stop the bags' stock earns: the banker in front of it is a detour of its own, worth the banked gain
+    // An auction stop the bags' stock earns: the banker 2000 yd behind joins in front of it, priced by its walk and
+    // visit (NQ8): a banked gain half a visit below that stays out
     ErrandSnapshot bagsAndBank = behind;
     bagsAndBank.AuctionStockWorth = 5000;
+    bagsAndBank.BankStockWorth =
+        static_cast<uint32_t>(DetourCost(rates, WalkMinutes(4000.0f, RUN_YARDS_PER_SECOND), false) - halfVisit);
     TripPlan const bagsOnlyPlan = Plan(bagsAndBank, Request(bagsAndBank), TripProviders());
     stockStops(bagsOnlyPlan, bankAt, auctionAt);
     bool const bagsOnly = bagsOnlyPlan.Stops.size() == 1 && auctionAt == 0 && bankAt == 1 &&
@@ -1212,7 +1321,7 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     stockStops(bagsBankPlan, bankAt, auctionAt);
     Add(checks,
         "NR12b: with 5000 c in the bags the auction stop opens alone; the banker 2000 yd behind joins in front of it "
-        "for 20000 c banked, not for 1200 c",
+        "for 20000 c banked, not for half a visit less than its walk and visit",
         bagsOnly && bagsBankPlan.Stops.size() == 2 && bankAt == 0 && auctionAt == 1 && bagsBankPlan.Refused.empty(),
         Describe(bagsOnlyPlan) + "; " + Describe(bagsBankPlan));
 
@@ -1291,8 +1400,11 @@ inline SlotRates RandomRates(Rng& rng)
     if (rng.Chance(50))
         return CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[rng.Below(LEVEL_BAND_COUNT)]);
 
+    SlotMeasure measured;  // t is read through CurrentRates, as every live price reads it (at least a visit)
+    measured.HasTrip = true;
+    measured.TripMinutes = rng.Chance(10) ? 0.0f : rng.Range(0.1f, 20.0f);
     rates.LootSlotsPerHour = rng.Range(0.0f, 60.0f);
-    rates.TripMinutes = rng.Chance(10) ? 0.0f : rng.Range(0.1f, 20.0f);
+    rates.TripMinutes = CurrentRates(measured, DEFAULT_SLOT_BANDS[0]).TripMinutes;
     rates.LostCopperPerHour = rng.Range(0.0f, 2000.0f);
     rates.EarnCopperPerMinute = rng.Chance(10) ? 0.0f : rng.Range(1.0f, 3000.0f);
     return rates;
@@ -2161,8 +2273,9 @@ inline void VendorPassedWords(std::vector<Check>& checks)
 }
 
 // Questing-2's round 3 (QS5): a level 3 rogue in Northshire Valley with training due, 2 sellable and 11 free slots,
-// food below its target and mail waiting (worth 107). The valley has its class trainer and vendors, Goldshire's inn
-// a vendor with the class trainer beside it, the First Aid trainer and a mailbox. Places are the world's spawns
+// food below its target and 10 unopened mails (worth 107 then, the cap of half a usual trip; MailWorth's cap of half a
+// visit since NQ8). The valley has its class trainer and vendors, Goldshire's inn a vendor with the class trainer
+// beside it, the First Aid trainer and a mailbox. Places are the world's spawns
 constexpr uint32_t VALLEY_TRAINER = 915;
 constexpr uint32_t VALLEY_VENDOR = 152;
 constexpr uint32_t GOLDSHIRE_INN = 295;
@@ -2171,7 +2284,6 @@ constexpr uint32_t FIRST_AID_TRAINER = 2329;
 constexpr uint32_t GOLDSHIRE_MAILBOX = 142075;
 constexpr uint32_t ROGUE_SPELL = 1784;
 constexpr uint32_t FIRST_AID_SPELL = 3273;
-constexpr float ROUND_THREE_MAIL = 107.0f;
 
 inline ErrandPlace RoundThreeStart() { return At(-8949.1f, -132.2f); }
 inline ErrandPlace RoundThreeWork() { return At(-9044.6f, -46.0f); }  // the route's next stop at 04:42:47
@@ -2228,7 +2340,6 @@ inline TripPlan RoundThreePlan(bool mail, bool profession, std::optional<ErrandP
             offer = offers.erase(offer);
             continue;
         }
-        offer->WorthCopper = ROUND_THREE_MAIL;
         ++offer;
     }
     return PlanTrip(request, bot.Stops, offers);
@@ -2339,6 +2450,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     BagBuyReserve(checks);
     TwoAtOneStop(checks);
     SaleRuleKept(checks);
+    NearStopPricedByWalk(checks);
     GreyOnlyNoTrip(checks);
     NoStop(checks);
     ErrandEnds(checks);

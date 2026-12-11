@@ -85,7 +85,7 @@ constexpr std::uint16_t SKILLUP_RANGE = 25;  // a node this close above its requ
 constexpr float SKILLUP_MINUTES = 1.0f;      // a skill point is worth about a minute of the band's play
 
 constexpr float NEAR_VENDOR_MINUTES = 2.0f;
-constexpr float VISIT_MINUTES = 1.0f;
+constexpr float VISIT_MINUTES = WorldTravel::STOP_VISIT_MINUTES;
 constexpr std::uint32_t ORDER_PRESSURE_PERCENT = 15;  // an orderly bot sells this much earlier, an untidy one later
 constexpr std::uint32_t PRESSURE_MIN_PERCENT = 50;
 // A due errand's worth: the minutes a bot with broken or badly worn gear would lose, or one that waits for a stop
@@ -403,7 +403,7 @@ struct Vendor
 
 struct Bags
 {
-    bool ratesSet{false};  // else the band's defaults
+    bool ratesSet{false};  // the bot's own (CurrentRates, as the errand trip's); else the band's defaults
     WorldTravel::SlotRates rates;
     std::uint32_t sellableSlots{0};
     float minutesToNextStop{30.0f};  // until the bot passes a vendor anyway
@@ -669,6 +669,22 @@ struct Option : Goal
     bool safeStops{false};
     std::vector<std::string> traitNotes;
 };
+
+// NQ8 (NQ.10): a vendor within a stop's join distance of the bot (WorldTravel::STOP_JOIN_YARDS at its run speed)
+// opens no trip: the errand trip prices it by its walk and visit, so its sale needs no bag pressure
+inline bool AtHand(float walkMinutes, float runSpeed)
+{
+    return runSpeed > 0.0f && walkMinutes >= 0.0f &&
+           walkMinutes <= WorldTravel::WalkMinutes(WorldTravel::STOP_JOIN_YARDS, runSpeed);
+}
+
+// A ranked errand that sells at a vendor at hand (a sale's minutes are its walk and visit): the opportunity a replan
+// picks up (Delta::bagsFullNearVendor), so a bot handing in beside a vendor sells before its route goes on
+inline bool SellsAtHand(Option const& option, float runSpeed)
+{
+    return option.kind == GoalKind::Errand && std::string_view(option.reason).starts_with("bags_full") &&
+           AtHand(option.minutes - VISIT_MINUTES, runSpeed);
+}
 
 constexpr char const* ROUTE_REASON = "route";  // the option of the quest route (its target type is its own)
 // Questing-3 QT3a (QT.31): the option of the best far route, its target the far node (the near route's is 0)
@@ -1393,7 +1409,11 @@ private:
         // stops are the safe vendors above
         option.peaceful = true;
         option.safeStops = true;
-        if (bagsPressed && known(bags.vendor))
+        // A vendor at hand (NQ8, NQ.10) needs no bag pressure: the slots its sale frees (BagsSaved, the slot price) pay
+        // its walk and visit, as the errand trip prices such a stop; one farther opens a trip (TripWorthIt). A bot with
+        // many free slots still walks past, a free slot being worth little then
+        bool const vendorAtHand = known(bags.vendor) && AtHand(bags.vendor.walkMinutes, _bot.runSpeed);
+        if (known(bags.vendor) && (bagsPressed || vendorAtHand))
         {
             WorldTravel::TripInput in;
             in.Rates = rates;
@@ -1401,7 +1421,11 @@ private:
             in.SellableSlots = bags.sellableSlots;
             in.WalkMinutes = bags.vendor.walkMinutes;
             in.MinutesToNextStop = bags.minutesToNextStop;
-            if (WorldTravel::TripWorthIt(in))
+            bool const worth =
+                vendorAtHand ? bags.sellableSlots &&
+                                   BagsSaved(rates) > WorldTravel::DetourCost(rates, bags.vendor.walkMinutes, false)
+                             : WorldTravel::TripWorthIt(in);
+            if (worth)
             {
                 option.expected += BagsSaved(rates) * _model.need.exchange;
                 option.reason = bags.vendor.walkMinutes <= NEAR_VENDOR_MINUTES ? "bags_full_vendor_near" : "bags_full";

@@ -755,7 +755,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         if (WorldLog::Active())
         {
             bool const joined =
-                tripStop.OnRoute || otherWorth > WorldTravel::DetourCost(request.Rates, tripStop.CostMinutes);
+                tripStop.OnRoute ||
+                otherWorth > WorldTravel::DetourCost(request.Rates, tripStop.CostMinutes, tripStop.OpensTrip);
             for (WorldTravel::ErrandOffer const& errand : tripStop.Errands)
                 if (errand.Kind == WorldTravel::ErrandKind::Mail ||
                     errand.Kind == WorldTravel::ErrandKind::BankWithdraw ||
@@ -769,7 +770,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     }
 
     // An order is not refused by worth (planning 3.19 (7)): the vendor it names is on the trip
-    anyVendor = OrderedStop(botAI, *indexes, order, stops) || anyVendor;
+    bool const ordered = OrderedStop(botAI, *indexes, order, stops);
+    anyVendor = ordered || anyVendor;
     // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
     WorldLogFormat::Alternatives weighed;
     if (WorldLog::Active())
@@ -801,8 +803,17 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                        : WorldTravel::ErrandKindName(plan.Stops.front().Errands.front().Kind);
     RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), order.word);
     // The trip keeps the list: a first stop in reach reads it (a walk forgets it)
+    // Its minutes measure t when a stop opened the trip: a priced one (OpensTrip), or the order's vendor added in front
+    // farther than STOP_JOIN_YARDS (NQ8)
     if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
+    {
         errands->needs = visit;
+        WorldPosition const& first = errands->stops.front().pos;
+        errands->opened =
+            WorldTravel::TripOpened(plan) ||
+            (ordered && WorldTravel::Yards(request.Start, {first.GetMapId(), first.GetPositionX(), first.GetPositionY(),
+                                                           first.GetPositionZ()}) > WorldTravel::STOP_JOIN_YARDS);
+    }
     auto const dueOnTrip = [&due](WorldTravel::ErrandKind kind) { return due[static_cast<std::size_t>(kind)]; };
     if (dueOnTrip(WorldTravel::ErrandKind::Repair))
     {

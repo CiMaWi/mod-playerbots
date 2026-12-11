@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
@@ -1141,6 +1142,13 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
     in.fresh = &goals.plan->ranked;
     in.delta.situation = situation;
+    // NQ8: the plan's sale at a vendor at hand is the opportunity the replan picks up (a plan holds one errand)
+    for (Goals::Option const& option : goals.plan->ranked.options)
+        if (option.kind == Goals::GoalKind::Errand)
+        {
+            in.delta.bagsFullNearVendor = Goals::SellsAtHand(option, bot->GetSpeed(MOVE_RUN));
+            break;
+        }
     in.nowMs = now;
     in.lastPlanMs = goals.lastPlanMs;
     Snapshot traits;
@@ -1454,6 +1462,11 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = NewRpgInternal::SellableSlots(botAI);
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
+    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
+    situation.bags.ratesSet = true;
+    situation.bags.rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
 
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk; a craft without a station brings the model nothing (it joins a trip

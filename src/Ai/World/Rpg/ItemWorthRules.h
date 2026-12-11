@@ -359,13 +359,18 @@ inline void AddTripMinutes(SlotMeasure& measure, float minutes)
     measure.HasTrip = true;
 }
 
+// The minutes a stop takes at its place (NQ8): the planner's visit too (Planner::Goals::VISIT_MINUTES)
+constexpr float STOP_VISIT_MINUTES = 1.0f;
+
 // The bot's own r and d once measured and its own t after its first errand, else the band's; e stays the band's
-// until the earning rate is measured (WT15)
+// until the earning rate is measured (WT15). A trip holds at least one visit, so t is read as at least a visit: a
+// shorter measured t would price a freed slot below the visit its sale costs (NQ8)
 inline SlotRates CurrentRates(SlotMeasure const& measure, SlotBand const& band)
 {
     SlotRates rates;
     rates.LootSlotsPerHour = measure.HasOwn ? measure.LootSlotsPerHour : static_cast<float>(band.LootSlotsPerHour);
-    rates.TripMinutes = measure.HasTrip ? measure.TripMinutes : static_cast<float>(band.TripMinutes);
+    rates.TripMinutes =
+        std::max(measure.HasTrip ? measure.TripMinutes : static_cast<float>(band.TripMinutes), STOP_VISIT_MINUTES);
     rates.LostCopperPerHour = measure.HasOwn ? measure.LostCopperPerHour : 0.0f;
     rates.EarnCopperPerMinute = static_cast<float>(band.EarnCopperPerMinute);
     return rates;

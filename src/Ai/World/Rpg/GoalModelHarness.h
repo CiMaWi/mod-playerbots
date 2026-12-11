@@ -494,6 +494,120 @@ inline void Errands(std::vector<Check>& checks)
     Ranked const halfRanked = Rank(half, situation);
     Add(checks, "errand: half-full bags make no trip", !Has(halfRanked, GoalKind::Errand), Summary(halfRanked));
 
+    // NQ8 (NQ.10): a vendor at hand needs no full bags. 6 free slots of 16 and 5 sellable stacks beside a vendor 20 yd
+    // away: the sale is offered and the replan picks it up over the route; the same vendor 300 yd away opens a trip the
+    // slots do not pay; at 11 free slots a free slot is worth little and the route goes on. The route is a hub's: its
+    // next hand-ins 5 minutes away (1500 XP, 200 c). The price alone takes the 11-slot sale too (its walk and visit
+    // cost less than the slots' worth): against the 20-minute route above it would be picked up, a choice of goals
+    RoutePlan const hubRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 5.0f);
+    auto const atHand = [&bot, &hubRoute](std::uint32_t free, float yards, Ranked& ranked)
+    {
+        Snapshot shopper = bot;
+        shopper.bagFree = free;
+        Situation place = Base();
+        place.route = &hubRoute;
+        place.bags.sellableSlots = 5;
+        place.bags.vendor = {77, WorldTravel::WalkMinutes(yards, shopper.runSpeed), false};
+        ranked = Rank(shopper, place);
+        ReplanInput replanIn;
+        replanIn.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+        replanIn.fresh = &ranked;
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand)
+                replanIn.delta.bagsFullNearVendor = SellsAtHand(option, shopper.runSpeed);
+        Replan const decided = ReplanDecision(replanIn);
+        return decided.verdict != ReplanVerdict::Stay && decided.chosen && decided.chosen->kind == GoalKind::Errand;
+    };
+    Ranked sixNear;
+    Ranked sixFar;
+    Ranked elevenNear;
+    bool const sixNearTaken = atHand(6, 20.0f, sixNear);
+    bool const sixFarTaken = atHand(6, 300.0f, sixFar);
+    bool const elevenNearTaken = atHand(11, 20.0f, elevenNear);
+    Add(checks,
+        "errand (NQ8): a vendor at 20 yd with 6 free slots and 5 sellable stacks is taken; at 300 yd not; with 11 free "
+        "slots not",
+        sixNearTaken && Has(sixNear, GoalKind::Errand) && !sixFarTaken && !Has(sixFar, GoalKind::Errand) &&
+            !elevenNearTaken,
+        "6 free 20 yd: " + Summary(sixNear) + "; 6 free 300 yd: " + Summary(sixFar) +
+            "; 11 free 20 yd: " + Summary(elevenNear));
+
+    // NQ8 invariant: over generated bags, vendors and measured trip minutes, a sale the planner offers is one the
+    // errand trip takes (the same rates, slots and vendor), so the planner never switches to a sale the trip then
+    // refuses. (The former "not offered again after the sale" could not fail: the sale empties exactly the stacks the
+    // planner reads, SellAction::ReadSale, and without any no sale is offered.)
+    std::uint32_t generated = 0;
+    std::uint32_t offered = 0;
+    std::uint32_t refused = 0;
+    std::string firstRefused;
+    auto const sells = [](Ranked const& ranked)
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && std::string_view(option.reason).starts_with("bags_full"))
+                return true;
+        return false;
+    };
+    for (std::uint8_t const level : {5, 25, 45, 75})
+        for (std::uint32_t const slots : {16u, 36u, 76u})
+            for (std::uint32_t free = 0; free <= slots; free += slots / 8)
+                for (std::uint32_t const share : {1u, 2u, 4u})
+                    for (float const yards : {5.0f, 20.0f, 39.0f, 60.0f, 300.0f, 1500.0f})
+                        for (float const tripMinutes : {0.1f, 3.0f, 10.0f})
+                        {
+                            std::uint32_t const sellable = (slots - free) / share;
+                            if (!sellable)
+                                continue;
+                            Snapshot shopper = Bot(level, FLUSH);
+                            shopper.bagSlots = slots;
+                            shopper.bagFree = free;
+                            Situation place = Base(level);
+                            WorldTravel::SlotMeasure measured;  // a measured t, read as the bot reads it
+                            measured.HasTrip = true;
+                            measured.TripMinutes = tripMinutes;
+                            place.bags.ratesSet = true;
+                            place.bags.rates = WorldTravel::CurrentRates(
+                                measured, WorldTravel::DEFAULT_SLOT_BANDS[WorldTravel::LevelBand(level)]);
+                            place.bags.sellableSlots = sellable;
+                            place.bags.vendor = {77, WorldTravel::WalkMinutes(yards, shopper.runSpeed), false};
+                            ++generated;
+                            if (!sells(Rank(shopper, place)))
+                                continue;
+                            ++offered;
+                            WorldTravel::ErrandSnapshot trip;
+                            trip.Level = level;
+                            trip.Money = FLUSH;
+                            trip.Rates = place.bags.rates;
+                            trip.FreeSlots = free;
+                            trip.SellableSlots = sellable;
+                            trip.MinutesToNextStop = place.bags.minutesToNextStop;
+                            trip.Stops = {{77, {0, yards, 0.0f, 0.0f}, WorldTravel::SERVICE_VENDOR}};
+                            WorldTravel::TripRequest request;
+                            request.Start = {0, 0.0f, 0.0f, 0.0f};
+                            request.YardsPerSecond = shopper.runSpeed;
+                            request.Rates = trip.Rates;
+                            WorldTravel::TripPlan const plan = WorldTravel::PlanTrip(
+                                request, trip.Stops, WorldTravel::CollectOffers(trip, WorldTravel::TravelProviders()));
+                            bool const takes = std::any_of(
+                                plan.Stops.begin(), plan.Stops.end(),
+                                [](WorldTravel::TripStop const& stop)
+                                {
+                                    return std::any_of(stop.Errands.begin(), stop.Errands.end(),
+                                                       [](WorldTravel::ErrandOffer const& errand)
+                                                       { return errand.Kind == WorldTravel::ErrandKind::Sell; });
+                                });
+                            if (takes)
+                                continue;
+                            ++refused;
+                            if (firstRefused.empty())
+                                firstRefused = "; first: level " + std::to_string(level) + ", " + std::to_string(free) +
+                                               " free of " + std::to_string(slots) + ", " + std::to_string(sellable) +
+                                               " sellable, " + std::to_string(yards) + " yd, t " +
+                                               std::to_string(tripMinutes);
+                        }
+    Add(checks, "errand (NQ8): a sale the planner offers the errand trip takes", offered && !refused,
+        std::to_string(generated) + " bags, " + std::to_string(offered) + " offered, " + std::to_string(refused) +
+            " refused by the trip" + firstRefused);
+
     // The craft queue (professions WR14b): worth its walk to the station, a trip of its own naming no vendor; no
     // worth, a worth below the errand rules' detour, or a station beyond the walk limit, makes none
     auto const crafts = [](Ranked const& ranked)
