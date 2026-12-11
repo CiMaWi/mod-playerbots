@@ -152,8 +152,8 @@ Option const* Spot(Ranked const& ranked, std::uint32_t id)
 
 std::vector<std::uint32_t> const APPRENTICE = {SPELL_APPRENTICE};
 
-// 12 g short at 39 for journeyman riding: money-making first; at 40 with the rank bought and the reserve covered, the
-// route again
+// 12 g short at 39 for journeyman riding: money-making offered, after the quest route (QU37: the quest goal ranks
+// before an interest); at 40 with the rank bought and the reserve covered, no money-making
 void ShortForRiding(UpkeepIndex const& index)
 {
     std::cout << "12 g short for riding at 39:\n";
@@ -166,7 +166,10 @@ void ShortForRiding(UpkeepIndex const& index)
           "the case: journeyman riding in the reserve, 12 g short (reserve riding " + Money(needs.reserveRiding) + ")");
     Ranked const ranked = Plan(bot, needs);
     Print("short", needs, ranked);
-    Check(GoalHarness::TopIs(ranked, GoalKind::Money, SPOT_GOLD, "gold_short"), "a short bot earns first");
+    Option const* const earning = GoalHarness::Find(ranked, GoalKind::Money, SPOT_GOLD);
+    Check(earning && earning->reason == "gold_short" && GoalHarness::Top(ranked) &&
+              GoalHarness::IsRoute(*GoalHarness::Top(ranked)),
+          "a short bot is offered money-making, after its quest route");
     Check(ranked.shortText.find("short for journeyman riding") != std::string::npos && ranked.shortfallCopper > 0,
           "the shortfall is named: " + ranked.shortText);
 
@@ -371,10 +374,11 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
         {
             ++brokeCases;
             Ranked const brokeRanked = Plan(broke, brokeNeeds);
-            // LT1a: in its first zone a broke bot farms no money, its quests pay
-            bool const earns = FarTaste::InFirstZone(broke.level)
-                                   ? !GoalHarness::Has(brokeRanked, GoalKind::Money)
-                                   : GoalHarness::TopIs(brokeRanked, GoalKind::Money, SPOT_GOLD, "gold_short");
+            // LT1a: in its first zone a broke bot farms no money, its quests pay; past it the money-making is offered
+            // (QU37: after a quest route)
+            Option const* const earning = GoalHarness::Find(brokeRanked, GoalKind::Money, SPOT_GOLD);
+            bool const earns = FarTaste::InFirstZone(broke.level) ? !GoalHarness::Has(brokeRanked, GoalKind::Money)
+                                                                  : earning && earning->reason == "gold_short";
             if (!earns)
                 fail(0, "broke: " + Dump(broke, brokeNeeds, brokeRanked));
         }
@@ -390,7 +394,7 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
     std::cout << "  reached: I1 " << reached[0] << " (broke with a shortfall " << brokeCases << "), I2 " << reached[1]
               << ", I3 " << reached[2] << ", I4 " << reached[3] << "\n";
     Check(violations[0] == 0 && brokeCases > 0,
-          "I1 the gold's worth is monotone; a broke short bot earns first (below 10: no money goal)");
+          "I1 the gold's worth is monotone; a broke short bot is offered money-making (below 10: no money goal)");
     Check(violations[1] == 0 && reached[1] > 0, "I2 no shortfall, no gold_short");
     Check(violations[2] == 0 && reached[2] > 0, "I3 a sick bot rests first and nothing fights");
     Check(violations[3] == 0, "I4 reasons, finite values, a deterministic ranking");

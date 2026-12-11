@@ -76,7 +76,8 @@ inline std::vector<Check> OfferChecks()
     OfferWorth const kept = provider;
     provider = TestOfferWorth;
 
-    // The grind spot's rate is the bar: half of it loses, twice of it wins; the minutes are the way and the wait
+    // QU37: an offer ranks above a grind spot whatever their figures (an offer before an interest); its worth over the
+    // way and the wait is its figure, so half the spot's rate and twice it are first alike
     Ranked const spotOnly = Rank(bot, OfferSituation({}, true));
     float const rate = spotOnly.options.empty() ? 0.0f : spotOnly.options.front().valuePerMinute;
     float const minutes = 2.0f;
@@ -85,18 +86,20 @@ inline std::vector<Check> OfferChecks()
     offerWorth = rate * minutes * 2.0f;
     Ranked const better = Rank(bot, OfferSituation({OfferOf(1.0f)}, true));
     Option const* const best = Top(better);
-    Add(checks, "offers: an offer loses to a better goal and wins against a worse one",
-        rate > 0.0f && Top(worse) && Top(worse)->kind != GoalKind::Join && Find(worse, GoalKind::Join, OFFER_ASKER) &&
-            AnswerOf(worse).empty() && best && best->kind == GoalKind::Join && best->target == OFFER_ASKER &&
-            std::abs(best->minutes - minutes) < 0.01f && AnswerOf(better).empty() &&
-            better.offerAnswers.front().serial == 3 && better.offerAnswers.front().worth == offerWorth,
+    Option const* const worseJoin = Find(worse, GoalKind::Join, OFFER_ASKER);
+    Add(checks, "offers: an offer ranks above a grind spot earning more or less than it, at its own figure",
+        rate > 0.0f && Top(worse) && Top(worse)->kind == GoalKind::Join && worseJoin && best &&
+            worseJoin->valuePerMinute < best->valuePerMinute && AnswerOf(worse).empty() &&
+            best->kind == GoalKind::Join && best->target == OFFER_ASKER && std::abs(best->minutes - minutes) < 0.01f &&
+            AnswerOf(better).empty() && better.offerAnswers.front().serial == 3 &&
+            better.offerAnswers.front().worth == offerWorth,
         Summary(worse) + " | " + Summary(better));
 
-    // The way counts: the same worth across a way of 9 minutes loses to the spot
+    // The way counts: the same worth across a way of 9 minutes is worth less a minute
     Ranked const distant = Rank(bot, OfferSituation({OfferOf(9.0f)}, true));
     Option const* const farJoin = Find(distant, GoalKind::Join, OFFER_ASKER);
-    Add(checks, "offers: the way to the meeting place counts",
-        Top(distant) && Top(distant)->kind != GoalKind::Join && farJoin && std::abs(farJoin->minutes - 10.0f) < 0.01f,
+    Add(checks, "offers: the way to the meeting place counts in the offer's minutes and figure",
+        farJoin && best && std::abs(farJoin->minutes - 10.0f) < 0.01f && farJoin->valuePerMinute < best->valuePerMinute,
         Summary(distant));
     JoinOffer noWay = OfferOf(1.0f);
     noWay.walkMinutes = std::numeric_limits<float>::quiet_NaN();
@@ -172,12 +175,18 @@ inline std::vector<Check> OfferChecks()
             AnswerOf(noRoute, 1) == "no_way",
         std::to_string(costedWays.offers[0].walkMinutes) + " " + std::to_string(straight) + " " + AnswerOf(noRoute, 1));
 
-    // A ranked Join the plan did not start is declined: busy when it led the plan, outranked when a better goal did
+    // A ranked Join the plan did not start is declined: busy when it led the plan, outranked when a higher kind did (a
+    // forced or a due goal)
+    Ranked led = better;
+    Option sickRest = Made(GoalKind::Rest, 0, 1.0f);
+    sickRest.forced = true;
+    led.options.insert(led.options.begin(), sickRest);
     Add(checks, "offers: a ranked Join not started is declined busy when it led, else outranked",
         std::string(UntakenWord(better, OFFER_ASKER)) == "busy" &&
-            std::string(UntakenWord(worse, OFFER_ASKER)) == "outranked" &&
+            std::string(UntakenWord(worse, OFFER_ASKER)) == "busy" &&
+            std::string(UntakenWord(led, OFFER_ASKER)) == "outranked" &&
             std::string(UntakenWord(none, OFFER_ASKER)) == "outranked",
-        std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(worse, OFFER_ASKER));
+        std::string(UntakenWord(better, OFFER_ASKER)) + " " + UntakenWord(led, OFFER_ASKER));
 
     // A live purpose (groups and guilds WS12d): a Gathering one's bots, asker and members, get one forced Join to the
     // meeting place; every bot with a live purpose keeps only Join and rest, a sick one the sick gate

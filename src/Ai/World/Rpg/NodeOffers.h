@@ -78,11 +78,12 @@ enum class TieWord : std::uint8_t
     Walk,    // the shorter walk to the first stop
     // Questing-3 QT36b, QT37: the stop under way (QT.25's key, NodeRoute::Ask::underWay)
     UnderWay,
+    Begun,  // questing-4 QU39 (QU.30): a quest with credits
     COUNT
 };
 
-constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand", "yellow",
-                                                                                      "walk", "under_way"};
+constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand",   "yellow",
+                                                                                      "walk", "under_way", "begun"};
 
 // The parts' times and the loop counts of one route build
 struct Meter
@@ -179,6 +180,10 @@ struct Offer
     // the respawns it counts on; at least Route::STAY_FLOOR_MINUTES, at most `minutes`
     float pricedMinutes{0.0f};
     bool visitOnly{false};  // hand-ins and takes alone
+    bool takes{false};      // questing-4 QU39: it takes a quest, which counts nothing itself (Detail::LookAhead)
+    // Questing-4 QU39 (QU.32): the credits of the needs its takes open, worked in the same stay (Offers::Opening), into
+    // the look ahead's needs (NodeRoute::Detail::Walk::ahead), ascending; their worth is in `worth`
+    std::vector<NeedCredits> opened;
 };
 
 // The nodes of one need
@@ -309,10 +314,12 @@ inline float StandingShare(NodeSupply const& row, std::optional<float> emptiedFo
 // The stay at one node: the best worth per second first, as much of it as its supply, the stay's seconds and the
 // credits left of the needs it serves allow, then the next, a kind's worth counted over the needs still open. Each
 // pass ends a kind, a need or the stay. Ties: the needs worked alone in the needs' order, then the kinds by kind and
-// entry. `hits` are ordered by row then need; a need with no count left takes no credit. A kind's supply is what
-// stands when the stay begins (StandingShare) and what respawns in the stay. The price is the time until the last
-// credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is longer (all standing:
-// the first kill's respawn, then one per kill; part standing: the rest come back evenly over the respawn time)
+// entry. A take goes first (questing-4 QU39: it counts nothing itself, the route judges it by the work it opens, and
+// it costs its few seconds). `hits` are ordered by row then need; a need with no count left takes no credit. A kind's
+// supply is what stands when the stay begins (StandingShare) and what respawns in the stay. The price is the time
+// until the last credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is longer
+// (all standing: the first kill's respawn, then one per kill; part standing: the rest come back evenly over the
+// respawn time)
 inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::span<Need const> needs,
                   std::span<Working const> listed, std::span<Hit const> hits, float stayMinutes,
                   std::optional<float> emptiedFor = std::nullopt, QuestFields::RoughFigures const& rough = {})
@@ -362,12 +369,18 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             if (!(item.supply > 0.0f))
                 continue;
             float value = 0.0f;
+            bool take = false;
             for (std::uint32_t s = item.first; s < item.first + item.count; ++s)
                 if (left[serves[s].at] > 0.0f)
-                    value += serves[s].chance * needs[listed[serves[s].at].need].worthPerCredit;
-            if (!(value > 0.0f))
+                {
+                    Need const& need = needs[listed[serves[s].at].need];
+                    value += serves[s].chance * need.worthPerCredit;
+                    take = take || need.kind == NeedKind::Take;
+                }
+            if (!(value > 0.0f) && !take)
                 continue;
-            float const rate = item.seconds > 0.0f ? value / item.seconds : std::numeric_limits<float>::infinity();
+            float const rate =
+                item.seconds > 0.0f && !take ? value / item.seconds : std::numeric_limits<float>::infinity();
             if (!best || rate > bestRate)
             {
                 best = &item;
@@ -407,6 +420,7 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             continue;
         offer.needs.push_back({listed[at].need, credits});
         offer.worth += credits * need.worthPerCredit;
+        offer.takes = offer.takes || need.kind == NeedKind::Take;
         visitOnly = visitOnly && (need.kind == NeedKind::HandIn || need.kind == NeedKind::Take);
     }
     float work = offer.seconds;
@@ -526,8 +540,15 @@ struct Candidate
     float y{0.0f};
     float z{0.0f};
     float seconds{0.0f};          // the search's
-    Offer const* offer{nullptr};  // kept by the Offers; good until its next List or Changed
+    Offer const* offer{nullptr};  // kept by the Offers (good until its next List or Changed), or by `joined`
     std::uint32_t mapId{0};       // the node's
+    // Questing-4 QU39 (QU.30): with quests taken, the count of the next stop they open and that stop's minutes from
+    // here, walk and priced stay (NodeRoute::Detail::LookAhead); 0: none
+    float opened{0.0f};
+    float openedMinutes{0.0f};
+    // Questing-4 QU39 (QU.32): the stay with the work its takes open at the node (Offers::Opening), which `offer` then
+    // points to; null: none
+    std::shared_ptr<Offer const> joined{};
 };
 
 // The offers of one route, listed need-first. The needs are the route's log: List takes each need once, in the log's
@@ -582,7 +603,68 @@ public:
             _ask.meter->Lap(Meter::LIST);
     }
 
-    // A listed need's count left fell: the offers of its nodes are computed anew when a search next prices them
+    // Questing-4 QU39: this listing asks awareness's answers of the other's (the look ahead's needs beside the log's)
+    void ShareGround(Offers const& other) { _ground = other._ground; }
+
+    // Questing-4 QU39 (QU.32): the stay at a listed node that takes the quests `quests`, with the work the takes open
+    // there: the needs listed at the node and those `opening` (the look ahead's listing, its needs `openingNeeds`)
+    // lists there of these quests, in one stay (Detail::Stay: the takes first). The opened needs' credits are
+    // Offer::opened, the others Offer::needs as this listing's. None when no such need is listed at the node or the
+    // stay gives none of them a credit. `arrivalSeconds`: the route's time when the bot arrives, for a node seen empty
+    std::optional<Offer> Opening(std::uint32_t node, std::span<Need const> needs, Offers const& opening,
+                                 std::span<Need const> openingNeeds, std::span<std::uint32_t const> quests,
+                                 float arrivalSeconds) const
+    {
+        auto const mine = _slotOf.find(node);
+        auto const theirs = opening._slotOf.find(node);
+        if (mine == _slotOf.end() || theirs == opening._slotOf.end())
+            return std::nullopt;
+        std::vector<Detail::Working> opened;  // into openingNeeds
+        for (Detail::Working const& one : opening._nodes[theirs->second].needs)
+        {
+            Need const& need = openingNeeds[one.need];
+            if (need.left && std::find(quests.begin(), quests.end(), need.quest) != quests.end())
+                opened.push_back(one);
+        }
+        if (opened.empty())
+            return std::nullopt;
+        Node const& at = _nodes[mine->second];
+        std::vector<Need> joined;
+        std::vector<Detail::Working> listed;
+        joined.reserve(at.needs.size() + opened.size());
+        listed.reserve(at.needs.size() + opened.size());
+        for (Detail::Working const& one : at.needs)
+        {
+            listed.push_back({static_cast<std::uint32_t>(joined.size()), one.alone});
+            joined.push_back(needs[one.need]);
+        }
+        for (Detail::Working const& one : opened)
+        {
+            listed.push_back({static_cast<std::uint32_t>(joined.size()), one.alone});
+            joined.push_back(openingNeeds[one.need]);
+        }
+        std::span<NodeSupply const> const supply = _targets->SupplyOf(node);
+        std::optional<float> emptiedFor;
+        if (at.seenEmpty)
+            emptiedFor = *at.seenEmpty + arrivalSeconds;
+        Offer offer = Detail::Stay(node, supply, joined, listed, Detail::HitsOf(supply, joined, listed),
+                                   _ask.stayMinutes, emptiedFor, _ask.rough);
+        if (_ask.meter)
+            ++_ask.meter->offers;
+        std::vector<NeedCredits> const credits = std::move(offer.needs);
+        offer.needs.clear();
+        for (NeedCredits const& one : credits)
+            if (one.need < at.needs.size())
+                offer.needs.push_back({at.needs[one.need].need, one.credits});
+            else
+                offer.opened.push_back({opened[one.need - at.needs.size()].need, one.credits});
+        if (offer.opened.empty())
+            return std::nullopt;
+        return offer;
+    }
+
+    // A listed need's count left fell or its pull changed: the offers of its nodes are computed anew when a search
+    // next prices them
     void Changed(std::uint32_t need)
     {
         if (need < _needs.size())
@@ -616,7 +698,7 @@ public:
                 if (_ask.meter)
                     ++_ask.meter->offers;
             }
-            if (!(node.offer.worth > 0.0f) || DeadlyNode(node))
+            if (!(node.offer.worth > 0.0f || node.offer.takes) || DeadlyNode(node))
                 continue;
             TravelGraphNode const& at = _graph->GetNode(node.index);
             candidates.push_back(
