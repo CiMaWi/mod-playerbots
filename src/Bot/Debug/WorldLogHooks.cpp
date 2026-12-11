@@ -57,6 +57,26 @@ thread_local char const* questDropWord = nullptr;  // WorldLog::QuestDropWord
 thread_local uint32 questDropQuest = 0;            // and the quest it drops, with its done share (-1: none)
 thread_local int32 questDropShare = -1;
 
+// The combat_clock row's source: the first term of the core clock's hold that failed (in the core's order)
+char const* ClockEndWord(Acore::CombatClock::EndReason reason)
+{
+    switch (reason)
+    {
+        case Acore::CombatClock::EndReason::Far:
+            return "far";
+        case Acore::CombatClock::EndReason::NoThreatList:
+            return "no_threat_list";
+        case Acore::CombatClock::EndReason::NoVictim:
+            return "no_victim";
+        case Acore::CombatClock::EndReason::OtherSide:
+            return "other_side";
+        case Acore::CombatClock::EndReason::Unavailable:
+            return "unavailable";
+        default:
+            return "none";
+    }
+}
+
 // Questing WQ38: the share of the quest's credits done (QuestFailRows::DoneShare) from the bot's log; none when the
 // quest is not in it (the core's abandon cleared it, or it never was)
 std::optional<uint32> DoneShareOf(Player* bot, uint32 questId)
@@ -455,6 +475,12 @@ public:
         CombatTally::OnLeave(player, false);
         if (EventLog::Wanted())
             BotRecordMgr::Instance().OnCombatLeave(player, false);
+
+        // The core's clock ended the fight: why, the creature and how long the fight had lasted
+        if (EventLog::Wanted(EventLog::EventType::CombatClock) && GET_PLAYERBOT_AI(player))
+            if (auto const& end = player->GetCombatManager().GetClockEnd())
+                EventLog::Emit(player, EventLog::EventType::CombatClock, ClockEndWord(end->Reason), end->Entry,
+                               end->AgeMs / MS_PER_SECOND);
     }
 
     void OnPlayerResurrect(Player* player, float restorePercent, bool& applySickness) override

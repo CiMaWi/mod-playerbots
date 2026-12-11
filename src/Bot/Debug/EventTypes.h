@@ -32,6 +32,7 @@ enum class EventType : uint8_t
     BridgeAct,
     BridgeOwnLine,
     CannedLine,
+    CombatClock,  // the core's clock ended the fight with a creature (combat-foundation CF.73)
     Constraint,
     CraftVisit,
     Death,
@@ -172,6 +173,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::BridgeAct, "BridgeAct", ROW_ONLY},
     {EventType::BridgeOwnLine, "BridgeOwnLine", ROW_ONLY},
     {EventType::CannedLine, "CannedLine", ROW_ONLY},
+    {EventType::CombatClock, "combat_clock", ROW_ONLY},
     {EventType::Constraint, "Constraint", ROW_ONLY},
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},
     {EventType::Death, "Death", RECORD_ROW | READ_RECORDER},
