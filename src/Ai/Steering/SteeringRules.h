@@ -137,11 +137,11 @@ struct Unit
     float z = 0.0f;
     bool moving = false;
     float moveAngle = 0.0f;     // the direction of the server's current move (a player's: keys and facing)
-    float allowedSpeed = 0.0f;  // walk, run or mounted with its effects; 0 when it cannot move
+    float allowedSpeed = 0.0f;  // the speed it moves with now, its effects counted (AllowedSpeed); 0 if it cannot move
     bool targetsBot = false;    // fill for enemies only: a unit that targets the bot is predicted as chasing
     UnitState state = UnitState::Free;
     float aggroReach = 0.0f;  // against this bot's level; 0 if it would not attack on sight
-    float strikeReach = 0.0f;
+    float closesTo = 0.0f;    // how near its chase comes to the bot: the engine's melee chase ends at both hitboxes
     bool attacksFromRange = false;
     float homeX = 0.0f;  // where it runs home to: a patrol's reset point, else its home position (§4)
     float homeY = 0.0f;
@@ -253,12 +253,36 @@ inline Point Velocity(Unit const& unit)
     return {std::cos(unit.moveAngle) * unit.allowedSpeed, std::sin(unit.moveAngle) * unit.allowedSpeed};
 }
 
+// The engine's speeds of a unit as it moves now (§3), the effects on it counted
+struct SpeedOf
+{
+    bool canMove = false;
+    bool onSpline = false;     // a server spline runs (a creature's or a bot's move; a client's player has none)
+    float splineSpeed = 0.0f;  // that spline's own speed: walk or run as the move was launched, or a set speed
+    bool walkFlag = false;
+    float walk = 0.0f;
+    float top = 0.0f;  // run, or the faster of run and flight while it flies
+};
+
+// A unit's allowed speed (§3): a running spline's own speed (a walking spline sets no walk flag on the unit), never
+// above the unit's top speed, so a charge, jump, knockback or flight path is not carried forward at its brief speed
+// (the next step sees the new place); off a spline, walk with the walk flag, else the top speed. 0 if it cannot move
+inline float AllowedSpeed(SpeedOf const& in)
+{
+    if (!in.canMove)
+        return 0.0f;
+    if (in.onSpline && in.splineSpeed > 0.0f)
+        return std::min(in.splineSpeed, in.top);
+    return in.walkFlag ? std::min(in.walk, in.top) : in.top;
+}
+
 // The layer's own keep-outs (§4): for every enemy with an aggro reach that does not target the bot, farther than the
-// reach plus the margin, at its place while free and at its home while it runs home or fights someone else. A source
-// overrides it for a unit it names: DefaultRank gives it that rank (the highest of several), DefaultDrop drops it
-// unless another source re-ranks it.
+// reach plus the margin, plus the distance the bot's pet follows at while it has one out (AS.24: a creature that
+// takes the pet takes the bot into the fight), at its place while free and at its home while it runs home or fights
+// someone else. A source overrides it for a unit it names: DefaultRank gives it that rank (the highest of several),
+// DefaultDrop drops it unless another source re-ranks it.
 inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry const* list, std::size_t listCount,
-                               std::uint8_t defaultRank, Entry* out, std::size_t outMax)
+                               std::uint8_t defaultRank, float petYards, Entry* out, std::size_t outMax)
 {
     std::size_t added = 0;
     for (std::size_t u = 0; u < unitCount && added < outMax; ++u)
@@ -288,7 +312,7 @@ inline std::size_t AddDefaults(Unit const* units, std::size_t unitCount, Entry c
         Entry& made = out[added++];
         made = Entry{};
         made.kind = Kind::FartherThan;
-        made.range = unit.aggroReach + AGGRO_MARGIN_YARDS;
+        made.range = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, petYards);
         made.rank = rank;
         made.source = DEFAULT_SOURCE;
         if (unit.state == UnitState::Free)
@@ -313,6 +337,7 @@ struct Bot
     float facing = 0.0f;
     float speed = 0.0f;  // its allowed speed now: a bot runs or stands
     bool canMove = true;
+    float petYards = 0.0f;  // the distance its pet follows it at, the pet's reach included; 0 without a pet out
 };
 
 // What the rule keeps between steps; the caller hands it back in
@@ -390,8 +415,9 @@ inline void Prepare(Input const& in, Prepared& p)
     p.unitCount = in.units ? std::min(in.unitCount, UNITS_MAX) : 0;
     p.listCount = in.entries ? std::min(in.entryCount, LIST_MAX) : 0;
     std::copy_n(in.entries, p.listCount, p.entries.begin());
-    p.entryCount = p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank,
-                                             p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
+    p.entryCount =
+        p.listCount + AddDefaults(p.units, p.unitCount, p.entries.data(), p.listCount, in.defaultRank, in.bot.petYards,
+                                  p.entries.data() + p.listCount, ENTRIES_MAX - p.listCount);
     p.canMove = in.bot.canMove && in.bot.speed > 0.0f;
     p.yards = in.bot.speed * ORDER_SECONDS;
     std::array<std::uint8_t, RANKS_MAX> counts{};
@@ -465,7 +491,8 @@ inline bool Chases(Unit const& unit)
 }
 
 // A unit's predicted places (§6.2): along its velocity, or, when it targets the bot, closing on the bot's predicted
-// place at its allowed speed and stopping at its strike reach (invariant 6)
+// place at its allowed speed and stopping where its chase ends (invariant 6). Not at its strike reach: the engine's
+// chaser comes on to its hitboxes, so a keep-out of the strike reach would never look broken (AS5d's hold-range)
 inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
 {
     track[0] = {unit.x, unit.y};
@@ -476,7 +503,7 @@ inline void UnitTrack(Unit const& unit, Point const* bot, Point* track)
         {
             Point const to = Sub(bot[k], track[k - 1]);
             float const distance = Length(to);
-            float const step = std::min(stride, std::max(0.0f, distance - unit.strikeReach));
+            float const step = std::min(stride, std::max(0.0f, distance - unit.closesTo));
             track[k] = distance > 0.0f ? Add(track[k - 1], Scale(to, step / distance)) : track[k - 1];
         }
         return;

@@ -34,6 +34,7 @@
 #include "MovementGenerator.h"
 #include "PathGenerator.h"
 #include "PerfMonitor.h"
+#include "Pet.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
@@ -273,12 +274,32 @@ bool CanMove(Unit const* unit)
            !unit->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_CONFUSED | UNIT_STATE_FLEEING);
 }
 
-// Walk, run or mounted as it moves now, with the effects on it (the engine's speeds); 0 if it cannot move
-float AllowedSpeed(Unit const* unit)
+// The speed a unit moves with now (§3, SteeringRules::AllowedSpeed): its running spline's own speed when it has one
+// (a walking creature carries no walk flag), else walk or run by its flag. The bot's own speed, which its candidates
+// go at, ignores its spline: a bot runs or stands (§6)
+float AllowedSpeed(Unit const* unit, bool bySpline)
 {
-    if (!CanMove(unit))
+    SteeringRules::SpeedOf in;
+    in.canMove = CanMove(unit);
+    Movement::MoveSpline const* spline = unit->movespline;
+    in.onSpline = bySpline && spline && spline->Initialized() && !spline->Finalized();
+    in.splineSpeed = in.onSpline ? spline->Velocity() : 0.0f;
+    in.walkFlag = unit->IsWalking();
+    in.walk = unit->GetSpeed(MOVE_WALK);
+    in.top = unit->GetSpeed(MOVE_RUN);
+    if (unit->IsFlying())
+        in.top = std::max(in.top, unit->GetSpeed(MOVE_FLIGHT));
+    return SteeringRules::AllowedSpeed(in);
+}
+
+// AS.24: the distance a pet out follows its owner at, as the core places it (FollowMovementGenerator: the pet's reach
+// plus the follow distance); 0 without one
+float PetYards(Player const* bot)
+{
+    Pet const* pet = bot->GetPet();
+    if (!pet || !pet->IsInWorld() || !pet->IsAlive())
         return 0.0f;
-    return unit->GetSpeed(unit->IsWalking() ? MOVE_WALK : MOVE_RUN);
+    return pet->GetCombatReach() + PET_FOLLOW_DIST;
 }
 
 bool CastsByClass(std::uint8_t playerClass)
@@ -383,7 +404,7 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
     seen.y = unit->GetPositionY();
     seen.z = unit->GetPositionZ();
     seen.facing = unit->GetOrientation();
-    seen.allowedSpeed = AllowedSpeed(unit);
+    seen.allowedSpeed = AllowedSpeed(unit, true);
 
     // The direction of the server's current move; a client's player from its movement keys and facing
     Movement::MoveSpline const* spline = unit->movespline;
@@ -423,7 +444,8 @@ SteeringRules::Unit Describe(Player* bot, Unit* unit)
     if (npc && !bot->IsImmuneToNPC() && unit->IsHostileTo(bot) && creature->HasReactState(REACT_AGGRESSIVE) &&
         !creature->IsCivilian() && !creature->IsImmuneToPC())
         seen.aggroReach = creature->GetAggroRange(bot) + creature->m_CombatDistance;
-    seen.strikeReach = unit->GetMeleeRange(bot);
+    // Where its chase ends (ChaseMovementGenerator: both hitboxes plus contact), inside its strike reach
+    seen.closesTo = unit->GetCombatReach() + bot->GetCombatReach() + CONTACT_DISTANCE;
     seen.attacksFromRange = player ? CastsByClass(player->getClass()) : unit->GetMaxPower(POWER_MANA) > 0;
 
     // Home (§4): the idle generator's reset point (a patroller: where it left its path), else the home position
@@ -587,7 +609,8 @@ void Step(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t now)
     in.bot.y = bot->GetPositionY();
     in.bot.facing = bot->GetOrientation();
     in.bot.canMove = CanMove(bot) && !bot->IsInFlight() && !bot->GetVehicle();
-    in.bot.speed = in.bot.canMove ? AllowedSpeed(bot) : 0.0f;
+    in.bot.speed = in.bot.canMove ? AllowedSpeed(bot, false) : 0.0f;
+    in.bot.petYards = PetYards(bot);
     in.units = store.units.data();
     in.unitCount = store.unitCount;
     in.entries = store.list.entries.data();
@@ -868,6 +891,19 @@ std::vector<std::string> PrintLines(PlayerbotAI* botAI, Player* bot, std::string
         decision.angle / DEGREE, decision.yards, last.report.quietMs, last.report.stuckMs, store->steps, store->orders,
         store->stops, store->groundTests, store->refusedLaunches, store->walkedYards, store->movingMs,
         store->refusedRaw, store->wakes, store->wokenChecks, store->wobbles, store->wobbleRows, all));
+    // The directions the last step's ground fell short on (degrees:yards reached; not "refused": scenario.js reads
+    // that word in a reply as a failed command) and the pet the default keep-outs make room for
+    std::string shortOn;
+    for (std::size_t k = 0; k < SteeringRules::DIRECTIONS; ++k)
+        if (store->refusedNow & (1u << k))
+            shortOn +=
+                Acore::StringFormat(" {:.0f}:{:.1f}", SteeringRules::DirectionAngle(k) / DEGREE, store->reached[k]);
+    Pet const* pet = bot->GetPet();
+    std::string const petText = pet && pet->IsInWorld() ? Acore::StringFormat("pet at {:.1f} yd, margin plus {:.1f} yd",
+                                                                              bot->GetExactDist2d(pet), PetYards(bot))
+                                                        : std::string("pet none");
+    lines.push_back(Acore::StringFormat("[AW] {} steer last step: ground short{}; {}", bot->GetName(),
+                                        shortOn.empty() ? std::string(" on none") : shortOn, petText));
     if (!SteeringRules::Active(store->list))
         return lines;
     SteeringRules::Prepared const& prepared = last.prepared;

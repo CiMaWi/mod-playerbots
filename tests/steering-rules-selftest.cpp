@@ -543,8 +543,8 @@ void CheckPrediction(Output const& out)
                     continue;
                 anyChaser = true;
                 float const before = Length(Sub(bot[k], track[k - 1]));
-                float const expected = before > unit.strikeReach
-                                           ? std::max(unit.strikeReach, before - unit.allowedSpeed * INTERVAL_SECONDS)
+                float const expected = before > unit.closesTo
+                                           ? std::max(unit.closesTo, before - unit.allowedSpeed * INTERVAL_SECONDS)
                                            : before;
                 closes = closes && std::fabs(Length(Sub(bot[k], track[k])) - expected) <= 0.01f;
             }
@@ -633,7 +633,7 @@ void MoveBodies(World& world)
             {
                 Point const to = Sub(Point{world.bot.x, world.bot.y}, Point{u.x, u.y});
                 float const distance = Length(to);
-                float const step = std::min(u.allowedSpeed * dt, std::max(0.0f, distance - u.strikeReach));
+                float const step = std::min(u.allowedSpeed * dt, std::max(0.0f, distance - u.closesTo));
                 u.moving = step > 0.001f;
                 if (u.moving)
                 {
@@ -906,7 +906,7 @@ Body Enemy(std::uint64_t id, Point at, float aggroReach = 0.0f)
     u.homeY = at.y;
     u.allowedSpeed = 7.0f;
     u.aggroReach = aggroReach;
-    u.strikeReach = 5.0f;
+    u.closesTo = 5.0f;
     return body;
 }
 
@@ -1088,13 +1088,63 @@ void CaseDefaults()
                                    UnitEntry(17, Kind::DefaultDrop, 0.0f, Rank::TestPlace)};
     std::array<Entry, UNITS_MAX> made{};
     std::size_t const count = AddDefaults(units.data(), units.size(), overrides.data(), overrides.size(),
-                                          RankOf(Rank::DefaultKeepOut), made.data(), made.size());
+                                          RankOf(Rank::DefaultKeepOut), 0.0f, made.data(), made.size());
     bool const shape = count == 4 && made[0].unitId == 10 && made[0].anchor == Anchor::Unit &&
                        made[0].rank == RankOf(Rank::DefaultKeepOut) && made[0].range == 13.0f &&
                        made[1].anchor == Anchor::Point && made[1].x == -50.0f && made[2].anchor == Anchor::Point &&
                        made[2].y == -50.0f && made[3].unitId == 17 && made[3].rank == RankOf(Rank::TestKeepOut) &&
                        made[3].kind == Kind::FartherThan;
     Check(0, shape, "defaults: place while free, home while running home or fighting another, none else; overrides");
+
+    // AS.24: with a pet out the margin grows by the distance the pet follows at, on every default
+    currentCase = "default-pet";
+    std::size_t const withPet = AddDefaults(units.data(), units.size(), overrides.data(), overrides.size(),
+                                            RankOf(Rank::DefaultKeepOut), 4.0f, made.data(), made.size());
+    bool petShape = withPet == 4;
+    for (std::size_t i = 0; i < withPet; ++i)
+        petShape = petShape && made[i].range == units[0].aggroReach + AGGRO_MARGIN_YARDS + 4.0f;
+    Check(0, petShape, "default-pet: every default is the reach plus the margin plus the pet's follow distance");
+    {
+        World world = OpenWorld({0.0f, 0.0f});
+        world.isStatic = true;
+        world.bot.petYards = 4.0f;
+        world.bodies.push_back(Enemy(1, {25.0f, 0.0f}, 10.0f));
+        Script script;
+        SetPlace(world, script, {50.0f, 0.0f});  // the bot and the place outside the 17 yd disc
+        float closest = 100.0f;
+        Run const run = Play(world, script, 100, [&](int, Output const&, Run const&)
+                             { closest = std::min(closest, DistanceTo(world, {25.0f, 0.0f})); });
+        Check(0, closest >= 17.0f - 0.05f && run.reached, "default-pet: around the wider disc to the place");
+    }
+}
+
+// AS5d's hold-range: a keep-out of a chaser's strike reach (5 yd) holds while a place behind the bot pulls it back,
+// because the chaser is predicted to come on to where its chase ends (3 yd), not to stop at the keep-out's edge. The
+// bot is faster (7 against 6 yd/s); it may run round the place but never lets the chaser inside 5 yd
+void CaseHoldChaser()
+{
+    currentCase = "hold-chaser";
+    World world = OpenWorld({0.0f, 0.0f});
+    Body chaser = Enemy(1, {15.0f, 0.0f});
+    chaser.mover = Mover::Chaser;
+    chaser.unit.targetsBot = true;
+    chaser.unit.state = UnitState::FightsBot;
+    chaser.unit.allowedSpeed = 6.0f;
+    chaser.unit.closesTo = 3.0f;
+    chaser.unit.moving = true;
+    chaser.unit.moveAngle = 3.14159265f;
+    world.bodies.push_back(chaser);
+    Script script;
+    script.walk.push_back(UnitEntry(1, Kind::FartherThan, 5.0f, Rank::TestKeepOut));
+    script.walk.push_back(PointEntry({-5.0f, 0.0f}, Kind::Within, 2.0f, Rank::TestPlace));
+    float closest = 100.0f;
+    Play(world, script, 150,
+         [&](int, Output const&, Run const&)
+         {
+             Unit const& u = world.bodies[0].unit;
+             closest = std::min(closest, DistanceTo(world, {u.x, u.y}));
+         });
+    Check(0, closest >= 5.0f - 0.05f, "hold-chaser: a keep-out of the strike reach holds against a slower chaser");
 }
 
 // Invariant 7: an entry not renewed lapses, the lapse is capped, death and teleport empty the list
@@ -1263,6 +1313,36 @@ void CaseBlink()
     script.walk.push_back(UnitEntry(1, Kind::FartherThan, 6.0f, Rank::TestKeepOut));
     script.walk.push_back(UnitEntry(2, Kind::FartherThan, 6.0f, Rank::TestKeepOut));
     Play(world, script, 1, NoStep);
+}
+
+// Invariant 5, the speed itself (§3): a unit moves at its spline's own speed (a walking spline sets no walk flag),
+// never above its top speed (a charge, jump, knockback or flight path is not carried forward); off a spline walk or run
+// by the flag; 0 if it cannot move
+void CaseAllowedSpeed()
+{
+    currentCase = "blink";
+    auto speed = [](bool canMove, bool onSpline, float splineSpeed, bool walkFlag, float top)
+    {
+        SpeedOf in;
+        in.canMove = canMove;
+        in.onSpline = onSpline;
+        in.splineSpeed = splineSpeed;
+        in.walkFlag = walkFlag;
+        in.walk = 2.0f;
+        in.top = top;
+        return AllowedSpeed(in);
+    };
+    auto same = [](float a, float b) { return std::fabs(a - b) <= EPS; };
+    Check(0, same(speed(true, true, 2.0f, false, 6.0f), 2.0f),
+          "allowed-speed: a walking spline without the flag walks");
+    Check(0, same(speed(true, true, 7.0f, false, 7.0f), 7.0f), "allowed-speed: a running spline runs");
+    Check(5, same(speed(true, true, 42.0f, false, 7.0f), 7.0f), "allowed-speed: a charge carried forward at its speed");
+    Check(5, same(speed(true, true, 32.0f, false, 7.0f), 7.0f), "allowed-speed: a flight path above the top speed");
+    Check(5, same(speed(true, true, 7.0f, false, 3.5f), 3.5f), "allowed-speed: a slow not counted on a spline");
+    Check(0, same(speed(true, false, 0.0f, true, 7.0f), 2.0f), "allowed-speed: off a spline the walk flag walks");
+    Check(0, same(speed(true, false, 0.0f, false, 7.0f), 7.0f), "allowed-speed: off a spline it runs");
+    Check(0, same(speed(true, true, 0.0f, false, 7.0f), 7.0f), "allowed-speed: a spline without a speed runs");
+    Check(5, speed(false, true, 7.0f, false, 7.0f) == 0.0f, "allowed-speed: a unit that cannot move has a speed");
 }
 
 // Invariant 9: holds, breaks in so many seconds, broken by so many yards, all from the world the step saw
@@ -1465,7 +1545,9 @@ void HandMade()
     CasePocket();
     CaseStates();
     CaseChaser();
+    CaseHoldChaser();
     CaseBlink();
+    CaseAllowedSpeed();
     CaseBreaksIn();
     CaseStandWhenHeld();
     CaseBetweenDirections();
@@ -1506,7 +1588,7 @@ void MakeWorld(World& world, Script& script)
         u.allowedSpeed = g.Chance(0.05f) ? 0.0f : speeds[static_cast<std::size_t>(g.Int(0, 2))];
         u.facing = g.Range(0.0f, TWO_PI);
         u.moveAngle = g.Range(0.0f, TWO_PI);
-        u.strikeReach = g.Range(3.0f, 6.0f);
+        u.closesTo = g.Range(3.0f, 6.0f);
         u.attacksFromRange = g.Chance(0.3f);
         u.aggroReach = enemy && g.Chance(0.6f) ? g.Range(5.0f, 20.0f) : 0.0f;
         float const roll = world.isStatic ? (enemy && g.Chance(0.1f) ? 0.99f : 0.0f) : g.Range(0.0f, 1.0f);
@@ -1553,7 +1635,7 @@ void MakeWorld(World& world, Script& script)
         {
             Unit const& u = world.bodies[static_cast<std::size_t>(i)].unit;
             script.walk.push_back(
-                UnitEntry(u.id, Kind::FartherThan, u.strikeReach + g.Range(0.0f, 8.0f), Rank::TestKeepOut));
+                UnitEntry(u.id, Kind::FartherThan, u.closesTo + g.Range(0.0f, 8.0f), Rank::TestKeepOut));
             ++keepOuts;
         }
     if (count > 0 && g.Chance(0.3f))
