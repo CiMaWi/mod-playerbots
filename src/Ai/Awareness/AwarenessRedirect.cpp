@@ -491,7 +491,12 @@ bool AwarenessRedirect::Update(PlayerbotAI* botAI, Player* bot)
         std::lock_guard<std::mutex> guard(runsLock);
         auto const found = runs.find(bot->GetGUID());
         if (found == runs.end() || found->second.post != run.post)
-            return found != runs.end();  // a new post: taken at the next update
+        {
+            if (found == runs.end())
+                return false;
+            botAI->AddWork(BotWork::Order);  // a new post: taken at the next update
+            return true;
+        }
         packets = found->second.packets;
         stopPackets = found->second.stopPackets;
         if (outcome)
@@ -506,6 +511,8 @@ bool AwarenessRedirect::Update(PlayerbotAI* botAI, Player* bot)
     }
     if (outcome)
         EndRun(bot, run, *outcome, packets, stopPackets);
+    else
+        botAI->AddWork(BotWork::Order);
     return !outcome;
 }
 

@@ -477,13 +477,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
             }
         }
 
-        // A test's scripted mover (`aw redirect`, awareness-2 AS1): posted like the walk, under constraint redirect;
-        // its orders are all the bot does until its course ends
+        // A test's scripted mover (`aw redirect`, awareness-2 AS1): all the bot does until its course ends
         if ((early & BotWork::Order) && AwarenessRedirect::Update(this, bot))
-        {
-            AddWork(BotWork::Order);
             return;
-        }
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs

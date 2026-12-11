@@ -51,8 +51,8 @@ class WorldPacket;
 namespace AwarenessRedirect
 {
 bool HandleCommand(ChatHandler* handler, PlayerbotAI* botAI, std::string_view rest);
-// On the bot's map thread, at every AI update with the order bit: the run taken and followed; true while it goes on.
-// One atomic load while no run exists
+// On the bot's map thread, at every AI update with the order bit: the run taken and followed; true while it goes on,
+// with the order bit set again. One atomic load while no run exists
 bool Update(PlayerbotAI* botAI, Player* bot);
 // A packet the bot's session sent, while the bot has constraint redirect: its own SMSG_MONSTER_MOVE counted
 void CountPacket(Player* bot, WorldPacket const& packet);
