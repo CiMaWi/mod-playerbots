@@ -156,6 +156,9 @@ protected:
     // objective's area trigger and its message (NewRpgQuestExplore.cpp)
     bool SeekTalk(NewRpgInfo::DoQuest& data, float maxYards);
     bool EngageTalk(NewRpgInfo::DoQuest& data);
+    // Questing-4 QU25: the seek of an event's beaten giver and its engagement (NewRpgQuestTalk.cpp, BeatVerdict)
+    bool SeekBeat(NewRpgInfo::DoQuest& data, float maxYards);
+    bool EngageBeat(NewRpgInfo::DoQuest& data);
     // centre: the trigger's (an order keeps its aim in data.pos, questing-3 QT32)
     bool EngageTrigger(NewRpgInfo::DoQuest& data, WorldPosition const& centre);
     // WT35b: the seek of a use rule's target and the item's use there (NewRpgQuestUse.cpp)

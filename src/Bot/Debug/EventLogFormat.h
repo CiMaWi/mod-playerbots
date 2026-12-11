@@ -217,6 +217,81 @@ constexpr char const* RESURRECT_SPIRIT_HEALER = "spirit_healer";
 constexpr char const* RESURRECT_CORPSE = "corpse";
 constexpr char const* RESURRECT_SPELL = "spell";
 
+// Carry (questing QU4): what one bot carries and wears. src: the hourly row, the logout's (a server stop's too), the
+// console's `playerbots carry`
+constexpr char const* CARRY_HOUR = "hour";
+constexpr char const* CARRY_LOGOUT = "logout";
+constexpr char const* CARRY_ASK = "ask";
+
+struct CarryCounts
+{
+    uint32_t freeSlots = 0;
+    uint32_t worn = 0;       // equipment slots worn, shirt and tabard left out
+    uint32_t itemLevel = 0;  // their integer mean
+    uint32_t log = 0;        // quests in the log
+    uint32_t complete = 0;   // of those, complete
+    uint32_t work = 0;       // quest item stacks of a quest in work
+    uint32_t done = 0;       // of a complete quest
+    uint32_t none = 0;       // of no quest
+};
+
+constexpr uint32_t CarryField(uint32_t value, uint32_t max = 0xFF) { return value < max ? value : max; }
+
+// The row's id: free slots, worn slots (8 bits each), mean item level (16 bits)
+constexpr uint32_t CarryId(CarryCounts const& counts)
+{
+    return CarryField(counts.freeSlots) | CarryField(counts.worn) << 8 | CarryField(counts.itemLevel, 0xFFFF) << 16;
+}
+
+// The row's amount: log, complete, work, done, none (8 bits each, from the low end)
+constexpr int64_t CarryAmount(CarryCounts const& counts)
+{
+    return static_cast<int64_t>(CarryField(counts.log)) | static_cast<int64_t>(CarryField(counts.complete)) << 8 |
+           static_cast<int64_t>(CarryField(counts.work)) << 16 | static_cast<int64_t>(CarryField(counts.done)) << 24 |
+           static_cast<int64_t>(CarryField(counts.none)) << 32;
+}
+
+enum class QuestItemKind : uint8_t
+{
+    Work,
+    Done,
+    None
+};
+
+// A quest item stack's kind: wanted by an incomplete quest of the log, else by a complete one, else it starts a quest
+// the bot can still take (work: it is owned), else of no quest
+constexpr QuestItemKind QuestItemKindOf(bool wantedOpen, bool wantedReady, bool startsTakeable)
+{
+    if (wantedOpen)
+        return QuestItemKind::Work;
+    if (wantedReady)
+        return QuestItemKind::Done;
+
+    return startsTakeable ? QuestItemKind::Work : QuestItemKind::None;
+}
+
+// When a bot's hourly Carry row is due. The first comes one interval after the bot's log state is made, up to ten
+// minutes later by its guid, so bots that log in together do not write together
+constexpr uint32_t CARRY_EVERY_MS = 60 * 60 * 1000;
+constexpr uint32_t CARRY_SPREAD_MS = 10 * 60 * 1000;
+
+struct CarryClock
+{
+    uint32_t fromMs = 0;
+    uint32_t waitMs = 0;  // 0 = not started
+
+    bool Due(uint32_t nowMs, uint32_t guid)
+    {
+        if (waitMs && nowMs - fromMs < waitMs)
+            return false;
+
+        bool const due = waitMs != 0;
+        fromMs = nowMs;
+        waitMs = due ? CARRY_EVERY_MS : CARRY_EVERY_MS + guid % (CARRY_SPREAD_MS / 1000) * 1000;
+        return due;
+    }
+};
+
 // SpellLearn src: trainer (learned inside a paid lesson, or by a training action), talent, quest (a quest action),
 // else other. scopeWord is SourceWordOf(CurrentSource()).
 inline char const* SpellLearnWord(std::string_view scopeWord, bool paid, bool talent)

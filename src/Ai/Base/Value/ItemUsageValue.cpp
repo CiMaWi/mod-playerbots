@@ -29,6 +29,7 @@
 #include "Playerbots.h"
 #include "ProfessionRules.h"
 #include "QuestAction.h"
+#include "QuestItemUse.h"
 #include "RandomItemMgr.h"
 #include "ServerFacade.h"
 #include "SkillPathLive.h"
@@ -220,25 +221,11 @@ ItemUsage ItemUsageValue::Calculate()
     if (botNeedsItemForQuest)
         return ITEM_USAGE_QUEST;
 
-    // If the bot has the exact quest requirement amount, keep it to prevent a sell/buy cycle
-    for (auto const& questPair : botAI->GetCurrentQuestsRequiringItemId(proto->ItemId))
-    {
-        Quest const* quest = questPair.first;
-        if (!quest)
-            continue;
-
-        for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; i++)
-        {
-            if (quest->RequiredItemId[i] != proto->ItemId)
-                continue;
-
-            uint32 currentCount = AI_VALUE2(uint32, "item count", proto->Name1);
-            uint32 requiredCount = quest->RequiredItemCount[i];
-
-            if (currentCount == requiredCount)
-                return ITEM_USAGE_KEEP;  // Have exact amount needed, keep it
-        }
-    }
+    // An item the bot owns as a quest item (questing QU14, QuestItemUse.h) and does not look for: an objective it has
+    // enough of, a ready quest's item, a source item, a tool, a starter it could take some other day. Kept, not quest:
+    // nothing buys more of it. An unowned quest item goes on as an ordinary item, sold or first destroyed for space
+    if (OwnsQuestItem(bot, *proto))
+        return ITEM_USAGE_KEEP;
 
     if (keptForLater)
         return ITEM_USAGE_BANK;
@@ -714,7 +701,7 @@ uint32 ItemUsageValue::ItemWorth(ItemTemplate const* proto, ItemUsage usage, uin
             break;
     }
 
-    facts.Quest = facts.Quest || proto->StartQuest;
+    // A starter is priceless only by its usage: one the bot does not own is an ordinary item (questing QU14)
     facts.Hearthstone = proto->ItemId == ITEM_HEARTHSTONE;
     return WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(facts), proto->SellPrice,
                                   static_cast<uint32>(std::max<int32>(proto->BuyPrice, 0)), count, sellMultiplier,

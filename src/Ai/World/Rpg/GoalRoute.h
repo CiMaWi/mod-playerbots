@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -83,18 +84,16 @@ struct Depth
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
 inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& context, Depth const& depth = {})
 {
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
     return {.weights = context.weights,
             .unlockBonus = context.unlockBonus,
-            .questItemShare = questItemShare,
             .level = bot.level,
             .race = bot.race,
             .cls = bot.cls,
             .upgrades = bot.upgrades,
             .rough = depth.rough,
             .taste = bot.traits ? depth.taste : nullptr,
-            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
+            .chainUpgrades = bot.chainUpgrades};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
@@ -197,8 +196,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
     QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
+    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
+    // class quests read givenUpQuests)
+    std::vector<std::uint32_t> notWorked;
+    std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
+                   situation.setAsideQuests.end(), std::back_inserter(notWorked));
     std::vector<QuestFields::Need> needs =
-        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
+        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, notWorked);
 
     std::vector<std::uint32_t> inLog;
     for (QuestSlot const& slot : bot.quests)
@@ -221,7 +225,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.deadly = &context.deadly;
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
-    ask.givenUp = situation.givenUpQuests;
+    ask.givenUp = notWorked;
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
     ask.emptiedNodes = remembered.emptied;
@@ -235,6 +239,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-4 QU39 (QU.33): a sick bot's takes open only safe visits
+    ask.safe = situation.sickSafePlace ? &situation.sickSafePlace : nullptr;
     // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
     // each zone other than its own (QT.39)
     NodeRoute::FarPick farPick;

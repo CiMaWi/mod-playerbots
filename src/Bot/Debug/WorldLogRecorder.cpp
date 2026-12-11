@@ -195,6 +195,10 @@ void WorldLog::NotePosition(Player* bot, std::unique_ptr<BotLog>& log, int32_t r
 
     Recorder& recorder = log->recorder;
     uint32 const nowMs = getMSTime();
+    // Before the recorder's gate: a recorder that is off (RecorderSeconds 0) must not stop the hourly Carry row
+    if (log->carry.Due(nowMs, bot->GetGUID().GetCounter()))
+        WriteCarry(bot, EventLog::CARRY_HOUR);
+
     if (!recorder.PositionDue(nowMs))
         return;
 

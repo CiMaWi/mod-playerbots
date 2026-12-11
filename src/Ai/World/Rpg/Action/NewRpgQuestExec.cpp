@@ -59,6 +59,7 @@
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
 #include "Random.h"
+#include "RpgMemos.h"
 #include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "Timer.h"
@@ -275,7 +276,9 @@ bool NewRpgDoQuestAction::DoIncompleteQuest(NewRpgInfo::DoQuest& data)
     bool const talk = data.work == static_cast<uint8>(Work::Talk);
     // WT35b: a quest item at a use rule's target, or a class spell cast on it
     bool const uses = data.work == static_cast<uint8>(Work::Use) || data.work == static_cast<uint8>(Work::Cast);
-    bool const seeks = objects || talk || uses || data.work == static_cast<uint8>(Work::Kill) ||
+    // Questing-4 QU25: an event's giver beaten down for it
+    bool const beat = data.work == static_cast<uint8>(Work::Beat);
+    bool const seeks = objects || talk || uses || beat || data.work == static_cast<uint8>(Work::Kill) ||
                        data.work == static_cast<uint8>(Work::Loot);
     if (seeks)
     {
@@ -347,6 +350,8 @@ bool NewRpgDoQuestAction::EngageHeld(NewRpgInfo::DoQuest& data)
         if (std::find(chain.foes.begin(), chain.foes.end(), entry) != chain.foes.end())
             return EngageTarget(data);
     }
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return EngageBeat(data);  // questing-4 QU25
     return objects ? EngageObject(data) : (talk ? EngageTalk(data) : (uses ? EngageUse(data) : EngageTarget(data)));
 }
 
@@ -360,6 +365,8 @@ bool NewRpgDoQuestAction::SeekHeld(NewRpgInfo::DoQuest& data, uint32 only)
         return SeekObject(data, QUEST_SCAN_YARDS, only);
     if (talk)
         return SeekTalk(data, QUEST_SCAN_YARDS);
+    if (data.work == static_cast<uint8>(Work::Beat))
+        return SeekBeat(data, QUEST_SCAN_YARDS);  // questing-4 QU25
     if (uses)
     {
         UseChain const chain = ChainOf(data);
@@ -512,6 +519,26 @@ void NoteExploreNeeds(Player* bot, Planner::QuestOrderRun const& run, float yard
             Trace(bot, "explore_need", "order", yards, run.open[spot.need].quest,
                   {{"trigger", static_cast<float>(spot.trigger)}, {"node", static_cast<float>(run.order.node)}});
 }
+
+// questing-4 QU18: the trip's giver rule may have skipped the very ender the order goes to; whether one did
+bool DropOrderEnderSkips(PlayerbotAI* botAI, Planner::QuestOrder const& order)
+{
+    std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    if (!index)
+        return false;
+    auto const isEnder = [&index](ObjectGuid const& giver, uint32 questId)
+    {
+        Planner::QuestRecord const* const record = index->Find(questId);
+        return record && std::any_of(record->enders.begin(), record->enders.end(),
+                                     [&index, &giver](uint32 at)
+                                     {
+                                         return at < index->places.size() &&
+                                                index->places[at].entry == giver.GetEntry() &&
+                                                index->places[at].isObject == giver.IsGameObject();
+                                     });
+    };
+    return Planner::QuestFieldExec::DropEnderSkips(botAI->rpgMemos.skippedQuestGivers, order, isEnder) > 0;
+}
 }  // namespace
 
 bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
@@ -533,9 +560,13 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         if (yards <= Planner::QuestFieldExec::POINT_YARDS)
             ResetWalk(data);
         run.arrivedAt = Planner::QuestFieldExec::Stamp(now);
+        Planner::NoteProgress(botAI);  // questing-4 QU35: an arrival is progress (the stall net)
         Trace(bot, "place_reached", "order", yards, data.questId,
               {{"open", static_cast<float>(run.open.size())}, {"credits", static_cast<float>(run.wayCredits)}});
         NoteExploreNeeds(bot, run, yards);
+        // As SkipApproachedGiver: the value answers anew on its next read, not at its next turn
+        if (DropOrderEnderSkips(botAI, run.order))
+            context->GetValue<ObjectGuid>("new rpg quest giver")->Reset();
     }
     if (Planner::QuestFieldExec::PointNow(run, yards))
     {

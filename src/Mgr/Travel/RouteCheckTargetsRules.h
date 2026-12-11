@@ -14,7 +14,7 @@
 //
 // What a row says about a target (map, position, reach; max_yd: the stand rule's greatest distance, the core's own
 // check for the spawn's kind and size less a margin, or the row's reach for a station or a control):
-// - stand: the region search's end (sx sy sz, its side, stand_yd); fragment 1: no point of the region is reachable
+// - stand: the region search's end (sx sy sz, stand_yd); fragment 1: no point of the region is reachable
 //   from the nearest graph node and its nearest reachable point serves not (off the target's floor or out of the
 //   core's reach): the target is not reachable from the graph. Sight is not asked (pathing PA.40).
 // - steep_only: no point in the band, but a polygon within max_yd (3D) is steep ground, which the bots' filter leaves
@@ -35,7 +35,7 @@ namespace RouteCheckTargetsRules
 constexpr float OTHER_FLOOR_VERTICAL_YARDS = 100.0f;
 // The nearest graph nodes listed per row (PA9 joins a stand point to its five nearest)
 constexpr std::size_t NODES_LISTED = 5;
-constexpr std::size_t COLUMNS = 20;
+constexpr std::size_t COLUMNS = 19;
 
 enum class Result : std::uint8_t
 {
@@ -146,7 +146,6 @@ struct Row
     float sz{0.0f};
     float standYards{0.0f};
     bool fragment{false};
-    std::string side{"-"};    // front, beside, behind (StandRules::Word)
     float maxYards{0.0f};     // the stand rule's greatest distance
     std::vector<Node> nodes;  // nearest first
 };
@@ -161,8 +160,7 @@ inline std::string Num(float value)
 inline std::string ColumnLine()
 {
     return "row\tmap\tx\ty\tz\treach\tkind\tentry\tguid\tresult\tsx\tsy\tsz\tstand_yd\tfragment\tnode\tnode_"
-           "yd\tnodes5\tside"
-           "\tmax_yd";
+           "yd\tnodes5\tmax_yd";
 }
 
 inline std::string FormatRow(Row const& row)
@@ -184,7 +182,7 @@ inline std::string FormatRow(Row const& row)
         for (std::size_t i = 0; i < row.nodes.size() && i < NODES_LISTED; ++i)
             out += (i ? "," : "") + std::to_string(row.nodes[i].id) + ":" + Num(row.nodes[i].yards);
     }
-    out += "\t" + (stand ? row.side : std::string("-")) + "\t" + Num(row.maxYards);
+    out += "\t" + Num(row.maxYards);
     return out;
 }
 

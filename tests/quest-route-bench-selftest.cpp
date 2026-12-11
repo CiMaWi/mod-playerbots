@@ -42,7 +42,8 @@
 // the far places as node:map:zone:zone_rank:trip:stops:worth:minutes:per_min joined by ';' ('-' for none), and the
 // print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
 // nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
-// QuestRecord::zoneOrSort) and how often its route is the best far route
+// QuestRecord::zoneOrSort) and how often its route is the best far route. questing-4 QU38: worths and per-minute
+// figures count quests (a yellow quest 1), not XP
 
 #include <algorithm>
 #include <array>
@@ -724,7 +725,7 @@ std::string PlanColumns(Goals::RoutePlan const& plan)
     for (std::size_t i = 0; i < plan.orders.size(); ++i)
     {
         QuestOrder const& order = plan.orders[i];
-        std::snprintf(number, sizeof(number), "%s%s:%u:%.2f:%.2f:%.2f:", i ? ";" : "", QuestOrderWordName(order.word),
+        std::snprintf(number, sizeof(number), "%s%s:%u:%.2f:%.2f:%.3f:", i ? ";" : "", QuestOrderWordName(order.word),
                       order.node, order.walkMinutes, order.pricedMinutes, order.worthPerMinute);
         out += number;
         for (std::size_t n = 0; n < order.expected.size(); ++n)
@@ -856,24 +857,8 @@ struct Switches
             respawn = name == "respawn-2" ? 2.0f : 0.5f;
         else if (name == "walk-0.75" || name == "walk-1.33")
             walk = name == "walk-1.33" ? 1.33f : 0.75f;
-        else if (name == "colour-alone")
-            rough.colourAlone = true;
-        else if (name == "money-out")
-            rough.moneyCap = 0.0f;
         else if (name == "item-0.5" || name == "item-out")
-            rough.itemCap = name == "item-out" ? 0.0f : 0.5f;
-        else if (name == "shares-10-60-30")
-        {
-            rough.takeShare = 0.1f;
-            rough.creditsShare = 0.6f;
-            rough.handInShare = 0.3f;
-        }
-        else if (name == "shares-thirds")
-        {
-            rough.takeShare = 1.0f / 3.0f;
-            rough.creditsShare = 1.0f / 3.0f;
-            rough.handInShare = 1.0f / 3.0f;
-        }
+            rough.itemCeiling = name == "item-out" ? 0.0f : 0.5f * Take::ITEM_CEILING_QUESTS;
         else
             return false;
         names.push_back(name);
@@ -988,7 +973,6 @@ struct Bench
     std::size_t farNearChecked{0};
     std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
     std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
-
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
     Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
@@ -1228,7 +1212,7 @@ struct Bench
             auto const [fartherMedian, fartherP90] = MedianP90(place.farther);
             std::printf(
                 "far place %zu: %zu states; trip median %.1f p90 %.1f min (x%.2f p90 x%.2f the nearest far "
-                "candidate's); route worth per minute median %.2f p90 %.2f; zone the nearest far zone %zu, "
+                "candidate's); route worth per minute median %.3f p90 %.3f; zone the nearest far zone %zu, "
                 "2nd-3rd %zu, later %zu, none %zu; on another map %zu (Northrend %zu); best far route %zu\n",
                 k + 1, place.trips.size(), tripMedian, tripP90, fartherMedian, fartherP90, rateMedian, rateP90,
                 place.ranks[0], place.ranks[1], place.ranks[2], place.ranks[3], place.otherMap, place.northrend,
