@@ -508,10 +508,11 @@ void MomentTen()
           "minute 10: three needs, a kill and two loots");
     if (needs.size() != 3)
         return;
-    // Worth per credit (WQ17b): the credits' 40 % of the XP over the objective's credits (copper 0)
-    Check(Near(needs[0].worthPerCredit, 840.0 * 0.4 / 20.0) && Near(needs[1].worthPerCredit, 875.0 * 0.4 / 8.0) &&
-              Near(needs[2].worthPerCredit, 400.0 * 0.4 / 3.0),
-          "minute 10: worth per credit 16.8, 43.75, 53.3");
+    // Worth per credit (WQ17b): the credits' 40 % of the quest's worth over the objective's credits; QU38: each quest
+    // counts one, whatever its XP
+    Check(Near(needs[0].worthPerCredit, 0.4 / 20.0) && Near(needs[1].worthPerCredit, 0.4 / 8.0) &&
+              Near(needs[2].worthPerCredit, 0.4 / 3.0),
+          "minute 10: worth per credit 0.02, 0.05, 0.133 quests");
     Check(
         needs[1].sources.size() == 1 && needs[1].sources[0].entry == GORETUSK && Near(needs[1].sources[0].chance, 0.5),
         "minute 10: the liver from Goretusks at 50 %");
@@ -576,9 +577,9 @@ void Colours()
     std::vector<QuestSlot> const ready = {{72, QuestPlan::SLOT_COMPLETE, {}}};
     Check(Needs(index, ready, 0, at20, ALONE).empty(), "colours: a ready red quest waits too");
     Check(Needs(index, log, 0, Pricing{}, ALONE).size() == 4, "colours: no bot level, no colour");
-    Check(std::fabs(QuestWorth(index.quests[1], at20, index) - 0.3f * Take::LevelXp(20)) < 0.01f &&
-              QuestWorth(index.quests[1], Pricing{}, index) == Take::LevelXp(24),
-          "colours: an orange quest's worth is 0.3 of its size at the bot's level; no bot level, the quest's own XP");
+    Check(std::fabs(QuestWorth(index.quests[1], at20, index) - Take::SIDE_COLOUR_SHARE) < 1e-4f &&
+              QuestWorth(index.quests[1], Pricing{}, index) == 1.0f,
+          "colours: an orange quest counts 0.3 quests; no bot level, one quest (QU38)");
 }
 
 // QS5 (d): an opener's worth: a quarter of its yellow follow-up's own, one step deep; a red follow-up and one the
@@ -628,9 +629,9 @@ void ChainWorth()
           "QS5: a follow-up for another class or race, or a group quest, adds nothing to its opener");
 }
 
-// QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour and without the level factor, so it
-// may lift an orange quest above an equal green one. Questing-4 QU11: it counts by its size up to the ceiling,
-// Take::ITEM_CEILING_QUESTS yellow quests of the bot's level, whatever the quest's own worth or colour
+// QS5 (d): an upgrade's copper counts at the copper weight by the quest's colour, in yellow quests of the bot's level
+// (QU38), so it may lift an orange quest above an equal green one. Questing-4 QU11: it counts by its size up to the
+// ceiling, Take::ITEM_CEILING_QUESTS yellow quests, whatever the quest's own worth or colour
 void UpgradeWorth()
 {
     QuestIndex index;
@@ -652,26 +653,27 @@ void UpgradeWorth()
     pricing.upgrades = upgrades;
     Pricing small = plain;
     small.upgrades = smallUpgrades;
-    float const item = static_cast<float>(SMALL) * pricing.weights.copper;
+    float const perQuest = Take::LevelXp(plain.level);
+    float const item = static_cast<float>(SMALL) * pricing.weights.copper / perQuest;
     auto const worth = [&index](std::uint32_t id, Pricing const& with)
     { return QuestWorth(*index.Find(id), with, index); };
     Check(Near(worth(86, pricing), worth(86, plain)) &&
               Near(worth(87, small) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
               Near(worth(88, small) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
           "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
-          "orange quests of two levels (no level factor); a quest without one is unchanged");
-    Check(static_cast<float>(COPPER) * pricing.weights.copper > worth(85, plain) &&
-              Near(worth(85, pricing) - worth(85, plain), static_cast<float>(COPPER) * pricing.weights.copper),
+          "orange quests of two levels; a quest without one is unchanged");
+    float const whole = static_cast<float>(COPPER) * pricing.weights.copper / perQuest;
+    Check(whole > worth(85, plain) && Near(worth(85, pricing) - worth(85, plain), whole),
           "QU11: a yellow quest's upgrade below the ceiling adds its whole copper at the copper weight, more than the "
           "quest's own worth");
-    Check(worth(89, plain) > worth(87, plain) && worth(87, pricing) > worth(89, plain),
-          "QS5: an orange quest is below an equal green one, and its upgrade lifts it above");
+    Check(Near(worth(89, plain), worth(87, plain)) && worth(87, pricing) > worth(89, plain),
+          "QS5: an orange quest counts like an equal green one (QU.18), and its upgrade lifts it above");
     // A very large gain: the orange quests rise by the ceiling, not scaled by their colour, above an equal yellow quest
     // (86, 85 without its upgrade)
     Pricing huge = plain;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const hugeUpgrades = {{87, 10000000}, {88, 10000000}};
     huge.upgrades = hugeUpgrades;
-    float const ceiling = Take::ITEM_CEILING_QUESTS * Take::LevelXp(plain.level) * plain.weights.xp;
+    float const ceiling = Take::ITEM_CEILING_QUESTS;
     Check(Near(worth(87, huge) - worth(87, plain), ceiling) && Near(worth(88, huge) - worth(88, plain), ceiling) &&
               worth(87, huge) > worth(85, plain) && worth(88, huge) > worth(86, plain),
           "QU11: an orange quest's upgrade, however large, adds the ceiling (5 yellow quests of the bot's level) and "
@@ -718,7 +720,7 @@ void Kinds()
               needs[1].sources.size() == 1 && needs[1].sources[0].entry == TALKER &&
               needs[2].kind == NeedKind::HandIn && needs[2].objective == HAND_IN && needs[2].sources.size() == 1 &&
               needs[2].sources[0].entry == ENDER && needs[2].seconds == QuestPlan::TURNIN_SECONDS &&
-              Near(needs[2].worthPerCredit, 300.0 * 0.5),
+              Near(needs[2].worthPerCredit, 0.5),
           "explore and talk listed, the refused quest left out, the ready one a hand-in at its usable ender only, none "
           "where every ender is hostile");
 }
@@ -773,15 +775,15 @@ void Steps()
     std::vector<Need> const handIns = Needs(index, ready, 0, Pricing{}, ALONE);
     std::optional<Need> const take = TakeNeed(index, index.quests[0], 0, Pricing{});
     std::optional<Need> const bareTake = TakeNeed(index, index.quests[1], 0, Pricing{});
-    Check(credits.size() == 2 && credits[0].left == 4 && Near(credits[0].worthPerCredit, 80.0) &&
-              credits[1].left == 1 && Near(credits[1].worthPerCredit, 80.0),
-          "steps: five credits at 400 / 5 = 80");
-    Check(handIns.size() == 2 && Near(handIns[0].worthPerCredit, 500.0) && Near(handIns[1].worthPerCredit, 900.0),
-          "steps: the hand-in 500, without an objective 900");
+    Check(credits.size() == 2 && credits[0].left == 4 && Near(credits[0].worthPerCredit, 0.08) &&
+              credits[1].left == 1 && Near(credits[1].worthPerCredit, 0.08),
+          "steps: five credits at 0.4 / 5 = 0.08 quests");
+    Check(handIns.size() == 2 && Near(handIns[0].worthPerCredit, 0.5) && Near(handIns[1].worthPerCredit, 0.9),
+          "steps: the hand-in 0.5, without an objective 0.9");
     Check(take && take->kind == NeedKind::Take && take->objective == TAKE && take->left == 1 &&
-              Near(take->worthPerCredit, 100.0) && take->sources.size() == 1 && take->sources[0].entry == FIRST_ENDER &&
-              bareTake && Near(bareTake->worthPerCredit, 100.0),
-          "steps: the take 100 at the giver");
+              Near(take->worthPerCredit, 0.1) && take->sources.size() == 1 && take->sources[0].entry == FIRST_ENDER &&
+              bareTake && Near(bareTake->worthPerCredit, 0.1),
+          "steps: the take 0.1 at the giver");
 }
 
 // WQ17b: an explore with a place in the index gives a need that carries it, one without a need without a place; the
@@ -838,7 +840,7 @@ void PlacesAndTakes()
     std::vector<Need> const takes = TakeNeeds(built, facts, MAP_A, candidates, Pricing{});
     Check(candidates == std::vector<std::uint32_t>{110, 111, 112, 115} && takes.size() == 1 && takes[0].quest == 110 &&
               takes[0].kind == NeedKind::Take && takes[0].sources.size() == 1 && takes[0].sources[0].entry == 750 &&
-              Near(takes[0].worthPerCredit, 40.0),
+              Near(takes[0].worthPerCredit, 0.1),
           "takes: of the quests given near the bot the one the rules allow (not too low, in the log or elite)");
 
     // Forty givers in a row, a hundred yards apart, one quest each: only the one within the radius is a candidate

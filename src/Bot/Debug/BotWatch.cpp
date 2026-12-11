@@ -263,9 +263,10 @@ void MirrorItems(Player* watcher, Player* bot, bool force)
 }
 
 // The client's 25 slots get the bot's held quests, of more than 25 those the planner's worth ranks highest (neutral
-// weights), in the bot's own order. The status map and the rewarded quests follow, so the quest givers' marks and
-// menus answer the watcher nearly as they answer the bot. `whole`: every slot, the status map and the rewarded quests
-// are rewritten whatever they hold, and the client's quest givers are asked again
+// weights at the bot's level, so its colour counts), in the bot's own order. The status map and the rewarded quests
+// follow, so the quest givers' marks and menus answer the watcher nearly as they answer the bot. `whole`: every slot,
+// the status map and the rewarded quests are rewritten whatever they hold, and the client's quest givers are asked
+// again
 void MirrorQuests(Player* watcher, Player* bot, bool whole)
 {
     struct Held
@@ -276,6 +277,8 @@ void MirrorQuests(Player* watcher, Player* bot, bool whole)
     };
     std::vector<Held> held;
     std::shared_ptr<Planner::QuestIndex const> const index = Planner::Quests();
+    Planner::QuestFields::Pricing pricing;
+    pricing.level = static_cast<std::uint8_t>(bot->GetLevel());
     for (uint16 slot = 0; slot < bot->GetQuestLogSize(); ++slot)
     {
         uint32 const quest = bot->GetQuestSlotQuestId(slot);
@@ -283,7 +286,7 @@ void MirrorQuests(Player* watcher, Player* bot, bool whole)
             continue;
 
         Planner::QuestRecord const* record = index ? index->Find(quest) : nullptr;
-        held.push_back({slot, quest, record ? Planner::QuestFields::QuestWorth(*record, {}, *index) : 0.0f});
+        held.push_back({slot, quest, record ? Planner::QuestFields::QuestWorth(*record, pricing, *index) : 0.0f});
     }
 
     if (held.size() > MAX_QUEST_LOG_SIZE)

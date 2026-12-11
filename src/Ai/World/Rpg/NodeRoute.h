@@ -142,13 +142,12 @@ enum class ChoiceKind : std::uint8_t
 };
 
 // A quest's share of a choice's worth (its credits there times their worth per credit) and that share split by the
-// quest's worth's terms (Take::WorthParts, scaled to the share): xp, money, followUp and item add up to the share
+// quest's worth's terms (Take::WorthParts, scaled to the share): count, followUp and item add up to the share
 struct QuestPart
 {
     std::uint32_t quest{0};
     float worth{0.0f};
-    float xp{0.0f};     // with the colour's share
-    float money{0.0f};  // with the colour's share
+    float count{0.0f};  // with the colour's share
     float followUp{0.0f};
     float item{0.0f};
     float colourShare{0.0f};
@@ -391,8 +390,7 @@ inline ListedChoice ListedOf(Choice const& choice, std::span<Need const> needs, 
         Take::WorthParts const whole = QuestFields::QuestParts(*record, ask.pricing, index);
         float const sum = whole.Sum();
         float const scale = sum > 0.0f ? part.worth / sum : 0.0f;
-        part.xp = whole.colourShare * whole.xp * scale;
-        part.money = whole.colourShare * whole.money * scale;
+        part.count = whole.colourShare * whole.count * scale;
         part.followUp = whole.followUp * scale;
         part.item = whole.item * scale;
         part.colourShare = whole.colourShare;

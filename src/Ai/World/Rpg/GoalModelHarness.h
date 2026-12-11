@@ -191,8 +191,9 @@ inline Situation Base(std::uint32_t level = 10)
     return situation;
 }
 
-// The bot's quest goal: a near route of one order beside it, worth XP + copper x the band's exchange
-// (RouteWeightsFor; questing-3 QT.9) over its minutes
+// The bot's quest goal: a near route of one order beside it, worth xp + copper x the band's exchange
+// (RouteWeightsFor; questing-3 QT.9) over its minutes: a figure of the harness's own, since a route counts quests
+// (questing-4 QU38) and the goal model ranks it by its kind (QU37)
 inline RoutePlan NearRoute(Snapshot const& bot, Situation const& situation, float xp, float copper, float minutes)
 {
     RoutePlan route = SampleRoute(bot, xp + copper * RouteWeightsFor(Prepare(bot, situation)).copper);
@@ -2373,8 +2374,8 @@ inline void Routes(std::vector<Check>& checks)
         trip.camp = CLASS_CAMP;
         trip.place = {EASTERN, bot.position.x + 400.0f, bot.position.y, bot.position.z};
         trip.travelMinutes = 4.0f;
-        trip.xp = 300.0f;
-        trip.bonus = 3000.0f;
+        trip.count = 1.0f;
+        trip.bonus = ClassQuests::CLASS_BONUS_QUESTS;
         auto const lone = [](Option const& one)
         { return one.targetType == TargetType::Camp && one.target == CLASS_CAMP; };
 
@@ -2385,7 +2386,7 @@ inline void Routes(std::vector<Check>& checks)
         // the quest leaves the trip, which wins
         Situation routed = Base();
         routed.routeMoves = true;
-        routed.classBonus = {{CLASS_QUEST, 3000.0f}};
+        routed.classBonus = {{CLASS_QUEST, ClassQuests::CLASS_BONUS_QUESTS}};
         routed.classTrips = {trip};
         routed.spots = {Spot(11, 75.0f, 10.0f)};
         RoutePlan taking = SampleRoute(bot, 120.0f);
@@ -2531,8 +2532,8 @@ inline void Routes(std::vector<Check>& checks)
 
     // QT26's exit: a bot short of its reserve keeps the route of a quest that pays money above a grind spot that earns
     // money (QU37: the quest goal before an interest; QT26 ranked the spot first), priced at the old copper weight (its
-    // need factor: before) and at the new one (the exchange: after). Short means a factor at or above the exchange,
-    // so the new weight does not raise the route's worth for it
+    // need factor: before) and at the new one (the exchange: after). Questing-4 QU38: a quest's money counts nothing,
+    // so both prices give one worth
     QuestRecord paying;
     paying.id = 1;
     paying.level = 10;
@@ -2540,7 +2541,7 @@ inline void Routes(std::vector<Check>& checks)
     paying.copperReward = 500;
     auto const worthAt = [&](float copper)
     {
-        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 1.0f, copper, 0,
+        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, copper, 0,
                            [](std::uint32_t) { return 0.0f; });
     };
     float const before = worthAt(poorModel.need.factor);
@@ -2564,9 +2565,9 @@ inline void Routes(std::vector<Check>& checks)
     };
     Add(checks,
         "route: a bot short of its reserve keeps a money quest's route above a money spot, at the need factor's price "
-        "(before) and at the exchange's (after), and the route's worth does not rise for it",
+        "(before) and at the exchange's (after), and the quest's money moves its worth at neither (QU38)",
         poorModel.need.shortOfReserve && routeAboveSpot(beforeRanked) && routeAboveSpot(afterRanked) &&
-            after <= before && after > 0.0f,
+            after == before && after > 0.0f,
         "worth before " + std::to_string(before) + ", after " + std::to_string(after) +
             "; before: " + Summary(beforeRanked) + "; after: " + Summary(afterRanked));
 }

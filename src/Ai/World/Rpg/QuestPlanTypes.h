@@ -53,8 +53,7 @@ constexpr std::uint16_t REPEAT_FLAGS = Take::REPEAT_FLAGS;
 // Weights from the bot's traits (WT14 fills them); the defaults are neutral
 struct RouteWeights
 {
-    float xp{1.0f};            // per XP point
-    float copper{0.5f};        // XP worth of a copper: the band's fixed exchange, not the bot's need (QT.9)
+    float copper{0.5f};        // XP worth of a copper: the band's fixed exchange (QT.9), in quests by Take::PartsOf
     float thoroughness{1.0f};  // above 1 a bot takes and finishes more quests per route
     float caution{1.0f};       // above 1 a bot avoids risky quests sooner
 };
@@ -132,7 +131,7 @@ struct RouteContext
     QuestStatsView const* stats{nullptr};
     CrowdingSnapshot const* crowding{nullptr};
     RouteWeights weights;
-    std::vector<std::pair<std::uint32_t, float>> unlockBonus;  // (quest, bonus XP), sorted: class quests (WU20a)
+    std::vector<std::pair<std::uint32_t, float>> unlockBonus;  // (quest, bonus in quests), sorted: class quests (WU20a)
     TravelCost travel;  // moving on; empty = straight yards at the run speed (same map only)
     DeadlyAt deadly;    // the ground of the fields offered (QS16b); empty = nothing is deadly
 };

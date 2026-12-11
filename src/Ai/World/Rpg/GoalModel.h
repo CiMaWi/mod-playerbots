@@ -339,7 +339,6 @@ struct Model
 inline RouteWeights RouteWeightsFor(Model const& model)
 {
     RouteWeights weights;
-    weights.xp = 1.0f;
     weights.copper = model.need.exchange;
     weights.thoroughness = Factor(model.weights.thoroughness, THOROUGH_ROUTE_SPAN);
     weights.caution = model.cautionWeight;
@@ -470,9 +469,8 @@ struct ClassTrip
     std::uint32_t camp{NO_CAMP};  // the giver's camp: the goal's target
     Place place;                  // the giver
     float travelMinutes{0.0f};
-    float xp{0.0f};
-    float copper{0.0f};
-    float bonus{0.0f};  // XP
+    float count{0.0f};  // its colour's count in quests (Take::PartsOf; questing-4 QU38)
+    float bonus{0.0f};  // in quests (ClassQuests::CLASS_BONUS_QUESTS)
 };
 
 struct RoutePlan;
@@ -586,12 +584,11 @@ struct Situation
     std::uint32_t bagBudgetPercent{BAG_BUDGET_PERCENT};
     // Class quests (upkeep WU20a, §3.11): the governed rule's inputs, from the map thread and the job
     bool governed{false};                                     // the bot keeps its possessions (GoalInterface.h)
-    std::uint32_t levelXp{0};                                 // XP from the bot's level to the next
     std::vector<std::uint32_t> knownClassQuestSpells;         // sorted: the table's spells the bot knows
     std::vector<std::uint32_t> givenUpQuests;                 // sorted: QuestLog::Record::givenUp (WU21a, WQ34)
     std::vector<std::uint32_t> setAsideQuests;                // sorted: the route's alone (QuestAside::Returns, QU36)
     std::vector<std::uint32_t> trainerTaught;                 // sorted: the table's spells the class trainer teaches
-    std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus XP), sorted
+    std::vector<std::pair<std::uint32_t, float>> classBonus;  // PlanGoals fills: (quest, bonus in quests), sorted
     std::vector<ClassTrip> classTrips;                        // PlanGoals fills: one per bonus quest not in the log
     std::vector<ClassQuests::Due> classFailed;  // PlanGoals fills: the failed doable quests to complete (WU21a)
     // The way back from a far bind by the travel cost (PlanGoals asks it): negative = no route; unset without a cost
@@ -1171,8 +1168,8 @@ private:
     // A class quest a governed bot lacks (upkeep WU20a, §3.11): its tier is above the quest goal's (questing-4 QU37,
     // QT.36), so its figure counts among class quests only. The kept near route carries the class quests it takes
     // (questing-3 QT5a part D: an order expects the quest's take), its figure raised by their unlock bonus over its
-    // minutes; a quest it does not take is a lone trip to the giver's camp, worth its reward and bonus over the trip.
-    // Sick bots drop both (Add)
+    // minutes; a quest it does not take is a lone trip to the giver's camp, worth its colour's count and bonus (in
+    // quests, questing-4 QU38) over the trip. Sick bots drop both (Add)
     void AddClassQuests()
     {
         if (_situation.classBonus.empty())
@@ -1216,8 +1213,7 @@ private:
             option.targetType = TargetType::Camp;
             option.place = trip.place;
             option.minutes = std::max(trip.travelMinutes, MIN_OPTION_MINUTES);
-            option.xp = trip.xp + trip.bonus;
-            option.copper = trip.copper;
+            option.xp = trip.count + trip.bonus;  // quests: the class tier ranks a trip by rule (QU37)
             option.reason = ClassQuests::REASON_WORD;
             MarkOtherMap(option);
             std::size_t const before = _options.size();
@@ -1457,12 +1453,13 @@ private:
     }
 
     // The best activity's rate: what a minute spent on a stop costs (questing-3 QT6b: with the circuit and the
-    // delivery option gone no option holds a one-off reward, so each option's rate is one the bot keeps up)
+    // delivery option gone no option holds a one-off reward, so each option's rate is one the bot keeps up). Only
+    // figures in XP: a quest option counts quests (questing-4 QU38), so it is left out
     float ReferenceRate() const
     {
         float best = 0.0f;
         for (Option const& option : _options)
-            if (!IsInterlude(option.kind))
+            if (!IsInterlude(option.kind) && option.kind != GoalKind::Quest)
                 best = std::max(best, option.valuePerMinute);
         return best > 0.0f ? best : BandRate();
     }
@@ -1933,7 +1930,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
     QuestRecord const* record = context.quests ? context.quests->Find(quest) : nullptr;
     if (!record)
         return ClassQuests::Route::No;
-    float const reward = Take::RewardShare(*record, bot.level);  // as the plan counts them (questing-2 QS.6)
+    float const count = record->xpBase ? Take::ColourShare(Take::ColourOf(*record, bot.level)) : 0.0f;  // QU38
     bool unknown = false;
     for (std::uint32_t const index : record->givers)
     {
@@ -1962,13 +1959,7 @@ inline ClassQuests::Route ClassQuestRoute(Snapshot const& bot, RouteContext cons
             continue;
         }
         if (!best || minutes < best->travelMinutes)
-            best = ClassTrip{quest,
-                             giver.camp,
-                             place,
-                             minutes,
-                             static_cast<float>(record->xpBase) * reward,
-                             static_cast<float>(std::max(record->copperReward, 0)) * reward,
-                             0.0f};
+            best = ClassTrip{quest, giver.camp, place, minutes, count, 0.0f};
     }
     if (best)
         return ClassQuests::Route::Yes;
@@ -1990,7 +1981,6 @@ inline void FillClassQuests(Snapshot const& bot, RouteContext& context, Model co
     facts.race = bot.race;
     facts.level = bot.level;
     facts.governed = true;
-    facts.levelXp = situation.levelXp;
     facts.rewarded = bot.rewardedQuests;
     if (!std::is_sorted(facts.rewarded.begin(), facts.rewarded.end()))
         std::sort(facts.rewarded.begin(), facts.rewarded.end());

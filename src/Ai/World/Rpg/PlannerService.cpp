@@ -1700,13 +1700,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     if (!situation.offers.empty())
         situation.specRoles = SpecRoles(bot);
     if (situation.governed)
-    {
-        // At the level cap the next level's XP is 0: the last level's is the bonus's basis (DECISIONS WU.30)
-        uint32 const level = bot->GetLevel();
-        situation.levelXp = ClassQuests::LevelXpBasis(bot->GetUInt32Value(PLAYER_NEXT_LEVEL_XP),
-                                                      level > 1 ? sObjectMgr->GetXPForLevel(level - 1) : 0);
         situation.knownClassQuestSpells = ClassQuestCompletion::KnownSpells(bot);
-    }
     // WQ34: as the log's accept reads it (a failed hand-in too): a held given-up quest gives no need
     situation.givenUpQuests = QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
     if (std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr)
@@ -3141,7 +3135,7 @@ bool HandleGoalCommand(ChatHandler* handler, char const* args)
     auto const seconds = [now](uint32 ms) { return static_cast<float>(getMSTimeDiff(ms, now)) / IN_MILLISECONDS; };
     GoalApply::Active const& goal = view.goal;
     if (goal.Is())
-        handler->PSendSysMessage("GOAL {}: goal {} from {} ({}), {:.1f} min in, {:.1f}/min over {:.1f} min",
+        handler->PSendSysMessage("GOAL {}: goal {} from {} ({}), {:.1f} min in, {:.3f}/min over {:.1f} min",
                                  player->GetName(), ChoiceOf(goal), GoalApply::SourceWord(goal.source), goal.reason,
                                  seconds(goal.startedMs) / MINUTE, goal.valuePerMinute, goal.minutes);
     else
@@ -3155,7 +3149,7 @@ bool HandleGoalCommand(ChatHandler* handler, char const* args)
     if (view.plan && !view.plan->ranked.shortText.empty())
         handler->PSendSysMessage("  {}", view.plan->ranked.shortText);
     for (OptionLine const& option : view.options)
-        handler->PSendSysMessage("  {} {:.1f}/min over {:.1f} min: {}", option.choice, option.valuePerMinute,
+        handler->PSendSysMessage("  {} {:.3f}/min over {:.1f} min: {}", option.choice, option.valuePerMinute,
                                  option.minutes, option.reason);
     if (view.lastFallbackMs)
         handler->PSendSysMessage("  last fallback {} {:.0f} s ago", GoalApply::FallbackWord(view.lastFallback),

@@ -56,7 +56,6 @@ BotFacts Bot(std::uint32_t cls, std::uint32_t race, std::uint32_t level, std::ve
     bot.race = race;
     bot.level = level;
     bot.governed = true;
-    bot.levelXp = 8000;
     std::sort(rewarded.begin(), rewarded.end());
     bot.rewarded = std::move(rewarded);
     return bot;
@@ -621,8 +620,8 @@ void Scenarios()
 {
     BotFacts const warrior = Bot(WARRIOR, ORC, 10, {1505});
     Judgement const path = JudgeId(1498, warrior);
-    std::printf("info: warrior 10 (orc, 1505 rewarded) 1498: %s, bonus %.0f XP\n", Show(path).c_str(),
-                BonusXp(warrior));
+    std::printf("info: warrior 10 (orc, 1505 rewarded) 1498: %s, bonus %.0f quests\n", Show(path).c_str(),
+                CLASS_BONUS_QUESTS);
     Check(path.verdict == Verdict::Bonus && path.step->quest() == 1498, "a warrior at 10 with 1498 takeable: bonus");
 
     BotFacts const fresh = Bot(WARRIOR, ORC, 10);
@@ -658,12 +657,11 @@ void Scenarios()
     Check(JudgeId(1498, ungoverned).verdict == Verdict::NotGoverned &&
               Bonuses(R(), ungoverned, noTrainer, anyRoute).empty(),
           "an ungoverned bot gets no bonus");
-    BotFacts topLevel = warrior;
-    topLevel.levelXp = 0;
-    Check(Bonuses(R(), topLevel, noTrainer, anyRoute).empty(), "without level XP no bonus entry");
-    topLevel.levelXp = LevelXpBasis(0, 7900);
-    Check(LevelXpBasis(4000, 7900) == 4000 && !Bonuses(R(), topLevel, noTrainer, anyRoute).empty(),
-          "at the top level the last level's XP is the bonus basis (WU.30): the doable quests keep their bonus");
+    auto const counted = Bonuses(R(), warrior, noTrainer, anyRoute);
+    Check(
+        !counted.empty() && std::all_of(counted.begin(), counted.end(), [](std::pair<std::uint32_t, float> const& entry)
+                                        { return entry.second == CLASS_BONUS_QUESTS; }),
+        "every bonus entry counts CLASS_BONUS_QUESTS quests, whatever the bot's level (questing-4 QU38)");
 
     auto const bonuses = Bonuses(R(), warrior, noTrainer, anyRoute);
     std::printf("info: the orc warrior's bonuses:%s\n", BonusList(bonuses).c_str());
@@ -732,8 +730,8 @@ void Add(std::vector<std::uint32_t>& sorted, std::uint32_t id)
 
 struct Tally
 {
-    int bots{0}, spells{0}, due{0}, bonus{0}, unknown{0}, waits{0}, top{0}, moves{0}, maxMoves{0}, walked{0};
-    std::string first, firstWaits, firstTop;
+    int bots{0}, spells{0}, due{0}, bonus{0}, unknown{0}, waits{0}, moves{0}, maxMoves{0}, walked{0};
+    std::string first, firstWaits;
 };
 
 // One bot's state: exactly one of due, bonus, or (neither) unknown or waiting on a predecessor ordinary questing does
@@ -749,7 +747,7 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
     for (std::uint32_t const spell : covered)
     {
         bool const due = DueHas(levelUp, spell);
-        bool offered = false, unknown = false, waits = false, top = false, twice = false;
+        bool offered = false, unknown = false, waits = false, twice = false;
         for (Row const& row : rows)
         {
             if (!IsClassQuest(row) || row.own->learns != spell || !Fits(row, bot))
@@ -759,7 +757,6 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
             waits = waits || judgement.verdict == Verdict::StepWaits;
             if (judgement.verdict != Verdict::Bonus)
                 continue;
-            top = top || BonusXp(bot) <= 0.0f;
             bool const listed = BonusHas(bonus, judgement.step->quest());
             offered = offered || listed;
             bool shared = false;  // the step is another spell's chain step too (the hunter's 6062)
@@ -778,17 +775,14 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
             tally.bonus += !due && offered ? 1 : 0;
             tally.unknown += !due && !offered && unknown ? 1 : 0;
             tally.waits += !due && !offered && !unknown && waits ? 1 : 0;
-            tally.top += !due && !offered && !unknown && !waits && top ? 1 : 0;
         }
         if (twice)
             return "spell " + std::to_string(spell) + " is due and gets the bonus";
-        if (!due && !offered && !unknown && !waits && !top)
+        if (!due && !offered && !unknown && !waits)
             return "spell " + std::to_string(spell) + " stalls: not due, no bonus, no unknown way, no wait";
         if (!due && !offered && !unknown && waits && tally.firstWaits.empty())
             tally.firstWaits = "spell " + std::to_string(spell) + " (class " + std::to_string(bot.cls) + ", race " +
                                std::to_string(bot.race) + ", level " + std::to_string(bot.level) + ")";
-        if (!due && !offered && !unknown && !waits && top && tally.firstTop.empty())
-            tally.firstTop = "spell " + std::to_string(spell) + " (class " + std::to_string(bot.cls) + ")";
     }
     // The feed can offer every bonus step: fits, not refused for the side, unlocked, at the bot's level, a route
     for (auto const& [quest, xp] : bonus)
@@ -839,8 +833,6 @@ BotFacts Fresh(BotFacts const& bot)
     return fresh;
 }
 
-std::uint32_t LevelXp(std::uint32_t level) { return LevelXpBasis(level < 80 ? 400 + 100 * level : 0, 400 + 100 * 79); }
-
 // Follows the rule's own moves until every covered spell is known at the top level: do the offered step (or give it up;
 // twice is failed), resolve an unknown way, let ordinary questing do a waited-on predecessor, level up (the due
 // function at each level-up, the check's after each move). A stall or a run past the bound is a counterexample
@@ -864,7 +856,6 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
             if (bot.level >= 80)
                 break;
             ++bot.level;
-            bot.levelXp = LevelXp(bot.level);
             Grant(rows, bot, dueFn(rows, bot, When::LevelUp, teaches, route));
             continue;
         }
@@ -874,7 +865,7 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
             if (IsClassQuest(row) && row.own->learns == spell && Fits(row, bot))
             {
                 Judgement const judgement = Judge(rows, row, bot, teaches, route);
-                if (judgement.verdict == Verdict::Bonus && BonusXp(bot) > 0.0f)
+                if (judgement.verdict == Verdict::Bonus)
                     act = judgement;
                 else if ((judgement.verdict == Verdict::Unknown || judgement.verdict == Verdict::StepWaits) &&
                          act.verdict != Verdict::Bonus)
@@ -902,7 +893,6 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
         else if (DueHas(dueFn(rows, bot, When::LevelUp, teaches, route), spell) && bot.level < 80)
         {
             ++bot.level;  // an automatic quest whose chain came within the bot's level: the next level-up grants it
-            bot.levelXp = LevelXp(bot.level);
             Grant(rows, bot, dueFn(rows, bot, When::LevelUp, teaches, route));
         }
         else if (bot.level >= 80)
@@ -977,7 +967,6 @@ void Invariant(char const* name, Rows const& rows, std::uint32_t seed, DueFn due
         bot.race = races[rng() % 10];
         bot.level = 1 + rng() % 80;
         bot.governed = rng() % 4 != 0;
-        bot.levelXp = LevelXp(bot.level);
         // A random prefix of random chains (walked with nothing rewarded), random class quests, spells, give-ups
         for (Row const& row : rows)
             if (IsClassQuest(row) && Fits(row, bot) && rng() % 3 == 0)
@@ -1027,15 +1016,13 @@ void Invariant(char const* name, Rows const& rows, std::uint32_t seed, DueFn due
     }
     std::printf(
         "info: invariant %s seed %u (%s): %d bots, %d covered spells: %d due, %d bonus, %d unknown, %d wait on a "
-        "predecessor ordinary questing does%s, %d at the top level without a bonus%s; moves to done %d on %d "
-        "bots, at most %d\n",
+        "predecessor ordinary questing does%s; moves to done %d on %d bots, at most %d\n",
         name, seed, expectHolds ? "the rules" : "without a due function", tally.bots, tally.spells, tally.due,
         tally.bonus, tally.unknown, tally.waits,
-        tally.firstWaits.empty() ? "" : (" (first " + tally.firstWaits + ")").c_str(), tally.top,
-        tally.firstTop.empty() ? "" : (" (first " + tally.firstTop + ")").c_str(), tally.moves, tally.walked,
+        tally.firstWaits.empty() ? "" : (" (first " + tally.firstWaits + ")").c_str(), tally.moves, tally.walked,
         tally.maxMoves);
     if (expectHolds)
-        Check(tally.first.empty() && tally.bonus > 0 && tally.due > 0 && tally.unknown > 0 && tally.top == 0 &&
+        Check(tally.first.empty() && tally.bonus > 0 && tally.due > 0 && tally.unknown > 0 &&
                   (tally.waits > 0 || std::string(name) != "fixture"),
               std::string("WU39 invariant on ") + name + ": no stall, never due and bonus, bounded moves" +
                   (tally.first.empty() ? std::string() : ": first counterexample " + tally.first));
@@ -1108,7 +1095,6 @@ G::Situation GovernedAt()
 {
     G::Situation situation = GH::Base();
     situation.governed = true;
-    situation.levelXp = 7600;
     return situation;
 }
 
@@ -1384,7 +1370,6 @@ void Decisions(std::uint32_t seed)
         bot.sickMs = rng() % 8 == 0 ? 60000 : 0;
         G::Situation situation = GH::Base();
         situation.governed = rng() % 5 != 0;
-        situation.levelXp = 7000 + rng() % 3000;
         if (rng() % 6 == 0)
             situation.knownClassQuestSpells = {71};
         if (rng() % 10 == 0)

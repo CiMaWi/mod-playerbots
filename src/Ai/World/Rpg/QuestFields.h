@@ -118,10 +118,7 @@ struct RoughFigures
     float takeShare{TAKE_SHARE};
     float creditsShare{CREDITS_SHARE};
     float handInShare{HAND_IN_SHARE};
-    float moneyCap{Take::MONEY_CAP_SHARE};
     float itemCeiling{Take::ITEM_CEILING_QUESTS};
-    bool colourAlone{false};  // Take::PartsOf's colourAlone
-    float rate{1.0f};         // questing-4 QU15: times the going rate (QuestValue::RateOf)
 };
 
 // The factor RoughFigures puts on a need's seconds per credit: an object's on objects and chests, a kill's on the
@@ -147,7 +144,7 @@ inline float SecondsFactor(RoughFigures const& rough, NeedKind kind)
 struct Pricing
 {
     RouteWeights weights{};
-    std::span<std::pair<std::uint32_t, float> const> unlockBonus{};  // (quest, bonus XP), sorted
+    std::span<std::pair<std::uint32_t, float> const> unlockBonus{};  // (quest, bonus in quests), sorted
     float questItemShare{0.0f};  // questing WQ44: share of the general bag slots holding a quest item, 0 to 1
     std::uint8_t level{0};       // questing-2 QS.6: the bot's level, for the quests' colour; 0: no colour is asked
     std::uint8_t race{0};        // QS5: the bot's race and class, for the follow-ups it may work; 0: not asked
@@ -171,9 +168,8 @@ inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
     return it != pricing.unlockBonus.end() && it->first == quest ? it->second : 0.0f;
 }
 
-// The quest's worth as the plan prices it (Take::Worth): its XP and money as the plan counts them for the bot
-// (Take::RewardShare: the quest's size at the bot's level, by its colour; questing-2 QS.6), the class quest's bonus
-// by its colour, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5). Questing-3
+// The quest's worth as the plan prices it (Take::Worth), in quests (questing-4 QU38): its colour's count with the class
+// quest's bonus, a share of the follow-up its reward opens in `index` and its reward item's upgrade (QS5). Questing-3
 // QT45: each part times the bot's taste for the zone of its giver (TasteOf), so the sum and every reading of the parts
 // carry it
 inline std::uint32_t GiverZone(QuestRecord const& quest, QuestIndex const& index);
@@ -182,15 +178,14 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
+        &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.copper,
         Take::UpgradeOf(pricing.upgrades, quest.id),
-        [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
-        pricing.rough.itemCeiling, pricing.rough.colourAlone, Take::UpgradeOf(pricing.chainUpgrades, quest.id));
+        [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
+        Take::UpgradeOf(pricing.chainUpgrades, quest.id));
     float const taste = TasteOf(quest, pricing, index);
     if (taste != 1.0f)
     {
-        parts.xp *= taste;
-        parts.money *= taste;
+        parts.count *= taste;
         parts.followUp *= taste;
         parts.item *= taste;
     }
