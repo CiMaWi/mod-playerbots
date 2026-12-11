@@ -261,10 +261,28 @@ std::vector<DumpRow> LoadDump(std::string const& path)
     return out;
 }
 
-// A QuestIndex from the dump (its limits, prev lists and refusals), joined: lab7's rows
-Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump)
+// A QuestIndex from the dump (its limits, prev lists and refusals), joined: lab7's rows. questing-4 QU5: with the
+// first steps' givers and their zones (tests/class-quest-giver-zones.tsv), narrowed to the versions' homes as the load
+// narrows them
+Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump, char const* zonesPath = nullptr)
 {
     Planner::QuestGather gather;
+    if (zonesPath)
+    {
+        std::ifstream file(zonesPath);
+        for (std::string line; std::getline(file, line);)
+        {
+            if (line.empty() || line[0] == '#')
+                continue;
+            std::istringstream in(line);
+            Planner::QuestPlace place;
+            std::uint32_t quest = 0;
+            in >> quest >> place.mapId >> place.x >> place.y >> place.zoneId;
+            place.entry = 100000 + static_cast<std::uint32_t>(gather.places.size());  // one giver per spawn
+            gather.relations.push_back({quest, place.entry, false, false});
+            gather.places.push_back(place);
+        }
+    }
     for (DumpRow const& row : dump)
         if (row.inIndex)
         {
@@ -282,8 +300,13 @@ Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump)
         for (DumpRow const& row : dump)
             if (row.quest == record.id)
                 record.refused = {static_cast<std::uint8_t>(row.refused[0]), static_cast<std::uint8_t>(row.refused[1])};
+#ifndef QU5_BEFORE  // built with /DQU5_BEFORE: the cases of Homes() on the index as it loaded before QU5
+    if (zonesPath)
+        Planner::ClassQuests::NarrowToHomes(index);
+#endif
     Planner::ClassQuests::JoinInto(index);
-    index.classRows = Restored(std::move(index.classRows));
+    if (!zonesPath)
+        index.classRows = Restored(std::move(index.classRows));
     return index;
 }
 
@@ -1500,12 +1523,187 @@ void Tools()
           "tool: an item the spell names counts, and a held one is not given");
 }
 
+namespace
+{
+// questing-4 QU5: lab7's rows as the database gives them (D() restores the matrix's causes; these keep them) and
+// narrowed to the versions' homes
+Planner::QuestIndex const& Unnarrowed()
+{
+    static Planner::QuestIndex const index =
+        DumpIndex(LoadDump("tests/class-quest-index-dump.tsv"), "");  // no zones: no home
+    return index;
+}
+
+Planner::QuestIndex const& Homed()
+{
+    static Planner::QuestIndex const index =
+        DumpIndex(LoadDump("tests/class-quest-index-dump.tsv"), "tests/class-quest-giver-zones.tsv");
+    return index;
+}
+
+bool FitsH(std::uint32_t quest, std::uint32_t cls, std::uint32_t race)
+{
+    Row const* row = Find(Homed().classRows, quest);
+    return row && Fits(*row, Bot(cls, race, 80));
+}
+
+std::string ZoneName(std::uint32_t zone)
+{
+    static std::map<std::uint32_t, char const*> const names = {
+        {12, "Elwynn Forest"}, {1519, "Stormwind"},     {1, "Dun Morogh"},    {1537, "Ironforge"}, {141, "Teldrassil"},
+        {1657, "Darnassus"},   {3524, "Azuremyst"},     {3557, "the Exodar"}, {14, "Durotar"},     {1637, "Orgrimmar"},
+        {215, "Mulgore"},      {1638, "Thunder Bluff"}, {85, "Tirisfal"},     {1497, "Undercity"}, {3430, "Eversong"},
+        {3487, "Silvermoon"},  {17, "the Barrens"},     {4, "Blasted Lands"}, {361, "Felwood"},    {16, "Azshara"},
+        {4298, "Ebon Hold"}};
+    auto const it = names.find(zone);
+    return it != names.end() ? it->second : "zone " + std::to_string(zone);
+}
+
+// The zones of a class quest's first steps' givers
+std::string StartZones(std::uint32_t quest)
+{
+    Planner::QuestIndex const& index = Homed();
+    Rows const& rows = index.classRows;
+    Row const* row = Find(rows, quest);
+    std::set<std::string> zones;
+    if (row)
+    {
+        std::vector<std::uint32_t> const chain = ChainQuests(rows, *row);
+        for (std::uint32_t const step : chain)
+        {
+            Planner::QuestRecord const* record = index.Find(step);
+            Row const* stepRow = Find(rows, step);
+            bool const first =
+                stepRow && std::none_of(stepRow->prev.begin(), stepRow->prev.end(), [&chain](std::uint32_t prev)
+                                        { return std::find(chain.begin(), chain.end(), prev) != chain.end(); });
+            for (std::uint32_t const giver : first&& record ? record->givers : std::vector<std::uint32_t>{})
+                zones.insert(ZoneName(index.places[giver].zoneId));
+        }
+    }
+    std::string out;
+    for (std::string const& zone : zones)
+        out += (out.empty() ? "" : "/") + zone;
+    return out.empty() ? "no giver" : out;
+}
+
+void Homes()
+{
+    constexpr std::uint32_t GNOME = 7, TROLL = 8, BLOOD_ELF = 10, DRAENEI = 11;
+    Check(FitsH(1665, WARRIOR, HUMAN) && FitsH(1638, WARRIOR, HUMAN) && !FitsH(9582, WARRIOR, HUMAN) &&
+              !FitsH(10350, WARRIOR, HUMAN) && !FitsH(1683, WARRIOR, HUMAN) && !FitsH(1678, WARRIOR, HUMAN),
+          "QU5: a human warrior keeps Stormwind's Defensive Stance chain (1638 > 1665), never 9582 or another home's");
+    Check(FitsH(9582, WARRIOR, DRAENEI) && FitsH(10350, WARRIOR, DRAENEI) && !FitsH(1665, WARRIOR, DRAENEI) &&
+              !FitsH(1638, WARRIOR, DRAENEI) && !FitsH(1683, WARRIOR, DRAENEI),
+          "QU5: a draenei warrior keeps Azuremyst's (9582, 10350), not Stormwind's or Teldrassil's");
+    Check(!FitsH(1498, WARRIOR, UNDEAD) && !FitsH(1505, WARRIOR, UNDEAD) && FitsH(1819, WARRIOR, UNDEAD) &&
+              FitsH(1498, WARRIOR, TAUREN) && FitsH(1498, WARRIOR, ORC) && FitsH(1498, WARRIOR, TROLL) &&
+              !FitsH(1819, WARRIOR, ORC),
+          "QU5: 1498 (its start 1505 in Durotar, Mulgore, Orgrimmar) loses the undead, who keep Tirisfal's 1819");
+    Check(FitsH(1795, WARLOCK, ORC) && FitsH(1805, WARLOCK, ORC) && FitsH(1801, WARLOCK, ORC) &&
+              FitsH(1795, WARLOCK, HUMAN) && FitsH(1804, WARLOCK, GNOME) && FitsH(1719, WARRIOR, TAUREN) &&
+              FitsH(1719, WARRIOR, DRAENEI),
+          "QU5: a single version keeps every race it had (1795, its Alliance start at Stormwind and Ironforge; 1719)");
+    Check(FitsH(1474, WARLOCK, BLOOD_ELF) && FitsH(1472, WARLOCK, BLOOD_ELF) && !FitsH(1513, WARLOCK, BLOOD_ELF) &&
+              !FitsH(1507, WARLOCK, BLOOD_ELF) && FitsH(1513, WARLOCK, ORC) && !FitsH(1474, WARLOCK, ORC) &&
+              FitsH(1474, WARLOCK, UNDEAD) && !FitsH(1513, WARLOCK, UNDEAD),
+          "QU5: a race without a version at its home takes the nearest: a blood elf warlock Undercity's 1474, an orb "
+          "away, not Orgrimmar's 1513");
+    int narrowed = 0;
+    bool none0 = true;
+    for (Planner::QuestRecord const& record : Homed().quests)
+    {
+        Planner::QuestRecord const* before = Unnarrowed().Find(record.id);
+        if (before && before->raceMask != record.raceMask)
+        {
+            ++narrowed;
+            none0 = none0 && record.raceMask != 0;
+        }
+    }
+    Check(narrowed > 0 && none0,
+          "QU5: no narrowed record ends with mask 0 (any race): " + std::to_string(narrowed) + " records narrowed");
+    // The take set (FillTakeable) and the accept (OfferOf) read one test of the record: the narrowed mask, not the
+    // database's, which still lets a dwarf take Stormwind's 1638 or a human Azuremyst's 9582
+    auto const takes = [](std::uint32_t quest, std::uint32_t race)
+    {
+        Planner::QuestRecord const* record = Homed().Find(quest);
+        return record && record->AllowsRaces(1u << (race - 1));
+    };
+    Planner::QuestRecord const* dbMask = Unnarrowed().Find(1638);
+    Check(dbMask && dbMask->AllowsRaces(1u << (DWARF - 1)) && !takes(1638, DWARF) && takes(1638, HUMAN) &&
+              !takes(9582, HUMAN) && !takes(9582, DWARF) && takes(9582, DRAENEI) && !takes(1498, UNDEAD) &&
+              takes(1498, TROLL) && !takes(1513, BLOOD_ELF) && takes(1474, BLOOD_ELF) && takes(1795, HUMAN) &&
+              takes(1795, ORC),
+          "QU5: the take test reads the narrowed mask (1638 not for a dwarf, 9582 only for a draenei, 1498 not for "
+          "the undead); a single version stays open (1795)");
+
+    // Every race and class the game has: per spell, the class quests a bot may take before and after, the doable ones
+    // (the table's own causes: a matrix-failed one is automatic) and where the version's chain starts
+    static char const* const RACE_NAMES[] = {"",       "human", "orc",   "dwarf", "night elf", "undead",
+                                             "tauren", "gnome", "troll", "",      "blood elf", "draenei"};
+    static char const* const CLASS_NAMES[] = {"",       "warrior",      "paladin", "hunter", "rogue",
+                                              "priest", "death knight", "shaman",  "mage",   "warlock",
+                                              "",       "druid"};
+    static std::map<std::uint32_t, std::vector<std::uint32_t>> const classes = {
+        {1, {1, 2, 4, 5, 6, 8, 9}},  {2, {1, 3, 4, 6, 7, 9}},    {3, {1, 2, 3, 4, 5, 6}}, {4, {1, 3, 4, 5, 6, 11}},
+        {5, {1, 4, 5, 6, 8, 9}},     {6, {1, 3, 7, 6, 11}},      {7, {1, 4, 6, 8, 9}},    {8, {1, 3, 4, 5, 6, 7, 8}},
+        {10, {2, 3, 4, 5, 6, 8, 9}}, {11, {1, 2, 3, 5, 6, 7, 8}}};
+    int pairs = 0, changed = 0;
+    std::string lostDoable;
+    for (auto const& [race, classList] : classes)
+        for (std::uint32_t const cls : classList)
+        {
+            ++pairs;
+            BotFacts const bot = Bot(cls, race, 80);
+            std::map<std::uint32_t, std::pair<std::string, std::string>> spells;  // spell: before, after
+            std::map<std::uint32_t, std::pair<bool, bool>> doable;
+            std::map<std::uint32_t, std::pair<std::set<std::uint32_t>, std::set<std::uint32_t>>> ids;
+            for (int after = 0; after < 2; ++after)
+            {
+                Rows const& rows = (after ? Homed() : Unnarrowed()).classRows;
+                for (Row const& row : rows)
+                {
+                    if (!IsClassQuest(row) || !Fits(row, bot))
+                        continue;
+                    bool const can = StateFor(row, WalkChain(rows, row, bot), bot, noTrainer) == State::Doable;
+                    std::string& list = after ? spells[row.own->learns].second : spells[row.own->learns].first;
+                    list += (list.empty() ? "" : ", ") + std::to_string(row.quest()) + (can ? " doable" : "") +
+                            (after ? " (" + StartZones(row.quest()) + ")" : "");
+                    (after ? ids[row.own->learns].second : ids[row.own->learns].first).insert(row.quest());
+                    bool& flag = after ? doable[row.own->learns].second : doable[row.own->learns].first;
+                    flag = flag || can;
+                }
+            }
+            for (auto const& [spell, lists] : spells)
+            {
+                bool const same = ids[spell].first == ids[spell].second;
+                changed += same ? 0 : 1;
+                std::printf("info: home %s %s, spell %u: before %s; after %s%s\n", RACE_NAMES[race], CLASS_NAMES[cls],
+                            spell, lists.first.empty() ? "none" : lists.first.c_str(),
+                            lists.second.empty() ? "none" : lists.second.c_str(), same ? "" : " [changed]");
+                if (doable[spell].first && !doable[spell].second)
+                    lostDoable += std::string(lostDoable.empty() ? "" : ", ") + RACE_NAMES[race] + " " +
+                                  CLASS_NAMES[cls] + " (spell " + std::to_string(spell) + ")";
+            }
+        }
+    std::printf("info: home table: %d race and class pairs, %d spell rows changed; a doable class quest lost by: %s\n",
+                pairs, changed, lostDoable.empty() ? "none" : lostDoable.c_str());
+    // QU.2: a foreign version is not taken at all. These three had only Stormwind's 1665 (or Azuremyst's 10350) to do;
+    // their own (1678 Dun Morogh, 1683 Teldrassil) is matrix-failed, so the first level-up grants Defensive Stance
+    Check(
+        pairs == 62 && lostDoable == "dwarf warrior (spell 71), night elf warrior (spell 71), gnome warrior (spell 71)",
+        "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
+        "automatic: " +
+            lostDoable);
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
     std::uint32_t const seed = argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 20261114u;
     Table();
     FinalTable();
     JoinEquality();
+    Homes();
     Scenarios();
     NamedCases();
     Tools();

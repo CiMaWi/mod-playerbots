@@ -325,6 +325,10 @@ struct QuestRecord
     bool worldState{false};
 
     bool Has(std::uint16_t flag) const { return (flags & flag) != 0; }
+    // questing-4 QU5: whether a bot of these races (Player::getRaceMask) may take it by the record's race mask, which
+    // the index narrows for a class quest version to its home's races (ClassQuestJoin.h NarrowToHomes) where the
+    // database allows more; the one test of the take set (FillTakeable) and the accept (OfferOf)
+    bool AllowsRaces(std::uint32_t botRaceMask) const { return !raceMask || (raceMask & botRaceMask); }
 };
 
 // Quest givers and enders standing together

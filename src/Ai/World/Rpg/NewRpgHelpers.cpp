@@ -113,7 +113,8 @@ Planner::QuestLog::Offer OfferOf(Player* bot, Quest const* quest, Planner::Quest
             .level = quest->GetQuestLevel(),
             .repeats = quest->IsDaily() || quest->IsWeekly() || quest->IsRepeatable(),
             .holidayEnded = HolidayEnded(quest),
-            .gameAllows = bot->CanTakeQuest(quest, false),
+            // questing-4 QU5: and the index's race mask, which keeps a class quest version for its home's races
+            .gameAllows = bot->CanTakeQuest(quest, false) && (!record || record->AllowsRaces(bot->getRaceMask())),
             .listed = record && Planner::Listed(*record)};
 }
 }  // namespace

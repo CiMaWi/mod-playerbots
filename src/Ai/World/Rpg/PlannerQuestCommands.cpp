@@ -489,10 +489,14 @@ bool HandleClassQuestsCommand(ChatHandler* handler, char const* args)
         for (ClassQuests::Row const& row : rows)
         {
             QuestRecord const* record = quests->Find(row.quest());
+            // questing-4 QU5: the database's race mask (the record's keeps a class quest version for its home's
+            // races), so a dump written again still compares with the old table
+            Quest const* questTemplate = sObjectMgr->GetQuestTemplate(row.quest());
             file << row.quest() << '\t' << (record ? 1 : 0) << '\t' << (record ? record->classMask : 0) << '\t'
-                 << (record ? record->raceMask : 0) << '\t' << (record ? record->minLevel : 0) << '\t'
-                 << (record ? record->prev : 0) << '\t' << (record ? list(record->prevAny) : std::string("-")) << '\t'
-                 << row.refused[0] << '\t' << row.refused[1] << '\t' << row.giverIndexed << '\n';
+                 << (record && questTemplate ? questTemplate->GetAllowableRaces() : 0) << '\t'
+                 << (record ? record->minLevel : 0) << '\t' << (record ? record->prev : 0) << '\t'
+                 << (record ? list(record->prevAny) : std::string("-")) << '\t' << row.refused[0] << '\t'
+                 << row.refused[1] << '\t' << row.giverIndexed << '\n';
         }
         handler->PSendSysMessage("CLASSQUESTS {} rows written to {}", rows.size(), path);
     }

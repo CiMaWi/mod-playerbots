@@ -1950,7 +1950,9 @@ void StopPlanner() { Pool().Stop(); }
 // before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
 // a quest at or below GetGrayLevel is grey to Take::IsGrey too (one line since WQ34). A quest whose availability reads
 // the world's events or states is not asked (QuestRecord::worldState, CONTRACT C3); the index walks in id order, so the
-// answer is sorted
+// answer is sorted. questing-4 QU5: the record's race mask is not the core's own where the index narrowed a class
+// quest version to its home's races, so that test (QuestRecord::AllowsRaces, as the accept's) decides; it covers the
+// side
 void FillTakeable(Player* bot, Snapshot& snapshot)
 {
     if (PlannerPool::IsWorkerThread())
@@ -1962,12 +1964,10 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
         return;
     std::uint8_t const level = bot->GetLevel();
     std::int32_t const grey = Acore::XP::GetGrayLevel(level);
-    std::uint8_t const side = SideOfRace(bot->getRace(true));
-    std::uint32_t const sideMask = side < SIDES ? SIDE_RACE_MASKS[side] : 0;
+    std::uint32_t const races = bot->getRaceMask();
     for (QuestRecord const& record : quests->quests)
     {
-        if (record.minLevel > level || record.worldState ||
-            (sideMask && record.raceMask && !(record.raceMask & sideMask)))
+        if (record.minLevel > level || record.worldState || !record.AllowsRaces(races))
             continue;
         if (record.level > 0 && record.level <= grey)
             continue;

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -85,7 +86,79 @@ inline Rows Join(QuestIndex const& index)
     return rows;
 }
 
-// Join and keep the rows with the index; before the index is published (its worker), after MarkRefusals
+// questing-4 QU5: a version's chain, its class quest and every predecessor the rows walk back to (alternatives too)
+inline std::vector<std::uint32_t> ChainQuests(Rows const& rows, Row const& classQuest)
+{
+    std::vector<std::uint32_t> chain{classQuest.quest()};
+    std::deque<std::pair<Row const*, int>> open{{&classQuest, 0}};
+    while (!open.empty())
+    {
+        auto const [row, depth] = open.front();
+        open.pop_front();
+        if (depth >= MAX_CHAIN)
+            continue;
+        for (std::uint32_t const prev : row->prev)
+            if (Row const* back = Find(rows, prev); back && std::find(chain.begin(), chain.end(), prev) == chain.end())
+            {
+                chain.push_back(prev);
+                open.emplace_back(back, depth + 1);
+            }
+    }
+    return chain;
+}
+
+// questing-4 QU5 (QU.2): the records of every class quest version and its chain keep only the races of the version's
+// home (ClassQuestRules.h HomeRaces); a step several versions share keeps the union. Once per index on its worker,
+// after MarkRefusals and before JoinInto, whose rows copy the masks. The number of records narrowed
+inline std::uint32_t NarrowToHomes(QuestIndex& index)
+{
+    Rows const rows = Join(index);                                                      // the database's masks
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<Row const*>> groups;  // (spell, class): versions
+    for (Row const& row : rows)
+        if (IsClassQuest(row) && row.inIndex)
+            groups[{row.own->learns, row.classMask}].push_back(&row);
+    std::map<std::uint32_t, std::uint32_t> allowed;  // quest: the races of the versions whose chain holds it
+    for (auto const& [group, classQuests] : groups)
+    {
+        std::vector<Version> versions;
+        std::vector<std::vector<std::uint32_t>> chains;
+        for (Row const* classQuest : classQuests)
+        {
+            chains.push_back(ChainQuests(rows, *classQuest));
+            std::vector<std::uint32_t> const& chain = chains.back();
+            Version version{.quest = classQuest->quest(), .raceMask = classQuest->raceMask, .starts = {}};
+            for (std::uint32_t const quest : chain)
+            {
+                Row const* step = Find(rows, quest);
+                bool const first = std::none_of(step->prev.begin(), step->prev.end(), [&chain](std::uint32_t prev)
+                                                { return std::find(chain.begin(), chain.end(), prev) != chain.end(); });
+                QuestRecord const* record = first ? index.Find(quest) : nullptr;
+                for (std::uint32_t const giver : record ? record->givers : std::vector<std::uint32_t>{})
+                {
+                    QuestPlace const& place = index.places[giver];
+                    version.starts.push_back({place.mapId, place.x, place.y, place.zoneId});
+                }
+            }
+            versions.push_back(std::move(version));
+        }
+        std::vector<std::uint32_t> const kept = HomeRaces(versions);
+        for (std::size_t i = 0; i < chains.size(); ++i)
+            for (std::uint32_t const quest : chains[i])
+                allowed[quest] |= kept[i];
+    }
+    std::uint32_t narrowed = 0;
+    for (QuestRecord& record : index.quests)
+        if (auto const it = allowed.find(record.id); it != allowed.end())
+        {
+            std::uint32_t const mask = NarrowedMask(record.raceMask, it->second);
+            narrowed += mask != record.raceMask ? 1 : 0;
+            record.raceMask = mask;
+        }
+    return narrowed;
+}
+
+// Join and keep the rows with the index; before the index is published (its worker), after MarkRefusals and
+// NarrowToHomes
 inline void JoinInto(QuestIndex& index) { index.classRows = Join(index); }
 
 // A build for a harness or test: the index joined at once

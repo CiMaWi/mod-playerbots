@@ -973,7 +973,9 @@ void StartQuestIndex()
             {
                 auto index = std::make_shared<QuestIndex>(QuestIndex::Build(std::move(*input)));
                 QuestExec::MarkRefusals(index->quests);  // WT36a: before the publish, so every reader sees it
-                ClassQuests::JoinInto(*index);           // WU38: after the refusals; the planner job reads the rows
+                // questing-4 QU5: a class quest version for its home's races
+                std::uint32_t const narrowed = ClassQuests::NarrowToHomes(*index);
+                ClassQuests::JoinInto(*index);  // WU38: after the refusals; the planner job reads the rows
                 index->stats.gatherMs = gatherMs;
                 index->stats.buildMs = MsSince(buildStart);
                 QuestIndexStats const& s = index->stats;
@@ -986,8 +988,9 @@ void StartQuestIndex()
                 ClassQuests::JoinCounts const classCounts = ClassQuests::CountsOf(index->classRows);
                 LOG_INFO("playerbots",
                          "Quest index class quests (planner feed): {} class quests, {} steps, {} refused on a side, "
-                         "{} not in the index",
-                         classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing);
+                         "{} not in the index, {} narrowed to their home's races",
+                         classCounts.classQuests, classCounts.steps, classCounts.refused, classCounts.missing,
+                         narrowed);
                 LogCapabilityCensus(*index);
                 QuestUseStats const& u = index->uses.stats;
                 LOG_INFO("playerbots",

@@ -562,6 +562,7 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
     bool dropped = false;
+    bool gaveUp = false;  // a drop the log rule counts as a give-up (failed)
     for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(i);
@@ -577,9 +578,15 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
         DropQuestSlot(bot, i, QuestDropReasonName(reason));
         botAI->RecordQuestDropped(questId, reason);
         if (char const* cause = Planner::QuestLog::GiveUpWord(drop))
+        {
             QuestFailRecord::Note(bot, questId, cause, 0);
+            gaveUp = true;
+        }
         dropped = true;
     }
+    // As QuestGiveUp::Noted: given up twice, a doable class quest or a step of its chain is failed and completed now
+    if (gaveUp)
+        Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Check);
     return dropped;
 }
 }  // namespace
