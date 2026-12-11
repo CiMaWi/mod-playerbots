@@ -60,6 +60,7 @@
 #include "GroupPurposeMgr.h"
 #include "GuildMgr.h"
 #include "HeldTrip.h"
+#include "ItemBuffRules.h"
 #include "ItemUsable.h"
 #include "ItemUse.h"
 #include "LFGMgr.h"
@@ -584,13 +585,15 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
         AskEngineRules();
 
     // A bot that eats or drinks stands up once what its meal restores is full (the user, 2026-11-28): the meal's wait
-    // is its longest time. Standing up ends the meal's aura
+    // is its longest time. Standing up ends the meal's aura, so a buff meal is left to its wait
     if (holdDelay && !inCombat && bot->IsSitState())
     {
         bool const eats = bot->HasAuraType(SPELL_AURA_MOD_REGEN) || bot->HasAuraType(SPELL_AURA_OBS_MOD_HEALTH);
         bool const drinks = bot->HasAuraType(SPELL_AURA_MOD_POWER_REGEN) || bot->HasAuraType(SPELL_AURA_OBS_MOD_POWER);
-        if ((eats || drinks) && (!eats || bot->IsFullHealth()) &&
-            (!drinks || bot->GetPower(POWER_MANA) >= bot->GetMaxPower(POWER_MANA)))
+        bool const buffMeal = botItems && botItems->buffs.mealMs &&
+                              getMSTimeDiff(botItems->buffs.mealMs, getMSTime()) < ItemUse::BUFF_MEAL_MS;
+        if (ItemUse::MealStandsUp(eats, bot->IsFullHealth(), drinks,
+                                  bot->GetPower(POWER_MANA) >= bot->GetMaxPower(POWER_MANA), buffMeal))
         {
             bot->SetStandState(UNIT_STAND_STATE_STAND);
             ResetActionDuration();

@@ -353,6 +353,27 @@ void AuraCases()
     HoldAura(foodOn, Rec(FOOD), 80);
     picks = Pick(Bot(Role::Melee, Ahead::Dungeon, foodOn), foodOn);
     Check(HasPick(picks, Exclude::WellFed, false, BuffReason::Excluded), "food-on: no second well-fed");
+
+    Holding otherFoodOn = Hold({FOOD});
+    for (Record const& record : pool)
+        if (record.exclude == Exclude::WellFed && record.itemEntry != FOOD)
+        {
+            HoldAura(otherFoodOn, record, 80);
+            break;
+        }
+    picks = Pick(Bot(Role::Melee, Ahead::Dungeon, otherFoodOn), otherFoodOn);
+    Check(HasPick(picks, Exclude::WellFed, false, BuffReason::Excluded), "food-on: also when the buff is another one");
+}
+
+void MealCases()
+{
+    // eats, full health, drinks, full mana, buff meal
+    Check(!MealStandsUp(true, true, false, true, true), "meal: a buff meal at full health stays sitting");
+    Check(MealStandsUp(true, true, false, true, false), "meal: an ordinary meal at full health stands");
+    Check(!MealStandsUp(true, false, false, true, false), "meal: an ordinary meal below full health stays");
+    Check(!MealStandsUp(true, true, true, false, false), "meal: food and drink wait for the mana too");
+    Check(MealStandsUp(true, true, true, true, false), "meal: the buff is there (the meal's time is over): it stands");
+    Check(!MealStandsUp(false, true, false, true, false), "meal: a bot that sits without a meal is left alone");
 }
 
 void GateCases()
@@ -841,6 +862,7 @@ int main(int argc, char** argv)
         RoleCases();
         AuraCases();
         GateCases();
+        MealCases();
         Search();
         CoatCases();
         CoatSearch();
