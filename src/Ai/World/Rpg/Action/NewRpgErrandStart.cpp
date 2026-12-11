@@ -28,6 +28,7 @@
 #include "CheckMountStateAction.h"
 #include "DBCStores.h"
 #include "ErrandRules.h"
+#include "FarTaste.h"
 #include "GoalInterface.h"
 #include "InterludeInputs.h"
 #include "InventorySlots.h"
@@ -88,7 +89,7 @@ std::vector<Planner::Service const*> StableMasterSpawns(Player* bot, Planner::Pl
                             bot->GetPositionY(), bot->GetPositionZ(), reachYards))
     {
         Planner::Service const& spawn = indexes.services[found.index];
-        if (bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(spawn.factionTemplate), bot) <= REP_UNFRIENDLY)
+        if (!Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
             continue;
         result.push_back(&spawn);
         if (result.size() == STABLE_STOPS)
@@ -168,14 +169,18 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     std::vector<WorldTravel::ServiceStop> extras;
     auto add = [&](Planner::ServiceKind kind, uint32 service)
     {
+        // NQ21: the cap counts only what the bot may use; a mailbox has no faction, only a zone
+        auto const usable = [&](Planner::Service const& spot)
+        {
+            return kind == Planner::ServiceKind::Mailbox
+                       ? Planner::FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel())
+                       : Planner::Usable(bot, spot.factionTemplate, spot.zoneId);
+        };
         for (Planner::Nearby const& found :
-             indexes->Nearest(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
-                              BANK_MAIL_STOPS, reachYards))
+             indexes->NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(),
+                                   BANK_MAIL_STOPS, usable, reachYards))
         {
             Planner::Service const& spot = indexes->services[found.index];
-            if ((kind == Planner::ServiceKind::Banker || kind == Planner::ServiceKind::Auctioneer) &&
-                !BankMail::BankerServes(bot, spot.factionTemplate))
-                continue;
             extras.push_back({kind == Planner::ServiceKind::Mailbox ? 0 : spot.entry,
                               {spot.mapId, spot.x, spot.y, spot.z},
                               service});
@@ -375,9 +380,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     for (Planner::Nearby const& found : vendors)
     {
         Planner::Service const& vendor = indexes->services[found.index];
-        // The core's interact test (Player::GetNPCIfCanInteractWith): the vendor's reaction must be above Unfriendly.
-        // A template without a reputation faction is judged by the template relation, not refused as Neutral.
-        if (bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(vendor.factionTemplate), bot) <= REP_UNFRIENDLY)
+        if (!Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId))
         {
             ++refused;
             continue;
@@ -483,8 +486,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         !botAI->HasGameClientMaster() && BankMail::ErrandWaits(botAI->bankMail, bot->GetLevel());
     if (!WorldTravel::ErrandCheckPlans(nearest != nullptr, trainerWanted || bankMailWanted || pet))
     {
-        LOG_DEBUG("playerbots", "[New RPG] {} errands: no vendor on map {} ({} vendors, {} refused by faction)",
-                  bot->GetName(), mapId, vendors.size(), refused);
+        LOG_DEBUG("playerbots", "[New RPG] {} errands: no vendor on map {} ({} vendors, {} not usable)", bot->GetName(),
+                  mapId, vendors.size(), refused);
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", "no_vendor", 0.0f);
         return false;
     }

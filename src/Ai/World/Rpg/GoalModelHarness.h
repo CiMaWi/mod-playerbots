@@ -442,6 +442,34 @@ inline void FirstZone(std::vector<Check>& checks)
         human == 9201 && humanNoCapital == 9203 && nightElf == 9202 && table,
         std::to_string(human) + " " + std::to_string(humanNoCapital) + " " + std::to_string(nightElf) + " table " +
             std::to_string(table));
+
+    // NQ21: every race's services below 10 stand in its start zone and capital only
+    struct Home
+    {
+        std::uint8_t race;
+        std::uint32_t zone;
+        std::uint32_t neighbour;
+        std::uint32_t capital;
+    };
+    constexpr std::array<Home, 10> HOMES{{{HUMAN, ELWYNN, WESTFALL, STORMWIND},
+                                          {3, DUN_MOROGH, 38, 1537},
+                                          {GNOME, DUN_MOROGH, 38, 1537},
+                                          {NIGHT_ELF, TELDRASSIL, 148, 1657},
+                                          {11, 3524, 3525, 3557},
+                                          {2, 14, 17, 1637},
+                                          {TROLL, 14, 17, 1637},
+                                          {6, 215, 17, 1638},
+                                          {5, 85, 130, 1497},
+                                          {10, 3430, 3433, 3487}}};
+    std::string foreign;
+    for (Home const& home : HOMES)
+        if (!FarTaste::HomeService(home.zone, home.race, 9) || !FarTaste::HomeService(home.capital, home.race, 9) ||
+            FarTaste::HomeService(home.neighbour, home.race, 9) ||
+            !FarTaste::HomeService(home.neighbour, home.race, 10))
+            foreign += " " + std::to_string(home.race);
+    // Another race's capital is not home: a human of 9 in Ironforge
+    Add(checks, "home services (NQ21): start zone and own capital yes, the neighbour zone no at 9 and yes at 10",
+        foreign.empty() && !FarTaste::HomeService(1537, HUMAN, 9), "wrong races:" + foreign);
 }
 
 inline void Errands(std::vector<Check>& checks)

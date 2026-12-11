@@ -594,7 +594,8 @@ bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes con
                             bot->GetPositionZ()))
     {
         Planner::Service const& vendor = indexes.services[found.index];
-        if (vendor.entry != order.vendor || SpawnRefused(botAI, vendor))  // NQ20: another spawn of the entry
+        if (vendor.entry != order.vendor || SpawnRefused(botAI, vendor) ||  // NQ20: another spawn of the entry
+            !Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId))
             continue;
         NewRpgInfo::ErrandStop stop;
         stop.pos = WorldPosition(vendor.mapId, vendor.x, vendor.y, vendor.z);
@@ -622,9 +623,7 @@ uint32 NewRpgInternal::BagVendorOf(PlayerbotAI* botAI, Planner::PlannerIndexes c
                             bot->GetPositionZ()))
     {
         Planner::Service const& vendor = indexes.services[found.index];
-        if (bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(vendor.factionTemplate), bot) <=
-                REP_UNFRIENDLY ||
-            SpawnRefused(botAI, vendor))
+        if (!Planner::Usable(bot, vendor.factionTemplate, vendor.zoneId) || SpawnRefused(botAI, vendor))
             continue;
         VendorItemData const* items = sObjectMgr->GetNpcVendorItemList(vendor.entry);
         if (items && std::any_of(items->m_items.begin(), items->m_items.end(),

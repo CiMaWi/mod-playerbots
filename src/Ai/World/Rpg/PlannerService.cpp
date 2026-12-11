@@ -36,6 +36,7 @@
 #include "CraftVisit.h"
 #include "DBCStores.h"
 #include "EventLog.h"
+#include "FarTaste.h"
 #include "Formulas.h"
 #include "GameTime.h"
 #include "GatherLive.h"
@@ -401,6 +402,12 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
             std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
         quests.push_back(entry);
     }
+}
+
+bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
+{
+    return FarTaste::HomeService(zoneId, bot->getRace(), bot->GetLevel()) &&
+           bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(factionTemplate), bot) > REP_UNFRIENDLY;
 }
 
 namespace
@@ -1294,12 +1301,6 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
 constexpr std::size_t VENDORS_SEEN = 8;      // the nearest vendors the live Situation weighs
 constexpr std::size_t BAG_VENDORS_SEEN = 4;  // the nearest bag vendors, each with its largest bag
 
-// The core's interact test (Player::GetNPCIfCanInteractWith), as the errand entry's: a reaction above Unfriendly
-bool Trades(Player* bot, Service const& service)
-{
-    return bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(service.factionTemplate), bot) > REP_UNFRIENDLY;
-}
-
 static_assert(REP_HOSTILE == Upkeep::HUB_HOSTILE_RANK, "the hub's hostile rank is the core's REP_HOSTILE");
 
 // NR3: a hub is safe for the bot (Upkeep::HubSafe): not the other side's, a flight master or an innkeeper, no creature
@@ -1410,8 +1411,9 @@ bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas cons
 void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                     Upkeep::SafeAreas const* sick)
 {
-    auto const usable = [&](Service const& service)
-    { return Trades(bot, service) && (!sick || SafeWalk(bot, indexes, *sick, service)); };
+    // NQ21: the caps below count only the services the bot may use, or a neighbour town's would hide the home ones
+    auto const trades = [bot](Service const& service) { return Usable(bot, service.factionTemplate, service.zoneId); };
+    auto const safe = [&](Service const& service) { return !sick || SafeWalk(bot, indexes, *sick, service); };
     // NQ20: a refused place would be dropped by the trip at once; the next one is priced by its own distance
     auto const refused = [botAI](Service const& service) { return NewRpgInternal::SpawnRefused(botAI, service); };
     float const runSpeed = bot->GetSpeed(MOVE_RUN);
@@ -1421,12 +1423,12 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
     std::vector<Goals::VendorSeen> vendors;
-    for (Nearby const& found : indexes.Nearest(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, reach))
-        if (Service const& vendor = indexes.services[found.index]; usable(vendor))
+    for (Nearby const& found : indexes.NearestWhere(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, trades, reach))
+        if (Service const& vendor = indexes.services[found.index]; safe(vendor))
             vendors.push_back({vendor.entry, found.distance, (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0,
                                sick != nullptr, refused(vendor)});
-    for (Nearby const& found : indexes.Nearest(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, reach))
-        if (Service const& repairer = indexes.services[found.index]; usable(repairer))
+    for (Nearby const& found : indexes.NearestWhere(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, trades, reach))
+        if (Service const& repairer = indexes.services[found.index]; safe(repairer))
         {
             Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr, refused(repairer)};
             vendors.insert(std::upper_bound(vendors.begin(), vendors.end(), seen,
@@ -1435,11 +1437,11 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                            seen);
         }
     std::vector<Goals::BagSeen> bags;
-    for (Nearby const& found : indexes.Nearest(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, reach))
+    for (Nearby const& found :
+         indexes.NearestWhere(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, trades, reach))
     {
         Service const& vendor = indexes.services[found.index];
-        VendorItemData const* items =
-            Trades(bot, vendor) && !refused(vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
+        VendorItemData const* items = !refused(vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
         if (!items)
             continue;
         // Each size's cheapest bag: the largest alone hid the smaller bags a bot can afford (WT63c run 2)
@@ -1476,7 +1478,9 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (!craft || !goals || !goals->path)
         return;
-    std::vector<Nearby> const stations = indexes.StationNearest(craft->focus, mapId, x, y, z, 1, reach);
+    auto const station = [&](Service const& spot)
+    { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    std::vector<Nearby> const stations = indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
     if (stations.empty())
         return;
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
@@ -1514,7 +1518,8 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
     float const reach = WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed;
     auto const seen = [&](ServiceKind kind, auto const& serves, std::vector<Goals::StopSeen>& out)
     {
-        auto const keep = [&](Service const& spawn) { return serves(spawn.entry) && Trades(bot, spawn); };
+        auto const keep = [&](Service const& spawn)
+        { return serves(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         for (Nearby const& found : indexes.NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                                         bot->GetPositionZ(), STOPS_SEEN, keep, reach))
         {
@@ -1796,7 +1801,7 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
     for (Nearby const& found : indexes.NearestAll(ServiceKind::Innkeeper, at.map, at.x, at.y, at.z, maxYards))
     {
         Service const& innkeeper = indexes.services[found.index];
-        if (!Trades(bot, innkeeper))
+        if (!Usable(bot, innkeeper.factionTemplate, innkeeper.zoneId))
             continue;
         // The bind spot in front of him, as TravelMgr's inn list has it
         Place const spot{innkeeper.mapId, innkeeper.x + std::cos(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,

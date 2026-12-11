@@ -261,6 +261,9 @@ bool HandleCrowdCommand(ChatHandler* handler, char const* args);
 bool HandleWhoCommand(ChatHandler* handler, char const* args);
 // LC18g: `playerbots bridge sides`, every town's and service NPC's side (PLACESIDE and SERVICE lines)
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
+// NQ21: whether the bot may use a vendor, trainer, banker, auctioneer or inn of the faction in the (parent) zone: the
+// core's interact test (Player::GetNPCIfCanInteractWith), a reaction above Unfriendly, and FarTaste::HomeService
+bool Usable(Player const* bot, std::uint32_t factionTemplate, std::uint32_t zoneId);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
 bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
 // World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
