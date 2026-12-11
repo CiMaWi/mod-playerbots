@@ -818,6 +818,22 @@ inline std::vector<std::uint32_t> NoEnderQuests(QuestOrderRun const& run)
     return quests;
 }
 
+// questing-4 QU18: an order's arrival drops the giver skips (skips: giver -> when) of the enders of the hand-ins it
+// expects, so a skip of the trip's rule does not hide them from it; every other skip stays. isEnder(giver, quest):
+// whether the giver ends the quest. Returns how many it dropped
+template <class Skips, class IsEnder>
+std::size_t DropEnderSkips(Skips& skips, QuestOrder const& order, IsEnder&& isEnder)
+{
+    auto const expectedEnder = [&order, &isEnder](auto const& skip)
+    {
+        for (QuestOrderNeed const& need : order.expected)
+            if (need.objective == QuestFields::HAND_IN && isEnder(skip.first, need.quest))
+                return true;
+        return false;
+    };
+    return std::erase_if(skips, expectedEnder);
+}
+
 // WQ18b: the takes an order expects are open needs while the bot can still take them (takeable(quest): not in its
 // log, not handed in, not given up). The log's needs (QuestFields::Needs) hold none, because a quest not yet taken is
 // in no log: an order of takes only found nothing open and ended done at its first tick. Appended after the log's
@@ -847,9 +863,9 @@ bool NeedOpen(std::span<QuestOrderOpen const> open, QuestOrderNeed const& need, 
 // WQ18b: the end the executor names when End finds one. A hand-in the bags refuse (bagsRefuse(quest): the quest is
 // ready and only the room for its reward is missing; since WQ43 the bot makes room at the ender, so this is left only
 // when nothing it may destroy covers the reward) is no failed hand-in: its need closes, so it gets no failure row
-// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops a ready quest only for a
-// failed hand-in on record). When every expected hand-in still open is such a one, no_ender becomes `bags` (ends by
-// the clock, no row: the bot comes back with room); one its ender failed keeps no_ender, with a row for it alone
+// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops no ready quest). When every
+// expected hand-in still open is such a one, no_ender becomes `bags` (ends by the clock, no row: the bot comes back
+// with room); one its ender failed keeps no_ender, with a row for it alone
 // WQ18b part 4: no_ender is said at the ender. A hand-in whose ender stands elsewhere in the order's field
 // (elsewhere(quest): EnderElsewhere; the order looked at another NPC) did not fail either: its need closes, it gets no
 // row and the quest stays for the route's next order. With none left the look found nothing where the bot stands: dry

@@ -757,6 +757,7 @@ struct BotGoals
     std::uint64_t upgradeKey{0};
     std::uint32_t upgradeMs{0};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;  // Snapshot::chainUpgrades, read with them
     // The skill path the newest plan brought (professions WR11), rebuilt with every plan; null: none yet
     std::shared_ptr<SkillPath::Path const> path;
     std::uint32_t pathMs{0};  // its snapshot's time

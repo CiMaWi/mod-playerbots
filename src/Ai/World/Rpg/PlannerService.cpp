@@ -72,6 +72,7 @@
 #include "Playerbots.h"
 #include "ProfessionConfig.h"
 #include "QuestFailRecord.h"
+#include "QuestItemUse.h"
 #include "ReputationMgr.h"
 #include "RouteService.h"
 #include "SkillPathLive.h"
@@ -347,12 +348,12 @@ void FillBags(Player* bot, Snapshot& snapshot)
 {
     snapshot.bagSlots = static_cast<uint16>(BagSlots(bot));
     uint32 free = 0;
-    uint32 questItems = 0;  // questing WQ44: by the template alone, no look at the log
-    auto const count = [&free, &questItems](Item const* item)
+    uint32 questItems = 0;  // questing WQ44, QU14: quest items the bot owns; a look at the log only for those
+    auto const count = [bot, &free, &questItems](Item const* item)
     {
         if (!item)
             ++free;
-        else if (item->GetTemplate()->Class == ITEM_CLASS_QUEST || item->GetTemplate()->Bonding == BIND_QUEST_ITEM)
+        else if (IsQuestItem(*item->GetTemplate()) && OwnsQuestItem(bot, *item->GetTemplate()))
             ++questItems;
     };
     for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
@@ -1999,7 +2000,9 @@ void StopPlanner() { Pool().Stop(); }
 // before the ask only saves work: the core refuses a quest of the other side or below its minimum level itself, and
 // a quest at or below GetGrayLevel is grey to Take::IsGrey too (one line since WQ34). A quest whose availability reads
 // the world's events or states is not asked (QuestRecord::worldState, CONTRACT C3); the index walks in id order, so the
-// answer is sorted
+// answer is sorted. questing-4 QU5: the record's race mask is not the core's own where the index narrowed a class
+// quest version to its home's races, so that test (QuestRecord::AllowsRaces, as the accept's) decides; it covers the
+// side
 void FillTakeable(Player* bot, Snapshot& snapshot)
 {
     if (PlannerPool::IsWorkerThread())
@@ -2011,12 +2014,10 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
         return;
     std::uint8_t const level = bot->GetLevel();
     std::int32_t const grey = Acore::XP::GetGrayLevel(level);
-    std::uint8_t const side = SideOfRace(bot->getRace(true));
-    std::uint32_t const sideMask = side < SIDES ? SIDE_RACE_MASKS[side] : 0;
+    std::uint32_t const races = bot->getRaceMask();
     for (QuestRecord const& record : quests->quests)
     {
-        if (record.minLevel > level || record.worldState ||
-            (sideMask && record.raceMask && !(record.raceMask & sideMask)))
+        if (record.minLevel > level || record.worldState || !record.AllowsRaces(races))
             continue;
         if (record.level > 0 && record.level <= grey)
             continue;
@@ -2028,13 +2029,15 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
 // questing-2 QS5 (d): the gear plan's worth of an upgrade (GearWorth::Worth: the copper the gain earns while the bot
 // wears the item), read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth
 // nothing); per quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once
-// it has the level counts: the quest is done later. The worn gear's scores are read once per fill
+// it has the level counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
+// (Take::ChainUpgrade). The worn gear's scores are read once per fill, and each quest's items once
 void FillUpgrades(Player* bot, Snapshot& snapshot)
 {
     if (PlannerPool::IsWorkerThread())
         LOG_ERROR("playerbots", "Thread check: planner upgrades read on a worker");
     RowTimer const timer("planner upgrades");
     snapshot.upgrades.clear();
+    snapshot.chainUpgrades.clear();
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
     if (!botAI || !quests)
@@ -2046,12 +2049,16 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
     std::sort(asked.begin(), asked.end());
     asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
     std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
-    for (std::uint32_t const id : asked)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>>
+        scored;  // (quest, its best item's copper): chains share quests
+    auto const copperOf = [&](QuestRecord const& record) -> std::uint32_t
     {
-        QuestRecord const* record = quests->Find(id);
-        Quest const* quest = sObjectMgr->GetQuestTemplate(id);
-        if (!record || !quest || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
-            continue;
+        for (auto const& [id, copper] : scored)
+            if (id == record.id)
+                return copper;
+        Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
+        if (!quest)
+            return 0;
         std::uint32_t best = 0;
         auto const read = [&](uint32 item)
         {
@@ -2070,8 +2077,19 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             read(item);
         for (uint32 const item : quest->RewardChoiceItemId)
             read(item);
-        if (best)
-            snapshot.upgrades.emplace_back(id, best);
+        scored.emplace_back(record.id, best);
+        return best;
+    };
+    for (std::uint32_t const id : asked)
+    {
+        QuestRecord const* record = quests->Find(id);
+        if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
+            continue;
+        if (std::uint32_t const copper = copperOf(*record))
+            snapshot.upgrades.emplace_back(id, copper);
+        if (std::uint32_t const copper =
+                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, copperOf))
+            snapshot.chainUpgrades.emplace_back(id, copper);
     }
 }
 
@@ -2161,12 +2179,14 @@ void AnswerUpgrades(Player* bot, Snapshot& snapshot, GoalApply::BotGoals& goals)
     if (key == goals.upgradeKey && getMSTimeDiff(goals.upgradeMs, nowMs) < TAKE_ANSWER_MS)
     {
         snapshot.upgrades = goals.upgrades;
+        snapshot.chainUpgrades = goals.chainUpgrades;
         return;
     }
     FillUpgrades(bot, snapshot);
     goals.upgradeKey = key;
     goals.upgradeMs = nowMs;
     goals.upgrades = snapshot.upgrades;
+    goals.chainUpgrades = snapshot.chainUpgrades;
 }
 }  // namespace
 

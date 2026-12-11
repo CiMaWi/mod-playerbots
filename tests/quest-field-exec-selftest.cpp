@@ -3294,6 +3294,23 @@ void ShareAndAmounts()
 // Questing-2 QS7a, field-sit: the quiet wait is sat out once SIT_AFTER_MS of it passed, once per quiet; the wait's own
 // way out spends the quiet, a find starts a new one, a stand by something else lets it sit again SIT_AFTER_MS later;
 // not before the arrival and not while it moves
+// questing-4 QU18: giver 100 ends quest 1 (a hand-in the order expects), 200 ends quest 2 (expected as a take), 300
+// ends nothing of the order
+void ArrivalDropsEnderSkips()
+{
+    QuestOrder order;
+    order.expected = {{.quest = 1, .objective = HAND_IN}, {.quest = 2, .objective = TAKE}};
+    std::map<std::uint32_t, std::uint32_t> skips = {{100, 1}, {200, 2}, {300, 3}};
+    auto const isEnder = [](std::uint32_t giver, std::uint32_t quest) { return giver == 100 * quest; };
+    std::size_t const dropped = X::DropEnderSkips(skips, order, isEnder);
+    Check(dropped == 1 && !skips.contains(100) && skips.contains(200) && skips.contains(300),
+          "arrive: the skip of an expected hand-in's ender is dropped, of no other giver (QU18)");
+    order.expected.erase(order.expected.begin());
+    skips[100] = 1;
+    Check(X::DropEnderSkips(skips, order, isEnder) == 0 && skips.size() == 3,
+          "arrive: an order that expects no hand-in drops no skip (mutant: a take's giver dropped)");
+}
+
 // Questing-2 QS25a (QS.23): a field order at a node arrives 150 yards from its point and its clocks start there; a
 // target in sight is the aim, none the point, arrived or not; the bot sits and the order ends dry at the point; the
 // walk's bound is the search's seconds
@@ -4011,6 +4028,7 @@ int main(int argc, char** argv)
     WalkWhileClosing(seed);
     HandInLeftLog();
     SitOut();
+    ArrivalDropsEnderSkips();
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);

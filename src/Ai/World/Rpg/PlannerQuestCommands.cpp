@@ -489,10 +489,14 @@ bool HandleClassQuestsCommand(ChatHandler* handler, char const* args)
         for (ClassQuests::Row const& row : rows)
         {
             QuestRecord const* record = quests->Find(row.quest());
+            // questing-4 QU5: the database's race mask (the record's keeps a class quest version for its home's
+            // races), so a dump written again still compares with the old table
+            Quest const* questTemplate = sObjectMgr->GetQuestTemplate(row.quest());
             file << row.quest() << '\t' << (record ? 1 : 0) << '\t' << (record ? record->classMask : 0) << '\t'
-                 << (record ? record->raceMask : 0) << '\t' << (record ? record->minLevel : 0) << '\t'
-                 << (record ? record->prev : 0) << '\t' << (record ? list(record->prevAny) : std::string("-")) << '\t'
-                 << row.refused[0] << '\t' << row.refused[1] << '\t' << row.giverIndexed << '\n';
+                 << (record && questTemplate ? questTemplate->GetAllowableRaces() : 0) << '\t'
+                 << (record ? record->minLevel : 0) << '\t' << (record ? record->prev : 0) << '\t'
+                 << (record ? list(record->prevAny) : std::string("-")) << '\t' << row.refused[0] << '\t'
+                 << row.refused[1] << '\t' << row.giverIndexed << '\n';
         }
         handler->PSendSysMessage("CLASSQUESTS {} rows written to {}", rows.size(), path);
     }
@@ -1512,19 +1516,27 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
     with.upgrades = snapshot.upgrades;
-    handler->PSendSysMessage("GOALS {} upgrades: {} quests, copper weight {:.2f}", player->GetName(),
-                             snapshot.upgrades.size(), weights.copper);
+    with.chainUpgrades = snapshot.chainUpgrades;  // questing-4 QU12
+    std::vector<std::uint32_t> lifted;            // the quests with an upgrade of their own or further down their chain
+    for (auto const* list : {&snapshot.upgrades, &snapshot.chainUpgrades})
+        for (auto const& entry : *list)
+            lifted.push_back(entry.first);
+    std::sort(lifted.begin(), lifted.end());
+    lifted.erase(std::unique(lifted.begin(), lifted.end()), lifted.end());
+    handler->PSendSysMessage("GOALS {} upgrades: {} quests, copper weight {:.2f}", player->GetName(), lifted.size(),
+                             weights.copper);
     static constexpr std::array<char const*, 5> COLOUR_WORDS{"grey", "green", "yellow", "orange", "red"};
-    for (auto const& [id, copper] : snapshot.upgrades)
+    for (std::uint32_t const id : lifted)
     {
         QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
         if (!record)
             continue;
         std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
-        handler->PSendSysMessage("  {} upgrade {} ({}): {} c, worth {:.1f} -> {:.1f}", player->GetName(), id,
-                                 colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?", copper, base,
-                                 QuestFields::QuestWorth(*record, with, *data.quests));
+        handler->PSendSysMessage("  {} upgrade {} ({}): {} c, chain {} c, worth {:.1f} -> {:.1f}", player->GetName(),
+                                 id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",
+                                 Take::UpgradeOf(snapshot.upgrades, id), Take::UpgradeOf(snapshot.chainUpgrades, id),
+                                 base, QuestFields::QuestWorth(*record, with, *data.quests));
     }
     return true;
 }
