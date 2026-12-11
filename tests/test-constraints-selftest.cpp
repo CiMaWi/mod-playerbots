@@ -375,6 +375,11 @@ bool RowWorks(Row const& row)
     if (name == "noretreat")
         return untouched && !Retreats(NORETREAT) && !Retreats(HOLD | NORETREAT) && Retreats(0) &&
                Retreats(STATES & ~NORETREAT) && Retreats(HOLD) && (NORETREAT & HOLD) == 0 && !EndsStatus(0, NORETREAT);
+    // Only redirect lets the scripted mover run (awareness-2 AS1); nothing on the bot changes, the hold never sets it,
+    // it ends no status
+    if (name == "redirect")
+        return untouched && Redirects(REDIRECT) && Redirects(HOLD | REDIRECT) && !Redirects(0) &&
+               !Redirects(STATES & ~REDIRECT) && !Redirects(HOLD) && (REDIRECT & HOLD) == 0 && !EndsStatus(0, REDIRECT);
     // Only noauction drops the auctioneer stops; nothing on the bot changes, the hold never sets it, it ends no status
     if (name == "noauction")
         return untouched && !AuctionStopsOffered(NOAUCTION) && !AuctionStopsOffered(HOLD | NOAUCTION) &&
@@ -510,7 +515,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

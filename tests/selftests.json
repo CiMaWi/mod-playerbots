@@ -48,6 +48,13 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "awareness-redirect-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "awareness-redirect: \\d+ passed, 0 failed"
+        },
+        {
             "file": "awareness-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",

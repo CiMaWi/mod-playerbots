@@ -135,6 +135,9 @@ constexpr Set FLIPPER = Set{1} << 44;
 // the fight lost trigger never fires: the bot stays in a fight its judgement says to leave (awareness AW17, the stay
 // arm of `aw-retreat`)
 constexpr Set NORETREAT = Set{1} << 45;
+// the scripted mover of `aw redirect` runs: the bot follows its course and nothing else acts on it (awareness-2 AS1;
+// bit 47: 46 is taken on the awareness branch)
+constexpr Set REDIRECT = Set{1} << 47;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -229,6 +232,8 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
     {"noretreat", Kind::Other, NORETREAT,
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
+    {"redirect", Kind::Other, REDIRECT,
+     "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -465,6 +470,8 @@ inline bool MeetRefused(Set set) { return (set & NOMEET) != 0; }
 inline bool ActsOnItsOwn(Set set) { return !(set & PASSIVE); }
 // false: the random-bot manager's Randomize and Refresh leave the bot alone
 inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
+// redirect, read by AwarenessRedirect::Update before a run starts and at each of its updates (nothing to apply or undo)
+inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>
