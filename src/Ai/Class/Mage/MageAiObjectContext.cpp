@@ -99,8 +99,6 @@ public:
         creators["remove curse on party"] = &MageTriggerFactoryInternal::remove_curse_on_party;
         creators["tactic interrupt counterspell"] = &MageTriggerFactoryInternal::tactic_interrupt_counterspell;
         creators["polymorph"] = &MageTriggerFactoryInternal::polymorph;
-        creators["living bomb"] = &MageTriggerFactoryInternal::living_bomb;
-        creators["living bomb on attackers"] = &MageTriggerFactoryInternal::living_bomb_on_attackers;
         creators["arcane power"] = &MageTriggerFactoryInternal::arcane_power;
         creators["fire ward"] = &MageTriggerFactoryInternal::fire_ward;
         creators["frost ward"] = &MageTriggerFactoryInternal::frost_ward;
@@ -135,8 +133,6 @@ private:
         return new TacticInterruptTrigger(botAI, new CounterspellInterruptSpellTrigger(botAI));
     }
     static Trigger* polymorph(PlayerbotAI* botAI) { return new PolymorphTrigger(botAI); }
-    static Trigger* living_bomb(PlayerbotAI* botAI) { return new LivingBombTrigger(botAI); }
-    static Trigger* living_bomb_on_attackers(PlayerbotAI* botAI) { return new LivingBombOnAttackersTrigger(botAI); }
     static Trigger* mirror_image(PlayerbotAI* botAI) { return new MirrorImageTrigger(botAI); }
     static Trigger* no_focus_magic(PlayerbotAI* botAI) { return new NoFocusMagicTrigger(botAI); }
     static Trigger* improved_scorch(PlayerbotAI* botAI) { return new ImprovedScorchTrigger(botAI); }

@@ -104,13 +104,6 @@ bool LifeTapTrigger::IsActive()
     return true;
 }
 
-// Checks if the Life Tap Glyph buff is active
-bool LifeTapGlyphBuffTrigger::IsActive()
-{
-    constexpr uint32 SPELL_LIFE_TAP_GLYPH = 63320;
-    return bot->HasAura(SPELL_LIFE_TAP_GLYPH) && BuffTrigger::IsActive();
-}
-
 // Checks if the target has a conflicting debuff that is equal to Curse of the Elements
 bool CurseOfTheElementsTrigger::IsActive()
 {

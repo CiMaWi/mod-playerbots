@@ -131,13 +131,6 @@ public:
     bool IsActive() override;
 };
 
-class HunterNoStingsActiveTrigger : public DebuffTrigger
-{
-public:
-    HunterNoStingsActiveTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "no stings") {}
-    bool IsActive() override;
-};
-
 class SerpentStingOnAttackerTrigger : public DebuffOnAttackerTrigger
 {
 public:

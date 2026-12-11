@@ -139,20 +139,6 @@ public:
 
 // Damage and Debuff Triggers
 
-class LivingBombTrigger : public DebuffTrigger
-{
-public:
-    LivingBombTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "living bomb", 1, true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class LivingBombOnAttackersTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    LivingBombOnAttackersTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "living bomb", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class ImprovedScorchTrigger : public DebuffTrigger
 {
 public:

@@ -30,7 +30,8 @@ inline constexpr auto DestructionRows = spec::Rows(
     spec::Spender("drain soul").When(spec::Trigger("target critical health")),
     spec::Spender("shadowburn").When(spec::Trigger("target critical health")), AgonyRow,
     // the old defaults, the corruption renewals among them at their old place
-    spec::Spender("immolate"), spec::Spender("incinerate"), spec::Renewal("corruption on attacker", Subject::Attacker),
+    spec::Spender("immolate"), spec::Spender("incinerate"),
+    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
     spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
     spec::Spender("corruption"), spec::Spender("shadow bolt"), LastTapRow,
     // Filler

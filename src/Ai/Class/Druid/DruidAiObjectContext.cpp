@@ -91,11 +91,7 @@ public:
         creators["thorns"] = &DruidTriggerFactoryInternal::thorns;
         creators["thorns on main tank"] = &DruidTriggerFactoryInternal::thorns_on_main_tank;
         creators["faerie fire (feral)"] = &DruidTriggerFactoryInternal::faerie_fire_feral;
-        creators["faerie fire"] = &DruidTriggerFactoryInternal::faerie_fire;
-        creators["insect swarm on attacker"] = &DruidTriggerFactoryInternal::insect_swarm_on_attacker;
-        creators["moonfire on attacker"] = &DruidTriggerFactoryInternal::moonfire_on_attacker;
         creators["berserk"] = &DruidTriggerFactoryInternal::berserk;
-        creators["rake"] = &DruidTriggerFactoryInternal::rake;
         creators["mark of the wild"] = &DruidTriggerFactoryInternal::mark_of_the_wild;
         creators["mark of the wild on party"] = &DruidTriggerFactoryInternal::mark_of_the_wild_on_party;
         creators["party member cure poison"] = &DruidTriggerFactoryInternal::party_member_cure_poison;
@@ -105,7 +101,7 @@ public:
         creators["nature's swiftness active"] = &DruidTriggerFactoryInternal::natures_swiftness_active;
         creators["party member remove curse"] = &DruidTriggerFactoryInternal::party_member_remove_curse;
         creators["mangle (bear)"] = &DruidTriggerFactoryInternal::mangle_bear_trigger;
-        creators["demoralizing roar"] = &DruidTriggerFactoryInternal::demoralize_roar;
+        creators["lacerate"] = &DruidTriggerFactoryInternal::lacerate_trigger;
         creators["mangle (cat)"] = &DruidTriggerFactoryInternal::mangle_cat;
         creators["ferocious bite time"] = &DruidTriggerFactoryInternal::ferocious_bite_time;
         creators["ferocious bite execute"] = &DruidTriggerFactoryInternal::ferocious_bite_execute;
@@ -128,11 +124,7 @@ private:
     static Trigger* thorns(PlayerbotAI* botAI) { return new ThornsTrigger(botAI); }
     static Trigger* thorns_on_main_tank(PlayerbotAI* botAI) { return new ThornsOnMainTankTrigger(botAI); }
     static Trigger* faerie_fire_feral(PlayerbotAI* botAI) { return new FaerieFireFeralTrigger(botAI); }
-    static Trigger* insect_swarm_on_attacker(PlayerbotAI* botAI) { return new InsectSwarmOnAttackerTrigger(botAI); }
-    static Trigger* moonfire_on_attacker(PlayerbotAI* botAI) { return new MoonfireOnAttackerTrigger(botAI); }
-    static Trigger* faerie_fire(PlayerbotAI* botAI) { return new FaerieFireTrigger(botAI); }
     static Trigger* berserk(PlayerbotAI* botAI) { return new BerserkTrigger(botAI); }
-    static Trigger* rake(PlayerbotAI* botAI) { return new RakeTrigger(botAI); }
     static Trigger* mark_of_the_wild(PlayerbotAI* botAI) { return new MarkOfTheWildTrigger(botAI); }
     static Trigger* mark_of_the_wild_on_party(PlayerbotAI* botAI) { return new MarkOfTheWildOnPartyTrigger(botAI); }
     static Trigger* party_member_cure_poison(PlayerbotAI* botAI) { return new PartyMemberCurePoisonTrigger(botAI); }
@@ -141,7 +133,7 @@ private:
     static Trigger* tree_form(PlayerbotAI* botAI) { return new TreeFormTrigger(botAI); }
     static Trigger* party_member_remove_curse(PlayerbotAI* botAI) { return new DruidPartyMemberRemoveCurseTrigger(botAI); }
     static Trigger* mangle_bear_trigger(PlayerbotAI* botAI) { return new MangleBearTrigger(botAI); }
-    static Trigger* demoralize_roar(PlayerbotAI* botAI) { return new DemoralizeRoarTrigger(botAI); }
+    static Trigger* lacerate_trigger(PlayerbotAI* botAI) { return new LacerateTrigger(botAI); }
     static Trigger* mangle_cat(PlayerbotAI* botAI) { return new MangleCatTrigger(botAI); }
     static Trigger* ferocious_bite_time(PlayerbotAI* botAI) { return new FerociousBiteTimeTrigger(botAI); }
     static Trigger* ferocious_bite_execute(PlayerbotAI* botAI) { return new FerociousBiteExecuteTrigger(botAI); }

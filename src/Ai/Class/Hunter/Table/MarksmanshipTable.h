@@ -29,7 +29,7 @@ inline constexpr auto MarksmanshipRows = spec::Rows(
     spec::Recover("viper sting", spec::ManaTier::Low),
     spec::Renewal("serpent sting", Subject::TargetMine)
         .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
-    spec::Renewal("serpent sting on attacker", Subject::Attacker),
+    spec::Renewal("serpent sting on attacker", Subject::Attacker).Instead("serpent sting on attacker"),
     // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
     spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
     spec::Spender("chimera shot"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),

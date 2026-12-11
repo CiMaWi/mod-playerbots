@@ -43,15 +43,6 @@ bool HunterAspectOfTheDragonhawkTrigger::IsActive()
     return true;
 }
 
-bool HunterNoStingsActiveTrigger::IsActive()
-{
-    Unit* target = AI_VALUE(Unit*, "current target");
-    return DebuffTrigger::IsActive() && target &&
-           !botAI->HasAura("serpent sting", target, false, true) &&
-           !botAI->HasAura("scorpid sting", target, false, true) &&
-           !botAI->HasAura("viper sting", target, false, true);
-}
-
 bool HuntersPetDeadTrigger::IsActive()
 {
     return AI_VALUE(bool, "pet dead") && !AI_VALUE2(bool, "mounted", "self target");

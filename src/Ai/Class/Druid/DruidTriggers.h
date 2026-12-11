@@ -64,33 +64,6 @@ public:
     bool IsActive() override { return botAI->HasAura("nature's swiftness", bot); }
 };
 
-class RakeTrigger : public DebuffTrigger
-{
-public:
-    RakeTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "rake", 1, true) {}
-    bool IsActive() override { return !botAI->HasAura("prowl", bot) && DebuffTrigger::IsActive(); }
-};
-
-class InsectSwarmOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    InsectSwarmOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "insect swarm", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class MoonfireOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    MoonfireOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "moonfire", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class FaerieFireTrigger : public DebuffTrigger
-{
-public:
-    FaerieFireTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "faerie fire", 1, false, 25.0f) {}
-};
-
 class FaerieFireFeralTrigger : public DebuffTrigger
 {
 public:
@@ -209,17 +182,28 @@ public:
     }
 };
 
-class DemoralizeRoarTrigger : public DebuffTrigger
+class LacerateTrigger : public DebuffTrigger
 {
 public:
-    DemoralizeRoarTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "demoralizing roar") {}
+    LacerateTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "lacerate") {}
 
     bool IsActive() override
     {
-        return DebuffTrigger::IsActive()
-            && !botAI->HasAura("curse of weakness",  GetTarget(), false, false)
-            && !botAI->HasAura("demoralizing shout", GetTarget(), false, false)
-            && !botAI->HasAura("vindication",        GetTarget(), false, false);
+        if (!bot->IsInCombat() || !botAI->HasAnyAuraOf(bot, "bear form", "dire bear form", nullptr))
+            return false;
+
+        Unit* target = GetTarget();
+        if (!target || !target->IsAlive() || !target->IsInWorld())
+            return false;
+
+        Aura* lacerate = botAI->GetAura("lacerate", target, false, false);
+        if (!lacerate)
+            return true;
+
+        if (lacerate->GetStackAmount() < 5)
+            return true;
+
+        return lacerate->GetDuration() <= 6000;
     }
 };
 

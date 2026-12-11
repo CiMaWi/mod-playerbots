@@ -38,7 +38,8 @@ inline constexpr auto BearRows = spec::Rows(
     // Mangle, Faerie Fire (Feral), Lacerate and its Maul, Demoralizing Roar on the target
     spec::Renewal("mangle (bear)", Subject::Target).Instead("mangle (bear)"),
     spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
-    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5), spec::Spender("maul").When(spec::Trigger("lacerate")),
+    spec::Renewal("lacerate", Subject::TargetMine).Stacks(5).Instead("lacerate"),
+    spec::Spender("maul").When(spec::Trigger("lacerate")),
     spec::Renewal("demoralizing roar", Subject::Target)
         .When(spec::TargetLacks("curse of weakness", spec::Any), spec::TargetLacks("demoralizing shout", spec::Any),
               spec::TargetLacks("vindication", spec::Any)),
