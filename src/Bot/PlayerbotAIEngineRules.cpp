@@ -20,6 +20,7 @@
 #include "GameTime.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "NewRpgInfo.h"
 #include "PerfMonitor.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
