@@ -1109,6 +1109,10 @@ constexpr std::uint32_t WALK_TESTS_MAX = 8;
 constexpr float WALK_Z_YARDS = 15.0f;
 constexpr float WALK_DETOUR = 2.0f;
 constexpr float WALK_DETOUR_YARDS = 5.0f;
+// AS9: a bot wades water up to this deep (engine depth `level - ground`, AS8 T3: wading read 0.13 to 0.98, a pond 1.55
+// and more) and swims deeper
+constexpr float WADE_YARDS = 1.2f;
+constexpr bool WadeOk(float waterLevel, float ground) { return waterLevel <= ground + WADE_YARDS; }
 // The most candidates one search judges: the centre and 6 rings, a radius up to 46.5 yd
 constexpr std::size_t CANDIDATES_MAX = 127;
 
@@ -3467,6 +3471,13 @@ constexpr RowStep RowAfter(WaitRows const& rows, bool newClock, std::uint32_t ca
         step.rows.crowdedRowed = true;
     }
     return step;
+}
+
+// AS9: the `end` row of an order's wait clock: the clock `old` goes from set to cleared or to a new one (`next`), the
+// order that owns it wrote its wait row (`rowed`); once per clock, since the clock is then gone
+constexpr bool EndRowDue(WaitClock const& old, WaitClock const& next, std::uint32_t owner, bool rowed)
+{
+    return old.set && rowed && owner != GRIND_WAIT && (!next.set || next.since != old.since);
 }
 
 // Whether the grind walks to the store's wait point: only to a wait its own pick answered. A hold's point is read by

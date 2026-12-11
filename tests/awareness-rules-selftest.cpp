@@ -11066,9 +11066,34 @@ void TestLt1bTrail()
     Check(ring.count == 1 && ring.mapId == 1, "LT1b trail: another map starts the trail again");
 }
 
+// AS9: the wading bound and the end row of an order's wait clock
+void TestWadeAndEnd()
+{
+    using namespace AwarenessRules;
+    float const ground = 60.0f;
+    Check(WadeOk(ground + 0.13f, ground), "wade: 0.13 yd accepted");
+    Check(WadeOk(ground + 0.29f, ground), "wade: 0.29 yd accepted");
+    Check(WadeOk(ground + 0.98f, ground), "wade: 0.98 yd accepted");
+    Check(!WadeOk(ground + 1.55f, ground), "wade: 1.55 yd refused");
+    Check(!WadeOk(ground + 2.83f, ground), "wade: 2.83 yd refused");
+    Check(WadeOk(-200000.0f, ground), "wade: no water accepted");
+    Check(WadeOk(ground - 3.0f, ground), "wade: water below the ground accepted");
+    WaitClock const on{true, 100, 0.0f, 0.0f};
+    WaitClock const none{};
+    WaitClock const again{true, 130, 0.0f, 0.0f};
+    std::uint32_t const order = HoldOwner(7);
+    Check(EndRowDue(on, none, order, true), "end: cleared clock of an order");
+    Check(EndRowDue(on, again, order, true), "end: replaced clock of an order");
+    Check(!EndRowDue(on, on, order, true), "end: a running clock has no end");
+    Check(!EndRowDue(none, none, order, true), "end: no clock, no end");
+    Check(!EndRowDue(on, none, GRIND_WAIT, true), "end: the grind's clock has no order end");
+    Check(!EndRowDue(on, none, order, false), "end: an order that wrote no wait row writes no end");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
+    TestWadeAndEnd();
     TestDisc();
     TestAge();
     TestLeavesOut();

@@ -553,9 +553,19 @@ AwarenessRules::UnitList JoinersIn(Player* bot, Picture const& picture, std::int
     return joiners;
 }
 
-// A clock event of the pick's wait (AwarenessRules::ClockAfter): the wait ends, and its rows may come again
-void EndWait(Store& store, AwarenessRules::ClockEvent event)
+// AS9: one `end` row for an order's wait clock that ends (cleared, or replaced by a new clock), by the order's owner
+void WaitEndRow(Store const& store, Player* bot, AwarenessRules::WaitClock const& next)
 {
+    if (!bot || !AwarenessRules::EndRowDue(store.waitClock, next, store.waitOwner, store.waitRowed))
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, "end", "order",
+                       static_cast<float>(static_cast<std::int64_t>(time(nullptr)) - store.waitClock.since));
+}
+
+// A clock event of the pick's wait (AwarenessRules::ClockAfter): the wait ends, and its rows may come again
+void EndWait(Store& store, Player* bot, AwarenessRules::ClockEvent event)
+{
+    WaitEndRow(store, bot, AwarenessRules::ClockAfter(store.waitClock, event));
     store.waitClock = AwarenessRules::ClockAfter(store.waitClock, event);
     store.waiting = false;
     store.waitRowed = false;
@@ -566,9 +576,10 @@ void EndWait(Store& store, AwarenessRules::ClockEvent event)
 // The store after a wait's answer by `caller` (the pick's GRIND_WAIT, the hold's HoldOwner): a new clock (set,
 // cleared, or begun again) or another caller makes the rows due again (AwarenessRules::RowAfter). True when this
 // answer's `wait` or `crowded` row is due (the first of its kind on this clock by this caller)
-bool KeepWait(Store& store, Player const* bot, std::uint32_t caller, AwarenessRules::WaitClock const& clock, bool wait,
+bool KeepWait(Store& store, Player* bot, std::uint32_t caller, AwarenessRules::WaitClock const& clock, bool wait,
               bool crowded, float x, float y, float z)
 {
+    WaitEndRow(store, bot, clock);
     bool const newClock = store.waitClock.set != clock.set || store.waitClock.since != clock.since;
     AwarenessRules::RowStep const rows =
         AwarenessRules::RowAfter(AwarenessRules::WaitRows{store.waitRowed, store.crowdedRowed, store.waitOwner},
@@ -841,7 +852,12 @@ bool WalkableFrom(Player* bot, Position const& centre, AwarenessRules::Spot cons
                             2.0f * AwarenessRules::WALK_Z_YARDS);
     if (ground <= INVALID_HEIGHT || std::fabs(ground - centreZ) > AwarenessRules::WALK_Z_YARDS)
         return false;
-    if (map->IsInWater(bot->GetPhaseMask(), spot.x, spot.y, ground, bot->GetCollisionHeight()))
+    // AS9: refuse water a bot would swim in (or lava and slime), not the shallows it wades
+    LiquidData const liquid =
+        map->GetLiquidData(bot->GetPhaseMask(), spot.x, spot.y, ground, bot->GetCollisionHeight(), {});
+    if ((liquid.Status & MAP_LIQUID_STATUS_SWIMMING) &&
+        ((liquid.Flags & (MAP_LIQUID_TYPE_MAGMA | MAP_LIQUID_TYPE_SLIME)) ||
+         !AwarenessRules::WadeOk(liquid.Level, ground)))
         return false;
     float const straight = AwarenessRules::PlanarDistance(centre.GetPositionX(), centre.GetPositionY(), spot.x, spot.y);
     if (straight < 1.0f)
@@ -1015,7 +1031,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
     Store& store = *botAI->awareness;
     if (waits && store.waitClock.set &&
         (store.waitMapId != bot->GetMapId() || store.waitInstanceId != bot->GetInstanceId()))
-        EndWait(store, AwarenessRules::ClockEvent::MapChange);
+        EndWait(store, bot, AwarenessRules::ClockEvent::MapChange);
 
     // The joiners on this same picture (as JudgeTarget)
     std::array<AwarenessRules::PickCandidate, AwarenessRules::PICK_CANDIDATES> candidates{};
@@ -1066,7 +1082,7 @@ TargetPick PickTarget(PlayerbotAI* botAI, TargetOffer const* offers, std::size_t
             store, bot, AwarenessRules::GRIND_WAIT, pick.answer.clock, pick.answer.act == AwarenessRules::PickAct::Wait,
             pick.answer.act == AwarenessRules::PickAct::Crowded, pick.answer.x, pick.answer.y, pick.answer.z);
     else if (pick.answer.act == AwarenessRules::PickAct::Take && store.waitClock.set)
-        EndWait(store, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
+        EndWait(store, bot, AwarenessRules::ClockEvent::Take);  // AW54d: the quest executor's take ends its hold's wait
     if (pmo)
         pmo->finish();
     return pick;
@@ -1106,7 +1122,7 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness hold", nullptr) : nullptr;
     if (store.waitClock.set && !sameMap)
-        EndWait(store, AwarenessRules::ClockEvent::MapChange);
+        EndWait(store, bot, AwarenessRules::ClockEvent::MapChange);
     float const z = bot->GetPositionZ();
     auto const clearPoint = [botAI, z](float x, float y)
     { return FindSafePoint(botAI, Position(x, y, z), AwarenessRules::RISE_YARDS); };
@@ -2274,7 +2290,7 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightCreaturesOnly = true;
     store.fightStartPct = bot->GetHealthPct();
     store.fightLowestPct = store.fightStartPct;
-    EndWait(store, AwarenessRules::ClockEvent::FightOpen);
+    EndWait(store, bot, AwarenessRules::ClockEvent::FightOpen);
 
     // The units in the fight now, judged against the picture before it (Look rebuilds it below)
     std::array<EnemyLine, OPEN_ROWS + 1> lines;
@@ -3021,7 +3037,7 @@ void OnDeath(Player* bot, Unit* killer, std::uint32_t killerEntry)
         return;
     Store& store = OwnStore(botAI);
     std::uint32_t const nowMs = getMSTime();
-    EndWait(store, AwarenessRules::ClockEvent::Death);
+    EndWait(store, bot, AwarenessRules::ClockEvent::Death);
     // AW9: the row of deaths (INTERFACE.md §3.5) against the last rise and (AW55) the last death's place, and the
     // death's stamp (the return's key), whether or not the DeathScene row is wanted. A battleground's death is not of
     // the row and leaves the place as it was
