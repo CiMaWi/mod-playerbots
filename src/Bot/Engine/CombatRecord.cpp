@@ -483,8 +483,9 @@ public:
         if (!CombatRecord::Any())
             return;
         // an automatic attack (Auto Shot, a wand's Shoot) or an on-next-swing spell is no cast: its end is no stop
-        if (spell && (spell->GetCurrentContainer() == CURRENT_AUTOREPEAT_SPELL ||
-                      spell->GetCurrentContainer() == CURRENT_MELEE_SPELL))
+        // (Spell::cancel has cleared the spell's own autorepeat flag before this hook: ask the spell data)
+        if ((spellInfo && spellInfo->IsAutoRepeatRangedSpell()) ||
+            (spell && spell->GetCurrentContainer() == CURRENT_MELEE_SPELL))
             return;
         PerfMonitorScope scope(HookPerf());
         CastBreak::Reason const named = caster && caster == stopping ? stopWhy : CastBreak::Reason::None;
