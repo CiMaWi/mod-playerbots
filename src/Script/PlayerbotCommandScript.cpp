@@ -48,6 +48,7 @@
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "EventLog.h"
+#include "EventLogFormat.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -105,6 +106,7 @@
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
 #include "WorldLog.h"
+#include "WorldLogBotState.h"
 #include "WorldPacket.h"
 #include "WorldPvp.h"
 #include "WorldSession.h"
@@ -455,6 +457,7 @@ public:
             // Shows are read-only; set and reroll check for a game master themselves
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
+            {"carry", HandleCarryCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -544,6 +547,24 @@ public:
         if (!botAI)
             handler->SendErrorMessage("{} is not an online bot", target.GetName());
         return botAI;
+    }
+
+    // The world log's Carry row of a bot now (questing QU4): it only logs
+    static bool HandleCarryCommand(ChatHandler* handler, PlayerIdentifier target)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        if (!WorldLog::Active() || IsSelfBot(botAI->GetBot()))
+        {
+            handler->SendErrorMessage("no carry row: the world log is off, or this is a selfbot");
+            return false;
+        }
+
+        WorldLog::WriteCarry(botAI->GetBot(), EventLog::CARRY_ASK);
+        handler->PSendSysMessage("{}: carry row written", target.GetName());
+        return true;
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null

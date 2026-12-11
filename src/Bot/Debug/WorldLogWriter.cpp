@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "Action.h"
+#include "Bag.h"
 #include "BotRecordMgr.h"
 #include "BotTravel.h"
 #include "BotWatch.h"
@@ -31,6 +32,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
+#include "QuestItemUse.h"
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
 #include "StarterMgr.h"
@@ -153,8 +155,9 @@ uint32 StateFlags(Player* player, bool human)
 }
 
 // ilvl (integer mean over the equipped items, shirt and tabard left out) and dura_min (lowest durability % of the
-// equipped items that have durability; 100 if none): one pass over the 19 equipment slots
-void ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
+// equipped items that have durability; 100 if none): one pass over the 19 equipment slots. Returns how many items the
+// mean is of
+uint32 ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
 {
     uint32 levels = 0;
     uint32 items = 0;
@@ -181,6 +184,29 @@ void ReadEquipment(Player* player, WorldLogFormat::StateRow& row)
 
     row.itemLevel = items ? levels / items : 0;
     row.durabilityMinPct = durabilityMin;
+    return items;
+}
+
+// One bag slot into the Carry row's quest item counts: a quest item is of the class or bound as one, or starts a quest
+void CountQuestItem(Player* bot, Item const* item, EventLog::CarryCounts& counts)
+{
+    ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+    if (!proto || (proto->Class != ITEM_CLASS_QUEST && proto->Bonding != BIND_QUEST_ITEM && !proto->StartQuest))
+        return;
+
+    LogItemWant const want = LogWantOfItem(bot, proto->ItemId);
+    switch (EventLog::QuestItemKindOf(want.open, want.ready, StartsTakeableQuest(bot, *proto)))
+    {
+        case EventLog::QuestItemKind::Work:
+            ++counts.work;
+            break;
+        case EventLog::QuestItemKind::Done:
+            ++counts.done;
+            break;
+        case EventLog::QuestItemKind::None:
+            ++counts.none;
+            break;
+    }
 }
 
 // One state row; world thread while no map update runs
@@ -340,6 +366,45 @@ void NoteTravelDeath(Player* killed)
     TravelLegs::Trip const& trip = travel->trip;
     if (trip.legIdx < trip.legs.size() && trip.legs[trip.legIdx].type == TravelRoute::LegType::Fly && trip.seenInFlight)
         EventLog::Emit(killed, EventLog::EventType::FlightFall, "death", travel->tripId, trip.legIdx + 1);
+}
+
+void WorldLog::WriteCarry(Player* bot, char const* source)
+{
+    // A selfbot is a person's player: no row from any caller
+    if (!bot || !EventLog::Wanted(EventLog::EventType::Carry) || IsSelfBot(bot))
+        return;
+
+    EventLog::CarryCounts counts;
+    WorldLogFormat::StateRow row;
+    counts.worn = ReadEquipment(bot, row);
+    counts.itemLevel = row.itemLevel;
+    counts.freeSlots = bot->GetFreeInventorySpace();
+
+    for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+    {
+        uint32 const questId = bot->GetQuestSlotQuestId(slot);
+        if (!questId)
+            continue;
+
+        ++counts.log;
+        if (bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE)
+            ++counts.complete;
+    }
+
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        CountQuestItem(bot, bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot), counts);
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
+        if (Bag const* bag = bot->GetBagByPos(bagSlot))
+            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
+                CountQuestItem(bot, bag->GetItemByPos(static_cast<uint8>(slot)), counts);
+
+    EventLog::Emit(bot, EventLog::EventType::Carry, source, EventLog::CarryId(counts), EventLog::CarryAmount(counts));
+}
+
+void WorldLog::WriteLogoutCarry(Player* player)
+{
+    if (player && PlayerbotsMgr::instance().GetPlayerbotAI(player))
+        WriteCarry(player, EventLog::CARRY_LOGOUT);
 }
 
 WorldLogWriter::~WorldLogWriter() { Shutdown(); }

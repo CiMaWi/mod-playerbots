@@ -78,6 +78,7 @@
 #include "ScriptMgr.h"
 #include "ServerScript.h"
 #include "SessionScript.h"
+#include "WorldLogBotState.h"
 #include "WorldLogWriter.h"
 #include "TestPlayer.h"
 #include "WorldThread.h"
@@ -433,6 +434,8 @@ public:
         // A bot's mailbox or bank visit ends with its row while its AI is still there (any logout path)
         if (PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player))
             BankMail::EndVisits(botAI, BankMail::VisitEnd::Logout);
+
+        WorldLog::WriteLogoutCarry(player);
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
         {
@@ -969,6 +972,9 @@ public:
         TravelGraph::Instance().Shutdown();  // a load still running stops at its next chunk, before the pools close
         Planner::StopFlightMap();            // the same for the flight maps, at their next terrain file
         TestPlayerMgr::Instance().Shutdown();
+        // QU4: the bots' logout rows go while the writer still runs; the logouts below find it stopped
+        for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+            WorldLog::WriteLogoutCarry(player);
         WorldLogWriter::Instance().Shutdown();
         AcquaintanceMgr::Instance().Shutdown();
         FriendMgr::Instance().Shutdown();

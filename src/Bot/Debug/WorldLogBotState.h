@@ -29,6 +29,7 @@ struct BotLog
     uint32_t startedMs = 0;
     uint32_t fromNode = 0;
     uint32_t toNode = 0;
+    EventLog::CarryClock carry;         // QU4
     WorldLogFormat::Recorder recorder;  // WL8
 };
 
@@ -45,6 +46,11 @@ inline bool InFlight(std::unique_ptr<BotLog> const& log) { return log && log->in
 
 // PlayerbotAI::UpdateAI calls this when IsInFlight() differs from the noted state: a Flight start or end row
 void NoteFlightEdge(Player* bot, std::unique_ptr<BotLog>& log, bool flying);
+
+// QU4: the bot's Carry row (EventLogFormat.h), from what it holds; on the bot's thread, or on the world thread while no
+// map update runs. WriteLogoutCarry writes it for a bot that logs out (nothing for a person's player or a selfbot)
+void WriteCarry(Player* bot, char const* source);
+void WriteLogoutCarry(Player* player);
 
 // WL8, the recorder (WorldLogRecorder.cpp), all on the bot's thread while Active():
 // PlayerbotAI::UpdateAI each update (one compare unless a second has passed): the position push, the "no movement"
