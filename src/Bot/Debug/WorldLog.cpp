@@ -17,6 +17,7 @@
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "StallLog.h"
 #include "WorldLogSelftest.h"
 #include "WorldLogWriter.h"
 
@@ -59,6 +60,8 @@ void WorldLog::LoadConfig(bool reload)
     s_recorderActions.store(recorder.actions, std::memory_order_relaxed);
     s_recorderEvents.store(recorder.events, std::memory_order_relaxed);
     s_recorderCooldown.store(recorder.cooldownSeconds, std::memory_order_relaxed);
+    // The stall limit is on also while the world log is off: the Playerbots.log line still names the cause
+    StallLog::Configure(options.StallMs);
 
     std::string const& dir = options.Dir;
     if (!reload)
@@ -125,8 +128,10 @@ uint32 WorldLog::RealmId() { return s_realmId.load(std::memory_order_relaxed); }
 
 uint64 WorldLog::NowMs()
 {
-    auto const sinceEpoch = std::chrono::system_clock::now().time_since_epoch();
-    return static_cast<uint64>(std::chrono::duration_cast<std::chrono::milliseconds>(sinceEpoch).count());
+    // the wall clock read once, at the first row; any thread
+    static auto const wallAnchor = std::chrono::system_clock::now();
+    static auto const steadyAnchor = std::chrono::steady_clock::now();
+    return WorldLogFormat::RowClockMs(wallAnchor, steadyAnchor, std::chrono::steady_clock::now());
 }
 
 WorldLogFormat::FocusPoint WorldLog::FocusPointOf(Player* player)

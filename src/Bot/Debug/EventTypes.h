@@ -89,6 +89,7 @@ enum class EventType : uint8_t
     Sick,
     SkillUp,
     SpellLearn,
+    Stall,  // test tools TT27b: a slow update (src its cause, id CPU ms, amount wall ms; bot 0 = the server)
     Starter,
     StarterDrop,
     Status,
@@ -229,6 +230,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::Sick, "Sick", ROW_ONLY},
     {EventType::SkillUp, "SkillUp", RECORD_ROW},
     {EventType::SpellLearn, "SpellLearn", RECORD_ROW},
+    {EventType::Stall, "Stall", ROW_ONLY},
     {EventType::Starter, "Starter", ROW_ONLY},
     {EventType::StarterDrop, "StarterDrop", ROW_ONLY},
     {EventType::Status, "Status", ROW_ONLY},

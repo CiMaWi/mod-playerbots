@@ -946,6 +946,13 @@
             "success": "stand: \\d+ passed, 0 failed"
         },
         {
+            "file": "stall-record-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
             "file": "route-check-stops-selftest.cpp",
             "includes": [
                 "src/Mgr/Travel"
@@ -1206,6 +1213,13 @@
         },
         {
             "file": "watch-choice-selftest.cpp",
+            "includes": [
+                "src/Bot/Debug"
+            ],
+            "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "watch-words-selftest.cpp",
             "includes": [
                 "src/Bot/Debug"
             ],

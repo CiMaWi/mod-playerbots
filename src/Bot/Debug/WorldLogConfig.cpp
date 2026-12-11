@@ -27,7 +27,7 @@ static_assert(WorldLogOptions{}.StateSeconds == DefaultSettings.stateSeconds &&
 using WorldLogRow = ConfigRow<WorldLogOptions>;
 
 // The bounds are the constants ClampSettings and ClampRecorderSettings use, so the numbers have one source
-constexpr std::array<WorldLogRow, 8> WorldLogRows = {{
+constexpr std::array<WorldLogRow, 9> WorldLogRows = {{
     {"Dir", &WorldLogOptions::Dir, 0, 0, ConfigKind::Role},
     {"StateSeconds", &WorldLogOptions::StateSeconds, WorldLogFormat::MIN_STATE_SECONDS,
      WorldLogFormat::MAX_STATE_SECONDS, ConfigKind::TuningListed},
@@ -42,6 +42,7 @@ constexpr std::array<WorldLogRow, 8> WorldLogRows = {{
      WorldLogFormat::MAX_RECORDER_ROWS},
     {"RecorderCooldownSeconds", &WorldLogOptions::RecorderCooldownSeconds, 0,
      WorldLogFormat::MAX_RECORDER_COOLDOWN_SECONDS},
+    {"StallMs", &WorldLogOptions::StallMs, 1, 60000, ConfigKind::TuningListed},
 }};
 }  // namespace
 

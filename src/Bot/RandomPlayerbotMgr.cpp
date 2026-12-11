@@ -58,6 +58,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "ServerFacade.h"
 #include "SharedDefines.h"
+#include "StallLog.h"
 #include "StarterMgr.h"
 #include "StringConvert.h"
 #include "TalentEraRules.h"
@@ -329,11 +330,18 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
 
     totalPmo = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr::FullTick");
 
+    // No stall is written during startup and the first logins (StallLog.h)
+    StallLog::SetRamp(sPlayerbotAIConfig.RandomBotAutologin && sPlayerbotAIConfig.Enabled && _isBotInitializing);
+
     if (!sPlayerbotAIConfig.RandomBotAutologin || !sPlayerbotAIConfig.Enabled)
         return;
 
+    // The tick's named parts: a slow tick names the longest (StallLog.h)
     if (sPlayerbotAIConfig.RandomBotConcentrateInPlayerZone)
+    {
+        PerfMonitorScope const zonesScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr zones"));
         UpdatePlayerZones();
+    }
 
     /*if (sPlayerbotAIConfig.enablePrototypePerformanceDiff)
     {
@@ -344,6 +352,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         ScaleBotActivity();
     }*/
 
+    PerfMonitorOperation* part = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr count");
     uint32 maxAllowedBotCount = GetEventValue(0, "bot_count");
 
     // Trackers reset is needed to enforce count mode changes done by a live config reload.
@@ -399,11 +408,18 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     if (LadderMgr::Instance().IsHostedOnly())
         maxAllowedBotCount = GetMaxAllowedBotCount();
 
-    GetBots();
+    if (part)
+        part->finish();
+
+    {
+        PerfMonitorScope const botsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr bots"));
+        GetBots();
+    }
 
     // Playerbots.Population.Rotation: by schedule, online bots make way for offline ones of their faction
     if (Population::IsRotation())
     {
+        PerfMonitorScope const rotationScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr rotation"));
         for (PopulationPolicy::RotationSwap const& swap :
              Population::RotationTick(rndBotTypeAccounts, currentBots, maxAllowedBotCount))
         {
@@ -424,7 +440,10 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     // Playerbots.Population.Retire: never-met bots of over-target ranges are deleted (rate limited; returns at once
     // while off and no query is in flight)
     if (!LadderMgr::Instance().IsHostedOnly())
+    {
+        PerfMonitorScope const retireScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr retire"));
         Population::RetireTick(currentBots);
+    }
 
     // Copied deliberately: ProcessBot() erases from currentBots while this is
     // being iterated below, so the loops must run over a snapshot.
@@ -446,11 +465,13 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     uint32 updateIntervalTurboBoost = _isBotInitializing ? 1 : sPlayerbotAIConfig.RandomBotUpdateInterval;
     SetNextCheckDelay(updateIntervalTurboBoost * (onlineBotFocus + 25) * 10);
 
-    PerfMonitorOperation* pmo = sPerfMonitor.start(
-        PERF_MON_TOTAL,
-        onlineBotCount < maxAllowedBotCount ? "RandomPlayerbotMgr::Login" : "RandomPlayerbotMgr::UpdateAIInternal");
+    // A stall scope keeps the row: the parts below name a slow tick (StallLog.h)
+    char const* const tickName =
+        onlineBotCount < maxAllowedBotCount ? "RandomPlayerbotMgr::Login" : "RandomPlayerbotMgr::UpdateAIInternal";
+    StallScope const tickScope(tickName, sPerfMonitor.acquire(PERF_MON_TOTAL, tickName));
 
     bool realPlayerIsLogged = false;
+    part = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr add");
     if (sPlayerbotAIConfig.DisabledWithoutRealPlayer)
     {
         if (sWorldSessionMgr->GetActiveAndQueuedSessionCount() > 0)
@@ -490,12 +511,19 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         AddRandomBots();
     }
 
+    if (part)
+        part->finish();
+
     // If the randombot population requires a trim this cycle, it is not executed when DisabledWithoutRealPlayer is
     // enabled and there are no real players logged-in. In that case, DisabledWithoutRealPlayer handles logouts.
     if (availableBotCount > maxAllowedBotCount &&
         (!sPlayerbotAIConfig.DisabledWithoutRealPlayer || realPlayerIsLogged))
+    {
+        PerfMonitorScope const removeScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr remove"));
         RemoveRandomBots();
+    }
 
+    part = sPerfMonitor.start(PERF_MON_TOTAL, "RandomPlayerbotMgr checks");
     if (sPlayerbotAIConfig.SyncLevelWithPlayers && !players.empty())
     {
         if (time(nullptr) > (PlayersCheckTimer + 60))
@@ -514,6 +542,9 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             sRandomPlayerbotMgr.CheckLfgQueue();
     }
 
+    if (part)
+        part->finish();
+
     if (sPlayerbotAIConfig.RandomBotAutologin && sPlayerbotAIConfig.RandomBotPrintStatsInterval &&
         time(nullptr) > (printStatsTimer + sPlayerbotAIConfig.RandomBotPrintStatsInterval))
     {
@@ -523,6 +554,7 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
         }
         else
         {
+            PerfMonitorScope const statsScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr stats"));
             sRandomPlayerbotMgr.PrintStats();
             // activatePrintStatsThread();
         }
@@ -539,22 +571,26 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
     if (!availableBots.empty())
     {
         // Update bots
-        for (auto bot : availableBots)
         {
-            if (!GetPlayerBot(bot))
-                continue;
-
-            if (ProcessBot(bot))
+            PerfMonitorScope const updateScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr update bots"));
+            for (auto bot : availableBots)
             {
-                updateBots--;
-            }
+                if (!GetPlayerBot(bot))
+                    continue;
 
-            if (!updateBots)
-                break;
+                if (ProcessBot(bot))
+                {
+                    updateBots--;
+                }
+
+                if (!updateBots)
+                    break;
+            }
         }
 
         if (loginBots && botLoading.empty())
         {
+            PerfMonitorScope const loginScope(sPerfMonitor.acquire(PERF_MON_TOTAL, "RandomPlayerbotMgr login bots"));
             loginBots += updateBots;
             loginBots = std::min(loginBots, maxNewBots);
 
@@ -578,9 +614,6 @@ void RandomPlayerbotMgr::UpdateAIInternal(uint32 /*elapsed*/, bool /*minimal*/)
             DelayLoginBotsTimer = 0;
         }
     }
-
-    if (pmo)
-        pmo->finish();
 
     if (sPlayerbotAIConfig.HasLog("player_location.csv"))
     {

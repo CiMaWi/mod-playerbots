@@ -551,7 +551,7 @@ void TestDistChecks(std::map<std::string, std::string> const& dist)
         visit(NaturalPathFamily, 25, "Natural path");
         visit(NaturalTraceFamily, 8, "Natural trace");
         visit(FleeFamily, 3, "Flee");
-        visit(WorldLogFamily, 8, "World log");
+        visit(WorldLogFamily, 9, "World log");
         visit(PopulationRotationFamily, 6, "Population rotation");
         visit(PopulationRetireFamily, 4, "Population retire");
         visit(PopulationStreamFamily, 4, "Population stream");
@@ -1145,19 +1145,23 @@ void TestWorldFamilies()
     LoadConfigFamily(WorldLogFamily, log, logEmpty, warn);
     Check(log.Dir.empty() && log.StateSeconds == 60 && log.SegmentMinutes == 60 && log.QueueRows == 200000 &&
               log.RecorderSeconds == 300 && log.RecorderActions == 128 && log.RecorderEvents == 64 &&
-              log.RecorderCooldownSeconds == 600 && logEmpty.missingWarnings.size() == 4,
-          "world log: the defaults; Dir, StateSeconds, SegmentMinutes and QueueRows (the drops test edits it) are "
-          "listed");
+              log.RecorderCooldownSeconds == 600 && log.StallMs == 250 && logEmpty.missingWarnings.size() == 5,
+          "world log: the defaults; Dir, StateSeconds, SegmentMinutes, QueueRows (the drops test edits it) and "
+          "StallMs are listed");
     FakeReader logReader;
-    logReader.values = {
-        {"Playerbots.WorldLog.Dir", "C:/logs"},         {"Playerbots.WorldLog.StateSeconds", "1"},
-        {"Playerbots.WorldLog.SegmentMinutes", "7"},    {"Playerbots.WorldLog.QueueRows", "99999999"},
-        {"Playerbots.WorldLog.RecorderSeconds", "0"},   {"Playerbots.WorldLog.RecorderActions", "0"},
-        {"Playerbots.WorldLog.RecorderEvents", "9000"}, {"Playerbots.WorldLog.RecorderCooldownSeconds", "999999"}};
+    logReader.values = {{"Playerbots.WorldLog.Dir", "C:/logs"},
+                        {"Playerbots.WorldLog.StateSeconds", "1"},
+                        {"Playerbots.WorldLog.SegmentMinutes", "7"},
+                        {"Playerbots.WorldLog.QueueRows", "99999999"},
+                        {"Playerbots.WorldLog.RecorderSeconds", "0"},
+                        {"Playerbots.WorldLog.RecorderActions", "0"},
+                        {"Playerbots.WorldLog.RecorderEvents", "9000"},
+                        {"Playerbots.WorldLog.RecorderCooldownSeconds", "999999"},
+                        {"Playerbots.WorldLog.StallMs", "0"}};
     uint32_t const logWarnings = LoadConfigFamily(WorldLogFamily, log, logReader, warn);
-    Check(logWarnings == 5 && log.Dir == "C:/logs" && log.StateSeconds == 5 && log.SegmentMinutes == 7 &&
+    Check(logWarnings == 6 && log.Dir == "C:/logs" && log.StateSeconds == 5 && log.SegmentMinutes == 7 &&
               log.QueueRows == 10000000 && log.RecorderSeconds == 0 && log.RecorderActions == 1 &&
-              log.RecorderEvents == 4096 && log.RecorderCooldownSeconds == 86400,
+              log.RecorderEvents == 4096 && log.RecorderCooldownSeconds == 86400 && log.StallMs == 1,
           "world log: the rows clamp with a warning; SegmentMinutes 7 stays a row value (the round-down to 6 is "
           "WorldLogFormat's, checked by world-log)");
 

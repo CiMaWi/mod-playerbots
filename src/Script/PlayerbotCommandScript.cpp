@@ -93,6 +93,7 @@
 #include "SpecTableStrategy.h"
 #include "StringConvert.h"
 #include "Tactics.h"
+#include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrderStatus.h"
 #include "TestOrders.h"
@@ -282,7 +283,7 @@ public:
             {"aboard", HandleRouteAboardCommand, SEC_GAMEMASTER, Console::Yes},
             {"quest", HandleRouteQuestCommand, SEC_GAMEMASTER, Console::Yes},
             {"questlog", HandleRouteQuestLogCommand, SEC_GAMEMASTER, Console::Yes},
-            {"clientlog", HandleRouteClientLogCommand, SEC_GAMEMASTER, Console::Yes},
+            {"stopfight", HandleRouteStopFightCommand, SEC_GAMEMASTER, Console::Yes},
             {"creditcost", HandleRouteCreditCostCommand, SEC_GAMEMASTER, Console::Yes},
             {"field", HandleRouteFieldCommand, SEC_GAMEMASTER, Console::Yes},
             {"remember", HandleRouteRememberCommand, SEC_GAMEMASTER, Console::Yes},
@@ -1173,25 +1174,15 @@ public:
         return true;
     }
 
-    // `playerbots route clientlog <bot>` (tests, questing WQ40): from here on the bot's quest log keeps a client's 25
-    // slots, as that of a character a client plays (Player::SetUnlimitedQuestLog off); its next login sets the mark
-    // again. A command and no constraint row: the table's 32 bits are taken. An error for a log beyond 25 slots
-    static bool HandleRouteClientLogCommand(ChatHandler* handler, PlayerIdentifier target)
+    // `playerbots route stopfight <bot>` (a test's placement, `scnfix tele`): the bot drops its own target and goes
+    // back to the non-combat engine
+    static bool HandleRouteStopFightCommand(ChatHandler* handler, PlayerIdentifier target)
     {
         PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
         if (!botAI)
             return false;
-        Player* bot = botAI->GetBot();
-        if (bot->GetQuestLogSize() > MAX_QUEST_LOG_SIZE)
-        {
-            handler->SendErrorMessage("ROUTE clientlog {}: error, the log holds {} slots", target.GetName(),
-                                      bot->GetQuestLogSize());
-            return false;
-        }
-        bool const marked = bot->HasUnlimitedQuestLog();
-        bot->SetUnlimitedQuestLog(false);
-        handler->PSendSysMessage("ROUTE clientlog {}: ok, {} slots from here on ({} before)", target.GetName(),
-                                 bot->GetQuestLogSize(), marked ? "no limit" : "the same");
+        TravelOrders::DropOwnTarget(*botAI->GetBot());
+        handler->PSendSysMessage("ROUTE stopfight {}: ok", target.GetName());
         return true;
     }
 

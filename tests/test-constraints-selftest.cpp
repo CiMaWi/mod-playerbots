@@ -80,7 +80,8 @@ struct ModelUnits
     bool petImmune{false};
     bool hasPet{true};
     bool god{false};
-    bool traced{false};  // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
+    bool traced{false};     // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
+    bool clientLog{false};  // the quest log keeps a client's 25 slots
     int applies{0};
 };
 
@@ -105,9 +106,13 @@ void ApplyNoDamage(ModelUnits& units)
 void UndoNoDamage(ModelUnits& units) { units.god = false; }
 void ApplyTrace(ModelUnits& units) { units.traced = true; }
 void UndoTrace(ModelUnits& units) { units.traced = false; }
+void ApplyLog(ModelUnits& units) { units.clientLog = true; }
+void UndoLog(ModelUnits& units) { units.clientLog = false; }
 
-constexpr StateOps<ModelUnits> MODEL_OPS[] = {
-    {NOFIGHT, ApplyNoFight, UndoNoFight}, {NODAMAGE, ApplyNoDamage, UndoNoDamage}, {CASTTRACE, ApplyTrace, UndoTrace}};
+constexpr StateOps<ModelUnits> MODEL_OPS[] = {{NOFIGHT, ApplyNoFight, UndoNoFight},
+                                              {NODAMAGE, ApplyNoDamage, UndoNoDamage},
+                                              {CASTTRACE, ApplyTrace, UndoTrace},
+                                              {CLIENTLOG, ApplyLog, UndoLog}};
 static_assert(Covered(MODEL_OPS) == APPLIED, "the model covers every applied row");
 
 struct ModelBot
@@ -240,6 +245,8 @@ bool RowWorks(Row const& row)
                !StartsFights(NOFIGHT) && StartsFights(HOLD | NODAMAGE);
     if (name == "nodamage")
         return applied.god && !applied.botImmune && !units.god;
+    if (name == "clientlog")
+        return applied.clientLog && !applied.god && !applied.botImmune && !units.clientLog;
     // Fails only in the air and past the leg's middle; no other row fails a fly leg; nothing on the bot changes
     bool const untouched = !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0;
     bool const failsRight = FlyLegFails(row.bit, 50.0f, 100.0f, true) && FlyLegFails(row.bit, 90.0f, 100.0f, true) &&
@@ -510,7 +517,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, clientlog",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
