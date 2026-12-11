@@ -36,6 +36,7 @@
 #include "QuestStatEvents.h"
 #include "ScriptMgr.h"
 #include "StarterMgr.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "TravelLegRules.h"
 #include "UpkeepRules.h"
@@ -401,6 +402,25 @@ void WorldLog::WriteCarry(Player* bot, char const* source)
                 CountQuestItem(bot, bag->GetItemByPos(static_cast<uint8>(slot)), counts);
 
     EventLog::Emit(bot, EventLog::EventType::Carry, source, EventLog::CarryId(counts), EventLog::CarryAmount(counts));
+
+    // Strength SG3: the bot's lag behind its level, from a fresh planner snapshot and needs list (no DB)
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
+    if (!botAI || !EventLog::Wanted(EventLog::EventType::CarryLag))
+        return;
+
+    Strength::Reading const reading = Strength::ReadNow(bot, botAI);
+    Strength::Parts const& parts = reading.parts;
+    EventLog::CarryLagCounts lag;
+    lag.gearTenths = Strength::GearTenths(parts);
+    lag.slotsCounted = reading.slotsCounted;
+    lag.trainLag = parts.trainLag;
+    lag.trainWaiting = parts.trainWaiting;
+    lag.rideLag = Strength::RidingLag(parts);
+    lag.gearLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Gear, parts));
+    lag.trainLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Training, parts));
+    lag.rideLevel = static_cast<uint32>(Strength::LevelOf(Strength::Part::Riding, parts));
+    EventLog::Emit(bot, EventLog::EventType::CarryLag, source, EventLog::CarryLagId(lag),
+                   EventLog::CarryLagAmount(lag));
 }
 
 void WorldLog::WriteLogoutCarry(Player* player)

@@ -76,6 +76,7 @@
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
 #include "StartingHistoryRules.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -2217,6 +2218,11 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                     Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
     }
     FillUpkeep(bot, snapshot);
+    // Strength SG3: the gear part of the bot's lag (19 slots); training and riding come from the needs list
+    Strength::GearReading const gear = Strength::ReadGear(bot);
+    snapshot.strength.level = snapshot.level;
+    snapshot.strength.gearLag = gear.lag.lag;
+    snapshot.strengthSlots = static_cast<std::uint8_t>(gear.lag.slotsCounted);
     // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone
     // while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a)
     snapshot.route = TravelRoute::FillSnapshot(bot, 0);

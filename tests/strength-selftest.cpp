@@ -131,7 +131,7 @@ void CheckReference()
 
     bool rising = true;
     bool inverse = true;
-    for (std::uint32_t level = 1; level <= Strength::MAX_LEVEL; ++level)
+    for (std::uint32_t level = 1; level <= Strength::CAP_LEVEL; ++level)
     {
         if (level > 1 && Strength::ReferenceItemLevel(level) <= Strength::ReferenceItemLevel(level - 1))
             rising = false;
@@ -273,7 +273,7 @@ void CheckClasses()
     bool relic = true;
     for (std::uint32_t const playerClass :
          {Strength::CLASS_PALADIN, Strength::CLASS_SHAMAN, Strength::CLASS_DRUID, Strength::CLASS_DEATH_KNIGHT})
-        if (Strength::GearLag(Naked(Strength::MAX_LEVEL, playerClass)).slots[Strength::SLOT_RANGED].counts)
+        if (Strength::GearLag(Naked(Strength::CAP_LEVEL, playerClass)).slots[Strength::SLOT_RANGED].counts)
             relic = false;
     Check(relic, "a relic's slot never counts");
 
@@ -288,8 +288,8 @@ void CheckClasses()
 
     bool never = true;
     for (std::uint32_t const playerClass : CLASSES)
-        if (Strength::CountsFrom(Strength::SLOT_SHIRT, playerClass) <= Strength::MAX_LEVEL ||
-            Strength::CountsFrom(Strength::SLOT_TABARD, playerClass) <= Strength::MAX_LEVEL)
+        if (Strength::CountsFrom(Strength::SLOT_SHIRT, playerClass) <= Strength::CAP_LEVEL ||
+            Strength::CountsFrom(Strength::SLOT_TABARD, playerClass) <= Strength::CAP_LEVEL)
             never = false;
     Check(never, "shirt and tabard never count for any class");
 }
@@ -373,7 +373,7 @@ void CheckInvariants()
     bool ownSlot = true;
     for (std::uint32_t round = 0; round < RANDOM_ROUNDS; ++round)
     {
-        Gear gear = Naked(1 + Next(seed) % Strength::MAX_LEVEL, CLASSES[Next(seed) % CLASSES.size()]);
+        Gear gear = Naked(1 + Next(seed) % Strength::CAP_LEVEL, CLASSES[Next(seed) % CLASSES.size()]);
         gear.mainHandFillsOffHand = Next(seed) % 2 == 0;
         for (Strength::Slot& slot : gear.slots)
         {

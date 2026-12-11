@@ -389,6 +389,30 @@ void CheckCarry()
     Report((EventLog::CarryAmount(counts) >> 32) == 255 && (EventLog::CarryId(counts) >> 16) == 300,
            "carry: a field is clamped at its width");
 
+    // Strength SG3: the CarryLag row beside it
+    EventLog::CarryLagCounts lag;
+    lag.gearTenths = 43;
+    lag.slotsCounted = 9;
+    lag.trainLag = 2;
+    lag.trainWaiting = 3;
+    lag.rideLag = 5;
+    lag.gearLevel = 1;
+    lag.trainLevel = 2;
+    lag.rideLevel = 2;
+    Report(EventLog::CarryLagId(lag) == (43u | 9u << 16), "carry lag: id packs gear lag tenths and slots counted");
+    Report(EventLog::CarryLagAmount(lag) == (2ll | 3ll << 8 | 5ll << 16 | 1ll << 32 | 2ll << 34 | 2ll << 36),
+           "carry lag: amount packs training lag and waiting, riding lag, the three levels");
+    Report(EventLog::CarryLagAmount(EventLog::CarryLagCounts{}) == 0 &&
+               EventLog::CarryLagId(EventLog::CarryLagCounts{}) == 0,
+           "carry lag: a bot that lags nowhere packs to 0");
+    lag.gearTenths = 70000;
+    lag.trainWaiting = 300;
+    lag.gearLevel = 9;
+    int64_t const clamped = EventLog::CarryLagAmount(lag);
+    Report((EventLog::CarryLagId(lag) & 0xFFFF) == 0xFFFF && ((clamped >> 8) & 0xFF) == 255 &&
+               ((clamped >> 32) & 3) == 3 && ((clamped >> 34) & 3) == 2,
+           "carry lag: a field is clamped at its width and spills into no other");
+
     using EventLog::QuestItemKind;
     using EventLog::QuestItemKindOf;
     Report(QuestItemKindOf(true, true, false) == QuestItemKind::Work &&

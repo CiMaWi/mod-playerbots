@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -92,6 +93,7 @@
 #include "RouteQuery.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
+#include "StrengthRead.h"
 #include "StringConvert.h"
 #include "Tactics.h"
 #include "TestConstraintStates.h"
@@ -459,6 +461,7 @@ public:
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
             {"carry", HandleCarryCommand, SEC_PLAYER, Console::Yes},
+            {"strength", HandleStrengthCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -565,6 +568,64 @@ public:
 
         WorldLog::WriteCarry(botAI->GetBot(), EventLog::CARRY_ASK);
         handler->PSendSysMessage("{}: carry row written", target.GetName());
+        return true;
+    }
+
+    static char const* StrengthLevelWord(Strength::PartLevel level)
+    {
+        switch (level)
+        {
+            case Strength::PartLevel::Behind:
+                return "behind";
+            case Strength::PartLevel::FarBehind:
+                return "far behind";
+            default:
+                return "fine";
+        }
+    }
+
+    // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
+    // item level, lag and weight. It reads only
+    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target)
+    {
+        static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
+            "head", "neck",      "shoulders", "shirt",    "chest",    "waist",     "legs",
+            "feet", "wrists",    "hands",     "finger 1", "finger 2", "trinket 1", "trinket 2",
+            "back", "main hand", "off hand",  "ranged",   "tabard"};
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        Player* bot = botAI->GetBot();
+        Strength::Reading const reading = Strength::ReadNow(bot, botAI);
+        Strength::Parts const& parts = reading.parts;
+        uint32 const tenths = Strength::GearTenths(parts);
+        handler->PSendSysMessage(
+            "{}: level {}; gear lag {}.{} over {} slots ({}); training lag {}, {} waiting ({}); "
+            "riding lag {}, rank level {} ({}){}",
+            target.GetName(), parts.level, tenths / 10, tenths % 10, reading.slotsCounted,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Gear, parts)), parts.trainLag, parts.trainWaiting,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Training, parts)), Strength::RidingLag(parts),
+            parts.rideRankLevel, StrengthLevelWord(Strength::LevelOf(Strength::Part::Riding, parts)),
+            reading.needsRead ? "" : "; training and riding unread: the upkeep index is not ready");
+
+        Strength::GearReading const gear = Strength::ReadGear(bot);
+        for (uint8 slot = 0; slot < Strength::EQUIPMENT_SLOTS; ++slot)
+        {
+            Strength::SlotLag const& lag = gear.lag.slots[slot];
+            if (!lag.counts)
+                continue;
+
+            Strength::Slot const& worn = gear.gear.slots[slot];
+            std::string piece = "empty";
+            if (slot == Strength::SLOT_OFF_HAND && gear.gear.mainHandFillsOffHand)
+                piece = "the two-hander's";
+            else if (worn.worn)
+                piece = Acore::StringFormat("item level {}{}", worn.itemLevel,
+                                            gear.scaling & (1u << slot) ? " (scales)" : "");
+            handler->PSendSysMessage("  {}: {}, lag {:.1f} x{}", SLOT_NAMES[slot], piece, lag.lag, lag.weight);
+        }
+
         return true;
     }
 

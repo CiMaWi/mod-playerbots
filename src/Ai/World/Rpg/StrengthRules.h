@@ -18,7 +18,8 @@
 // thread and the choice made on the planner's thread. tests/strength-selftest.cpp checks this code
 namespace Strength
 {
-constexpr std::uint32_t MAX_LEVEL = 80;
+// The level cap (not MAX_LEVEL: the core's DBCEnums.h defines that name as a macro)
+constexpr std::uint32_t CAP_LEVEL = 80;
 
 struct ReferencePoint
 {
@@ -30,7 +31,7 @@ struct ReferencePoint
 // level in the world database (SG1, 2026-12-12). Level + 5 up to 60, then 3 and 4 per level with a jump at each
 // expansion's first level; straight lines between these points. Strictly rising, so its inverse is one level
 constexpr std::array<ReferencePoint, 6> REFERENCE = {
-    {{1, 6}, {60, 65}, {61, 93}, {70, 120}, {71, 146}, {MAX_LEVEL, 182}}};
+    {{1, 6}, {60, 65}, {61, 93}, {70, 120}, {71, 146}, {CAP_LEVEL, 182}}};
 
 // The equipment slots as the core numbers them (EQUIPMENT_SLOT_*)
 constexpr std::uint8_t EQUIPMENT_SLOTS = 19;

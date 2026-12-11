@@ -16,6 +16,7 @@
 
 #include "ProfessionRules.h"
 #include "RouteRules.h"
+#include "StrengthRules.h"
 #include "TraitRules.h"
 #include "WorldTravelTypes.h"
 
@@ -193,6 +194,10 @@ struct Snapshot
     // skill or better (WU14). The travel shares are no snapshot fields: the needs read them from the slot measure
     std::uint16_t groundMountSkill{0};
     std::uint16_t flyingMountSkill{0};
+    // The gear part of the bot's lag (strength SG3, StrengthRules.h), from the 19 equipment slots: level and gearLag
+    // set, training and riding 0 (StrengthRead.h CompleteParts fills them from the needs list); the slots counted
+    Strength::Parts strength;
+    std::uint8_t strengthSlots{0};
     // The owned-weapon-skills field (WU15a): the main hand, off hand and ranged weapons and those in the bags, a
     // skill line once each, sorted
     std::vector<OwnedWeapon> ownedWeaponSkills;
