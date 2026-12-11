@@ -19,6 +19,7 @@
 
 #include "AiObjectContext.h"
 #include "BotTravel.h"
+#include "BotWatch.h"
 #include "CellImpl.h"
 #include "Chat.h"
 #include "ChatHelper.h"
@@ -2270,6 +2271,9 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
     JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
+    // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries
+    if (!chosen)
+        BotWatch::NoteAttacked(bot, first);
     if (!EventLog::Wanted(EventLog::EventType::FightScene))
         return;
     AwarenessRules::SceneRow row;

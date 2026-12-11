@@ -44,10 +44,14 @@
 #include "QuestIndex.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StringFormat.h"
 #include "TestPlayer.h"
 #include "Timer.h"
+#include "UpkeepRules.h"
 #include "WatchChoice.h"
+#include "WatchWords.h"
 #include "World.h"
 #include "WorldLogFormat.h"
 #include "WorldLogStatus.h"
@@ -67,9 +71,7 @@ constexpr size_t WATCH_SLOTS = 16;
 struct Thought
 {
     uint32 bot;
-    WorldLogFormat::DecisionKind kind;
-    uint32 ref;
-    std::string text;
+    WatchWords::Row row;
 };
 
 using Keys = std::array<std::atomic<uint32>, WATCH_SLOTS>;
@@ -120,6 +122,15 @@ bool AutoOn() { return sConfigMgr->GetOption<bool>("Playerbots.Watch.OnLogin", f
 
 std::mutex thoughtLock;
 std::vector<Thought> thoughts;
+// The last sentence said per watched bot; world thread only
+WatchWords::Repeats repeats;
+
+void Keep(Thought&& thought)
+{
+    std::lock_guard<std::mutex> guard(thoughtLock);
+    if (thoughts.size() < THOUGHT_CAP)
+        thoughts.push_back(std::move(thought));
+}
 
 // A watched bot's progress per held quest at the last tick, what its progress lines are said against
 struct QuestProgress
@@ -426,6 +437,160 @@ void EndViews(Player* bot)
     }
 }
 
+std::string CreatureName(uint32 entry)
+{
+    CreatureTemplate const* const creature = entry ? sObjectMgr->GetCreatureTemplate(entry) : nullptr;
+    return creature ? creature->Name : std::string();
+}
+
+std::string ObjectName(uint32 entry)
+{
+    GameObjectTemplate const* const object = entry ? sObjectMgr->GetGameObjectTemplate(entry) : nullptr;
+    return object ? object->name : std::string();
+}
+
+std::string ItemName(uint32 entry)
+{
+    ItemTemplate const* const item = entry ? sObjectMgr->GetItemTemplate(entry) : nullptr;
+    return item ? item->Name1 : std::string();
+}
+
+std::string SpellName(uint32 id)
+{
+    SpellInfo const* const spell = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+    char const* const name = spell ? spell->SpellName[LOCALE_enUS] : nullptr;
+    return name ? name : "";
+}
+
+std::string PlayerName(uint32 counter)
+{
+    std::string name;
+    if (counter)
+        sCharacterCache->GetCharacterNameByGuid(ObjectGuid::Create<HighGuid::Player>(counter), name);
+    return name;
+}
+
+// The item an attacked creature is wanted for: empty when the creature itself is the quest's kill
+std::string DropName(Player* bot, Quest const* quest, uint32 entry)
+{
+    CreatureTemplate const* const creature = entry ? sObjectMgr->GetCreatureTemplate(entry) : nullptr;
+    for (int32 const wanted : quest->RequiredNpcOrGo)
+        if (wanted > 0 && creature &&
+            (uint32(wanted) == entry || uint32(wanted) == creature->KillCredit[0] ||
+             uint32(wanted) == creature->KillCredit[1]))
+            return {};
+
+    // The first item the bot still lacks
+    for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+        if (quest->RequiredItemId[i] &&
+            (!bot || bot->GetItemCount(quest->RequiredItemId[i], true) < quest->RequiredItemCount[i]))
+            return ItemName(quest->RequiredItemId[i]);
+    return {};
+}
+
+// The NPC or object of the errand stop the bot walks to (empty: it has moved on, or the errand names none)
+std::string StopName(Player* bot, std::string const& choice)
+{
+    PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    auto const* errands = botAI ? std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data) : nullptr;
+    if (!errands || errands->stop >= errands->stops.size())
+        return {};
+
+    NewRpgInfo::ErrandStop const& stop = errands->stops[errands->stop];
+    if (choice == "vendor" || choice == "sell" || choice == "shop" || choice == "repair" || choice == "buy_bag")
+        return CreatureName(stop.vendorEntry);
+    if (choice == "turn_in")
+    {
+        if (stop.turnIns.empty())
+            return {};
+        NewRpgInfo::ErrandTurnIn const& turnIn = stop.turnIns.front();
+        return turnIn.enderIsObject ? ObjectName(turnIn.ender) : CreatureName(turnIn.ender);
+    }
+    return CreatureName(stop.trainerEntry);
+}
+
+// The names a row's sentence takes; bot: the watched bot where it is in the world, else null
+WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
+{
+    using Kind = WorldLogFormat::DecisionKind;
+
+    WatchWords::Names names;
+    // The two quest executor kinds carry their quest as the row's ref
+    Quest const* const quest = (row.kind == Kind::QuestExec || row.kind == Kind::QuestUse) && row.ref
+                                   ? sObjectMgr->GetQuestTemplate(row.ref)
+                                   : nullptr;
+    if (quest)
+        names.quest = quest->GetTitle();
+
+    uint32 const entry = row.Id("entry");
+    switch (row.kind)
+    {
+        case Kind::QuestExec:
+            if (row.choice == "attack")
+            {
+                names.who = CreatureName(entry);
+                if (quest)
+                    names.item = DropName(bot, quest, entry);
+            }
+            else if (row.choice == "object_used" || row.choice == "chest")
+                names.who = ObjectName(entry);
+            else if (row.choice == "talk_used")
+                names.who = CreatureName(entry);
+            else if (row.choice == "walk" || row.choice == "use_pending")
+            {
+                // A walk's or a use's target is a creature or an object: the held target tells which
+                PlayerbotAI* const botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+                auto const* doing = botAI ? std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data) : nullptr;
+                if (doing && doing->targetGuid.IsGameObject() && doing->targetGuid.GetEntry() == entry)
+                    names.who = ObjectName(entry);
+                else
+                {
+                    names.who = CreatureName(entry);
+                    if (names.who.empty())
+                        names.who = ObjectName(entry);
+                }
+            }
+            break;
+        case Kind::QuestUse:
+            names.item = row.choice == "item" ? ItemName(row.Id("item")) : SpellName(row.Id("spell"));
+            names.who = CreatureName(entry);
+            break;
+        case Kind::Target:
+            if (row.choice == "grind")
+                names.who = CreatureName(static_cast<uint32>(row.value));
+            break;
+        case Kind::Errand:
+            names.who = StopName(bot, row.choice);
+            break;
+        case Kind::Fight:
+            if (row.choice == WatchWords::ATTACKED)
+                names.who = CreatureName(entry);
+            else if (row.choice == WatchWords::ATTACKED_PLAYER)
+                names.who = PlayerName(row.ref);
+            break;
+        case Kind::FightStart:
+        case Kind::FightJoin:
+            names.who = PlayerName(row.ref);
+            break;
+        case Kind::Profession:
+            if (uint32 const skin = row.Id("skin"))
+                names.who = CreatureName(skin);
+            else if (entry)
+            {
+                names.who = ObjectName(entry);
+                if (names.who.empty())
+                    names.who = CreatureName(entry);
+            }
+            if (row.choice == "learn" || row.choice == "rank")
+                names.item = SpellName(row.ref);
+            break;
+        default:
+            break;
+    }
+    return names;
+}
+
+// The rows kept since the last tick as sentences, each also a "[Watch]" line of Playerbots.log
 std::unordered_map<uint32, std::vector<std::string>> TakeThoughts()
 {
     std::vector<Thought> taken;
@@ -435,17 +600,19 @@ std::unordered_map<uint32, std::vector<std::string>> TakeThoughts()
     }
 
     std::unordered_map<uint32, std::vector<std::string>> lines;
-    for (Thought& thought : taken)
+    for (Thought const& thought : taken)
     {
-        // The two quest executor kinds carry their quest as the row's ref
-        bool const questRef = thought.kind == WorldLogFormat::DecisionKind::QuestExec ||
-                              thought.kind == WorldLogFormat::DecisionKind::QuestUse;
-        Quest const* quest = questRef && thought.ref ? sObjectMgr->GetQuestTemplate(thought.ref) : nullptr;
-        if (quest)
-            thought.text += Acore::StringFormat(" [{}]", quest->GetTitle());
-        else if (thought.ref)
-            thought.text += Acore::StringFormat(" ref {}", thought.ref);
-        lines[thought.bot].push_back(std::move(thought.text));
+        Player* const bot = ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(thought.bot));
+        if (!bot)
+            continue;
+
+        std::string sentence =
+            WatchWords::Sentence(thought.row, NamesOf(thought.row, bot->IsInWorld() ? bot : nullptr));
+        if (!repeats.Takes(thought.bot, sentence))
+            continue;
+
+        LOG_INFO("playerbots", "[Watch] {} {}", bot->GetName(), sentence);
+        lines[thought.bot].push_back(std::move(sentence));
     }
     return lines;
 }
@@ -647,8 +814,8 @@ void SendRises(Player* watcher, std::vector<QuestRise> const& rises)
 }
 
 // The idle line: a watched bot that stands (alive, out of combat, no move, no cast, no flight) for IDLE_FIRST_S says
-// what its AI waits for, again every IDLE_AGAIN_S, and how long it stood when it goes on. To the watchers' chat and,
-// as a "[Watch]" line, to Playerbots.log
+// what it waits for, again every IDLE_AGAIN_S, and how long it stood when it goes on. The watchers' chat gets the
+// plain words (WatchWords::Waiting), Playerbots.log the AI's detail as a "[Watch]" line
 constexpr uint32 IDLE_FIRST_S = 2;
 constexpr uint32 IDLE_AGAIN_S = 3;
 struct Idle
@@ -658,6 +825,20 @@ struct Idle
 };
 // Per watched bot, world thread
 std::unordered_map<uint32, Idle> idles;
+
+WatchWords::Standing StandingOf(Player* bot, PlayerbotAI* botAI)
+{
+    WatchWords::Standing standing;
+    standing.plan = botAI->planner.pending;
+    standing.rests = botAI->rpgInfo.GetStatus() == RPG_REST || bot->IsSitState();
+    standing.sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    standing.lowMana =
+        bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < float(sPlayerbotAIConfig.MediumMana);
+    standing.lowHealth = bot->GetHealthPct() < float(sPlayerbotAIConfig.MediumHealth);
+    auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
+    standing.respawn = doing && doing->order && doing->order->emptyAt;
+    return standing;
+}
 
 void IdleLine(Player* bot, std::vector<std::string>& lines)
 {
@@ -669,6 +850,7 @@ void IdleLine(Player* bot, std::vector<std::string>& lines)
     bool const idle = botAI && bot->IsAlive() && !bot->IsInCombat() && !bot->isMoving() &&
                       !bot->IsNonMeleeSpellCast(false) && !bot->IsInFlight();
     std::string line;
+    std::string said;
     if (!idle)
     {
         if (idleSinceMs && idleNextS > IDLE_FIRST_S)
@@ -700,12 +882,15 @@ void IdleLine(Player* bot, std::vector<std::string>& lines)
                 last ? last->getName() : std::string("none"),
                 last ? getMSTimeDiff(botAI->LastRanMs(), nowMs) / 1000.0f : 0.0f,
                 botAI->planner.pending ? ", plan asked" : "");
+            said = WatchWords::Waiting(seconds, StandingOf(bot, botAI),
+                                       WorldLog::NewRpgStatusWord(static_cast<int32>(botAI->rpgInfo.GetStatus())));
         }
     }
     if (line.empty())
         return;
     LOG_INFO("playerbots", "[Watch] {} {}", bot->GetName(), line);
-    lines.push_back(std::move(line));
+    if (!said.empty())
+        lines.push_back(std::move(said));
 }
 
 // "playerbots watch fresh <bot>": the online bot as its race and class are created (Player::Create's outfit, spells,
@@ -926,18 +1111,41 @@ ObjectGuid AutoBotOf(Player* watcher)
 
 void BotWatch::NoteDecision(WorldLogFormat::DecisionRow const& row)
 {
-    if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, static_cast<uint32>(row.bot)))
+    if (!anyWatch.load(std::memory_order_relaxed) || !Holds(watchedKeys, static_cast<uint32>(row.bot)) ||
+        !WatchWords::Listens(row.kind))
         return;
 
-    Thought thought{static_cast<uint32>(row.bot), row.kind, row.ref,
-                    Acore::StringFormat("> {}: {} ({}) {:.2f}", WorldLogFormat::DecisionKindWord(row.kind), row.choice,
-                                        row.reason, row.value)};
+    Thought thought{static_cast<uint32>(row.bot), {}};
+    thought.row.kind = row.kind;
+    thought.row.choice = row.choice;
+    thought.row.reason = row.reason;
+    thought.row.value = row.value;
+    thought.row.ref = row.ref;
     for (size_t i = 0; i < row.alternatives.Count(); ++i)
-        thought.text += Acore::StringFormat(" | {} {:.2f}", row.alternatives[i].word, row.alternatives[i].value);
+        thought.row.alternatives.emplace_back(row.alternatives[i].word, row.alternatives[i].value);
+    Keep(std::move(thought));
+}
 
-    std::lock_guard<std::mutex> guard(thoughtLock);
-    if (thoughts.size() < THOUGHT_CAP)
-        thoughts.push_back(std::move(thought));
+void BotWatch::NoteAttacked(Player const* bot, Unit const* attacker)
+{
+    if (!anyWatch.load(std::memory_order_relaxed) || !bot || !attacker ||
+        !Holds(watchedKeys, bot->GetGUID().GetCounter()))
+        return;
+
+    Thought thought{bot->GetGUID().GetCounter(), {}};
+    thought.row.kind = WorldLogFormat::DecisionKind::Fight;
+    // A player's pet or charm is the player's fight
+    if (Player const* const player = attacker->GetCharmerOrOwnerPlayerOrPlayerItself())
+    {
+        thought.row.choice = WatchWords::ATTACKED_PLAYER;
+        thought.row.ref = player->GetGUID().GetCounter();
+    }
+    else
+    {
+        thought.row.choice = WatchWords::ATTACKED;
+        thought.row.alternatives.emplace_back("entry", float(attacker->GetEntry()));
+    }
+    Keep(std::move(thought));
 }
 
 bool BotWatch::IsWatcher(Player const* player)
@@ -962,6 +1170,7 @@ void BotWatch::Update(uint32 diff)
         nextAsked.clear();
         waiting.clear();
         mirrored.clear();
+        repeats.Keep({});
         return;
     }
 
@@ -1013,6 +1222,8 @@ void BotWatch::Update(uint32 diff)
     }
     for (auto it = progress.begin(); it != progress.end();)
         it = std::find(bots.begin(), bots.end(), it->first) == bots.end() ? progress.erase(it) : std::next(it);
+
+    repeats.Keep(bots);
 
     std::unordered_map<uint32, std::vector<std::string>> lines = TakeThoughts();
     std::unordered_map<uint32, std::vector<QuestRise>> rises;
