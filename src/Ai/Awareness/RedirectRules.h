@@ -16,8 +16,10 @@
 // The scripted mover's course and readings (`playerbots aw redirect`, awareness-2 AS1; AwarenessRedirect.h), free of
 // the game: what each reading means is defined here and proven by tests/awareness-redirect-selftest.cpp.
 // Each order points LEAD_YD along the course ahead of the bot's place on it (the circle: that arc ahead of its angle
-// around the creature), whatever the interval: a bot reaches no order's point before the next order up to a run speed
-// of LEAD_YD per interval (15 yd/s at 800 ms), so a stop between orders is the replacement's, not the course's end.
+// around the creature), whatever the interval: on a straight course a bot reaches no order's point before the next
+// order up to a run speed of LEAD_YD per interval (15 yd/s at 800 ms), so a stop between orders there is the
+// replacement's, not the course's end. At a zig-zag's 90 degree corner the point lies as near as LEAD_YD / sqrt 2
+// (8.5 yd) in a straight line, so a fast bot can reach it early there.
 namespace RedirectRules
 {
 constexpr float PI = 3.14159265358979f;

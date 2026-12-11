@@ -104,7 +104,7 @@ void Lead()
     float constexpr EPIC_MOUNT_YD_S = 14.0f;
     float constexpr SLOWEST_INTERVAL_S = 0.8f;
     Check(LEAD_YD >= EPIC_MOUNT_YD_S * SLOWEST_INTERVAL_S,
-          "lead: an epic mount reaches no order's point within 800 ms");
+          "lead: on a straight course an epic mount reaches no order's point within 800 ms");
 }
 
 void CountReadings()
