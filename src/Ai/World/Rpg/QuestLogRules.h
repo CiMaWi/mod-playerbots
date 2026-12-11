@@ -51,25 +51,18 @@ inline bool IsGrey(std::int32_t questLevel, std::int32_t grayLevel)
 // The bot's failure record as the accept and the plan read it
 struct Record
 {
-    std::vector<std::uint32_t> givenUp;       // sorted; Take::Facts::givenUp
-    std::vector<std::uint32_t> handInFailed;  // sorted; last given up for no ender
+    std::vector<std::uint32_t> givenUp;  // sorted; Take::Facts::givenUp
 };
 
-// Given up: GIVE_UP_LIMIT give-ups of any cause (a refused take too, WQ.44 item 2), or one whose last cause is a
-// failed hand-in (a quest that cannot be handed in is not taken again). A later give-up overwrites the last cause
+// Given up: GIVE_UP_LIMIT give-ups of any cause (a refused take too, WQ.44 item 2; a failed hand-in too, questing-4
+// QU18: an ender away for a while costs one order, not the quest)
 inline Record Read(std::vector<std::pair<std::uint32_t, QuestFail::Row>> const& rows)
 {
     Record record;
     for (auto const& [quest, row] : rows)
-    {
-        bool const noEnder = row.giveUps > 0 && row.lastCause == Pursuit::NO_ENDER;
-        if (row.giveUps >= ClassQuests::GIVE_UP_LIMIT || noEnder)
+        if (row.giveUps >= ClassQuests::GIVE_UP_LIMIT)
             record.givenUp.push_back(quest);
-        if (noEnder)
-            record.handInFailed.push_back(quest);
-    }
     std::sort(record.givenUp.begin(), record.givenUp.end());
-    std::sort(record.handInFailed.begin(), record.handInFailed.end());
     return record;
 }
 
