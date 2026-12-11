@@ -83,11 +83,7 @@ void NewRpgInternal::KeepKillValues(PlayerbotAI* botAI, std::vector<Planner::Que
         botAI->planner.killValues = std::make_shared<Planner::QuestFields::KillValues const>(needs);
 }
 
-namespace
-{
-// questing WT35c: the quest's progress in the bot's log, its objectives' counts summed (the give-up clock restarts
-// when it rises)
-uint32 QuestProgress(Player* bot, uint32 questId)
+uint32 NewRpgInternal::QuestProgress(Player* bot, uint32 questId)
 {
     auto const it = bot->getQuestStatusMap().find(questId);
     if (it == bot->getQuestStatusMap().end())
@@ -101,6 +97,10 @@ uint32 QuestProgress(Player* bot, uint32 questId)
     return sum;
 }
 
+using NewRpgInternal::QuestProgress;
+
+namespace
+{
 // The order's run stamp: one per order run and bot (the clock tells a new run from the one before by it)
 uint32 PursuitRun(PlayerbotAI* botAI, NewRpgInfo::DoQuest& data)
 {

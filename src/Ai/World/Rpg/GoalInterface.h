@@ -24,6 +24,7 @@
 #include "GatherRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
+#include "QuestAside.h"
 #include "QuestFailRows.h"
 #include "QuestLogRules.h"
 #include "QuestOrderTypes.h"
@@ -772,6 +773,7 @@ struct BotGoals
     bool ownStopDone{false};
     std::optional<StallRow> stallRow;  // EndRun's newest stall, until its row is written
     QuestFailRows::Sums questStalls;   // questing WQ38: per quest worked on orders, the time without a credit
+    QuestAside::Book aside;            // questing-4 QU36: the quests set aside for the bot and their rounds
     // The game's answer about takes as last asked (questing WQ41a, Snapshot::takeable), the key of what it depends
     // on (PlannerService.cpp TakeKey) and when it was asked: the goals job's snapshot asks the game again when the key
     // changed or the answer is TAKE_ANSWER_MS old (WQ41b); key 0 asks at the next snapshot (AskTakesAgain)

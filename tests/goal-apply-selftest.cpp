@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "ClassQuestRules.h"
 #include "GoalInterface.h"
@@ -884,6 +886,98 @@ void SeenEmpty()
                   !timeNew && afterTime.dry.empty() && afterTime.emptied.size() == 1,
               "empty: a paid wait that ends dry remembers its node as dry and the route's next order follows; one "
               "the stay's time ends remembers nothing new");
+    }
+}
+
+// Questing-4 QU36 (QuestAside.h): a quest whose every listed node the bot saw empty in one round, or that the stall
+// net ended ASIDE_STALLS orders of in one round, is set aside until a level or a credit; the book's rules alone (the
+// service feeds it at a report and at the stall net's end, and the route reads Returns)
+void SetAside()
+{
+    using namespace Planner::QuestAside;
+    using Quests = std::vector<std::uint32_t>;
+    using Progress = std::optional<std::uint32_t>;
+    std::uint32_t reads = 0;
+    auto const listed8483 = [&reads]()
+    {
+        ++reads;
+        return Quests{19018, 1157};
+    };
+    auto const none = []() { return Quests{}; };
+    auto const held = [](std::uint32_t at) { return [at](std::uint32_t) -> Progress { return at; }; };
+    {
+        // bot 41 at 8483 on lab26-20261210-173109: 1157 seen empty at 0 s, 19018 at 10.3 s, 1157 again at 20.3 s
+        Book book;
+        std::optional<Aside> const first = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const second = NoteEmptyNode(book, 8483, 19018, listed8483, 9, 0);
+        std::optional<Aside> const third = NoteEmptyNode(book, 8483, 1157, listed8483, 9, 0);
+        std::optional<Aside> const stall = NoteStallEnd(book, 8483, 9, 0);
+        Quests const aside = Returns(book, 9, held(0));
+        Check(!first && second && second->quest == 8483 && second->cause == Cause::SeenEmpty && second->count == 2 &&
+                  CauseName(second->cause) == "seen_empty" && second->level == 9 && !third && !stall &&
+                  aside == Quests{8483} && reads == 1,
+              "aside: bot 41's looks at 8483 replayed: set aside at its second node, cause seen_empty, the listed "
+              "nodes read once; later looks and stall ends write nothing (mutant: a row per look)");
+    }
+    {
+        Book book;
+        auto const two = []() { return Quests{1, 2}; };
+        bool const one = !NoteEmptyNode(book, 7, 1, two, 5, 0) && !NoteEmptyNode(book, 7, 1, two, 5, 0) &&
+                         !NoteEmptyNode(book, 7, 3, two, 5, 0);
+        Check(one && Returns(book, 5, held(0)).empty(),
+              "aside: one listed node seen empty twice and an unlisted one: not set aside (mutant: one node is "
+              "enough)");
+        std::optional<Aside> const credit = NoteEmptyNode(book, 7, 2, two, 5, 1);
+        std::optional<Aside> const after = NoteEmptyNode(book, 7, 1, two, 5, 1);
+        Check(!credit && after && after->progress == 1,
+              "aside: a credit between the two looks starts the round anew: not set aside, until both nodes are seen "
+              "empty after it (mutant: credits ignored)");
+    }
+    {
+        // the returns: a level, a credit, the quest's leaving
+        auto const asideAt = [&](std::uint32_t quest)
+        {
+            Book book;
+            NoteStallEnd(book, quest, 9, 4);
+            NoteStallEnd(book, quest, 9, 4);
+            return book;
+        };
+        Book level = asideAt(7);
+        bool const stays = Returns(level, 9, held(4)) == Quests{7};
+        bool const atLevel = Returns(level, 10, held(4)).empty() && level.aside.empty();
+        bool const lookAfter = !NoteStallEnd(level, 7, 10, 4);  // the round begins anew at the return
+        Book credit = asideAt(7);
+        Book left = asideAt(7);
+        NoteEmptyNode(left, 8, 1, []() { return Quests{1, 2}; }, 9, 0);
+        Quests const gone = Returns(left, 9, [](std::uint32_t) -> Progress { return std::nullopt; });
+        Check(stays && atLevel && lookAfter && Returns(credit, 9, held(5)).empty() && gone.empty() &&
+                  left.aside.empty() && left.rounds.empty(),
+              "aside: it comes back at a level above its own, at a credit and when it leaves the log, which drops "
+              "its round too; after the return a new round begins (mutant: the old round set it aside again)");
+    }
+    {
+        Book book;
+        bool const once = !NoteStallEnd(book, 7, 5, 0);
+        std::optional<Aside> const twice = NoteStallEnd(book, 7, 5, 0);
+        Book credit;
+        NoteStallEnd(credit, 7, 5, 0);
+        Check(once && twice && twice->cause == Cause::StallNet && twice->count == ASIDE_STALLS &&
+                  CauseName(twice->cause) == "stall_net" && !NoteStallEnd(credit, 7, 5, 1) &&
+                  Returns(credit, 5, held(1)).empty(),
+              "aside: ASIDE_STALLS stall ends without a credit set the quest aside, cause stall_net; one does not, "
+              "nor two with a credit between (mutant: a stall end counted across credits)");
+    }
+    {
+        Book book;
+        bool given = false;
+        for (std::uint32_t node : {1u, 2u, 3u, 1u})
+            given = given || NoteEmptyNode(book, 7, node, none, 5, 0).has_value();
+        Book many;
+        for (std::uint32_t quest = 1; quest <= MAX_QUESTS + 5; ++quest)
+            NoteStallEnd(many, quest, 5, 0);
+        Check(!given && Returns(book, 5, held(0)).empty() && many.rounds.size() == MAX_QUESTS,
+              "aside: a quest with no listed node (a wide need, places only) is never set aside (mutant: a vacuous "
+              "every); the rounds stay bounded by the log");
     }
 }
 
@@ -2107,6 +2201,7 @@ int main()
     OrderToItsEnd();
     FarRoute();
     SeenEmpty();
+    SetAside();
     RouteInPlace();
     GrindRules();
     KindEnds();

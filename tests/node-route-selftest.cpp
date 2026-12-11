@@ -3822,6 +3822,24 @@ void GoalRouteTakes()
               TakesOf(Goals::PlanGoals(TakeFixture::Answered(rewarded, context), context, situation, build).route,
                       91) == 0,
           "goals: no take of a quest the bot gave up or was rewarded for");
+    // Questing-4 QU36: a quest the planner set aside gives no stop; the take facts stay on the given-up quests
+    Goals::Situation setAside = situation;
+    setAside.setAsideQuests = {90};
+    Goals::RoutePlan const asideRoute =
+        Goals::PlanGoals(TakeFixture::Answered(bot, context), context, setAside, build).route;
+    bool const expects90 =
+        std::any_of(asideRoute.orders.begin(), asideRoute.orders.end(),
+                    [](QuestOrder const& order)
+                    {
+                        return std::any_of(order.expected.begin(), order.expected.end(),
+                                           [](QuestOrderNeed const& need) { return need.quest == 90; });
+                    });
+    Goals::Situation asideTake = situation;
+    asideTake.setAsideQuests = {91};
+    Check(!expects90 &&
+              TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, asideTake, build).route, 91) == 1,
+          "goals: a set-aside quest gives no field or hand-in stop, and a set-aside list leaves the takes alone "
+          "(mutant: the set-aside joins givenUpQuests)");
     // No rule for room (questing WQ40, WQ.46 item 1): a log of 25 or of 60 quests takes as the bot's own
     std::size_t const own =
         TakesOf(Goals::PlanGoals(TakeFixture::Answered(bot, context), context, situation, build).route, 91);

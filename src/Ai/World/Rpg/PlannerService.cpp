@@ -55,6 +55,7 @@
 #include "NewRpgInternal.h"
 #include "NewRpgStatusEnd.h"
 #include "NewRpgTriggers.h"
+#include "NodeOffers.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
@@ -1797,6 +1798,14 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     inputs.situation = SituationOf(botAI, bot);
     // The nodes the bot's failed orders keep it from (questing-3 QT25): its route leaves them out by their cause
     inputs.situation.remembered = GoalApply::RememberedNodes(goals, LogNow(bot), now, BlockMs());
+    // Questing-4 QU36: the quests set aside, less those a level, a credit or the log's change brought back
+    inputs.situation.setAsideQuests = QuestAside::Returns(goals.aside, bot->GetLevel(),
+                                                          [bot](uint32 quest) -> std::optional<uint32>
+                                                          {
+                                                              if (bot->FindQuestSlot(quest) >= MAX_QUEST_LOG_SIZE)
+                                                                  return std::nullopt;
+                                                              return NewRpgInternal::QuestProgress(bot, quest);
+                                                          });
     // The stop the bot is walking to (questing-3 QT37, QT.25): the running order, while its executor has not arrived
     // and is not working; within the tie's margin the route goes on with it
     GoalApply::OrderWalk walk;
@@ -2317,6 +2326,55 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
     }
 }
 
+namespace
+{
+// Questing-4 QU36: the quests the order expects a field objective of, each once
+std::vector<uint32> FieldQuests(QuestOrder const& order)
+{
+    std::vector<uint32> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective != ORDER_HAND_IN && need.objective != ORDER_TAKE)
+            quests.push_back(need.quest);
+    std::sort(quests.begin(), quests.end());
+    quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
+    return quests;
+}
+
+// The nodes of the quest's open objectives as the route lists them (QuestFields::Needs over its one slot,
+// NodeRoute::NodesOfNeed); none while the indexes build. Read at a report, once per set-aside round
+std::vector<uint32> ListedNodes(Player* bot, uint32 questId)
+{
+    std::shared_ptr<QuestIndex const> const index = Quests();
+    std::shared_ptr<NodeTargets const> const targets = Nodes();
+    if (!index || !targets)
+        return {};
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    std::erase_if(slots, [questId](QuestSlot const& slot) { return slot.quest != questId; });
+    Group const* const group = bot->GetGroup();
+    uint32 const groupSize = group ? group->GetMembersCount() : 1;
+    uint8 const team = bot->GetTeamId() == TEAM_HORDE ? 1 : 0;
+    std::vector<uint32> listed;
+    for (QuestFields::Need const& need : QuestFields::Needs(*index, slots, team, QuestFields::Pricing{}, groupSize))
+    {
+        if (need.objective == QuestFields::HAND_IN || need.objective == QuestFields::TAKE)
+            continue;
+        std::vector<uint32> const nodes = NodeRoute::NodesOfNeed(*targets, need).nodes;
+        listed.insert(listed.end(), nodes.begin(), nodes.end());
+    }
+    return listed;
+}
+
+// The set-aside's row: quest_field set_aside, its cause, the listed nodes or the stall ends, the quest
+void NoteAside(Player* bot, std::optional<QuestAside::Aside> const& aside)
+{
+    if (!aside || !WorldLog::Active())
+        return;
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "set_aside", QuestAside::CauseName(aside->cause),
+                       static_cast<float>(aside->count), {}, aside->quest);
+}
+}  // namespace
+
 void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, bool reached)
 {
     Planner::BotState& state = botAI->planner;
@@ -2331,6 +2389,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
+    // Questing-4 QU36: a field quest the stall net ended ASIDE_STALLS orders of in one round is set aside
+    if (route && end == QuestOrderEnd::Stall)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
+                                                    NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
@@ -2415,6 +2478,13 @@ bool NodeSeenEmpty(PlayerbotAI* botAI, QuestOrder const& order)
     if (!state.goals || !GoalApply::IsRouteOrder(*state.goals, order))
         return false;
     GoalApply::NoteEmpty(*state.goals, order.node, getMSTime());
+    // Questing-4 QU36: a field quest whose every listed node the bot saw empty in one round is set aside
+    if (Player* const bot = botAI->GetBot())
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot,
+                      QuestAside::NoteEmptyNode(
+                          state.goals->aside, quest, order.node, [bot, quest]() { return ListedNodes(bot, quest); },
+                          bot->GetLevel(), NewRpgInternal::QuestProgress(bot, quest)));
     ++state.stateVersion;  // a job out from before the look would price the node as full
     state.AskPlan(ASK_OTHER);
     state.emptied = true;

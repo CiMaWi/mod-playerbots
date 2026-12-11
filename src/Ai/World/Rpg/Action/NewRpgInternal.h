@@ -114,6 +114,9 @@ bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there; false while
 // the indexes build
 bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes);
+// The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
+// it rises; questing-4 QU36: a credit starts a set-aside round anew)
+uint32 QuestProgress(Player* bot, uint32 questId);
 // The executor on a way (questing WQ20, `route way`): DoQuest in order mode to x, y, z of the bot's map, ended by the
 // arrival, taking what the log needs within `allowance` yards of the way (QuestFieldExec::OnOrder)
 bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance);

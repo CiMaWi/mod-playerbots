@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
@@ -198,8 +199,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
     QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
+    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
+    // class quests read givenUpQuests)
+    std::vector<std::uint32_t> notWorked;
+    std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
+                   situation.setAsideQuests.end(), std::back_inserter(notWorked));
     std::vector<QuestFields::Need> needs =
-        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
+        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, notWorked);
 
     std::vector<std::uint32_t> inLog;
     for (QuestSlot const& slot : bot.quests)
@@ -222,7 +228,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.deadly = &context.deadly;
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
-    ask.givenUp = situation.givenUpQuests;
+    ask.givenUp = notWorked;
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
     ask.emptiedNodes = remembered.emptied;
