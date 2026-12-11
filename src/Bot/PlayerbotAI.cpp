@@ -248,6 +248,8 @@ PlayerbotAI::PlayerbotAI()
       chatHelper(this),
       chatFilter(this),
       security(nullptr),
+      engineMemory(rpgState->engineMemory),
+      engineDropMarks(rpgState->engineDropMarks),
       tactics(std::make_unique<BotTactics>(this, nullptr)),
       botTravel(std::make_unique<BotTravel>(this, nullptr))
 {
@@ -272,6 +274,8 @@ PlayerbotAI::PlayerbotAI(Player* bot)
       chatHelper(this),
       chatFilter(this),
       security(bot),  // reorder args - whipowill
+      engineMemory(rpgState->engineMemory),
+      engineDropMarks(rpgState->engineDropMarks),
       tactics(std::make_unique<BotTactics>(this, bot)),
       botTravel(std::make_unique<BotTravel>(this, bot))
 {

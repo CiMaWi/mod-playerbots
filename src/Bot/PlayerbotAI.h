@@ -19,7 +19,6 @@
 #include "ChatFilter.h"
 #include "ChatHelper.h"
 #include "CreatureData.h"
-#include "EngineRules.h"
 #include "Event.h"
 #include "ForceRebuff.h"
 #include "Item.h"
@@ -74,6 +73,12 @@ struct RpgMemos;    // RpgMemos.h
 namespace BankMail
 {
 struct BotBankMail;  // BankMailState.h
+}
+namespace EngineRules
+{
+// EngineRules.h
+class DropMarks;
+struct Memory;
 }
 namespace CombatTally
 {
@@ -930,7 +935,7 @@ protected:
     uint32 EventReactMs();
     // The engine rule (EngineRules.h, CF9e): its memory, the ask an event made due and when, the last ask, the victim
     // whose health it watches, that health and when it last fell (or the victim was picked)
-    EngineRules::Memory engineMemory;
+    EngineRules::Memory& engineMemory;
     bool engineAskDue = false;
     uint32 engineAskAtMs = 0;
     uint32 engineAskedMs = 0;
@@ -938,7 +943,7 @@ protected:
     uint32 engineVictimHealth = 0;
     uint32 engineVictimFallMs = 0;
     // The units step 6 dropped, each marked for EngineRules::DROP_MARK_MS from its drop; only time ends a mark (CF.76)
-    EngineRules::DropMarks engineDropMarks;
+    EngineRules::DropMarks& engineDropMarks;
     // An event makes the ask due in inMs (an earlier due time stays)
     void DueEngineAsk(uint32 inMs);
     // The ask, when due or once a second in combat: the rule's facts, its step and what the step does

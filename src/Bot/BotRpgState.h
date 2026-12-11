@@ -9,6 +9,7 @@
 
 #include "BankMailState.h"
 #include "CombatTallyState.h"
+#include "EngineRules.h"
 #include "NewRpgInfo.h"
 #include "PlannerBotState.h"
 #include "PursuitTypes.h"
@@ -27,6 +28,8 @@ struct BotRpgState
     CombatTally::PowerGate powerGate;
     RpgMemos rpgMemos;
     Pursuit::Clocks pursuitClocks;
+    EngineRules::Memory engineMemory;
+    EngineRules::DropMarks engineDropMarks;
 };
 
 #endif
