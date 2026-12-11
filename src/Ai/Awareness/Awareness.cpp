@@ -2270,10 +2270,11 @@ void OnFightOpen(PlayerbotAI* botAI)
     store.fightAnswer = AwarenessRules::FightAnswer{};
     store.fightRefs = CombatRefs(bot);
     store.fled = store.fleeing;
-    JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
-    // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries
+    // TT25: a fight the bot did not choose has no decision row; the watch gets the fact the scene's word carries,
+    // ahead of the judgement's row, so "it attacked me" is said before a "Leaving the fight"
     if (!chosen)
         BotWatch::NoteAttacked(bot, first);
+    JudgeOpenFight(bot, store, AwarenessRules::FightWhy::Open);
     if (!EventLog::Wanted(EventLog::EventType::FightScene))
         return;
     AwarenessRules::SceneRow row;

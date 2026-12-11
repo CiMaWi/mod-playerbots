@@ -462,6 +462,13 @@ std::string SpellName(uint32 id)
     return name ? name : "";
 }
 
+std::string SkillName(uint32 id)
+{
+    SkillLineEntry const* const skill = id ? sSkillLineStore.LookupEntry(id) : nullptr;
+    char const* const name = skill ? skill->name[LOCALE_enUS] : nullptr;
+    return name ? name : "";
+}
+
 std::string PlayerName(uint32 counter)
 {
     std::string name;
@@ -582,7 +589,13 @@ WatchWords::Names NamesOf(WatchWords::Row const& row, Player* bot)
                     names.who = CreatureName(entry);
             }
             if (row.choice == "learn" || row.choice == "rank")
-                names.item = SpellName(row.ref);
+            {
+                // The trainer's row (it has a price) names the spell taught; the skill path's choice of a second
+                // profession names the skill line
+                bool const bought = std::any_of(row.alternatives.begin(), row.alternatives.end(),
+                                                [](auto const& entry) { return entry.first == "price"; });
+                names.item = bought ? SpellName(row.ref) : SkillName(row.ref);
+            }
             break;
         default:
             break;
