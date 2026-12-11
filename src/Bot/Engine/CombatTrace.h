@@ -101,8 +101,9 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance);
 // The tick's unmet table power gate as a power_gate reject (before the candidates)
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // combat_reject: the first limit rejects of a tick, each pair of action and reason the first time in a fight and then
-// once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs);
+// once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting; swinging: the tick is "idle, swinging" (CF.80), the
+// rows without a veto carry it as alt1 "swinging" = 1
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging = false);
 // combat_known: the bot's active class abilities, highest ranks only, each row's value the bot's level; sets the bot's
 // combatKnownTraced
 void Known(PlayerbotAI* botAI);

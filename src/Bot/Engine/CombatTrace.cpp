@@ -394,7 +394,7 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance)
             table->CountExecuted(static_cast<std::size_t>(row));
 }
 
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs)
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging)
 {
     if (!botAI || !WorldLog::Active())
         return;
@@ -411,6 +411,8 @@ void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uin
         WorldLogFormat::Alternatives alternatives;
         if (row.reason == RejectReason::Vetoed && !row.veto.empty())
             alternatives.Add({row.veto, row.vetoValue});
+        else if (swinging)
+            alternatives.Add({"swinging", 1.0f});
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::CombatReject, row.name,
                            REJECT_WORDS[static_cast<std::size_t>(row.reason)], row.relevance, alternatives, row.spell);
     }

@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -1082,6 +1083,149 @@ void TestRealTables()
     Check(recover.empty(), "every Recover row has a mana tier or a resource, but the class-combat Instead rows" +
                                (recover.empty() ? std::string() : " (not: " + recover.front() + ")"));
 }
+
+// CF10b's harness (CF.80): the states in which a table's Filler rows must hold a possible one. The target is in melee
+// reach, or (a ranged or healing role only: a melee bot's reach ends at melee) at range; the bot carries nothing
+// ranged, a wand, or a ranged weapon with ammunition
+enum class FillerReach : uint8_t
+{
+    Melee,
+    Range
+};
+
+enum class Kit : uint8_t
+{
+    None,
+    Wand,
+    RangedAmmo
+};
+
+// A filler action's reach and gear. Melee swings in melee reach with any weapon or none; shoot (the wand) and auto
+// shot only beyond melee reach (the core's Spell::CheckRange: a ranged spell is too close within its minimum range plus
+// melee range); unstealth is the rogue's row without a target (never a filler at one)
+struct FillerModel
+{
+    FillerReach reach = FillerReach::Melee;
+    spec::Gear gear = spec::Gear::None;
+    bool targetless = false;
+};
+
+std::map<std::string, FillerModel> const FILLERS = {{"melee", {FillerReach::Melee, spec::Gear::None, false}},
+                                                    {"shoot", {FillerReach::Range, spec::Gear::Wand, false}},
+                                                    {"auto shot", {FillerReach::Range, spec::Gear::Ranged, false}},
+                                                    {"unstealth", {FillerReach::Melee, spec::Gear::None, true}}};
+
+bool Carries(Kit kit, spec::Gear gear)
+{
+    return gear == spec::Gear::None || (gear == spec::Gear::Wand && kit == Kit::Wand) ||
+           (gear == spec::Gear::Ranged && kit == Kit::RangedAmmo);
+}
+
+// The row is possible for the state: a known filler action in its reach, its gear and the row's Wields carried
+bool FillerPossible(spec::Row const& row, FillerReach reach, Kit kit, bool& unknown)
+{
+    auto const found = FILLERS.find(std::string(row.action));
+    if (found == FILLERS.end())
+    {
+        unknown = true;
+        return false;
+    }
+    FillerModel const& model = found->second;
+    if (model.targetless || model.reach != reach || !Carries(kit, model.gear))
+        return false;
+    for (uint8_t i = 0; i < row.needCount; ++i)
+        if (row.needs[i].need == spec::Need::Wields && !Carries(kit, row.needs[i].gear))
+            return false;
+    return true;
+}
+
+// Reads each table's Filler rows (the Filler band at its end) in every state and lists the states without a possible
+// one. The one the user accepted (CF.86, CF.87): a ranged bot without its ranged filler's gear (or a class with no
+// ranged filler) with its target at range waits as today; every other state has a filler.
+void TestFillers()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> missing;
+    std::vector<std::string> unknownActions;
+    // per table in RealTables' order (two tables share the name resto): its name and the kits it has no filler with
+    std::vector<std::pair<std::string, std::vector<std::string>>> accepted;
+    std::array<char const*, 3> const kitWords = {"nothing ranged", "a wand", "a ranged weapon and ammunition"};
+    size_t states = 0;
+    size_t rangedFillers = 0;
+    for (spec::TableView const& table : tables)
+    {
+        size_t first = table.count;
+        while (first > 0 && table.rows[first - 1].kind == spec::Kind::Filler)
+            --first;
+        bool const ranged = table.role == spec::Role::Ranged || table.role == spec::Role::Healer;
+        accepted.push_back({std::string(table.name), {}});
+        for (FillerReach const reach : {FillerReach::Melee, FillerReach::Range})
+        {
+            if (reach == FillerReach::Range && !ranged)
+                continue;
+            for (Kit const kit : {Kit::None, Kit::Wand, Kit::RangedAmmo})
+            {
+                ++states;
+                bool unknown = false;
+                bool possible = false;
+                bool rangedGearCarried = false;
+                for (size_t i = first; i < table.count; ++i)
+                {
+                    spec::Row const& row = table.rows[i];
+                    possible = FillerPossible(row, reach, kit, unknown) || possible;
+                    auto const found = FILLERS.find(std::string(row.action));
+                    if (found != FILLERS.end() && found->second.reach == FillerReach::Range &&
+                        Carries(kit, found->second.gear))
+                        rangedGearCarried = true;
+                    if (unknown)
+                        unknownActions.push_back(std::string(table.name) + ":" + std::string(row.action));
+                    unknown = false;
+                }
+                std::string const state = std::string(table.name) + " (" +
+                                          (reach == FillerReach::Melee ? "melee reach" : "at range") + ", " +
+                                          kitWords[static_cast<size_t>(kit)] + ")";
+                if (possible)
+                {
+                    rangedFillers += reach == FillerReach::Range ? 1 : 0;
+                    continue;
+                }
+                if (reach == FillerReach::Range && !rangedGearCarried)
+                    accepted.back().second.push_back(kitWords[static_cast<size_t>(kit)]);
+                else
+                    missing.push_back(state);
+            }
+        }
+    }
+    std::printf(
+        "fillers: %zu states over %zu tables, %zu at range with a filler; without a filler (accepted, CF.86):\n",
+        states, tables.size(), rangedFillers);
+    for (auto const& [name, kits] : accepted)
+    {
+        if (kits.empty())
+            continue;
+        std::string line;
+        for (std::string const& kit : kits)
+            line += (line.empty() ? "" : ", ") + kit;
+        std::printf("  %s at range: %s\n", name.c_str(), line.c_str());
+    }
+    for (std::string const& state : missing)
+        std::printf("  NOT ACCEPTED: %s\n", state.c_str());
+    Check(unknownActions.empty(),
+          "every Filler row's action has a model" +
+              (unknownActions.empty() ? std::string() : " (not: " + unknownActions.front() + ")"));
+    Check(missing.empty(), "every table has a possible filler in each state but the accepted one (CF.80, CF.86)" +
+                               (missing.empty() ? std::string() : " (not: " + missing.front() + ")"));
+    auto const kitsOf = [&accepted](std::string const& name)
+    {
+        for (auto const& [table, kits] : accepted)
+            if (table == name)
+                return kits.size();
+        return size_t{9};
+    };
+    Check(kitsOf("fire") == 2 && kitsOf("bm") == 2 && kitsOf("balance") == 3 && kitsOf("arms") == 0,
+          "the accepted states are a ranged bot at range without its ranged filler's gear (a mage with no wand, a "
+          "hunter with no ammunition, a druid in any gear)");
+}
 }  // namespace
 
 int main()
@@ -1104,6 +1248,7 @@ int main()
     TestBuilderRule();
     TestRenewalWindow();
     TestRealTables();
+    TestFillers();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

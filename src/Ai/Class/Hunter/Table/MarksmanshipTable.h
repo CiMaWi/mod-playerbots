@@ -34,8 +34,8 @@ inline constexpr auto MarksmanshipRows = spec::Rows(
     spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
     spec::Spender("chimera shot"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
     spec::Spender("steady shot"),
-    // Filler
-    spec::Filler("auto shot"));
+    // Filler: Auto Shot, then melee where Auto Shot is too close (CF10b: a hunter in melee reach had no filler)
+    spec::Filler("auto shot"), spec::Filler("melee"));
 
 inline constexpr spec::Table MarksmanshipTable{
     "mm", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED, MarksmanshipRows, TrapWeave, FleeTrigger};

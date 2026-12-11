@@ -30,8 +30,8 @@ inline constexpr auto BeastMasteryRows = spec::Rows(
     // the old defaults; Arcane Shot's action wants Explosive Shot known (HUNTER-01)
     spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("serpent sting"),
     spec::Spender("aimed shot"), spec::Spender("arcane shot"), spec::Spender("steady shot"),
-    // Filler
-    spec::Filler("auto shot"));
+    // Filler: Auto Shot, then melee where Auto Shot is too close (CF10b: a hunter in melee reach had no filler)
+    spec::Filler("auto shot"), spec::Filler("melee"));
 
 inline constexpr spec::Table BeastMasteryTable{
     "bm", spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED, BeastMasteryRows, TrapWeave, FleeTrigger};

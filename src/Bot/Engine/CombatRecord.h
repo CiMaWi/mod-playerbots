@@ -62,6 +62,8 @@ struct State
     std::uint64_t takenAtSample = 0;
     // the share of the bot's last combat tick (the engine does not tick during a cast; the self row reads this)
     CombatTally::Share lastShare{};
+    // an idle last tick's automatic attack ran at the target ("idle, swinging", CF.80)
+    bool lastSwinging = false;
     // the combat engine's last traced tick, or the fight's open before it (combat_offengine's unit and return rows)
     std::uint32_t combatTickMs = 0;
 
@@ -90,8 +92,8 @@ void OnLogout(Player* bot);
 // The fight's end (CombatTally::OnLeave, after the Fight pair): the combat_dealt rows (written: it lasted 0.1 s,
 // CF.30), then the table is cleared
 void WriteDealt(Player* bot, State& state, bool written = true);
-// A traced bot's combat tick (Engine::DoNextAction): keeps the tick's share for the self row
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share);
+// A traced bot's combat tick (Engine::DoNextAction): keeps the tick's share and idle split for the self row
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share, bool swinging);
 // A traced bot's update while its fight is open (PlayerbotAI::UpdateAI, also through its casts, when the engine does
 // not tick): the sample rows once a second (self, enemy, stack, pet; MEASURES §1), and combat_offengine's still row
 // while the bot's state is not the combat engine's

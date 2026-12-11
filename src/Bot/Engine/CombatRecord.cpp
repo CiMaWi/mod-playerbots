@@ -102,7 +102,8 @@ static_assert(KindData::DISPEL_TYPE_MAGIC == DISPEL_MAGIC && KindData::DISPEL_TY
 static_assert(KindData::STATE_HEALTHLESS_20 == AURA_STATE_HEALTHLESS_20_PERCENT &&
               KindData::STATE_HEALTHLESS_35 == AURA_STATE_HEALTHLESS_35_PERCENT);
 static_assert(POWER_MANA == 0 && POWER_RAGE == 1 && POWER_FOCUS == 2 && POWER_ENERGY == 3 && POWER_RUNIC_POWER == 6);
-static_assert(CombatKinds::SHARE_WORDS.size() == CombatTally::SHARE_COUNT &&
+static_assert(CombatKinds::SHARE_WORDS.size() == CombatTally::SHARE_COUNT + 1 &&
+              CombatKinds::SWINGING_WORD == CombatTally::SHARE_COUNT &&
               static_cast<std::size_t>(CombatTally::Share::Idle) == 0 &&
               static_cast<std::size_t>(CombatTally::Share::Acting) == 4);
 static_assert(MAX_RUNES == 6);
@@ -526,7 +527,7 @@ bool AttacksBot(Unit* enemy, Player* bot, Pet* pet)
 
 // The samples of one second: self, the enemies (the target first, then those attacking the bot or its pet, 8 rows at
 // most, from the bot's combat references: no search of the map), the bot's own stacking effects, its pet
-void Sample(Player* bot, State& state, CombatTally::Share share)
+void Sample(Player* bot, State& state, CombatTally::Share share, bool swinging)
 {
     Unit* target = bot->GetVictim();
     if (!target)
@@ -563,7 +564,7 @@ void Sample(Player* bot, State& state, CombatTally::Share share)
     if (classExtra || extra)
         self.Add({"extra", static_cast<float>(extra)});
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_SAMPLE_SELF,
-                       CombatKinds::SHARE_WORDS[static_cast<std::size_t>(share)], bot->GetHealthPct(), self,
+                       CombatKinds::ShareWord(static_cast<std::size_t>(share), swinging), bot->GetHealthPct(), self,
                        KeyOf(target));
 
     Pet* const pet = bot->GetPet();
@@ -731,10 +732,11 @@ std::uint32_t PowerOf(Unit const* unit)
     return CombatKinds::Points(power, unit->GetPower(power));
 }
 
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share)
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share, bool swinging)
 {
     State& state = StateOf(botAI);
     state.lastShare = share;
+    state.lastSwinging = swinging;
     state.combatTickMs = getMSTime();
 }
 
@@ -744,7 +746,7 @@ void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
     if (!state.sample.Due(nowMs) || !WorldLog::Active())
         return;
     PerfMonitorScope scope(RecordPerf());
-    Sample(botAI->GetBot(), state, state.lastShare);
+    Sample(botAI->GetBot(), state, state.lastShare, state.lastSwinging);
     CombatTrace::OffEngineStill(botAI);
     CombatTrace::OffEngineUnits(botAI, nowMs);
 }

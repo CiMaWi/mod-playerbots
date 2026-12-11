@@ -156,13 +156,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     Unit* oldTarget = context->GetValue<Unit*>("current target")->Get();
-    bool shouldMelee = bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    bool shouldMelee = ShouldMelee(target);
 
-    bool sameTarget = oldTarget == target && bot->GetVictim() == target;
-    bool inCombat = botAI->GetState() == BOT_STATE_COMBAT;
-    bool sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
-
-    if (sameTarget && inCombat && sameAttackMode)
+    if (AlreadyAttacking(target, oldTarget, shouldMelee))
     {
         if (verbose)
             botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -259,6 +255,19 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     return true;
 }
 
+bool AttackAction::ShouldMelee(Unit* target) const
+{
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+}
+
+bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const
+{
+    bool const sameTarget = currentTarget == target && bot->GetVictim() == target;
+    bool const inCombat = botAI->GetState() == BOT_STATE_COMBAT;
+    bool const sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
+    return sameTarget && inCombat && sameAttackMode;
+}
+
 bool AttackDuelOpponentAction::isUseful() { return AI_VALUE(Unit*, "duel target"); }
 
 bool AttackDuelOpponentAction::Execute(Event /*event*/) { return Attack(AI_VALUE(Unit*, "duel target")); }
@@ -271,5 +280,14 @@ bool MeleeAction::isUseful()
 
     // Do not start autoattack while stealthed (rogue stealth, druid prowl): let opener spells break stealth
     // intentionally.
-    return !bot->HasStealthAura();
+    if (bot->HasStealthAura())
+        return false;
+
+    // The filler is useless while its swing runs at the target (CF.80): Attack would refuse it as already attacking,
+    // so the engine skips it instead of trying it every tick
+    Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!target || bot->GetVictim() != target)
+        return true;
+
+    return !AlreadyAttacking(target, target, ShouldMelee(target));
 }

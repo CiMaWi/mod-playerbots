@@ -20,6 +20,7 @@
 #include "CombatTrace.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GenericSpellActions.h"
 #include "MoveSpline.h"
 #include "PerfMonitor.h"
 #include "Playerbots.h"
@@ -498,6 +499,7 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
         Player* const bot = botAI->GetBot();
         uint32 const now = getMSTime();
         CombatTally::Share share;
+        bool swinging = false;
         {
             PerfMonitorScope scope(
                 PerfMonitor::IsEnabled() && tallied ? sPerfMonitor.acquire(PERF_MON_TOTAL, "Combat tally") : nullptr);
@@ -517,10 +519,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
             CombatTally::PowerKind const powerKind = static_cast<CombatTally::PowerKind>(powerType);
             uint32 const power = bot->GetPower(powerType);
             uint32 const maxPower = bot->GetMaxPower(powerType);
+            Unit* target = nullptr;
             if (CombatTally::NeedsReach(facts))
             {
                 facts.gateUnmet = GateUnmet(bot, botAI->powerGate, now);
-                Unit* target = bot->GetVictim();
+                target = bot->GetVictim();
                 if (!target)
                     target = bot->GetSelectedUnit();
                 facts.hasTarget = target && target != bot && target->IsAlive();
@@ -530,6 +533,11 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                                                 : bot->IsWithinMeleeRange(target));
             }
             share = CombatTally::Classify(facts);
+            // MEASURES §2.2, 5 (CF.80): an idle tick is "idle, swinging" while the automatic attack runs at the target
+            // (the swing with the target its victim, or the auto-repeat spell at it); the Fight row keeps their sum
+            if (share == CombatTally::Share::Idle && facts.hasTarget)
+                swinging = (bot->GetVictim() == target && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING)) ||
+                           CastSpellAction::AutoRepeatsAt(bot, target);
             if (tallied)
             {
                 CombatManager const& combat = bot->GetCombatManager();
@@ -553,13 +561,13 @@ bool Engine::DoNextAction(Unit* /*unit*/, uint32 /*depth*/, bool minimal)
                 CombatTrace::Known(botAI);
             if (share == CombatTally::Share::Idle || share == CombatTally::Share::Waiting ||
                 share == CombatTally::Share::Reach)
-                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now);
+                CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_PER_TICK, now, swinging);
             else if (actionExecuted)
                 CombatTrace::Rejected(botAI, *rejects, CombatTrace::REJECTS_BEFORE_ACTION, now);
         }
         // casttrace: the tick's share for the sample rows (PlayerbotAI::UpdateAI writes them)
         if (traced)
-            CombatRecord::OnTick(botAI, share);
+            CombatRecord::OnTick(botAI, share, swinging);
     }
 
     queue.RemoveExpired();
