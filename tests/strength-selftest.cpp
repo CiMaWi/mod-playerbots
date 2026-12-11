@@ -10,7 +10,12 @@
 // a two-hander; a piece far above the reference hides nothing; the class differences of the slot table; each part's
 // level at each threshold of SG.4's table and one level either side. Invariants over random gear: a slot's lag and
 // the mean within [0, level - 1]; a better piece, or one in an empty slot, never raises the lag and changes no other
-// slot. Usage: strength-selftest. Exit code 1 on a failed check.
+// slot. The choice at a checkpoint (SG4, PLAN 3.3), one case per line: nothing far behind; training, gear and riding
+// far behind with the price payable, with a small and a large missing sum, gear also with the way beyond the bound;
+// no price or no earnings; two parts far behind; "not again" after each end, and again once the lag grew by a level or
+// the purse covers; a part reading fine forgets. Invariants over random inputs: only a far-behind part is named, no
+// named remedy breaks its bound, and right after Remember the same inputs never name that part again unless its purse
+// covers what it lacked. Usage: strength-selftest. Exit code 1 on a failed check.
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -19,11 +24,16 @@
 
 #include "StrengthRules.h"
 
+using Strength::Choice;
 using Strength::Gear;
 using Strength::GearLagResult;
+using Strength::Memory;
+using Strength::Money;
 using Strength::Part;
 using Strength::PartLevel;
 using Strength::Parts;
+using Strength::Reason;
+using Strength::Remedy;
 
 namespace
 {
@@ -410,6 +420,358 @@ void CheckInvariants()
     Check(better, "a better piece, or one in an empty slot, never raises the gear lag");
     Check(ownSlot, "a better piece changes only its own slot (and a two-hander's off hand)");
 }
+
+// The choice's inputs: a level-30 bot with every part fine, and one part made far behind
+constexpr std::uint32_t CHOICE_LEVEL = 30;
+constexpr float GEAR_FAR_LAG = 9.0f;   // far behind from 20 on above 8
+constexpr std::uint32_t RANK_AT = 27;  // riding lag 3 at level 30: far behind
+constexpr std::uint32_t TRAIN_COST = 1500;
+constexpr std::uint32_t RIDE_COST = 40000;
+constexpr std::uint32_t GEAR_PRICE = 2000;
+constexpr float EARN_RATE = 100.0f;  // copper per minute
+constexpr float NEAR_WAY = 10.0f;
+constexpr float FAR_WAY = 31.0f;
+
+Parts FineParts()
+{
+    Parts parts;
+    parts.level = CHOICE_LEVEL;
+    return parts;
+}
+
+Parts FarTraining(Parts parts)
+{
+    parts.trainWaiting = Strength::TRAIN_FAR_WAITING;
+    return parts;
+}
+
+Parts FarGear(Parts parts)
+{
+    parts.gearLag = GEAR_FAR_LAG;
+    return parts;
+}
+
+Parts FarRiding(Parts parts)
+{
+    parts.rideRankLevel = RANK_AT;
+    return parts;
+}
+
+Money Purse(std::uint32_t held, std::uint32_t spendable)
+{
+    Money money;
+    money.held = held;
+    money.spendable = spendable;
+    money.trainCost = TRAIN_COST;
+    money.rideCost = RIDE_COST;
+    money.gearPrice = GEAR_PRICE;
+    money.earnRate = EARN_RATE;
+    return money;
+}
+
+bool Is(Choice const& choice, Part part, Remedy remedy, Reason reason, std::uint32_t sum)
+{
+    return choice.part && *choice.part == part && choice.remedy == remedy && choice.reason == reason &&
+           choice.sum == sum;
+}
+
+void CheckChoiceFine()
+{
+    Memory const none{};
+    Choice const fine = Strength::Choose(FineParts(), Purse(0, 0), NEAR_WAY, none);
+    Check(!fine.part && fine.remedy == Remedy::None && fine.reason == Reason::Fine, "choice: nothing behind, nothing");
+
+    Parts behind = FineParts();
+    behind.gearLag = 6.0f;
+    behind.trainWaiting = 1;
+    behind.trainLag = 1;
+    behind.rideRankLevel = CHOICE_LEVEL;
+    Check(Strength::LevelOf(Part::Gear, behind) == PartLevel::Behind &&
+              Strength::LevelOf(Part::Training, behind) == PartLevel::Behind &&
+              Strength::LevelOf(Part::Riding, behind) == PartLevel::Behind,
+          "choice: the 'only behind' fixture is behind in every part");
+    Choice const onlyBehind = Strength::Choose(behind, Purse(100000, 100000), NEAR_WAY, none);
+    Check(!onlyBehind.part && onlyBehind.remedy == Remedy::None && onlyBehind.reason == Reason::Fine,
+          "choice: parts only behind send the bot nowhere, even with the purse full");
+}
+
+void CheckChoiceTraining()
+{
+    Memory const none{};
+    Parts const parts = FarTraining(FineParts());
+    Choice const payable = Strength::Choose(parts, Purse(TRAIN_COST, TRAIN_COST), NEAR_WAY, none);
+    Check(Is(payable, Part::Training, Remedy::Train, Reason::Holds, TRAIN_COST), "training payable: the trainer");
+    Check(Is(Strength::Choose(parts, Purse(TRAIN_COST, 0), NEAR_WAY, none), Part::Training, Remedy::Train,
+             Reason::Holds, TRAIN_COST),
+          "training: paid from the money held, not the spendable purse the reserve keeps it from");
+
+    Choice const small = Strength::Choose(parts, Purse(1000, 1000), NEAR_WAY, none);
+    Check(Is(small, Part::Training, Remedy::Earn, Reason::Holds, 500) && Near(small.minutes, 5.0f) &&
+              Near(small.bound, Strength::TRAIN_BOUND_MINUTES) && small.cost == TRAIN_COST,
+          "training short by a small sum: earn it (5 of 30 minutes)");
+    Money edge = Purse(0, 0);
+    edge.trainCost = 3000;
+    Check(Is(Strength::Choose(parts, edge, NEAR_WAY, none), Part::Training, Remedy::Earn, Reason::Holds, 3000),
+          "training: earning in exactly its bound holds");
+    edge.trainCost = 3001;
+    Choice const large = Strength::Choose(parts, edge, NEAR_WAY, none);
+    Check(Is(large, Part::Training, Remedy::None, Reason::Bound, 3001), "training short by a large sum: quests on");
+}
+
+void CheckChoiceGear()
+{
+    Memory const none{};
+    Parts const parts = FarGear(FineParts());
+    Choice const buy = Strength::Choose(parts, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, none);
+    Check(Is(buy, Part::Gear, Remedy::Buy, Reason::Holds, GEAR_PRICE) && Near(buy.minutes, NEAR_WAY) &&
+              Near(buy.bound, Strength::GEAR_BOUND_MINUTES),
+          "gear: the purse covers the price, the buy trip");
+    Check(Is(Strength::Choose(parts, Purse(GEAR_PRICE, GEAR_PRICE), Strength::GEAR_BOUND_MINUTES, none), Part::Gear,
+             Remedy::Buy, Reason::Holds, GEAR_PRICE),
+          "gear: a way of exactly the bound holds");
+    Check(Is(Strength::Choose(parts, Purse(GEAR_PRICE, GEAR_PRICE), FAR_WAY, none), Part::Gear, Remedy::None,
+             Reason::Bound, GEAR_PRICE),
+          "gear: the way beyond the bound, nothing to earn: quests on");
+    Check(Is(Strength::Choose(parts, Purse(GEAR_PRICE, 1500), NEAR_WAY, none), Part::Gear, Remedy::Earn, Reason::Holds,
+             500),
+          "gear: money held but kept for training and riding is not spent: earn the rest");
+    Choice const small = Strength::Choose(parts, Purse(0, 1000), NEAR_WAY, none);
+    Check(Is(small, Part::Gear, Remedy::Earn, Reason::Holds, 1000) && Near(small.minutes, 10.0f),
+          "gear short by a small sum: earn it");
+    Check(Is(Strength::Choose(parts, Purse(0, 1000), FAR_WAY, none), Part::Gear, Remedy::Earn, Reason::Holds, 1000),
+          "gear short by a small sum and the way far: earn it (the plan bounds the earning, not the way)");
+    Money large = Purse(0, 0);
+    large.gearPrice = 3100;
+    Check(Is(Strength::Choose(parts, large, NEAR_WAY, none), Part::Gear, Remedy::None, Reason::Bound, 3100),
+          "gear short by a large sum: quests on");
+}
+
+void CheckChoiceRiding()
+{
+    Memory const none{};
+    Parts const parts = FarRiding(FineParts());
+    Check(Is(Strength::Choose(parts, Purse(RIDE_COST, 0), FAR_WAY, none), Part::Riding, Remedy::Ride, Reason::Holds,
+             RIDE_COST),
+          "riding payable from the money held: the visit, whatever the auction house's way");
+    Choice const small = Strength::Choose(parts, Purse(RIDE_COST - 5000, 0), NEAR_WAY, none);
+    Check(Is(small, Part::Riding, Remedy::Earn, Reason::Holds, 5000) && Near(small.minutes, 50.0f) &&
+              Near(small.bound, Strength::RIDE_BOUND_MINUTES),
+          "riding short by a small sum: earn it (50 of 60 minutes, beyond gear's 30)");
+    Check(Is(Strength::Choose(parts, Purse(RIDE_COST - 6000, 0), NEAR_WAY, none), Part::Riding, Remedy::Earn,
+             Reason::Holds, 6000),
+          "riding: earning in exactly its bound holds");
+    Check(Is(Strength::Choose(parts, Purse(RIDE_COST - 6001, 0), NEAR_WAY, none), Part::Riding, Remedy::None,
+             Reason::Bound, 6001),
+          "riding short by a large sum: quests on");
+}
+
+void CheckChoiceNoPrice()
+{
+    Memory const none{};
+    Money noPrice = Purse(100000, 100000);
+    noPrice.gearPrice = 0;
+    Check(Is(Strength::Choose(FarGear(FineParts()), noPrice, NEAR_WAY, none), Part::Gear, Remedy::None,
+             Reason::NoRemedy, 0),
+          "gear without a known price: no remedy");
+    noPrice.trainCost = 0;
+    Check(Is(Strength::Choose(FarTraining(FineParts()), noPrice, NEAR_WAY, none), Part::Training, Remedy::None,
+             Reason::NoRemedy, 0),
+          "training without a known price: no remedy");
+    Money noEarnings = Purse(0, 0);
+    noEarnings.earnRate = 0.0f;
+    Check(Is(Strength::Choose(FarTraining(FineParts()), noEarnings, NEAR_WAY, none), Part::Training, Remedy::None,
+             Reason::NoRemedy, TRAIN_COST),
+          "training short with no earnings: no remedy");
+    noEarnings.held = TRAIN_COST;
+    Check(Is(Strength::Choose(FarTraining(FineParts()), noEarnings, NEAR_WAY, none), Part::Training, Remedy::Train,
+             Reason::Holds, TRAIN_COST),
+          "training payable with no earnings: the trainer");
+}
+
+void CheckChoiceOrder()
+{
+    Memory const none{};
+    Money const rich = Purse(100000, 100000);
+    Parts const all = FarRiding(FarGear(FarTraining(FineParts())));
+    Check(Is(Strength::Choose(all, rich, NEAR_WAY, none), Part::Training, Remedy::Train, Reason::Holds, TRAIN_COST),
+          "all three far behind: training first");
+    Parts const gearRiding = FarRiding(FarGear(FineParts()));
+    Check(Is(Strength::Choose(gearRiding, rich, NEAR_WAY, none), Part::Gear, Remedy::Buy, Reason::Holds, GEAR_PRICE),
+          "gear and riding far behind: gear before riding");
+    Check(Is(Strength::Choose(gearRiding, rich, FAR_WAY, none), Part::Riding, Remedy::Ride, Reason::Holds, RIDE_COST),
+          "gear's remedy beyond its bound: riding is chosen");
+    Money gearOnly = Purse(0, GEAR_PRICE);
+    gearOnly.trainCost = 100000;
+    Check(Is(Strength::Choose(FarGear(FarTraining(FineParts())), gearOnly, NEAR_WAY, none), Part::Gear, Remedy::Buy,
+             Reason::Holds, GEAR_PRICE),
+          "training without a remedy that holds does not stop gear");
+    Money poor = Purse(0, 0);
+    poor.trainCost = 100000;
+    poor.gearPrice = 100000;
+    Check(Is(Strength::Choose(all, poor, NEAR_WAY, none), Part::Training, Remedy::None, Reason::Bound, 100000),
+          "no part's remedy holds: the first far-behind part with its reason");
+}
+
+void CheckChoiceNotAgain()
+{
+    Memory const none{};
+    struct EndCase
+    {
+        char const* name;
+        Parts parts;
+        Parts grown;
+        Money money;
+        Remedy remedy;
+    };
+    Parts const training = FarTraining(FineParts());
+    Parts trainingGrown = training;
+    trainingGrown.trainLag = 1;
+    Parts const gear = FarGear(FineParts());
+    Parts gearGrown = gear;
+    gearGrown.gearLag = GEAR_FAR_LAG + 1.0f;
+    Parts const riding = FarRiding(FineParts());
+    Parts ridingGrown = riding;
+    ridingGrown.level = CHOICE_LEVEL + 1;
+    for (EndCase const& c : {EndCase{"trainer", training, trainingGrown, Purse(TRAIN_COST, 0), Remedy::Train},
+                             EndCase{"riding visit", riding, ridingGrown, Purse(RIDE_COST, 0), Remedy::Ride},
+                             EndCase{"buy trip", gear, gearGrown, Purse(GEAR_PRICE, GEAR_PRICE), Remedy::Buy},
+                             EndCase{"training earning", training, trainingGrown, Purse(1000, 1000), Remedy::Earn},
+                             EndCase{"gear earning", gear, gearGrown, Purse(1000, 1000), Remedy::Earn},
+                             EndCase{"riding earning", riding, ridingGrown, Purse(RIDE_COST - 1000, 0), Remedy::Earn}})
+    {
+        std::string const name = std::string("not again after the ") + c.name;
+        Choice const chosen = Strength::Choose(c.parts, c.money, NEAR_WAY, none);
+        Check(chosen.remedy == c.remedy, name + ": the fixture chooses it");
+        Memory const memory = Strength::Remember(none, chosen, c.parts);
+        Choice const again = Strength::Choose(c.parts, c.money, NEAR_WAY, memory);
+        Check(again.part && *again.part == *chosen.part && again.remedy == Remedy::None &&
+                  again.reason == Reason::NotAgain,
+              name + ": the same inputs choose nothing, reason not_again");
+        Choice const grown = Strength::Choose(c.grown, c.money, NEAR_WAY, memory);
+        Check(grown.part && *grown.part == *chosen.part && grown.remedy == c.remedy && grown.reason == Reason::Holds,
+              name + ": chosen again once the lag grew by a level");
+    }
+
+    Choice const earn = Strength::Choose(gear, Purse(1000, 1000), NEAR_WAY, none);
+    Memory const earned = Strength::Remember(none, earn, gear);
+    Check(earned[static_cast<std::size_t>(Part::Gear)].lacked == GEAR_PRICE, "an earning's memory keeps the price");
+    Check(Is(Strength::Choose(gear, Purse(1999, 1999), NEAR_WAY, earned), Part::Gear, Remedy::None, Reason::NotAgain,
+             GEAR_PRICE),
+          "after an earning, a purse still short is not again");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, earned), Part::Gear, Remedy::Buy,
+             Reason::Holds, GEAR_PRICE),
+          "after an earning, the purse covering the price buys at once");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, 1000), NEAR_WAY, earned), Part::Gear, Remedy::None,
+             Reason::NotAgain, GEAR_PRICE),
+          "after a gear earning, money held but kept does not cover");
+    Parts gearHalf = gear;
+    gearHalf.gearLag = GEAR_FAR_LAG + 0.5f;
+    Check(Strength::Choose(gearHalf, Purse(1000, 1000), NEAR_WAY, earned).reason == Reason::NotAgain,
+          "a lag grown by less than a level is still not again");
+
+    Choice const buy = Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, none);
+    Memory const bought = Strength::Remember(none, buy, gear);
+    Check(Strength::Choose(gear, Purse(100000, 100000), NEAR_WAY, bought).reason == Reason::NotAgain,
+          "after a buy trip, a fuller purse is not enough: only a grown lag");
+
+    Parts const both = FarGear(training);
+    Choice const train = Strength::Choose(both, Purse(TRAIN_COST, GEAR_PRICE), NEAR_WAY, none);
+    Memory const trained = Strength::Remember(none, train, both);
+    Check(Is(Strength::Choose(both, Purse(TRAIN_COST, GEAR_PRICE), NEAR_WAY, trained), Part::Gear, Remedy::Buy,
+             Reason::Holds, GEAR_PRICE),
+          "a part not again does not stop the next one");
+    Memory const twice =
+        Strength::Remember(trained, Strength::Choose(both, Purse(TRAIN_COST, GEAR_PRICE), NEAR_WAY, trained), both);
+    Check(Is(Strength::Choose(both, Purse(TRAIN_COST, GEAR_PRICE), NEAR_WAY, twice), Part::Training, Remedy::None,
+             Reason::NotAgain, 0),
+          "the memory is per part: both remembered, nothing chosen, the first part named");
+
+    Memory const after = Strength::Remember(none, Strength::Choose(FineParts(), Purse(0, 0), NEAR_WAY, none), gear);
+    bool unchanged = true;
+    for (Strength::PartMemory const& kept : after)
+        if (kept.kept)
+            unchanged = false;
+    Check(unchanged, "a choice of nothing leaves no memory");
+}
+
+void CheckChoiceForget()
+{
+    Parts const gear = FarGear(FineParts());
+    Memory const memory =
+        Strength::Remember(Memory{}, Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, Memory{}), gear);
+    std::size_t const index = static_cast<std::size_t>(Part::Gear);
+    Parts behind = gear;
+    behind.gearLag = 6.0f;
+    Check(Strength::Forget(memory, behind)[index].kept, "a part that reads behind keeps its memory");
+    Parts fine = gear;
+    fine.gearLag = 2.0f;
+    Memory const forgotten = Strength::Forget(memory, fine);
+    Check(!forgotten[index].kept, "a part that reads fine loses its memory");
+    Check(Is(Strength::Choose(gear, Purse(GEAR_PRICE, GEAR_PRICE), NEAR_WAY, forgotten), Part::Gear, Remedy::Buy,
+             Reason::Holds, GEAR_PRICE),
+          "far behind again after a fine reading: chosen at once");
+}
+
+void CheckChoiceWords()
+{
+    Check(Strength::RemedyWord(Remedy::None) == "none" && Strength::RemedyWord(Remedy::Train) == "train" &&
+              Strength::RemedyWord(Remedy::Ride) == "ride" && Strength::RemedyWord(Remedy::Buy) == "buy" &&
+              Strength::RemedyWord(Remedy::Earn) == "earn",
+          "remedy words");
+    Check(Strength::ReasonWord(Reason::Holds).empty() && Strength::ReasonWord(Reason::Fine) == "fine" &&
+              Strength::ReasonWord(Reason::NoRemedy) == "no_remedy" && Strength::ReasonWord(Reason::Bound) == "bound" &&
+              Strength::ReasonWord(Reason::NotAgain) == "not_again",
+          "reason words");
+}
+
+void CheckChoiceInvariants()
+{
+    std::uint32_t seed = 54321u;
+    bool farOnly = true;
+    bool bounded = true;
+    bool notAgain = true;
+    for (std::uint32_t round = 0; round < RANDOM_ROUNDS; ++round)
+    {
+        Parts parts;
+        parts.level = 1 + Next(seed) % Strength::CAP_LEVEL;
+        parts.gearLag = static_cast<float>(Next(seed) % 160) / 10.0f;
+        parts.trainWaiting = Next(seed) % 6;
+        parts.trainLag = Next(seed) % 4;
+        parts.rideRankLevel = Next(seed) % 2 ? 20 + Next(seed) % 60 : 0;
+        Money money;
+        money.held = Next(seed) % 60000;
+        money.spendable = money.held - Next(seed) % (money.held + 1);
+        money.trainCost = Next(seed) % 4000;
+        money.rideCost = Next(seed) % 60000;
+        money.gearPrice = Next(seed) % 6000;
+        money.earnRate = static_cast<float>(Next(seed) % 300);
+        float const way = static_cast<float>(Next(seed) % 60);
+
+        Memory const none{};
+        Choice const choice = Strength::Choose(parts, money, way, none);
+        if (choice.part && Strength::LevelOf(*choice.part, parts) != PartLevel::FarBehind)
+            farOnly = false;
+        if (!choice.part && choice.reason != Reason::Fine)
+            farOnly = false;
+        if (choice.remedy != Remedy::None && (choice.minutes > choice.bound || choice.reason != Reason::Holds))
+            bounded = false;
+        if (choice.remedy == Remedy::Buy && way > Strength::GEAR_BOUND_MINUTES)
+            bounded = false;
+
+        if (choice.remedy == Remedy::None)
+            continue;
+
+        Memory const memory = Strength::Remember(none, choice, parts);
+        Choice const again = Strength::Choose(parts, money, way, memory);
+        std::uint32_t const purse = *choice.part == Part::Gear ? money.spendable : money.held;
+        std::uint32_t const lacked = memory[static_cast<std::size_t>(*choice.part)].lacked;
+        if (again.remedy != Remedy::None && again.part == choice.part && !(lacked && purse >= lacked))
+            notAgain = false;
+    }
+    Check(farOnly, "choice invariant: only a far-behind part is named, and no part means fine");
+    Check(bounded, "choice invariant: no named remedy breaks its bound");
+    Check(notAgain, "choice invariant: right after Remember the same inputs never name the part again");
+}
 }  // namespace
 
 int main()
@@ -422,6 +784,16 @@ int main()
     CheckClasses();
     CheckGrades();
     CheckInvariants();
+    CheckChoiceFine();
+    CheckChoiceTraining();
+    CheckChoiceGear();
+    CheckChoiceRiding();
+    CheckChoiceNoPrice();
+    CheckChoiceOrder();
+    CheckChoiceNotAgain();
+    CheckChoiceForget();
+    CheckChoiceWords();
+    CheckChoiceInvariants();
 
     std::cout << "\nstrength: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

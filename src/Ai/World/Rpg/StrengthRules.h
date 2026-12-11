@@ -12,10 +12,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <string_view>
 
 // How far a bot lags behind its level (strength plan, PLAN 3.2, SG.3, SG.4): per part (gear, training, riding), in
-// levels, and each part's level (fine, behind, far behind). Pure and std only, no state: the lag is read on the map
-// thread and the choice made on the planner's thread. tests/strength-selftest.cpp checks this code
+// levels, and each part's level (fine, behind, far behind); and the choice at a checkpoint (PLAN 3.3, SG.5, SG.6,
+// SG.9). Pure and std only, no state: the lag is read on the map thread and the choice made on the planner's thread.
+// tests/strength-selftest.cpp checks this code
 namespace Strength
 {
 // The level cap (not MAX_LEVEL: the core's DBCEnums.h defines that name as a macro)
@@ -324,6 +327,249 @@ inline PartLevel LevelOf(Part part, Parts const& parts)
     }
 
     return PartLevel::Fine;
+}
+
+// SG.9: a remedy holds when it ends within its part's bound: earning the missing sum, and for gear the way to the
+// auction house. First values: a step that finds them wrong changes them here and says so
+constexpr float GEAR_BOUND_MINUTES = 30.0f;
+constexpr float TRAIN_BOUND_MINUTES = 30.0f;
+constexpr float RIDE_BOUND_MINUTES = 60.0f;
+// PLAN 3.3: with several parts far behind, training first (the cheapest strength), then gear, then riding
+constexpr std::array<Part, 3> CHOICE_ORDER = {Part::Training, Part::Gear, Part::Riding};
+// SG.5: a remembered part is chosen again once its lag grew by this many levels
+constexpr float NOT_AGAIN_LAG = 1.0f;
+
+enum class Remedy : std::uint8_t
+{
+    None,
+    Train,  // needs and errands' trainer trip
+    Ride,   // needs and errands' riding visit
+    Buy,    // the auction house's buy trip
+    Earn
+};
+
+enum class Reason : std::uint8_t
+{
+    Holds,  // a remedy is chosen
+    Fine,   // no part far behind
+    NoRemedy,
+    Bound,
+    NotAgain
+};
+
+// Copper. Training and riding are paid from the money held (the needs' reserve keeps exactly that money for them),
+// gear from what the reserve leaves
+struct Money
+{
+    std::uint32_t held{0};
+    std::uint32_t spendable{0};
+    std::uint32_t trainCost{0};  // the abilities waiting; 0 when no price is known
+    std::uint32_t rideCost{0};   // the next riding rank and its mount; 0 when no price is known
+    std::uint32_t gearPrice{0};  // a typical upgrade for the slot that lags most; 0 when none is known
+    float earnRate{0.0f};        // per minute
+};
+
+// What Choose gives: the part (none when no part is far behind) and its lag, the remedy or none with its reason, and
+// the sum: the price paid, the sum to earn, or what lacks; for not_again what the remembered earning lacked
+struct Choice
+{
+    std::optional<Part> part;
+    float lag{0.0f};
+    Remedy remedy{Remedy::None};
+    Reason reason{Reason::Fine};
+    std::uint32_t sum{0};
+    std::uint32_t cost{0};  // the part's price
+    float minutes{0.0f};    // the earning's minutes, or the way's for a buy
+    float bound{0.0f};      // the part's bound in minutes
+};
+
+// One part's memory (SG.5): its lag when its strength activity ended, and the price an earning was for (0 after a
+// visit or a buy, which no fuller purse makes worth repeating). Kept per part, by Part, in the bot's planner state
+struct PartMemory
+{
+    bool kept{false};
+    float lag{0.0f};
+    std::uint32_t lacked{0};
+};
+using Memory = std::array<PartMemory, 3>;
+
+inline float PartLag(Part part, Parts const& parts)
+{
+    switch (part)
+    {
+        case Part::Gear:
+            return parts.gearLag;
+        case Part::Training:
+            return static_cast<float>(parts.trainLag);
+        case Part::Riding:
+            return static_cast<float>(RidingLag(parts));
+    }
+
+    return 0.0f;
+}
+
+inline float BoundMinutes(Part part)
+{
+    return part == Part::Riding ? RIDE_BOUND_MINUTES : part == Part::Gear ? GEAR_BOUND_MINUTES : TRAIN_BOUND_MINUTES;
+}
+
+inline std::uint32_t CostOf(Part part, Money const& money)
+{
+    return part == Part::Gear ? money.gearPrice : part == Part::Training ? money.trainCost : money.rideCost;
+}
+
+inline std::uint32_t PurseFor(Part part, Money const& money)
+{
+    return part == Part::Gear ? money.spendable : money.held;
+}
+
+// A far-behind part's remedy, the first that holds: the visit or buy when the purse pays (a buy only with the way
+// within the bound), else earning the missing sum within the bound
+inline Choice RemedyFor(Part part, Parts const& parts, Money const& money, float wayMinutes)
+{
+    Choice choice;
+    choice.part = part;
+    choice.lag = PartLag(part, parts);
+    choice.cost = CostOf(part, money);
+    choice.bound = BoundMinutes(part);
+    choice.reason = Reason::NoRemedy;
+    if (!choice.cost)
+        return choice;
+
+    std::uint32_t const purse = PurseFor(part, money);
+    if (purse >= choice.cost)
+    {
+        choice.sum = choice.cost;
+        if (part == Part::Gear)
+        {
+            choice.minutes = wayMinutes;
+            if (wayMinutes > choice.bound)
+            {
+                choice.reason = Reason::Bound;
+                return choice;
+            }
+        }
+
+        choice.remedy = part == Part::Gear ? Remedy::Buy : part == Part::Training ? Remedy::Train : Remedy::Ride;
+        choice.reason = Reason::Holds;
+        return choice;
+    }
+
+    choice.sum = choice.cost - purse;
+    if (money.earnRate <= 0.0f)
+        return choice;
+
+    choice.minutes = static_cast<float>(static_cast<double>(choice.sum) / money.earnRate);
+    if (choice.minutes > choice.bound)
+    {
+        choice.reason = Reason::Bound;
+        return choice;
+    }
+
+    choice.remedy = Remedy::Earn;
+    choice.reason = Reason::Holds;
+    return choice;
+}
+
+// The choice at a checkpoint (PLAN 3.3): the first far-behind part in CHOICE_ORDER whose remedy holds and that its
+// memory does not hold back; else the first far-behind part with its reason; else fine
+inline Choice Choose(Parts const& parts, Money const& money, float gearWayMinutes, Memory const& memory)
+{
+    Choice first;
+    for (Part const part : CHOICE_ORDER)
+    {
+        if (LevelOf(part, parts) != PartLevel::FarBehind)
+            continue;
+
+        Choice choice;
+        PartMemory const& kept = memory[static_cast<std::size_t>(part)];
+        float const lag = PartLag(part, parts);
+        bool const grown = lag >= kept.lag + NOT_AGAIN_LAG;
+        bool const covered = kept.lacked && PurseFor(part, money) >= kept.lacked;
+        if (kept.kept && !grown && !covered)
+        {
+            choice.part = part;
+            choice.lag = lag;
+            choice.reason = Reason::NotAgain;
+            choice.sum = kept.lacked;
+            choice.cost = CostOf(part, money);
+            choice.bound = BoundMinutes(part);
+        }
+        else
+            choice = RemedyFor(part, parts, money, gearWayMinutes);
+
+        if (choice.remedy != Remedy::None)
+            return choice;
+
+        if (!first.part)
+            first = choice;
+    }
+
+    return first;
+}
+
+// The memory after a strength activity ends, however it ends: its part, the part's lag read now, and the price an
+// earning was for. A choice of nothing leaves the memory as it was
+inline Memory Remember(Memory memory, Choice const& ended, Parts const& parts)
+{
+    if (!ended.part || ended.remedy == Remedy::None)
+        return memory;
+
+    PartMemory& kept = memory[static_cast<std::size_t>(*ended.part)];
+    kept.kept = true;
+    kept.lag = PartLag(*ended.part, parts);
+    kept.lacked = ended.remedy == Remedy::Earn ? ended.cost : 0;
+    return memory;
+}
+
+// A part that reads fine loses its memory, so an old failure does not hold back a new lag; the caller runs it before
+// Choose at every checkpoint
+inline Memory Forget(Memory memory, Parts const& parts)
+{
+    for (Part const part : CHOICE_ORDER)
+        if (LevelOf(part, parts) == PartLevel::Fine)
+            memory[static_cast<std::size_t>(part)] = PartMemory{};
+
+    return memory;
+}
+
+// The decision row's words
+inline std::string_view RemedyWord(Remedy remedy)
+{
+    switch (remedy)
+    {
+        case Remedy::None:
+            return "none";
+        case Remedy::Train:
+            return "train";
+        case Remedy::Ride:
+            return "ride";
+        case Remedy::Buy:
+            return "buy";
+        case Remedy::Earn:
+            return "earn";
+    }
+
+    return "none";
+}
+
+inline std::string_view ReasonWord(Reason reason)
+{
+    switch (reason)
+    {
+        case Reason::Holds:
+            return "";
+        case Reason::Fine:
+            return "fine";
+        case Reason::NoRemedy:
+            return "no_remedy";
+        case Reason::Bound:
+            return "bound";
+        case Reason::NotAgain:
+            return "not_again";
+    }
+
+    return "";
 }
 }  // namespace Strength
 
