@@ -7,12 +7,14 @@
 #ifndef _PLAYERBOT_ENGINERULES_H
 #define _PLAYERBOT_ENGINERULES_H
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
 // When an attacked bot enters its combat engine, waits or leaves (combat-foundation CF9e, PLAN §3.11): one rule,
 // asked right after the scheduler's events, so no action delay, cast wait or multiplier can hold it. The first step
-// that applies decides; steps 4 to 7 only in the open world. Steps 6 and 7 are computed for CF9d, which acts on them.
+// that applies decides; steps 4 to 6 only in the open world (CF9d wired step 6, the drop, and removed the release).
 // Pure rules: no bots, no server, so tests/engine-rules-selftest.cpp drives them.
 namespace EngineRules
 {
@@ -21,7 +23,7 @@ constexpr std::uint32_t ASK_MS = 1000;              // the regular ask while the
 constexpr std::uint32_t UNFIGHTABLE_MS = 5000;      // a lasting refusal among the attackers: leave after this
 constexpr std::uint32_t PASSING_MS = 60000;         // only passing refusals: leave after this all the same
 constexpr std::uint32_t VICTIM_MS = 30000;          // a victim whose health has not fallen this long is dropped
-constexpr std::uint32_t RELEASE_MS = 30000;         // the flag with nothing in the fight's part this long is released
+constexpr std::uint64_t DROP_MARK_MS = 300000;      // a dropped unit is refused this long from its drop (CF.76)
 constexpr std::uint32_t STUCK_CAST_MS = 1000;       // a cast preparing with no time left this long is interrupted
 constexpr std::uint32_t NONCOMBAT_GRACE_MS = 1500;  // a non-combat cast with this little left ends by itself
 constexpr std::uint32_t TAKE_RETRY_MS = 10000;      // a leave that started no walk is taken again after this
@@ -51,7 +53,7 @@ enum class Refusal : std::uint8_t
     LineOfSight,
     InvalidAttack,  // the core's IsValidAttackTarget refuses
     BeyondSight,    // beyond the bot's sight distance
-    Dropped,        // dropped in this fight (CF9d)
+    Dropped,        // dropped by step 6 while its mark lasts (DropMarks, CF9d)
     Count
 };
 
@@ -113,8 +115,8 @@ constexpr char const* Word(Refusal refusal)
 }
 
 // An attacker's whole judgement: the predicate first (so a unit both untargetable and invalid reads passing), then
-// the rule's own tests. dropped: the unit was dropped in this fight (CF9d)
-constexpr Refusal Judge(Refusal predicate, bool validAttack, bool inLineOfSight, bool inSight, bool dropped = false)
+// the rule's own tests (a dropped unit is the predicate's: CombatTarget::PossibleRefusal reads the bot's DropMarks)
+constexpr Refusal Judge(Refusal predicate, bool validAttack, bool inLineOfSight, bool inSight)
 {
     if (predicate != Refusal::None)
         return predicate;
@@ -124,8 +126,43 @@ constexpr Refusal Judge(Refusal predicate, bool validAttack, bool inLineOfSight,
         return Refusal::LineOfSight;
     if (!inSight)
         return Refusal::BeyondSight;
-    return dropped ? Refusal::Dropped : Refusal::None;
+    return Refusal::None;
 }
+
+// The units a bot dropped (step 6), each refused from its drop until DROP_MARK_MS after it (CF.76): only time ends a
+// mark, not the fight's end, a death or a reset. Raw GUIDs with their end, no pointers, on the game-time clock Next
+// uses. A drop prunes the expired marks; the predicate asks Empty first, as it runs per candidate unit
+class DropMarks
+{
+public:
+    bool Empty() const { return marks.empty(); }
+    std::size_t Size() const { return marks.size(); }
+
+    // guid dropped at nowMs: its mark from now (a unit dropped again starts anew); the expired ones go
+    void Add(std::uint64_t guid, std::uint64_t nowMs)
+    {
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [guid, nowMs](Mark const& mark)
+                                   { return mark.guid == guid || mark.endMs <= nowMs; }),
+                    marks.end());
+        marks.push_back({guid, nowMs + DROP_MARK_MS});
+    }
+
+    bool Holds(std::uint64_t guid, std::uint64_t nowMs) const
+    {
+        for (Mark const& mark : marks)
+            if (mark.guid == guid)
+                return nowMs < mark.endMs;
+        return false;
+    }
+
+private:
+    struct Mark
+    {
+        std::uint64_t guid = 0;
+        std::uint64_t endMs = 0;
+    };
+    std::vector<Mark> marks;
+};
 
 // What holds the bot (step 3); each hold ends by its owner
 enum class Held : std::uint8_t
@@ -189,8 +226,6 @@ struct Facts
     bool victim = false;              // the bot has a victim
     bool victimCreature = false;      // a creature
     std::uint32_t victimStillMs = 0;  // since the victim's pick or its health's last fall
-    bool pvpRefs = false;             // the bot has PvP combat references
-    std::uint32_t partEmptyMs = 0;    // how long nothing has been in the fight's part (0: something is)
 };
 
 // The bot's memory between asks; the rule alone writes it
@@ -215,8 +250,7 @@ enum class Step : std::uint8_t
     Held,           // 3
     Enter,          // 4
     NoneFightable,  // 5: wait or leave
-    Drop,           // 6 (CF9d)
-    Release         // 7 (CF9d)
+    Drop            // 6
 };
 
 enum class Act : std::uint8_t
@@ -225,8 +259,7 @@ enum class Act : std::uint8_t
     Interrupt,  // interrupt the running cast
     Enter,      // attack the unit through the attack action; its row only when the attack takes
     Leave,      // the flight with cause unfightable
-    Drop,       // drop the victim (CF9d)
-    Release     // clear the core's flag (CF9d)
+    Drop        // mark the victim (DropMarks), then drop it
 };
 
 constexpr int NO_UNIT = -1;
@@ -241,7 +274,7 @@ struct Decision
     Refusal refusal = Refusal::None;  // the reason of a wait or a leave: the unit's refusal
     Held held = Held::None;           // the reason of a held row
     int unit = NO_UNIT;               // index into Facts::attackers, or VICTIM
-    std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop), ms empty (release)
+    std::uint64_t valueMs = 0;        // ms since T (wait, leave), ms left (casts), ms still (drop)
 };
 
 constexpr char const* Choice(Decision const& decision)
@@ -260,8 +293,6 @@ constexpr char const* Choice(Decision const& decision)
             return decision.leave ? "leave" : "wait";
         case Step::Drop:
             return "drop";
-        case Step::Release:
-            return "release";
         default:
             return "none";
     }
@@ -413,7 +444,7 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         return decision;
     }
 
-    // Step 6: a creature victim whose health has not fallen for VICTIM_MS
+    // Step 6: a creature victim whose health has not fallen for VICTIM_MS (I3); the act marks it (I5)
     if (facts.victim && facts.victimCreature && facts.victimStillMs >= VICTIM_MS)
     {
         decision.step = Step::Drop;
@@ -421,17 +452,6 @@ inline Decision Next(Facts const& facts, Memory& memory, std::uint64_t nowMs)
         decision.row = true;
         decision.unit = VICTIM;
         decision.valueMs = facts.victimStillMs;
-        return decision;
-    }
-
-    // Step 7: the core's flag with no PvP reference and nothing in the fight's part for RELEASE_MS (I4: never with an
-    // attacker on the bot, whatever the part says)
-    if (facts.flag && !facts.pvpRefs && facts.attackers.empty() && facts.partEmptyMs >= RELEASE_MS)
-    {
-        decision.step = Step::Release;
-        decision.act = Act::Release;
-        decision.row = true;
-        decision.valueMs = facts.partEmptyMs;
     }
     return decision;
 }

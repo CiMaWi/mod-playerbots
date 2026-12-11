@@ -5,13 +5,15 @@
  */
 
 // The engine rule's ask (EngineRules.h, combat-foundation CF9e): its facts from the core's own references, its step
-// and what steps 1 to 5 do. Steps 6 and 7 are computed for CF9d, which acts on them
+// and what steps 1 to 6 do
 #include <algorithm>
 #include <variant>
 #include <vector>
 
+#include "AiObjectContext.h"
 #include "AttackAction.h"
 #include "Awareness.h"
+#include "ChooseTargetActions.h"
 #include "CombatTarget.h"
 #include "Creature.h"
 #include "EngineRules.h"
@@ -124,7 +126,6 @@ void PlayerbotAI::AskEngineRules()
     facts.flag = bot->IsInCombat();
     facts.instanced = bot->GetMap()->Instanceable();
     facts.noRetreat = !TestConstraints::Retreats(testConstraints);
-    facts.pvpRefs = !bot->GetCombatManager().GetPvPCombatRefs().empty();
 
     // The running cast: a cast in its cast time, else a channel
     Spell* generic = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -164,12 +165,13 @@ void PlayerbotAI::AskEngineRules()
         facts.victimCreature = victim->IsCreature() && !victim->GetCharmerOrOwnerPlayerOrPlayerItself();
         facts.victimStillMs = getMSTimeDiff(engineVictimFallMs, nowMs);
     }
-    // The fight's part is CF9d's: until it is wired something is always in it, so step 7 does not apply
-    facts.partEmptyMs = 0;
 
-    EngineRules::Decision const decision =
-        EngineRules::Next(facts, engineMemory, static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count()));
+    std::uint64_t const gameMs = static_cast<std::uint64_t>(GameTime::GetGameTimeMS().count());
+    EngineRules::Decision const decision = EngineRules::Next(facts, engineMemory, gameMs);
     Creature* unit = decision.unit >= 0 ? units[decision.unit] : nullptr;
+    // The row's reference: the unit, or the victim for a drop (read before the drop lets it go)
+    uint32 const ref =
+        unit ? unit->GetEntry() : (decision.unit == EngineRules::VICTIM && victim ? victim->GetEntry() : 0);
     // Read before an interrupt lets the spell go
     uint32 const spellId = cast ? cast->GetSpellInfo()->Id : 0;
     bool row = decision.row;
@@ -188,9 +190,23 @@ void PlayerbotAI::AskEngineRules()
         case EngineRules::Act::Leave:
             Awareness::TakeFlight(this, Awareness::FlightCause::Unfightable);
             break;
+        case EngineRules::Act::Drop:
+        {
+            // Marked first, so no action enters it again while the mark lasts (I5: CombatTarget::PossibleRefusal),
+            // then dropped: the drop-target action when it is the engine's target, else the bot only stops attacking.
+            // One that does not fight the bot's side loses the bot by the core's clock; one that attacks again is
+            // left by step 5
+            engineDropMarks.Add(victim->GetGUID().GetRawValue(), gameMs);
+            if (aiObjectContext->GetValue<Unit*>("current target")->Get() == victim)
+            {
+                DropTargetAction drop(this);
+                drop.Execute(Event());
+            }
+            else
+                bot->AttackStop();
+            break;
+        }
         default:
-            // Steps 6 and 7 (drop, release) are CF9d's: no act and no row
-            row = row && decision.step != EngineRules::Step::Drop && decision.step != EngineRules::Step::Release;
             break;
     }
 
@@ -214,11 +230,14 @@ void PlayerbotAI::AskEngineRules()
             case EngineRules::Step::Enter:
                 value = unit ? facts.attackers[decision.unit].distance : 0.0f;
                 break;
+            case EngineRules::Step::Drop:
+                reason = "no_progress";
+                break;
             default:
                 break;
         }
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Engine, EngineRules::Choice(decision), reason, value,
-                           alternatives, unit ? unit->GetEntry() : 0);
+                           alternatives, ref);
     }
 
     if (pmo)

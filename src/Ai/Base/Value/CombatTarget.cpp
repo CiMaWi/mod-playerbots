@@ -6,6 +6,7 @@
 
 #include "CombatTarget.h"
 
+#include "GameTime.h"
 #include "NewRpgSoughtTarget.h"
 #include "Playerbots.h"
 #include "PvpValues.h"
@@ -34,6 +35,13 @@ Refusal CombatTarget::PossibleRefusal(Unit* attacker, Player* bot)
 
     if (attacker->isDead() || attacker->HasSpiritOfRedemptionAura())
         return Refusal::Dead;
+
+    // Dropped by the engine rule while its mark lasts (step 6, CF9d): a lasting refusal, before the acceptance of a
+    // unit the bot is in combat with below, so one still on the bot's references is refused too (I5)
+    EngineRules::DropMarks const& dropped = botAI->EngineDropMarks();
+    if (!dropped.Empty() &&
+        dropped.Holds(attacker->GetGUID().GetRawValue(), static_cast<uint64>(GameTime::GetGameTimeMS().count())))
+        return Refusal::Dropped;
 
     // Flag checks
     if (attacker->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NON_ATTACKABLE_2))

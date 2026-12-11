@@ -4,10 +4,11 @@
  * or (at your option) any later version.
  */
 
-// Standalone check of the engine rule (src/Bot/Engine/EngineRules.h): one case per invariant I1-I9 (PLAN §3.11),
-// the design's extra cases, and the search: every combination of the inputs held still and every one-step change
-// of them, run on a small world that answers the rule's acts, with monitors that check each ask against the
-// invariants and a final check that no state without an exit outlasts its bound. Exit code 1 on a failed check.
+// Standalone check of the engine rule (src/Bot/Engine/EngineRules.h): one case per invariant I1-I9 (PLAN §3.11; I6 went
+// with the release, CF9d), the drop's mark (CF.76), the design's extra cases, and the search: every combination of the
+// inputs held still and every one-step change of them, run on a small world that answers the rule's acts, with monitors
+// that check each ask against the invariants and a final check that no state without an exit outlasts its bound. Exit
+// code 1 on a failed check.
 #include <array>
 #include <cstdint>
 #include <iostream>
@@ -72,7 +73,6 @@ void Cases()
     Check(Judge(Refusal::None, false, true, true) == Refusal::InvalidAttack, "judge: invalid attack");
     Check(Judge(Refusal::None, true, false, true) == Refusal::LineOfSight, "judge: line of sight");
     Check(Judge(Refusal::None, true, true, false) == Refusal::BeyondSight, "judge: beyond sight");
-    Check(Judge(Refusal::None, true, true, true, true) == Refusal::Dropped, "judge: dropped");
     Check(Judge(Refusal::None, true, true, true) == Refusal::None, "judge: fightable");
     Check(IsPassing(Refusal::Cc) && IsPassing(Refusal::Immune) && IsPassing(Refusal::Untargetable) &&
               IsPassing(Refusal::Unseen),
@@ -213,13 +213,11 @@ void Cases()
         Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I3: open world only");
     }
 
-    // I4: a fightable attacker on the bot is neither released nor left
+    // I4: a fightable attacker on the bot is not left
     {
         Memory memory;
         Facts facts = Attacked({A(Refusal::None, 3.0f)});
         facts.engineInCombat = true;
-        facts.partEmptyMs = RELEASE_MS;
-        Check(!FirstAct(facts, memory, 0, 120 * SEC, Act::Release).any, "I4: no release with a fightable attacker");
         Check(!FirstAct(facts, memory, 0, 120 * SEC, Act::Leave).any, "I4: no leave with a fightable attacker");
     }
 
@@ -257,7 +255,7 @@ void Cases()
         }
     }
 
-    // I5: never enters a unit the predicate or its tests refuse, nor one dropped in this fight
+    // I5: never enters a unit the predicate or its tests refuse, nor one dropped while its mark lasts
     {
         Memory memory;
         Facts facts = Attacked({A(Refusal::Dropped, 1.0f), A(Refusal::InvalidAttack, 2.0f)});
@@ -267,24 +265,64 @@ void Cases()
         Check(d.act == Act::Enter && d.unit == 2, "I5: the fightable one, though farther");
     }
 
-    // I6: flag, no PvP reference, nothing in the part 30 s, open world: released
+    // The drop's mark (CF.76): held from the drop until 5 min after it and ended by time alone; a unit dropped again
+    // starts it anew; a drop prunes the expired marks
+    {
+        DropMarks marks;
+        Check(marks.Empty() && !marks.Holds(1, 0), "mark: none before a drop");
+        marks.Add(1, 10 * SEC);
+        Check(!marks.Empty() && marks.Holds(1, 10 * SEC) && marks.Holds(1, 10 * SEC + DROP_MARK_MS - 1),
+              "mark: held until 5 min after the drop");
+        Check(!marks.Holds(1, 10 * SEC + DROP_MARK_MS), "mark: ended 5 min after the drop");
+        Check(!marks.Holds(2, 10 * SEC), "mark: only the dropped unit");
+        marks.Add(2, 20 * SEC);
+        marks.Add(1, 100 * SEC);
+        Check(marks.Size() == 2 && marks.Holds(1, 100 * SEC + DROP_MARK_MS - 1),
+              "mark: a unit dropped again is marked from its new drop");
+        marks.Add(3, 20 * SEC + DROP_MARK_MS);
+        Check(marks.Size() == 2 && !marks.Holds(2, 20 * SEC + DROP_MARK_MS) &&
+                  marks.Holds(1, 20 * SEC + DROP_MARK_MS) && marks.Holds(3, 20 * SEC + DROP_MARK_MS),
+              "mark: a drop prunes the expired marks");
+    }
+
+    // The drop's chain (I3, I5): a still victim that also attacks the bot is dropped at 30 s and marked; the predicate
+    // then refuses it (Dropped), so while it attacks again it is never entered and the bot leaves at T + 5 s; once
+    // the mark ends it is a fightable attacker again
     {
         Memory memory;
-        Facts facts;
-        facts.flag = true;
-        facts.partEmptyMs = RELEASE_MS - 1;
-        Check(Next(facts, memory, 0).act == Act::Nothing, "I6: not before 30 s");
-        facts.partEmptyMs = RELEASE_MS;
-        Decision const d = Next(facts, memory, SEC);
-        Check(d.step == Step::Release && d.act == Act::Release, "I6: release at 30 s");
-        facts.pvpRefs = true;
-        Check(Next(facts, memory, 2 * SEC).act == Act::Nothing, "I6: a PvP reference holds the flag");
-        facts.pvpRefs = false;
-        facts.instanced = true;
-        Check(Next(facts, memory, 3 * SEC).act == Act::Nothing, "I6: open world only");
-        facts.instanced = false;
-        facts.flag = false;
-        Check(Next(facts, memory, 4 * SEC).act == Act::Nothing, "I6: nothing without the flag");
+        DropMarks marks;
+        std::uint64_t const guid = 7;
+        std::uint64_t const dropMs = 40 * SEC;
+        Facts facts = Attacked({A(Refusal::None, 3.0f)});
+        facts.engineInCombat = true;
+        facts.victim = true;
+        facts.victimCreature = true;
+        facts.victimStillMs = VICTIM_MS;
+        Decision const drop = Next(facts, memory, dropMs);
+        Check(drop.step == Step::Drop && drop.act == Act::Drop && drop.row && drop.unit == VICTIM &&
+                  std::string(Choice(drop)) == "drop",
+              "drop: the still victim is dropped at 30 s with its row");
+        marks.Add(guid, dropMs);
+        facts.engineInCombat = false;
+        facts.victim = false;
+        facts.victimStillMs = 0;
+        bool entered = false;
+        Seen leave;
+        for (std::uint64_t now = dropMs + SEC; now < dropMs + DROP_MARK_MS; now += SEC)
+        {
+            facts.attackers[0].refusal = marks.Holds(guid, now) ? Refusal::Dropped : Refusal::None;
+            Decision const d = Next(facts, memory, now);
+            entered = entered || d.act == Act::Enter;
+            if (d.act == Act::Leave && !leave.any)
+                leave = Seen{true, now, d};
+        }
+        Check(!entered, "I5: a dropped unit that attacks again is not entered while its mark lasts");
+        Check(leave.any && leave.atMs == dropMs + SEC + UNFIGHTABLE_MS && leave.decision.refusal == Refusal::Dropped &&
+                  leave.decision.row,
+              "drop: attacked again by it, the bot leaves at T + 5 s");
+        facts.attackers[0].refusal = marks.Holds(guid, dropMs + DROP_MARK_MS) ? Refusal::Dropped : Refusal::None;
+        Check(Next(facts, memory, dropMs + DROP_MARK_MS).act == Act::Enter,
+              "the mark ends 5 min after the drop: the unit is entered again");
     }
 
     // I7: a stuck cast is interrupted after 1 s; a non-combat cast with more than 1.5 s left is interrupted
@@ -397,12 +435,6 @@ enum class CastKind : std::uint8_t
     LongChannel,
     HoldChannel
 };
-enum class PartKind : std::uint8_t
-{
-    Empty,
-    PvpRef,  // a PvP reference keeps the flag
-    Hold     // a group member's fight or an aura of the bot keeps the part
-};
 enum class LeaveKind : std::uint8_t
 {
     Walks,     // the flight starts a walk: the bot is leaving
@@ -434,11 +466,8 @@ struct World
     int victimAttacker = -1;
     std::uint64_t victimFallMs = 0;
     bool flag = false;
-    PartKind part = PartKind::Empty;
     LeaveKind leave = LeaveKind::Walks;
     bool stalls = false;  // a victim the bot enters loses no health
-    bool partEmpty = false;
-    std::uint64_t partEmptySinceMs = 0;
 };
 
 std::string Describe(World const& w)
@@ -446,7 +475,6 @@ std::string Describe(World const& w)
     static char const* const kindWords[] = {"F", "P", "L", "D"};
     static char const* const victimWords[] = {"none", "falling", "still"};
     static char const* const castWords[] = {"none", "long", "short", "stuck", "channel", "hold-channel"};
-    static char const* const partWords[] = {"empty", "pvp", "hold"};
     static char const* const leaveWords[] = {"walks", "nowalk", "noretreat"};
     std::string attackers;
     for (int i = 0; i < w.count; ++i)
@@ -454,8 +482,8 @@ std::string Describe(World const& w)
     return "[attackers " + (attackers.empty() ? std::string("-") : attackers) + " engine " + std::to_string(w.engine) +
            " held " + Word(w.held) + " inst " + std::to_string(w.instanced) + " cast " +
            castWords[static_cast<int>(w.cast)] + " victim " + victimWords[static_cast<int>(w.victim)] + " flag " +
-           std::to_string(w.flag) + " part " + partWords[static_cast<int>(w.part)] + " leave " +
-           leaveWords[static_cast<int>(w.leave)] + " stalls " + std::to_string(w.stalls) + "]";
+           std::to_string(w.flag) + " leave " + leaveWords[static_cast<int>(w.leave)] + " stalls " +
+           std::to_string(w.stalls) + "]";
 }
 
 bool AnyKind(World const& w, Kind kind)
@@ -510,12 +538,8 @@ void Settle(World& w, std::uint64_t now)
     if (w.victim == VictimKind::Falling)
         while (now - w.victimFallMs >= VICTIM_FALL_MS)
             w.victimFallMs += VICTIM_FALL_MS;
-    if (w.count > 0 || w.engine || w.part == PartKind::PvpRef)
+    if (w.count > 0 || w.engine)
         w.flag = true;
-    bool const empty = w.count == 0 && w.victim == VictimKind::None && w.part != PartKind::Hold;
-    if (empty && !w.partEmpty)
-        w.partEmptySinceMs = now;
-    w.partEmpty = empty;
 }
 
 void Fill(World const& w, std::uint64_t now, Facts& facts)
@@ -571,8 +595,6 @@ void Fill(World const& w, std::uint64_t now, Facts& facts)
     facts.victim = w.victim != VictimKind::None;
     facts.victimCreature = facts.victim;
     facts.victimStillMs = facts.victim ? static_cast<std::uint32_t>(now - w.victimFallMs) : 0;
-    facts.pvpRefs = w.part == PartKind::PvpRef;
-    facts.partEmptyMs = w.partEmpty ? static_cast<std::uint32_t>(now - w.partEmptySinceMs) : 0;
 }
 
 void Answer(World& w, Decision const& d, std::uint64_t now)
@@ -597,10 +619,6 @@ void Answer(World& w, Decision const& d, std::uint64_t now)
                 w.kinds[w.victimAttacker] = Kind::Dropped;
             w.victim = VictimKind::None;
             w.victimAttacker = -1;
-            break;
-        case Act::Release:
-            w.flag = false;
-            w.engine = false;
             break;
         default:
             break;
@@ -750,12 +768,7 @@ void Monitor(World const& w, Facts const& facts, Decision const& d, std::uint64_
         return;
     }
     Expect(watch, d.act != Act::Drop, "I4: a fight in progress dropped");
-
-    // I6: the flag with no PvP reference and nothing in the part 30 s is released; I4: never with an attacker
-    bool const release = w.flag && w.part != PartKind::PvpRef && w.partEmpty && now - w.partEmptySinceMs >= RELEASE_MS;
-    Expect(watch, (d.act == Act::Release) == release, release ? "I6: not released" : "I4: released too soon");
-    if (!release)
-        Expect(watch, d.step == Step::None, "a step acted where none applies");
+    Expect(watch, d.step == Step::None, "a step acted where none applies");
 }
 
 // No state without an exit: after the run the world rests in a fight, a written hold, a written leave or peace
@@ -774,7 +787,8 @@ bool Rests(World const& w, Watch const& watch)
         return watch.leaveRow || (w.engine && w.victim == VictimKind::Falling);
     if (w.engine)
         return w.victim == VictimKind::Falling;
-    return !w.flag || w.part != PartKind::Empty || w.victim != VictimKind::None;
+    // The flag without a fight is the core's clock's to end (CFM20), not the rule's
+    return true;
 }
 
 struct Run
@@ -837,25 +851,23 @@ void ForEachState(int maxAttackers, Visit visit)
                             continue;
                         for (int victim = 0; victim < 3; ++victim)
                             for (int flag = 0; flag < 2; ++flag)
-                                for (int part = 0; part < 3; ++part)
-                                    for (int leave = 0; leave < 3; ++leave)
-                                        for (int stalls = 0; stalls < 2; ++stalls)
-                                        {
-                                            World w;
-                                            w.count = static_cast<int>(set.size());
-                                            for (int i = 0; i < w.count; ++i)
-                                                w.kinds[i] = set[i];
-                                            w.engine = engine != 0;
-                                            w.held = held;
-                                            w.instanced = instanced != 0;
-                                            StartCast(w, static_cast<CastKind>(cast), 0);
-                                            w.victim = static_cast<VictimKind>(victim);
-                                            w.flag = flag != 0;
-                                            w.part = static_cast<PartKind>(part);
-                                            w.leave = static_cast<LeaveKind>(leave);
-                                            w.stalls = stalls != 0;
-                                            visit(w);
-                                        }
+                                for (int leave = 0; leave < 3; ++leave)
+                                    for (int stalls = 0; stalls < 2; ++stalls)
+                                    {
+                                        World w;
+                                        w.count = static_cast<int>(set.size());
+                                        for (int i = 0; i < w.count; ++i)
+                                            w.kinds[i] = set[i];
+                                        w.engine = engine != 0;
+                                        w.held = held;
+                                        w.instanced = instanced != 0;
+                                        StartCast(w, static_cast<CastKind>(cast), 0);
+                                        w.victim = static_cast<VictimKind>(victim);
+                                        w.flag = flag != 0;
+                                        w.leave = static_cast<LeaveKind>(leave);
+                                        w.stalls = stalls != 0;
+                                        visit(w);
+                                    }
                     }
 }
 
@@ -932,13 +944,6 @@ void ForEachChange(World const& w, std::uint64_t now, Visit visit)
         c.flag = !c.flag;
         visit(c, "flag");
     }
-    for (int part = 0; part < 3; ++part)
-        if (static_cast<PartKind>(part) != w.part)
-        {
-            World c = w;
-            c.part = static_cast<PartKind>(part);
-            visit(c, "part");
-        }
     for (int leave = 0; leave < 3; ++leave)
         if (static_cast<LeaveKind>(leave) != w.leave)
         {
