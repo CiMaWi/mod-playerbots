@@ -8,6 +8,7 @@
 #define PLAYERBOTS_STALLNET_H
 
 #include <cstdint>
+#include <utility>
 
 // Questing-4 QU35 (3.6 rule 3): the stall net. A goal of a kind without a hard end of its own that made no progress
 // for STALL_MINUTES while its executor ran asks once for a plan, and its order ends as failed. The window counts only
@@ -39,6 +40,8 @@ struct StallNet
     std::uint32_t sinceMs{0};  // the window's start (getMSTime)
     ProgressMark mark;         // the bot's progress then
     bool watched{false};       // a window runs
+    bool held{false};          // the last tick was held (StallHeld): the time to this tick does not count
+    std::uint32_t lastMs{0};   // the last tick (getMSTime)
 };
 
 enum class StallStep : std::uint8_t
@@ -49,21 +52,28 @@ enum class StallStep : std::uint8_t
 };
 
 // One tick: a window begins when a watched run starts or resumes, and none runs while nothing is watched (an
-// interlude, a trip, a fallback, flight, death); a full window is judged out of combat only. Wrap-safe (getMSTime)
-inline StallStep StepStall(StallNet& net, bool watched, bool inCombat, std::uint32_t nowMs)
+// interlude, a trip, a fallback, death); a held tick inside the run pauses it; a full window is judged out of combat
+// and unheld only. Wrap-safe (getMSTime)
+inline StallStep StepStall(StallNet& net, bool watched, bool held, bool inCombat, std::uint32_t nowMs)
 {
     if (!watched)
     {
         net.watched = false;
         return StallStep::None;
     }
+    bool const wasHeld = std::exchange(net.held, held);
+    std::uint32_t const lastMs = std::exchange(net.lastMs, nowMs);
     if (!net.watched)
     {
         net.watched = true;
         net.sinceMs = nowMs;
         return StallStep::Begin;
     }
-    return !inCombat && nowMs - net.sinceMs >= STALL_MS ? StallStep::Judge : StallStep::None;
+    // A watched run held (a flight, a trip, a respawn wait: StallHeld) pauses the window: the time since a held tick
+    // moves its start on, so neither the time before nor after it is lost
+    if (wasHeld)
+        net.sinceMs += nowMs - lastMs;
+    return !held && !inCombat && nowMs - net.sinceMs >= STALL_MS ? StallStep::Judge : StallStep::None;
 }
 
 // A full window judged with the bot's mark now: it restarts from nowMs either way, so the next ask needs another full

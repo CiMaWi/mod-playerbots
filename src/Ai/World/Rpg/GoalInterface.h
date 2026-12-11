@@ -670,6 +670,14 @@ inline bool StallWatched(Goals::GoalKind kind, std::uint32_t status)
     }
 }
 
+// Questing-4 QU35a: a watched run the stall net holds (StallNet.h), as the bot does not work the goal there: in flight
+// or on a transport (`travelling`), on the way to a quest order's place (`onWay`, before its arrival), in an arrived
+// order's respawn wait (`waits`, sat out; its dry end bounds it) or on the walk to a grind's place (GO_GRIND)
+inline bool StallHeld(std::uint32_t status, bool travelling, bool onWay, bool waits)
+{
+    return travelling || onWay || waits || status == StatusEnd::STATUS_GO_GRIND;
+}
+
 // The goal in the slot (no interlude) while its executor runs: its key, the log signature and the experience (level
 // and XP, XpNow) when it started
 struct Run

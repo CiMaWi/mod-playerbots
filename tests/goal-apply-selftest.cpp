@@ -2191,6 +2191,17 @@ void KindEnds()
           "a rest (mutant: a kind left to the clock)");
     if (!wrong.empty())
         std::printf("  kinds wrong: %s\n", wrong.c_str());
+    // QU35a: the stall net holds a watched run where the bot does not work its goal
+    bool const held =
+        StallHeld(STATUS_DO_QUEST, true, false, false) && StallHeld(STATUS_DO_QUEST, false, true, false) &&
+        StallHeld(STATUS_DO_QUEST, false, false, true) && StallHeld(STATUS_GO_GRIND, false, false, false) &&
+        StallHeld(STATUS_DO_GATHER, true, false, false);
+    bool const works = !StallHeld(STATUS_DO_QUEST, false, false, false) &&
+                       !StallHeld(STATUS_WANDER_RANDOM, false, false, false) &&
+                       !StallHeld(STATUS_DO_GATHER, false, false, false);
+    Check(held && works,
+          "kinds: the stall net holds a flight, a quest order's way and its respawn wait and a grind's walk, and "
+          "counts the work at the place (mutant: a flight counts toward a stall)");
 }
 
 int main()

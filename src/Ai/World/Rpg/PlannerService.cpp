@@ -2726,9 +2726,16 @@ void StepStallNet(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uin
 {
     GoalApply::BotGoals const& goals = *state.goals;
     GoalApply::Active const& goal = goals.slot.Query();
+    uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
     bool const watched = goal.source == GoalApply::Source::Planner && goals.run.running && bot->IsAlive() &&
-                         GoalApply::StallWatched(goal.kind, static_cast<uint32>(botAI->rpgInfo.GetStatus()));
-    StallStep const step = StepStall(state.stallNet, watched, bot->IsInCombat(), now);
+                         GoalApply::StallWatched(goal.kind, status);
+    // QU35a: held where the bot does not work the goal: flight, a transport, a quest order's way or its respawn wait
+    Planner::QuestOrderRun const* order = nullptr;
+    if (NewRpgInfo::DoQuest const* quest = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data))
+        order = quest->order ? &*quest->order : nullptr;
+    bool const held = watched && GoalApply::StallHeld(status, bot->IsInFlight() || bot->GetTransport(),
+                                                      order && !order->arrivedAt, order && order->sitting);
+    StallStep const step = StepStall(state.stallNet, watched, held, bot->IsInCombat(), now);
     if (step == StallStep::None)
         return;
     ProgressMark const mark{LogNow(bot), XpNow(bot), goals.run.gainCounts ? GainNow(bot) : 0};

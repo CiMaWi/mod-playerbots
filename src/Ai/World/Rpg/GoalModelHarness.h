@@ -684,14 +684,14 @@ inline void StallNetRules(std::vector<Check>& checks)
     constexpr std::uint32_t T0 = 1000;
     ProgressMark const still{7, 100, 50};
     StallNet net;
-    bool const begins = StepStall(net, true, false, T0) == StallStep::Begin;
+    bool const begins = StepStall(net, true, false, false, T0) == StallStep::Begin;
     net.mark = still;
-    bool const early = StepStall(net, true, false, T0 + STALL_MS - 1) == StallStep::None;
-    bool const full = StepStall(net, true, false, T0 + STALL_MS) == StallStep::Judge;
+    bool const early = StepStall(net, true, false, false, T0 + STALL_MS - 1) == StallStep::None;
+    bool const full = StepStall(net, true, false, false, T0 + STALL_MS) == StallStep::Judge;
     bool const asks = JudgeStall(net, still, false, false, T0 + STALL_MS);
-    bool const once = StepStall(net, true, false, T0 + STALL_MS + 1) == StallStep::None &&
-                      StepStall(net, true, false, T0 + 2 * STALL_MS - 1) == StallStep::None;
-    bool const again = StepStall(net, true, false, T0 + 2 * STALL_MS) == StallStep::Judge &&
+    bool const once = StepStall(net, true, false, false, T0 + STALL_MS + 1) == StallStep::None &&
+                      StepStall(net, true, false, false, T0 + 2 * STALL_MS - 1) == StallStep::None;
+    bool const again = StepStall(net, true, false, false, T0 + 2 * STALL_MS) == StallStep::Judge &&
                        JudgeStall(net, still, false, false, T0 + 2 * STALL_MS);
     Add(checks,
         "stall net: a run without progress asks at a full window, once, and again only after another window (mutant: "
@@ -701,9 +701,9 @@ inline void StallNetRules(std::vector<Check>& checks)
     auto const asksAt = [&still](ProgressMark const& now, bool xpCounts, bool gainCounts)
     {
         StallNet judged;
-        StepStall(judged, true, false, T0);
+        StepStall(judged, true, false, false, T0);
         judged.mark = still;
-        return StepStall(judged, true, false, T0 + STALL_MS) == StallStep::Judge &&
+        return StepStall(judged, true, false, false, T0 + STALL_MS) == StallStep::Judge &&
                JudgeStall(judged, now, xpCounts, gainCounts, T0 + STALL_MS);
     };
     bool const progress = !asksAt({8, 100, 50}, false, false) && !asksAt({7, 101, 50}, true, false) &&
@@ -715,21 +715,35 @@ inline void StallNetRules(std::vector<Check>& checks)
         progress, "");
 
     StallNet arrived;
-    StepStall(arrived, true, false, T0);
+    StepStall(arrived, true, false, false, T0);
     RestartStall(arrived);  // an order's arrival, half a window in
-    bool const anew = StepStall(arrived, true, false, T0 + STALL_MS / 2) == StallStep::Begin &&
-                      StepStall(arrived, true, false, T0 + STALL_MS) == StallStep::None &&
-                      StepStall(arrived, true, false, T0 + STALL_MS / 2 + STALL_MS) == StallStep::Judge;
+    bool const anew = StepStall(arrived, true, false, false, T0 + STALL_MS / 2) == StallStep::Begin &&
+                      StepStall(arrived, true, false, false, T0 + STALL_MS) == StallStep::None &&
+                      StepStall(arrived, true, false, false, T0 + STALL_MS / 2 + STALL_MS) == StallStep::Judge;
     StallNet held;
-    StepStall(held, true, false, T0);
-    bool const off = StepStall(held, false, false, T0 + STALL_MS) == StallStep::None &&  // an interlude, a trip
-                     StepStall(held, true, false, T0 + STALL_MS + 5) == StallStep::Begin &&
-                     StepStall(held, true, false, T0 + 2 * STALL_MS) == StallStep::None;
+    StepStall(held, true, false, false, T0);
+    bool const off = StepStall(held, false, false, false, T0 + STALL_MS) == StallStep::None &&  // an interlude, a trip
+                     StepStall(held, true, false, false, T0 + STALL_MS + 5) == StallStep::Begin &&
+                     StepStall(held, true, false, false, T0 + 2 * STALL_MS) == StallStep::None;
     StallNet fight;
-    StepStall(fight, true, false, T0);
-    bool const delayed = StepStall(fight, true, true, T0 + STALL_MS) == StallStep::None &&
-                         StepStall(fight, true, true, T0 + 3 * STALL_MS) == StallStep::None &&
-                         StepStall(fight, true, false, T0 + 3 * STALL_MS) == StallStep::Judge;
+    StepStall(fight, true, false, false, T0);
+    bool const delayed = StepStall(fight, true, false, true, T0 + STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, false, true, T0 + 3 * STALL_MS) == StallStep::None &&
+                         StepStall(fight, true, false, false, T0 + 3 * STALL_MS) == StallStep::Judge;
+    // A flight, a trip or a respawn wait inside the run (StallHeld) a whole window long: the window keeps the half
+    // it counted before and counts on after it, and judges nothing while held
+    constexpr std::uint32_t HALF = STALL_MS / 2;
+    StallNet flown;
+    StepStall(flown, true, false, false, T0);
+    bool const kept = StepStall(flown, true, true, false, T0 + HALF) == StallStep::None &&
+                      StepStall(flown, true, true, false, T0 + HALF + STALL_MS) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + HALF + STALL_MS + 1) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + 2 * STALL_MS) == StallStep::None &&
+                      StepStall(flown, true, false, false, T0 + 2 * STALL_MS + 1) == StallStep::Judge;
+    Add(checks,
+        "stall net: a flight, a trip or a respawn wait in the run holds the window: its time does not count and the "
+        "time before it stays (mutant: a whole window of flight asks)",
+        kept, "");
     Add(checks,
         "stall net: an arrival starts the window anew; a run not watched (an interlude, a trip, death) runs none and "
         "starts it anew on resuming; a fight delays the ask (mutant: the window counts through an interlude)",
