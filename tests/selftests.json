@@ -1050,6 +1050,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "strength-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg"
+            ],
+            "success": "strength: \\d+ passed, 0 failed"
+        },
+        {
             "file": "tactics-selftest.cpp",
             "includes": [
                 "src/Bot",
