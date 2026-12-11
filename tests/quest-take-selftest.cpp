@@ -653,6 +653,72 @@ void UpgradeSizes()
     Check(itemOf(2, copperOf(600.0f, 100.0f)) == 0.0f, "QU11: a quest without XP gains nothing from its item");
 }
 
+// Questing-4 QU12: a chain's reward counts from its first step: of A, B, C a bot at level 10 finds C's item from A, at
+// Take::CHAIN_SHARE and under the item's ceiling; nothing where it may not follow, where the giving quest is red or has
+// no XP, or past Take::CHAIN_DEPTH links
+void ChainRewards()
+{
+    constexpr std::uint8_t LEVEL = 10;
+    constexpr std::uint32_t COPPER = 1000;
+    float const copperWeight = RouteWeights{}.copper;
+    auto const none = [](std::uint32_t) { return 0.0f; };
+    auto const link = [](std::uint32_t id, std::uint32_t next)
+    {
+        QuestRecord quest;
+        quest.id = id;
+        quest.level = LEVEL;
+        quest.xpBase = 840;
+        quest.nextInChain = next;
+        return quest;
+    };
+    // The upgrade among the rewards: `gives` pays `copper`, every other quest nothing
+    auto const found = [](QuestIndex const& index, std::uint32_t gives, std::uint32_t copper = COPPER)
+    {
+        return Take::ChainUpgrade(index, *index.Find(1), LEVEL, HUMAN, MAGE, [gives, copper](QuestRecord const& quest)
+                                  { return quest.id == gives ? copper : 0u; });
+    };
+    auto const partsOf = [&](QuestIndex const& index, std::uint32_t chain)
+    {
+        return Take::PartsOf(&index, *index.Find(1), LEVEL, HUMAN, MAGE, 1.0f, copperWeight, 0, none,
+                             Take::MONEY_CAP_SHARE, Take::ITEM_CEILING_QUESTS, false, chain);
+    };
+
+    QuestIndex const three = IndexOf({link(1, 2), link(2, 3), link(3, 0)});
+    std::uint32_t const lifted = found(three, 3);
+    float const rise = partsOf(three, lifted).Sum() - partsOf(three, 0).Sum();
+    Check(lifted == COPPER && std::fabs(rise - Take::CHAIN_SHARE * COPPER * copperWeight) < 0.01f,
+          "QU12: the last step's upgrade lifts the first step at the chain share (" + std::to_string(rise) + ")");
+    std::uint32_t const huge = 100000000;
+    float const ceiling = Take::ITEM_CEILING_QUESTS * Take::LevelXp(LEVEL);
+    float const bounded = partsOf(three, found(three, 3, huge)).followUp - partsOf(three, 0).followUp;
+    Check(std::fabs(bounded - Take::CHAIN_SHARE * ceiling) < 0.01f,
+          "QU12: the ceiling holds for a chain's upgrade (" + std::to_string(bounded) + ")");
+
+    for (std::uint32_t const refused : {2u, 3u})
+    {
+        std::vector<QuestRecord> quests{link(1, 2), link(2, 3), link(3, 0)};
+        quests[refused - 1].classMask = 1;  // warriors only
+        Check(found(IndexOf(quests), 3) == 0,
+              "QU12: a chain the bot may not follow lifts nothing (quest " + std::to_string(refused) + ")");
+    }
+    std::vector<QuestRecord> red{link(1, 2), link(2, 3), link(3, 0)};
+    red[2].level = LEVEL + 10;
+    Check(found(IndexOf(red), 3) == 0, "QU12: a red end lifts nothing");
+    std::vector<QuestRecord> dry{link(1, 2), link(2, 3), link(3, 0)};
+    dry[2].xpBase = 0;
+    Check(found(IndexOf(dry), 3) == 0, "QU12: an end without XP lifts nothing");
+    QuestIndex const cycle = IndexOf({link(1, 2), link(2, 1)});
+    Check(found(cycle, 1) == 0 && found(cycle, 2) == COPPER,
+          "QU12: a cycle ends and the opener's own item is not "
+          "counted again");
+    std::vector<QuestRecord> chain;
+    for (std::uint32_t id = 1; id <= Take::CHAIN_DEPTH + 2; ++id)
+        chain.push_back(link(id, id <= Take::CHAIN_DEPTH + 1 ? id + 1 : 0));
+    QuestIndex const deep = IndexOf(chain);
+    Check(found(deep, Take::CHAIN_DEPTH + 1) == COPPER && found(deep, Take::CHAIN_DEPTH + 2) == 0,
+          "QU12: the walk goes Take::CHAIN_DEPTH links and no further");
+}
+
 int main(int argc, char** argv)
 {
     std::uint32_t seed = DEFAULT_SEED;
@@ -664,6 +730,7 @@ int main(int argc, char** argv)
     GeneratedCases(seed);
     Worths(seed);
     UpgradeSizes();
+    ChainRewards();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

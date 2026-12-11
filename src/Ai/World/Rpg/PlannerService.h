@@ -77,7 +77,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
-// copper (questing-2 QS5 (d)), into snapshot.upgrades; after FillTakeable. PerfMonitor row `planner upgrades`. The
+// copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
+// (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
 // goals job's snapshot carries it, read again when the level, the worn gear or the quests change
 void FillUpgrades(Player* bot, Snapshot& snapshot);
 // Map thread (the bot's): the next goals snapshot asks the game again about takes (questing WQ41b): an order ended at a

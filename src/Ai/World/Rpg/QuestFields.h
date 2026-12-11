@@ -158,6 +158,8 @@ struct Pricing
     // (TasteOf); null: none, every price today's. The planner job hands in none until QT3 (GoalRoute::Depth::taste)
     FarTaste::Numbers const* taste{nullptr};
     FarTaste::Bot tasteBot{};
+    // questing-4 QU12: (quest, copper) of the quests whose chain pays an upgrade further on (Snapshot::chainUpgrades)
+    std::span<std::pair<std::uint32_t, std::uint32_t> const> chainUpgrades{};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -182,7 +184,7 @@ inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pric
         &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.xp, pricing.weights.copper,
         Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.moneyCap,
-        pricing.rough.itemCeiling, pricing.rough.colourAlone);
+        pricing.rough.itemCeiling, pricing.rough.colourAlone, Take::UpgradeOf(pricing.chainUpgrades, quest.id));
     float const taste = TasteOf(quest, pricing, index);
     if (taste != 1.0f)
     {

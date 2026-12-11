@@ -191,9 +191,10 @@ inline float RewardShare(QuestRecord const& quest, std::uint8_t level)
 }
 
 // questing-2 QS5 (d): a quest that opens the next quest of its chain adds this share of that quest's own worth, the
-// follow-up counted by its own colour (a red or grey one adds nothing). One step deep: what the follow-up opens adds
-// nothing to its opener. A tuning value [E]: a quarter keeps a breadcrumb toward the next hub below a yellow quest of
-// the bot's hub
+// follow-up counted by its own colour (a red or grey one adds nothing). Its XP and money are one step deep: what the
+// follow-up opens adds none to its opener; a reward upgrade further down the chain counts at the same share
+// (ChainUpgrade, questing-4 QU12). A tuning value [E]: a quarter keeps a breadcrumb toward the next hub below a yellow
+// quest of the bot's hub
 constexpr float CHAIN_SHARE = 0.25f;
 
 // questing-3 QT.13: what a quest's money adds at most, as a share of the quest's base (its XP at the bot's level,
@@ -240,6 +241,34 @@ inline std::uint32_t UpgradeOf(std::span<std::pair<std::uint32_t, std::uint32_t>
     return it != upgrades.end() && it->first == quest ? it->second : 0;
 }
 
+// questing-4 QU12: how many links of a chain FillUpgrades reads past the quest for a reward upgrade
+constexpr std::uint32_t CHAIN_DEPTH = 4;
+
+// The best upgrade a quest's chain pays further on: the copper (copperOf(quest): GearWorth::Worth of its best reward
+// item, 0: none) of the quests the chain opens, each times its own colour's share, down to CHAIN_DEPTH links. The walk
+// ends at a quest the bot may not work (Follows), a missing one or one already walked; a quest without XP counts
+// nothing, as its own item counts nothing
+template <typename CopperOf>
+std::uint32_t ChainUpgrade(QuestIndex const& index, QuestRecord const& opener, std::uint8_t level, std::uint8_t race,
+                           std::uint8_t cls, CopperOf const& copperOf)
+{
+    std::array<std::uint32_t, CHAIN_DEPTH + 1> walked{opener.id};
+    QuestRecord const* quest = &opener;
+    float best = 0.0f;
+    for (std::uint32_t link = 1; link <= CHAIN_DEPTH; ++link)
+    {
+        quest = FollowUpOf(index, *quest);
+        if (!quest || !Follows(*quest, race, cls) ||
+            std::find(walked.begin(), walked.begin() + link, quest->id) != walked.begin() + link)
+            break;
+        walked[link] = quest->id;
+        float const share = quest->xpBase ? ColourShare(ColourOf(*quest, level)) : 0.0f;
+        if (share > 0.0f)
+            best = std::max(best, share * static_cast<float>(copperOf(*quest)));
+    }
+    return static_cast<std::uint32_t>(best);
+}
+
 // A quest's worth to the bot, the one formula of the route's needs (QuestFields::QuestWorth): its XP and money as
 // RewardShare counts them, the class quest's bonus (bonusOf(id): its XP) by its colour, weighted; plus CHAIN_SHARE of
 // its follow-up's when the bot (race, cls) may work it (Follows). No index: no follow-up. questing-3 QT.9: the copper
@@ -250,13 +279,15 @@ inline std::uint32_t UpgradeOf(std::span<std::pair<std::uint32_t, std::uint32_t>
 // a higher quest's item is better and lasts longer, so it is the one term that may lift an orange quest above a green
 // one (the user, QS.6). Questing-4 QU.4: the item adds at most ITEM_CEILING_QUESTS yellow quests of the bot's level,
 // whatever the quest's own size or colour. The base is the game's XP only: a quest without XP gains nothing from its
-// money or item. The worth is the sum of its parts (WorthParts): the one formula, which the route's print lists by term
+// money or item. questing-4 QU12: followUp also holds CHAIN_SHARE of the best upgrade further down the chain
+// (chainCopper, ChainUpgrade's copper, already by its quest's colour), under the item's ceiling. The worth is the sum
+// of its parts (WorthParts): the one formula, which the route's print lists by term
 struct WorthParts
 {
     float xp{0.0f};           // its XP and the class quest's bonus as a yellow quest, weighted
     float money{0.0f};        // its money as a yellow quest, weighted and bounded
     float colourShare{0.0f};  // ColourShare: the share of xp and money its colour gives
-    float followUp{0.0f};     // CHAIN_SHARE of the follow-up's own worth
+    float followUp{0.0f};     // CHAIN_SHARE of the follow-up's own worth and of the chain's best upgrade
     float item{0.0f};         // the reward item's upgrade, at most ITEM_CEILING_QUESTS yellow quests
 
     float Sum() const { return colourShare * (xp + money) + followUp + item; }
@@ -269,7 +300,7 @@ template <typename BonusOf>
 WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8_t level, std::uint8_t race,
                    std::uint8_t cls, float xpWeight, float copperWeight, std::uint32_t upgradeCopper,
                    BonusOf const& bonusOf, float moneyCap = MONEY_CAP_SHARE, float itemCeiling = ITEM_CEILING_QUESTS,
-                   bool colourAlone = false)
+                   bool colourAlone = false, std::uint32_t chainCopper = 0)
 {
     // its base (the game's XP), class bonus and money at the bot's level, as a yellow quest; ColourShare takes the
     // colour's share. The money is bounded by the quest's own base
@@ -293,11 +324,11 @@ WorthParts PartsOf(QuestIndex const* index, QuestRecord const& quest, std::uint8
     QuestRecord const* next = index ? FollowUpOf(*index, quest) : nullptr;
     if (next && Follows(*next, race, cls))
         parts.followUp = CHAIN_SHARE * (ColourShare(ColourOf(*next, level)) * (xpOf(*next) + moneyOf(*next)));
+    float const ceiling = itemCeiling * LevelXp(level) * xpWeight;
+    if (chainCopper)
+        parts.followUp += CHAIN_SHARE * std::min(static_cast<float>(chainCopper) * copperWeight, ceiling);
     if (upgradeCopper && baseOf(quest) > 0.0f)
-    {
-        float const item = static_cast<float>(upgradeCopper) * parts.colourShare * copperWeight;
-        parts.item = std::min(item, itemCeiling * LevelXp(level) * xpWeight);
-    }
+        parts.item = std::min(static_cast<float>(upgradeCopper) * parts.colourShare * copperWeight, ceiling);
     return parts;
 }
 
