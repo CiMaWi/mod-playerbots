@@ -74,13 +74,27 @@ enum class HealthTier : uint8_t
     AlmostFull
 };
 
-// None: a Recover row of another power, which carries Instead
+// None: a Recover row of another resource (it names it) or one that carries Instead
 enum class ManaTier : uint8_t
 {
     None,
     Low,
     Medium,
     High
+};
+
+// What a Recover row gets back (CF.78; INTERFACE §3.1): CombatTally::Resource's values, checked where the core is
+// included; None: a mana row (its tier) or one with Instead
+enum class Resource : uint8_t
+{
+    Mana = 0,
+    Rage = 1,
+    Energy = 3,
+    Runes = 5,
+    RunicPower = 6,
+    Reagent = 8,
+    Ammo = 9,
+    None = 255
 };
 
 enum class HealScope : uint8_t
@@ -254,6 +268,7 @@ struct Row
     uint32_t stacks = 1;
     HealthTier health = HealthTier::Critical;
     ManaTier mana = ManaTier::None;
+    Resource resource = Resource::None;  // a Recover row of a resource other than mana
     HealScope scope = HealScope::One;
     DispelOn dispelOn = DispelOn::Self;
     DispelType dispelType = DispelType::Magic;
@@ -399,6 +414,14 @@ constexpr Row Recover(std::string_view action, ManaTier tier = ManaTier::None)
     return row;
 }
 
+// A Recover row of another resource: due within 2 s of a cast gate refusal for it (CF.78)
+constexpr Row Recover(std::string_view action, Resource resource)
+{
+    Row row = MakeRow(Kind::Recover, action);
+    row.resource = resource;
+    return row;
+}
+
 constexpr Row Aoe(std::string_view action, Centre centre, uint32_t count)
 {
     Row row = MakeRow(Kind::Aoe, action);
@@ -534,6 +557,51 @@ constexpr std::array<std::string_view, KIND_COUNT> KIND_WORDS = {
 
 constexpr std::string_view KindWord(Kind kind) { return KIND_WORDS[static_cast<size_t>(kind)]; }
 
+constexpr std::string_view ResourceWord(Resource resource)
+{
+    switch (resource)
+    {
+        case Resource::Mana:
+            return "mana";
+        case Resource::Rage:
+            return "rage";
+        case Resource::Energy:
+            return "energy";
+        case Resource::Runes:
+            return "runes";
+        case Resource::RunicPower:
+            return "runic power";
+        case Resource::Reagent:
+            return "reagent";
+        case Resource::Ammo:
+            return "ammo";
+        default:
+            return "";
+    }
+}
+
+// The Builder's rule (CF.78, INTERFACE §3.1; I-C2): what a builder's spell builds, read from its spell data once per
+// spell id: combo points on its target, and a gain of the bot's power in the core's units (rage and runic power in
+// tenths, as GetPower gives them)
+struct BuilderGains
+{
+    uint32_t combo = 0;
+    uint32_t power = 0;
+};
+
+constexpr uint32_t COMBO_FULL = 5;
+
+// Held while every resource the spell builds is full: the combo points at 5, the power gain past the maximum. A
+// builder of nothing the rule reads is never held
+constexpr bool BuilderHeld(BuilderGains const& gains, uint32_t combo, uint32_t power, uint32_t maxPower)
+{
+    if (!gains.combo && !gains.power)
+        return false;
+    if (gains.combo && combo < COMBO_FULL)
+        return false;
+    return !gains.power || power + gains.power > maxPower;
+}
+
 // A reserved kind or subject has no rule yet: its row carries Instead
 constexpr bool IsReserved(Row const& row)
 {
@@ -583,7 +651,8 @@ constexpr Fault CheckRow(Row const& row)
         return Fault::ProcWithoutEffect;
     if (row.kind == Kind::Aoe && (row.count < AOE_MIN || row.count > AOE_MAX))
         return Fault::AoeCount;
-    if (row.kind == Kind::Recover && row.mana == ManaTier::None && row.instead.empty())
+    if (row.kind == Kind::Recover && row.instead.empty() &&
+        (row.mana == ManaTier::None) == (row.resource == Resource::None || row.resource == Resource::Mana))
         return Fault::MissingInput;
     return Fault::None;
 }

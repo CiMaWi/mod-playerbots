@@ -11,18 +11,54 @@
 // merge and end-of-tick rules of fresh pushes; two rows on one interval trigger; the static checks; executed
 // relevances back to rows; the startup row checks on fake resolvers; CFK2's additions (INTERFACE §15.11): the Form
 // band and wait with the queue's count of actions pushed again, the Opener rule, a row whose action is no spell, and
-// the role nodes another role or an option adds.
-// Build (Git Bash, module root):
-//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table tests/spec-table-selftest.cpp
+// the role nodes another role or an option adds; CF9f's Builder and Recover rules (I-C2, I-C3) and, over the 33 real
+// class tables (compiled with tests/stubs/table's Strategy.h), every Builder of a resource has a Spender of it.
+// Build (Git Bash, module root; the class table folders too, as tests/selftests.json lists them):
+//   clang-cl /std:c++20 /EHsc /W4 /WX /I src/Bot/Engine/Table /I tests/stubs/table /I src/Ai/Class/<Class>/Table ...
+//   tests/spec-table-selftest.cpp
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "ArmsTable.h"
+#include "BeastMasteryTable.h"
+#include "DeathKnightBloodTable.h"
+#include "DeathKnightFrostTable.h"
+#include "DeathKnightUnholyTable.h"
+#include "DiscTable.h"
+#include "DruidBalanceTable.h"
+#include "DruidBearTable.h"
+#include "DruidCatTable.h"
+#include "DruidRestoTable.h"
+#include "ElementalTable.h"
+#include "EnhancementTable.h"
+#include "FuryTable.h"
+#include "HolyDpsTable.h"
+#include "HolyHealTable.h"
+#include "HolyTable.h"
+#include "MageArcaneTable.h"
+#include "MageFireTable.h"
+#include "MageFrostTable.h"
+#include "MageFrostfireTable.h"
+#include "MarksmanshipTable.h"
+#include "OffhealTable.h"
+#include "PaladinProtectionTable.h"
+#include "ProtectionTable.h"
+#include "RestoTable.h"
+#include "RetributionTable.h"
+#include "RogueAssassinationTable.h"
+#include "RogueCombatTable.h"
+#include "ShadowTable.h"
 #include "SpecTable.h"
+#include "SurvivalTable.h"
+#include "WarlockAfflictionTable.h"
+#include "WarlockDemonologyTable.h"
+#include "WarlockDestructionTable.h"
 
 namespace
 {
@@ -497,6 +533,15 @@ inline constexpr auto InterruptThenTaunt =
 inline constexpr auto TauntAfterMove =
     spec::Rows(spec::MoveTool("charge", spec::Purpose::Close), spec::Taunt("taunt"), spec::Filler("melee"));
 inline constexpr auto RageRecover = spec::Rows(spec::Recover("bloodrage"), spec::Filler("melee"));
+inline constexpr auto RageNamed = spec::Rows(spec::Recover("bloodrage", spec::Resource::Rage), spec::Filler("melee"));
+inline constexpr auto ManaNamed = spec::Rows(spec::Recover("evocation", spec::Resource::Mana), spec::Filler("melee"));
+constexpr spec::Row TierAndResourceRow()
+{
+    spec::Row row = spec::Recover("evocation", spec::ManaTier::Low);
+    row.resource = spec::Resource::Rage;
+    return row;
+}
+inline constexpr auto TierAndResource = spec::Rows(TierAndResourceRow(), spec::Filler("melee"));
 inline constexpr auto EmptyAura = spec::Rows(spec::Spender("x").When(spec::Has("")), spec::Filler("melee"));
 
 template <size_t N>
@@ -537,6 +582,9 @@ static_assert(spec::Check(AoeFive) == spec::Fault::AoeCount);
 static_assert(spec::Check(TooManyWhen) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(TooManyNeeds) == spec::Fault::TooManyTerms);
 static_assert(spec::Check(RageRecover) == spec::Fault::MissingInput);
+static_assert(spec::Check(RageNamed) == spec::Fault::None);
+static_assert(spec::Check(ManaNamed) == spec::Fault::MissingInput);
+static_assert(spec::Check(TierAndResource) == spec::Fault::MissingInput);
 static_assert(spec::Check(EmptyAura) == spec::Fault::EmptyName);
 static_assert(spec::Check(FullFillerBand<20>()) == spec::Fault::None);
 static_assert(spec::Check(FullFillerBand<21>()) == spec::Fault::OverCapacity);
@@ -545,6 +593,9 @@ void TestStaticChecks()
 {
     // The static_asserts above are the proof; this records that they compiled
     Check(true, "the static checks refuse band order, final filler, capacity, reserved, proc, aoe and term faults");
+    Check(true,
+          "a Recover row names a mana tier or another resource, never both or neither, or carries Instead "
+          "(CF9f)");
     Check(true,
           "Form rows head the Move band: a Form row after a Move tool or an Opener, or in the Rotation band, is a "
           "band-order fault; an Opener row and a non-spell Filler with Instead pass; an extra role without a "
@@ -849,6 +900,128 @@ void TestRowChecks()
           "a target renewal whose action keeps no life time is listed; one that keeps it, an Instead row and a self "
           "renewal are not");
 }
+
+// CF9f, I-C2 (INTERFACE §3.1): a Builder is held only while every resource its spell builds is full
+void TestBuilderRule()
+{
+    spec::BuilderGains const comboOnly{1, 0};
+    Check(spec::BuilderHeld(comboOnly, 5, 0, 100) && !spec::BuilderHeld(comboOnly, 4, 100, 100),
+          "a combo builder is held at 5 combo points and not at 4, whatever its power");
+    spec::BuilderGains const powerOnly{0, 100};
+    Check(spec::BuilderHeld(powerOnly, 0, 901, 1000) && !spec::BuilderHeld(powerOnly, 0, 900, 1000) &&
+              !spec::BuilderHeld(powerOnly, 5, 0, 1000),
+          "a power builder is held when its gain passes the maximum, not when it reaches it exactly");
+    spec::BuilderGains const both{1, 100};
+    Check(spec::BuilderHeld(both, 5, 950, 1000) && !spec::BuilderHeld(both, 4, 950, 1000) &&
+              !spec::BuilderHeld(both, 5, 500, 1000),
+          "a builder of two resources is held only when both are full");
+    Check(!spec::BuilderHeld(spec::BuilderGains{}, 5, 1000, 1000), "a builder of nothing the rule reads is never held");
+}
+
+// What each Builder of the real tables builds and each Spender spends, of the resources the Builder rule reads
+// (declared here: the spell data is the server's); a Builder missing from the list fails the harness
+enum class Built
+{
+    Nothing,
+    Combo,
+    RunicPower
+};
+
+std::map<std::string, Built> const BUILDS = {{"blood strike", Built::RunicPower},
+                                             {"death strike", Built::RunicPower},
+                                             {"heart strike", Built::RunicPower},
+                                             {"horn of winter", Built::RunicPower},
+                                             {"icy touch", Built::RunicPower},
+                                             {"obliterate", Built::RunicPower},
+                                             {"plague strike", Built::RunicPower},
+                                             {"scourge strike", Built::RunicPower},
+                                             {"backstab", Built::Combo},
+                                             {"claw", Built::Combo},
+                                             {"mangle (cat)", Built::Combo},
+                                             {"mutilate", Built::Combo},
+                                             {"shred", Built::Combo},
+                                             {"sinister strike", Built::Combo},
+                                             {"searing pain", Built::Nothing}};
+
+std::map<std::string, Built> const SPENDS = {{"corpse explosion", Built::RunicPower},
+                                             {"death coil", Built::RunicPower},
+                                             {"frost strike", Built::RunicPower},
+                                             {"rune strike", Built::RunicPower},
+                                             {"envenom", Built::Combo},
+                                             {"eviscerate", Built::Combo},
+                                             {"ferocious bite", Built::Combo},
+                                             {"maim", Built::Combo},
+                                             {"rip", Built::Combo},
+                                             {"rupture", Built::Combo}};
+
+std::vector<spec::TableView> RealTables()
+{
+    return {deathknight::BloodTable.View(),  deathknight::FrostTable.View(),   deathknight::UnholyTable.View(),
+            druid::BalanceTable.View(),      druid::BearTable.View(),          druid::CatTable.View(),
+            druid::RestoTable.View(),        hunter::BeastMasteryTable.View(), hunter::MarksmanshipTable.View(),
+            hunter::SurvivalTable.View(),    mage::ArcaneTable.View(),         mage::FireTable.View(),
+            mage::FrostTable.View(),         mage::FrostfireTable.View(),      paladin::HolyTable.View(),
+            paladin::OffhealTable.View(),    paladin::ProtectionTable.View(),  paladin::RetributionTable.View(),
+            priest::DiscTable.View(),        priest::HolyDpsTable.View(),      priest::HolyHealTable.View(),
+            priest::ShadowTable.View(),      rogue::AssassinationTable.View(), rogue::CombatTable.View(),
+            shaman::ElementalTable.View(),   shaman::EnhancementTable.View(),  shaman::RestoTable.View(),
+            warlock::AfflictionTable.View(), warlock::DemonologyTable.View(),  warlock::DestructionTable.View(),
+            warrior::ArmsTable.View(),       warrior::FuryTable.View(),        warrior::ProtectionTable.View()};
+}
+
+// CF9f's harness over the 33 class tables: every Builder is known, every table with a Builder of a resource has a
+// Spender of it; I-C3's input: every Recover row has a mana tier or names its resource, but the class-combat Instead
+// rows (soul shards, the last Life Tap)
+void TestRealTables()
+{
+    std::vector<spec::TableView> const tables = RealTables();
+    std::vector<std::string> unknown;
+    std::vector<std::string> unspent;
+    std::vector<std::string> recover;
+    std::set<std::string> const classCombat = {"create soul shard", "destroy soul shard", "life tap"};
+    size_t builders = 0;
+    for (spec::TableView const& table : tables)
+    {
+        std::set<Built> built;
+        std::set<Built> spent;
+        for (size_t i = 0; i < table.count; ++i)
+        {
+            spec::Row const& row = table.rows[i];
+            std::string const action(row.action);
+            if (row.kind == spec::Kind::Builder)
+            {
+                ++builders;
+                auto const found = BUILDS.find(action);
+                if (found == BUILDS.end())
+                    unknown.push_back(std::string(table.name) + ":" + action);
+                else if (found->second != Built::Nothing)
+                    built.insert(found->second);
+            }
+            else if (row.kind == spec::Kind::Spender)
+            {
+                auto const found = SPENDS.find(action);
+                if (found != SPENDS.end())
+                    spent.insert(found->second);
+            }
+            else if (row.kind == spec::Kind::Recover)
+            {
+                bool const named = row.mana != spec::ManaTier::None || row.resource != spec::Resource::None;
+                if (named == !row.instead.empty() || (!named && !classCombat.count(action)))
+                    recover.push_back(std::string(table.name) + ":" + action);
+            }
+        }
+        for (Built const resource : built)
+            if (!spent.count(resource))
+                unspent.push_back(std::string(table.name));
+    }
+    Check(tables.size() == 33 && builders > 0, "the harness reads the 33 class tables and their Builder rows");
+    Check(unknown.empty(), "every Builder row of the class tables is a known builder" +
+                               (unknown.empty() ? std::string() : " (unknown: " + unknown.front() + ")"));
+    Check(unspent.empty(), "every table with a Builder of a resource has a Spender of it" +
+                               (unspent.empty() ? std::string() : " (not: " + unspent.front() + ")"));
+    Check(recover.empty(), "every Recover row has a mana tier or a resource, but the class-combat Instead rows" +
+                               (recover.empty() ? std::string() : " (not: " + recover.front() + ")"));
+}
 }  // namespace
 
 int main()
@@ -868,6 +1041,8 @@ int main()
     TestOpener();
     TestNonSpellRow();
     TestRoleNodes();
+    TestBuilderRule();
+    TestRealTables();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

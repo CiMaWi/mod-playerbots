@@ -1123,7 +1123,18 @@
         {
             "file": "spec-table-selftest.cpp",
             "includes": [
-                "src/Bot/Engine/Table"
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
             ],
             "success": "\\d+ passed, 0 failed"
         },

@@ -225,6 +225,8 @@ std::string Describe(PlayerbotAI* botAI)
         if (!row.option.empty())
             text += Acore::StringFormat(" option {}", row.option);
         text += Acore::StringFormat(" {}", spec::StandingWord(strategy->StandingAt(i, now)));
+        if (row.resource != spec::Resource::None)
+            text += Acore::StringFormat(" [refused {}]", spec::ResourceWord(row.resource));
         if (!row.instead.empty())
             text += Acore::StringFormat(" [instead {}]", row.instead);
     }

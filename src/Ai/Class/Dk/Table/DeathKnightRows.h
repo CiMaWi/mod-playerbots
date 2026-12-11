@@ -36,8 +36,9 @@ inline constexpr auto AoeHeadRows =
     spec::Rows(spec::Aoe("death and decay", spec::Centre::Ground, 3),
                spec::Renewal("pestilence", Subject::TargetMine).Instead("pestilence glyph"));
 
-// Empower Rune Weapon while all six runes are cooling
-inline constexpr auto EmpowerRow = spec::Rows(spec::Recover("empower rune weapon").Instead("no rune"));
+// Empower Rune Weapon on a cast refused for runes while all six runes are cooling
+inline constexpr auto EmpowerRow =
+    spec::Rows(spec::Recover("empower rune weapon", spec::Resource::Runes).When(spec::Trigger("no rune")));
 
 // Pestilence and Blood Boil on a pack, each at its own old number
 inline constexpr auto PestilenceAoeRow = spec::Rows(spec::Aoe("pestilence", spec::Centre::Target, 3));

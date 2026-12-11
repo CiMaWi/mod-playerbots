@@ -9,21 +9,33 @@
 #include "AiObjectContext.h"
 #include "CombatTally.h"
 #include "CureTriggers.h"
+#include "DBCStores.h"
 #include "GenericSpellActions.h"
 #include "GenericTriggers.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "SharedDefines.h"
 #include "SpecTableStrategy.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Value.h"
+#include "World.h"
 
 // SpecTable.h is pure; its dispel types are the core's
 static_assert(static_cast<uint32>(spec::DispelType::Magic) == DISPEL_MAGIC);
 static_assert(static_cast<uint32>(spec::DispelType::Curse) == DISPEL_CURSE);
 static_assert(static_cast<uint32>(spec::DispelType::Disease) == DISPEL_DISEASE);
 static_assert(static_cast<uint32>(spec::DispelType::Poison) == DISPEL_POISON);
+// and its resources the fight tally's
+static_assert(static_cast<uint8>(spec::Resource::Mana) == static_cast<uint8>(CombatTally::Resource::Mana));
+static_assert(static_cast<uint8>(spec::Resource::Rage) == static_cast<uint8>(CombatTally::Resource::Rage));
+static_assert(static_cast<uint8>(spec::Resource::Energy) == static_cast<uint8>(CombatTally::Resource::Energy));
+static_assert(static_cast<uint8>(spec::Resource::Runes) == static_cast<uint8>(CombatTally::Resource::Runes));
+static_assert(static_cast<uint8>(spec::Resource::RunicPower) == static_cast<uint8>(CombatTally::Resource::RunicPower));
+static_assert(static_cast<uint8>(spec::Resource::Reagent) == static_cast<uint8>(CombatTally::Resource::Reagent));
+static_assert(static_cast<uint8>(spec::Resource::Ammo) == static_cast<uint8>(CombatTally::Resource::Ammo));
 
 namespace
 {
@@ -51,6 +63,91 @@ char const* HealthWord(spec::HealthTier tier)
             return "almost full health";
     }
 }
+
+// The Builder's rule (CF.78, INTERFACE §3.1): live unless every resource its spell builds is full. The gains are read
+// from the spell data when the bot's id for the spell changes (a new rank), never per tick: an "add combo points"
+// effect, Mangle (Cat)'s point (the core's own case, Spell::EffectWeaponDmg), an energize effect and the runic power a
+// rune cost gives. A spell that builds nothing the rule reads is always live
+class BuilderNotFullTrigger : public Trigger
+{
+public:
+    BuilderNotFullTrigger(PlayerbotAI* botAI, std::string const& spell) : Trigger(botAI, "builder not full")
+    {
+        AiObjectContext* const context = botAI->GetAiObjectContext();
+        spellId = context->GetValue<uint32>("spell id", spell);
+        combo = context->GetValue<uint8>("combo", "current target");
+    }
+
+    bool IsActive() override
+    {
+        uint32 const id = spellId->Get();
+        if (id != readId)
+        {
+            readId = id;
+            ReadGains(id);
+        }
+        Powers const power = bot->getPowerType();
+        spec::BuilderGains const gains{comboGain, power == gainPower ? powerGain : 0};
+        return !spec::BuilderHeld(gains, gains.combo ? combo->Get() : 0, bot->GetPower(power), bot->GetMaxPower(power));
+    }
+
+private:
+    void ReadGains(uint32 id)
+    {
+        comboGain = 0;
+        powerGain = 0;
+        gainPower = MAX_POWERS;
+        SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!info)
+            return;
+
+        for (SpellEffectInfo const& effect : info->Effects)
+            if (effect.Effect == SPELL_EFFECT_ADD_COMBO_POINTS)
+                comboGain += static_cast<uint32>(std::max(effect.CalcValue(bot), 0));
+            else if (effect.Effect == SPELL_EFFECT_ENERGIZE && effect.MiscValue >= 0 &&
+                     effect.MiscValue < static_cast<int32>(MAX_POWERS))
+                AddPower(static_cast<Powers>(effect.MiscValue), effect.CalcValue(bot));
+        if (info->SpellFamilyName == SPELLFAMILY_DRUID && (info->SpellFamilyFlags[1] & 0x400))
+            ++comboGain;
+        if (SpellRuneCostEntry const* const runes = sSpellRuneCostStore.LookupEntry(info->RuneCostID))
+            AddPower(POWER_RUNIC_POWER,
+                     static_cast<int32>(runes->runePowerGain * sWorld->getRate(RATE_POWER_RUNICPOWER_INCOME)));
+    }
+
+    // One power per spell: a gain of a second power is not read
+    void AddPower(Powers power, int32 amount)
+    {
+        if (amount <= 0 || (gainPower != MAX_POWERS && gainPower != power))
+            return;
+        gainPower = power;
+        powerGain += static_cast<uint32>(amount);
+    }
+
+    Value<uint32>* spellId = nullptr;
+    Value<uint8>* combo = nullptr;
+    uint32 readId = 0;
+    uint32 comboGain = 0;
+    uint32 powerGain = 0;
+    Powers gainPower = MAX_POWERS;
+};
+
+// A Recover row of a resource other than mana (CF.78, I-C3): due within 2 s of a cast gate refusal for it
+class GateRefusedTrigger : public Trigger
+{
+public:
+    GateRefusedTrigger(PlayerbotAI* botAI, spec::Resource resource)
+        : Trigger(botAI, "gate refused"), resource(static_cast<CombatTally::Resource>(resource))
+    {
+    }
+
+    bool IsActive() override
+    {
+        return botAI->powerGate.RefusedWithin(resource, getMSTime(), CombatTally::GATE_WINDOW_MS);
+    }
+
+private:
+    CombatTally::Resource resource;
+};
 }  // namespace
 
 namespace KindRule
@@ -128,6 +225,12 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell)
                 owned(new HasAuraTrigger(botAI, spell));
             break;
         case spec::Kind::Recover:
+            // owned directly: a row that casts no spell (equipping ammunition) has this rule too
+            if (row.resource != spec::Resource::None)
+            {
+                rule.owned.reset(new GateRefusedTrigger(botAI, row.resource));
+                break;
+            }
             rule.registered = row.mana == spec::ManaTier::Low      ? "low mana"
                               : row.mana == spec::ManaTier::Medium ? "medium mana"
                                                                    : "high mana";
@@ -135,7 +238,11 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell)
         case spec::Kind::Aoe:
             rule.registered = row.count <= 2 ? "light aoe" : (row.count == 3 ? "medium aoe" : "high aoe");
             break;
-        default:  // Cooldown, Builder, Spender, Filler: no rule; Opener: its gate (spec::GateOf); Control, Pet
+        case spec::Kind::Builder:
+            if (!spell.empty())
+                rule.owned.reset(new BuilderNotFullTrigger(botAI, spell));
+            break;
+        default:  // Cooldown, Spender (CF9's cast gate), Filler: no rule; Opener: its gate (spec::GateOf); Control, Pet
                   // carry Instead
             break;
     }
