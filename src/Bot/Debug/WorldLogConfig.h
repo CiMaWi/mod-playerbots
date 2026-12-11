@@ -25,6 +25,8 @@ struct WorldLogOptions
     uint32_t RecorderActions = 128;
     uint32_t RecorderEvents = 64;
     uint32_t RecorderCooldownSeconds = 600;
+    // A slow update's limit (StallLog.h): over it a stall scope writes a Stall event and a Playerbots.log line
+    uint32_t StallMs = 250;
 };
 
 template <typename Struct>

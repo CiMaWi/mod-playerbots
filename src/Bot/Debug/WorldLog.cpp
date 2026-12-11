@@ -17,6 +17,7 @@
 #include "Log.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "StallLog.h"
 #include "WorldLogSelftest.h"
 #include "WorldLogWriter.h"
 
@@ -59,6 +60,8 @@ void WorldLog::LoadConfig(bool reload)
     s_recorderActions.store(recorder.actions, std::memory_order_relaxed);
     s_recorderEvents.store(recorder.events, std::memory_order_relaxed);
     s_recorderCooldown.store(recorder.cooldownSeconds, std::memory_order_relaxed);
+    // The stall limit is on also while the world log is off: the Playerbots.log line still names the cause
+    StallLog::Configure(options.StallMs);
 
     std::string const& dir = options.Dir;
     if (!reload)
