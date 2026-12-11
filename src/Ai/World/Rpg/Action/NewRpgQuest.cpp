@@ -1087,7 +1087,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 
     // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
     // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
-    // bot hands in from its stand point in front of the giver, not from wherever the walk passes its reach
+    // bot hands in from its stand point by the giver, not from wherever the walk passes its reach
     BotTravel& travel = botAI->GetTravel();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
     if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&
