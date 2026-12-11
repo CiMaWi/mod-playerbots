@@ -53,11 +53,11 @@ enum class State : std::uint8_t
     Ordinary    // not a class quest for this bot: the trainer teaches its spell
 };
 
-// [E] The unlock bonus in XP: this share of the XP the bot needs for its next level, added to the quest's value. The
-// goal model floors a class option at the best other rate plus (reward + bonus) / minutes (AddClassQuests), so the
-// quest wins the next decision at any distance (J2); the bonus's size decides whether a route that takes it beats a
-// lone trip to it. A tuning value read from the nights: time from unlock to done (NOTES watchlist)
-constexpr float UNLOCK_BONUS_LEVEL_SHARE = 0.25f;
+// [E] The unlock bonus in quests (questing-4 QU38, QU.18): a class quest counts this many yellow quests more, inside
+// its colour's count (Take::PartsOf). The class tier ranks a class option above the quest goal (QU37); the bonus's
+// size decides whether a route that takes it beats a lone trip to it. A tuning value read from the nights: time from
+// unlock to done (NOTES watchlist)
+constexpr float CLASS_BONUS_QUESTS = 3.0f;
 constexpr char const* REASON_WORD = "class_quest";  // the goal rows' reason (UpkeepRules REASON_CLASS_QUEST)
 constexpr std::uint32_t GIVE_UP_LIMIT = 2;          // a quest given up this often (any cause) is failed
 constexpr int MAX_CHAIN = 16;  // chain steps walked back from a class quest (the join and the walk)
@@ -192,7 +192,6 @@ struct BotFacts
     std::uint32_t race{0};  // race id
     std::uint32_t level{1};
     bool governed{false};
-    std::uint32_t levelXp{0};  // XP from this level to the next
     std::vector<std::uint32_t> rewarded;
     std::vector<std::uint32_t> givenUp;      // quests given up GIVE_UP_LIMIT times or more (QuestFailRecord), any cause
     std::vector<std::uint32_t> knownSpells;  // the class-quest spells the bot knows (learns and reward spells)
@@ -538,27 +537,18 @@ std::uint32_t QuestTool(ToolNeed const& need, std::vector<std::uint32_t> const& 
     return 0;
 }
 
-// The level XP the bonus is a share of (DECISIONS WU.30): the XP to the next level; at the level cap, where there is
-// none, the last level's (79 to 80), so a doable quest keeps its bonus there
-constexpr std::uint32_t LevelXpBasis(std::uint32_t nextLevelXp, std::uint32_t lastLevelXp)
-{
-    return nextLevelXp ? nextLevelXp : lastLevelXp;
-}
-
-inline float BonusXp(BotFacts const& bot) { return UNLOCK_BONUS_LEVEL_SHARE * static_cast<float>(bot.levelXp); }
-
-// Every quest that gets the bonus for this bot (quest id, bonus XP), sorted by quest; empty for an ungoverned bot and
-// without level XP (LevelXpBasis gives the cap one: no bonus, so no second planning pass in PlanGoals either)
+// Every quest that gets the bonus for this bot (quest id, CLASS_BONUS_QUESTS), sorted by quest; empty for an
+// ungoverned bot
 template <typename TrainerTeaches, typename RouteOf>
 std::vector<std::pair<std::uint32_t, float>> Bonuses(Rows const& rows, BotFacts const& bot,
                                                      TrainerTeaches const& trainerTeaches, RouteOf const& routeOf)
 {
     std::vector<std::pair<std::uint32_t, float>> out;
-    if (!bot.governed || BonusXp(bot) <= 0.0f)
+    if (!bot.governed)
         return out;
     for (SpellCall const& call : Calls(rows, bot, trainerTeaches, routeOf))
         for (Row const* step : call.bonus)
-            out.emplace_back(step->quest(), BonusXp(bot));
+            out.emplace_back(step->quest(), CLASS_BONUS_QUESTS);
     std::sort(out.begin(), out.end());
     auto const same = [](std::pair<std::uint32_t, float> const& a, std::pair<std::uint32_t, float> const& b)
     { return a.first == b.first; };

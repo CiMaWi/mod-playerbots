@@ -70,7 +70,6 @@ constexpr std::array<TravelRow, 17> TravelRows = {{
     {"Errands.NextStopMinutes", &WorldTravelConfig::ErrandNextStopMinutes, 0, 24 * 60},
     {"Traits.AllowEdit", &WorldTravelConfig::TraitsAllowEdit, 0, 0, ConfigKind::Test},
     {"Planner.Threads", &WorldTravelConfig::PlannerThreads, 1, 16},
-    {"Planner.SnapshotMinutes", &WorldTravelConfig::PlannerSnapshotMinutes, 1, 60},
     {"Planner.BlockMinutes", &WorldTravelConfig::PlannerBlockMinutes, 1, 240},
     {"Crowding.RefreshSeconds", &WorldTravelConfig::CrowdingRefreshSeconds, 1, 300},
 }};
