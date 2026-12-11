@@ -9,11 +9,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <tuple>
 #include <utility>
 #include <vector>
+
+#include "FarTaste.h"
 
 // Upkeep 3.11 (WU20a, WU39): the class quests a bot learns a spell from, one state per class quest and bot, the unlock
 // bonus a governed bot (see GoalInterface.h) gets on the next step it can do, and who is given which spell when
@@ -560,6 +564,158 @@ std::vector<std::pair<std::uint32_t, float>> Bonuses(Rows const& rows, BotFacts 
     { return a.first == b.first; };
     out.erase(std::unique(out.begin(), out.end(), same), out.end());
     return out;
+}
+
+// questing-4 QU5 (QU.2, the user, 2026-12-11): a class quest version belongs to its home's races. A race's home is its
+// start zone (FarTaste RACE_START_ZONES) and its capital; dwarves and gnomes share one, as do orcs and trolls.
+// The versions of a class quest are the table's class quests that teach the same spell to the same class (1498, 1665,
+// 1678, 1683, 1819, 9582 and 10350 all teach warriors Defensive Stance). A version is its class quest with its chain
+// walked back, alternative predecessors included: the starts of one chain at several cities (1785's Tome of Divinity)
+// are one version. Its home is where the givers of its chain's first steps stand, the union over them. Of the
+// versions the database allows a race, the race keeps those at its own home and those at no home (a giver elsewhere,
+// or none); a race with neither takes the one with the shortest trip (TripOf). A single version so keeps every race
+// it had. The quest index narrows its records' race masks when it loads (ClassQuestJoin.h NarrowToHomes), so the
+// join, the goal, the bonus, the route's takes and the accept read one mask
+constexpr std::uint32_t PLAYABLE_RACES = SIDE_RACES[0] | SIDE_RACES[1];
+constexpr std::uint32_t NO_RACE = 1u << 31;  // a narrowed mask that keeps no race (0 would mean any)
+
+struct Home
+{
+    std::uint32_t races{0};
+    std::uint32_t capital{0};  // its zone (AreaTable.dbc); the start zone is RACE_START_ZONES' row of the same index
+    std::uint32_t map{0};      // the capital's map and place: where a trip is measured from
+    float x{0.0f};
+    float y{0.0f};
+    std::uint32_t nearMap{
+        0};  // the map one crossing away: Silvermoon's orb to Undercity, the Exodar's boat to Darkshore
+};
+
+inline constexpr std::array<Home, 8> HOMES{{
+    {0x001, 1519, 0, -8830.0f, 625.0f, 0},       // human: Stormwind
+    {0x044, 1537, 0, -4920.0f, -950.0f, 0},      // dwarf, gnome: Ironforge
+    {0x008, 1657, 1, 9950.0f, 2280.0f, 1},       // night elf: Darnassus
+    {0x400, 3557, 530, -3965.0f, -11650.0f, 1},  // draenei: the Exodar
+    {0x082, 1637, 1, 1630.0f, -4400.0f, 1},      // orc, troll: Orgrimmar
+    {0x020, 1638, 1, -1280.0f, 120.0f, 1},       // tauren: Thunder Bluff
+    {0x010, 1497, 0, 1630.0f, 240.0f, 0},        // undead: Undercity
+    {0x200, 3487, 530, 9500.0f, -7300.0f, 0},    // blood elf: Silvermoon
+}};
+
+constexpr bool HomesMatchStartZones()
+{
+    for (std::size_t i = 0; i < HOMES.size(); ++i)
+        if (HOMES[i].races != FarTaste::RACE_START_ZONES[i].races)
+            return false;
+    return true;
+}
+static_assert(HomesMatchStartZones(), "HOMES lists the races of RACE_START_ZONES in its order");
+
+// The races whose home holds the zone; 0: no race's
+inline std::uint32_t HomeRacesAt(std::uint32_t zone)
+{
+    std::uint32_t races = 0;
+    for (std::size_t i = 0; zone && i < HOMES.size(); ++i)
+        if (zone == HOMES[i].capital || zone == FarTaste::RACE_START_ZONES[i].zone)
+            races |= HOMES[i].races;
+    return races;
+}
+
+// A giver of a version's first step (the quest index's place)
+struct Start
+{
+    std::uint32_t map{0};
+    float x{0.0f};
+    float y{0.0f};
+    std::uint32_t zone{0};  // 0: unresolved, no home
+};
+
+struct Version
+{
+    std::uint32_t quest{0};     // the class quest
+    std::uint32_t raceMask{0};  // the database's; 0: any
+    std::vector<Start> starts;
+};
+
+// A home's trip to a version, by its nearest start giver: no crossing on the home's own map, one on its near map, two
+// elsewhere; then straight yards from the capital on its own map. A rough measure, enough to pick among versions that
+// all lie away from the race's home (the blood elf warlock's two Succubus quests: Undercity, one orb away)
+struct Trip
+{
+    int crossings{3};
+    float yards{0.0f};
+
+    bool operator<(Trip const& other) const
+    {
+        return std::tie(crossings, yards) < std::tie(other.crossings, other.yards);
+    }
+};
+
+inline Trip TripOf(Home const& home, Version const& version)
+{
+    Trip best;
+    for (Start const& start : version.starts)
+    {
+        Trip trip;
+        trip.crossings = start.map == home.map ? 0 : (start.map == home.nearMap ? 1 : 2);
+        trip.yards = trip.crossings ? 0.0f : std::hypot(start.x - home.x, start.y - home.y);
+        if (trip < best)
+            best = trip;
+    }
+    return best;
+}
+
+// A race mask's playable races (0: all)
+inline std::uint32_t RacesOf(std::uint32_t mask) { return (mask ? mask : PLAYABLE_RACES) & PLAYABLE_RACES; }
+
+// For each version, the races that keep it (playable races, never 0 meaning any)
+inline std::vector<std::uint32_t> HomeRaces(std::vector<Version> const& versions)
+{
+    std::vector<std::uint32_t> homes(versions.size(), 0);
+    for (std::size_t i = 0; i < versions.size(); ++i)
+        for (Start const& start : versions[i].starts)
+            homes[i] |= HomeRacesAt(start.zone);
+    std::vector<std::uint32_t> kept(versions.size(), 0);
+    for (Home const& home : HOMES)
+        for (std::uint32_t race = 1; race <= 32; ++race)
+        {
+            std::uint32_t const bit = 1u << (race - 1);
+            if (!(home.races & bit))
+                continue;
+            bool owned = false;
+            std::size_t nearest = versions.size();
+            Trip nearestTrip;
+            for (std::size_t i = 0; i < versions.size(); ++i)
+            {
+                if (!(RacesOf(versions[i].raceMask) & bit))
+                    continue;
+                if (!homes[i] || (homes[i] & bit))
+                {
+                    kept[i] |= bit;
+                    owned = true;
+                    continue;
+                }
+                Trip const trip = TripOf(home, versions[i]);
+                if (nearest == versions.size() || trip < nearestTrip)
+                {
+                    nearest = i;
+                    nearestTrip = trip;
+                }
+            }
+            if (!owned && nearest < versions.size())
+                kept[nearest] |= bit;
+        }
+    return kept;
+}
+
+// A record's race mask narrowed to the races its versions keep (the union over the versions whose chain holds it):
+// unchanged when it loses none, NO_RACE when it keeps none
+inline std::uint32_t NarrowedMask(std::uint32_t mask, std::uint32_t allowed)
+{
+    std::uint32_t const removed = RacesOf(mask) & ~allowed;
+    if (!removed)
+        return mask;
+    std::uint32_t const left = RacesOf(mask) & ~removed;
+    return left ? left : NO_RACE;
 }
 
 }  // namespace Planner::ClassQuests

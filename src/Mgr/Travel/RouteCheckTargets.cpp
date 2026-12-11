@@ -104,16 +104,15 @@ bool IsObjectKind(std::string const& kind)
     return kind == "mailbox" || kind == "questobject" || StartsWith(kind, "station_");
 }
 
-// The stand rule's target for a row: the spawn's facing, the core's reach for its kind and size (a creature's smallest
-// model, an object's type and scaled model box) from the server's stores; a station keeps the row's reach (a spell
-// focus is measured centre to centre, the list already less a margin), a control or an unknown spawn too, faceless
+// The stand rule's target for a row: the core's reach for its kind and size (a creature's smallest model, an object's
+// type and scaled model box) from the server's stores; a station keeps the row's reach (a spell focus is measured
+// centre to centre, the list already less a margin), a control or an unknown spawn too
 StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
 {
     StandRules::Target target;
     target.x = row.x;
     target.y = row.y;
     target.z = row.z;
-    target.faced = false;
     target.maxYards = row.reach;
     phaseMask = PHASEMASK_NORMAL;
     std::uint32_t spawnId = 0;
@@ -136,8 +135,6 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
         GameObjectTemplate const* info = data ? sObjectMgr->GetGameObjectTemplate(data->id) : nullptr;
         if (data && info && data->mapid == row.mapId)
         {
-            target.facing = data->orientation;
-            target.faced = true;
             phaseMask = data->phaseMask;
             if (!StartsWith(row.kind, "station_"))
             {
@@ -162,8 +159,6 @@ StandRules::Target StandTarget(Target const& row, std::uint32_t& phaseMask)
         CreatureTemplate const* info = data ? sObjectMgr->GetCreatureTemplate(data->id) : nullptr;
         if (data && info && data->mapid == row.mapId)
         {
-            target.facing = data->orientation;
-            target.faced = true;
             phaseMask = data->phaseMask;
             float size = DEFAULT_WORLD_OBJECT_SIZE;
             bool sized = false;
@@ -245,7 +240,6 @@ void CheckTarget(std::size_t index)
             // every end, found or the nearest, as an approach's AfterRegion reads it: the search's end is on the floor
             // it chose (no ground lookup offline)
             row.fragment = !StandRules::Usable(stand, end, end[2]);
-            row.side = StandRules::Word(StandRules::SideOf(stand, end[0], end[1]));
         }
         else if (facts.tileKnown)
         {
@@ -289,7 +283,7 @@ void Finish()
         out << "# route check targets (pathing plan PA8), " << stamp << ", targets from " << job.source
             << "; what a bot's typed approach finds at each target (map x y z reach), filter bots (ground or water, no "
                "magma, slime or steep ground): result stand (the region search's end from the nearest graph node, "
-               "pathing PA.40, StandRules.h: sx sy sz, stand_yd 3D, side; fragment 1: no point of the region is "
+               "pathing PA.40, StandRules.h: sx sy sz, stand_yd 3D; fragment 1: no point of the region is "
                "reachable and its nearest reachable point serves not: off the target's floor or out of the core's "
                "reach), steep_only (only "
                "steep ground within max_yd), other_floor (a polygon within max_yd horizontally on another level), "

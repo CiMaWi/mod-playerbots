@@ -28,9 +28,6 @@
 #include "GossipDef.h"
 #include "GridTerrainData.h"
 #include "Group.h"
-#include "HandInRoomRules.h"
-#include "InventorySlots.h"
-#include "ItemUsageValue.h"
 #include "KillValues.h"
 #include "Log.h"
 #include "LootObjectStack.h"
@@ -55,7 +52,6 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "PursuitRules.h"
-#include "PvpGearMgr.h"
 #include "QuestDef.h"
 #include "QuestExecRules.h"
 #include "QuestFailRecord.h"
@@ -69,7 +65,6 @@
 #include "QuestingConfig.h"
 #include "Random.h"
 #include "RpgMemos.h"
-#include "StatsWeightCalculator.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "Timer.h"
@@ -535,8 +530,11 @@ QuestDropReason DropReasonOf(Planner::QuestLog::Drop drop)
     }
 }
 
+// Questing-4 QU25: the QuestAbandon word of a beaten giver's restart (RestartQuest), which is no drop of the quest
+constexpr char const* QUEST_RESTART_WORD = "restart";
+
 // The log's drop of a quest slot through the abandon packet, as a player would; its QuestAbandon row names the reason
-void DropQuestSlot(Player* bot, uint16 slot, QuestDropReason reason)
+void DropQuestSlot(Player* bot, uint16 slot, char const* reason)
 {
     // The packet names its slot in 8 bits: a quest in a later slot of a log without a limit changes places first
     if (slot > std::numeric_limits<uint8>::max())
@@ -548,18 +546,20 @@ void DropQuestSlot(Player* bot, uint16 slot, QuestDropReason reason)
     packet << static_cast<uint8>(slot);
     WorldPackets::Quest::QuestLogRemoveQuest removeQuest(std::move(packet));
     removeQuest.Read();
-    WorldLog::QuestDropWord const word(QuestDropReasonName(reason), bot, bot->GetQuestSlotQuestId(slot));
+    WorldLog::QuestDropWord const word(reason, bot, bot->GetQuestSlotQuestId(slot));
     bot->GetSession()->HandleQuestLogRemoveQuest(removeQuest);
 }
 
 // A bot the log's rule covers (NewRpgHelpers::KeepsLogRule) abandons only what QuestLogRules' Abandon says: a quest
 // that is not complete and grey by the game's line, whose holiday has ended or that the game marks failed; never for
-// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). Runs at
-// every tick of the giver search: one pass over the log, no record and no database
+// a give-up, for what the executor cannot do, for a failed hand-in or for room (questing WQ34, WQ.46 item 4). A failed
+// quest's drop notes a give-up (QuestLogRules' GiveUpWord). Runs at every tick of the giver search: one pass over the
+// log, no database
 bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
 {
     int32 const grayLevel = Acore::XP::GetGrayLevel(bot->GetLevel());
     bool dropped = false;
+    bool gaveUp = false;  // a drop the log rule counts as a give-up (failed)
     for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
     {
         uint32 const questId = bot->GetQuestSlotQuestId(i);
@@ -572,10 +572,18 @@ bool OrganizeLogByRule(PlayerbotAI* botAI, Player* bot)
         QuestDropReason const reason = DropReasonOf(drop);
         LOG_DEBUG("playerbots", "[New RPG] {} drops quest {}: {}", bot->GetName(), questId,
                   Planner::QuestLog::Word(drop));
-        DropQuestSlot(bot, i, reason);
+        DropQuestSlot(bot, i, QuestDropReasonName(reason));
         botAI->RecordQuestDropped(questId, reason);
+        if (char const* cause = Planner::QuestLog::GiveUpWord(drop))
+        {
+            QuestFailRecord::Note(bot, questId, cause, 0);
+            gaveUp = true;
+        }
         dropped = true;
     }
+    // As QuestGiveUp::Noted: given up twice, a doable class quest or a step of its chain is failed and completed now
+    if (gaveUp)
+        Planner::ClassQuestCompletion::Request(bot, Planner::ClassQuests::When::Check);
     return dropped;
 }
 }  // namespace
@@ -697,6 +705,32 @@ bool NewRpgBaseAction::IsWithinInteractionDist(Object* questGiver)
     return false;
 }
 
+bool NewRpgBaseAction::RestartQuest(Quest const* quest, ObjectGuid giver)
+{
+    uint32 const questId = quest->GetQuestId();
+    uint16 const slot = bot->FindQuestSlot(questId);
+    if (slot >= bot->GetQuestLogSize())
+        return false;
+    // The take's own checks (the giver offers it, the bot may talk to it, Player::CanTakeQuest but its status check,
+    // which the held quest fails), asked before the drop, so a take the game would refuse never empties the slot: the
+    // next quest of the chain already done refuses it too (SatisfyQuestNextChain; QU25's first live run). No give-up:
+    // QuestLogRules' Abandon is untouched, and the stats count no drop
+    Creature* const creature = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
+    if (!creature || !creature->hasQuest(questId) || !bot->SatisfyQuestExclusiveGroup(quest, false) ||
+        !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
+        !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false) ||
+        !bot->SatisfyQuestReputation(quest, false) || !bot->SatisfyQuestPreviousQuest(quest, false) ||
+        !bot->SatisfyQuestTimed(quest, false) || !bot->SatisfyQuestNextChain(quest, false) ||
+        !bot->SatisfyQuestPrevChain(quest, false) || !bot->SatisfyQuestBreadcrumb(quest, false) ||
+        !bot->SatisfyQuestDay(quest, false) || !bot->SatisfyQuestWeek(quest, false) ||
+        !bot->SatisfyQuestMonth(quest, false) || !bot->SatisfyQuestSeasonal(quest, false) ||
+        !bot->SatisfyQuestConditions(quest, false))
+        return false;
+    DropQuestSlot(bot, slot, QUEST_RESTART_WORD);
+    AcceptQuest(quest, giver);
+    return bot->GetQuestStatus(questId) == QUEST_STATUS_INCOMPLETE;
+}
+
 bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
 {
     WorldPacket p(CMSG_QUESTGIVER_ACCEPT_QUEST);
@@ -706,221 +740,6 @@ bool NewRpgBaseAction::AcceptQuest(Quest const* quest, ObjectGuid guid)
     bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(p);
 
     return true;
-}
-
-bool NewRpgBaseAction::TurnInQuest(Quest const* quest, ObjectGuid guid)
-{
-    uint32 questID = quest->GetQuestId();
-
-    if (bot->GetQuestRewardStatus(questID))
-    {
-        return false;
-    }
-
-    if (!bot->CanRewardQuest(quest, false))
-    {
-        return false;
-    }
-
-    // WQ1's seam row: the giver search can turn in the executor's quest before the executor saw it complete (WT33b's
-    // places bring a bot near the ender), so its Ready row is written here then
-    // An order writes its quests' Ready rows itself (NoteOrderCredits, questing WQ19a)
-    if (auto const* doing = std::get_if<NewRpgInfo::DoQuest>(&botAI->rpgInfo.data);
-        doing && !doing->order && doing->questId == questID && doing->objectiveIdx != -1)
-        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questID, 0);
-
-    bot->PlayDistanceSound(621);
-
-    WorldPacket p(CMSG_QUESTGIVER_CHOOSE_REWARD);
-    p << guid << quest->GetQuestId();
-    if (quest->GetRewChoiceItemsCount() <= 1)
-    {
-        p << 0;
-        bot->GetSession()->HandleQuestgiverChooseRewardOpcode(p);
-    }
-    else
-    {
-        uint32 bestId = BestRewardIndex(quest);
-        p << bestId;
-        bot->GetSession()->HandleQuestgiverChooseRewardOpcode(p);
-    }
-
-    return true;
-}
-
-namespace
-{
-constexpr uint32 HAND_IN_ROOM_HEARTHSTONE = 6948;
-constexpr uint32 HAND_IN_ROOM_MANA_GEMS = 4;  // ItemLimitCategory.dbc: every mana gem (LootAction's NR6)
-
-// Whether a quest in the log, open or ready, asks for the item or drops it as its source. Not the core's
-// HasQuestForItem(id, 0, true): its turn-in branch answers yes for every item once any quest is ready
-bool LogWantsItem(Player* bot, uint32 itemId)
-{
-    for (uint16 i = 0; i < bot->GetQuestLogSize(); ++i)
-    {
-        uint32 const questId = bot->GetQuestSlotQuestId(i);
-        Quest const* const quest = questId ? sObjectMgr->GetQuestTemplate(questId) : nullptr;
-        QuestStatus const status = quest ? bot->GetQuestStatus(questId) : QUEST_STATUS_NONE;
-        if (status != QUEST_STATUS_INCOMPLETE && status != QUEST_STATUS_COMPLETE)
-            continue;
-        for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
-            if (quest->RequiredItemId[j] == itemId && quest->RequiredItemCount[j])
-                return true;
-        for (uint8 j = 0; j < QUEST_SOURCE_ITEM_IDS_COUNT; ++j)
-            if (quest->ItemDrop[j] == itemId)
-                return true;
-    }
-    return false;
-}
-
-// questing WQ43: a stack the room before a hand-in never destroys: a quest item, a worn item, a bag, the hearthstone,
-// a profession's tool, a key, a conjured thing the bot uses (its caster conjures it again; mana gems carry no conjured
-// flag), and a thing without vendor value but an unusable conjured one (often one the bot cannot get back)
-bool KeptAtHandIn(Player* bot, Item const* item)
-{
-    ItemTemplate const* const proto = item->GetTemplate();
-    bool const conjured = proto->IsConjuredConsumable() || proto->ItemLimitCategory == HAND_IN_ROOM_MANA_GEMS;
-    bool const tool = proto->TotemCategory != 0 ||
-                      (proto->Class == ITEM_CLASS_WEAPON && (proto->SubClass == ITEM_SUBCLASS_WEAPON_MISC ||
-                                                             proto->SubClass == ITEM_SUBCLASS_WEAPON_FISHING_POLE));
-    bool const questItem = proto->Class == ITEM_CLASS_QUEST || proto->Bonding == BIND_QUEST_ITEM || proto->StartQuest ||
-                           LogWantsItem(bot, proto->ItemId);
-    bool const usable = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-    return questItem || tool || proto->Class == ITEM_CLASS_CONTAINER || proto->Class == ITEM_CLASS_QUIVER ||
-           proto->Class == ITEM_CLASS_KEY || proto->ItemId == HAND_IN_ROOM_HEARTHSTONE ||
-           PvpGearMgr::Instance().IsWornItem(bot, item) || (conjured && usable) ||
-           (proto->SellPrice == 0 && !(conjured && !usable));
-}
-}  // namespace
-
-// questing WQ43 (WQ.49): room before a hand-in (HandInRoomRules.h). Run only at a hand-in the game refuses; a bot of
-// the living world (KeepsLogRule) whose bags alone refuse the reward destroys the cheapest stacks it may lose in its
-// general slots until the reward's items fit, one Inventory destroyed_for_hand_in row each (id the item, amount the
-// stack's vendor value). Nothing goes when the stacks that may go cannot make the room: the order then ends `bags`
-bool NewRpgBaseAction::MakeRoomForHandIn(Quest const* quest)
-{
-    uint32 const choice = quest->GetRewChoiceItemsCount() > 1 ? BestRewardIndex(quest) : 0;
-    if (bot->CanRewardQuest(quest, choice, false))
-        return true;
-    // A case bot's trace: why a full bot's hand-in makes room or not
-    if (TestProbe::On(botAI->testConstraints))
-    {
-        auto const store = [this](uint32 itemId, uint32 count)
-        {
-            ItemPosCountVec dest;
-            return itemId ? static_cast<int>(bot->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, count)) : -1;
-        };
-        LOG_INFO("playerbots",
-                 "[Probe] {} hand-in room quest {} choice {} rewardable {} log rule {} destroys {} refuses {} "
-                 "store choice {} fixed {} {} {} {}, free {}",
-                 bot->GetName(), quest->GetQuestId(), choice, bot->CanRewardQuest(quest, false),
-                 NewRpgHelpers::KeepsLogRule(botAI), TestConstraints::DestroysForSpace(botAI->testConstraints),
-                 NewRpgHelpers::RoomRefusesReward(bot, quest, choice),
-                 choice < QUEST_REWARD_CHOICES_COUNT
-                     ? store(quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice])
-                     : -2,
-                 store(quest->RewardItemId[0], quest->RewardItemIdCount[0]),
-                 store(quest->RewardItemId[1], quest->RewardItemIdCount[1]),
-                 store(quest->RewardItemId[2], quest->RewardItemIdCount[2]),
-                 store(quest->RewardItemId[3], quest->RewardItemIdCount[3]), WorldTravel::FreeGeneralSlots(bot));
-    }
-    if (!NewRpgHelpers::HandInRewardable(bot, quest, choice, botAI->testConstraints))
-        return false;
-    uint32 needed = 0;
-    auto const takes = [this, &needed](uint32 itemId, uint32 count)
-    {
-        ItemTemplate const* const proto = itemId ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
-        if (proto)
-            needed += Planner::HandInRoom::SlotsFor(count, proto->GetMaxStackSize(), bot->GetItemCount(itemId, false));
-    };
-    if (quest->GetRewChoiceItemsCount() > 0 && choice < QUEST_REWARD_CHOICES_COUNT)
-        takes(quest->RewardChoiceItemId[choice], quest->RewardChoiceItemCount[choice]);
-    for (uint32 i = 0; i < QUEST_REWARDS_COUNT; ++i)
-        takes(quest->RewardItemId[i], quest->RewardItemIdCount[i]);
-    // The game said the bags are full: at least one slot is short, whatever the count of stacks found
-    uint32 const slotsShort =
-        std::max<uint32>(1, Planner::HandInRoom::SlotsShort(needed, WorldTravel::FreeGeneralSlots(bot)));
-
-    std::vector<Item*> items;
-    std::vector<Planner::HandInRoom::Stack> stacks;
-    auto const visit = [this, &items, &stacks](Item* item)
-    {
-        if (!item)
-            return;
-        items.push_back(item);
-        stacks.push_back(
-            {static_cast<uint64>(item->GetTemplate()->SellPrice) * item->GetCount(), KeptAtHandIn(bot, item)});
-    };
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
-        visit(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; ++bagSlot)
-        if (Bag* const bag = bot->GetBagByPos(bagSlot); WorldTravel::IsGeneralBag(bag))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
-                visit(bag->GetItemByPos(slot));
-
-    std::vector<std::size_t> const victims = Planner::HandInRoom::Victims(stacks, slotsShort);
-    if (TestProbe::On(botAI->testConstraints))
-    {
-        std::size_t const kept =
-            std::count_if(stacks.begin(), stacks.end(), [](Planner::HandInRoom::Stack const& s) { return s.kept; });
-        LOG_INFO("playerbots", "[Probe] {} hand-in room needed {} short {} stacks {} kept {} victims {}",
-                 bot->GetName(), needed, slotsShort, stacks.size(), kept, victims.size());
-    }
-    for (std::size_t const at : victims)
-    {
-        Item* const item = items[at];
-        uint32 const itemId = item->GetEntry();
-        // Destroyed units are no use: the use measure does not count them (NE8a)
-        uint16 const nonUse = Planner::NonUseKindsOf(botAI, item->GetTemplate());
-        uint32 const units = item->GetCount();
-        bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
-        Planner::NoteNonUse(botAI, nonUse, units);
-        EventLog::Emit(bot, EventLog::EventType::Inventory, "destroyed_for_hand_in", itemId,
-                       static_cast<int64>(stacks[at].value));
-    }
-    if (!victims.empty())
-        LOG_DEBUG("playerbots", "[Quest] {} destroyed {} stacks for the reward of quest {}", bot->GetName(),
-                  victims.size(), quest->GetQuestId());
-    return bot->CanRewardQuest(quest, choice, false);
-}
-
-uint32 NewRpgBaseAction::BestRewardIndex(Quest const* quest)
-{
-    ItemIds returnIds;
-    ItemUsage bestUsage = ITEM_USAGE_NONE;
-    if (quest->GetRewChoiceItemsCount() <= 1)
-        return 0;
-    else
-    {
-        for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
-        {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
-            if (usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE)
-                bestUsage = ITEM_USAGE_EQUIP;
-            else if (usage == ITEM_USAGE_BAD_EQUIP && bestUsage != ITEM_USAGE_EQUIP)
-                bestUsage = usage;
-            else if (usage != ITEM_USAGE_NONE && bestUsage == ITEM_USAGE_NONE)
-                bestUsage = usage;
-        }
-        StatsWeightCalculator calc(bot);
-        std::vector<Planner::QuestExec::RewardChoice> choices;
-        for (uint8 i = 0; i < quest->GetRewChoiceItemsCount(); ++i)
-        {
-            ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", quest->RewardChoiceItemId[i]);
-            if (usage == bestUsage || usage == ITEM_USAGE_REPLACE)
-            {
-                uint32 const itemId = quest->RewardChoiceItemId[i];
-                ItemTemplate const* rewardProto = sObjectMgr->GetItemTemplate(itemId);
-                uint8 rewardSlot = NULL_SLOT;
-                if (rewardProto)
-                    rewardSlot = botAI->FindEquipSlot(rewardProto, NULL_SLOT, true);
-                choices.push_back(
-                    {i, calc.CalculateItem(itemId, 0, rewardSlot), rewardProto ? rewardProto->SellPrice : 0});
-            }
-        }
-        return Planner::QuestExec::PickReward(choices);
-    }
 }
 
 bool NewRpgBaseAction::OrganizeQuestLog()
@@ -967,7 +786,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
                                            : !capableDoing ? QuestDropReason::NotCapable
                                                            : QuestDropReason::Failed;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-            DropQuestSlot(bot, i, reason);
+            DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     "new_rpg_quest_dropped",
@@ -998,7 +817,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
             QuestDropReason const reason = zoneOrSort < 0 ? QuestDropReason::ClassOrHoliday
                                                           : QuestDropReason::OtherZone;
             LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-            DropQuestSlot(bot, i, reason);
+            DropQuestSlot(bot, i, QuestDropReasonName(reason));
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     "new_rpg_quest_dropped",
@@ -1021,7 +840,7 @@ bool NewRpgBaseAction::OrganizeQuestLog()
 
         Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
         LOG_DEBUG("playerbots", "[New RPG] {} drop quest {}", bot->GetName(), questId);
-        DropQuestSlot(bot, i, QuestDropReason::LogFull);
+        DropQuestSlot(bot, i, QuestDropReasonName(QuestDropReason::LogFull));
         if (botAI->GetMaster())
             botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "new_rpg_quest_dropped",
@@ -1069,7 +888,7 @@ bool NewRpgBaseAction::SearchQuestGiverAndAcceptOrReward()
 
     // The stand rule owns the walk at the giver (questing-2 QS7b): a trip of the bot's status to this giver ends here
     // as arrived (its last link ends on the giver's own point), and the hand-in waits for the approach's end, so the
-    // bot hands in from its stand point in front of the giver, not from wherever the walk passes its reach
+    // bot hands in from its stand point by the giver, not from wherever the walk passes its reach
     BotTravel& travel = botAI->GetTravel();
     uint32 const status = static_cast<uint32>(botAI->rpgInfo.GetStatus());
     if (HeldTrip const* const trip = travel.Trip(); trip && travel.TripHolder() == status &&

@@ -310,6 +310,23 @@ void Dispatch(Maker const& make)
     onlyEscort.quest.event = QuestEvent::Escort;
     Check(step(onlyEscort).act == Act::Refused, "an escort without another objective is refused, not turned in");
 
+    // Questing-4 QU25 (QU.10): an event beaten out of its giver (q1640) is worked at the giver's spawn; the same event
+    // without the gather's mark stays refused, and a happened event closes the step
+    Situation beat = OneQuest({});
+    beat.quest.event = QuestEvent::Script;
+    beat.quest.eventUse.talk = {TalkHow::Beat, 0, 0, alliance, 6090};
+    beat.quest.eventUse.seek = {6090};
+    beat.quest.eventUse.areas = {Area(MAP_A, 20, 0)};
+    Check(StartRefusal(beat.quest, ALLIANCE, [](std::int32_t) { return true; }).act == Act::Done &&
+              IsWork(step(beat), Work::Beat, 0, 0) &&
+              KillEntries(beat.quest.eventUse) == std::vector<std::uint32_t>{6090},
+          "a beaten giver's event is not refused: worked by beat at the giver, sought as its creature");
+    Situation unmarked = beat;
+    unmarked.quest.eventUse.talk = {};
+    Check(std::string(EndWord(step(unmarked))) == "unsupported:event", "the event without the mark stays refused");
+    beat.explored = true;
+    Check(step(beat).act == Act::TurnIn, "the beaten giver's event happened: the turn-in");
+
     // An item's work follows its sources: a creature's corpse or skin is loot, an object's is object, none is item
     Situation skin = loot;
     skin.quest.objectives[0].sourceKinds = SourceBit(SourceKind::Skin);
@@ -330,6 +347,9 @@ void Dispatch(Maker const& make)
               !CapabilityOf(Work::Escort).done,
           "escort is a row refused by name");
     Check(CapabilityOf(Work::Kill).done && CapabilityOf(Work::Loot).done, "kill and loot are rows the executor does");
+    Check(CapabilityOf(Work::Beat).done && std::string(CapabilityOf(Work::Beat).name) == "beat" &&
+              std::string(CapabilityOf(Work::Beat).refusal) == "unsupported:beat",
+          "beat is a row the executor does (QU25)");
     Check(CapabilityOf(Work::Explore).done && CapabilityOf(Work::Talk).done &&
               std::string(CapabilityOf(Work::Talk).name) == "talk" &&
               std::string(CapabilityOf(Work::Talk).refusal) == "unsupported:talk_option" &&
@@ -952,6 +972,41 @@ void TalkVerdicts()
     select.holdOver = true;
     Check(TalkVerdict(select) == TalkAct::Done, "the hold over after the select: written off");
 
+    // Questing-4 QU25: a beaten giver: taken again when friendly and idle in reach, held through any fight or its evade
+    BeatSeen giver;
+    giver.present = true;
+    giver.inReach = true;
+    Check(BeatVerdict(giver) == BeatAct::Restart, "a friendly idle giver in reach: the quest dropped and taken again");
+    BeatSeen far = giver;
+    far.inReach = false;
+    Check(BeatVerdict(far) == BeatAct::Walk, "out of reach: walked to");
+    BeatSeen fight = giver;
+    fight.hostile = true;
+    fight.busy = true;
+    fight.inCombat = true;
+    Check(BeatVerdict(fight) == BeatAct::Hold, "hostile and fighting the bot: held, the combat actions fight");
+    BeatSeen evade = giver;
+    evade.hostile = true;
+    Check(BeatVerdict(evade) == BeatAct::Hold, "still hostile after the fight (its evade): held until it makes peace");
+    BeatSeen other = giver;
+    other.busy = true;
+    Check(BeatVerdict(other) == BeatAct::Hold, "friendly but in another's fight: held, no take into that fight");
+    BeatSeen ownFight = giver;
+    ownFight.inCombat = true;
+    Check(BeatVerdict(ownFight) == BeatAct::Hold, "the bot in a fight of its own: held");
+    BeatSeen absent = giver;
+    absent.present = false;
+    BeatSeen skipped = giver;
+    skipped.passed = true;
+    Check(BeatVerdict(absent) == BeatAct::Skip && BeatVerdict(skipped) == BeatAct::Skip,
+          "a giver gone or passed over: the next");
+    BeatSeen spent = giver;
+    spent.restarts = BEAT_RESTARTS;
+    BeatSeen last = giver;
+    last.restarts = BEAT_RESTARTS - 1;
+    Check(BeatVerdict(spent) == BeatAct::PassOver && BeatVerdict(last) == BeatAct::Restart,
+          "the restarts of a hold run out: passed over");
+
     Check(ExploreVerdict(false, false, false) == ExploreAct::Walk, "outside the trigger: the walk to its centre");
     Check(ExploreVerdict(true, false, false) == ExploreAct::Send, "inside: the message once through its handler");
     Check(ExploreVerdict(true, true, false) == ExploreAct::Hold, "sent: the hold");
@@ -1005,6 +1060,9 @@ void Capabilities(Marker const& marked)
     Situation eventUse = event;
     eventUse.quest.eventUse.use = UseHow::Item;
     add("a script's event its use rule completes", eventUse, Work::Count, Work::Count);
+    Situation beaten = event;
+    beaten.quest.eventUse.talk = {TalkHow::Beat, 0, 0, alliance, 6090};
+    add("a script's event beaten out of its giver (QU25)", beaten, Work::Count, Work::Count);
     Situation vendor = OneQuest({objective(ObjectiveKind::Item)});
     vendor.quest.objectives[0].sourceKinds = 0;
     add("an item no creature or object holds", vendor, Work::Item, Work::Item);

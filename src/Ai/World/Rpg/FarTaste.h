@@ -226,20 +226,31 @@ constexpr std::uint32_t StartZoneOf(std::uint8_t race)
     return 0;
 }
 
-// LT1a2 (the user, 2026-12-10): the one zone a bot takes quests in, its race's start zone while it is in its first
-// zone (a giver's or the bot's parent zone; Northshire Valley is Elwynn Forest, Stormwind City is not); 0: any zone
-// (from 10, the level unknown, a race without a start zone). It bounds takes only: objectives and hand-ins stay where
-// they are, and a class quest (a class mask) is not bound, its giver may stand in a capital (the callers ask)
-constexpr std::uint32_t TakeZone(std::uint8_t race, std::uint32_t level)
+// Whether the zone is a start zone, and not the race's own
+constexpr bool OtherStartZone(std::uint32_t zone, std::uint8_t race)
 {
-    return InFirstZone(level) ? StartZoneOf(race) : 0;
+    if (zone == StartZoneOf(race))
+        return false;
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.zone == zone)
+            return true;
+    return false;
 }
 
-// LT1a2: whether a quest given in the zone may be taken by the bot (TakeZone); a class quest anywhere
-constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest)
+// Whether a bot may take a quest given in the zone (a giver's or the bot's parent zone; Northshire Valley is Elwynn
+// Forest, Stormwind City is not). It bounds takes only: objectives and hand-ins stay where they are.
+// questing-4 QU6 (QU.5): never in another race's start zone, at any level, a class quest neither (QU5's narrowed race
+// masks refuse another home's version), except `abroad`: a class quest the race has no version of elsewhere
+// (ClassQuestJoin.h MarkAbroad). LT1a2: in its first zone a bot takes only in its race's start zone, but a class quest
+// (a class mask), whose giver may stand in a capital. A race without a start zone is not bound
+constexpr bool TakesIn(std::uint32_t zone, std::uint8_t race, std::uint32_t level, bool classQuest, bool abroad = false)
 {
-    std::uint32_t const home = TakeZone(race, level);
-    return classQuest || !home || zone == home;
+    std::uint32_t const home = StartZoneOf(race);
+    if (!home || zone == home)
+        return true;
+    if (OtherStartZone(zone, race))
+        return abroad;
+    return classQuest || !InFirstZone(level);
 }
 
 inline constexpr std::array<ZoneTie, 25> ZONE_TIES{{

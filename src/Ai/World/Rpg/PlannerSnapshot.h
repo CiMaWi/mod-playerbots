@@ -138,6 +138,9 @@ struct Snapshot
     // that upgrade's copper (GearWorth::Worth), sorted by quest; filled by FillUpgrades on the bot's map thread (the
     // planner's threads score no item), empty in a snapshot built without it
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
+    // questing-4 QU12: the same quests whose chain pays an upgrade further on, with Take::ChainUpgrade's copper, sorted
+    // by quest; filled with upgrades
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;
     bool hasHearthstone{false};
     Place hearth;
     std::uint32_t hearthCooldownMs{0};
@@ -244,7 +247,8 @@ struct Snapshot
     {
         return sizeof(Snapshot) + skills.capacity() * sizeof(Skill) + quests.capacity() * sizeof(QuestSlot) +
                (rewardedQuests.capacity() + takeable.capacity()) * sizeof(std::uint32_t) +
-               stock.capacity() * sizeof(StockItem) + upgrades.capacity() * sizeof(upgrades[0]) +
+               stock.capacity() * sizeof(StockItem) +
+               (upgrades.capacity() + chainUpgrades.capacity()) * sizeof(upgrades[0]) +
                ownedWeaponSkills.capacity() * sizeof(OwnedWeapon) +
                (knownReagents.capacity() + knownRecipes.capacity() + toolsHeld.capacity() + gatherUp.capacity() +
                 gatherDown.capacity()) *

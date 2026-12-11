@@ -292,14 +292,15 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
     FreshWalk(walk);
     // The region (pathing PA.40, StandRules.h), searched once per object and reach (GoTo::RepickStand) from where the
     // bot stands: the walk's own ring between the least and the greatest distance, the target's floor, apart from the
-    // bots standing or headed there, a creature's front first. The search reaches only floor joined to the bot's; its
-    // end is claimed and walked to, and the approach arrives on it (StandRules::PointYards within ARRIVE_YARDS), then
-    // answers There only where the core's own check passes from the bot, on its end's floor (StandRules::Arrive,
-    // PA96): on its end without it the approach ends no_path (row `stand none short`). A target not reachable from
-    // here ends no_path at once. The caller's avoided points count as occupants (QS29: a quest use refused there for
-    // sight). Pathing PA161: the ring is drawn near (StandRules::VisitDraw), the end must see the target
-    // (StandRules::AskInSight: a blind end kept free and the region asked again, at most MAX_SIGHT_ASKS ends; none in
-    // sight takes the first, row reason out_of_sight), and on its end the bot turns to the target
+    // bots standing or headed there, on whichever side of the target the bot's way brings it (questing QU.16). The
+    // search reaches only floor joined to the bot's; its end is claimed and walked to, and the approach arrives on it
+    // (StandRules::PointYards within ARRIVE_YARDS), then answers There only where the core's own check passes from the
+    // bot, on its end's floor (StandRules::Arrive, PA96): on its end without it the approach ends no_path (row `stand
+    // none short`). A target not reachable from here ends no_path at once. The caller's avoided points count as
+    // occupants (QS29: a quest use refused there for sight). Pathing PA161: the ring is drawn near
+    // (StandRules::VisitDraw), the end must see the target (StandRules::AskInSight: a blind end kept free and the
+    // region asked again, at most MAX_SIGHT_ASKS ends; none in sight takes the first, row reason out_of_sight), and on
+    // its end the bot turns to the target
     if (!walk.byTrip && ::GoTo::RepickStand(walk.object == guid && walk.avoided == avoid.size(), walk.reach, distance,
                                             object->GetExactDist(walk.anchor)))
     {
@@ -327,23 +328,31 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             { return NewRpgInternal::AskRegion(bot, from, target, occupants, draw, blind); },
             [&](std::array<float, 3> const& end) { return SeesFrom(bot, object, target, end); }, sight);
         bool const found = region.step == StandRules::RegionStep::Take;
-        // The row: the end's side and how it was found (ok, wide: in the whole region, crowded: asked again without the
-        // occupants, nearest: the region's nearest point; out_of_sight: no end asked sees the target, the first is
-        // taken), or none: unreachable (no way to the region) or trip (no way within GoTo::ApproachBound: the approach
-        // goes by a trip first, not a failure); value the end's yards across from the target, then the ring and the
-        // end's bearing from the target in degrees (the spread is read from the rows)
+        // The row: the end's side of the target, near (within 90 degrees of where the bot came from along its way:
+        // StandRules::CameFrom, SideWord) or far (round the target), and how it was found (ok, wide: in the whole
+        // region, crowded: asked again without the occupants, nearest: the region's nearest point; out_of_sight: no end
+        // asked sees the target, the first is taken), or none: unreachable (no way to the region) or trip (no way
+        // within GoTo::ApproachBound: the approach goes by a trip first, not a failure); value the end's yards across
+        // from the target, then the ring and the end's bearing from the target in degrees (the spread is read from the
+        // rows)
         float const dx = region.end[0] - target.x;
         float const dy = region.end[1] - target.y;
+        float const bearing = StandRules::Bearing(target, region.end[0], region.end[1]);
+        char const* side = "none";
         char const* how = region.tooLong ? "trip" : "unreachable";
         if (found)
+        {
+            std::vector<std::array<float, 3>> way;
+            way.reserve(region.way.points.size());
+            for (TravelWalk::ProbePoint const& point : region.way.points)
+                way.push_back({point.x, point.y, point.z});
+            side = StandRules::SideWord(StandRules::CameFrom(way, target), bearing);
             how = StandRules::TakenWord(region.shortOf, sight.seen, region.alone, region.wide);
-        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Stand,
-                           found ? StandRules::Word(StandRules::SideOf(target, region.end[0], region.end[1])) : "none",
-                           how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
-                           {{"least", region.ring.least},
-                            {"reach", region.ring.greatest},
-                            {"deg", found ? std::atan2(dy, dx) * 180.0f / StandRules::PI : 0.0f}},
-                           object->GetEntry());
+        }
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Stand, side, how, found ? std::sqrt(dx * dx + dy * dy) : 0.0f,
+            {{"least", region.ring.least}, {"reach", region.ring.greatest}, {"deg", found ? bearing : 0.0f}},
+            object->GetEntry());
         if (!found && region.tooLong)
         {
             // A way far round (GoTo::ApproachBound: across a lift, round a wall) is the travel graph's: the trip's

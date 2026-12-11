@@ -26,6 +26,7 @@ bool RepairAllAction::Execute(Event event)
             bot->RemoveAurasByType(SPELL_AURA_FEIGN_DEATH);
 
         bot->SetFacingToObject(unit);
+        unit->PauseMovementForInteraction(bot);
         float discountMod = bot->GetReputationPriceDiscount(unit);
 
         uint32 botMoney = bot->GetMoney();
