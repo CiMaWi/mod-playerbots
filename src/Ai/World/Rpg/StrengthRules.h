@@ -15,6 +15,8 @@
 #include <optional>
 #include <string_view>
 
+#include "StrengthTypes.h"
+
 // How far a bot lags behind its level (strength plan, PLAN 3.2, SG.3, SG.4): per part (gear, training, riding), in
 // levels, and each part's level (fine, behind, far behind); and the choice at a checkpoint (PLAN 3.3, SG.5, SG.6,
 // SG.9). Pure and std only, no state: the lag is read on the map thread and the choice made on the planner's thread.
@@ -275,15 +277,6 @@ enum class PartLevel : std::uint8_t
     Fine,
     Behind,
     FarBehind
-};
-
-struct Parts
-{
-    std::uint32_t level{0};
-    float gearLag{0.0f};             // GearLag's mean
-    std::uint32_t trainWaiting{0};   // abilities waiting at the class trainer
-    std::uint32_t trainLag{0};       // levels since the oldest of them became available (the needs list's levelsBehind)
-    std::uint32_t rideRankLevel{0};  // the level of the bot's next riding rank; 0 once rank and mount are bought
 };
 
 // Riding lag: the bot's level less its next rank's level, 0 before that level and once rank and mount are bought

@@ -16,7 +16,7 @@
 
 #include "ProfessionRules.h"
 #include "RouteRules.h"
-#include "StrengthRules.h"
+#include "StrengthTypes.h"
 #include "TraitRules.h"
 #include "WorldTravelTypes.h"
 
