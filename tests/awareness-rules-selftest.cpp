@@ -40,6 +40,7 @@
 #include "DangerRules.h"
 #include "DeathEdgeRules.h"
 #include "DeathRowRules.h"
+#include "FlightGateRules.h"
 #include "RouteRules.h"
 
 namespace

@@ -10,6 +10,7 @@
 
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "FlightGateRules.h"
 #include "GenericSpellActions.h"
 #include "ItemUsable.h"
 #include "LastMovementValue.h"
