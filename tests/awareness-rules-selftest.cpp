@@ -11788,6 +11788,30 @@ void TestAs13OrderNamed()
     OrderRaise const atZero = RaiseForOrder(zero, 0, DangerCause::WaitOut, false, DangerCause::None);
     Check(atZero.cause == DangerCause::WaitOut && atZero.due && zero.owner != GRIND_WAIT,
           "order danger: an order stamped 0 is an order too (HoldOwner)");
+    // ASL1: the read that ends an order, at every step out of combat
+    Check(DangerEndsOrder(DangerCause::FledTwice, 2000, 60000, false) &&
+              DangerEndsOrder(DangerCause::WaitOut, 60000, 60000, false) &&
+              !DangerEndsOrder(DangerCause::FledTwice, 60001, 60000, false) &&
+              !DangerEndsOrder(DangerCause::None, 0, 60000, false) &&
+              !DangerEndsOrder(DangerCause::FledTwice, 2000, 60000, true),
+          "order danger: a danger raised while the order ran ends it out of combat (one raised at its start too); "
+          "one raised before it, none, or a fight in progress does not");
+    // A bot raised danger 10 s into its order on its walk to an object, then walks, waits and flees for minutes
+    // without an engage (ASL1, the 2-pull of a quest pool): the first step out of combat after the raise ends it
+    std::uint32_t const raiseAt = 10000;
+    int endedAt = -1;
+    for (int second = 0; second < 300 && endedAt < 0; ++second)
+    {
+        std::uint32_t const now = static_cast<std::uint32_t>(second) * 1000;
+        bool const raised = now >= raiseAt;
+        bool const inCombat = second % 7 < 3;  // the flights and pulls of the way
+        if (DangerEndsOrder(raised ? DangerCause::FledTwice : DangerCause::None, raised ? now - raiseAt : 0, now,
+                            inCombat))
+            endedAt = second;
+    }
+    Check(endedAt == 10,
+          "order danger: a raise on the walk ends the order at the first step out of combat after it, not at an "
+          "engage that never comes");
 }
 
 // Generated asks of orders (a run of asks per order, orders in turn) against the reference: per order, its first ask

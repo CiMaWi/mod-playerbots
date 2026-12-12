@@ -546,6 +546,22 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
     uint32 const now = getMSTime();
+    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`,
+    // read at every step of the order out of combat (its walk, wait and engage alike: a bot fleeing on its way to the
+    // target never reaches the engage while the danger lasts; ASL1). AwarenessRules::DangerEndsOrder is the rule
+    if (!bot->IsInCombat())
+    {
+        Awareness::AfterFlight const after = Awareness::ReadAfterFlight(botAI);
+        if (AwarenessRules::DangerEndsOrder(after.danger, GetMSTimeDiffToNow(after.dangerMs),
+                                            GetMSTimeDiffToNow(run.startedAt), false))
+        {
+            Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
+            NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
+            ClearTarget(data);
+            RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
+            return true;
+        }
+    }
     // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
     if (data.relookAt)
         if (std::size_t const forgotten = Planner::QuestExec::Relook(data.relook, data.relookAt, data.passed,
@@ -867,18 +883,6 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
     if (inCombat)
         return false;
-    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`
-    // (one raised before it, kept at its place, does not end a later order there: QU.20, no loop)
-    Awareness::AfterFlight const after = data.order ? Awareness::ReadAfterFlight(botAI) : Awareness::AfterFlight{};
-    if (after.danger != AwarenessRules::DangerCause::None &&
-        GetMSTimeDiffToNow(after.dangerMs) <= GetMSTimeDiffToNow(data.order->startedAt))
-    {
-        Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
-        NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
-        ClearTarget(data);
-        RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
-        return true;
-    }
     data.lastEngage = getMSTime();
 
     Unit* unit = botAI->GetUnit(data.targetGuid);

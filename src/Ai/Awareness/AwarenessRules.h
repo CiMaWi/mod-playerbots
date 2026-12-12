@@ -3633,6 +3633,15 @@ inline DangerCause DangerAt(FlightStretch const& stretch, StretchAt const& at)
     return stretch.danger;
 }
 
+// AS13 (AS.29, ASL1): whether the danger read (DangerAt) ends a running order, asked at every step of the order out
+// of combat (its walk, wait and engage alike). Only a danger raised while the order ran ends it (`sinceDangerMs` not
+// above `sinceOrderMs`, both getMSTime differences to now); one raised before it, kept at its place, does not end a
+// later order there (QU.20, no loop); in combat the fight goes first
+inline bool DangerEndsOrder(DangerCause danger, std::uint32_t sinceDangerMs, std::uint32_t sinceOrderMs, bool inCombat)
+{
+    return !inCombat && danger != DangerCause::None && sinceDangerMs <= sinceOrderMs;
+}
+
 // AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it
 // waits at a clear point for up to TARGET_WAIT_SECONDS when none is takeable. Tuning values: the few a player looks
 // over, a wanderer's turn about its home, farther than the clear point's search around where the wait began
