@@ -327,6 +327,9 @@ struct ErrandSnapshot
     // The auction plan (WA3b fills the stock, WA4b the wanted lines)
     uint32_t AuctionStockWorth = 0;   // copper listing the bag stock fetches above a vendor's payout (CarriedKeeps)
     uint32_t AuctionWantedWorth = 0;  // copper the wanted lines of its buy list are worth to it
+    // Strength SG7: the planner's buy trip claims the auctioneer stop at a typical upgrade's price (Strength::
+    // TypicalGearPrice), so the stop joins with no stock or wanted line
+    uint32_t AuctionGearWorth = 0;
     // Needs and errands NR12b: copper listing the banked sale stock fetches above a vendor's payout
     // (BankKnowledge::stockGain): the auction offer counts it, and a banker before the auction stop withdraws it
     uint32_t BankStockWorth = 0;
@@ -676,7 +679,8 @@ inline void ProvideBankDeposit(ErrandSnapshot const& snapshot, std::vector<Erran
 // sale stock (NR12b) makes the offer too, worth nothing of its own: its gain is the withdrawal's (PlanTrip)
 inline void ProvideAuction(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
-    uint64_t const worth = static_cast<uint64_t>(snapshot.AuctionStockWorth) + snapshot.AuctionWantedWorth;
+    uint64_t const worth =
+        static_cast<uint64_t>(snapshot.AuctionStockWorth) + snapshot.AuctionWantedWorth + snapshot.AuctionGearWorth;
     if (!snapshot.Governed || (!worth && !snapshot.BankStockWorth))
         return;
 

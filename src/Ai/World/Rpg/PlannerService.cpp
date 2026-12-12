@@ -27,6 +27,7 @@
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "BankVisit.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
@@ -40,6 +41,7 @@
 #include "Formulas.h"
 #include "GameTime.h"
 #include "GatherLive.h"
+#include "GatherRules.h"
 #include "GearWorthInput.h"
 #include "GoalInterface.h"
 #include "GoalModelLog.h"
@@ -47,6 +49,7 @@
 #include "Group.h"
 #include "GroupPurposeMgr.h"
 #include "InterludeInputs.h"
+#include "InventorySlots.h"
 #include "ItemUsageValue.h"
 #include "Log.h"
 #include "LoneKeys.h"
@@ -79,6 +82,8 @@
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
 #include "StartingHistoryRules.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
@@ -788,9 +793,23 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             return true;
         case GoalApply::Executor::Gather:
         {
-            // The plan's circuit when the goal is its first stop (professions WR13b); else the nearest live node
+            // The plan's circuit when the goal is its first stop (professions WR13b); else the nearest live node.
+            // Strength SG8: an earning walks the plan's earn circuit, resumed after an interlude its own (a later
+            // plan holds none), lap after lap: its end is the earning's (EarnEnded), not the laps' or the
+            // profession's, so it writes no profession rows and counts in no rate span
             NewRpgInfo::DoGather gather;
             Goals::GoalPlan const* plan = goals.plan.get();
+            if (goal.kind == Goals::GoalKind::Money)
+            {
+                std::vector<uint32_t> const* stops = plan ? &plan->earnStops : nullptr;
+                if ((!stops || stops->empty()) && goals.strengthRun && goals.strengthRun->earn)
+                    stops = &goals.strengthRun->earn->stops;
+                if (!stops || stops->empty() || stops->front() != goal.target)
+                    return false;
+                gather.circuit.assign(stops->begin(), stops->end());
+                RpgStatus::Start(botAI, std::move(gather), word);
+                return true;
+            }
             bool const circuit = plan && !plan->gatherStops.empty() && plan->gatherStops.front() == goal.target;
             uint32 creatures = 0;
             if (circuit)
@@ -923,6 +942,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                     order.trainer = goal.trainerEntry;
                     order.trainerPlace = PositionOf(goal.place);
                 }
+                order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
@@ -960,6 +980,128 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "option", row.word, row.value, figures,
                            row.zone);
     }
+}
+
+// Strength (SG6, PLAN 3.3): the checkpoint's choice, one row by the plan that decides at the checkpoint (a Keep leaves
+// the moment and the row to the next plan; SG7: a plan asked before the checkpoint made no choice, writes none and
+// leaves the strength flag to the next plan). Choice the remedy or none, reason holds or why none (fine, no_remedy,
+// bound, not_again), value the sum; the part with its lag, its level word with its price, and the minutes the earning
+// or the way takes, or for a trainer or riding visit (SG7, the SG6 review's note 2) `offered` 1 when the plan marked a
+// trip for it, 0 when the needs made none due
+void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (!goals.strengthDue || !goals.plan || !goals.plan->strengthAsked || !goals.plan->ranked.strength ||
+        !WorldLog::Active())
+        return;
+    Goals::StrengthPlan const& plan = *goals.plan->ranked.strength;
+    Strength::Choice const& choice = plan.choice;
+    WorldLogFormat::Alternatives alternatives;
+    if (choice.part)
+    {
+        alternatives.Add({Strength::PartWord(*choice.part), choice.lag});
+        alternatives.Add(
+            {Strength::LevelWord(Strength::LevelOf(*choice.part, plan.parts)), static_cast<float>(choice.cost)});
+        if (choice.remedy == Strength::Remedy::Train || choice.remedy == Strength::Remedy::Ride)
+        {
+            std::vector<Goals::Option> const& options = goals.plan->ranked.options;
+            bool const offered = std::any_of(options.begin(), options.end(),
+                                             [](Goals::Option const& option) { return option.strength; });
+            alternatives.Add({"offered", offered ? 1.0f : 0.0f});
+        }
+        else
+            alternatives.Add({"minutes", choice.minutes});
+    }
+    // SG8 (SG.9): an earning without a circuit is not started; the row says so in place of holds
+    std::string_view const reason = choice.remedy == Strength::Remedy::Earn && goals.plan->earnStops.empty()
+                                        ? Strength::EarnEndWord(Strength::EarnEnd::NoCircuit)
+                                        : Strength::ReasonWord(choice.reason);
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Strength, Strength::RemedyWord(choice.remedy), reason,
+                       static_cast<float>(choice.sum), alternatives);
+}
+
+// A plan decides (a Take, a Replan, the idle step's full choice): its moments are spent, and the strength flag when
+// the plan made the checkpoint's choice; a plan asked before the checkpoint asks the next one, which makes it (SG7)
+void SpendPlanMoments(PlayerbotAI* botAI, GoalApply::BotGoals& goals)
+{
+    GoalApply::SpendMoments(goals);
+    if (GoalApply::SpendStrength(goals))
+        botAI->planner.AskPlan(ASK_SITUATION);
+}
+
+// Strength SG8 (PLAN 3.6): the minutes an earning has run (its scope's clock: the start 0, a test's age before it)
+double EarnMinutes(GoalApply::StrengthRun const& run)
+{
+    return static_cast<double>(getMSTimeDiff(run.startedMs, getMSTime())) /
+           static_cast<double>(MINUTE * IN_MILLISECONDS);
+}
+
+// The earning's progress now (PLAN 3.6): the purse its part pays from, and what the goods the bot would sell fetch
+// (its item usage: an auction good at the better of a vendor's price and a listing's proceeds, a vendor good at the
+// vendor's price). Map thread; one pass over the bags, no query: at a lap's end and the earning's end only
+double EarnProgress(PlayerbotAI* botAI, GoalApply::EarnRun const& earn)
+{
+    Player* bot = botAI->GetBot();
+    AiObjectContext* context = botAI->GetAiObjectContext();
+    Market::View const market = MarketView();
+    double goods = 0.0;
+    for (ItemUsage const usage : {ITEM_USAGE_VENDOR, ITEM_USAGE_AH})
+        for (Item* item :
+             AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(static_cast<uint32>(usage))))
+        {
+            ItemTemplate const* proto = item ? item->GetTemplate() : nullptr;
+            if (!proto || !WorldTravel::InGeneralSlot(bot, item))
+                continue;
+            double const each = usage == ITEM_USAGE_AH ? market.SaleOf(proto->ItemId, proto->SellPrice)
+                                                       : static_cast<double>(proto->SellPrice);
+            goods += each * item->GetCount();
+        }
+    return Strength::Progress(Strength::EarnPurse(earn.scope, bot->GetMoney(), earn.reserve), goods);
+}
+
+// The earning that holds the slot and has no end yet; nullptr for any other goal
+GoalApply::StrengthRun* RunningEarn(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* goals = botAI->planner.goals.get();
+    if (!goals || !goals->strengthRun || !goals->strengthRun->earn ||
+        goals->slot.Query().startedMs != goals->strengthRun->startedMs ||
+        goals->strengthRun->earn->end != Strength::EarnEnd::Running)
+        return nullptr;
+    return &*goals->strengthRun;
+}
+
+// Strength SG7 (PLAN 3.4): a buy trip's end, before its memory (GoalApply::NoteStrengthEnd), however it ended: one
+// strength row, choice buy, reason bought, no_offer or ended (Strength::BuyEndOf), value the copper its gear purchases
+// cost; the slots bought and the lag it was for. The trip's state ends with any strength goal. SG8: an earning's end
+// the same way, choice earn, reason reached, short or ended (Strength::EarnEndWord), value the copper gained (purse
+// and goods now, less at its start); the minutes it ran and the lag it was for. `behind`: the strength goal waited
+// behind an interlude and a new goal replaces it
+void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals, bool behind = false)
+{
+    if (!goals.strengthRun || (!behind && goals.slot.Query().startedMs != goals.strengthRun->startedMs))
+        return;
+    BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
+    Strength::Choice const& choice = goals.strengthRun->choice;
+    if (choice.remedy == Strength::Remedy::Earn && goals.strengthRun->earn && WorldLog::Active())
+    {
+        GoalApply::EarnRun const& earn = *goals.strengthRun->earn;
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"minutes", static_cast<float>(EarnMinutes(*goals.strengthRun) - earn.scope.startMinutes)});
+        alternatives.Add({"lag", choice.lag});
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Strength,
+                           Strength::RemedyWord(Strength::Remedy::Earn), Strength::EarnEndWord(earn.end),
+                           static_cast<float>(EarnProgress(botAI, earn) - earn.startProgress), alternatives);
+    }
+    if (choice.remedy == Strength::Remedy::Buy && WorldLog::Active())
+    {
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"slots", static_cast<float>(trip.purchases)});
+        alternatives.Add({"lag", choice.lag});
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Strength,
+                           Strength::RemedyWord(Strength::Remedy::Buy),
+                           Strength::BuyEndWord(Strength::BuyEndOf(trip.reached, trip.purchases)),
+                           static_cast<float>(trip.spent), alternatives);
+    }
+    trip = BankMail::StrengthTrip{};
 }
 
 // The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3), so the log shows
@@ -1074,9 +1216,14 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     if (blocked)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", blocked,
                            static_cast<float>(goal.kind));
+    // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
+    // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
+    std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
     GoalApply::StartResult const result = GoalApply::StartActive(
         goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr},
         [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    if (result != GoalApply::StartResult::Started && aside)
+        goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);
     if (result == GoalApply::StartResult::Stalled)
         stalledSkips.fetch_add(1, std::memory_order_relaxed);
@@ -1093,7 +1240,12 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
     goals.sold = false;
+    if (!aside && !Goals::IsInterlude(goal.kind))  // strength SG8: one that waited behind an interlude, replaced
+        LogStrengthEnd(botAI, goals, true);
     goals.slot.Set(std::move(goal));
+    // Strength SG6: its end remembers the choice; SG8: the progress an earning starts from
+    if (GoalApply::StartStrength(goals, option, now, std::move(aside)))
+        goals.strengthRun->earn->startProgress = EarnProgress(botAI, *goals.strengthRun->earn);
     GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
     if (goals.plan && variationSeed)
         LogGoal(bot, goals.plan->ranked, goals.plan->route, &option, *variationSeed);
@@ -1186,8 +1338,9 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     if (fresh == GoalApply::FreshPlan::Take)
     {
         FirstRefusal first;
+        LogStrength(bot, goals);
         bool const started = ApplyPlan(botAI, bot, goals, now, tests, SWITCH_WORD, &first);
-        GoalApply::SpendMoments(goals);
+        SpendPlanMoments(botAI, goals);
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
@@ -1225,7 +1378,8 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.ordersDone = goals.ordersDone;
     in.variationTaken = goals.variationTaken;
     Goals::Replan const replan = Goals::ReplanDecision(in);
-    GoalApply::SpendMoments(goals);
+    LogStrength(bot, goals);
+    SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
         GoalApply::NoteReplan(goals, replan, false);
@@ -1589,6 +1743,8 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     }
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
     situation.bags.sellableSlots = sellable;
+    situation.bags.earningHeld =
+        EarnRuns(botAI) && Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
     // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
     situation.bags.ratesSet = true;
@@ -1616,6 +1772,24 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     situation.craft.minutes =
         recipe ? static_cast<float>(craft->casts * recipe->castMs) / static_cast<float>(MINUTE * IN_MILLISECONDS)
                : 0.0f;
+}
+
+// Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
+// walk limit (the trip's own reach, NewRpgErrandStart AddBankMail), as the own stops' walks are read; infinite when
+// none is known or a test's noauction holds. The bot's map thread, once per plan asked at a checkpoint with gear far
+// behind
+float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
+{
+    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !TestConstraints::AuctionStopsOffered(botAI->testConstraints))
+        return std::numeric_limits<float>::infinity();
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    auto const keep = [bot](Service const& spawn) { return Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+    for (Nearby const& found :
+         indexes->NearestWhere(ServiceKind::Auctioneer, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                               bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
+        return WorldTravel::WalkMinutes(found.distance, runSpeed);
+    return std::numeric_limits<float>::infinity();
 }
 
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
@@ -1976,6 +2150,13 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         walk.working = walk.runs && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
     }
     inputs.situation.underWay = GoalApply::UnderWayOf(goals, walk);
+    // Strength (SG6): asked at a checkpoint only, with the bot's memory; the job reads the parts and prices. SG7: the
+    // checkpoint's own flag (a plan asked before it leaves it set), and with gear far behind the auctioneer's walk
+    inputs.situation.strengthAsked = goals.strengthDue;
+    inputs.situation.strength.memory = goals.strength;
+    if (goals.strengthDue &&
+        Strength::LevelOf(Strength::Part::Gear, inputs.snapshot.strength) == Strength::PartLevel::FarBehind)
+        inputs.situation.strength.gearWayMinutes = AuctioneerWalkMinutes(botAI, bot);
     inputs.situation.fieldOrderNode = GoalApply::FieldOrderNode(goals);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
@@ -2093,11 +2274,12 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     }
 }
 
-// questing-2 QS5 (d): the gear plan's worth of an upgrade (GearWorth::Worth: the copper the gain earns while the bot
-// wears the item), read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth
-// nothing); per quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once
-// it has the level counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
-// (Take::ChainUpgrade). The worn gear's scores are read once per fill, and each quest's items once
+// questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of
+// a weighted level; the slot is the gear worth reader's, the item's level its template's, an heirloom's the reference),
+// read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth nothing); per
+// quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once it has the level
+// counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
+// (Take::ChainUpgrade). The worn gear is read once per fill, and each quest's items once
 void FillUpgrades(Player* bot, Snapshot& snapshot)
 {
     if (PlannerPool::IsWorkerThread())
@@ -2116,13 +2298,14 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
     std::sort(asked.begin(), asked.end());
     asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
     std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
+    Strength::GearReading const worn = Strength::ReadGear(bot);
     std::vector<std::pair<std::uint32_t, std::uint32_t>>
-        scored;  // (quest, its best item's copper): chains share quests
-    auto const copperOf = [&](QuestRecord const& record) -> std::uint32_t
+        scored;  // (quest, the lag its best item closes, in tenths): chains share quests
+    auto const lagOf = [&](QuestRecord const& record) -> std::uint32_t
     {
-        for (auto const& [id, copper] : scored)
+        for (auto const& [id, tenths] : scored)
             if (id == record.id)
-                return copper;
+                return tenths;
         Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
         if (!quest)
             return 0;
@@ -2138,7 +2321,12 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             if (!reader)
                 reader.emplace(botAI);
             if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
-                best = std::max(best, GearWorth::Worth(input->worth));
+            {
+                std::uint32_t const itemLevel =
+                    proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
+                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
+                best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
+            }
         };
         for (uint32 const item : quest->RewardItemId)
             read(item);
@@ -2152,11 +2340,11 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
         QuestRecord const* record = quests->Find(id);
         if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
             continue;
-        if (std::uint32_t const copper = copperOf(*record))
-            snapshot.upgrades.emplace_back(id, copper);
-        if (std::uint32_t const copper =
-                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, copperOf))
-            snapshot.chainUpgrades.emplace_back(id, copper);
+        if (std::uint32_t const tenths = lagOf(*record))
+            snapshot.upgrades.emplace_back(id, tenths);
+        if (std::uint32_t const tenths =
+                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, lagOf))
+            snapshot.chainUpgrades.emplace_back(id, tenths);
     }
 }
 
@@ -2332,6 +2520,11 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion)
                     Place{spot.GetMapId(), spot.GetPositionX(), spot.GetPositionY(), spot.GetPositionZ()});
     }
     FillUpkeep(bot, snapshot);
+    // Strength SG3: the gear part of the bot's lag (19 slots); training and riding come from the needs list
+    Strength::GearReading const gear = Strength::ReadGear(bot);
+    snapshot.strength.level = snapshot.level;
+    snapshot.strength.gearLag = gear.lag.lag;
+    snapshot.strengthSlots = static_cast<std::uint8_t>(gear.lag.slotsCounted);
     // The route search's view as a trip asks it (NewRpgTravelAction::RequestRoute): transports on, the hearthstone
     // while it is held, a test's constraints. The trip's freeride is a request field, not priced here (WN1a)
     snapshot.route = TravelRoute::FillSnapshot(bot, 0);
@@ -2389,6 +2582,8 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                                WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
+        LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
+        GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
     }
 }
 
@@ -2576,6 +2771,36 @@ void SituationChanged(PlayerbotAI* botAI)
     state.AskPlan(ASK_SITUATION);
     if (state.goals)
         state.goals->situationChanged = true;
+}
+
+void StrengthCheckpoint(PlayerbotAI* botAI)
+{
+    GoalsOf(botAI, botAI->GetBot()).strengthDue = true;
+    SituationChanged(botAI);
+}
+
+bool EarnRuns(PlayerbotAI* botAI) { return RunningEarn(botAI) != nullptr; }
+
+char const* EarnEnded(PlayerbotAI* botAI, bool lap)
+{
+    GoalApply::StrengthRun* run = RunningEarn(botAI);
+    if (!run)
+        return nullptr;
+    GoalApply::EarnRun& earn = *run->earn;
+    double const minutes = EarnMinutes(*run);
+    if (!lap && !Strength::BoundPassed(earn.scope, minutes))
+        return nullptr;
+    earn.end = Strength::EndOf(earn.scope, EarnProgress(botAI, earn), true, minutes);
+    return Strength::EarnStatusWord(earn.end);
+}
+
+bool StrengthAge(PlayerbotAI* botAI, float minutes)
+{
+    GoalApply::StrengthRun* run = RunningEarn(botAI);
+    if (!run)
+        return false;
+    run->earn->scope.startMinutes -= minutes;
+    return true;
 }
 
 Upkeep::SafeAreas SafeAreasHere(Player* bot, PlannerIndexes const& indexes)
@@ -2984,8 +3209,10 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
         if (goals.run.running && !Goals::IsInterlude(current.kind))
             GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
         NoteStalled(bot, goals);
+        std::uint32_t const behindMs = goals.slot.PreviousStartedMs();
         if (goals.slot.End(now))
         {
+            GoalApply::FollowStrength(goals, behindMs);  // strength SG8: an earning goes on after the needs' trip
             GoalApply::Active const resumed = goals.slot.Query();
             if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (WT63e): the clock without the interlude
                 LOG_INFO("playerbots", "[Probe] {} resumes kind {}: its order counts {:.1f} of {:.1f} min{}",
@@ -3001,6 +3228,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
                 return {true, false, nullptr};
             }
             NoteResumeNotStarted(bot, resumed, executor);
+            LogStrengthEnd(botAI, goals);  // strength SG8: a strength goal that cannot go on ends here
+            GoalApply::NoteStrengthEnd(goals);
             if (goals.run.running)
                 GoalApply::EndRun(goals, LogNow(bot), XpNow(bot), now, BlockMs(), GainNow(bot));
             NoteStalled(bot, goals);
@@ -3038,7 +3267,8 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     FirstRefusal first;
     if (decision.action == GoalApply::IdleAction::Apply)
     {
-        GoalApply::SpendMoments(goals);  // questing-4 QU35: the idle step's full choice decides
+        LogStrength(bot, goals);
+        SpendPlanMoments(botAI, goals);  // questing-4 QU35: the idle step's full choice decides
         if (ApplyPlan(botAI, bot, goals, now, tests, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);

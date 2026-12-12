@@ -6,12 +6,13 @@
 
 // Standalone harness of the need factor and sickness in the planner (upkeep WU16): upkeep's needs list
 // (UpkeepNeedRules.h) bridged into the goal model (NeedGoalBridge.h, GoalModel.h). Named scenarios print their ranked
-// options with the reasons: a bot 12 g short at 39 for journeyman riding earns, and quests again once the rank is
-// bought; a bot with its reserve covered quests on; a frugal bot saves earlier than a spendthrift; a sick bot rests.
+// options with the reasons: a bot 12 g short at 39 for journeyman riding values copper more, and quests again once
+// the rank is bought; a bot with its reserve covered quests on; a frugal bot saves earlier than a spendthrift; a sick
+// bot rests. No bot here is offered a Money option: only strength's earning is one (SG8), and no checkpoint is asked.
 // Then an invariant search over generated snapshots (seed and count printed, the first counterexample shown):
 //  I1 lowering the gold never lowers an earning option's value per minute and never raises the route's; a broke bot
-//     with a shortfall ranks the copper-heavy spot first as money-making, reason gold_short
-//  I2 a bot without a shortfall has no gold_short option and is not short of the reserve
+//     with a shortfall is offered no Money option, and past its first zone keeps the copper-heavy spot as a grind
+//  I2 a bot without a shortfall has no Money option and is not short of the reserve
 //  I3 a sick bot's first option is Rest, reason sick, and no option fights or walks to a fight
 //  I4 every option has a reason and finite values, and the ranking is deterministic
 // With `--repo <module root>` the skill path live (professions WR11, SkillPathBridge.h) on the dumped recipe index:
@@ -128,14 +129,6 @@ void Print(std::string const& who, NeedList const& needs, Ranked const& ranked)
               << GoalHarness::Summary(ranked) << "\n";
 }
 
-bool HasReason(Ranked const& ranked, char const* reason)
-{
-    for (Option const& option : ranked.options)
-        if (option.reason == reason)
-            return true;
-    return false;
-}
-
 bool Fights(GoalKind kind)
 {
     return kind == GoalKind::Quest || kind == GoalKind::Grind || kind == GoalKind::Money || kind == GoalKind::Gather ||
@@ -145,15 +138,15 @@ bool Fights(GoalKind kind)
 Option const* Spot(Ranked const& ranked, std::uint32_t id)
 {
     for (Option const& option : ranked.options)
-        if ((option.kind == GoalKind::Grind || option.kind == GoalKind::Money) && option.target == id)
+        if (option.kind == GoalKind::Grind && option.target == id)
             return &option;
     return nullptr;
 }
 
 std::vector<std::uint32_t> const APPRENTICE = {SPELL_APPRENTICE};
 
-// 12 g short at 39 for journeyman riding: money-making offered, after the quest route (QU37: the quest goal ranks
-// before an interest); at 40 with the rank bought and the reserve covered, no money-making
+// 12 g short at 39 for journeyman riding: the copper-heavy spot is a grind, after the quest route (QU37: the quest
+// goal ranks before an interest), no Money option (SG8); at 40 with the rank bought and the reserve covered it quests
 void ShortForRiding(UpkeepIndex const& index)
 {
     std::cout << "12 g short for riding at 39:\n";
@@ -166,10 +159,10 @@ void ShortForRiding(UpkeepIndex const& index)
           "the case: journeyman riding in the reserve, 12 g short (reserve riding " + Money(needs.reserveRiding) + ")");
     Ranked const ranked = Plan(bot, needs);
     Print("short", needs, ranked);
-    Option const* const earning = GoalHarness::Find(ranked, GoalKind::Money, SPOT_GOLD);
-    Check(earning && earning->reason == "gold_short" && GoalHarness::Top(ranked) &&
-              GoalHarness::IsRoute(*GoalHarness::Top(ranked)),
-          "a short bot is offered money-making, after its quest route");
+    Option const* const earning = Spot(ranked, SPOT_GOLD);
+    Check(earning && !GoalHarness::Has(ranked, GoalKind::Money) && GoalHarness::Top(ranked) &&
+              GoalHarness::IsRoute(*GoalHarness::Top(ranked)) && ranked.need.shortOfReserve,
+          "a short bot is offered the copper spot as a grind, after its quest route, and no Money option");
     Check(ranked.shortText.find("short for journeyman riding") != std::string::npos && ranked.shortfallCopper > 0,
           "the shortfall is named: " + ranked.shortText);
 
@@ -180,8 +173,8 @@ void ShortForRiding(UpkeepIndex const& index)
     Ranked const quests = Plan(after, covered);
     Print("rank bought at 40", covered, quests);
     Check(covered.shortfall == 0 && covered.reserveRiding == 0, "the bought rank leaves no shortfall");
-    Check(GoalHarness::TopIs(quests, GoalKind::Quest, 0, Goals::ROUTE_REASON) && !HasReason(quests, "gold_short") &&
-              quests.shortText.empty(),
+    Check(GoalHarness::TopIs(quests, GoalKind::Quest, 0, Goals::ROUTE_REASON) &&
+              !GoalHarness::Has(quests, GoalKind::Money) && !quests.need.shortOfReserve && quests.shortText.empty(),
           "the bot quests again");
 }
 
@@ -209,8 +202,9 @@ void ReserveCovered(UpkeepIndex const& index)
     NeedList const needs = ComputeNeeds(bot, index, rates);
     Ranked const ranked = Plan(bot, needs);
     Print("twice the reserve", needs, ranked);
-    Check(GoalHarness::TopIs(ranked, GoalKind::Quest, 0, Goals::ROUTE_REASON) && !HasReason(ranked, "gold_short"),
-          "a covered bot quests on, no gold_short option");
+    Check(GoalHarness::TopIs(ranked, GoalKind::Quest, 0, Goals::ROUTE_REASON) &&
+              !GoalHarness::Has(ranked, GoalKind::Money) && !ranked.need.shortOfReserve,
+          "a covered bot quests on, not short of its reserve, no Money option");
 }
 
 void FrugalSavesEarlier(UpkeepIndex const& index)
@@ -232,8 +226,11 @@ void FrugalSavesEarlier(UpkeepIndex const& index)
     Check(frugalNeeds.reserve > spenderNeeds.reserve && frugalNeeds.shortfall > 0 && spenderNeeds.shortfall == 0,
           "the frugal bot's reserve is larger: it is short, the spendthrift is not");
     Check(frugalSpot && spenderSpot && frugalSpot->valuePerMinute > spenderSpot->valuePerMinute &&
-              frugalSpot->reason == "gold_short" && !HasReason(spenderRanked, "gold_short"),
-          "the frugal bot values the copper more and saves (gold_short); the spendthrift does not");
+              frugalRanked.need.factor > spenderRanked.need.factor && frugalRanked.need.shortOfReserve &&
+              !spenderRanked.need.shortOfReserve && !GoalHarness::Has(frugalRanked, GoalKind::Money) &&
+              !GoalHarness::Has(spenderRanked, GoalKind::Money),
+          "the frugal bot values the copper spot more (its need factor) and is short of its reserve; the spendthrift "
+          "is not; neither is offered a Money option");
 }
 
 void SickRests(UpkeepIndex const& index)
@@ -374,28 +371,27 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
         {
             ++brokeCases;
             Ranked const brokeRanked = Plan(broke, brokeNeeds);
-            // LT1a: in its first zone a broke bot farms no money, its quests pay; past it the money-making is offered
-            // (QU37: after a quest route)
-            Option const* const earning = GoalHarness::Find(brokeRanked, GoalKind::Money, SPOT_GOLD);
-            bool const earns = FarTaste::InFirstZone(broke.level) ? !GoalHarness::Has(brokeRanked, GoalKind::Money)
-                                                                  : earning && earning->reason == "gold_short";
+            // SG8: no Money option without strength's earning; LT1a: in its first zone a broke bot farms nothing, its
+            // quests pay; past it the copper-heavy spot stays offered as a grind
+            bool const earns = !GoalHarness::Has(brokeRanked, GoalKind::Money) &&
+                               (FarTaste::InFirstZone(broke.level) || Spot(brokeRanked, SPOT_GOLD));
             if (!earns)
                 fail(0, "broke: " + Dump(broke, brokeNeeds, brokeRanked));
         }
 
-        // I2: no shortfall, no gold_short
+        // I2: no shortfall, no Money option
         if (!needs.shortfall)
         {
             ++reached[1];
-            if (HasReason(ranked, "gold_short") || ranked.need.shortOfReserve || ranked.shortfallCopper)
+            if (GoalHarness::Has(ranked, GoalKind::Money) || ranked.need.shortOfReserve || ranked.shortfallCopper)
                 fail(1, Dump(bot, needs, ranked));
         }
     }
     std::cout << "  reached: I1 " << reached[0] << " (broke with a shortfall " << brokeCases << "), I2 " << reached[1]
               << ", I3 " << reached[2] << ", I4 " << reached[3] << "\n";
     Check(violations[0] == 0 && brokeCases > 0,
-          "I1 the gold's worth is monotone; a broke short bot is offered money-making (below 10: no money goal)");
-    Check(violations[1] == 0 && reached[1] > 0, "I2 no shortfall, no gold_short");
+          "I1 the gold's worth is monotone; a broke short bot is offered no Money option, past 10 the copper spot");
+    Check(violations[1] == 0 && reached[1] > 0, "I2 no shortfall, no Money option");
     Check(violations[2] == 0 && reached[2] > 0, "I3 a sick bot rests first and nothing fights");
     Check(violations[3] == 0, "I4 reasons, finite values, a deterministic ranking");
 }

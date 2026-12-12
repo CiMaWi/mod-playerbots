@@ -163,6 +163,7 @@ GearWorth::AuctionGear GearWorth::LinesAt(PlayerbotAI* botAI, AuctionIndex::Snap
         line.auctionId = lots[i]->id;
         line.excessUnitWorth = protos[i]->SellPrice;
         out.lines.push_back(line);
+        out.slots.push_back(offers[i].slot);
     }
     if (out.lines.empty())
         out.noOfferSlot = NoOfferSlotOf(bot, filled);

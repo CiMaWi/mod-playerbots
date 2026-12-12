@@ -1038,6 +1038,17 @@ bool StartOrder(PlayerbotAI* botAI, Player* bot, Planner::QuestOrder order,
     bool added = false;
     NoteLog(bot, run.marks, added);
     run.startedAt = Planner::QuestFieldExec::Stamp(getMSTime());
+    run.quick = TestConstraints::OrdersQuickened(botAI->testConstraints);
+    // Questing-4 QU55: a quest that turned ready between orders (no order's count named it) gets its QuestReady row
+    // here, from the order that hands it in
+    std::vector<uint32> const unnamed = Planner::QuestFieldExec::ReadyUnnamed(
+        run.order, [bot](uint32 questId) { return bot->GetQuestStatus(questId) == QUEST_STATUS_COMPLETE; },
+        [botAI](uint32 questId) { return botAI->countedQuestCompletions.count(questId) != 0; });
+    for (uint32 const questId : unnamed)
+    {
+        botAI->RecordQuestCompleted(questId);
+        EventLog::Emit(bot, EventLog::EventType::QuestReady, "executor", questId, 0);
+    }
     if (start.traced)
     {
         LOG_INFO("playerbots",

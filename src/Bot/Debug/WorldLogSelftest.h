@@ -443,7 +443,7 @@ inline void CheckDecisions(Checker& checker)
         "quest_use fight_leave item_spend item_buff profession quest_exec combat_action combat_reject combat_known "
         "combat_table combat_rows combat_sample combat_effect combat_cast combat_heal combat_dealt stand "
         "combat_offengine target auction gear way leave population quest_field assemble offer fight engine "
-        "plan_moment other ",
+        "plan_moment strength other ",
         "a word per decision kind");
 
     uint32_t const visit = PackVisitCounts(3, 12, VISIT_COUNT_MAX + 5);

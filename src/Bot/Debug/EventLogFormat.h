@@ -251,6 +251,40 @@ constexpr int64_t CarryAmount(CarryCounts const& counts)
            static_cast<int64_t>(CarryField(counts.none)) << 32;
 }
 
+// CarryLag (strength SG3): how far the bot lags behind its level, written right after its Carry row with the same src.
+// StrengthRules.h decides the lags and the levels (0 fine, 1 behind, 2 far behind); this packs what it is handed
+struct CarryLagCounts
+{
+    uint32_t gearTenths = 0;    // gear lag, tenths of a level
+    uint32_t slotsCounted = 0;  // the slots the gear lag is the mean of
+    uint32_t trainLag = 0;      // levels the oldest waiting ability has waited
+    uint32_t trainWaiting = 0;  // abilities waiting
+    uint32_t rideLag = 0;       // levels since the next riding rank opened
+    uint32_t gearLevel = 0;
+    uint32_t trainLevel = 0;
+    uint32_t rideLevel = 0;
+};
+
+constexpr uint32_t CARRY_LAG_LEVEL_MAX = 3;  // a part's level takes 2 bits
+
+// The row's id: gear lag tenths (16 bits), slots counted (8 bits)
+constexpr uint32_t CarryLagId(CarryLagCounts const& counts)
+{
+    return CarryField(counts.gearTenths, 0xFFFF) | CarryField(counts.slotsCounted) << 16;
+}
+
+// The row's amount: training lag, waiting, riding lag (8 bits each); the gear, training and riding levels (2 bits
+// each, from bit 32). A riding rank is open exactly when the riding level is not 0
+constexpr int64_t CarryLagAmount(CarryLagCounts const& counts)
+{
+    return static_cast<int64_t>(CarryField(counts.trainLag)) |
+           static_cast<int64_t>(CarryField(counts.trainWaiting)) << 8 |
+           static_cast<int64_t>(CarryField(counts.rideLag)) << 16 |
+           static_cast<int64_t>(CarryField(counts.gearLevel, CARRY_LAG_LEVEL_MAX)) << 32 |
+           static_cast<int64_t>(CarryField(counts.trainLevel, CARRY_LAG_LEVEL_MAX)) << 34 |
+           static_cast<int64_t>(CarryField(counts.rideLevel, CARRY_LAG_LEVEL_MAX)) << 36;
+}
+
 enum class QuestItemKind : uint8_t
 {
     Work,

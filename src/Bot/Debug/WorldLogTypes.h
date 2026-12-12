@@ -77,11 +77,13 @@ enum class DecisionKind : uint8_t
     Fight,            // awareness (AW57): the fight judgement's verdict changed (stay, leave), with its two ends
     Engine,           // combat foundation (CF9e): the engine rule's step (EngineRules.h): stuck_cast, noncombat_cast,
                       // held, enter, wait, leave; reason the hold or the refusal, ref the unit's entry
-    PlanMoment        // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
+    PlanMoment,       // questing-4 (QU35): a plan job asked for, choice its moment (first, situation, stall, other,
                       // status_end), reason the kind of the goal held, value the seconds since the bot's previous job
+    Strength          // strength (SG6): the choice at a checkpoint, choice the remedy or none, reason holds or why
+                      // none, value the sum; the part with its lag, its level with its price, the minutes
 };
 
-constexpr size_t DECISION_KIND_COUNT = 43;
+constexpr size_t DECISION_KIND_COUNT = 44;
 // clang-format off: a grid of five words per line
 constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS = {
     "rpg_status",      "route",           "trip",            "errand",          "inn",
@@ -92,10 +94,9 @@ constexpr std::array<std::string_view, DECISION_KIND_COUNT> DECISION_KIND_WORDS 
     "combat_effect",   "combat_cast",     "combat_heal",     "combat_dealt",    "stand",
     "combat_offengine", "target",         "auction",         "gear",            "way",
     "leave",           "population",      "quest_field",     "assemble",        "offer",
-    "fight",           "engine",          "plan_moment"};
+    "fight",           "engine",          "plan_moment",     "strength"};
 // clang-format on
-static_assert(static_cast<size_t>(DecisionKind::PlanMoment) + 1 == DECISION_KIND_COUNT,
-              "a word for every decision kind");
+static_assert(static_cast<size_t>(DecisionKind::Strength) + 1 == DECISION_KIND_COUNT, "a word for every decision kind");
 
 constexpr size_t DECISION_ALTERNATIVES = 3;
 

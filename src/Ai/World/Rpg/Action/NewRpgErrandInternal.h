@@ -54,6 +54,7 @@ struct ErrandOrder
     WorldPosition trainerPlace{};  // its spawn, on any map
     char const* reason{nullptr};   // why the planner orders it: the errand row's reason when nothing on the trip is due
     char const* word{"errand"};    // the start's Status row word (a running status ends as interrupted)
+    bool strengthGear{false};      // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
 };
 // NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure

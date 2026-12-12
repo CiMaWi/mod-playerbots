@@ -112,6 +112,20 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+// Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
+// route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
+void StrengthCheckpoint(PlayerbotAI* botAI);
+// Strength SG8 (PLAN 3.6), the gather executor on the bot's map thread: whether the earning that holds the slot ended
+// (Strength::EndOf), its status word then (earn_reached, earn_short), else nullptr. `lap` at a lap's end: the purse and
+// the goods are read. Between laps only the bound's clock, O(1); the goods are read once it has passed. Any other
+// goal: nullptr
+char const* EarnEnded(PlayerbotAI* botAI, bool lap);
+// Strength SG8: an earning holds the slot and has no end yet (the gather executor waits where it would end a plain
+// circuit: full bags, no stop back). O(1)
+bool EarnRuns(PlayerbotAI* botAI);
+// Strength SG8, a test's `playerbots strength <bot> age <minutes>`: the earning under way started that much earlier
+// (its scope's start moves back), so its bound passes without the wait; false when no earning holds the slot
+bool StrengthAge(PlayerbotAI* botAI, float minutes);
 // Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
 // due, and a job out from before the completion is not used. The running order goes on to its own end (questing-4
 // QU34: a completion is no breaking moment, GoalApply::RefreshRoute). O(1)

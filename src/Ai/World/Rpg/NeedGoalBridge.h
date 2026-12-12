@@ -39,14 +39,13 @@ struct NeedInputs
 {
     std::uint64_t reserveCopper{0};  // unscaled: the goal model scales it by thrift as the needs rules do
     std::uint64_t shortfallCopper{0};
-    std::string shortKind;          // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
-    std::string shortText;          // "12g 0s 0c short for journeyman riding"
-    bool trainingUnpayable{false};  // pressing training whose cheapest waiting spell the funded gold does not pay
-    OwnNeed training;               // TrainingLevel pressing
-    OwnNeed riding;                 // RidingErrandDue
-    OwnNeed pet;                    // PetErrandDue
-    StockMask stockWanted{0};       // NQ32: Goals::Situation::stockWanted
-    bool trainingWanted{false};     // NQ32: TrainingLevel wanted
+    std::string shortKind;       // the largest unpaid part's kind word (Upkeep::KindWord): NeedShort's src
+    std::string shortText;       // "12g 0s 0c short for journeyman riding"
+    OwnNeed training;            // TrainingLevel pressing
+    OwnNeed riding;              // RidingErrandDue
+    OwnNeed pet;                 // PetErrandDue
+    StockMask stockWanted{0};    // NQ32: Goals::Situation::stockWanted
+    bool trainingWanted{false};  // NQ32: TrainingLevel wanted
 };
 
 struct ReservePart
@@ -92,13 +91,8 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
     inputs.reserveCopper =
         list.reserveRepair + list.reserveStock + list.reserveTraining + list.reserveRiding + list.reserveProfession;
     inputs.shortfallCopper = list.shortfall;
-    // The questing test's money goal (questing WQ37): pressing training the gold cannot pay (TrainingPresses without
-    // TrainingLevel), whether or not the reserve is short
     for (UpkeepNeeds::Need const& need : list.needs)
     {
-        if (need.kind == UpkeepKind::TrainerSpell && UpkeepNeeds::TrainingPresses(need) && need.cheapest > 0 &&
-            need.funded < need.cheapest)
-            inputs.trainingUnpayable = true;
         // The stops of their own (NR14): upkeep's rules decide, the goal model offers the trip. Wanted training makes
         // none: it rides on a stop the bot makes anyway (NQ.20)
         if (need.kind == UpkeepKind::TrainerSpell &&
@@ -144,7 +138,6 @@ inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
     situation.shortfallCopper = inputs.shortfallCopper;
     situation.shortKind = inputs.shortKind;
     situation.shortText = inputs.shortText;
-    situation.trainingUnpayable = inputs.trainingUnpayable;
     situation.stockWanted = inputs.stockWanted;
     situation.trainingWanted = inputs.trainingWanted;
     // The walk and its safety are the map thread's (OwnStop)

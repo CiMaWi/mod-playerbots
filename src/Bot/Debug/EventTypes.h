@@ -33,6 +33,7 @@ enum class EventType : uint8_t
     BridgeOwnLine,
     CannedLine,
     Carry,        // what a bot carries and wears, about hourly and at logout (questing QU4)
+    CarryLag,     // beside each Carry row: how far the bot lags behind its level (strength SG3)
     CombatClock,  // the core's clock ended the fight with a creature (combat-foundation CF.73)
     Constraint,
     CraftVisit,
@@ -176,6 +177,7 @@ constexpr std::array<TypeRow, EVENT_TYPE_COUNT> TYPES = {{
     {EventType::BridgeOwnLine, "BridgeOwnLine", ROW_ONLY},
     {EventType::CannedLine, "CannedLine", ROW_ONLY},
     {EventType::Carry, "Carry", ROW_ONLY},
+    {EventType::CarryLag, "CarryLag", ROW_ONLY},
     {EventType::CombatClock, "combat_clock", ROW_ONLY},
     {EventType::Constraint, "Constraint", ROW_ONLY},
     {EventType::CraftVisit, "CraftVisit", ROW_ONLY},

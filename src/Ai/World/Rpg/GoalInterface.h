@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "BridgeGoals.h"
+#include "EarnRules.h"
 #include "GatherRules.h"
 #include "GoalModel.h"
 #include "InterludeInputs.h"
@@ -238,6 +239,9 @@ public:
 
     // The last End resumed a goal whose interludes passed INTERLUDE_SHIFT_MAX_MS: part of this one counted against it
     bool Bounded() const { return _bounded; }
+
+    // The start of the goal an interlude interrupted (it waits behind the interlude that holds the slot), else 0
+    std::uint32_t PreviousStartedMs() const { return _previous ? _previous->startedMs : 0; }
 
     bool HasExternal() const { return _current.Is() && IsExternal(_current.source); }
 
@@ -739,6 +743,29 @@ struct Missed
     std::uint32_t price{0};  // the copper the missed trip needed (NQ33: the gold that lifts a hold; 0 = no gold exit)
 };
 
+// Strength SG8 (PLAN 3.6): an earning under way: its scope (the part, the purse to reach, the bound; its start 0, the
+// clock the minutes since StrengthRun::startedMs, so a test's age moves the start back), the needs' reserve the plan
+// read (the gear's purse is what lies above it), its circuit (the plan's at its start: resumed after an interlude it
+// walks it again, a later plan holds none), the progress at its start and the end the executor found
+struct EarnRun
+{
+    Strength::EarnScope scope;
+    std::uint64_t reserve{0};
+    std::vector<std::uint32_t> stops;
+    double startProgress{0.0};
+    Strength::EarnEnd end{Strength::EarnEnd::Running};
+};
+
+// Strength (SG6): the strength goal that holds the slot: the choice the plan made it for, the parts that choice read,
+// and its start (Active::startedMs); an earning's run (SG8)
+struct StrengthRun
+{
+    Strength::Choice choice;
+    Strength::Parts parts;
+    std::uint32_t startedMs{0};
+    std::optional<EarnRun> earn;
+};
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -770,6 +797,16 @@ struct BotGoals
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
     bool variationTaken{false};
+    // Strength (SG6, PLAN 3.3 rule 5): per part, what its last strength activity ended with, until the part reads fine
+    // (TakePlan) or Choose finds its lag or the purse changed; memory only, a logout costs one extra try. The strength
+    // goal under way, until its end remembers it (EndStrength)
+    Strength::Memory strength{};
+    std::optional<StrengthRun> strengthRun;
+    // Strength SG7 (the SG6 review's checkpoint gap): a checkpoint whose strength choice no decided plan has made yet.
+    // Set beside checkpoint (EndRouteOrder) and by a test's `playerbots strength <bot> checkpoint`; a plan asked while
+    // it is set carries the choice (GoalPlan::strengthAsked) and deciding that plan spends it (SpendStrength). The
+    // moments cannot carry it: SpendMoments clears checkpoint also for a plan asked before it, which made no choice
+    bool strengthDue{false};
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -910,6 +947,82 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     goals.planMs = planMs;
     goals.planUsed = false;
+    // Strength (SG6): a checkpoint's plan read the parts; one that reads fine loses its memory here too, as Forget did
+    // in the job before Choose (only the parts read fine: a strength goal that ended since keeps what it remembered)
+    if (goals.plan && goals.plan->ranked.strength)
+        goals.strength = Strength::Forget(goals.strength, goals.plan->ranked.strength->parts);
+}
+
+// Strength (SG6, PLAN 3.3 rule 5): the strength goal's end, however it ends, remembers its part with the lag it was
+// chosen at and the sum an earning was for (Strength::Remember). The lag at the choice stands for the lag at the end:
+// training and riding read complete only in the planner's job (from its needs list), and a visit that closed the lag
+// reads fine at the next checkpoint, which forgets it
+inline void EndStrength(BotGoals& goals)
+{
+    if (!goals.strengthRun)
+        return;
+    goals.strength = Strength::Remember(goals.strength, goals.strengthRun->choice, goals.strengthRun->parts);
+    goals.strengthRun.reset();
+}
+
+// A status ended (Planner::OnStatusEnd): the strength goal's end when it holds the slot
+inline void NoteStrengthEnd(BotGoals& goals)
+{
+    if (goals.strengthRun && goals.slot.Query().startedMs == goals.strengthRun->startedMs)
+        EndStrength(goals);
+}
+
+// Strength SG8 (PLAN 3.6): an interlude that starts over the strength goal holding the slot (the slot keeps that goal
+// behind it, Slot::Set) keeps its run too: the needs' trip at full bags does not end an earning. The run is set aside
+// before the goal's status hands over (Planner::OnStatusEnd ends the strength goal that holds the slot) and given
+// back by StartStrength; none for any other start
+inline std::optional<StrengthRun> SetStrengthAside(BotGoals& goals, Goals::GoalKind starting)
+{
+    Active const& current = goals.slot.Query();
+    if (!goals.strengthRun || !Goals::IsInterlude(starting) || !current.Is() || Goals::IsInterlude(current.kind) ||
+        current.startedMs != goals.strengthRun->startedMs)
+        return std::nullopt;
+    return std::exchange(goals.strengthRun, std::nullopt);
+}
+
+// A plan's option started as the goal at startedMs: a strength goal still under way ends now (it was replaced), and
+// the option the plan's strength choice marked begins one; an earning's with its scope: the purse to reach is the
+// part's price (Choice::cost), its bound the part's, the reserve and the circuit the plan's (SG8). An interlude keeps
+// the strength goal behind it (the run SetStrengthAside took, `aside`, or one kept by an earlier interlude): that goal
+// goes on after it. True when an earning began
+inline bool StartStrength(BotGoals& goals, Goals::Option const& option, std::uint32_t startedMs,
+                          std::optional<StrengthRun> aside = std::nullopt)
+{
+    if (aside)
+        goals.strengthRun = std::move(aside);
+    if (!option.strength && goals.strengthRun && goals.slot.PreviousStartedMs() == goals.strengthRun->startedMs)
+        return false;
+    EndStrength(goals);
+    if (!option.strength || !goals.plan || !goals.plan->ranked.strength)
+        return false;
+
+    Strength::Choice const& choice = goals.plan->ranked.strength->choice;
+    goals.strengthRun = StrengthRun{choice, goals.plan->ranked.strength->parts, startedMs, std::nullopt};
+    if (choice.remedy != Strength::Remedy::Earn || !choice.part)
+        return false;
+    goals.strengthRun->earn = EarnRun{
+        {*choice.part, choice.cost, 0.0, choice.bound}, goals.plan->ranked.need.baseReserve, goals.plan->earnStops};
+    return true;
+}
+
+// Strength SG8 (PLAN 3.6): the interlude ended and the goal behind it goes on (Slot::End moved its start on by the
+// interlude's length; `behindMs` its start before): the strength run follows its goal. An earning's clock does not
+// stop for the needs' trip: its start moves back by the same, so its bound passes at the same time
+inline void FollowStrength(BotGoals& goals, std::uint32_t behindMs)
+{
+    Active const& resumed = goals.slot.Query();
+    if (!goals.strengthRun || !behindMs || goals.strengthRun->startedMs != behindMs || !resumed.Is())
+        return;
+    constexpr double MS_PER_MINUTE = 60000.0;
+    std::uint32_t const shift = resumed.startedMs - behindMs;
+    goals.strengthRun->startedMs = resumed.startedMs;
+    if (goals.strengthRun->earn)
+        goals.strengthRun->earn->scope.startMinutes -= static_cast<double>(shift) / MS_PER_MINUTE;
 }
 
 // Questing-4 QU34 (P2): an order that begins while a plan is asked and not yet taken belongs to that plan, which keeps
@@ -1008,6 +1121,23 @@ inline void SpendMoments(BotGoals& goals)
     goals.orderEnded = false;
     goals.checkpoint = false;
     goals.stall = false;
+}
+
+// Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice
+// and spends the flag; one asked before it leaves the flag, and true says the next plan must be asked, which carries
+// the choice (one extra plan at most per checkpoint)
+inline bool SpendStrength(BotGoals& goals)
+{
+    if (!goals.strengthDue)
+        return false;
+
+    if (goals.plan && goals.plan->strengthAsked)
+    {
+        goals.strengthDue = false;
+        return false;
+    }
+
+    return true;
 }
 
 // NeedShort (upkeep §3.14): a taken plan's shortfall opens a window when there was none and closes it when it is back
@@ -1275,7 +1405,8 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
     if (!IsRouteOrder(goals, ended))
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
-    goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;  // questing-4 QU35: the activity's checkpoint
+    goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;    // questing-4 QU35: the activity's checkpoint
+    goals.strengthDue = goals.strengthDue || end == QuestOrderEnd::Done;  // strength SG7: its choice is due
     if (end == QuestOrderEnd::Done)  // questing-4 QU37c: a quest order between two variations
     {
         ++goals.ordersDone;
