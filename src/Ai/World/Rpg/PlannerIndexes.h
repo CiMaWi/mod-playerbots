@@ -866,6 +866,18 @@ struct CrowdingSnapshot
     std::uint32_t takenMs{0};
     std::uint64_t sequence{0};         // the refresh's number, from 1
     std::uint32_t positionLookups{0};  // players whose zone and area were pending and looked up in the pass
+    // Questing-4 QU23b (QU.37): node -> the bots whose running order is a field order at it
+    // (GoalApply::FieldOrderNode); players hold no order. Node ids are unique across maps
+    std::unordered_map<std::uint32_t, std::uint32_t> fieldBots;
+    std::uint32_t fieldOrders{0};
+
+    void AddFieldOrder(std::uint32_t node)
+    {
+        if (!node)
+            return;
+        ++fieldBots[node];
+        ++fieldOrders;
+    }
 
     void Add(std::uint32_t mapId, std::uint32_t zoneId, std::uint32_t areaId, bool bot, bool gathering = false)
     {

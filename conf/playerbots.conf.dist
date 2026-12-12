@@ -1536,6 +1536,11 @@ Playerbots.Test.MissLog = 0
 # skipped:questing_only names the dropped ones. Read again on .reload config. Bots led by a player keep their own ways.
 Playerbots.Test.QuestingOnly = 0
 
+# Questing draw control group (questing-4 QU49): bots whose guid satisfies (guid / 10) % 100 < this value draw nothing
+# among equal new quest starts in their zone and keep the route without the draw; 0 = every bot draws. A switch for
+# the nights' comparison of the two groups. Read at the start (0..100).
+Playerbots.Questing.DrawControlPercent = 10
+
 # World log (on when Dir is set)
 # The server writes the world log to Dir, the session folder the hub's tools/ac.js sets on every start (empty = off):
 # append-only CSV segments per stream (event, state, meta, decision, recorder), each with a header row, named

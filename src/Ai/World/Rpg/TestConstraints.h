@@ -137,6 +137,9 @@ constexpr Set FLIPPER = Set{1} << 44;
 constexpr Set NORETREAT = Set{1} << 45;
 // The quest log keeps a client's 25 slots (the core's Player::SetUnlimitedQuestLog off)
 constexpr Set CLIENTLOG = Set{1} << 48;  // 46 and 47 are taken on unlanded plan branches
+// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; 46 and 47 are taken on
+// unlanded plan branches, 48 is clientlog, 49 another plan's)
+constexpr Set NODRAW = Set{1} << 50;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -162,7 +165,8 @@ constexpr Row ROWS[] = {
     {"errand", Kind::Hold, ERRAND, "the errand trigger (an order passes)"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
-     "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},
+     "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
+     "goal offered or kept"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
@@ -231,6 +235,8 @@ constexpr Row ROWS[] = {
      "auction buy step (AuctionVisit.cpp BuyerAt, BuildResaleLines): the bot is a flipper; its kinds stay drawn"},
     {"noretreat", Kind::Other, NORETREAT,
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
+    {"nodraw", Kind::Other, NODRAW,
+     "planner route build (GoalRoute::Build): the bot draws nothing among equal new starts, as the control group"},
     {"clientlog", Kind::Other, CLIENTLOG,
      "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
 };
@@ -346,6 +352,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 {
     return canReward || (canAccept && QuestChoicesAllowed(set));
 }
+// the quest a bag item starts (UseStartQuestItem, the accept's row source `other`) is taken on the bot's own only while
+// it may accept one (questing-4 QU54: a looted item's quest came in under noquest)
+inline bool StartItemQuestTaken(bool accepts, Set set) { return accepts && QuestChoicesAllowed(set); }
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
@@ -457,6 +466,8 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 }
 // ghoststall, read where a walk of the dead is ordered (ReviveFromCorpseAction.cpp; nothing to apply or undo)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
+// nodraw, read where the planner's situation is built (Goals::Situation::noDraw; nothing to apply or undo)
+inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
 // slowplan, read where the bot's planner job is submitted (PlannerService.cpp SubmitGoals; nothing to apply or undo)
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)

@@ -26,6 +26,7 @@
 #include "FlightMap.h"
 #include "GameEventMgr.h"
 #include "GameObjectData.h"
+#include "GoalInterface.h"
 #include "GroupPurposeMgr.h"
 #include "InnPhase.h"
 #include "Log.h"
@@ -35,6 +36,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PerfMonitor.h"
+#include "PlannerBotState.h"
 #include "PlannerPool.h"
 #include "PlannerRecipes.h"
 #include "PlannerService.h"
@@ -655,6 +657,11 @@ void UpdateCrowding(uint32 diff)
             PlayerbotAI* botAI = GET_PLAYERBOT_AI(player);
             snapshot->Add(player->GetMapId(), zoneId, areaId, botAI != nullptr,
                           botAI && botAI->rpgInfo.GetStatus() == RPG_DO_GATHER);
+            // Questing-4 QU23b: the bot's running field order, read here as the gather status is: map threads set
+            // and end orders, and none runs during this world-thread hook (World::Update calls the script hooks after
+            // MapMgr::Update has waited for every map)
+            if (botAI && botAI->planner.goals)
+                snapshot->AddFieldOrder(GoalApply::FieldOrderNode(*botAI->planner.goals));
             // Assembly and the friendship store deal in random bots: no altbot, no self bot
             if (botAI && ListedInWho(player, botAI))
                 who->Add(WhoOf(player, zoneId, *purposes));
@@ -705,9 +712,10 @@ std::vector<std::string> IndexStatus()
     if (crowd)
         lines.push_back(Acore::StringFormat(
             "PLANNER crowding: snapshot #{}, age {} ms, {} bots, {} players in {} areas, {} zones, {} position "
-            "lookups; travel graph {}",
+            "lookups, {} field orders at {} nodes; travel graph {}",
             crowd->sequence, getMSTimeDiff(crowd->takenMs, getMSTime()), crowd->total.bots, crowd->total.players,
-            crowd->byArea.size(), crowd->byZone.size(), crowd->positionLookups, graph));
+            crowd->byArea.size(), crowd->byZone.size(), crowd->positionLookups, crowd->fieldOrders,
+            crowd->fieldBots.size(), graph));
     else
         lines.push_back(Acore::StringFormat("PLANNER crowding: no snapshot yet; travel graph {}", graph));
     lines.push_back(QuestIndexStatus());

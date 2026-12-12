@@ -12,10 +12,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "ErrandRules.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
@@ -25,6 +27,7 @@
 #include "QuestPlanTypes.h"
 #include "QuestRoute.h"
 #include "RouteRules.h"
+#include "TraitRules.h"
 #include "TravelGraph.h"
 
 // The quest route on travel graph nodes (questing-2 QS24b; decisions QS.17, QS.20, QS.23, QS.24, QS.25; questing-3
@@ -48,6 +51,11 @@ constexpr float AT_PLACE_YARDS = 150.0f;  // QS.23: the reach (100 walked yd) an
 // the best are equal, and the tie's figures decide among them (Tie, Build). QT33's bench: 156 of 197 recorded first
 // choices are that close; the tie changed 71 first stops, nearly all to a nearer one, for 1.3 % of the forecast worth
 constexpr float TIE_MARGIN = 0.2f;
+// Questing-4 QU48 (QU.36): the draw's own margin, a share of the best first-step value (DrawPick), and its numbers:
+// each quest's draw from the bot's guid (DrawOf), and the control group, one bot in DRAW_CONTROL that draws nothing
+constexpr float DRAW_MARGIN = 0.35f;
+constexpr std::uint64_t DRAW_SALT = 0xD4A3C0FFEE5A17EDULL;
+constexpr std::uint32_t DRAW_CONTROL_PERCENT = 10;  // Playerbots.Questing.DrawControlPercent's default (QU49)
 
 // Questing-3 QT45b (QT.38): the bot's own factors on the far places' pick (FarTaste::PickValue): the bot, the numbers,
 // each node's zone and the zones the bot has seen (sorted). A node of zone 0 counts as seen
@@ -58,6 +66,16 @@ struct FarPick
     NodeZones const* zones{nullptr};
     std::span<std::uint32_t const> seenZones{};
     std::uint32_t zone{0};  // QT45b round 4 (QT.39): the zone the bot is in, which gives no far place; 0: none known
+};
+
+// Questing-4 QU48 (QU.36): the draw's inputs: the bot's guid, the zone it is in, each node's zone and the margin
+struct Draw
+{
+    std::uint64_t guid{0};
+    std::uint32_t zone{0};  // 0: none known, no draw
+    NodeZones const* zones{nullptr};
+    float margin{DRAW_MARGIN};                           // 0: no draw
+    std::uint32_t controlPercent{DRAW_CONTROL_PERCENT};  // the control group's share of the guids, 0-100
 };
 
 // What a route is asked for: the bot at its point and height, the route's tuning values, and what the plan needs to
@@ -82,6 +100,7 @@ struct Ask
     std::span<std::uint32_t const> dryNodes;  // sorted: nodes whose field work the bot's memory leaves out (NodeMemory)
     std::span<std::uint32_t const> shutNodes;   // sorted: nodes the bot's memory leaves out whole
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: nodes the bot saw empty, with the seconds since
+    std::span<NodeCrowd const> crowd;           // sorted by node: the other bots ordered to a node (QU23a, QU.37)
     QuestFields::Pricing pricing{};
     QuestFields::PlaceTest const* safe{nullptr};  // questing-4 QU39 (QU.33): a sick bot's safe area (Route::Ask::safe)
     // Test inputs, not tuning values: the first stops a whole route is built from, and whether the build reads a
@@ -99,6 +118,11 @@ struct Ask
     // Questing-3 QT45b (QT.38): the far places picked by the bot's own factors (Detail::FarRoutes); null: by worth per
     // minute of trip and stay, today's pick
     FarPick const* farPick{nullptr};
+    // Questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (DrawPick); null: none, today's build
+    Draw const* draw{nullptr};
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop within STOP_JOIN_YARDS of one is
+    // before the others in the tie (TieKey::servesNeed). Empty: no such key
+    std::span<WorldTravel::WantedService const> services;
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -203,6 +227,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.stayMinutes = ask.stayMinutes;
     offers.dryNodes = ask.dryNodes;
     offers.emptiedNodes = ask.emptiedNodes;
+    offers.crowdNodes = ask.crowd;
     offers.meter = ask.meter;
     offers.rough = ask.pricing.rough;
     offers.everyMap = ask.farPlaces > 0;
@@ -292,6 +317,7 @@ struct TieKey
     bool atHand{false};
     bool underWay{false};  // questing-3 QT36b, QT37: the ask's stop under way
     bool begun{false};
+    bool servesNeed{false};  // questing-4 QU50 (QU.38): the stop is within STOP_JOIN_YARDS of a wanted need's service
     std::uint32_t yellowHandIns{0};
     float walkSeconds{0.0f};
 };
@@ -304,6 +330,8 @@ inline bool TieBefore(TieKey const& a, TieKey const& b)
         return a.underWay;
     if (a.begun != b.begun)
         return a.begun;
+    if (a.servesNeed != b.servesNeed)
+        return a.servesNeed;
     if (a.yellowHandIns != b.yellowHandIns)
         return a.yellowHandIns > b.yellowHandIns;
     return a.walkSeconds < b.walkSeconds;
@@ -318,6 +346,8 @@ inline TieWord TieWordOf(TieKey const& taken, TieKey const& other)
         return TieWord::UnderWay;
     if (taken.begun != other.begun)
         return TieWord::Begun;
+    if (taken.servesNeed != other.servesNeed)
+        return TieWord::Need;
     return taken.yellowHandIns != other.yellowHandIns ? TieWord::Yellow : TieWord::Walk;
 }
 
@@ -344,6 +374,13 @@ inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestI
     TieKey key;
     key.walkSeconds = choice.candidate.seconds;
     key.underWay = IsUnderWay(choice, ask);
+    if (!ask.services.empty())
+    {
+        WorldTravel::ErrandPlace const at{choice.candidate.mapId, choice.candidate.x, choice.candidate.y,
+                                          choice.candidate.z};
+        for (WorldTravel::WantedService const& service : ask.services)
+            key.servesNeed = key.servesNeed || WorldTravel::Yards(at, service.Place) <= WorldTravel::STOP_JOIN_YARDS;
+    }
     for (NeedCredits const& one : choice.candidate.offer->needs)
     {
         Need const& need = needs[one.need];
@@ -391,6 +428,79 @@ inline void Tie(std::vector<Choice>& choices, std::span<Need const> needs, Quest
                      [](auto const& a, auto const& b) { return TieBefore(a.first, b.first); });
     for (std::size_t i = 0; i < equal; ++i)
         choices[i] = tied[i].second;
+}
+
+// Questing-4 QU48 (QU.36): the bot's draw for a quest, a number from 0 to 1 from its guid and the quest's id (one step
+// of TraitRules' generator, as FarTaste::Taste seeds it), the same on every build and never stored
+inline float DrawOf(std::uint64_t guid, std::uint32_t quest)
+{
+    std::uint64_t state = ((guid << 32) | quest) ^ DRAW_SALT;
+    return static_cast<float>(static_cast<double>(TraitRules::NextRandom(state) >> 11) * 0x1.0p-53);
+}
+
+// The control group, by the guid's residue: (guid / 10) % 100 below the percent draws nothing (QU49; another residue
+// than the plan strength's control group, so the two do not coincide)
+inline bool InDrawControl(std::uint64_t guid, std::uint32_t percent = DRAW_CONTROL_PERCENT)
+{
+    return (guid / 10) % 100 < percent;
+}
+
+// The choice starts something new: no work at hand, not the stop under way, no quest with credits and no hand-in
+inline bool StartsNew(Choice const& choice, std::span<Need const> needs, QuestIndex const& index, Ask const& ask)
+{
+    TieKey const key = TieKeyOf(choice, needs, index, ask);
+    if (key.atHand || key.underWay || key.begun)
+        return false;
+    for (NeedCredits const& one : choice.candidate.offer->needs)
+        if (needs[one.need].kind == NeedKind::HandIn)
+            return false;
+    return true;
+}
+
+// A choice's draw: the highest of the quests it takes or begins
+inline float ChoiceDraw(Choice const& choice, std::span<Need const> needs, std::uint64_t guid)
+{
+    float drawn = 0.0f;
+    for (NeedCredits const& one : choice.candidate.offer->needs)
+        drawn = std::max(drawn, DrawOf(guid, needs[one.need].quest));
+    return drawn;
+}
+
+// Questing-4 QU48 (QU.36, PLAN 3.7 rule 2): the second pick after the first stop is settled. It runs only when that
+// stop starts something new and lies in the bot's zone; the candidates are the choices that start something new, lie
+// in the bot's zone and are valued at least (1 - margin) of the best, and the highest draw wins (an equal draw keeps
+// the first stop). The draw is no factor on a quest's worth, decides nothing about leaving the zone and never moves
+// work at hand, the stop under way, a begun quest or a hand-in. Returns the winner's index, else the choices' count
+inline std::size_t DrawPick(std::vector<Choice> const& choices, Choice const& first, std::span<Need const> needs,
+                            QuestIndex const& index, Ask const& ask)
+{
+    Draw const* const draw = ask.draw;
+    if (!draw || !draw->zones || !draw->zone || !(draw->margin > 0.0f) ||
+        InDrawControl(draw->guid, draw->controlPercent))
+        return choices.size();
+    auto const inZone = [draw](Choice const& choice)
+    { return draw->zones->ZoneOf(choice.candidate.index) == draw->zone; };
+    if (!inZone(first) || !StartsNew(first, needs, index, ask))
+        return choices.size();
+    float best = 0.0f;
+    for (Choice const& choice : choices)
+        best = std::max(best, choice.value);
+    float const floor = best * (1.0f - draw->margin);
+    float most = ChoiceDraw(first, needs, draw->guid);
+    std::size_t winner = choices.size();
+    for (std::size_t i = 0; i < choices.size(); ++i)
+    {
+        Choice const& choice = choices[i];
+        if (&choice == &first || choice.value < floor || !inZone(choice) || !StartsNew(choice, needs, index, ask))
+            continue;
+        float const drawn = ChoiceDraw(choice, needs, draw->guid);
+        if (drawn > most)
+        {
+            most = drawn;
+            winner = i;
+        }
+    }
+    return winner;
 }
 
 // A choice as the print lists it: its values copied (an offer lives only until the next List or Changed), its worth
@@ -493,6 +603,8 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
     order.pricedMinutes = offer.pricedMinutes;
     order.worthPerMinute = Route::StopValue(offer.worth, 0.0f, order.pricedMinutes);
     order.node = candidate.node;
+    order.crowdBots = offer.crowdBots;
+    order.spawns = offer.spawns;
     order.z = candidate.z;
     return order;
 }
@@ -945,6 +1057,7 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
     base.aheadOffers.ShareGround(base.offers);
     base.aheadOffers.List(base.ahead.needs);
     std::vector<Detail::Walk> walks;
+    std::optional<Detail::Walk> drawnWalk;  // questing-4 QU48: the draw's route from a stop none was begun at
     Detail::Walk* taken = &base;
     TieWord tie = TieWord::None;
     std::vector<Plan> farRoutes;
@@ -978,6 +1091,16 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
             if (!atHand)
                 Tie(choices, base.log.needs, index, ask);
             Choice const* first = atHand ? atHand : &choices.front();
+            // Questing-4 QU48 (QU.36): the draw's second pick, after the first stop is settled (DrawPick)
+            if (firsts == 1)
+            {
+                std::size_t const drawn = DrawPick(choices, *first, base.log.needs, index, ask);
+                if (drawn < choices.size())
+                {
+                    first = &choices[drawn];
+                    tie = TieWord::Draw;
+                }
+            }
             if (firsts > 1)
             {
                 walks.reserve(firsts);
@@ -1039,6 +1162,25 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                         tie = TieWordOf(chosen, displaced);
                     }
                 }
+                std::size_t const drawn = DrawPick(choices, *first, base.log.needs, index, ask);
+                if (drawn < choices.size())
+                {
+                    if (drawn < firsts)
+                        taken = &walks[drawn];
+                    else
+                    {
+                        Detail::Walk& walk = drawnWalk.emplace(base);
+                        walk.plan.searches = 0;
+                        walk.plan.remembered = 0;
+                        Detail::Take(walk, choices[drawn], index, advance, ask);
+                        Detail::Extend(walk, searches, index, advance, ask);
+                        searched += walk.plan.searches;
+                        remembered += walk.plan.remembered;
+                        taken = &walk;
+                    }
+                    first = &choices[drawn];
+                    tie = TieWord::Draw;
+                }
                 taken->plan.searches = searched;
                 taken->plan.remembered = remembered;
                 if (ask.meter && ask.meter->compared)
@@ -1047,6 +1189,8 @@ inline Plan Build(TravelGraph const& graph, NodeTargets const& targets, QuestInd
                     compared.commonMinutes = common;
                     for (Detail::Walk const& walk : walks)
                         compared.routes.push_back(ComparedOf(walk.plan, common, &walk == taken));
+                    if (drawnWalk)
+                        compared.routes.push_back(ComparedOf(drawnWalk->plan, common, true));
                     *ask.meter->compared = std::move(compared);
                 }
             }

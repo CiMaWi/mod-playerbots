@@ -22,26 +22,32 @@
 // QuestFailRecord's
 namespace Planner::QuestAside
 {
-constexpr std::uint32_t ASIDE_STALLS = 2;  // a tuning value (QU.20)
-constexpr std::size_t MAX_QUESTS = 25;     // the quest log's slots: a round and a set-aside per quest held
+constexpr std::uint32_t ASIDE_STALLS = 2;   // a tuning value (QU.20)
+constexpr std::uint32_t ASIDE_DANGERS = 2;  // danger ends at one node, the same (questing-4 QU52)
+constexpr std::size_t MAX_QUESTS = 25;      // the quest log's slots: a round and a set-aside per quest held
 
 enum class Cause : std::uint8_t
 {
     SeenEmpty,
-    StallNet
+    StallNet,
+    Danger
 };
 
-inline std::string_view CauseName(Cause cause) { return cause == Cause::SeenEmpty ? "seen_empty" : "stall_net"; }
+inline std::string_view CauseName(Cause cause)
+{
+    return cause == Cause::SeenEmpty ? "seen_empty" : cause == Cause::StallNet ? "stall_net" : "danger";
+}
 
 // A quest's round: since its first note or its last credit
 struct Round
 {
     std::uint32_t quest{0};
-    std::uint32_t progress{0};          // the quest's progress at the round's start (QuestProgress)
-    bool listedRead{false};             // listed is read at the round's first look at an empty node
-    std::vector<std::uint32_t> listed;  // sorted: the nodes of its open objectives
-    std::vector<std::uint32_t> empty;   // sorted: the listed nodes seen empty in the round
-    std::uint32_t stalls{0};            // its orders the stall net ended in the round
+    std::uint32_t progress{0};               // the quest's progress at the round's start (QuestProgress)
+    bool listedRead{false};                  // listed is read at the round's first look at an empty node
+    std::vector<std::uint32_t> listed;       // sorted: the nodes of its open objectives
+    std::vector<std::uint32_t> empty;        // sorted: the listed nodes seen empty in the round
+    std::uint32_t stalls{0};                 // its orders the stall net ended in the round
+    std::vector<std::uint32_t> dangerNodes;  // the nodes of its orders that ended in danger (with repeats)
 };
 
 struct Aside
@@ -140,6 +146,22 @@ inline std::optional<Aside> NoteStallEnd(Book& book, std::uint32_t quest, std::u
     if (++round.stalls < ASIDE_STALLS)
         return std::nullopt;
     return Detail::SetAside(book, round, level, Cause::StallNet, round.stalls);
+}
+
+// An order expecting a field objective of `quest` at `node` ended in danger (once per order and quest: the service
+// calls it for the route's running order only, which the first report of the order's end consumes, so an end that
+// arrives as an order's end and as a status failure counts once). ASIDE_DANGERS ends at one node set the quest aside
+inline std::optional<Aside> NoteDangerEnd(Book& book, std::uint32_t quest, std::uint32_t node, std::uint8_t level,
+                                          std::uint32_t progress)
+{
+    if (!quest || !node || Detail::IsAside(book, quest))
+        return std::nullopt;
+    Round& round = Detail::RoundOf(book, quest, progress);
+    round.dangerNodes.push_back(node);
+    auto const ends = static_cast<std::uint32_t>(std::count(round.dangerNodes.begin(), round.dangerNodes.end(), node));
+    if (ends < ASIDE_DANGERS)
+        return std::nullopt;
+    return Detail::SetAside(book, round, level, Cause::Danger, ends);
 }
 
 // The quests still set aside, sorted; progressOf(quest) gives the quest's progress, none when it left the log. A
