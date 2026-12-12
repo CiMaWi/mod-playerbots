@@ -518,7 +518,7 @@ inline void Errands(std::vector<Check>& checks)
     ReplanInput in;
     in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
     in.fresh = &ranked;
-    in.delta.bagsFullNearVendor = true;
+    in.delta.needAtHand = true;
     Replan const replan = ReplanDecision(in);
     Add(checks, "errand (NQ29): full bags press, the vendor stop replaces the route goal",
         replan.verdict == ReplanVerdict::Switch && replan.chosen && replan.chosen->kind == GoalKind::Errand &&
@@ -556,7 +556,7 @@ inline void Errands(std::vector<Check>& checks)
         replanIn.fresh = &ranked;
         for (Option const& option : ranked.options)
             if (option.kind == GoalKind::Errand)
-                replanIn.delta.bagsFullNearVendor = SellsAtHand(option, shopper.runSpeed);
+                replanIn.delta.needAtHand = NeedAtHand(option, shopper.runSpeed);
         Replan const decided = ReplanDecision(replanIn);
         return decided.verdict != ReplanVerdict::Stay && decided.chosen && decided.chosen->kind == GoalKind::Errand;
     };
@@ -1179,6 +1179,109 @@ inline void NeedLevelsCrossings(std::vector<Check>& checks)
         takes(blocking, NeedLevel::Blocking) && sale && sale->level == NeedLevel::Wanted &&
             !Has(handBelow, GoalKind::Errand),
         Summary(broken) + " | " + said(blocking) + " | " + Summary(handWanted) + " | " + Summary(handBelow));
+}
+
+// NQ32 (NQ.18, NQ.17): a wanted need whose service stands at hand (Situation::wantedServices within STOP_JOIN_YARDS)
+// is an errand at the level wanted, picked up at an order's end with the goal going on; 50 yd away it is no option; an
+// order under way is never ended by it. The plan's errand at hand is the replan's own moment (Delta::needAtHand): with
+// no order running it is picked up as opportunity_at_hand, and without it nothing triggers (the delta is live, kept)
+inline void WantedAtStop(std::vector<Check>& checks)
+{
+    constexpr std::uint32_t FIELD_QUEST = 33;
+    constexpr std::uint32_t REPAIRER = 91;
+    constexpr std::uint32_t GROCER = 92;
+    constexpr std::uint32_t TRAINER = 93;
+    Snapshot worn = Bot(10, FLUSH);
+    worn.bagSlots = 20;
+    worn.bagFree = 10;  // 50 %: the bags want nothing
+    worn.durabilityPercent = 60;
+    worn.lowestDurabilityPercent = 45;  // wanted (below 50 %), not pressing
+    worn.repairCheapest = 40;
+    worn.repairCost = 60;
+    Situation field = Base();
+    RoutePlan const route = NearRoute(worn, field, 1500.0f, 200.0f, 20.0f);
+    field.route = &route;
+    auto const at = [&worn](float yards, WorldTravel::ErrandKind kind, std::uint32_t entry)
+    {
+        return WorldTravel::WantedService{
+            kind, {worn.position.map, worn.position.x + yards, worn.position.y, worn.position.z}, entry};
+    };
+    Situation beside = field;  // not `near`/`far`: the Windows headers define both away
+    beside.wantedServices = {at(20.0f, WorldTravel::ErrandKind::Repair, REPAIRER)};
+    Situation offHand = field;
+    offHand.wantedServices = {at(50.0f, WorldTravel::ErrandKind::Repair, REPAIRER)};
+    Ranked const atHand = Rank(worn, beside);
+    Ranked const away = Rank(worn, offHand);
+    Option const* const repair = Find(atHand, GoalKind::Errand, REPAIRER);
+
+    QuestOrder order;
+    order.expected = {{FIELD_QUEST, 0, 8}};
+    auto const decide = [&order](Ranked const& fresh, Delta const& delta, bool orderRuns)
+    {
+        ReplanInput in;
+        in.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+        in.fresh = &fresh;
+        in.delta = delta;
+        in.orderRuns = orderRuns;
+        in.finishFirst = GoalApply::FinishesFirst(order, [](std::uint32_t) { return 1.0f; });
+        return ReplanDecision(in);
+    };
+    Delta orderEnd;
+    orderEnd.orderEnd = true;
+    Delta situation;
+    situation.situation = true;
+    Delta hand;
+    hand.needAtHand = repair && NeedAtHand(*repair, worn.runSpeed);
+    Replan const ended = decide(atHand, orderEnd, true);
+    Replan const underWay = decide(atHand, situation, true);
+    Replan const handUnderWay = decide(atHand, hand, true);
+    Replan const handFree = decide(atHand, hand, false);
+    Replan const none = decide(atHand, Delta{}, false);
+    auto const said = [](Replan const& replan)
+    {
+        return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : "") +
+               (replan.chosen ? " " + replan.chosen->reason : "");
+    };
+    auto const pickedUp = [](Replan const& replan)
+    {
+        return replan.verdict == ReplanVerdict::PickUp && replan.chosen && replan.chosen->kind == GoalKind::Errand &&
+               replan.chosen->level == NeedLevel::Wanted && replan.chosen->reason == "repair";
+    };
+    Add(checks,
+        "wanted at a stop (NQ32): a wanted repair with the repairer 20 yd away is a wanted errand, picked up at an "
+        "order's end; 50 yd away no errand; an order under way is not ended by it (a situation or the moment of the "
+        "need at hand); with no order running the need at hand is picked up (opportunity_at_hand), with no moment "
+        "nothing triggers",
+        repair && repair->level == NeedLevel::Wanted && repair->reason == "repair" && hand.needAtHand &&
+            !Has(away, GoalKind::Errand) && pickedUp(ended) && ended.reason == "order_end" &&
+            underWay.verdict == ReplanVerdict::Stay && handUnderWay.verdict == ReplanVerdict::Stay &&
+            pickedUp(handFree) && handFree.reason == "opportunity_at_hand" && none.verdict == ReplanVerdict::Stay &&
+            none.reason == "no_trigger",
+        Summary(atHand) + " | " + Summary(away) + " | " + said(ended) + ", " + said(underWay) + ", " +
+            said(handUnderWay) + ", " + said(handFree) + ", " + said(none));
+
+    // the stock and the training at hand: each its own word; not wanted, no errand
+    Snapshot whole = worn;
+    whole.lowestDurabilityPercent = 90;
+    whole.durabilityPercent = 95;
+    Situation shop = field;
+    shop.wantedServices = {at(15.0f, WorldTravel::ErrandKind::Shop, GROCER),
+                           at(25.0f, WorldTravel::ErrandKind::Train, TRAINER)};
+    Ranked const notWanted = Rank(whole, shop);
+    shop.stockWanted = StockBit(UpkeepStock::Food);
+    Ranked const stock = Rank(whole, shop);
+    shop.stockWanted = 0;
+    shop.trainingWanted = true;
+    Ranked const training = Rank(whole, shop);
+    Option const* const grocer = Find(stock, GoalKind::Errand, GROCER);
+    Option const* const trainer = Find(training, GoalKind::Errand, TRAINER);
+    Add(checks,
+        "wanted at a stop (NQ32): wanted stock with its vendor at hand is the errand stock, wanted training with a "
+        "trainer at hand the errand training to that trainer; neither wanted, no errand",
+        !Has(notWanted, GoalKind::Errand) && grocer && grocer->level == NeedLevel::Wanted &&
+            grocer->reason == STOCK_REASON && trainer && trainer->level == NeedLevel::Wanted &&
+            trainer->reason == TRAINING_REASON && trainer->trainerEntry == TRAINER,
+        Summary(notWanted) + " | " + Summary(stock) + " | " + Summary(training));
 }
 
 // The next-zone world (WT20-b): quest camps east of the bot's Goldshire spot, each with two quests and a services hub
@@ -2158,13 +2261,13 @@ inline void HiddenStops(std::vector<Check>& checks)
 {
     ReplanInput in;
     in.current = {GoalKind::Quest, 40, 100.0f, false, false};
-    in.delta.bagsFullNearVendor = true;
+    in.delta.needAtHand = true;
     Ranked const sell = Fresh({Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Errand, 77, 110.0f, 3.0f),
                                Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &sell;
     Replan const sold = ReplanDecision(in);
     Add(checks, "replan: full bags near a vendor sell though a grind spot earns more than the errand",
-        sold.verdict == ReplanVerdict::PickUp && sold.reason == "opportunity_bags_full" && sold.chosen &&
+        sold.verdict == ReplanVerdict::PickUp && sold.reason == "opportunity_at_hand" && sold.chosen &&
             sold.chosen->kind == GoalKind::Errand,
         std::string(ReplanWord(sold.verdict)) + " " + sold.reason);
 
@@ -3896,6 +3999,7 @@ inline std::vector<Check> SyntheticChecks()
     NoFlapping(checks);
     OrderToItsEnd(checks);
     NeedLevelsCrossings(checks);
+    WantedAtStop(checks);
     RestAndHearth(checks);
     HearthInvariant(checks);
     Gathering(checks);

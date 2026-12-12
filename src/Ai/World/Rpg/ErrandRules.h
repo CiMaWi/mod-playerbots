@@ -164,6 +164,7 @@ struct WantedService
 {
     ErrandKind Kind = ErrandKind::Sell;
     ErrandPlace Place;
+    uint32_t Entry = 0;  // needs and errands 4's NQ32: the creature entry, the target of the errand at hand
 };
 
 inline float Yards(ErrandPlace const& a, ErrandPlace const& b)

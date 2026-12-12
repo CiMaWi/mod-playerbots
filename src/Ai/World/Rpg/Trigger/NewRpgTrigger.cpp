@@ -24,6 +24,7 @@
 #include "Timer.h"
 #include "UpkeepNeedRules.h"
 #include "UpkeepRules.h"
+#include "WorldLog.h"
 #include "WorldTravelRules.h"
 
 bool NewRpgStatusTrigger::IsActive() { return status == botAI->rpgInfo.GetStatus(); }
@@ -101,6 +102,12 @@ bool WorldTravel::SickGoalRuns(PlayerbotAI* botAI)
     return Upkeep::SickGoal(status, trip && trip->bindInn, status == RPG_DO_QUEST && Planner::SafeRouteRuns(botAI));
 }
 
+void WorldTravel::LogLevelRose(Player* bot, char const* need, NeedLevel level)
+{
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "level_rose", need, 0.0f, {},
+                       static_cast<uint32>(level));
+}
+
 WorldTravel::NeedLevel WorldTravel::RepairLevelOf(Player* bot)
 {
     // The wear first: the price pass runs only for gear worn enough to want a repair
@@ -161,10 +168,15 @@ bool InventoryPressureTrigger::IsActive()
             traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
             measure.BagsWantedPercent =
                 static_cast<uint8>(Planner::Goals::ErrandPressurePercent(Planner::Goals::FromTraits(traits)));
+            // The repair's rise row is the plan's (Planner TakeGoals): it reads the level at every plan
             asks = WorldTravel::LevelRose(measure.RepairSpoken, WorldTravel::RepairLevelOf(bot));
         }
-        if (WorldTravel::LevelRose(measure.BagsSpoken, WorldTravel::BagsLevel(bagSpace, measure.BagsWantedPercent)))
+        if (WorldTravel::NeedLevel const bags = WorldTravel::BagsLevel(bagSpace, measure.BagsWantedPercent);
+            WorldTravel::LevelRose(measure.BagsSpoken, bags))
+        {
             asks = true;
+            WorldTravel::LogLevelRose(bot, "bags", bags);
+        }
         if (asks)
             Planner::SituationChanged(botAI);
         Planner::NoteSickOpen(botAI, sick && WorldTravel::SickErrandOpen(botAI));

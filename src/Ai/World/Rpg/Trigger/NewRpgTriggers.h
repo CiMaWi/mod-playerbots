@@ -56,6 +56,11 @@ bool SickGoalRuns(PlayerbotAI* botAI);
 enum class NeedLevel : std::uint8_t;  // ItemWorthRules.h
 // Map thread: the repair need's level (UpkeepNeedRules.h RepairLevel); the price pass only for worn gear
 NeedLevel RepairLevelOf(Player* bot);
+// NQ32: the world log's rise row (upkeep level_rose): the need's word (repair, bags, stock, training) and the level it
+// rose to (ref: 1 wanted, 2 pressing, 3 blocking), once per rise (the bags at the trigger's LevelRose; the repair, the
+// stock and the training at the plan that first found them). The share of rises to wanted served before pressing is
+// needs.sql's
+void LogLevelRose(Player* bot, char const* need, NeedLevel level);
 // Map thread: a due stock the gold pays a lot of, due training or a riding rank bought (UpkeepNeedRules.h
 // AnyErrandDue); one snapshot and needs list, for the trigger's look (LOOK_MS) only
 bool NeedErrandWanted(PlayerbotAI* botAI);

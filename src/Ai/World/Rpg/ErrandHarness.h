@@ -1627,6 +1627,31 @@ inline void TrainingJoins(std::vector<Check>& checks)
     Add(checks, "train: training not due joins a trip that passes a trainer", joined, Describe(plan));
 }
 
+// NQ32 (NQ.18): a wanted need's errand at hand stops at a repairing vendor the order ended beside; that stop takes
+// every wanted offer its services serve (JOIN_WORTH): the repair, the sale, the stock below target and the hand-in 20
+// yd away, with no detour of its own and nothing refused
+inline void WantedJoinAtStop(std::vector<Check>& checks)
+{
+    Planner::StockMask const food = Planner::StockBit(Planner::UpkeepStock::Food);
+    ErrandSnapshot bot = Bot(10, 5);
+    bot.Repair = UpkeepNeeds::RepairLevel(0, 45, CHEAPEST_REPAIR, bot.Money);
+    bot.OtherStock = food;
+    bot.Completed = {{HUB_QUEST, ENDER, false, At(320.0f, 0.0f)}};
+    TripStop vendor;
+    vendor.Place = At(300.0f, 0.0f);
+    vendor.Services = VendorServices(bot, REPAIR_HUB, true, food);
+    vendor.Id = REPAIR_HUB;
+    TripPlan const plan = Plan(bot, Request(bot, {vendor}));
+    bool const joined = bot.Repair == NeedLevel::Wanted && plan.Stops.size() == 1 && plan.Stops[0].Id == REPAIR_HUB &&
+                        plan.Stops[0].OnRoute && HasErrand(plan.Stops[0], ErrandKind::Repair) &&
+                        HasErrand(plan.Stops[0], ErrandKind::Sell) && HasErrand(plan.Stops[0], ErrandKind::Shop) &&
+                        HasErrand(plan.Stops[0], ErrandKind::TurnIn) && plan.Refused.empty();
+    Add(checks,
+        "wanted at a stop (NQ32): the repairing vendor's stop takes the wanted repair, sale, stock and the hand-in "
+        "beside it, nothing refused",
+        joined, Describe(plan));
+}
+
 // A vendor stop with the class trainer within STOP_JOIN_YARDS takes training too (WU12 NOTE 3): the stop keeps its own
 // entry and carries the trainer's. A vendor farther from the trainer does not, and a trainer's own stop is not retagged
 inline void TrainingAtVendor(std::vector<Check>& checks)
@@ -2478,6 +2503,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     RepairByNeed(checks);
     ShopByCover(checks);
     TrainingJoins(checks);
+    WantedJoinAtStop(checks);
     TrainingAtVendor(checks);
     TrainingTrip(checks);
     OrderedTrainerTrip(checks);

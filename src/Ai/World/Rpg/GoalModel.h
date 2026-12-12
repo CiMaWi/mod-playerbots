@@ -107,6 +107,8 @@ constexpr char const* SICK_HEARTH_REASON = "sick_hearth";
 constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
+// NQ32 (NQ.18): wanted stock bought at a vendor at hand (the repair and the training at hand keep their own words)
+constexpr char const* STOCK_REASON = "stock";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
 
 inline bool OwnStopReason(std::string_view reason)
@@ -546,9 +548,14 @@ struct Situation
     // Questing-4 QU23b: the node of the bot's running field order (GoalApply::FieldOrderNode), left out of the crowd
     // its route reads (GoalRoute::CrowdOf); 0: none
     std::uint32_t fieldOrderNode{0};
-    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; the live fill is needs and errands 4's
-    // NQ32, a harness fills it today
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs, which the route puts first among equal
+    // stops and AddErrand takes at hand (NQ32): the map thread's (Planner FillErrandSeen, FillOwnStopsSeen) from the
+    // live bags and repair and the last plan's stock and training (GoalPlan::stockWanted, trainingWanted)
     std::vector<WorldTravel::WantedService> wantedServices;
+    // NQ32: the needs list's wanted stock kinds the gold pays (UpkeepNeeds::PayableKinds) and wanted training
+    // (TrainingLevel wanted), NeedBridge's; the vendors and trainers at hand serve them
+    StockMask stockWanted{0};
+    bool trainingWanted{false};
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area
@@ -709,11 +716,12 @@ inline bool AtHand(float walkMinutes, float runSpeed)
            walkMinutes <= WorldTravel::WalkMinutes(WorldTravel::STOP_JOIN_YARDS, runSpeed);
 }
 
-// A ranked errand that sells at a vendor at hand (a sale's minutes are its walk and visit): the opportunity a replan
-// picks up (Delta::bagsFullNearVendor), so a bot handing in beside a vendor sells before its route goes on
-inline bool SellsAtHand(Option const& option, float runSpeed)
+// A ranked errand for a need whose service stands at hand (an errand's minutes are its walk and visit): the
+// opportunity a replan picks up (Delta::needAtHand), so a bot handing in beside a vendor, a repairer or its trainer
+// sells, repairs, restocks or trains before its route goes on (NQ32; a sale's alone before)
+inline bool NeedAtHand(Option const& option, float runSpeed)
 {
-    return option.kind == GoalKind::Errand && std::string_view(option.reason).starts_with("bags_full") &&
+    return option.kind == GoalKind::Errand && option.level >= NeedLevel::Wanted &&
            AtHand(option.minutes - VISIT_MINUTES, runSpeed);
 }
 
@@ -1148,7 +1156,7 @@ private:
                 return true;
             case GoalKind::Errand:
                 return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
-                       option.reason == "repair" || OwnStopReason(option.reason);
+                       option.reason == "repair" || option.reason == STOCK_REASON || OwnStopReason(option.reason);
             case GoalKind::Money:
                 return _situation.trainingUnpayable ||
                        (UpkeepNeeds::RepairWear(_bot.brokenItems, _bot.lowestDurabilityPercent) >=
@@ -1526,6 +1534,39 @@ private:
     // Selling at a vendor (WT2's trip rule) and repairing at the nearest repairer (the vendor when none is known):
     // worth the saved slot time or the avoided breakage. A known vendor costs its walk and the visit, as a bag offer
     // does: the band's average trip time already holds a walk and is no price for this one
+    WorldTravel::ErrandPlace Here() const
+    {
+        return {_bot.position.map, _bot.position.x, _bot.position.y, _bot.position.z};
+    }
+
+    // NQ32 (NQ.18): the nearest service at hand (AtHand: within STOP_JOIN_YARDS) of a need wanted now, in the needs'
+    // order: the repair, the stock, the training. The sale has its own branch (AddErrand)
+    WorldTravel::WantedService const* ServiceAtHand(NeedLevel repairLevel) const
+    {
+        std::pair<WorldTravel::ErrandKind, bool> const wanted[] = {
+            {WorldTravel::ErrandKind::Repair, repairLevel >= NeedLevel::Wanted},
+            {WorldTravel::ErrandKind::Shop, _situation.stockWanted != 0},
+            {WorldTravel::ErrandKind::Train, _situation.trainingWanted}};
+        WorldTravel::ErrandPlace const here = Here();
+        for (auto const& [kind, need] : wanted)
+        {
+            if (!need)
+                continue;
+            WorldTravel::WantedService const* best = nullptr;
+            float bestYards = WorldTravel::STOP_JOIN_YARDS;
+            for (WorldTravel::WantedService const& service : _situation.wantedServices)
+                if (float const yards = WorldTravel::Yards(here, service.Place);
+                    service.Kind == kind && service.Entry && yards <= bestYards)
+                {
+                    best = &service;
+                    bestYards = yards;
+                }
+            if (best)
+                return best;
+        }
+        return nullptr;
+    }
+
     void AddErrand()
     {
         Bags const& bags = _situation.bags;
@@ -1576,7 +1617,11 @@ private:
             ++ownDue;
             first = std::min(first, i);
         }
-        if (!known(bags.vendor) && !repair && !craft && !ownDue)
+        // NQ32 (NQ.18): a wanted need whose service stands at hand rides on the stop the bot makes anyway: an errand at
+        // the level wanted, picked up at an order's end and never ending one (ReplanDecision). The sale is the branch
+        // below (its slots pay the stop); a sick bot's stops are its safe ones above
+        WorldTravel::WantedService const* const atHand = sick ? nullptr : ServiceAtHand(repairLevel);
+        if (!known(bags.vendor) && !repair && !craft && !ownDue && !atHand)
         {
             if (sick)
                 AddSickHearthErrand(sickLevel, rates);
@@ -1654,6 +1699,31 @@ private:
                 option.trainerEntry = stop.entry;
                 option.minutes = stop.walkMinutes + VISIT_MINUTES;
                 option.peaceful = owns[first] != &_situation.pet;
+            }
+        }
+        // The wanted need at hand names the errand when nothing above does; the trip takes the others its stop serves
+        // (ErrandRules JOIN_WORTH), the vendor visit repairs from wanted and buys the stock
+        if (atHand && option.reason.empty())
+        {
+            option.level = std::max(option.level, NeedLevel::Wanted);
+            // It ranks by its level (Tier::Need); its worth is the errand rules' for a need that joins a stop
+            // (JOIN_WORTH), no price in experience (NQ.16)
+            option.expected = std::max(option.expected, WorldTravel::JOIN_WORTH * _model.need.exchange);
+            option.target = atHand->Entry;
+            option.minutes =
+                WorldTravel::WalkMinutes(WorldTravel::Yards(Here(), atHand->Place), _bot.runSpeed) + VISIT_MINUTES;
+            if (atHand->Kind == WorldTravel::ErrandKind::Repair)
+            {
+                option.reason = "repair";
+                option.price = _bot.repairCheapest ? _bot.repairCheapest : _bot.repairCost;
+            }
+            else if (atHand->Kind == WorldTravel::ErrandKind::Shop)
+                option.reason = STOCK_REASON;
+            else
+            {
+                option.reason = TRAINING_REASON;
+                option.trainerEntry = atHand->Entry;
+                option.place = {atHand->Place.MapId, atHand->Place.X, atHand->Place.Y, atHand->Place.Z};
             }
         }
         if (!option.reason.empty())
@@ -1933,6 +2003,13 @@ struct GoalPlan
     bool trainersWanted{false};
     bool mountVendorsWanted{false};
     bool ownStopsSkipped{false};
+    // NQ32: the wanted stock and training the plan found (Situation::stockWanted, trainingWanted), whose places the
+    // next snapshot seeks for Situation::wantedServices: the needs list is the job's, the places the map thread's
+    StockMask stockWanted{0};
+    bool trainingWanted{false};
+    // NQ32: the repair's level the plan's snapshot found (UpkeepNeeds::RepairLevel), whose rise the map thread writes
+    // at the plan that first finds it (the trigger's look every LOOK_MS came after a repair picked up at hand)
+    NeedLevel repairLevel{NeedLevel::None};
 };
 
 // The way to a class quest's giver (upkeep WU39): Yes with the trip to the nearest indexed giver in a camp the travel
@@ -2157,6 +2234,10 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.mountVendorsWanted = situation.riding.due;
     plan.ownStopsSkipped = (plan.trainersWanted && situation.trainersSkipped) ||
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
+    plan.stockWanted = situation.stockWanted;
+    plan.trainingWanted = situation.trainingWanted;
+    plan.repairLevel =
+        UpkeepNeeds::RepairLevel(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money);
     return plan;
 }
 
@@ -2207,9 +2288,9 @@ struct PassingGiver
 
 struct Delta
 {
-    bool situation{false};  // level, death, zone, group, offers
-    bool bagsFullNearVendor{false};
-    bool group{false};  // a group doing the same quest
+    bool situation{false};   // level, death, zone, group, offers
+    bool needAtHand{false};  // NQ32: the plan's errand serves a need at hand (NeedAtHand)
+    bool group{false};       // a group doing the same quest
     std::optional<PassingGiver> giver;
     bool orderEnd{false};    // questing-4 QU34: the order a switch waited for ended
     bool checkpoint{false};  // questing-4 QU35: a checkpoint of the activity (a route order done)
@@ -2276,8 +2357,8 @@ inline Replan ReplanDecision(ReplanInput const& in)
     }
 
     char const* trigger = nullptr;
-    if (in.delta.bagsFullNearVendor)
-        trigger = "opportunity_bags_full";
+    if (in.delta.needAtHand)
+        trigger = "opportunity_at_hand";
     else if (in.delta.giver)
         trigger = "opportunity_giver";
     else if (in.delta.group)
@@ -2360,9 +2441,9 @@ inline Replan ReplanDecision(ReplanInput const& in)
     auto const pickUp = [&](Option const& option)
     {
         replan.verdict = ReplanVerdict::PickUp;
-        replan.reason = option.kind == GoalKind::Errand && in.delta.bagsFullNearVendor ? "opportunity_bags_full"
-                        : option.kind == GoalKind::SickWait                            ? "situation"
-                                                                                       : trigger;
+        replan.reason = option.kind == GoalKind::Errand && in.delta.needAtHand ? "opportunity_at_hand"
+                        : option.kind == GoalKind::SickWait                    ? "situation"
+                                                                               : trigger;
         replan.chosen = option;
         return replan;
     };

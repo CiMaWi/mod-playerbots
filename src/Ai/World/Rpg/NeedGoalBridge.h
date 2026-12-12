@@ -45,6 +45,8 @@ struct NeedInputs
     OwnNeed training;               // TrainingLevel pressing
     OwnNeed riding;                 // RidingErrandDue
     OwnNeed pet;                    // PetErrandDue
+    StockMask stockWanted{0};       // NQ32: Goals::Situation::stockWanted
+    bool trainingWanted{false};     // NQ32: TrainingLevel wanted
 };
 
 struct ReservePart
@@ -106,7 +108,12 @@ inline NeedInputs InputsOf(UpkeepNeeds::NeedList const& list)
             inputs.riding = {true, need.trainer ? need.trainer : need.vendor, {}};
         else if (UpkeepNeeds::PetErrandDue(need) && !inputs.pet.due)
             inputs.pet = {true, need.beast, need.beastAt};
+        // NQ32: wanted training rides on a trainer at hand (Goals::Situation::trainingWanted)
+        if (need.kind == UpkeepKind::TrainerSpell && UpkeepNeeds::TrainingLevel(need) == WorldTravel::NeedLevel::Wanted)
+            inputs.trainingWanted = true;
     }
+    // NQ32: the wanted stock kinds the gold pays (a stock need's due is its level wanted); the mount is riding's
+    inputs.stockWanted = UpkeepNeeds::PayableKinds(list, true) & ~StockBit(UpkeepStock::Mount);
     if (!list.shortfall)
         return inputs;
 
@@ -138,6 +145,8 @@ inline void Fill(Goals::Situation& situation, NeedInputs const& inputs)
     situation.shortKind = inputs.shortKind;
     situation.shortText = inputs.shortText;
     situation.trainingUnpayable = inputs.trainingUnpayable;
+    situation.stockWanted = inputs.stockWanted;
+    situation.trainingWanted = inputs.trainingWanted;
     // The walk and its safety are the map thread's (OwnStop)
     auto const own = [](Goals::OwnStop& stop, OwnNeed const& need)
     {

@@ -1205,11 +1205,11 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
     in.fresh = &goals.plan->ranked;
     in.delta = moments;
-    // NQ8: the plan's sale at a vendor at hand is the opportunity the replan picks up (a plan holds one errand)
+    // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
     for (Goals::Option const& option : goals.plan->ranked.options)
         if (option.kind == Goals::GoalKind::Errand)
         {
-            in.delta.bagsFullNearVendor = Goals::SellsAtHand(option, bot->GetSpeed(MOVE_RUN));
+            in.delta.needAtHand = Goals::NeedAtHand(option, bot->GetSpeed(MOVE_RUN));
             break;
         }
     Snapshot traits;
@@ -1282,6 +1282,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     goals.stall = goals.stall || at.stalled;
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
+    // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
+    // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
+    // repair picked up at hand was done before the trigger's next look
+    if (answer->plan->repairLevel > (lastPlan ? lastPlan->repairLevel : WorldTravel::NeedLevel::None))
+        WorldTravel::LogLevelRose(bot, "repair", answer->plan->repairLevel);
+    if (answer->plan->stockWanted & ~(lastPlan ? lastPlan->stockWanted : 0))
+        WorldTravel::LogLevelRose(bot, "stock", WorldTravel::NeedLevel::Wanted);
+    if (answer->plan->trainingWanted && !(lastPlan && lastPlan->trainingWanted))
+        WorldTravel::LogLevelRose(bot, "training", WorldTravel::NeedLevel::Wanted);
     // A plan with no option starts no goal, so no start writes its row: written here, so every plan taken that ranked
     // nothing shows in the log (none:0)
     if (answer->plan->ranked.options.empty())
@@ -1495,14 +1504,58 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
+    uint32 const sellable = NewRpgInternal::SellableSlots(botAI);
+    // NQ32 (NQ.18): the places that serve the bot's wanted needs (Goals::Situation::wantedServices): each vendor seen
+    // for the sale while the bags are wanted and something sells, the repairers while the repair is, the vendors of
+    // the stock kinds the last plan found wanted. The bags and the repair at their live levels, as the pressure trigger
+    // reads them (InventoryPressureTrigger); a sick bot's stops are its safe ones (none here)
+    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    Goals::GoalPlan const* const lastPlan = goals ? goals->plan.get() : nullptr;
+    bool sellWanted = false;
+    bool repairWanted = false;
+    std::vector<uint32> stockVendors;
+    if (!sick)
+    {
+        Snapshot traits;
+        traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+        uint8 const bagSpace = botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get();
+        sellWanted =
+            sellable && WorldTravel::BagsLevel(bagSpace, Goals::ErrandPressurePercent(Goals::FromTraits(traits))) >=
+                            WorldTravel::NeedLevel::Wanted;
+        repairWanted = WorldTravel::RepairLevelOf(bot) >= WorldTravel::NeedLevel::Wanted;
+        std::shared_ptr<UpkeepIndex const> const index =
+            lastPlan && lastPlan->stockWanted && UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
+        for (std::size_t slot = 0; index && slot < UPKEEP_STOCK_COUNT; ++slot)
+            if (lastPlan->stockWanted & StockBit(static_cast<UpkeepStock>(slot)))
+                for (VendorOffer const& offer : index->Offers(static_cast<UpkeepStock>(slot)))
+                    stockVendors.push_back(offer.vendorEntry);
+        std::sort(stockVendors.begin(), stockVendors.end());
+        stockVendors.erase(std::unique(stockVendors.begin(), stockVendors.end()), stockVendors.end());
+    }
+    auto const want = [&](Service const& spawn, bool sells, bool repairs)
+    {
+        if (sick || refused(spawn))
+            return;
+        WorldTravel::ErrandPlace const place{spawn.mapId, spawn.x, spawn.y, spawn.z};
+        if (sells && sellWanted)
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Sell, place, spawn.entry});
+        if (repairs && repairWanted)
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Repair, place, spawn.entry});
+        if (sells && std::binary_search(stockVendors.begin(), stockVendors.end(), spawn.entry))
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Shop, place, spawn.entry});
+    };
     std::vector<Goals::VendorSeen> vendors;
     for (Nearby const& found : indexes.NearestWhere(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, trades, reach))
         if (Service const& vendor = indexes.services[found.index]; safe(vendor))
-            vendors.push_back({vendor.entry, found.distance, (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0,
-                               sick != nullptr, refused(vendor)});
+        {
+            bool const repairs = (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0;
+            vendors.push_back({vendor.entry, found.distance, repairs, sick != nullptr, refused(vendor)});
+            want(vendor, true, repairs);
+        }
     for (Nearby const& found : indexes.NearestWhere(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, trades, reach))
         if (Service const& repairer = indexes.services[found.index]; safe(repairer))
         {
+            want(repairer, false, true);
             Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr, refused(repairer)};
             vendors.insert(std::upper_bound(vendors.begin(), vendors.end(), seen,
                                             [](Goals::VendorSeen const& a, Goals::VendorSeen const& b)
@@ -1535,7 +1588,7 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         }
     }
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
-    situation.bags.sellableSlots = NewRpgInternal::SellableSlots(botAI);
+    situation.bags.sellableSlots = sellable;
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
     // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
     situation.bags.ratesSet = true;
@@ -1548,7 +1601,6 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
     // made anyway)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (!craft || !goals || !goals->path)
         return;
     auto const station = [&](Service const& spot)
@@ -1584,7 +1636,10 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
     bool const vendorsWanted = !lastPlan || lastPlan->mountVendorsWanted;
     situation.trainersSkipped = !trainersWanted;
     situation.mountVendorsSkipped = !vendorsWanted;
-    if (!trainersWanted && !vendorsWanted)
+    // NQ32 (NQ.18): wanted training (GoalPlan::trainingWanted) seeks the class trainers in reach on the bot's map, the
+    // places that serve it (Situation::wantedServices); a sick bot's stops are its safe ones (none here)
+    bool const trainingWanted = !sick && lastPlan && lastPlan->trainingWanted;
+    if (!trainersWanted && !vendorsWanted && !trainingWanted)
         return;
     std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
     if (!index)
@@ -1604,7 +1659,7 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
                            sick && SafeWalk(bot, indexes, *sick, spawn)});
         }
     };
-    if (trainersWanted)
+    if (trainersWanted || trainingWanted)
     {
         std::vector<UpkeepTrainer const*> riding;
         std::vector<UpkeepTrainer const*> classTrainers;
@@ -1622,13 +1677,25 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
                     { return std::binary_search(trainer->entries.begin(), trainer->entries.end(), entry); });
             };
         };
-        seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
+        if (trainersWanted)
+            seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
         auto const classTrainer = taughtBy(classTrainers);
         auto const keep = [&](Service const& spawn)
         { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         uint32 const here = bot->GetMapId();
-        std::vector<uint32> maps{here};
-        if (!sick)
+        if (trainingWanted)
+            for (Nearby const& found :
+                 indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
+                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+            {
+                Service const& spawn = indexes.services[found.index];
+                situation.wantedServices.push_back(
+                    {WorldTravel::ErrandKind::Train, {spawn.mapId, spawn.x, spawn.y, spawn.z}, spawn.entry});
+            }
+        std::vector<uint32> maps;
+        if (trainersWanted)
+            maps.push_back(here);
+        if (trainersWanted && !sick)
         {
             if (bot->m_homebindMapId != here)
                 maps.push_back(bot->m_homebindMapId);
