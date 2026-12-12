@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_SHAMANROWS_H
 #define PLAYERBOTS_SHAMANROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Shaman row groups (combat-foundation INTERFACE §9), joined in place by the shaman tables
@@ -96,6 +97,10 @@ inline constexpr auto CasterTotemRows = spec::Rows(
     Totem("grounding totem", "no air totem", "windfury"),
     Totem("nature resistance totem", "no air totem", "nature resistance"),
     Totem("grounding totem", "no air totem", "grounding"));
+
+// Flight (awareness AS12b, AS.28): Thunderstorm while a chaser is in strike reach
+inline constexpr auto FleeThunderstormRow =
+    spec::Rows(spec::MoveTool("thunderstorm", spec::Purpose::Escape).Instead("fleeing in reach"));
 }  // namespace shaman
 
 #endif

@@ -22,11 +22,15 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     SurviveRows,
     // Dispel
     CureRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    race::RaceRows,
     // Heal: below Flash Heal its old alternatives (Greater Heal, then Heal, then Lesser Heal) as the next rows, tried
     // when the row above cannot cast (INTERFACE 6, 15.21)
     spec::Heal("power word: shield on party", HealthTier::Low), spec::Heal("flash heal on party", HealthTier::Low),
     spec::Heal("greater heal on party", HealthTier::Low), spec::Heal("heal on party", HealthTier::Low),
     spec::Heal("lesser heal on party", HealthTier::Low), spec::Heal("renew on party", HealthTier::Medium),
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation
     RotationRows, ManaRows,
     // option "shadow aoe"

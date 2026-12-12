@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "Position.h"
 #include "SpellMgr.h"
+#include "Steering.h"
 #include "TOCTriggers.h"
 #include "ThreatHelpers.h"
 #include "Timer.h"
@@ -172,8 +173,11 @@ bool ToCLanceAction::Execute(Event /*event*/)
         return MoveTo(lanceRack, INTERACTION_DISTANCE);
 
     botAI->RemoveShapeshift();
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     lanceRack->Use(bot);
 
     return false;
@@ -709,8 +713,11 @@ bool ToCMountAction::EnterVehicle(Unit* vehicleBase, bool moveIfFar)
 
     botAI->RemoveShapeshift();
 
-    bot->GetMotionMaster()->Clear();
-    bot->StopMoving();
+    if (!Steering::Refuses(botAI))
+    {
+        bot->GetMotionMaster()->Clear();
+        bot->StopMoving();
+    }
     vehicleBase->HandleSpellClick(bot);
 
     if (!bot->IsOnVehicle(vehicleBase))

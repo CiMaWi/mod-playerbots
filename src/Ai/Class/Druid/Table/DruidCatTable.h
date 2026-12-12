@@ -34,6 +34,8 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Opener("ravage").When(spec::Trigger("combo points not full")),
     spec::Opener("pounce").When(spec::PowerAtLeast(90)),
     spec::Opener("pounce").When(spec::Trigger("combo points not full")),
+    // Flight (awareness AS12b): the move tools and the racials
+    FleeDashRow, race::RaceRows,
     // Heal (option "offheal"): Regrowth, then Healing Touch at critical health, Healing Touch at low, Rejuvenation at
     // medium
     spec::Heal("regrowth on party", HealthTier::Critical).Option("offheal"),

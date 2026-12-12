@@ -121,6 +121,11 @@ namespace Awareness
 struct Store;
 }
 
+namespace Steering
+{
+struct Store;
+}
+
 enum StrategyType : uint32;
 
 bool IsRealPlayer(Player* player);
@@ -411,6 +416,7 @@ enum : uint32
     ItemOrder = 1u << 10,   // a test's item use order waits (ItemUse::PostOrder, under its lock; TakeOrders)
     ItemTimed = 1u << 11,   // a timed item use waits for its end (ItemUse::Use; ItemUse::Update ends it)
     ItemUsable = 1u << 12,  // a test's usable print waits (playerbots item usable; ItemUse::TakeUsablePrints)
+    Steer = 1u << 13,       // the steering layer has entries, or a test post waits for it (Steering::Update)
 };
 }  // namespace BotWork
 
@@ -847,6 +853,8 @@ public:
     std::unique_ptr<ItemUse::BotUsable> botUsable;
     // The picture of the units around the bot (Awareness.h), lazily on the first Awareness::Look; not saved
     std::unique_ptr<Awareness::Store> awareness;
+    // The steering layer's list, clock and order (Steering.h), at its first entries; not saved
+    std::unique_ptr<Steering::Store> steering;
     std::unordered_set<uint32> countedQuestCompletions;
     void RecordQuestAccepted(uint32 questId);
     void RecordQuestCompleted(uint32 questId);

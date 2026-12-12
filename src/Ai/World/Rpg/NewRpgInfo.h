@@ -90,6 +90,9 @@ struct NewRpgInfo
         uint32 lastWalk{0};
         std::array<ObjectGuid, 4> passed{};  // the last passed over (QuestExec::PASSED_TARGETS): a seek skips them
         uint8 passedNext{0};
+        // AS13 (AS.38): of them, those to look at again after a flight, and the newest one's time (QuestExec::Relook)
+        std::array<ObjectGuid, 4> relook{};
+        uint32 relookAt{0};
         uint8 traced{0};  // the once-per-hold or -walk trace rows written (NewRpgQuest.cpp)
         // Questing-2 QS28: the held target's attack calls (the first ATTACK_ROWS write a row) and the first one's
         // time (0: none yet), which bounds the critter exception (SoughtTarget::Engaging)

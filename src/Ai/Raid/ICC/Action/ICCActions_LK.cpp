@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiValue.h"
+#include "Steering.h"
 #include "Vehicle.h"
 
 static bool IsLkShambling(uint32 entry)
@@ -297,7 +298,8 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
     // Keeping the plague active with no valid target risks a raid wipe.
     if (!closestHorror)
     {
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+            bot->StopMoving();
         bot->AttackStop();
         bot->SetTarget(ObjectGuid::Empty);
         return true;
@@ -306,7 +308,8 @@ bool IccLichKingNecroticPlagueAction::Execute(Event /*event*/)
     // Already in delivery range — hold position for dispel
     if (minDist <= DELIVER_RANGE)
     {
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+            bot->StopMoving();
         return true;
     }
 
@@ -538,7 +541,8 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
             else
             {
                 s_stageInbound[stageKey] = false;
-                bot->StopMoving();
+                if (!Steering::Refuses(botAI))
+                    bot->StopMoving();
             }
             return true;
         }
@@ -585,7 +589,7 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
             static constexpr float SPHERE_HOLD_TOLERANCE = 2.0f;
             if (bot->GetDistance2d(midX, midY) > SPHERE_HOLD_TOLERANCE)
                 TryMoveToPosition(midX, midY, PLATFORM_Z, true);
-            else
+            else if (!Steering::Refuses(botAI))
                 bot->StopMoving();
             return false;
         }
@@ -644,7 +648,7 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
             static constexpr float MID_TOLERANCE = 2.0f;
             if (bot->GetDistance2d(midX, midY) > MID_TOLERANCE)
                 TryMoveToPosition(midX, midY, PLATFORM_Z, true);
-            else
+            else if (!Steering::Refuses(botAI))
                 bot->StopMoving();
             return false;
         }

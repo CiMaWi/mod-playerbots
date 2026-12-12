@@ -23,6 +23,8 @@ inline constexpr auto BalanceRows = spec::Rows(
     // Move, at its head: Moonkin Form; Typhoon to make room from an enemy in melee (option "aoe")
     spec::Form("moonkin form"),
     spec::MoveTool("typhoon", spec::Purpose::Escape).Instead("enemy within melee").Option("aoe"),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows,
     // Rotation, at its head: Force of Nature's treants, their stance set and spells toggled (option "boost",
     // INTERFACE 15.6)
     spec::Pet("set pet stance").Instead("new pet").Option("boost"),

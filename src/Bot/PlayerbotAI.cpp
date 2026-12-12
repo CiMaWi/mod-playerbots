@@ -21,6 +21,7 @@
 #include "AiFactory.h"
 #include "AuctionHouseMgr.h"
 #include "Awareness.h"
+#include "AwarenessRedirect.h"
 #include "AwarenessWalk.h"
 #include "BankMailService.h"
 #include "Battleground.h"
@@ -117,6 +118,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "StallLog.h"
+#include "Steering.h"
 #include "TestConstraintStates.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
@@ -480,6 +482,14 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
                 return;
             }
         }
+
+        // A test's scripted mover (`aw redirect`, awareness-2 AS1): all the bot does until its course ends
+        if ((early & BotWork::Order) && AwarenessRedirect::Update(this, bot))
+            return;
+
+        // The steering layer's step on its own clock (Steering.h, awareness-2 AS5b); it does not take the update
+        if (early & BotWork::Steer)
+            Steering::Update(this, bot);
 
         // A bank, mail or craft visit ends at its deadline, at death or on another map even while the engine that steps
         // it does not run (in combat, dead); its bit goes when no visit runs
@@ -890,7 +900,7 @@ bool PlayerbotAI::UpdateAIReaction(uint32 elapsed, bool minimal, bool canControl
             if (reaction->ShouldInterruptCast())
                 CombatRecord::StopOwnCasts(bot, reaction->BreakReason());
 
-            if (reaction->ShouldInterruptMovement())
+            if (reaction->ShouldInterruptMovement() && !Steering::Refuses(this))
                 bot->StopMoving();
         }
     }
@@ -1343,12 +1353,9 @@ void PlayerbotAI::HandleTeleportAck()
     // Skip acknowledgment for SelfBots. The player's client handles that.
     if (IsSelfBot(bot))
         return;
+    Steering::Teleported(this);  // a teleport empties the steering list (awareness-2 AS5b)
 
-    /*
-     * FAR TELEPORT (worldport / map change)
-     * Player may NOT be in world or grid here.
-     * Handle this FIRST.
-     */
+    // FAR TELEPORT (worldport / map change), handled first: the player may NOT be in world or grid here
     if (bot->IsBeingTeleportedFar())
     {
         bot->GetSession()->HandleMoveWorldportAck();
@@ -1382,10 +1389,7 @@ void PlayerbotAI::HandleTeleportAck()
         return;
     }
 
-    /*
-     * NEAR TELEPORT (same map / instance)
-     * Player MUST be in world (and in grid).
-     */
+    // NEAR TELEPORT (same map / instance): the player MUST be in world (and in grid)
     if (bot->IsBeingTeleportedNear())
     {
         if (!bot->IsInWorld())
@@ -1724,6 +1728,10 @@ void PlayerbotAI::HandleBotOutgoingPacket(WorldPacket const& packet)
 
     if (!bot || !bot->IsInWorld() || bot->IsDuringRemoveFromWorld())
         return;
+
+    // A test's scripted mover counts the bot's own move packets (awareness-2 AS1); one bit test otherwise
+    if (TestConstraints::Redirects(testConstraints))
+        AwarenessRedirect::CountPacket(bot, packet);
 
     // G2a: a cast the core refused for the facing arc (tactics.faceFails; the snap and the natural facing alike).
     // SMSG_CAST_FAILED: cast count (uint8), spell id (uint32), result (uint8).

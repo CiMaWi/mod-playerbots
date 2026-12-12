@@ -39,6 +39,8 @@ inline constexpr auto FuryRows = spec::Rows(
     spec::Form("berserker stance").Requires(Knows("whirlwind")),
     spec::MoveTool("charge", spec::Purpose::Close).Requires(NotKnows("whirlwind")),
     spec::MoveTool("intercept", spec::Purpose::Close).Requires(Knows("whirlwind")),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     // the old trigger also skips the shout when a stronger attack power buff is on the bot

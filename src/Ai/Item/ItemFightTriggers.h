@@ -48,7 +48,7 @@ private:
     ItemUse::Need need;
 };
 
-// WI16: a flight under way (the "flee flight" value, FleeAttackersAction) whose offer is a speed or a protection; the
+// WI16: a flight under way (awareness's, AS12a, or the "flee flight" value) whose offer is a speed or a protection; the
 // strategy puts it above the flee itself, which otherwise takes every tick of the flight (plan 3.8: speed and
 // protection when the flight begins). Gate O(1): the fight list has a speed or protection entry, combat, the flight
 class ItemFlightTrigger : public Trigger

@@ -48,11 +48,19 @@
             "success": "auction-rules: \\d+ passed, 0 failed"
         },
         {
+            "file": "awareness-redirect-selftest.cpp",
+            "includes": [
+                "src/Ai/Awareness"
+            ],
+            "success": "awareness-redirect: \\d+ passed, 0 failed"
+        },
+        {
             "file": "awareness-rules-selftest.cpp",
             "includes": [
                 "src/Ai/Awareness",
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Bot/Engine/Table",
                 "src/Mgr/Travel"
             ],
             "success": "\\d+ passed, 0 failed"
@@ -1080,6 +1088,16 @@
                 "src/Bot"
             ],
             "success": "\\d+ passed, 0 failed"
+        },
+        {
+            "file": "steering-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Steering"
+            ],
+            "flags": [
+                "/O2"
+            ],
+            "success": "counterexamples: 0[\\s\\S]*steering-rules: \\d+ passed, 0 failed"
         },
         {
             "file": "strength-selftest.cpp",

@@ -23,6 +23,8 @@ inline constexpr auto FrostRows = spec::Rows(
     spec::Defensive("ice barrier", HealthTier::Medium).Instead("being attacked"),
     // Dispel, Interrupt, Move
     CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    FleeMoveRows, race::RaceRows,
     // Rotation, at its head: the Water Elemental's spells and stance set, it summoned when missing (INTERFACE 15.6)
     spec::Pet("toggle pet spell").Instead("has pet"), spec::Pet("set pet stance").Instead("new pet"),
     spec::Pet("toggle pet spell").Instead("new pet"), spec::Pet("summon water elemental").Instead("no pet"),

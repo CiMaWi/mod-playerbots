@@ -5,8 +5,10 @@
  */
 
 #include "GreetAction.h"
+
 #include "Event.h"
 #include "Playerbots.h"
+#include "Steering.h"
 
 GreetAction::GreetAction(PlayerbotAI* botAI) : Action(botAI, "greet") {}
 
@@ -20,7 +22,8 @@ bool GreetAction::Execute(Event /*event*/)
     if (!player)
         return false;
 
-    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, player, sPlayerbotAIConfig.SightDistance))
+    if (!bot->HasInArc(CAST_ANGLE_IN_FRONT, player, sPlayerbotAIConfig.SightDistance) &&
+        !Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(player);
 
     ObjectGuid oldSel = bot->GetTarget();

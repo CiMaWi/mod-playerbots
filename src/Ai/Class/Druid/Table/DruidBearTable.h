@@ -28,6 +28,8 @@ inline constexpr auto BearRows = spec::Rows(
     spec::Taunt("faerie fire (feral)"),
     // Move, at its head: Dire Bear Form, Bear Form while Dire Bear Form is not known; the flag dashes
     spec::Form("dire bear form"), spec::Form("bear form").Requires(spec::NotKnows("dire bear form")), DashRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows,
     // Rotation, at its head: crowd control (option "cc"); Nature's Grasp; Berserk (option "boost")
     CcRows, GraspRow, BerserkRow,
     // Challenging Roar on four enemies, Mangle while Berserk lasts, Demoralizing Roar on three, Swipe on two

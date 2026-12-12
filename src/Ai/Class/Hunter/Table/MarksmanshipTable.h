@@ -23,6 +23,8 @@ inline constexpr auto MarksmanshipRows = spec::Rows(
     spec::Interrupt("silencing shot"),
     // Move
     EscapeRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     PetRows, UpkeepRows, UtilityRows, spec::Cooldown("kill command").When(spec::Lacks("kill command")),
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),

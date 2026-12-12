@@ -16,6 +16,7 @@
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
 #include "StatsWeightCalculator.h"
+#include "Steering.h"
 #include "TKHelpers.h"
 #include <algorithm>
 #include <array>
@@ -1497,7 +1498,7 @@ bool KaelthasSunstriderLootLegendaryWeaponsAction::LootWeapon(uint32 weaponEntry
     // OpenLootAction returns true for a bare stop or dismount without opening the loot.
     if (bot->isMoving() || bot->IsMounted())
     {
-        if (bot->isMoving())
+        if (bot->isMoving() && !Steering::Refuses(botAI))
             bot->StopMoving();
         if (bot->IsMounted())
             bot->RemoveAurasByType(SPELL_AURA_MOUNTED);

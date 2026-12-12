@@ -11,6 +11,7 @@
 #include "ObjectAccessor.h"
 #include "Playerbots.h"
 #include "RtiTargetValue.h"
+#include "Steering.h"
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -344,7 +345,8 @@ bool MagtheridonUseManticronCubeAction::HandleCubeInteraction(GameObject* cube)
         if (bot->HasAura(Id(MagSpells::SPELL_SHADOW_GRASP)))
             return true;
 
-        bot->StopMoving();
+        if (!Steering::Refuses(botAI))
+            bot->StopMoving();
         cube->Use(bot);
         return true;
     }

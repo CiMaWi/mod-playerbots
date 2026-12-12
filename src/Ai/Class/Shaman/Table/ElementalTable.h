@@ -25,6 +25,8 @@ inline constexpr auto ElementalRows = spec::Rows(
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
     // Move
     spec::MoveTool("thunderstorm", spec::Purpose::Escape),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    FleeThunderstormRow, race::RaceRows,
     // Rotation
     PetRows, spec::Renewal("call of the elements", Subject::Totem).Instead("call of the elements"), CasterTotemRows,
     spec::Cooldown("heroism").Instead("heroism").Option("boost"),

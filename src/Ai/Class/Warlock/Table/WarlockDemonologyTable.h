@@ -24,6 +24,8 @@ inline constexpr std::string_view MetaFleeTrigger = "meta melee flee check";
 inline constexpr auto DemonologyRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation: Demonic Empowerment on the pet first, then the mana and shard upkeep
     spec::Pet("demonic empowerment").Instead("demonic empowerment"), TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows,
     spec::Cooldown("metamorphosis").Instead("metamorphosis"), TankRows, ImmolationAuraRow,

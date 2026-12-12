@@ -49,6 +49,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "Stances.h"
+#include "Steering.h"
 #include "Timer.h"
 #include "Unit.h"
 #include "Vehicle.h"
@@ -95,6 +96,8 @@ void MovementAction::CreateWp(Player* wpOwner, float x, float y, float z, float 
 
 bool MovementAction::JumpTo(uint32 mapId, float x, float y, float z, MovementPriority priority)
 {
+    if (Steering::Refuses(botAI))
+        return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
         return false;
@@ -486,6 +489,8 @@ void FollowNaturalPath(PlayerbotAI* botAI, Player* bot, uint32 nowMs)
         return;
     }
 
+    if (Steering::Refuses(botAI))
+        return;
     bot->GetMotionMaster()->Clear();
     Movement::MoveSplineInit init(bot);
     init.MoveTo(end.X, end.Y, end.Z, false, false);
@@ -527,6 +532,8 @@ void TraceOtherMiss(Player* bot, BotTravel const& travel, std::string const& cal
 bool MovementAction::MoveTo(uint32 mapId, float x, float y, float z, bool /*idle*/, bool /*react*/, bool normal_only,
                             bool exact_waypoint, MovementPriority priority, bool lessDelay, bool backwards)
 {
+    if (Steering::Refuses(botAI))
+        return false;
     UpdateMovementState();
     if (!IsMovingAllowed())
     {
@@ -1112,6 +1119,8 @@ void MovementAction::UpdateMovementState()
 
 bool MovementAction::Follow(Unit* target, float distance, float angle)
 {
+    if (Steering::Refuses(botAI))
+        return false;
     UpdateMovementState();
 
     if (!target)
@@ -1284,6 +1293,8 @@ bool MovementAction::Follow(Unit* target, float distance, float angle)
 
 bool MovementAction::ChaseTo(WorldObject* obj, float distance)
 {
+    if (Steering::Refuses(botAI))
+        return false;
     if (!IsMovingAllowed())
     {
         return false;

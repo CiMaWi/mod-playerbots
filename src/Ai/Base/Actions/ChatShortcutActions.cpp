@@ -174,24 +174,6 @@ bool FleeChatShortcutAction::Execute(Event /*event*/)
     return true;
 }
 
-bool GoawayChatShortcutAction::Execute(Event /*event*/)
-{
-    Player* master = GetMaster();
-    if (!master)
-        return false;
-
-    botAI->Reset();
-    botAI->ChangeStrategy("+runaway,-stay", BOT_STATE_NON_COMBAT);
-    botAI->ChangeStrategy("+runaway,-stay", BOT_STATE_COMBAT);
-
-    ResetReturnPosition();
-    ResetStayPosition();
-
-    botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
-        "running_away", "Running away", {}));
-    return true;
-}
-
 bool GrindChatShortcutAction::Execute(Event /*event*/)
 {
     Player* master = GetMaster();

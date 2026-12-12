@@ -5,9 +5,11 @@
  */
 
 #include "EmoteAction.h"
+
 #include "Event.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "Steering.h"
 
 std::map<std::string, uint32> EmoteActionBase::emotes;
 std::map<std::string, uint32> EmoteActionBase::textEmotes;
@@ -87,7 +89,8 @@ void EmoteActionBase::InitEmotes()
 
 bool EmoteActionBase::Emote(Unit* target, uint32 type, bool textEmote)
 {
-    if (target && !bot->HasInArc(static_cast<float>(M_PI), target, sPlayerbotAIConfig.SightDistance))
+    if (target && !bot->HasInArc(static_cast<float>(M_PI), target, sPlayerbotAIConfig.SightDistance) &&
+        !Steering::Refuses(botAI, Steering::Raw::Turn))
         bot->SetFacingToObject(target);
 
     ObjectGuid oldSelection = bot->GetTarget();

@@ -33,8 +33,6 @@ struct Position;
 // Every call runs on the bot's own map thread, or on the world thread between map updates (console commands)
 namespace Awareness
 {
-// Corpses whose entry a test's check can count (Store::deadEntries); more are only counted
-constexpr std::size_t DEAD_KEPT = 32;
 // The enemies of one fight that get a FightEnemy row (AW5); more are not written
 constexpr std::size_t FIGHT_ENEMIES_KEPT = 32;
 // The joiners a taken pick keeps for its target (AW54, the FightEnemy row's "named at the pull"); more go unmarked
@@ -132,10 +130,6 @@ struct Store
     bool built = false;
     std::uint32_t fillUs = 0;       // the last fill's duration
     std::uint16_t deadSkipped = 0;  // dead units within the range at the last fill, not in the picture
-    std::array<std::uint32_t, DEAD_KEPT> deadEntries{};
-    // A test's `aw check reach=<entry>`: the reach the picture named for that creature, read by a later `reached=`
-    float namedReach = -1.0f;
-    std::uint32_t namedReachEntry = 0;
     // AW5, the record. The bot's own attack call (NoteAttack): its target, read and cleared at the fight's edges
     std::uint64_t notedTarget = 0;
     AwarenessRules::Caller notedCaller = AwarenessRules::Caller::Other;
@@ -143,6 +137,7 @@ struct Store
     std::array<std::uint64_t, FIGHT_ENEMIES_KEPT> fightEnemies{};
     std::uint8_t fightEnemyCount = 0;
     std::uint32_t fightStartMs = 0;
+    std::uint32_t fightCloseMs = 0;  // the fight's close (OnDeath reads the set only for a while after it)
     // The bot's last rise (OnRise): when and where; AW9: the deaths in a row beside it (INTERFACE.md §3.5) and the
     // last death edge's stamp (OnDeath, wall seconds; 0 after the rise), the death a return belongs to
     bool rose = false;
@@ -167,6 +162,8 @@ struct Store
     // AW38b: a rise not judged by the leaving yet (LeaveDue): set by the rise, ended by the judgement and by a death
     bool leaveDue = false;
     Leaving leaving;
+    // The trip id of a leaving's walk a death cut: ended at the next rise's judgement (0: none)
+    std::uint32_t droppedWalk = 0;
     // AW33b: the self-rise rule's last ask (one per tick), the first ask of a body whose death has no edge's stamp,
     // and the self-resurrection it ordered (the Rise row's `self`); all ended by the rise and by the next death
     std::uint32_t selfRiseAskMs = 0;
@@ -192,11 +189,11 @@ struct Store
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // goal, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
+    // clock, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
     // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
     bool fleeing = false;
     bool fled = false;
-    AwarenessRules::RetreatGoal flight;
+    AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;
     std::uint32_t fleeMapId = 0;
@@ -205,18 +202,33 @@ struct Store
     float fleeWalked = 0.0f;
     std::uint32_t fleeStartHealth = 0;
     std::uint32_t fleeLowestHealth = 0;
-    // AW18 (AW.52): the take's place (on fleeMapId). A flight ending in a Reset makes it the left fight's: `leftFight`
-    // until the caller hears (LeftFight), `leftCare` while it is the careful stretch's newest start (a rise ends that)
+    // AW18 (AW.52): the take's place (on fleeMapId), the careful stretch's place after a flight the bot survives (AS13)
     float takeX = 0.0f;
     float takeY = 0.0f;
-    // LT1b: the way the bot came (KeepTrail), a flight's fallback point
+    // LT1b: the way the bot came (KeepTrail); AS11b: the flight's direction
     AwarenessRules::Trail trail;
-    bool leftFight = false;
-    bool leftCare = false;
-    std::uint32_t leftMs = 0;
-    std::uint32_t leftMapId = 0;
-    float leftX = 0.0f;
-    float leftY = 0.0f;
+    // AS11b (INTERFACE.md §19.2): the flight on the steering layer: its chasers (read again at each step), the trail as
+    // kept at the take and the step on it, the target to give back at `caught`, the last renewal of the entries, and
+    // the watch of AS.26 (steps the layer was pressed; of them, steps the bot still gained on the nearest home)
+    AwarenessRules::FlightChasers flightChasers;
+    AwarenessRules::Trail flightTrail;
+    std::uint8_t flightTrailStep = 0;
+    std::uint64_t flightTarget = 0;
+    std::uint32_t flightSetMs = 0;
+    float flightHomeYards = 0.0f;
+    std::uint32_t flightPressed = 0;
+    std::uint32_t flightPressedAway = 0;
+    // AS12b (AS.27, AS.28): the flight's ready tools, read at the take, after each cast of the bot (its last spell's id
+    // and second) and on a change of the chasers, never per tick; the forecast at each step reads this list
+    AwarenessRules::FlightTools flightTools;
+    std::uint32_t flightCastId = 0;
+    std::int64_t flightCastTime = 0;
+    // AS13 (AS.29): the layer found no ground at the flight's last step (the stretch does not open after it); the
+    // careful stretch a survived flight opened and the one danger raised in it (AwarenessRules::AfterFlight)
+    bool flightNoGround = false;
+    AwarenessRules::FlightStretch stretch;
+    // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
+    AwarenessRules::OrderDanger orderDanger;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
     // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
     // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
@@ -266,10 +278,32 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
 
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
-// newest start, at the bot's place: a rise with the last death's place, or AW18's left fight with its reset and place):
-// `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one distance; false
-// without a store or out of the world
+// newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its
+// take's place): `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one
+// distance; false without a store or out of the world
 bool CareStretch(PlayerbotAI* botAI);
+
+// AS13 (AS.29, INTERFACE.md §19.4): what a caller reads after a flight: the careful stretch (CareStretch) and the
+// danger awareness raised, its cause or none, with its getMSTime stamp. The danger is kept until the bot is ROW_YARDS
+// from where it stood at the raise or ROW_SECONDS have passed (AwarenessRules::DangerAt): any number of readers, in
+// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran. O(1)
+struct AfterFlight
+{
+    bool careful = false;
+    bool flight = false;  // AS13 (AS.38): within a survived flight's time, anywhere (AfterSurvivedFlight; not a rise)
+    AwarenessRules::DangerCause danger = AwarenessRules::DangerCause::None;
+    std::uint32_t dangerMs = 0;
+};
+AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
+
+// AS13 (AS.37, INTERFACE.md §19.4): an order's failure raises its danger, `cause` wait_out (HoldOff's crowded raises
+// it) or no_target (the quest executor's quiet end with every candidate left), inside a careful stretch or not, one
+// event per order (`order`: its start stamp; AwarenessRules::RaiseForOrder). A `fled_twice` raised while the order ran
+// is its event. The first raise writes the `Retreat danger` row (id the cause, amount the seconds the order ran).
+// Returns the order's event, on which the caller ends its order `danger`; `cause` itself, unrecorded, for a bot with
+// no store. O(1), the bot's map thread
+AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause,
+                                             std::uint32_t order);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
@@ -312,10 +346,11 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point);
 // (AwarenessRules::LeftInLatestLook); `look`: that look's ms stamp; `order`: the order's start stamp (the wait's
 // owner, AwarenessRules::HoldOwner). `wait`: `point` is the clear point within
 // RISE_YARDS of where the wait began, the bot walks there and looks on; `crowded` (the clock at TARGET_WAIT_SECONDS, or
-// no clear point): the order ends; `none`: the order goes on, a running wait ended. A look already answered gets its
-// point again while the clock is open, without a search. Rows `decision target wait|crowded order` (value: the
-// seconds the clock ran, ref the worth), once per clock and order (AwarenessRules::RowAfter: also on a clock the order
-// did not start); PerfMonitor row "awareness hold". The bot's map thread
+// no clear point): awareness raises the order's `wait_out` (RaiseOrderDanger, AS.37) and the order ends; `none`: the
+// order goes on, a running wait ended. A look already answered gets its point again while the clock is open, without a
+// search. Rows `decision target wait|crowded order` (value: the seconds the clock ran, ref the worth), once per clock
+// and order (AwarenessRules::RowAfter: also on a clock the order did not start); PerfMonitor row "awareness hold". The
+// bot's map thread
 AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
                                 Position& point);
 
@@ -483,15 +518,16 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
-// AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
-// once no flight is under way it is heard and false from then on. After Cornered, Bound or Died it is false. O(1)
-bool LeftFight(PlayerbotAI* botAI);
-// AW17, the take (the action `retreat`, once per fight): the point from a picture at most FRESH_IN_FIGHT_MS old, the
-// bot walks to it (MoveTo); with the walk under way it stops its attack, its casts and its target and its pets and
-// guardians with pet controls are held passive (else it fights on, AW.56). The fight is marked fled and judged again
-// (`stay`, scope Fled); a `Retreat take` row, and the take's own step (Cornered: no usable point, or the walk
-// refused). False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e: attackers the bot
-// cannot fight) is not held back by a flight this fight had
+// AS12a: the flight's three moments of its last step (the triggers `fleeing`, `fleeing in reach`, `fleeing held` and
+// the gate's get-free rows); all false outside a flight. O(1)
+AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
+// AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
+// flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
+// stops its attack and its casts; its target is the nearest chaser in strike reach while there is one, set without an
+// attack (AS12b, AS.36 tentative), else none; its pets and guardians with pet controls are held passive, the flight's
+// entries go onto the steering layer (Source::Flight) and the fight is marked fled and judged again (`stay`, scope
+// Fled); a `Retreat take` row. False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e:
+// attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast
 enum class FlightCause : std::uint8_t
 {
     Lost,        // the fight judgement's leave
@@ -501,14 +537,14 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport and has a store. O(1)
 void KeepTrail(PlayerbotAI* botAI);
-// AW17, the flight's step (§3.10 part 4), at each AI update of a fleeing bot before its engine, a dead one too:
-// Died, Reset, Bound, else the walk ordered again when it stopped short of the point, and the three moments from the
-// bot's auras by type and its chasers' reach. An end writes its `Retreat` row and gives the held stances back.
-// O(the bot's combat references)
+// AW17, AS11b, the flight's step, at each AI update of a fleeing bot before its engine, a dead one too: the chasers
+// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
+// on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
+// `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
-// The flight's walk (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's memory
-// cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned). The test
-// walk `aw walk` takes it too
+// The test walk's order (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's
+// memory cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned).
+// The test walk `aw walk` and the redirect take it
 bool FleeWalk(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, float z);
 // A bot came back to life here (the Resurrect hook; `how` is the Resurrect row's word): the Rise row (AW8), the
 // return's memo cleared, the store's rise (AW9: for every bot, whether or not a row is wanted)

@@ -19,6 +19,7 @@
 #include "PositionValue.h"
 #include "PullStrategy.h"
 #include "RtiTargetValue.h"
+#include "Steering.h"
 #include <algorithm>
 
 namespace
@@ -202,7 +203,7 @@ bool PullAction::Execute(Event event)
         return false;
     }
 
-    if (bot->isMoving())
+    if (bot->isMoving() && !Steering::Refuses(botAI))
     {
         bot->StopMoving();
         strategy->RequestPull(target, false);
