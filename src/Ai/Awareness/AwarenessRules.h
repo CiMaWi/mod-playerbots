@@ -16,7 +16,7 @@
 #include <string_view>
 #include <utility>
 
-#include "SpecTable.h"
+#include "../../Bot/Engine/Table/SpecTable.h"
 
 // The bot's picture of the units around it, both sides, and the small rules read off it. Game-free for the
 // selftest (tests/awareness-rules-selftest.cpp); a rule here decides nothing, its caller chooses.
