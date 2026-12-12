@@ -997,6 +997,7 @@ bool NewRpgInternal::StartBind(PlayerbotAI* botAI, BindOrder const& order)
     if (auto* travel = botAI->GetTravel().Trip())
     {
         travel->bindInn = true;
+        travel->innEntry = inn.id;
         tripId = travel->tripId;
     }
     probe(order.innkeeper ? "ordered" : "picked");

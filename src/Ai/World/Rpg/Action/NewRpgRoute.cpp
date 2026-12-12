@@ -1355,14 +1355,33 @@ bool NewRpgTravelAction::Arrive(HeldTrip& data, bool stuck)
     uint32 const replans = data.trip.replans;
     if (data.bindInn)
     {
-        // The route ends in front of the innkeeper (InnInfo::loc). Walk until close enough to talk to him, then bind
-        // directly (not through the "home" action, which needs a cleared target and a cached npc list); a failed bind
-        // is tried again a few times (after one out of his sight beside him), a stuck bot out of reach gives up
+        // The route ends at the innkeeper's own place. He is approached as every visit's NPC (questing 4 QU.16, NQ34):
+        // the stand round him on whichever side the bot's way brings it, where it turns to him; there it binds
+        // directly (not through the "home" action, which needs a cleared target and a cached npc list). A failed bind
+        // is tried again a few times; an approach that fails or goes far round (a trip of its own) still tries within
+        // INN_REACH_YARDS, else gives up. Without him in sight the bot walks to his place, and its bind finds no one
+        if (!data.innKeeper && data.innEntry)
+            if (Creature* found = bot->FindNearestCreature(data.innEntry, WorldTravel::INN_REACH_YARDS))
+                data.innKeeper = found->GetGUID();
         Unit* keeper = data.innKeeper ? botAI->GetUnit(data.innKeeper) : nullptr;
         float const yards = keeper ? bot->GetExactDist(keeper) : bot->GetExactDist(data.dest);
-        WorldTravel::InnStep const step = WorldTravel::InnNext(yards, stuck, data.bindTries, keeper != nullptr);
+        bool there = false;
+        bool lost = stuck;
+        if (keeper && !stuck)
+        {
+            ::GoTo::Answer const approach = Approach(keeper->GetGUID());
+            if (approach == ::GoTo::Answer::Going && !GiverApproachByTrip())
+                return true;
+            there = approach == ::GoTo::Answer::There;
+            lost = !there;
+            // There, the walk's last move ends first: the bot binds as it stands, turned to him
+            if (there && IsWaitingForLastMove(MovementPriority::MOVEMENT_NORMAL))
+                return true;
+        }
+        WorldTravel::InnStep const step =
+            WorldTravel::InnNext(there ? 0.0f : yards, lost, data.bindTries, keeper != nullptr);
         if (step == WorldTravel::InnStep::Walk)
-            return MoveFarTo(keeper ? WorldPosition(keeper) : data.dest);
+            return MoveFarTo(data.dest);
         bool bound = false;
         char const* why = "stuck out of reach";
         if (step == WorldTravel::InnStep::Bind)

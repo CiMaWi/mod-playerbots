@@ -68,15 +68,15 @@ inline void FillErrandInputs(Situation& situation, std::vector<VendorSeen> const
 struct InnSeen
 {
     std::uint32_t entry{0};  // the innkeeper's creature entry: the hearth goal's target
-    Place place;             // the bind spot in front of him (WorldTravel::INN_FRONT_YARDS): where the trip walks
+    Place place;             // his own place: the bind trip walks to him and talks from its stand (NQ34)
     float yards{0.0f};
     bool fits{false};  // its zone's level bracket fits the bot's level
     std::uint32_t zoneId{0};
     bool capital{false};  // NQ1: its zone is one of the bot's own side's capitals (Knowledge::IsOwnCapital)
 };
 
-// An inn whose bind would save nothing: the bot's bind is not far from its spot (BindIsFar, NE3), whether the bot
-// bound at this innkeeper, a few yards off his spot, or at another inn of the town
+// An inn whose bind would save nothing: the bot's bind is not far from its innkeeper (BindIsFar, NE3), whether the
+// bot bound at him, a few yards off, or at another inn of the town
 inline bool UsualInn(Place const& bind, Place const& spot)
 {
     return !WorldTravel::BindIsFar(bind.map == spot.map, std::hypot(bind.x - spot.x, bind.y - spot.y));

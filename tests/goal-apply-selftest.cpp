@@ -32,6 +32,9 @@ namespace
 using namespace Planner;
 using namespace Planner::GoalApply;
 
+// The gold of a bot that can pay a missed trip (NQ33: a price of 1 copper): its timed wait, not its hold, is under test
+constexpr std::uint64_t MISSED_RICH = 1;
+
 int passed = 0;
 int failed = 0;
 
@@ -3427,7 +3430,7 @@ int main()
                     all && StartActive(later, order.kind, Executor::Errand, facts, refuses) == StartResult::NotYet &&
                     StartActive(later, Goals::GoalKind::Hearth, Executor::Bind, facts, refuses) == StartResult::NotYet;
             Check(all && calls == 0 && unchanged(later) && !later.stallRow && !later.situationChanged &&
-                      !RetryWaits(later, order.kind, 1001) && !MissedWaits(later, order, 20, 1001),
+                      !RetryWaits(later, order.kind, 1001) && !MissedWaits(later, order, 20, 1001, MISSED_RICH),
                   "a start that cannot begin this second leaves no wait and no block and asks for no plan "
                   "(mutant: it counts as a refusal)");
         }
@@ -3610,7 +3613,8 @@ int main()
         NoteInterludeEnd(fled, sale.kind, Outcome::Danger, NOW);
         NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + 1);
         NoteInterludeEnd(fled, sale.kind, Outcome::Finished, NOW + 2);
-        bool const waits = RetryWaits(fled, sale.kind, NOW + RETRY - 1) && MissedWaits(fled, sale, 0, NOW + RETRY - 1);
+        bool const waits =
+            RetryWaits(fled, sale.kind, NOW + RETRY - 1) && MissedWaits(fled, sale, 0, NOW + RETRY - 1, MISSED_RICH);
         fled.slot.Set(sale);
         NoteInterludeEnd(fled, sale.kind, Outcome::Arrived, NOW + RETRY);
         Check(waits && !RetryWaits(fled, sale.kind, NOW + RETRY + 1),
@@ -3956,7 +3960,7 @@ int main()
             goals.sold = sold;
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, NOW + 1);
             waits = RetryWaits(goals, GoalKind::Errand, NOW + 2);
-            missed = MissedWaits(goals, goal, 0, NOW + 2);
+            missed = MissedWaits(goals, goal, 0, NOW + 2, MISSED_RICH);
         };
         bool bagWaits = false;
         bool bagMissed = false;
@@ -4000,8 +4004,10 @@ int main()
             constexpr std::uint8_t LEVEL = 20;
             Active riding = GoalOf(GoalKind::Errand, 4732, Source::Planner);
             riding.reason = Goals::RIDING_REASON;
+            riding.price = MISSED_RICH;  // priced and rich enough: the timed waits, not the hold, are under test
             Active training = GoalOf(GoalKind::Errand, 911, Source::Planner);
             training.reason = Goals::TRAINING_REASON;
+            training.price = MISSED_RICH;
             BotGoals goals;
             goals.slot.Set(Active{riding});
             auto const missAt = [&goals](std::uint32_t at)
@@ -4013,8 +4019,8 @@ int main()
             // waits exactly `times` retry times from `at`
             auto const waitsFor = [&goals](Active const& goal, std::uint32_t at, std::uint32_t times)
             {
-                return MissedWaits(goals, goal, LEVEL, at + times * RETRY - 1) &&
-                       !MissedWaits(goals, goal, LEVEL, at + times * RETRY);
+                return MissedWaits(goals, goal, LEVEL, at + times * RETRY - 1, MISSED_RICH) &&
+                       !MissedWaits(goals, goal, LEVEL, at + times * RETRY, MISSED_RICH);
             };
             std::uint32_t at = NOW;
             bool grows = true;
@@ -4024,17 +4030,17 @@ int main()
                 grows = grows && waitsFor(riding, at, times);
                 at += times * RETRY;
             }
-            Check(grows && !MissedWaits(goals, training, LEVEL, NOW + 1) &&
+            Check(grows && !MissedWaits(goals, training, LEVEL, NOW + 1, MISSED_RICH) &&
                       !RetryWaits(goals, GoalKind::Errand, at - RETRY),
                   "a goal missed in a row waits 5, 10, 20, 40 and again 40 minutes; another goal of the kind waits "
                   "only the kind's 5 minutes (mutant: the wait stays 5 minutes, the due stop loops for ever)");
-            Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1),
+            Check(!MissedWaits(goals, riding, LEVEL + 1, at - 1, MISSED_RICH),
                   "a new level starts the count anew: its due needs are new (mutant: the level is not compared)");
             missAt(at);
             goals.slot.Set(Active{riding});
             goals.ownStopDone = true;
             NoteInterludeEnd(goals, GoalKind::Errand, Outcome::Finished, at + 1, false, LEVEL);
-            bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2);
+            bool const cleared = !MissedWaits(goals, riding, LEVEL, at + 2, MISSED_RICH);
             missAt(at + 2);
             bool const anew = waitsFor(riding, at + 2, 1);
             goals.slot.Set(Active{training});
@@ -4046,24 +4052,61 @@ int main()
                   "resets)");
             BotGoals refused;
             NoteRefused(refused, riding, LEVEL, NOW);
-            bool const once = MissedWaits(refused, riding, LEVEL, NOW + RETRY - 1) &&
-                              !MissedWaits(refused, riding, LEVEL, NOW + RETRY);
+            bool const once = MissedWaits(refused, riding, LEVEL, NOW + RETRY - 1, MISSED_RICH) &&
+                              !MissedWaits(refused, riding, LEVEL, NOW + RETRY, MISSED_RICH);
             NoteRefused(refused, riding, LEVEL, NOW + RETRY);
-            bool const twice = MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY - 1) &&
-                               !MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY);
+            bool const twice = MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY - 1, MISSED_RICH) &&
+                               !MissedWaits(refused, riding, LEVEL, NOW + 3 * RETRY, MISSED_RICH);
             BotGoals rested;
             NoteRefused(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW);
             Check(once && twice && !RetryWaits(refused, GoalKind::Errand, NOW + 1) &&
-                      !MissedWaits(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW + 1),
+                      !MissedWaits(rested, GoalOf(GoalKind::SickWait, 0, Source::Planner), LEVEL, NOW + 1, MISSED_RICH),
                   "a refused start waits as a miss and grows the same way; it holds back only that goal, a rest's "
                   "refusal nothing (mutant: refusals stamp nothing, every plan runs the errand start again)");
             Active stone = GoalOf(GoalKind::Errand, 0, Source::Planner);
             stone.reason = Goals::SICK_HEARTH_REASON;
             BotGoals stoneRefused;
             NoteRefused(stoneRefused, stone, LEVEL, NOW);
-            Check(!MissedWaits(stoneRefused, stone, LEVEL, NOW + 1) &&
+            Check(!MissedWaits(stoneRefused, stone, LEVEL, NOW + 1, MISSED_RICH) &&
                       !RetryWaits(stoneRefused, GoalKind::Errand, NOW + 1),
                   "a refused sick hearth is tried again at the next plan (mutant: it waits 5 minutes as a miss)");
+            // NQ33: two misses of one target for one cause hold the goal back with no end of time until its cause
+            // changed: the level, another target, or the bot's gold reaching the price the missed trip needed
+            {
+                constexpr std::uint32_t PRICE = 50;
+                Active bag = GoalOf(GoalKind::BuyBag, 4500, Source::Planner);
+                bag.reason = "bag_worth_price";
+                bag.price = PRICE;
+                BotGoals held;
+                held.slot.Set(Active{bag});
+                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW, false, LEVEL);
+                bool const oneMiss =
+                    MissedWaits(held, bag, LEVEL, NOW + RETRY - 1, 0) && !MissedWaits(held, bag, LEVEL, NOW + RETRY, 0);
+                held.slot.Set(Active{bag});
+                NoteInterludeEnd(held, GoalKind::BuyBag, Outcome::Finished, NOW + RETRY, false, LEVEL);
+                std::uint32_t const years = NOW + 1000 * RETRY;
+                Check(oneMiss && MissedWaits(held, bag, LEVEL, years, 0),
+                      "a bag trip that missed twice is held back for good while nothing changed; one miss keeps "
+                      "today's 5 minutes (mutant: the wait still ends, the bot walks to the vendor every 40 minutes)");
+                Check(MissedWaits(held, bag, LEVEL, years, 1) && MissedWaits(held, bag, LEVEL, years, PRICE - 1),
+                      "gold below the price keeps the hold (mutant: one looted copper lifts it)");
+                Check(!MissedWaits(held, bag, LEVEL, years, PRICE) && !MissedWaits(held, bag, LEVEL, years, PRICE + 1),
+                      "gold at the price lifts the hold (mutant: the hold never ends, an infinite loop of no offers)");
+                Active other = GoalOf(GoalKind::BuyBag, 4501, Source::Planner);
+                other.reason = bag.reason;
+                Check(!MissedWaits(held, bag, LEVEL + 1, years, 0) && !MissedWaits(held, other, LEVEL, years, 0),
+                      "a new level or another vendor brings the offer back, poor as the bot is");
+                // price 0 (a bind costs nothing): gold never lifts the hold
+                Active bind = GoalOf(GoalKind::Hearth, 77, Source::Planner);
+                bind.reason = "bind";
+                BotGoals free;
+                free.slot.Set(Active{bind});
+                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW, false, LEVEL);
+                free.slot.Set(Active{bind});
+                NoteInterludeEnd(free, GoalKind::Hearth, Outcome::Abandoned, NOW + RETRY, false, LEVEL);
+                Check(MissedWaits(free, bind, LEVEL, years, 1000000) && !MissedWaits(free, bind, LEVEL + 1, years, 0),
+                      "a goal with no price is lifted by level or target only, never by gold");
+            }
         }
         bool rest = true;
         for (Outcome outcome : {Outcome::TimedOut, Outcome::Stuck, Outcome::Abandoned, Outcome::Finished})

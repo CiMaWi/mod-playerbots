@@ -2656,9 +2656,9 @@ bool BindDeathKnightAtCapital(Player* bot, Planner::PlannerIndexes const& indexe
             continue;
 
         Planner::Service const& inn = *inZone[urand(0, inZone.size() - 1)];
-        WorldLocation const spot(inn.mapId, inn.x + std::cos(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
-                                 inn.y + std::sin(inn.orientation) * WorldTravel::INN_FRONT_YARDS,
-                                 inn.z + WorldTravel::INN_FRONT_RISE, inn.orientation + static_cast<float>(M_PI));
+        WorldLocation const spot(inn.mapId, inn.x + std::cos(inn.orientation) * WorldTravel::INN_LANDING_YARDS,
+                                 inn.y + std::sin(inn.orientation) * WorldTravel::INN_LANDING_YARDS,
+                                 inn.z + WorldTravel::INN_LANDING_RISE, inn.orientation + static_cast<float>(M_PI));
         bot->SetHomebind(spot, inn.areaId);
         return true;
     }

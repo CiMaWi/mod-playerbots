@@ -653,6 +653,8 @@ struct Goal
     // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
     // first stop
     std::uint32_t trainerEntry{0};
+    // NQ33: the copper the trip needs (a bag's offer price, the cheapest repair); 0 = none, gold never lifts its hold
+    std::uint32_t price{0};
 };
 
 // A goal with the numbers that rank it
@@ -1614,6 +1616,7 @@ private:
             if (option.reason.empty())
             {
                 option.reason = "repair";
+                option.price = _bot.repairCheapest ? _bot.repairCheapest : _bot.repairCost;
                 option.target = repairer.id;
                 option.minutes = repairer.walkMinutes + VISIT_MINUTES;
             }
@@ -1693,6 +1696,7 @@ private:
             Option option;
             option.kind = GoalKind::BuyBag;
             option.target = offer.item;
+            option.price = offer.price;
             option.minutes = offer.walkMinutes + VISIT_MINUTES;
             std::uint32_t const worth = AuctionRules::BagCeiling(
                 WorldTravel::BagWorth(rates, _bot.bagFree, offer.slots, offer.replacedSlots, horizon), 0,

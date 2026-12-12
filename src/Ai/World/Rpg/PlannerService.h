@@ -424,15 +424,12 @@ Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
 struct GoalsInputs;
 GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
-// nearest first, each with its bind spot and whether its zone fits the bot's level: the planner's inns and the bind
+// nearest first, each at his own place and whether its zone fits the bot's level: the planner's inns and the bind
 // entry's pick (planning WT63d). Map thread
 // NQ1: `onlyHub` (the default is NO_HUB: any) keeps that town's innkeepers only; `capital` says whether its zone is one
 // of the bot's own side's capitals
 std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
                                      std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
-// `playerbots planner inns <bot>`: the old inn list (TravelMgr::GetInns) against the index's innkeepers, the nearest
-// of each at every hub of every map, the differences with their causes (the WT63d lookup harness). World thread
-bool HandleInnsCommand(ChatHandler* handler, char const* args);
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
 // World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic

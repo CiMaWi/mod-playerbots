@@ -1614,6 +1614,17 @@ void ProfessionNeeds()
         itemNeed = itemNeed || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_ITEM_RECIPE);
     }
     Check(!lockedNeed && itemNeed, "MayLearn false removes the path's recipe need, the others stay (WR.11)");
+    // A path kept from before the bot dropped the craft (NQ35: a miner whose smith's path still named its recipes)
+    // buys none of them: a recipe of a skill the bot does not hold is no need, so no errand goes to that trainer
+    Snapshot dropped = bot;
+    dropped.level = 12;
+    hold(dropped, MINING, 30, 75);
+    NeedList const minerList = ComputeNeeds(dropped, index, past);
+    bool foreignRecipe = false;
+    for (Need const& candidate : minerList.needs)
+        foreignRecipe = foreignRecipe || (candidate.step == ProfessionStep::Recipe && candidate.skill == SMITHING);
+    Check(!foreignRecipe && need(minerList, ProfessionStep::Tool, MINING),
+          "a path's recipe of a skill the bot does not hold is no need; the held skill's tool stays (NQ35)");
 }
 
 // The pet need (WU21b): a hunter of 10 or above with Tame Beast and no pet wants the nearest tameable spawn of a

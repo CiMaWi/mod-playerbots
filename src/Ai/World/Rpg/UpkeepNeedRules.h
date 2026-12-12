@@ -1200,9 +1200,11 @@ void AddProfessions(NeedList& list, UpkeepIndex const& index, Snapshot const& sn
         push(need);
     }
 
+    // A path's recipe only for a skill the bot holds: a path kept from before the bot dropped the craft names
+    // recipes no trainer teaches it (NQ35)
     for (PathPurchase const& purchase : rates.pathPurchases)
     {
-        if (purchase.rank || !purchase.copper || !may(purchase.spell) ||
+        if (purchase.rank || !purchase.copper || !may(purchase.spell) || !HeldSkill(snapshot, purchase.skill) ||
             std::binary_search(snapshot.knownRecipes.begin(), snapshot.knownRecipes.end(), purchase.spell))
             continue;
         std::uint32_t const sold = index.TradeskillSpell(purchase.spell);

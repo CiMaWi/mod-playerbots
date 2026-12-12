@@ -736,6 +736,7 @@ struct Missed
     std::uint8_t level{0};
     std::uint32_t lastMs{0};  // 0 = none
     std::uint32_t repeats{0};
+    std::uint32_t price{0};  // the copper the missed trip needed (NQ33: the gold that lifts a hold; 0 = no gold exit)
 };
 
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
@@ -1560,7 +1561,7 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
     std::uint32_t const repeats =
         SameMissed(goals.missed, goal, level) ? std::min(goals.missed.repeats + 1, WorldTravel::STUCK_REPEAT_MAX) : 0;
     goals.missed = {goal.kind, goal.targetType, goal.target, goal.reason, level, std::max<std::uint32_t>(nowMs, 1),
-                    repeats};
+                    repeats,   goal.price};
 }
 
 // An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned stamps its kind, which then
@@ -1699,11 +1700,18 @@ inline bool RetryWaits(BotGoals const& goals, Goals::GoalKind kind, std::uint32_
 }
 
 // The missed goal waits the failed goal's wait doubled per repeat (WorldTravel::StuckAvoidMs: 5, 10, 20, then 40 min),
-// so a pressing stop that keeps failing, which ranks first, is tried less and less often and the quests fill the time
-inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
+// so a pressing stop that keeps failing, which ranks first, is tried less and less often and the quests fill the time.
+// NQ33: a goal that missed twice in a row (repeats >= 1) for the same target and reason is held back with no time limit
+// until its cause changed: another level or target (SameMissed fails) or the bot's gold reaching the price the missed
+// trip needed (a bag's offer, a repair's cost; price 0 = no gold exit); the bot's `gold` is its copper now
+inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs,
+                        std::uint64_t gold)
 {
-    return SameMissed(goals.missed, goal, level) &&
-           nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(FAILED_GOAL_WAIT_MS, goals.missed.repeats);
+    if (!SameMissed(goals.missed, goal, level))
+        return false;
+    if (goals.missed.repeats >= 1 && (!goals.missed.price || gold < goals.missed.price))
+        return true;
+    return nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(FAILED_GOAL_WAIT_MS, goals.missed.repeats);
 }
 
 // The running goal's executor ended: its key stalls for the block time (BlockKey) when the log is as it was at the

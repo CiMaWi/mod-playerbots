@@ -1054,7 +1054,8 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
         return GoalApply::StartResult::Refused;
-    if (GoalApply::RetryWaits(goals, goal.kind, now) || GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now))
+    if (GoalApply::RetryWaits(goals, goal.kind, now) ||
+        GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now, bot->GetMoney()))
     {
         retrySkips.fetch_add(1, std::memory_order_relaxed);
         return GoalApply::StartResult::Retry;
@@ -1689,8 +1690,7 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
     uint32 const hub = HubAt(indexes, here);
     if (!Goals::BusinessHere(goals->businessHub, hub) || !bindFar)
         return;
-    std::vector<Goals::InnSeen> const seen =
-        InnsNear(bot, indexes, here, 2.0f * indexes.hubs[hub].radius + WorldTravel::INN_FRONT_YARDS, hub);
+    std::vector<Goals::InnSeen> const seen = InnsNear(bot, indexes, here, 2.0f * indexes.hubs[hub].radius, hub);
     Place const bind{bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     FailedAttempts::Record const& record = botAI->GetTravel().Failures();
     std::vector<FailedAttempts::Entry> const live = FailedAttempts::LiveEntries(record, now);
@@ -1926,10 +1926,8 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
         if ((onlyHub != NO_HUB && innkeeper.hub != onlyHub) ||
             !Usable(bot, innkeeper.factionTemplate, innkeeper.zoneId))
             continue;
-        // The bind spot in front of him, as TravelMgr's inn list has it
-        Place const spot{innkeeper.mapId, innkeeper.x + std::cos(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,
-                         innkeeper.y + std::sin(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,
-                         innkeeper.z + WorldTravel::INN_FRONT_RISE};
+        // His own place: the bind trip walks to him and stands where its way brings it (NQ34, questing 4 QU.16)
+        Place const spot{innkeeper.mapId, innkeeper.x, innkeeper.y, innkeeper.z};
         ZoneRecord const* zone = indexes.FindZone(innkeeper.zoneId);
         float const dx = spot.x - at.x;
         float const dy = spot.y - at.y;
@@ -1939,103 +1937,6 @@ std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes,
                         PlayerbotBridge::Knowledge::IsOwnCapital(innkeeper.zoneId, alliance)});
     }
     return inns;
-}
-
-bool HandleInnsCommand(ChatHandler* handler, char const* args)
-{
-    std::string name = args ? args : "";
-    Player* bot = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
-    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
-    if (!bot || !indexes)
-    {
-        handler->SendErrorMessage("Usage: playerbots planner inns <online player> (with the indexes ready)");
-        return false;
-    }
-    // At every hub (the sample positions of each map): the old pick, the nearest inn of the team's startup list on
-    // the map (each has a level bracket), and the new, the nearest innkeeper of the index the bot can use whose zone
-    // has a level bracket. Both lists put the spot in front of the innkeeper; a spot within a yard is the same inn
-    constexpr float SAME_YARDS = 1.0f;
-    std::vector<TravelMgr::InnInfo> const& old = sTravelMgr.GetInns(bot->GetTeamId());
-    auto const yardsTo = [](Place const& a, float x, float y, float z)
-    { return std::sqrt((a.x - x) * (a.x - x) + (a.y - y) * (a.y - y) + (a.z - z) * (a.z - z)); };
-    auto const yardsToOld = [&yardsTo](Place const& a, TravelMgr::InnInfo const& inn)
-    { return yardsTo(a, inn.loc.GetPositionX(), inn.loc.GetPositionY(), inn.loc.GetPositionZ()); };
-    auto const bracketed = [&indexes](uint32 zoneId)
-    {
-        ZoneRecord const* zone = indexes->FindZone(zoneId);
-        return zone && (zone->low || zone->high);
-    };
-    std::map<uint32, std::array<uint32, 3>> perMap;  // samples, agree, differ
-    std::map<std::string, uint32> differences;       // a difference's line, the samples that showed it
-    for (Hub const& hub : indexes->hubs)
-    {
-        Place const at{hub.mapId, hub.x, hub.y, hub.z};
-        TravelMgr::InnInfo const* oldPick = nullptr;
-        float oldYards = std::numeric_limits<float>::max();
-        for (TravelMgr::InnInfo const& inn : old)
-            if (inn.loc.GetMapId() == at.map && yardsToOld(at, inn) < oldYards)
-            {
-                oldYards = yardsToOld(at, inn);
-                oldPick = &inn;
-            }
-        std::vector<Goals::InnSeen> const seen = InnsNear(bot, *indexes, at, 0.0f);
-        Goals::InnSeen const* newPick = nullptr;
-        for (Goals::InnSeen const& inn : seen)
-            if (bracketed(inn.zoneId) && (!newPick || inn.yards < newPick->yards))
-                newPick = &inn;
-        std::array<uint32, 3>& counts = perMap[at.map];
-        ++counts[0];
-        if ((!oldPick && !newPick) || (oldPick && newPick && yardsToOld(newPick->place, *oldPick) <= SAME_YARDS))
-        {
-            ++counts[1];
-            continue;
-        }
-        ++counts[2];
-        // The cause: the old pick missing from the new list, else the new pick missing from the old list, else a tie
-        Goals::InnSeen const* oldInNew = nullptr;
-        if (oldPick)
-            for (Goals::InnSeen const& inn : seen)
-                if (yardsToOld(inn.place, *oldPick) <= SAME_YARDS)
-                    oldInNew = &inn;
-        bool newInOld = false;
-        if (newPick)
-            for (TravelMgr::InnInfo const& inn : old)
-                newInOld = newInOld || (inn.loc.GetMapId() == at.map && yardsToOld(newPick->place, inn) <= SAME_YARDS);
-        std::string cause = "tie";
-        if (oldPick && !oldInNew)
-            cause = indexes->Nearest(ServiceKind::Innkeeper, at.map, oldPick->loc.GetPositionX(),
-                                     oldPick->loc.GetPositionY(), oldPick->loc.GetPositionZ(), 1,
-                                     WorldTravel::INN_FRONT_YARDS + SAME_YARDS)
-                            .empty()
-                        ? "old_only:not_an_index_innkeeper"
-                        : "old_only:no_trade_with_the_bot";
-        else if (oldPick && !bracketed(oldInNew->zoneId))
-            cause = Acore::StringFormat("old_only:index_zone_{}_unbracketed_old_zone_{}", oldInNew->zoneId,
-                                        oldPick->zoneId);
-        else if (newPick && !newInOld)
-            cause = "new_only:not_in_the_old_list";
-        std::string const oldText = oldPick
-                                        ? Acore::StringFormat("({:.0f}, {:.0f}) zone {}", oldPick->loc.GetPositionX(),
-                                                              oldPick->loc.GetPositionY(), oldPick->zoneId)
-                                        : std::string("none");
-        std::string const newText = newPick ? Acore::StringFormat("{} ({:.0f}, {:.0f}) zone {}", newPick->entry,
-                                                                  newPick->place.x, newPick->place.y, newPick->zoneId)
-                                            : std::string("none");
-        ++differences[Acore::StringFormat("map {} old {} new {}: {}", at.map, oldText, newText, cause)];
-    }
-    std::array<uint32, 3> total{};
-    for (auto const& [map, counts] : perMap)
-    {
-        handler->PSendSysMessage("INNS {} map {}: samples {}, agree {}, differ {}", bot->GetName(), map, counts[0],
-                                 counts[1], counts[2]);
-        for (std::size_t i = 0; i < total.size(); ++i)
-            total[i] += counts[i];
-    }
-    for (auto const& [line, samples] : differences)
-        handler->PSendSysMessage("INNS {} differ {} ({} samples)", bot->GetName(), line, samples);
-    handler->PSendSysMessage("INNS {} total: samples {}, agree {}, differ {}, distinct differences {}", bot->GetName(),
-                             total[0], total[1], total[2], differences.size());
-    return true;
 }
 
 GearWear ReadGearWear(Player* bot)
