@@ -64,33 +64,6 @@ public:
     bool IsActive() override { return botAI->HasAura("nature's swiftness", bot); }
 };
 
-class RakeTrigger : public DebuffTrigger
-{
-public:
-    RakeTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "rake", 1, true) {}
-    bool IsActive() override { return !botAI->HasAura("prowl", bot) && DebuffTrigger::IsActive(); }
-};
-
-class InsectSwarmOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    InsectSwarmOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "insect swarm", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class MoonfireOnAttackerTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    MoonfireOnAttackerTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "moonfire", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class FaerieFireTrigger : public DebuffTrigger
-{
-public:
-    FaerieFireTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "faerie fire", 1, false, 25.0f) {}
-};
-
 class FaerieFireFeralTrigger : public DebuffTrigger
 {
 public:
@@ -234,20 +207,6 @@ public:
     }
 };
 
-class DemoralizeRoarTrigger : public DebuffTrigger
-{
-public:
-    DemoralizeRoarTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "demoralizing roar") {}
-
-    bool IsActive() override
-    {
-        return DebuffTrigger::IsActive()
-            && !botAI->HasAura("curse of weakness",  GetTarget(), false, false)
-            && !botAI->HasAura("demoralizing shout", GetTarget(), false, false)
-            && !botAI->HasAura("vindication",        GetTarget(), false, false);
-    }
-};
-
 class MangleCatTrigger : public DebuffTrigger
 {
 public:
@@ -313,21 +272,6 @@ public:
 
         return true;
     }
-};
-
-class HurricaneChannelCheckTrigger : public Trigger
-{
-public:
-    HurricaneChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 3)
-        : Trigger(botAI, "hurricane channel check"), minEnemies(minEnemies)
-    {
-    }
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::set<uint32> HURRICANE_SPELL_IDS;
 };
 
 class NoHealerDpsStrategyTrigger : public Trigger

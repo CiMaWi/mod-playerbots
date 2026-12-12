@@ -20,8 +20,14 @@
 
 class Player;
 class PlayerbotAI;
+class Spell;
 class SpellInfo;
 class Unit;
+
+namespace CastBreak
+{
+enum class Reason : std::uint8_t;
+}
 
 namespace CombatTally
 {
@@ -62,6 +68,8 @@ struct State
     std::uint64_t takenAtSample = 0;
     // the share of the bot's last combat tick (the engine does not tick during a cast; the self row reads this)
     CombatTally::Share lastShare{};
+    // an idle last tick's automatic attack ran at the target ("idle, swinging", CF.80)
+    bool lastSwinging = false;
     // the combat engine's last traced tick, or the fight's open before it (combat_offengine's unit and return rows)
     std::uint32_t combatTickMs = 0;
 
@@ -90,8 +98,8 @@ void OnLogout(Player* bot);
 // The fight's end (CombatTally::OnLeave, after the Fight pair): the combat_dealt rows (written: it lasted 0.1 s,
 // CF.30), then the table is cleared
 void WriteDealt(Player* bot, State& state, bool written = true);
-// A traced bot's combat tick (Engine::DoNextAction): keeps the tick's share for the self row
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share);
+// A traced bot's combat tick (Engine::DoNextAction): keeps the tick's share and idle split for the self row
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share, bool swinging);
 // A traced bot's update while its fight is open (PlayerbotAI::UpdateAI, also through its casts, when the engine does
 // not tick): the sample rows once a second (self, enemy, stack, pet; MEASURES §1), and combat_offengine's still row
 // while the bot's state is not the combat engine's
@@ -110,6 +118,26 @@ struct Known
 Known KnownOf(Player* bot, SpellInfo const* info);
 // A unit's power as a player reads it (CombatKinds::Points of its own power kind)
 std::uint32_t PowerOf(Unit const* unit);
+
+// The bot stops its own cast (CF11, I-C6): its stopped row has by_self 1 and the reason (CastBreakRules.h). Every stop
+// the code names goes through here; any other stop of its own cast inside its own update (OwnUpdate) is `other`. A
+// spell in flight is never stopped
+void StopOwnCast(Player* bot, Spell* spell, CastBreak::Reason why);
+// The generic and the channelled spell (a reaction's break; the automatic attack runs on)
+void StopOwnCasts(Player* bot, CastBreak::Reason why);
+
+// The bot's own update on this thread (PlayerbotAI::UpdateAI): a stop of its own cast inside it is its own
+class OwnUpdate
+{
+public:
+    explicit OwnUpdate(Unit const* bot);
+    ~OwnUpdate();
+    OwnUpdate(OwnUpdate const&) = delete;
+    OwnUpdate& operator=(OwnUpdate const&) = delete;
+
+private:
+    Unit const* previous;
+};
 }  // namespace CombatRecord
 
 #endif

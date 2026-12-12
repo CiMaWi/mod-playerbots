@@ -46,7 +46,8 @@ inline constexpr auto CcRows = spec::Rows(spec::Control("banish on cc").Instead(
                                           spec::Control("fear on cc").Instead("fear").Option("cc"));
 
 // Life Tap while the glyph's buff is missing
-inline constexpr auto GlyphTapRow = spec::Rows(spec::Renewal("life tap", Subject::Self).Instead("life tap glyph buff"));
+inline constexpr auto GlyphTapRow =
+    spec::Rows(spec::Renewal("life tap", Subject::Self).When(spec::Has("glyph of life tap")));
 
 // The curses other than Agony, each under its own strategy (one curse at a time); Elements and Weakness not over a
 // debuff that replaces them
@@ -68,19 +69,17 @@ inline constexpr auto TankRows =
 // Option "aoe": Immolation Aura on a pack around the bot (Metamorphosis only)
 inline constexpr auto ImmolationAuraRow = spec::Rows(spec::Aoe("immolation aura", spec::Centre::Self, 3).Option("aoe"));
 
-// Option "aoe": the other spells on a pack, a Rain of Fire channel stopped once the pack is gone
+// Option "aoe": the other spells on a pack, then Rain of Fire (the base ends its channel, CF.81)
 inline constexpr auto AoeRows =
     spec::Rows(spec::Aoe("shadowfury", spec::Centre::Ground, 3).Option("aoe"),
                spec::Aoe("shadowflame", spec::Centre::Self, 3).Option("aoe"),
                spec::Aoe("seed of corruption on attacker", spec::Centre::Target, 3).Option("aoe"),
                spec::Aoe("seed of corruption", spec::Centre::Target, 3).Option("aoe"),
-               spec::Spender("cancel channel").When(spec::Trigger("rain of fire channel check")).Option("aoe"),
                spec::Aoe("rain of fire", spec::Centre::Ground, 3).Option("aoe"));
 
 // Option "curse of agony": the curse on an attacker without it, then on the target, among the specs' renewals
-inline constexpr auto AgonyOnAttackerRow = spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Target)
-                                                          .Instead("curse of agony on attacker")
-                                                          .Option("curse of agony"));
+inline constexpr auto AgonyOnAttackerRow =
+    spec::Rows(spec::Renewal("curse of agony on attacker", Subject::Attacker).Option("curse of agony"));
 inline constexpr auto AgonyRow =
     spec::Rows(spec::Renewal("curse of agony", Subject::TargetMine).Instead("curse of agony").Option("curse of agony"));
 

@@ -29,10 +29,10 @@ inline constexpr auto DemonologyRows = spec::Rows(
     spec::Cooldown("metamorphosis").Instead("metamorphosis"), TankRows, ImmolationAuraRow,
     // Option "meta melee": Demon Charge while Immolation Aura is up
     spec::Cooldown("demon charge").Instead("immolation aura active").Option("meta melee"), AoeRows,
-    spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
-    spec::Renewal("immolate on attacker", Subject::Target).Instead("immolate on attacker"), AgonyOnAttackerRow,
-    spec::Renewal("corruption", Subject::TargetMine).Instead("corruption"),
-    spec::Renewal("immolate", Subject::TargetMine).Instead("immolate"),
+    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
+    spec::Renewal("immolate on attacker", Subject::Attacker), AgonyOnAttackerRow,
+    spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
+    spec::Renewal("immolate", Subject::TargetMine),
     spec::Spender("drain soul").When(spec::Trigger("target critical health")), AgonyRow,
     // Soul Fire on Decimation with time left, Incinerate on Molten Core
     spec::Proc("soul fire", "decimation").Instead("decimation"), spec::Proc("incinerate", "molten core"),

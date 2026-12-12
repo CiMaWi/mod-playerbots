@@ -351,8 +351,18 @@ constexpr std::uint32_t Classify(SpellFacts const& spell)
 
 // The sample rows (MEASURES §1)
 
-// combat_sample self's reason: CombatTally::Share in its order
-constexpr std::array<std::string_view, 5> SHARE_WORDS = {"idle", "waiting", "reach", "controlled", "acting"};
+// combat_sample self's reason: CombatTally::Share in its order, then an idle tick's split (MEASURES §2.2, 5; CF.80):
+// "idle" is "idle, empty", "swinging" is "idle, swinging" (the automatic attack runs at the target); their sum is the
+// Fight row's idle
+constexpr std::array<std::string_view, 6> SHARE_WORDS = {"idle",       "waiting", "reach",
+                                                         "controlled", "acting",  "swinging"};
+constexpr std::size_t SWINGING_WORD = 5;
+
+// The self row's word for a tick's share (an index of CombatTally::Share) and whether its automatic attack ran
+constexpr std::string_view ShareWord(std::size_t share, bool swinging)
+{
+    return share == 0 && swinging ? SHARE_WORDS[SWINGING_WORD] : SHARE_WORDS[share];
+}
 
 // The power kind's word (Powers: mana, rage, focus, energy, happiness, rune, runic power); "power" for the others
 constexpr std::string_view PowerWord(std::uint32_t power)

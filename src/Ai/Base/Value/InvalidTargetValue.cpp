@@ -8,35 +8,24 @@
 
 #include "CombatTarget.h"
 #include "Playerbots.h"
-#include "PvpValues.h"
-#include "TestConstraints.h"
 #include "Unit.h"
-#include "WorldPvp.h"
 
 bool InvalidTargetValue::Calculate()
 {
+    // The one function the attack door asks too (CF.89, I-C10): unavailable, nofight, left_alone, then the predicate
     Unit* target = AI_VALUE(Unit*, qualifier);
-    if (IsUnavailableCombatTarget(bot, target))
-        return true;
-
-    // A test bot under nofight (TestConstraints) fights no creature: one it held as its target when the constraint
-    // came on is dropped, or its combat engine waits on it for good (WR14e: wr-gather bots idle for 20 minutes)
-    if (target && !TestConstraints::StartsFights(botAI->testConstraints) &&
-        !target->GetCharmerOrOwnerPlayerOrPlayerItself() && !bot->IsValidAttackTarget(target))
-        return true;
-
-    // World PvP (WP24): a bot that left its fight by its enthusiasm drops a target it leaves alone (one that does not
-    // attack it), a player or a player's pet
-    if (target && qualifier == "current target" && target->GetCharmerOrOwnerPlayerOrPlayerItself() &&
-        WorldPvp::LeftAlone(botAI, target))
-        return true;
-
-    Unit* enemy = AI_VALUE(Unit*, "enemy player target");
-    if (target && enemy && target == enemy && target->IsAlive())
+    CombatTarget::Cause const cause = CombatTarget::InvalidCause(botAI, target);
+    if (!cause)
         return false;
 
-    if (target && qualifier == "current target")
-        return CombatTarget::Refusal(bot, target) != EngineRules::Refusal::None;
+    // The enemy player target stays through the predicate's refusals. It only narrows the value: the door, which does
+    // not ask it, refuses more and so drops nothing
+    if (cause.clause == CombatTarget::Clause::Predicate)
+    {
+        Unit* enemy = AI_VALUE(Unit*, "enemy player target");
+        if (enemy && target == enemy && target->IsAlive())
+            return false;
+    }
 
-    return !target;
+    return true;
 }

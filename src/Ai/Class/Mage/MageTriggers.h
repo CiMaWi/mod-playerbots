@@ -139,20 +139,6 @@ public:
 
 // Damage and Debuff Triggers
 
-class LivingBombTrigger : public DebuffTrigger
-{
-public:
-    LivingBombTrigger(PlayerbotAI* botAI) : DebuffTrigger(botAI, "living bomb", 1, true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
-class LivingBombOnAttackersTrigger : public DebuffOnAttackerTrigger
-{
-public:
-    LivingBombOnAttackersTrigger(PlayerbotAI* botAI) : DebuffOnAttackerTrigger(botAI, "living bomb", true) {}
-    bool IsActive() override { return BuffTrigger::IsActive(); }
-};
-
 class ImprovedScorchTrigger : public DebuffTrigger
 {
 public:
@@ -172,19 +158,6 @@ public:
 protected:
     float radius;
     static const std::unordered_set<uint32> FLAMESTRIKE_SPELL_IDS;
-};
-
-class BlizzardChannelCheckTrigger : public Trigger
-{
-public:
-    BlizzardChannelCheckTrigger(PlayerbotAI* botAI, uint32 minEnemies = 2)
-        : Trigger(botAI, "blizzard channel check"), minEnemies(minEnemies) {}
-
-    bool IsActive() override;
-
-protected:
-    uint32 minEnemies;
-    static const std::unordered_set<uint32> BLIZZARD_SPELL_IDS;
 };
 
 class BlastWaveOffCdTrigger : public SpellNoCooldownTrigger

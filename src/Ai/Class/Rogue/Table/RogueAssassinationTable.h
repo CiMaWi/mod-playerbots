@@ -22,8 +22,8 @@ inline constexpr auto AssassinationRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the openers at high energy, Sprint on the
     // approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)),
-    spec::Opener("ambush").When(spec::PowerAtLeast(60)), SprintRow, PositionalOpenerRows,
+    FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("ambush"), SprintRow,
+    PositionalOpenerRows,
     // Rotation
     SapRow, TricksRow, spec::Renewal("hunger for blood", Subject::Self),
     spec::Cooldown("cold blood").When(spec::Combo(4)), spec::Renewal("slice and dice", Subject::Self),
@@ -32,9 +32,8 @@ inline constexpr auto AssassinationRows = spec::Rows(
     spec::Spender("envenom").When(spec::Trigger("target with combo points almost dead")),
     spec::Spender("eviscerate").When(spec::Trigger("target with combo points almost dead")), FlurryBoostRow,
     spec::Renewal("expose armor", Subject::Target).Instead("expose armor"), RushRow, KnivesRow,
-    // Mutilate at high energy, Backstab and Sinister Strike as its links
-    spec::Builder("mutilate").When(spec::PowerAtLeast(60)), spec::Builder("backstab").When(spec::PowerAtLeast(60)),
-    spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
+    // Mutilate and Backstab when the bot can pay (the cast gate), Sinister Strike at high energy as their link
+    spec::Builder("mutilate"), spec::Builder("backstab"), spec::Builder("sinister strike").When(spec::PowerAtLeast(60)),
     // Filler
     FillerRows);
 

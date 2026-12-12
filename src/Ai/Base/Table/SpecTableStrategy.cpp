@@ -117,6 +117,15 @@ void SpecTableStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     rebuilt = true;
 }
 
+void SpecTableStrategy::InitReactionTriggers(std::vector<TriggerNode*>& triggers)
+{
+    std::vector<spec::Node> const nodes = spec::Nodes(table);
+    for (size_t i = 0; i < nodes.size(); ++i)
+        if (spec::IsCastReaction(table.rows[i].kind))
+            triggers.push_back(new TriggerNode(nodes[i].trigger,
+                                               {NextAction(std::string(nodes[i].action), nodes[i].relevance, true)}));
+}
+
 spec::Standing SpecTableStrategy::StandingAt(size_t index, uint32 now)
 {
     if (rebuilt || now - refreshedMs >= spec::SPELL_ID_REFRESH_MS)
@@ -225,6 +234,8 @@ std::string Describe(PlayerbotAI* botAI)
         if (!row.option.empty())
             text += Acore::StringFormat(" option {}", row.option);
         text += Acore::StringFormat(" {}", spec::StandingWord(strategy->StandingAt(i, now)));
+        if (row.resource != spec::Resource::None)
+            text += Acore::StringFormat(" [refused {}]", spec::ResourceWord(row.resource));
         if (!row.instead.empty())
             text += Acore::StringFormat(" [instead {}]", row.instead);
     }
