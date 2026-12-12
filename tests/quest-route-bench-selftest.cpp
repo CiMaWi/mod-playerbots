@@ -1221,7 +1221,8 @@ struct Bench
             for (std::size_t k = 0; k < drawBots; ++k)
             {
                 Snapshot one = bot;
-                one.bot = bot.bot + k;
+                // guids spread over the control residue ((guid / 10) % 100, 13 apart): about a tenth fall in it
+                one.bot = bot.bot * 1000 + (k * 13 % 100) * 10;
                 Timed timed = Run(one, {}, nullptr, &depth);
                 arm.micros.push_back(static_cast<float>(timed.outerNanos / 1000.0));
                 ++firsts[FirstOf(timed.plan).second];

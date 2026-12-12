@@ -603,6 +603,7 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    bool noDraw{false};  // questing-4 QU49: the constraint nodraw, the route draws nothing
 };
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,

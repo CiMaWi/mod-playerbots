@@ -54,8 +54,7 @@ constexpr float TIE_MARGIN = 0.2f;
 // each quest's draw from the bot's guid (DrawOf), and the control group, one bot in DRAW_CONTROL that draws nothing
 constexpr float DRAW_MARGIN = 0.35f;
 constexpr std::uint64_t DRAW_SALT = 0xD4A3C0FFEE5A17EDULL;
-constexpr std::uint64_t DRAW_CONTROL_SALT = 0x0C0472013DA3B1E5ULL;
-constexpr std::uint64_t DRAW_CONTROL = 10;
+constexpr std::uint32_t DRAW_CONTROL_PERCENT = 10;  // Playerbots.Questing.DrawControlPercent's default (QU49)
 
 // Questing-3 QT45b (QT.38): the bot's own factors on the far places' pick (FarTaste::PickValue): the bot, the numbers,
 // each node's zone and the zones the bot has seen (sorted). A node of zone 0 counts as seen
@@ -74,7 +73,8 @@ struct Draw
     std::uint64_t guid{0};
     std::uint32_t zone{0};  // 0: none known, no draw
     NodeZones const* zones{nullptr};
-    float margin{DRAW_MARGIN};  // 0: no draw
+    float margin{DRAW_MARGIN};                           // 0: no draw
+    std::uint32_t controlPercent{DRAW_CONTROL_PERCENT};  // the control group's share of the guids, 0-100
 };
 
 // What a route is asked for: the bot at its point and height, the route's tuning values, and what the plan needs to
@@ -420,11 +420,11 @@ inline float DrawOf(std::uint64_t guid, std::uint32_t quest)
     return static_cast<float>(static_cast<double>(TraitRules::NextRandom(state) >> 11) * 0x1.0p-53);
 }
 
-// The control group: one bot in DRAW_CONTROL, by its guid, draws nothing
-inline bool InDrawControl(std::uint64_t guid)
+// The control group, by the guid's residue: (guid / 10) % 100 below the percent draws nothing (QU49; another residue
+// than the plan strength's control group, so the two do not coincide)
+inline bool InDrawControl(std::uint64_t guid, std::uint32_t percent = DRAW_CONTROL_PERCENT)
 {
-    std::uint64_t state = guid ^ DRAW_CONTROL_SALT;
-    return TraitRules::NextRandom(state) % DRAW_CONTROL == 0;
+    return (guid / 10) % 100 < percent;
 }
 
 // The choice starts something new: no work at hand, not the stop under way, no quest with credits and no hand-in
@@ -457,7 +457,8 @@ inline std::size_t DrawPick(std::vector<Choice> const& choices, Choice const& fi
                             QuestIndex const& index, Ask const& ask)
 {
     Draw const* const draw = ask.draw;
-    if (!draw || !draw->zones || !draw->zone || !(draw->margin > 0.0f) || InDrawControl(draw->guid))
+    if (!draw || !draw->zones || !draw->zone || !(draw->margin > 0.0f) ||
+        InDrawControl(draw->guid, draw->controlPercent))
         return choices.size();
     auto const inZone = [draw](Choice const& choice)
     { return draw->zones->ZoneOf(choice.candidate.index) == draw->zone; };

@@ -982,7 +982,8 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
 // gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
 // first order's node and up to two unreached quests; ref what the tie decided of the first stop (questing-3 QT34,
-// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37).
+// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37,
+// 5 a begun quest, 6 the draw among equal new starts in the bot's zone, QU48).
 // With the node targets final but not published (no dataset, refused, failed; the server log holds the cause) every
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
@@ -1692,6 +1693,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.offers = OffersOf(botAI->planner, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     if (!situation.offers.empty())
         situation.specRoles = SpecRoles(bot);
     if (situation.governed)

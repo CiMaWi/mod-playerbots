@@ -3915,7 +3915,9 @@ void GeneratedRoutes(std::uint32_t seed)
 
 constexpr std::uint32_t DRAW_MARK = 851;  // an object that gives its node a zone
 constexpr std::size_t DRAW_GUIDS = 20;
-constexpr std::uint64_t DRAW_FIRST_GUID = 1;
+// The control group is the guids whose (guid / 10) % 100 is below the percent (QU49): 0-99 at 10 %, so the generated
+// guids start past it
+constexpr std::uint64_t DRAW_FIRST_GUID = 100;
 constexpr std::array<float, 3> DRAW_MARGINS{0.2f, NodeRoute::DRAW_MARGIN, 0.5f};
 
 std::uint32_t FirstNode(NodeRoute::Plan const& plan) { return plan.stops.empty() ? 0 : plan.stops.front().order.node; }
@@ -3948,10 +3950,16 @@ void DrawSplits()
     std::uint64_t wolves = 0;
     std::uint64_t boars = 0;
     std::uint64_t control = 0;
-    for (std::uint64_t guid = DRAW_FIRST_GUID; guid < 1000 && !(wolves && boars && control); ++guid)
-        if (NodeRoute::InDrawControl(guid))
-            control = control ? control : guid;
-        else if (NodeRoute::DrawOf(guid, 101) > NodeRoute::DrawOf(guid, 102))
+    for (std::uint64_t guid = 0; guid < 100 && !control; ++guid)
+        if (NodeRoute::InDrawControl(guid) && NodeRoute::DrawOf(guid, 101) < NodeRoute::DrawOf(guid, 102))
+            control = guid;
+    Check(NodeRoute::InDrawControl(0) && NodeRoute::InDrawControl(99) && !NodeRoute::InDrawControl(100) &&
+              NodeRoute::InDrawControl(1000) && !NodeRoute::InDrawControl(1100) && !NodeRoute::InDrawControl(5, 0) &&
+              NodeRoute::InDrawControl(5, 1) && NodeRoute::InDrawControl(999, 100) &&
+              !NodeRoute::InDrawControl(100, 10) && NodeRoute::InDrawControl(100, 11),
+          "draw: the control group is the guids with (guid / 10) % 100 below the percent");
+    for (std::uint64_t guid = DRAW_FIRST_GUID; guid < 1000 && !(wolves && boars); ++guid)
+        if (NodeRoute::DrawOf(guid, 101) > NodeRoute::DrawOf(guid, 102))
             wolves = wolves ? wolves : guid;
         else
             boars = boars ? boars : guid;
@@ -3984,9 +3992,10 @@ void DrawSplits()
         NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
         NodeRoute::Plan const plain = RouteOf(f);
         std::string const plainText = RouteText(plain);
-        auto const drawn = [&f, &zones](std::uint64_t guid, float margin, std::uint32_t zone)
+        auto const drawn = [&f, &zones](std::uint64_t guid, float margin, std::uint32_t zone,
+                                        std::uint32_t percent = NodeRoute::DRAW_CONTROL_PERCENT)
         {
-            NodeRoute::Draw const draw{guid, zone, &zones, margin};
+            NodeRoute::Draw const draw{guid, zone, &zones, margin, percent};
             NodeRoute::Ask ask = f.ask;
             ask.draw = &draw;
             return RouteOf(f.world, f.index, f.needs, ask);
@@ -4007,6 +4016,15 @@ void DrawSplits()
         Check(stays(drawn(boars, 0.0f, 10)), "draw: at margin 0 the route is the one without the draw" + what);
         Check(stays(drawn(control, NodeRoute::DRAW_MARGIN, 10)),
               "draw: a bot of the control group keeps the route without the draw" + what);
+        // the percent is the option's: a control guid draws at 0 %, a drawing guid is held at 100 %
+        if (!otherZone)
+        {
+            NodeRoute::Plan const freed = drawn(control, NodeRoute::DRAW_MARGIN, 10, 0);
+            Check(FirstNode(freed) == 3 && freed.tie == NodeRoute::TieWord::Draw,
+                  "draw: at 0 % a guid of the former control group draws: " + TieText(freed));
+            Check(stays(drawn(boars, NodeRoute::DRAW_MARGIN, 10, 100)),
+                  "draw: at 100 % every guid is in the control group and keeps the route without the draw");
+        }
         Check(stays(drawn(boars, NodeRoute::DRAW_MARGIN, 20)),
               "draw: a first stop outside the bot's zone is never replaced" + what);
     }
