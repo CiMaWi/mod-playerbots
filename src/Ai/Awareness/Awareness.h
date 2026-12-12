@@ -202,8 +202,7 @@ struct Store
     float fleeWalked = 0.0f;
     std::uint32_t fleeStartHealth = 0;
     std::uint32_t fleeLowestHealth = 0;
-    // AW18 (AW.52): the take's place (on fleeMapId). A flight ending in a Reset makes it the left fight's: `leftFight`
-    // until the caller hears (LeftFight), `leftCare` while it is the careful stretch's newest start (a rise ends that)
+    // AW18 (AW.52): the take's place (on fleeMapId), the careful stretch's place after a flight the bot survives (AS13)
     float takeX = 0.0f;
     float takeY = 0.0f;
     // LT1b: the way the bot came (KeepTrail); AS11b: the flight's direction
@@ -224,12 +223,12 @@ struct Store
     AwarenessRules::FlightTools flightTools;
     std::uint32_t flightCastId = 0;
     std::int64_t flightCastTime = 0;
-    bool leftFight = false;
-    bool leftCare = false;
-    std::uint32_t leftMs = 0;
-    std::uint32_t leftMapId = 0;
-    float leftX = 0.0f;
-    float leftY = 0.0f;
+    // AS13 (AS.29): the layer found no ground at the flight's last step (the stretch does not open after it); the
+    // careful stretch a survived flight opened and the one danger raised in it (AwarenessRules::AfterFlight)
+    bool flightNoGround = false;
+    AwarenessRules::FlightStretch stretch;
+    // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
+    AwarenessRules::OrderDanger orderDanger;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
     // last answer was `wait`, whether this wait's `wait` and `crowded` rows were written, the executor's look (its
     // ms stamp) HoldOff last answered, and who answered last (AwarenessRules::RowAfter: GRIND_WAIT, else the order's
@@ -279,10 +278,32 @@ AwarenessRules::SidesAnswer JudgeSides(PlayerbotAI* botAI, std::uint64_t unitGui
 AwarenessRules::TargetAnswer JudgeTarget(PlayerbotAI* botAI, std::uint64_t targetGuid);
 
 // AW55 (INTERFACE.md §3.9 part 5): the bot is in the careful stretch now (AwarenessRules::InCareStretch of the store's
-// newest start, at the bot's place: a rise with the last death's place, or AW18's left fight with its reset and place):
-// `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one distance; false
-// without a store or out of the world
+// newest start, at the bot's place: a rise with the last death's place, or AS13's survived flight with its end and its
+// take's place): `target`'s careful mode for the pick and the single judgement alike. O(1): store fields and one
+// distance; false without a store or out of the world
 bool CareStretch(PlayerbotAI* botAI);
+
+// AS13 (AS.29, INTERFACE.md §19.4): what a caller reads after a flight: the careful stretch (CareStretch) and the
+// danger awareness raised, its cause or none, with its getMSTime stamp. The danger is kept until the bot is ROW_YARDS
+// from where it stood at the raise or ROW_SECONDS have passed (AwarenessRules::DangerAt): any number of readers, in
+// any order; the read clears nothing. A caller ends its order on a danger raised while that order ran. O(1)
+struct AfterFlight
+{
+    bool careful = false;
+    bool flight = false;  // AS13 (AS.38): in a survived flight's stretch (a rise's alone is not one)
+    AwarenessRules::DangerCause danger = AwarenessRules::DangerCause::None;
+    std::uint32_t dangerMs = 0;
+};
+AfterFlight ReadAfterFlight(PlayerbotAI* botAI);
+
+// AS13 (AS.37, INTERFACE.md §19.4): an order's failure raises its danger, `cause` wait_out (HoldOff's crowded raises
+// it) or no_target (the quest executor's quiet end with every candidate left), inside a careful stretch or not, one
+// event per order (`order`: its start stamp; AwarenessRules::RaiseForOrder). A `fled_twice` raised while the order ran
+// is its event. The first raise writes the `Retreat danger` row (id the cause, amount the seconds the order ran).
+// Returns the order's event, on which the caller ends its order `danger`; `cause` itself, unrecorded, for a bot with
+// no store. O(1), the bot's map thread
+AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause,
+                                             std::uint32_t order);
 
 // Where within `radius` of `centre` nobody reaches, at a place the bot can walk to (AwarenessRules::FindSafePoint,
 // INTERFACE.md §3.3): the candidates on their rings, the walkable test from the centre (ground within WALK_Z_YARDS of
@@ -325,10 +346,11 @@ bool WaitPoint(PlayerbotAI* botAI, Position& point);
 // (AwarenessRules::LeftInLatestLook); `look`: that look's ms stamp; `order`: the order's start stamp (the wait's
 // owner, AwarenessRules::HoldOwner). `wait`: `point` is the clear point within
 // RISE_YARDS of where the wait began, the bot walks there and looks on; `crowded` (the clock at TARGET_WAIT_SECONDS, or
-// no clear point): the order ends; `none`: the order goes on, a running wait ended. A look already answered gets its
-// point again while the clock is open, without a search. Rows `decision target wait|crowded order` (value: the
-// seconds the clock ran, ref the worth), once per clock and order (AwarenessRules::RowAfter: also on a clock the order
-// did not start); PerfMonitor row "awareness hold". The bot's map thread
+// no clear point): awareness raises the order's `wait_out` (RaiseOrderDanger, AS.37) and the order ends; `none`: the
+// order goes on, a running wait ended. A look already answered gets its point again while the clock is open, without a
+// search. Rows `decision target wait|crowded order` (value: the seconds the clock ran, ref the worth), once per clock
+// and order (AwarenessRules::RowAfter: also on a clock the order did not start); PerfMonitor row "awareness hold". The
+// bot's map thread
 AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t look, std::uint32_t order,
                                 Position& point);
 
@@ -499,9 +521,6 @@ bool Fleeing(PlayerbotAI const* botAI);
 // AS12a: the flight's three moments of its last step (the triggers `fleeing`, `fleeing in reach`, `fleeing held` and
 // the gate's get-free rows); all false outside a flight. O(1)
 AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
-// AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
-// once no flight is under way it is heard and false from then on. After Caught, Bound or Died it is false. O(1)
-bool LeftFight(PlayerbotAI* botAI);
 // AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
 // stops its attack and its casts; its target is the nearest chaser in strike reach while there is one, set without an

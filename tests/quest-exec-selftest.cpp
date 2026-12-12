@@ -1105,6 +1105,179 @@ void ClockMutant(char const* name, ClockRules const& rules)
     tally = &total;
     Check(local.failed > 0, std::string("mutant ") + name + " is caught");
 }
+
+// Awareness AS13 (AS.38): the look again after a survived flight, with rules a mutant may replace
+using Relooked = std::array<std::uint64_t, PASSED_TARGETS>;
+struct RelookRules
+{
+    std::function<void(Relooked&, std::uint32_t&, std::uint64_t, bool, bool, std::uint32_t)> note =
+        [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    { NotePassed(relook, lastMs, id, afterFlight, moment, now); };
+    std::function<std::size_t(Relooked&, std::uint32_t&, Ring&, bool, std::uint32_t)> relook =
+        [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool afterFlight, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, afterFlight, now); };
+};
+
+// The executor's passed set with its look again, as PassOver and DoOrder drive it
+struct Passes
+{
+    Ring ring{};
+    std::uint8_t next = 0;
+    Relooked relook{};
+    std::uint32_t lastMs = 0;
+    void Pass(RelookRules const& rules, std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    {
+        Remember(ring, next, id);
+        rules.note(relook, lastMs, id, afterFlight, moment, now);
+    }
+    std::size_t Tick(RelookRules const& rules, bool afterFlight, std::uint32_t now)
+    {
+        return rules.relook(relook, lastMs, ring, afterFlight, now);
+    }
+};
+
+// The reference, written apart: a target's latest pass-over decides; one of the moment in a flight's stretch is marked
+// until the next resolution (a look again or a tick out of the stretch); an in-stretch tick RELOOK_MS after the newest
+// mark since the last resolution empties the ring's marked entries
+struct PassesReference
+{
+    Ring ring{};
+    std::uint8_t next = 0;
+    std::unordered_map<std::uint64_t, bool> marked;
+    std::uint32_t newest = 0;
+    void Pass(std::uint64_t id, bool afterFlight, bool moment, std::uint32_t now)
+    {
+        Remember(ring, next, id);
+        marked.erase(id);
+        if (afterFlight && moment)
+        {
+            marked[id] = true;
+            newest = now;
+        }
+    }
+    std::size_t Tick(bool afterFlight, std::uint32_t now)
+    {
+        if (!afterFlight)
+        {
+            marked.clear();
+            return 0;
+        }
+        if (marked.empty() || now - newest < RELOOK_MS)
+            return 0;
+        std::size_t count = 0;
+        for (std::uint64_t& id : ring)
+            if (id && marked.count(id))
+            {
+                id = 0;
+                ++count;
+            }
+        marked.clear();
+        return count;
+    }
+};
+
+void Relooks(RelookRules const& rules)
+{
+    // Named cases
+    {
+        Passes passes;
+        passes.Pass(rules, 7, false, true, 1000);
+        Check(passes.Tick(rules, false, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "an order without a flight keeps its pass-overs as before");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        bool const early = passes.Tick(rules, true, 1000 + RELOOK_MS - 1) == 0;
+        Check(early && Remembered(passes.ring, std::uint64_t{7}), "a pass-over of the moment is kept RELOOK_MS");
+        Check(passes.Tick(rules, true, 1000 + RELOOK_MS) == 1 && !Remembered(passes.ring, std::uint64_t{7}),
+              "after a flight a pass-over of the moment is looked at again RELOOK_MS later");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, false, 1000);
+        Check(passes.Tick(rules, true, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "the executor's own give-ups after a flight are kept");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 3, false, true, 500);
+        passes.Pass(rules, 7, true, true, 1000);
+        passes.Tick(rules, true, 1000 + RELOOK_MS);
+        Check(Remembered(passes.ring, std::uint64_t{3}) && !Remembered(passes.ring, std::uint64_t{7}),
+              "a pass-over before the flight is kept, the one after it looked at again");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        passes.Pass(rules, 7, true, false, 2000);
+        Check(passes.Tick(rules, true, 2000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "a later give-up of the same target keeps it");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 1000);
+        bool const out = passes.Tick(rules, false, 2000) == 0;
+        Check(out && passes.Tick(rules, true, 1000 + 10 * RELOOK_MS) == 0 && Remembered(passes.ring, std::uint64_t{7}),
+              "the stretch's end keeps the pass-overs of the moment as before");
+    }
+    {
+        Passes passes;
+        passes.Pass(rules, 7, true, true, 0);
+        passes.Pass(rules, 8, true, true, 3000);
+        bool const waits = passes.Tick(rules, true, RELOOK_MS) == 0;
+        Check(waits && passes.Tick(rules, true, 3000 + RELOOK_MS) == 2 && !Remembered(passes.ring, std::uint64_t{7}) &&
+                  !Remembered(passes.ring, std::uint64_t{8}),
+              "two pass-overs of the moment are looked at again RELOOK_MS after the newer");
+    }
+    // Generated sequences against the reference; with no flight the ring is Remember's alone
+    std::mt19937 rng(1313);
+    int differ = 0;
+    int changedWithoutFlight = 0;
+    for (int run = 0; run < RUNS; ++run)
+    {
+        Passes passes;
+        PassesReference reference;
+        Ring plain{};
+        std::uint8_t plainNext = 0;
+        bool const flights = run % 3 != 0;
+        bool afterFlight = false;
+        std::uint32_t now = 1000;
+        for (int step = 0; step < RUN_STEPS / 4; ++step)
+        {
+            now += std::uniform_int_distribution<std::uint32_t>(0, 4000)(rng);
+            if (flights && std::uniform_int_distribution<int>(0, 9)(rng) == 0)
+                afterFlight = !afterFlight;
+            if (std::uniform_int_distribution<int>(0, 2)(rng) == 0)
+            {
+                std::uint64_t const id = std::uniform_int_distribution<std::uint64_t>(1, 6)(rng);
+                bool const moment = std::uniform_int_distribution<int>(0, 2)(rng) != 0;
+                passes.Pass(rules, id, afterFlight, moment, now);
+                reference.Pass(id, afterFlight, moment, now);
+                Remember(plain, plainNext, id);
+            }
+            else if (passes.Tick(rules, afterFlight, now) != reference.Tick(afterFlight, now))
+                ++differ;
+            if (passes.ring != reference.ring)
+                ++differ;
+            if (!flights && passes.ring != plain)
+                ++changedWithoutFlight;
+        }
+    }
+    Check(differ == 0, "the look again after a flight matches the reference (" + std::to_string(differ) + ")");
+    Check(changedWithoutFlight == 0,
+          "without a flight the passed set is Remember's alone (" + std::to_string(changedWithoutFlight) + ")");
+}
+
+void RelookMutant(char const* name, RelookRules const& rules)
+{
+    Tally local;
+    local.print = false;
+    tally = &local;
+    Relooks(rules);
+    tally = &total;
+    Check(local.failed > 0, std::string("mutant ") + name + " is caught");
+}
 }  // namespace
 
 // WT35g: the chain "use, then kill" is a kill objective's whose use brings its creature forth; the step function
@@ -1268,6 +1441,24 @@ int main()
     { return true; };
     ClockMutant("tries the last ender on a stall (WT35h's q791, q86)", triesLast);
     ExploreMutant();
+    Relooks(RelookRules{});
+    RelookRules outsideFlight;
+    outsideFlight.note = [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool, bool moment,
+                            std::uint32_t now) { NotePassed(relook, lastMs, id, true, moment, now); };
+    outsideFlight.relook = [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, true, now); };
+    RelookMutant("looks again outside a flight", outsideFlight);
+    RelookRules giveUps;
+    giveUps.note = [](Relooked& relook, std::uint32_t& lastMs, std::uint64_t id, bool afterFlight, bool,
+                      std::uint32_t now) { NotePassed(relook, lastMs, id, afterFlight, true, now); };
+    RelookMutant("looks again at the executor's own give-ups", giveUps);
+    RelookRules never;
+    never.relook = [](Relooked&, std::uint32_t&, Ring&, bool, std::uint32_t) { return std::size_t{0}; };
+    RelookMutant("never looks again (finding C)", never);
+    RelookRules atOnce;
+    atOnce.relook = [](Relooked& relook, std::uint32_t& lastMs, Ring& passed, bool afterFlight, std::uint32_t now)
+    { return Relook(relook, lastMs, passed, afterFlight, now + RELOOK_MS); };
+    RelookMutant("looks again at once", atOnce);
     std::printf("%d passed, %d failed\n", total.passed, total.failed);
     return total.failed ? 1 : 0;
 }

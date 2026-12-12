@@ -1932,6 +1932,12 @@ enum class FlightMutant : std::uint8_t
     SlowForEver,     // a slow on the bot counted for the whole forecast
     TimerFromBlow,   // the timer restarted by the chaser's own blows (a chaser within its strike reach of the bot)
     ReachAboveHome,  // the strike reach ranked above the home distance
+    // PLAN AS13's wrong rules of the danger after a flight (RaisesDanger)
+    DangerFirstFlight,  // danger raised on the first flight
+    DangerEveryFlight,  // danger raised at every flight
+    // AS.37's wrong rules of an order's danger (RaisesDanger, RaiseForOrder)
+    DangerStretchOnly,    // wait_out and no_target raised only inside a careful stretch, as fled_twice is
+    DangerTwicePerOrder,  // an order's danger raised (and rowed) at every ask, not once per order
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -3542,8 +3548,8 @@ constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
 
 // AW53 (INTERFACE.md §3.9 part 5): the careful stretch after a death, where and when a next death would count in the
 // row: risen since the login, within ROW_SECONDS of that rise, on the death's map and within ROW_YARDS of the death's
-// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode. AW18: a left
-// fight's reset starts it too (the reset and the fight's place in the rise's and the death's fields)
+// place. No number of its own; it ends by time or by yards. AW55 wires it to `target`'s careful mode. AS13: a flight
+// the bot survives starts it too (FlightStretch: the flight's end and its take's place)
 struct CareFacts
 {
     bool rose = false;
@@ -3557,11 +3563,148 @@ constexpr bool InCareStretch(CareFacts const& facts)
     return facts.rose && facts.sinceRiseSeconds < ROW_SECONDS && facts.sameMap && facts.deathYards <= ROW_YARDS;
 }
 
-// AW18 (§3.10 part 6): whether the caller hears that its fight was left: while a flight is under way, and after its
-// Reset while not heard yet, for at most ROW_SECONDS
-constexpr bool HearsLeftFight(bool fleeing, bool unheard, std::uint32_t sinceResetSeconds)
+// AS13 (AS.29, AS.37, INTERFACE.md §19.4): danger, one event with a cause, raised by awareness: `fled_twice` once per
+// careful stretch (AfterFlight), `no_target` and `wait_out` at every such failure of an order, one event per order
+// (RaiseForOrder). The id of the `Retreat danger` row is the cause's value. AS18c adds the walk's cause (way_blocked)
+enum class DangerCause : std::uint8_t
 {
-    return fleeing || (unheard && sinceResetSeconds < ROW_SECONDS);
+    None,
+    NoTarget,   // the careful bot finds no target at the place that it would take
+    WaitOut,    // the wait for the place to clear runs out
+    FledTwice,  // the bot flees a second time within the careful stretch of the first
+    Count
+};
+
+constexpr char const* Word(DangerCause cause)
+{
+    switch (cause)
+    {
+        case DangerCause::None:
+            return "none";
+        case DangerCause::NoTarget:
+            return "no_target";
+        case DangerCause::WaitOut:
+            return "wait_out";
+        case DangerCause::FledTwice:
+            return "fled_twice";
+        default:
+            return "?";
+    }
+}
+
+// AS13: when and where a stretch is asked (getMSTime stamps: they wrap, compared as differences)
+struct StretchAt
+{
+    std::uint32_t nowMs = 0;
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// AS13 (AS.29): the careful stretch a flight opened, and the one danger raised in it. `open`: the newest start is a
+// flight's end the bot survived (a rise closes it: its own stretch is the rise's). The clock counts from the flight's
+// end (`startMs`; AS15's recovery end moves it), the place is the flight's take. The danger is kept with its time and
+// the bot's place at the end of the flight that raised it
+struct FlightStretch
+{
+    bool open = false;
+    std::uint32_t startMs = 0;
+    std::uint32_t mapId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    DangerCause danger = DangerCause::None;
+    std::uint32_t dangerMs = 0;
+    std::uint32_t dangerMapId = 0;
+    float dangerX = 0.0f;
+    float dangerY = 0.0f;
+};
+
+// The rise's stretch rule (InCareStretch) at `at`, from `startMs` and the place (mapId, x, y)
+inline bool InStretchOf(std::uint32_t startMs, std::uint32_t mapId, float x, float y, StretchAt const& at)
+{
+    CareFacts facts;
+    facts.rose = true;
+    facts.sinceRiseSeconds = (at.nowMs - startMs) / 1000;
+    facts.sameMap = mapId == at.mapId;
+    facts.deathYards = PlanarDistance(x, y, at.x, at.y);
+    return InCareStretch(facts);
+}
+
+inline bool InFlightStretch(FlightStretch const& stretch, StretchAt const& at)
+{
+    return stretch.open && InStretchOf(stretch.startMs, stretch.mapId, stretch.x, stretch.y, at);
+}
+
+// AS13 (AS.29, AS.37): the danger a failed try raises, by its cause. `fled_twice`: in a flight's stretch and none
+// raised in it yet; never outside one (a first flight), never twice in one. `no_target` and `wait_out` are an order's
+// failures: raised at every one, in a stretch or not (once per order is RaiseForOrder's)
+inline DangerCause RaisesDanger(bool inStretch, DangerCause raised, DangerCause tried)
+{
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::DangerFirstFlight)
+        return raised == DangerCause::None ? tried : DangerCause::None;
+    if (flightMutant == FlightMutant::DangerEveryFlight)
+        return tried;
+    if (flightMutant == FlightMutant::DangerStretchOnly)
+        return inStretch && raised == DangerCause::None ? tried : DangerCause::None;
+#endif
+    if (tried == DangerCause::NoTarget || tried == DangerCause::WaitOut)
+        return tried;
+    return inStretch && raised == DangerCause::None ? tried : DangerCause::None;
+}
+
+// A flight seen at its end: its take and its end (time, map, place), how it ended, and whether the layer found no
+// ground at its last step (AS11b-2: a flight that cannot step leaves no place to be careful at)
+struct FlightSeen
+{
+    StretchAt take;
+    StretchAt end;
+    FlightOutcome outcome = FlightOutcome::Reset;
+    bool noGround = false;
+};
+
+// AS13 (AS.29): a flight's end. A take outside the stretch begins a new one's count (its danger forgotten); a take
+// inside raises `fled_twice` once (RaisesDanger), kept at the bot's place at the end. Every end the bot survives
+// (reset, caught, bound) where the layer found ground opens the stretch at the take's place from now; a death opens
+// none. Returns the danger raised now, else none
+inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
+{
+    bool const inStretch = InFlightStretch(stretch, flight.take);
+    if (!inStretch)
+        stretch.danger = DangerCause::None;
+    DangerCause const raised = RaisesDanger(inStretch, stretch.danger, DangerCause::FledTwice);
+    if (raised != DangerCause::None)
+    {
+        stretch.danger = raised;
+        stretch.dangerMs = flight.end.nowMs;
+        stretch.dangerMapId = flight.end.mapId;
+        stretch.dangerX = flight.end.x;
+        stretch.dangerY = flight.end.y;
+    }
+    bool const survived = flight.outcome == FlightOutcome::Reset || flight.outcome == FlightOutcome::Caught ||
+                          flight.outcome == FlightOutcome::Bound;
+    if (survived && !flight.noGround)
+    {
+        stretch.open = true;
+        stretch.startMs = flight.end.nowMs;
+        stretch.mapId = flight.take.mapId;
+        stretch.x = flight.take.x;
+        stretch.y = flight.take.y;
+    }
+    return raised;
+}
+
+// AS13: a rise is the stretch's newest start: the flight's stretch and its danger end
+inline void StretchAtRise(FlightStretch& stretch) { stretch = FlightStretch{}; }
+
+// AS13 (AS.29): the danger a caller reads at `at`: the cause raised, until the bot is ROW_YARDS from where it stood at
+// the raise or ROW_SECONDS have passed (InCareStretch's rule); any reader, any order, nothing cleared by the read
+inline DangerCause DangerAt(FlightStretch const& stretch, StretchAt const& at)
+{
+    if (stretch.danger == DangerCause::None ||
+        !InStretchOf(stretch.dangerMs, stretch.dangerMapId, stretch.dangerX, stretch.dangerY, at))
+        return DangerCause::None;
+    return stretch.danger;
 }
 
 // AW53 (§3.9 part 4): the pick. A caller passes at most PICK_CANDIDATES candidates, its first by its own order; it
@@ -3755,6 +3898,46 @@ HoldStep HoldAnswer(bool left, bool waiting, WaitClock const& clock, std::int64_
 constexpr std::uint32_t GRIND_WAIT = 0;
 
 constexpr std::uint32_t HoldOwner(std::uint32_t orderStart) { return orderStart != GRIND_WAIT ? orderStart : 1; }
+
+// AS13 (AS.37): an order's danger, one event per order keyed by its start stamp (HoldOwner). The store keeps the last
+// order's event; GRIND_WAIT: none yet
+struct OrderDanger
+{
+    std::uint32_t owner = GRIND_WAIT;
+    DangerCause cause = DangerCause::None;
+};
+
+struct OrderRaise
+{
+    DangerCause cause = DangerCause::None;  // the order's event: the caller ends its order `danger` on it
+    bool due = false;                       // raised now: its `Retreat danger` row is due
+};
+
+// An order's failure `tried` (wait_out or no_target), asked in a careful stretch or not (`inStretch`), with the
+// `fled_twice` raised while the order ran, if any (`fledInOrder`). The order's first ask is its event: the flight's
+// danger when one was raised in it (already rowed: not due), else the cause RaisesDanger gives (due). Every later ask
+// of the same order answers that event again, not due: one event and one row per order
+inline OrderRaise RaiseForOrder(OrderDanger& kept, std::uint32_t orderStart, DangerCause tried, bool inStretch,
+                                DangerCause fledInOrder)
+{
+    std::uint32_t const owner = HoldOwner(orderStart);
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::DangerTwicePerOrder)
+        kept.owner = GRIND_WAIT;
+#endif
+    if (kept.owner == owner)
+        return {kept.cause, false};
+    if (fledInOrder != DangerCause::None)
+    {
+        kept = {owner, fledInOrder};
+        return {fledInOrder, false};
+    }
+    DangerCause const raised = RaisesDanger(inStretch, DangerCause::None, tried);
+    if (raised == DangerCause::None)
+        return {};
+    kept = {owner, raised};
+    return {raised, true};
+}
 
 // The rows a wait's answers have written: `wait` and `crowded`, and the caller that answered last
 struct WaitRows

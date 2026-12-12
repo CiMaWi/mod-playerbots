@@ -6754,9 +6754,6 @@ void TestAw53Named()
     far.deathYards = ROW_YARDS + 0.01f;
     CheckAw53(InCareStretch(care) && !InCareStretch(late) && !InCareStretch(far) && !InCareStretch(CareFacts{}),
               "named, the careful stretch: within 300 s of the rise and 40 yd of the death's place");
-    CheckAw53(HearsLeftFight(true, false, ROW_SECONDS) && HearsLeftFight(false, true, ROW_SECONDS - 1) &&
-                  !HearsLeftFight(false, true, ROW_SECONDS) && !HearsLeftFight(false, false, 0),
-              "named, a left fight: heard during the flight, then until the caller's read, at most 300 s");
 }
 
 FightLesson RandomLesson(Generator& generator)
@@ -11566,6 +11563,305 @@ void TestAs12bTools()
           "flight tools: the list holds FLIGHT_TOOLS_MAX tools, the next is refused");
 }
 
+// AS13 (AS.29, INTERFACE.md §19.4): the careful stretch after a flight and the one danger in it. A flight of a
+// generated sequence: its take and its end (time, map, place), how it ended, whether the layer found no ground at its
+// last step, whether the bot rose before its take, and the danger AfterFlight raised at its end
+struct As13Flight
+{
+    StretchAt take;
+    StretchAt end;
+    FlightOutcome outcome = FlightOutcome::Reset;
+    bool noGround = false;
+    bool rise = false;
+    DangerCause raised = DangerCause::None;
+};
+
+StretchAt As13At(std::uint32_t seconds, float x, float y = 0.0f, std::uint32_t mapId = 0)
+{
+    return StretchAt{seconds * 1000, mapId, x, y};
+}
+
+// The reference, written apart from the rule: a stretch is a survived flight's end (not died, ground found), at its
+// take's place, for ROW_SECONDS from its end, within ROW_YARDS, on its map; a rise closes it
+bool As13Opens(As13Flight const& flight) { return flight.outcome != FlightOutcome::Died && !flight.noGround; }
+
+bool As13Within(StretchAt const& from, std::uint32_t fromMs, StretchAt const& at)
+{
+    return from.mapId == at.mapId && at.nowMs - fromMs < ROW_SECONDS * 1000 &&
+           std::hypot(from.x - at.x, from.y - at.y) <= ROW_YARDS;
+}
+
+// Whether flight k's take lies in the stretch of the newest survived flight before it, with no rise since
+bool As13InEffect(std::vector<As13Flight> const& flights, std::size_t k)
+{
+    for (std::size_t j = k; j-- > 0;)
+    {
+        if (flights[j + 1].rise)
+            return false;
+        if (As13Opens(flights[j]))
+            return As13Within(flights[j].take, flights[j].end.nowMs, flights[k].take);
+    }
+    return false;
+}
+
+As13Flight As13Run(FlightStretch& stretch, As13Flight flight)
+{
+    if (flight.rise)
+        StretchAtRise(stretch);
+    flight.raised = AfterFlight(stretch, FlightSeen{flight.take, flight.end, flight.outcome, flight.noGround});
+    return flight;
+}
+
+void TestAs13Named()
+{
+    Check(AllWordsDistinct<DangerCause>() && !std::strcmp(Word(DangerCause::FledTwice), "fled_twice") &&
+              !std::strcmp(Word(DangerCause::NoTarget), "no_target") &&
+              !std::strcmp(Word(DangerCause::WaitOut), "wait_out"),
+          "danger: every cause has its word (no_target, wait_out, fled_twice)");
+    FlightStretch stretch;
+    As13Flight first{As13At(0, 0.0f), As13At(10, 30.0f), FlightOutcome::Reset};
+    first = As13Run(stretch, first);
+    Check(first.raised == DangerCause::None && stretch.open && stretch.startMs == 10000 && stretch.x == 0.0f &&
+              DangerAt(stretch, As13At(11, 30.0f)) == DangerCause::None,
+          "danger: the first flight raises none; its reset opens the stretch at the take's place from its end");
+    As13Flight second{As13At(60, 10.0f), As13At(80, 50.0f), FlightOutcome::Caught};
+    second = As13Run(stretch, second);
+    Check(second.raised == DangerCause::FledTwice && DangerAt(stretch, As13At(81, 50.0f)) == DangerCause::FledTwice &&
+              DangerAt(stretch, As13At(81, 50.0f, 0.0f, 1)) == DangerCause::None &&
+              DangerAt(stretch, As13At(81, 95.0f)) == DangerCause::None &&
+              DangerAt(stretch, As13At(80 + ROW_SECONDS, 50.0f)) == DangerCause::None &&
+              DangerAt(stretch, As13At(80 + ROW_SECONDS - 1, 50.0f + ROW_YARDS)) == DangerCause::FledTwice,
+          "danger: a second flight within the stretch raises fled_twice, kept at the bot's place at its end until "
+          "the bot leaves 40 yd or 300 s pass");
+    As13Flight third{As13At(100, 5.0f), As13At(110, 40.0f), FlightOutcome::Bound};
+    third = As13Run(stretch, third);
+    Check(third.raised == DangerCause::None && stretch.startMs == 110000 &&
+              DangerAt(stretch, As13At(111, 40.0f)) == DangerCause::FledTwice,
+          "danger: a third flight in the same stretch raises none (once per stretch); the danger stays");
+
+    FlightStretch died;
+    As13Run(died, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Died});
+    As13Flight afterDeath = As13Run(died, As13Flight{As13At(20, 0.0f), As13At(30, 20.0f), FlightOutcome::Reset});
+    Check(afterDeath.raised == DangerCause::None, "danger: a flight that ends in death opens no stretch");
+
+    FlightStretch noGround;
+    As13Run(noGround, As13Flight{As13At(0, 0.0f), As13At(22, 0.0f), FlightOutcome::Bound, true});
+    As13Flight again = As13Run(noGround, As13Flight{As13At(27, 0.0f), As13At(49, 0.0f), FlightOutcome::Bound, true});
+    Check(!noGround.open && again.raised == DangerCause::None,
+          "danger: a flight whose layer found no ground opens no stretch, so the engine rule's next take raises none");
+
+    FlightStretch rose;
+    As13Run(rose, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Reset});
+    As13Flight afterRise{As13At(60, 0.0f), As13At(70, 20.0f), FlightOutcome::Reset};
+    afterRise.rise = true;
+    afterRise = As13Run(rose, afterRise);
+    Check(afterRise.raised == DangerCause::None && rose.open,
+          "danger: a rise closes the flight's stretch: the next flight is a first one");
+
+    FlightStretch late;
+    As13Run(late, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f), FlightOutcome::Reset});
+    As13Flight out = As13Run(late, As13Flight{As13At(10 + ROW_SECONDS, 0.0f), As13At(320, 20.0f)});
+    As13Flight far = As13Run(late, As13Flight{As13At(330, ROW_YARDS + 1.0f), As13At(340, 60.0f)});
+    As13Flight in = As13Run(late, As13Flight{As13At(350, ROW_YARDS + 5.0f), As13At(360, 60.0f)});
+    Check(out.raised == DangerCause::None && far.raised == DangerCause::None && in.raised == DangerCause::FledTwice,
+          "danger: a flight after 300 s or beyond 40 yd is a first one; a new stretch raises once again");
+}
+
+// Generated sequences of flights against the reference; `show` prints the first broken flight
+int As13Generated(bool show)
+{
+    Generator generator;
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        FlightStretch stretch;
+        std::vector<As13Flight> flights;
+        std::uint32_t seconds = 0;
+        for (int i = 0; i < 12; ++i)
+        {
+            As13Flight flight;
+            seconds += 1 + generator.Next() % 200;
+            std::uint32_t const mapId = generator.Next() % 10 ? 0 : 1;
+            flight.take = As13At(seconds, generator.Range(0.0f, 80.0f), generator.Range(0.0f, 30.0f), mapId);
+            seconds += 2 + generator.Next() % 30;
+            flight.end = As13At(seconds, generator.Range(0.0f, 120.0f), generator.Range(0.0f, 30.0f), mapId);
+            flight.outcome = static_cast<FlightOutcome>(1 + generator.Next() % 4);
+            flight.noGround = generator.Next() % 10 == 0;
+            flight.rise = i && generator.Next() % 20 == 0;
+            flights.push_back(As13Run(stretch, flight));
+            std::size_t const k = flights.size() - 1;
+            // The episode: the flights since the newest take outside every stretch; one raise at most in it
+            bool raisedBefore = false;
+            for (std::size_t j = k; j-- > 0 && As13InEffect(flights, j + 1);)
+                raisedBefore = raisedBefore || flights[j].raised != DangerCause::None;
+            bool const inEffect = As13InEffect(flights, k);
+            DangerCause const expected = inEffect && !raisedBefore ? DangerCause::FledTwice : DangerCause::None;
+            bool ok = flights[k].raised == expected && (k || flights[k].raised == DangerCause::None);
+            ok = ok && (!As13Opens(flight) || (stretch.open && stretch.startMs == flight.end.nowMs &&
+                                               stretch.x == flight.take.x && stretch.y == flight.take.y));
+            // The read: the newest raise of this episode, at the bot's place at that flight's end, for 300 s
+            StretchAt const probe = As13At(seconds + generator.Next() % 400, generator.Range(0.0f, 120.0f),
+                                           generator.Range(0.0f, 30.0f), mapId);
+            DangerCause kept = DangerCause::None;
+            for (std::size_t j = k + 1; j-- > 0;)
+            {
+                if (flights[j].raised != DangerCause::None)
+                {
+                    kept =
+                        As13Within(flights[j].end, flights[j].end.nowMs, probe) ? flights[j].raised : DangerCause::None;
+                    break;
+                }
+                if (!As13InEffect(flights, j))
+                    break;
+            }
+            ok = ok && DangerAt(stretch, probe) == kept;
+            if (!ok)
+            {
+                if (show && !broken)
+                    std::printf("  as13 sequence %d flight %zu: raised %s expected %s, read %s kept %s\n", sequence, k,
+                                Word(flights[k].raised), Word(expected), Word(DangerAt(stretch, probe)), Word(kept));
+                ++broken;
+            }
+        }
+    }
+    return broken;
+}
+
+void TestAs13Generated()
+{
+    Check(!As13Generated(true),
+          "danger: 400 generated sequences of 12 flights: none on a first flight, one on a "
+          "second within the stretch, none again while it lasts, kept for its place and time");
+}
+
+// PLAN AS13's two wrong rules: danger on the first flight, danger at every flight; each must fail
+void TestAs13Mutants()
+{
+    flightMutant = FlightMutant::DangerFirstFlight;
+    FlightStretch first;
+    bool const firstFails =
+        As13Run(first, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f)}).raised != DangerCause::None &&
+        As13Generated(false) > 0;
+    flightMutant = FlightMutant::DangerEveryFlight;
+    FlightStretch every;
+    As13Run(every, As13Flight{As13At(0, 0.0f), As13At(10, 20.0f)});
+    As13Run(every, As13Flight{As13At(20, 0.0f), As13At(30, 20.0f)});
+    bool const everyFails =
+        As13Run(every, As13Flight{As13At(40, 0.0f), As13At(50, 20.0f)}).raised != DangerCause::None &&
+        As13Generated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(firstFails, "mutant: danger on the first flight fails its cases");
+    Check(everyFails, "mutant: danger at every flight fails its cases");
+}
+
+// AS13 (AS.37): an order's danger. wait_out and no_target at every such failure, in a careful stretch or not, one
+// event per order keyed by its start stamp; a fled_twice raised while the order ran is its event; ids 1, 2, 3
+void TestAs13OrderNamed()
+{
+    Check(static_cast<int>(DangerCause::NoTarget) == 1 && static_cast<int>(DangerCause::WaitOut) == 2 &&
+              static_cast<int>(DangerCause::FledTwice) == 3,
+          "order danger: the row ids are 1 no_target, 2 wait_out, 3 fled_twice");
+    Check(RaisesDanger(false, DangerCause::None, DangerCause::WaitOut) == DangerCause::WaitOut &&
+              RaisesDanger(false, DangerCause::FledTwice, DangerCause::NoTarget) == DangerCause::NoTarget &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::WaitOut) == DangerCause::WaitOut &&
+              RaisesDanger(false, DangerCause::None, DangerCause::FledTwice) == DangerCause::None &&
+              RaisesDanger(true, DangerCause::FledTwice, DangerCause::FledTwice) == DangerCause::None &&
+              RaisesDanger(true, DangerCause::None, DangerCause::FledTwice) == DangerCause::FledTwice,
+          "order danger: the rule by cause: wait_out and no_target in a stretch or not, raised or not; fled_twice "
+          "only in a stretch, once");
+    OrderDanger kept;
+    OrderRaise const waitOut = RaiseForOrder(kept, 5000, DangerCause::WaitOut, false, DangerCause::None);
+    OrderRaise const again = RaiseForOrder(kept, 5000, DangerCause::NoTarget, false, DangerCause::None);
+    Check(waitOut.cause == DangerCause::WaitOut && waitOut.due && again.cause == DangerCause::WaitOut && !again.due,
+          "order danger: a wait that runs out outside any stretch raises wait_out, rowed; the same order asked again "
+          "answers its one event, not rowed");
+    OrderRaise const noTarget = RaiseForOrder(kept, 9000, DangerCause::NoTarget, true, DangerCause::None);
+    Check(noTarget.cause == DangerCause::NoTarget && noTarget.due,
+          "order danger: the next order's quiet with every candidate left raises no_target in a stretch, rowed");
+    OrderRaise const fled = RaiseForOrder(kept, 12000, DangerCause::NoTarget, true, DangerCause::FledTwice);
+    OrderRaise const fledAgain = RaiseForOrder(kept, 12000, DangerCause::WaitOut, false, DangerCause::None);
+    Check(fled.cause == DangerCause::FledTwice && !fled.due && fledAgain.cause == DangerCause::FledTwice &&
+              !fledAgain.due,
+          "order danger: a fled_twice raised while the order ran is its event: no second row, the order ends on it");
+    OrderDanger zero;
+    OrderRaise const atZero = RaiseForOrder(zero, 0, DangerCause::WaitOut, false, DangerCause::None);
+    Check(atZero.cause == DangerCause::WaitOut && atZero.due && zero.owner != GRIND_WAIT,
+          "order danger: an order stamped 0 is an order too (HoldOwner)");
+}
+
+// Generated asks of orders (a run of asks per order, orders in turn) against the reference: per order, its first ask
+// is its event (the fled_twice raised in it, not rowed, else the tried cause, rowed); later asks answer it, unrowed
+int As13OrderGenerated(bool show)
+{
+    Generator generator;
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        OrderDanger kept;
+        std::uint32_t order = generator.Next() % 3 ? 1000 + generator.Next() % 1000 : 0;
+        bool first = true;
+        DangerCause event = DangerCause::None;
+        int rows = 0;
+        int rowsExpected = 0;
+        for (int i = 0; i < 20; ++i)
+        {
+            if (i && generator.Next() % 3 == 0)
+            {
+                order += 2 + generator.Next() % 100000;
+                first = true;
+            }
+            DangerCause const tried = generator.Next() % 2 ? DangerCause::WaitOut : DangerCause::NoTarget;
+            bool const inStretch = generator.Next() % 2 == 0;
+            DangerCause const fledInOrder = generator.Next() % 5 == 0 ? DangerCause::FledTwice : DangerCause::None;
+            OrderRaise const raise = RaiseForOrder(kept, order, tried, inStretch, fledInOrder);
+            bool dueExpected = false;
+            if (first)
+            {
+                event = fledInOrder != DangerCause::None ? fledInOrder : tried;
+                dueExpected = fledInOrder == DangerCause::None;
+                rowsExpected += dueExpected;
+                first = false;
+            }
+            rows += raise.due;
+            if (raise.cause != event || raise.due != dueExpected)
+            {
+                if (show && !broken)
+                    std::printf("  as13 order sequence %d ask %d: event %s due %d, expected %s due %d\n", sequence, i,
+                                Word(raise.cause), raise.due, Word(event), dueExpected);
+                ++broken;
+            }
+        }
+        if (rows != rowsExpected)
+            ++broken;
+    }
+    return broken;
+}
+
+void TestAs13OrderGenerated()
+{
+    Check(!As13OrderGenerated(true),
+          "order danger: 400 generated sequences of 20 asks: every order's failure raises its event, in a stretch "
+          "or not, one per order, rowed unless a flight's danger was already raised in it");
+}
+
+// AS.37's wrong rules of an order's danger: only in a stretch, rowed at every ask; each must fail
+void TestAs13OrderMutants()
+{
+    flightMutant = FlightMutant::DangerStretchOnly;
+    OrderDanger outside;
+    bool const stretchOnlyFails =
+        RaiseForOrder(outside, 5000, DangerCause::WaitOut, false, DangerCause::None).cause != DangerCause::WaitOut &&
+        As13OrderGenerated(false) > 0;
+    flightMutant = FlightMutant::DangerTwicePerOrder;
+    OrderDanger twice;
+    RaiseForOrder(twice, 5000, DangerCause::NoTarget, false, DangerCause::None);
+    bool const twiceFails = RaiseForOrder(twice, 5000, DangerCause::NoTarget, false, DangerCause::None).due &&
+                            As13OrderGenerated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(stretchOnlyFails, "mutant: an order's danger only inside a stretch fails its cases");
+    Check(twiceFails, "mutant: an order's danger rowed at every ask fails its cases");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -11645,6 +11941,12 @@ int main(int argc, char** argv)
     TestAs12aNames();
     TestAs12bNames();
     TestAs12bTools();
+    TestAs13Named();
+    TestAs13Generated();
+    TestAs13Mutants();
+    TestAs13OrderNamed();
+    TestAs13OrderGenerated();
+    TestAs13OrderMutants();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

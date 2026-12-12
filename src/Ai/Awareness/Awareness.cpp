@@ -1141,6 +1141,9 @@ AwarenessRules::HoldAct HoldOff(PlayerbotAI* botAI, bool left, std::uint32_t loo
     store.holdLook = look;
     if (hold.act == AwarenessRules::HoldAct::Wait)
         point.Relocate(hold.x, hold.y, hold.z);
+    // AS13 (AS.37): the wait ran out: the order's `wait_out` danger, on which the caller ends it
+    if (hold.act == AwarenessRules::HoldAct::Crowded)
+        RaiseOrderDanger(botAI, AwarenessRules::DangerCause::WaitOut, order);
     if (due)
         WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Target, AwarenessRules::Word(hold.act), "order",
                            hold.clock.set ? static_cast<float>(now - hold.clock.since) : 0.0f, {},
@@ -1158,17 +1161,55 @@ bool CareStretch(PlayerbotAI* botAI)
     Player* const bot = botAI ? botAI->GetBot() : nullptr;
     if (!store || !bot || !bot->IsInWorld())
         return false;
+    // One stretch, the newest start wins: a survived flight's end and its take's place (AS13), else the rise and the
+    // death's place
+    if (store->stretch.open)
+        return AwarenessRules::InFlightStretch(
+            store->stretch,
+            AwarenessRules::StretchAt{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()});
     AwarenessRules::CareFacts facts;
-    // One stretch, the newest start wins: a left fight's reset and place (AW18), else the rise and the death's place
-    bool const left = store->leftCare;
-    facts.rose = left || store->rose;
-    facts.sinceRiseSeconds = facts.rose ? getMSTimeDiff(left ? store->leftMs : store->roseMs, getMSTime()) / 1000 : 0;
-    facts.sameMap =
-        left ? store->leftMapId == bot->GetMapId() : store->deathPlaced && store->deathMap == bot->GetMapId();
+    facts.rose = store->rose;
+    facts.sinceRiseSeconds = facts.rose ? getMSTimeDiff(store->roseMs, getMSTime()) / 1000 : 0;
+    facts.sameMap = store->deathPlaced && store->deathMap == bot->GetMapId();
     facts.deathYards =
-        AwarenessRules::PlanarDistance(left ? store->leftX : store->deathX, left ? store->leftY : store->deathY,
-                                       bot->GetPositionX(), bot->GetPositionY());
+        AwarenessRules::PlanarDistance(store->deathX, store->deathY, bot->GetPositionX(), bot->GetPositionY());
     return AwarenessRules::InCareStretch(facts);
+}
+
+AfterFlight ReadAfterFlight(PlayerbotAI* botAI)
+{
+    AfterFlight read;
+    Store const* const store = botAI ? botAI->awareness.get() : nullptr;
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!store || !bot || !bot->IsInWorld())
+        return read;
+    read.careful = CareStretch(botAI);
+    AwarenessRules::StretchAt const at{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()};
+    read.flight = AwarenessRules::InFlightStretch(store->stretch, at);
+    read.danger = AwarenessRules::DangerAt(store->stretch, at);
+    read.dangerMs = read.danger != AwarenessRules::DangerCause::None ? store->stretch.dangerMs : 0;
+    return read;
+}
+
+AwarenessRules::DangerCause RaiseOrderDanger(PlayerbotAI* botAI, AwarenessRules::DangerCause cause, std::uint32_t order)
+{
+    Player* const bot = botAI ? botAI->GetBot() : nullptr;
+    if (!bot || !botAI->awareness)
+        return cause;
+    Store& store = *botAI->awareness;
+    std::uint32_t const now = getMSTime();
+    std::uint32_t const ran = getMSTimeDiff(order, now);
+    // The flight's danger raised while this order ran (its stamp no older than the order's start) is the order's event
+    AwarenessRules::DangerCause const fled =
+        store.stretch.danger != AwarenessRules::DangerCause::None && getMSTimeDiff(store.stretch.dangerMs, now) <= ran
+            ? store.stretch.danger
+            : AwarenessRules::DangerCause::None;
+    AwarenessRules::OrderRaise const raise =
+        AwarenessRules::RaiseForOrder(store.orderDanger, order, cause, CareStretch(botAI), fled);
+    if (raise.due)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "danger", static_cast<uint32>(raise.cause),
+                       static_cast<int64>(ran / 1000));
+    return raise.cause;
 }
 
 AwarenessRules::SafePoint FindSafePoint(PlayerbotAI* botAI, Position const& centre, float radius)
@@ -2669,13 +2710,16 @@ void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_
     if (!strategy)
         return;
     AwarenessRules::FlightChasers const& chasers = store.flightChasers;
+    // AS13 (AS12b review): a one-target tool counts on the nearest chaser in strike reach only, as the gate and
+    // AimAtChaser use it: the forecast holds what the bot can do now
     std::size_t nearest = chasers.count;
     float nearestYards = 0.0f;
     for (std::size_t i = 0; i < chasers.count; ++i)
     {
         float const yards =
             std::hypot(chasers.units[i].x - bot->GetPositionX(), chasers.units[i].y - bot->GetPositionY());
-        if (chasers.units[i].fightsBot && (nearest == chasers.count || yards < nearestYards))
+        if (chasers.units[i].fightsBot && yards < chasers.units[i].reachYards &&
+            (nearest == chasers.count || yards < nearestYards))
         {
             nearest = i;
             nearestYards = yards;
@@ -2786,16 +2830,19 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     EncounterHelpers::SetMinionStancesForHold(bot, false, store.stances);
     store.stances.clear();
     store.fleeing = false;
-    // AW18 (AW.52): only a fight really left: the caller hears of it and the careful stretch starts at its place
-    if (end == AwarenessRules::FlightOutcome::Reset)
-    {
-        store.leftFight = true;
-        store.leftCare = true;
-        store.leftMs = getMSTime();
-        store.leftMapId = store.fleeMapId;
-        store.leftX = store.takeX;
-        store.leftY = store.takeY;
-    }
+    // AS13 (AS.29): every end the bot survives where the layer found ground opens the careful stretch at the take's
+    // place; a flight taken in it raises danger once (the `Retreat danger` row: id the cause, amount the seconds from
+    // the stretch's start to this take). No order ends here: callers read the danger (ReadAfterFlight)
+    AwarenessRules::FlightSeen seen;
+    seen.take = AwarenessRules::StretchAt{store.flight.takeMs, store.fleeMapId, store.takeX, store.takeY};
+    seen.end = AwarenessRules::StretchAt{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()};
+    seen.outcome = end;
+    seen.noGround = store.flightNoGround;
+    std::uint32_t const stretchMs = store.stretch.startMs;
+    AwarenessRules::DangerCause const danger = AwarenessRules::AfterFlight(store.stretch, seen);
+    if (danger != AwarenessRules::DangerCause::None)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "danger", static_cast<uint32>(danger),
+                       static_cast<int64>(getMSTimeDiff(stretchMs, store.flight.takeMs) / 1000));
     if (end == AwarenessRules::FlightOutcome::Caught && bot->IsAlive())
     {
         Unit* target = store.flightTarget ? ObjectAccessor::GetUnit(*bot, ObjectGuid(store.flightTarget)) : nullptr;
@@ -2825,6 +2872,8 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
         }
         JudgeOpenFight(bot, store, store.fightAnswer.why);
     }
+    else  // AS13 (AS12b review): the chaser AimAtChaser set is no target after any other end
+        AimAtChaser(botAI, bot, nullptr);
     store.moments = AwarenessRules::FleeMoments{};
 }
 
@@ -2835,18 +2884,6 @@ bool Fleeing(PlayerbotAI const* botAI) { return botAI && botAI->awareness && bot
 AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI)
 {
     return botAI && botAI->awareness ? botAI->awareness->moments : AwarenessRules::FleeMoments{};
-}
-
-bool LeftFight(PlayerbotAI* botAI)
-{
-    Store* const store = botAI ? botAI->awareness.get() : nullptr;
-    if (!store)
-        return false;
-    bool const heard = AwarenessRules::HearsLeftFight(store->fleeing, store->leftFight,
-                                                      getMSTimeDiff(store->leftMs, getMSTime()) / 1000);
-    if (!store->fleeing)
-        store->leftFight = false;
-    return heard;
 }
 
 bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
@@ -2890,6 +2927,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->flightHomeYards = NearestHome(store->flightChasers, bot->GetPositionX(), bot->GetPositionY());
     store->flightPressed = 0;
     store->flightPressedAway = 0;
+    store->flightNoGround = false;
     store->fleeing = true;
     store->fled = true;
     store->fleeMapId = bot->GetMapId();
@@ -2949,6 +2987,9 @@ void OnFlightTick(PlayerbotAI* botAI)
         store->fleeLastX = bot->GetPositionX();
         store->fleeLastY = bot->GetPositionY();
     }
+    // AS13: the layer's last step; one with no ground leaves no careful stretch at the flight's end (AfterFlight)
+    SteeringRules::Report const* report = Steering::Read(botAI);
+    store->flightNoGround = report && report->state == SteeringRules::State::NoGround;
     // AS11b: the chasers read again and the forecast asked; the step of AS11a (FlightNext) ends the flight or goes on
     std::uint32_t const nowMs = getMSTime();
     AwarenessRules::FlightNow now;
@@ -2982,7 +3023,6 @@ void OnFlightTick(PlayerbotAI* botAI)
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const home = NearestHome(store->flightChasers, x, y);
-    SteeringRules::Report const* report = Steering::Read(botAI);
     if (report && report->state == SteeringRules::State::Pressed)
     {
         ++store->flightPressed;
@@ -3381,7 +3421,7 @@ void OnRise(Player* bot, std::string_view how)
     store.row = AwarenessRules::RowAtRise(store.row);
     store.died = 0;
     store.rose = true;
-    store.leftCare = false;  // AW18: the rise is the careful stretch's newest start
+    AwarenessRules::StretchAtRise(store.stretch);  // AS13: the rise is the careful stretch's newest start
     store.roseMs = getMSTime();
     store.roseMap = bot->GetMapId();
     store.roseX = bot->GetPositionX();

@@ -519,6 +519,15 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
 {
     Planner::QuestOrderRun& run = *data.order;
     uint32 const now = getMSTime();
+    // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
+    if (data.relookAt)
+        if (std::size_t const forgotten = Planner::QuestExec::Relook(data.relook, data.relookAt, data.passed,
+                                                                     Awareness::ReadAfterFlight(botAI).flight, now))
+        {
+            if (data.targetGuid.IsEmpty())
+                data.lastScan = 0;
+            Trace(bot, "relook", "flight", static_cast<float>(forgotten), data.questId);
+        }
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
         ClearTarget(data);
@@ -558,6 +567,10 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
             elsewhere = NewRpgInternal::OrderEnderElsewhere(bot, run.order);
         Planner::QuestOrderEnd const end = Planner::QuestFieldExec::NameEnd(
             run, *found, [this](uint32 questId) { return BagsRefuseHandIn(bot, questId); }, elsewhere);
+        // Awareness AS13 (AS.37): a quiet that ended with every candidate left (QuietEnd's danger) is awareness's
+        // `no_target`, raised for this order (one event and one `Retreat danger` row per order); the order ends on it
+        if (end == Planner::QuestOrderEnd::Danger)
+            Awareness::RaiseOrderDanger(botAI, AwarenessRules::DangerCause::NoTarget, run.startedAt);
         NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
         ClearTarget(data);
         RpgStatus::End(botAI, Planner::QuestFieldExec::OutcomeOf(end), {.word = Planner::QuestOrderEndName(end)});
@@ -823,8 +836,11 @@ bool NewRpgDoQuestAction::EngageTarget(NewRpgInfo::DoQuest& data)
               {{"entry", static_cast<float>(data.targetGuid.GetEntry())}, {"gap", sinceLast / 1000.0f}});
     if (inCombat)
         return false;
-    // Awareness AW18 (AW.52): a fight the bot left gives its place up: an order ends `danger`, no walk back
-    if (Awareness::LeftFight(botAI) && data.order)
+    // Awareness AS13 (AS.29): a flight does not end the order; the danger awareness raised while it ran does, `danger`
+    // (one raised before it, kept at its place, does not end a later order there: QU.20, no loop)
+    Awareness::AfterFlight const after = data.order ? Awareness::ReadAfterFlight(botAI) : Awareness::AfterFlight{};
+    if (after.danger != AwarenessRules::DangerCause::None &&
+        GetMSTimeDiffToNow(after.dangerMs) <= GetMSTimeDiffToNow(data.order->startedAt))
     {
         Planner::QuestOrderEnd const end = Planner::QuestOrderEnd::Danger;
         NewRpgHelpers::StandFromOrderWait(botAI, Planner::QuestOrderEndName(end));
@@ -1064,6 +1080,14 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     Trace(bot, "pass_over", reason, data.engagedMs / 1000.0f, data.questId,
           {{"entry", static_cast<float>(data.targetGuid.GetEntry())}});
     Planner::QuestExec::Remember(data.passed, data.passedNext, data.targetGuid);
+    // Awareness AS13 (AS.38): an order's pass-over of the moment after a flight is looked at again (DoOrder, Relook)
+    if (data.order)
+    {
+        std::string_view const why(reason);
+        Planner::QuestExec::NotePassed(data.relook, data.relookAt, data.targetGuid,
+                                       Awareness::ReadAfterFlight(botAI).flight, why == "invalid" || why == "left",
+                                       getMSTime());
+    }
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its
     // status, and data with it (the callers return at once)
