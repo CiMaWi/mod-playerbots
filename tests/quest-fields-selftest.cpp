@@ -643,8 +643,8 @@ void UpgradeWorth()
     };
     // 85 and 86 yellow, 87 and 88 orange (13 and 14 for a level 10 bot), 89 green (7)
     index.quests = {quest(85, 351, 10), quest(86, 350, 10), quest(87, 351, 13), quest(88, 351, 14), quest(89, 350, 7)};
-    constexpr std::uint32_t COPPER = 3000;
-    constexpr std::uint32_t SMALL = 300;  // below every cap here
+    constexpr std::uint32_t COPPER = 30;  // tenths of a weighted level: 3 levels closed (SG9)
+    constexpr std::uint32_t SMALL = 3;    // below every cap here
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const upgrades = {{85, COPPER}, {87, COPPER}};
     std::vector<std::pair<std::uint32_t, std::uint32_t>> const smallUpgrades = {{87, SMALL}, {88, SMALL}};
     Pricing plain;
@@ -653,19 +653,23 @@ void UpgradeWorth()
     pricing.upgrades = upgrades;
     Pricing small = plain;
     small.upgrades = smallUpgrades;
-    float const perQuest = Take::LevelXp(plain.level);
-    float const item = static_cast<float>(SMALL) * pricing.weights.copper / perQuest;
+    float const item = static_cast<float>(SMALL) / Take::LAG_UNITS;
     auto const worth = [&index](std::uint32_t id, Pricing const& with)
     { return QuestWorth(*index.Find(id), with, index); };
     Check(Near(worth(86, pricing), worth(86, plain)) &&
               Near(worth(87, small) - worth(87, plain), Take::SIDE_COLOUR_SHARE * item) &&
               Near(worth(88, small) - worth(88, plain), Take::SIDE_COLOUR_SHARE * item),
-          "QS5: an upgrade below its cap adds its copper at the copper weight, by the quest's colour, the same for "
+          "QS5, SG9: an upgrade below its cap adds the levels it closes as quests, by the quest's colour, the same for "
           "orange quests of two levels; a quest without one is unchanged");
-    float const whole = static_cast<float>(COPPER) * pricing.weights.copper / perQuest;
+    float const whole = static_cast<float>(COPPER) / Take::LAG_UNITS;
     Check(whole > worth(85, plain) && Near(worth(85, pricing) - worth(85, plain), whole),
-          "QU11: a yellow quest's upgrade below the ceiling adds its whole copper at the copper weight, more than the "
+          "QU11, SG9: a yellow quest's upgrade below the ceiling adds the whole lag it closes, more than the "
           "quest's own worth");
+    Pricing behind = small;
+    behind.gearBehind = true;
+    Check(Near(worth(87, behind) - worth(87, plain), 2.0f * Take::SIDE_COLOUR_SHARE * item) &&
+              Near(worth(88, behind) - worth(88, plain), 2.0f * Take::SIDE_COLOUR_SHARE * item),
+          "SG9: a bot whose gear is behind counts the upgrade double");
     Check(Near(worth(89, plain), worth(87, plain)) && worth(87, pricing) > worth(89, plain),
           "QS5: an orange quest counts like an equal green one (QU.18), and its upgrade lifts it above");
     // A very large gain: the orange quests rise by the ceiling, not scaled by their colour, above an equal yellow quest

@@ -60,6 +60,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "StartingHistoryRules.h"
+#include "StrengthBuy.h"
 #include "TestConstraints.h"
 #include "TestProbe.h"
 #include "TraitRules.h"
@@ -125,7 +126,8 @@ uint32 WantedWorthOf(PlayerbotAI* botAI, Player* bot)
 // The bank and mail part of the trip planner's view (WB8): only a bot the bank rule governs (keeps its possessions).
 // With an errand to offer, the nearest mailboxes and bankers serving the bot within the walk limit go onto the vendor
 // stops within STOP_JOIN_YARDS, or stand as stops of their own (MergeServiceStops)
-void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel::ErrandSnapshot& snapshot)
+void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel::ErrandSnapshot& snapshot,
+                 bool strengthGear)
 {
     snapshot.Governed = botAI->KeepsPossessions();
     if (!snapshot.Governed)
@@ -150,17 +152,27 @@ void AddBankMail(PlayerbotAI* botAI, Player* bot, float reachYards, WorldTravel:
     if (known.bank.carried.level == bot->GetLevel())
         snapshot.AuctionStockWorth = known.bank.carried.auctionGain;
     snapshot.AuctionWantedWorth = WantedWorthOf(botAI, bot);
+    // Strength SG7: the buy trip claims the auctioneer at a typical upgrade's price for the bot's level, read from the
+    // market now; at least a copper, so the ordered stop joins while the market knows no price for the band
+    if (strengthGear)
+    {
+        std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+        snapshot.AuctionGearWorth =
+            std::max<uint32>(market ? Strength::TypicalGearPrice(market->items, bot->GetLevel()) : 0, 1);
+    }
     // NR12b: the banked sale stock's gain draws an auctioneer and the banker before it, only together (PlanTrip)
     snapshot.BankStockWorth = known.bank.stockGain;
     // noauction (AH20): no auctioneer stop joins the plan, nor the banker the banked stock would draw
     if (!TestConstraints::AuctionStopsOffered(botAI->testConstraints))
-        snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.BankStockWorth = 0;
+        snapshot.AuctionStockWorth = snapshot.AuctionWantedWorth = snapshot.AuctionGearWorth = snapshot.BankStockWorth =
+            0;
 
     bool const mail = snapshot.MailWaiting || snapshot.MailSeenCopper || snapshot.MailExpectedCopper;
     bool const bank = snapshot.BankDueCount || snapshot.BankDepositSlots || snapshot.BankStockWorth;
     // The auction plan's worths (WA3b stock; WA4b wanted lines; NR12b banked stock): an auctioneer joins the stops only
-    // for them
-    bool const auction = snapshot.AuctionStockWorth || snapshot.AuctionWantedWorth || snapshot.BankStockWorth;
+    // for them (and the strength buy trip's claim, SG7)
+    bool const auction = snapshot.AuctionStockWorth || snapshot.AuctionWantedWorth || snapshot.AuctionGearWorth ||
+                         snapshot.BankStockWorth;
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
         Planner::IndexesReady() ? Planner::Indexes() : nullptr;
     if (!indexes || (!mail && !bank && !auction))
@@ -339,6 +351,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                     : !TestConstraints::ErrandAllowed(botAI->testConstraints))
         return false;
 
+    // Strength SG7: the buy trip is on from its errand's start until its strength goal ends (set once the trip
+    // started, below); any errand start clears it, so a refused start leaves none for a later visit
+    botAI->bankMail.strengthTrip = BankMail::StrengthTrip{};
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
     // The repair need the trigger saw (its wear test first)
     bool const repairWanted = WorldTravel::RepairErrandWanted(bot);
@@ -628,7 +643,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         AddTrainerStops(StableMasterSpawns(bot, *indexes, reachYards), WorldTravel::SERVICE_STABLE_MASTER,
                         snapshot.Stops);
     AddCompletedQuests(bot, snapshot.Completed);
-    AddBankMail(botAI, bot, reachYards, snapshot);
+    AddBankMail(botAI, bot, reachYards, snapshot, order.strengthGear);
     AddCraft(botAI, bot, *indexes, reachYards, snapshot);
 
     // No stop the bot makes anyway yet (WT16's goals bring the route): every stop is a detour that must pay
@@ -810,6 +825,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                        ? "turn_in"
                        : WorldTravel::ErrandKindName(plan.Stops.front().Errands.front().Kind);
     RpgStatus::Start(botAI, RpgStatus::ErrandTrip(std::move(stops), bot->GetMoney()), order.word);
+    botAI->bankMail.strengthTrip.on = order.strengthGear;  // strength SG7: after the replaced status's end
     // The trip keeps the list: a first stop in reach reads it (a walk forgets it)
     if (auto* errands = std::get_if<NewRpgInfo::Errands>(&botAI->rpgInfo.data))
         errands->needs = visit;

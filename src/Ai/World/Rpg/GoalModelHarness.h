@@ -309,21 +309,23 @@ inline void Broke(std::vector<Check>& checks)
         Ranked const ranked = Rank(bot, situation);
         if (!money)
         {
-            // QU37: the quest goal ranks before an interest, money-making too; without a route the bot makes money
+            // QU37: the quest goal ranks before an interest; without a route the bot grinds the spot whose copper it
+            // weighs most. Strength SG8: only an earning Choose names is a money goal, no spot or node is relabelled
             situation.route = nullptr;
             Ranked const routeless = Rank(bot, situation);
             Add(checks,
-                "money: a broke bot keeps its quest route before money-making and without a route chooses "
-                "money-making",
-                Top(ranked) && IsRoute(*Top(ranked)) && Find(ranked, GoalKind::Money, 12) &&
-                    TopIs(routeless, GoalKind::Money, 12, "gold_short"),
+                "money (SG8): a broke bot keeps its quest route, its copper spot a grind, and without a route grinds "
+                "that spot (reason xp); no money option",
+                Top(ranked) && IsRoute(*Top(ranked)) && Find(ranked, GoalKind::Grind, 12) &&
+                    !Has(ranked, GoalKind::Money) && TopIs(routeless, GoalKind::Grind, 12, "xp") &&
+                    !Has(routeless, GoalKind::Money),
                 Summary(ranked) + " | " + Summary(routeless));
         }
         else
         {
             Option const* spot = Find(ranked, GoalKind::Grind, 12);
             Add(checks, "money: a flush bot does not choose money-making, the same spot is a grind",
-                Top(ranked) && Top(ranked)->kind != GoalKind::Money && spot, Summary(ranked));
+                Top(ranked) && !Has(ranked, GoalKind::Money) && spot, Summary(ranked));
         }
     }
 }
@@ -331,7 +333,8 @@ inline void Broke(std::vector<Check>& checks)
 // LT1a (the user's rules, 2026-12-10): below level 10 a bot is in its first zone. It quests and does not farm: broke,
 // with an unfunded need, a kill circuit, a herb node of its skill and a grind spot beside its quest route, at 1 and 5
 // it takes the route, is offered no money option, the circuit and the spot are dropped `first_zone` and the herb node
-// stays; at 12 the same bot farms for money as before. It moves only home: a human at 3 gets no far option to
+// stays; at 12 the same bot farms its circuit or spot as before, short of its reserve (no money option outside
+// strength, SG8). It moves only home: a human at 3 gets no far option to
 // Stormwind, Teldrassil or Westfall, and standing in Stormwind one to Elwynn; at 12 Westfall and Stormwind stay
 // candidates, Teldrassil and Dun Morogh do not, and a night elf of 12 may go to Teldrassil
 inline void FirstZone(std::vector<Check>& checks)
@@ -397,11 +400,13 @@ inline void FirstZone(std::vector<Check>& checks)
                      std::abs(need.factor - need.exchange * NeedShare(need.reserve, need.reserve, need.flush)) <=
                          1e-4f * need.exchange;
         else
-            farms = Has(ranked, GoalKind::Money) && need.shortOfReserve && !dropped(ranked, GoalKind::Gather, KILLS);
+            farms = !Has(ranked, GoalKind::Money) && need.shortOfReserve && !dropped(ranked, GoalKind::Gather, KILLS) &&
+                    (Find(ranked, GoalKind::Gather, KILLS) || Find(ranked, GoalKind::Grind, GRIND_SPOT));
     }
     Add(checks,
         "first zone (LT1a): a broke bot at 1 and 5 takes its quest route, no money option, its kill circuit and grind "
-        "spot dropped first_zone, its herb node kept, a copper at the reserve's weight; at 12 it farms for money",
+        "spot dropped first_zone, its herb node kept, a copper at the reserve's weight; at 12 it farms its circuit or "
+        "spot, short of its reserve",
         quests && farms, text);
 
     auto const farTo = [](Snapshot const& bot, std::uint32_t node, std::uint32_t zone, float perMinute)
@@ -545,6 +550,29 @@ inline void Errands(std::vector<Check>& checks)
         bool const errand = Has(orderRanked, GoalKind::Errand);
         Add(checks, order > 0 ? "errand: an orderly bot sells three quarters full" : "errand: an untidy bot waits",
             order > 0 ? errand : !errand, Summary(orderRanked));
+    }
+
+    // Strength SG8: a running earning waits at the gather limit, so there an untidy bot's bags press too and the
+    // needs' trip is offered; without a held earning the untidy bot still waits
+    {
+        Snapshot untidy = bot;
+        untidy.bagSlots = 16;
+        untidy.bagFree = 3;
+        untidy.traits = Traits({{TraitRules::Trait::Orderliness, -STRONG_TRAIT}});
+        Situation full = situation;
+        full.bags.sellableSlots = 8;
+        Ranked const waits = Rank(untidy, full);
+        full.bags.earningHeld = true;
+        Ranked const earning = Rank(untidy, full);
+        auto const sells = [](Ranked const& ranked)
+        {
+            return std::any_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
+                               { return option.kind == GoalKind::Errand && option.reason.rfind("bags_full", 0) == 0; });
+        };
+        Add(checks,
+            "errand (SG8): an untidy bot earning at 81 % is offered the sell trip (the earning waits there), not "
+            "earning it waits",
+            sells(earning) && !sells(waits), Summary(earning) + " | " + Summary(waits));
     }
 
     // A bag: bought by a flush bot, not by a broke one (WT2's ShouldBuyBag)
@@ -1305,7 +1333,8 @@ inline void GatherCircuits(std::vector<Check>& checks)
             vendorOption->value < paidOption->value,
         vendorOption ? std::to_string(vendorOption->value) : std::string("not offered"));
 
-    // The same vendor-only circuit: money while the bot is short of its reserve, a gather once it is not
+    // The same vendor-only circuit is a gather for a broke and a flush bot: only an earning Choose names is a money
+    // goal (SG8), the circuit's copper weighs by the need factor
     {
         Ranked const brokeRanked = ranked(vendor);
         Option const* const brokeOption = Offered(brokeRanked, vendor.id);
@@ -1319,12 +1348,12 @@ inline void GatherCircuits(std::vector<Check>& checks)
         Ranked const flushRanked = Rank(flushBot, situation);
         Option const* flushOption = Offered(flushRanked, flushVendor.id);
         Add(checks, "gather circuit: a flush bot's vendor-only circuit is a gather, not money",
-            flushOption && flushOption->kind == GoalKind::Gather && flushOption->reason != "gold_short" &&
-                flushOption->value > 0.0f,
+            flushOption && flushOption->kind == GoalKind::Gather && flushOption->value > 0.0f,
             flushOption ? flushOption->reason + " " + std::to_string(flushOption->value) : std::string("not offered"));
-        Add(checks, "gather circuit: a broke bot's vendor-only circuit is money (reason gold_short)",
-            brokeOption && brokeOption->kind == GoalKind::Money && brokeOption->reason == "gold_short",
-            brokeOption ? brokeOption->reason : std::string("not offered"));
+        Add(checks, "gather circuit (SG8): a broke bot's vendor-only circuit is a gather too, not money",
+            brokeOption && brokeOption->kind == GoalKind::Gather && !Has(brokeRanked, GoalKind::Money),
+            brokeOption ? KindWord(brokeOption->kind) + std::string(" ") + brokeOption->reason
+                        : std::string("not offered"));
     }
 
     // Nodes far above the bot's level: every stop refused, no option
@@ -1441,9 +1470,10 @@ inline void GatherCircuits(std::vector<Check>& checks)
                 (brokeClothOption ? std::to_string(brokeClothOption->value) : std::string("none")) + " vs " +
                 std::to_string(brokePlain.stops.size()) + " stops " +
                 (brokePlainOption ? std::to_string(brokePlainOption->value) : std::string("none")));
-        Add(checks, "creature circuit: a poor bot's circuit without a wanted material is money (reason gold_short)",
-            brokePlainOption && brokePlainOption->kind == GoalKind::Money && brokePlainOption->reason == "gold_short",
-            brokePlainOption ? brokePlainOption->reason : std::string("not offered"));
+        Add(checks, "creature circuit (SG8): a poor bot's circuit without a wanted material is a gather, not money",
+            brokePlainOption && brokePlainOption->kind == GoalKind::Gather && !Has(brokePlainRanked, GoalKind::Money),
+            brokePlainOption ? KindWord(brokePlainOption->kind) + std::string(" ") + brokePlainOption->reason
+                             : std::string("not offered"));
         GatherNode const harder = offer(camp(401, true, 12), flushFighter);
         Ranked const harderRanked = rankedFor(flushBot, harder);
         Option const* harderOption = Offered(harderRanked, harder.id);
@@ -1776,8 +1806,12 @@ inline void TargetsAndRepairs(std::vector<Check>& checks)
     situation.spots = {Spot(11, 20.0f, 50.0f)};
     Ranked const ranked = Rank(broke, situation);
     Option const* top = Top(ranked);
-    Add(checks, "money: a money goal names its grind spot", top && ChoiceWord(*top) == "money:spot_11",
-        Summary(ranked));
+    Option earning = Made(GoalKind::Money, 70001, 1.0f);
+    earning.targetType = TargetType::Node;
+    Add(checks,
+        "money: a money goal (strength's earning, SG8) names its circuit's first stop; a broke bot's spot is a grind",
+        top && ChoiceWord(*top) == "grind:11" && ChoiceWord(earning) == "money:node_70001",
+        Summary(ranked) + " / " + ChoiceWord(earning));
 
     Snapshot worn = Bot(10, FLUSH);
     worn.durabilityPercent = 5;
@@ -2539,11 +2573,8 @@ inline void Routes(std::vector<Check>& checks)
     paying.level = 10;
     paying.xpBase = 840;
     paying.copperReward = 500;
-    auto const worthAt = [&](float copper)
-    {
-        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, copper, 0,
-                           [](std::uint32_t) { return 0.0f; });
-    };
+    auto const worthAt = [&](float /*copper*/)
+    { return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 0, [](std::uint32_t) { return 0.0f; }); };
     float const before = worthAt(poorModel.need.factor);
     float const after = worthAt(RouteWeightsFor(poorModel).copper);
     constexpr std::uint32_t SHORT_SPOT = 31;
@@ -2596,8 +2627,8 @@ inline void HeldFromQuests(std::vector<Check>& checks)
 
 // Questing only (questing WQ37, WQ.50 item 5): the keep list as the test's setting states it, written here and not
 // read from the rule. Quests (the route, class quests), a move to another zone, rest,
-// the hearthstone, a bag, an errand for full bags or a repair; money only while a due repair or training is unpayable
-inline bool QuestingKept(Option const& option, bool moneyAllowed)
+// the hearthstone, a bag, an errand for full bags or a repair. Money is only strength's earning (SG8), not kept
+inline bool QuestingKept(Option const& option)
 {
     switch (option.kind)
     {
@@ -2610,15 +2641,13 @@ inline bool QuestingKept(Option const& option, bool moneyAllowed)
         case GoalKind::Errand:
             return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
                    option.reason == "repair";
-        case GoalKind::Money:
-            return moneyAllowed;
         default:
             return false;
     }
 }
 
 // With the setting no option outside the keep list is ranked, and each one the same bot is ranked without it is named
-// dropped as questing_only; over generated bots (money, wear, training, bags, health, questing inputs) that every
+// dropped as questing_only; over generated bots (money, wear, bags, health, questing inputs) that every
 // forbidden kind is offered without the setting, and every kept one ranked with it, so the check is not vacuous. The
 // model builds no TravelElsewhere option (only a bridge order sets one), so none is generated here
 inline void QuestingOnly(std::vector<Check>& checks)
@@ -2661,91 +2690,86 @@ inline void QuestingOnly(std::vector<Check>& checks)
 
     for (std::uint32_t const money : {0u, 300u, FLUSH})
         for (int const worn : {0, 1, 2})  // none, a repair the gold pays, one it does not
-            for (bool const training : {false, true})
-                for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
-                    for (bool const hurt : {false, true})
-                        for (bool const questing : {true, false})  // the route, nothing to quest
+            for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
+                for (bool const hurt : {false, true})
+                    for (bool const questing : {true, false})  // the route, nothing to quest
+                    {
+                        Snapshot bot = Bot(10, money);
+                        bot.skills = {{HERBALISM, 40, 75}};
+                        bot.bagFree = free;
+                        bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
+                        if (worn)
                         {
-                            Snapshot bot = Bot(10, money);
-                            bot.skills = {{HERBALISM, 40, 75}};
-                            bot.bagFree = free;
-                            bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
-                            if (worn)
+                            bot.durabilityPercent = 5;
+                            bot.lowestDurabilityPercent = 0;
+                            bot.brokenItems = 1;
+                            bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
+                        }
+                        Situation situation = Base();
+                        RoutePlan const route = SampleRoute(bot);
+                        if (questing)
+                        {
+                            situation.route = &route;
+                            // The craft queue and the far bind outrank a grind: only beside the quest inputs
+                            situation.craft = {1000000.0f, 3.0f, 2.0f};
+                            situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
+                            situation.bindSeconds = FAR_BIND_SECONDS;
+                        }
+                        situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
+                        situation.nodes = {herb};
+                        situation.waters = {fishing};
+                        situation.bags.sellableSlots = 10;
+                        situation.bags.vendor = {77, 1.0f, true};
+                        situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                        situation.healthPercent = hurt ? 30.0f : 100.0f;
+                        Ranked const off = Rank(bot, situation);
+                        situation.questingOnly = true;
+                        Ranked const on = Rank(bot, situation);
+                        ++cases;
+                        for (Option const& option : off.options)
+                        {
+                            if (QuestingKept(option))
+                                continue;
+                            offered[static_cast<std::size_t>(option.kind)] = true;
+                            craftOffered = craftOffered || option.reason == "craft";
+                            bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
+                                                             [&option](Dropped const& entry)
+                                                             {
+                                                                 return entry.kind == option.kind &&
+                                                                        entry.target == option.target &&
+                                                                        entry.reason == QUESTING_ONLY_REASON;
+                                                             });
+                            if (!dropped && named)
                             {
-                                bot.durabilityPercent = 5;
-                                bot.lowestDurabilityPercent = 0;
-                                bot.brokenItems = 1;
-                                bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
-                            }
-                            Situation situation = Base();
-                            RoutePlan const route = SampleRoute(bot);
-                            if (questing)
-                            {
-                                situation.route = &route;
-                                // The craft queue and the far bind outrank a grind: only beside the quest inputs
-                                situation.craft = {1000000.0f, 3.0f, 2.0f};
-                                situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
-                                situation.bindSeconds = FAR_BIND_SECONDS;
-                            }
-                            situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
-                            situation.nodes = {herb};
-                            situation.waters = {fishing};
-                            situation.bags.sellableSlots = 10;
-                            situation.bags.vendor = {77, 1.0f, true};
-                            situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
-                            situation.healthPercent = hurt ? 30.0f : 100.0f;
-                            situation.trainingUnpayable = training;
-                            Ranked const off = Rank(bot, situation);
-                            situation.questingOnly = true;
-                            Ranked const on = Rank(bot, situation);
-                            ++cases;
-                            bool const moneyAllowed = training || (worn != 0 && bot.repairCheapest > bot.money);
-                            for (Option const& option : off.options)
-                            {
-                                if (QuestingKept(option, moneyAllowed))
-                                    continue;
-                                offered[static_cast<std::size_t>(option.kind)] = true;
-                                craftOffered = craftOffered || option.reason == "craft";
-                                bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
-                                                                 [&option](Dropped const& entry)
-                                                                 {
-                                                                     return entry.kind == option.kind &&
-                                                                            entry.target == option.target &&
-                                                                            entry.reason == QUESTING_ONLY_REASON;
-                                                                 });
-                                if (!dropped && named)
-                                {
-                                    named = false;
-                                    fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
-                                }
-                            }
-                            for (Option const& option : on.options)
-                            {
-                                kept[static_cast<std::size_t>(option.kind)] = true;
-                                repairKept =
-                                    repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
-                                if (!QuestingKept(option, moneyAllowed) && keptOnly)
-                                {
-                                    keptOnly = false;
-                                    fault += " ranked: " + Summary(on) + ";";
-                                }
-                            }
-                            if (skippedRows.empty() && !on.dropped.empty())
-                            {
-                                std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
-                                if (rows.size() > 1)
-                                    skippedRows = rows;
+                                named = false;
+                                fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
                             }
                         }
+                        for (Option const& option : on.options)
+                        {
+                            kept[static_cast<std::size_t>(option.kind)] = true;
+                            repairKept = repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
+                            if (!QuestingKept(option) && keptOnly)
+                            {
+                                keptOnly = false;
+                                fault += " ranked: " + Summary(on) + ";";
+                            }
+                        }
+                        if (skippedRows.empty() && !on.dropped.empty())
+                        {
+                            std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
+                            if (rows.size() > 1)
+                                skippedRows = rows;
+                        }
+                    }
 
     std::string missing;
-    for (GoalKind const kind : {GoalKind::Grind, GoalKind::Gather, GoalKind::Fish, GoalKind::Money})
+    for (GoalKind const kind : {GoalKind::Grind, GoalKind::Gather, GoalKind::Fish})
         if (!offered[static_cast<std::size_t>(kind)])
             missing += std::string(" offered ") + KindWord(kind);
     if (!craftOffered)
         missing += " offered craft";
-    for (GoalKind const kind :
-         {GoalKind::Quest, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand, GoalKind::Money})
+    for (GoalKind const kind : {GoalKind::Quest, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand})
         if (!kept[static_cast<std::size_t>(kind)])
             missing += std::string(" kept ") + KindWord(kind);
     if (!repairKept)
@@ -2894,7 +2918,7 @@ inline void OwnStops(std::vector<Check>& checks)
         "own stop: class training due and paid (TrainingErrandDue) is offered the trip to the trainer; short of the "
         "cheapest spell or not due by upkeep's levels, none",
         TopIs(train, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && Top(train)->due &&
-            !Has(trainShort, GoalKind::Errand) && unpaid.trainingUnpayable && !Has(notDue, GoalKind::Errand),
+            !Has(trainShort, GoalKind::Errand) && !Has(notDue, GoalKind::Errand),
         Summary(train) + " / " + Summary(trainShort) + " / " + Summary(notDue));
 
     // The trip's worth is upkeep's verdict, not a threshold of the goal model: a far trainer is offered as a near one,
@@ -3113,7 +3137,6 @@ inline void KindOrder(std::vector<Check>& checks)
         {"quest route", route},
         {"gather", made(GoalKind::Gather, 8, TargetType::Default, "node")},
         {"fish", made(GoalKind::Fish, 9, TargetType::Default, "income")},
-        {"money", made(GoalKind::Money, 10, TargetType::Spot, "gold_short")},
         {"grind", grind}};
     for (std::size_t i = 0; i + 1 < table.size(); ++i)
     {

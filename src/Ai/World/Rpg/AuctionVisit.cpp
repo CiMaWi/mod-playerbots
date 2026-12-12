@@ -58,6 +58,8 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "SkillPathLive.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "TestConstraints.h"
 #include "Timer.h"
 #include "Transport.h"
@@ -878,6 +880,13 @@ VisitTurn AwaitPurchase(PlayerbotAI* botAI, Player* bot)
         visit.spent += paid;
         visit.bagTaken = visit.bagTaken || visit.awaitBag;
         visit.gearTaken = visit.gearTaken || visit.awaitGear;
+        // Strength SG7: the buy trip's gear purchases, for the row at its end (Planner::OnStatusEnd)
+        BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
+        if (trip.on && visit.awaitGear)
+        {
+            ++trip.purchases;
+            trip.spent += paid;
+        }
         visit.resaleTaken = visit.resaleTaken || visit.awaitResale;
         if (buyout)
             ++visit.bought;
@@ -1024,7 +1033,9 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
     bool const bag = line.owner == AuctionRules::LineOwner::Bag;
     bool const gear = line.owner == AuctionRules::LineOwner::Gear;
     bool const resale = line.owner == AuctionRules::LineOwner::Resale;
-    if ((bag && visit.bagTaken) || (gear && visit.gearTaken) || (resale && visit.resaleTaken))
+    // The strength buy trip (SG7) buys gear for every slot behind
+    if ((bag && visit.bagTaken) || (gear && Strength::GearCapped(visit.gearTaken, botAI->bankMail.strengthTrip.on)) ||
+        (resale && visit.resaleTaken))
         return false;
 
     AuctionConfig const& config = sPlayerbotAIConfig.Auction;
@@ -1117,7 +1128,8 @@ bool DecideLine(PlayerbotAI* botAI, Player* bot, Creature const* auctioneer, uin
 
 // The gear lines (gear WG7, PLAN 3.3, I4), once per visit after the buy list's lines, so the spendable gold and the
 // worn gear are current. Without a line, one no_offer row names the slot the bot would fill first: demand without
-// supply, for the market's readers (item 0, the slot as the value)
+// supply, for the market's readers (item 0, the slot as the value). On the strength buy trip (SG7, PLAN 3.4) only the
+// lines of slots behind stay, the one that lags most first
 void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot const& index, uint8 houseId)
 {
     AuctionVisitData& visit = botAI->bankMail.auctionData;
@@ -1125,6 +1137,19 @@ void BuildGearLines(PlayerbotAI* botAI, Player* bot, AuctionIndex::Snapshot cons
     auto const started = std::chrono::steady_clock::now();
     uint64 const spendable = AuctionRules::Spendable(bot->GetMoney(), visit.kept, 0);
     GearWorth::AuctionGear gear = GearWorth::LinesAt(botAI, index, houseId, visit.only, spendable);
+    BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
+    if (trip.on)
+    {
+        trip.reached = true;
+        Strength::GearReading const reading = Strength::ReadGear(bot);
+        std::vector<float> lags;
+        for (uint8 const slot : gear.slots)
+            lags.push_back(slot < Strength::EQUIPMENT_SLOTS ? reading.lag.slots[slot].lag : 0.0f);
+        std::vector<AuctionRules::BuyLine> behind;
+        for (std::size_t const i : Strength::BehindFirst(lags))
+            behind.push_back(gear.lines[i]);
+        gear.lines = std::move(behind);
+    }
     visit.gearLines = std::move(gear.lines);
     RecordStep("auction gear lines", started);
     if (visit.gearLines.empty() && gear.noOfferSlot != GearWorth::NO_SLOT && spendable > 0 && WorldLog::Active())

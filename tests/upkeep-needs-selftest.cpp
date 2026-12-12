@@ -21,6 +21,7 @@
 #include <random>
 
 #include "NeedGoalBridge.h"
+#include "StrengthRead.h"
 #include "upkeep-fixture.h"
 
 namespace
@@ -269,6 +270,31 @@ void GroundRiding(UpkeepIndex const& index)
     Show("a warrior that walks 3 min/h, at 20", Bot(index, CLASS_WARRIOR, 20, 200 * GOLD, 20), index, Rates(20, 3.0f));
     std::cout << "  it buys apprentice riding at level " << int(rare) << "\n";
     Check(rare > 20, "a bot that rarely travels buys apprentice riding later");
+}
+
+// Strength SG3: the training and riding parts of the bot's lag from its needs list (StrengthRead.h CompleteParts);
+// the riding part reads the unfinished ranks, not the riding need, which is there only when the bot buys now
+void StrengthParts(UpkeepIndex const& index)
+{
+    std::cout << "Scenario: strength parts from the needs list\n";
+    Strength::Parts parts;
+    Strength::CompleteParts(parts, ComputeNeeds(Bot(index, CLASS_MAGE, 12, 100 * GOLD, 9), index, Rates(12)));
+    Check(parts.trainWaiting == 3 && parts.trainLag == 2, "training: the training need's spells and levels behind");
+    Strength::CompleteParts(parts, ComputeNeeds(Bot(index, CLASS_WARRIOR, 19, 100 * GOLD, 19), index, Rates(19)));
+    Check(!parts.trainWaiting && !parts.trainLag && !parts.rideRankLevel,
+          "a trained warrior at 19: nothing waits, no rank is open yet, and the earlier values are cleared");
+    parts.level = 23;
+    NeedList const poor = ComputeNeeds(Bot(index, CLASS_WARRIOR, 23, 2 * GOLD, 23), index, Rates(23));
+    Strength::CompleteParts(parts, poor);
+    Check(!Find(poor, NeedOrder::Riding) && parts.rideRankLevel == 20 && Strength::RidingLag(parts) == 3 &&
+              Strength::LevelOf(Strength::Part::Riding, parts) == Strength::PartLevel::FarBehind,
+          "a poor warrior at 23 that buys nothing lags 3 levels behind apprentice riding: far behind");
+    parts.level = 20;
+    NeedList const buying = ComputeNeeds(Bot(index, CLASS_WARRIOR, 20, 100 * GOLD, 20), index, Rates(20));
+    Strength::CompleteParts(parts, buying);
+    Check(Find(buying, NeedOrder::Riding) && parts.rideRankLevel == 20 && !Strength::RidingLag(parts) &&
+              Strength::LevelOf(Strength::Part::Riding, parts) == Strength::PartLevel::Behind,
+          "a warrior at 20 about to buy: the rank is open until it is bought, behind at lag 0");
 }
 
 // Where the rank and its mount are bought (WU26c): the trainer that teaches the rank, and any vendor that sells a
@@ -2553,6 +2579,7 @@ int main(int argc, char** argv)
     TrainingGold(index);
     TrainingBuying(index);
     GroundRiding(index);
+    StrengthParts(index);
     RidingPlaces(index);
     TrainingPlaces(index);
     WeaponMasters();

@@ -27,6 +27,7 @@
 #include "AssemblyRules.h"
 #include "GoalModelHarness.h"
 #include "GoalOfferHarness.h"
+#include "GoalStrengthHarness.h"
 #include "PlannerReachHarness.h"
 #include "PlannerRouteCostHarness.h"
 
@@ -66,6 +67,10 @@ void PrintTable()
     Option carrier = Made(GoalKind::Quest, 0, TargetType::Route);
     carrier.bonus = 1.0f;
     rows.emplace_back("quest:route_0 that takes a class quest", carrier);
+    Option strength = Made(GoalKind::Money, 0, TargetType::Node);
+    strength.strength = true;
+    rows.emplace_back("strength: the remedy Strength::Choose names at a checkpoint (SG7's buy trip, SG8's earning)",
+                      strength);
     rows.emplace_back("quest:route_0, quest:route_<node> (far)", Made(GoalKind::Quest, 0, TargetType::Route));
     rows.emplace_back("move_zone", Made(GoalKind::MoveZone, 0, TargetType::Camp));
     rows.emplace_back("travel", Made(GoalKind::TravelElsewhere, 0, TargetType::Default));
@@ -77,7 +82,6 @@ void PrintTable()
     rows.emplace_back("fish, by the fishing skill or the Fishing interest", ownFish);
     rows.emplace_back("gather", Made(GoalKind::Gather, 0, TargetType::Default));
     rows.emplace_back("fish", Made(GoalKind::Fish, 0, TargetType::Default));
-    rows.emplace_back("money: gold short", Made(GoalKind::Money, 0, TargetType::Spot));
     rows.emplace_back("grind", Made(GoalKind::Grind, 0, TargetType::Default));
     Option fallback = Made(GoalKind::Rest, 0, TargetType::Default);
     fallback.fallback = true;
@@ -293,6 +297,8 @@ int main(int argc, char** argv)
     for (Planner::GoalHarness::Check& check : Planner::ReachHarness::ReachChecks())
         checks.push_back(std::move(check));
     for (Planner::GoalHarness::Check& check : Planner::GoalHarness::OfferChecks())
+        checks.push_back(std::move(check));
+    for (Planner::GoalHarness::Check& check : Planner::GoalHarness::StrengthChecks())
         checks.push_back(std::move(check));
     // The model's copy of assembly's roles (GoalModel.h OfferRoleFits) agrees with the manager's (groups and guilds
     // WS12c), every purpose kind has a provider entry, and its Gathering number is the manager's (WS12d)

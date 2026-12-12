@@ -20,11 +20,13 @@
 // (this bench's own clock around the call) within a tenth; on round 4's states (states-round4.tsv) the plan finishes
 // quest 15 and hands it in first, and no level 4 state goes to Goldshire first. --fixture is
 // `playerbots planner benchfixture`'s file; --states a TSV:
-//   bot level race class map x y z quests rewarded [money [upgrades [under_way]]]
+//   bot level race class map x y z quests rewarded [money [upgrades [under_way [gear_lag]]]]
 // quests: id:status:c1:c2:c3:c4 joined by ',' (status as character_queststatus: 1 complete, 3 incomplete, 5 failed;
 // c1-c4 its mobcount1-4); rewarded: ids joined by ','; '-' for none. Lines starting with '#' and the header are
-// skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:copper joined by ','
-// (Snapshot::upgrades, the copper FillUpgrades would give); '-' or a missing column for none. questing-3 QT36b:
+// skipped. questing-3 QT27a: money in copper (Snapshot::money); upgrades quest:tenths joined by ','
+// (Snapshot::upgrades, the tenths of a weighted level FillUpgrades would give, strength SG9); '-' or a missing column
+// for none. gear_lag: the bot's gear lag in levels (Snapshot::strength), which decides whether upgrades count double
+// (SG.5); a missing column or '-': 0, not behind. questing-3 QT36b:
 // under_way the stop the bot is walking to as word:node (field or hand_in; '-' or a missing column for none): a state
 // with one is built once more with QT.25's key (NodeRoute::Ask::underWay; live since QT37), printed per state
 // with the stop under way's value as a share of the best choice and the verdict (UnderWayVerdict). --per-state writes
@@ -603,9 +605,9 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
         if (line.empty() || line[0] == '#' || line.rfind("bot\t", 0) == 0)
             continue;
         std::vector<std::string> const cols = Split(line, '\t');
-        if (cols.size() < 10 || cols.size() > 13)
+        if (cols.size() < 10 || cols.size() > 14)
         {
-            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10 to 13";
+            error = "line " + std::to_string(number) + ": " + std::to_string(cols.size()) + " columns, not 10 to 14";
             return false;
         }
         Place const at{static_cast<std::uint32_t>(std::stoul(cols[4])), std::stof(cols[5]), std::stof(cols[6]),
@@ -644,13 +646,16 @@ bool ReadStates(std::filesystem::path const& path, std::vector<State>& states, s
                 std::vector<std::string> const f = Split(entry, ':');
                 if (f.size() != 2)
                 {
-                    error = "line " + std::to_string(number) + ": upgrade '" + entry + "' is not quest:copper";
+                    error = "line " + std::to_string(number) + ": upgrade '" + entry + "' is not quest:tenths";
                     return false;
                 }
                 bot.upgrades.emplace_back(static_cast<std::uint32_t>(std::stoul(f[0])),
                                           static_cast<std::uint32_t>(std::stoul(f[1])));
             }
         std::sort(bot.upgrades.begin(), bot.upgrades.end());
+        bot.strength.level = bot.level;
+        if (cols.size() > 13 && cols[13] != "-")
+            bot.strength.gearLag = std::stof(cols[13]);
         UnderWay underWay;
         if (cols.size() > 12 && cols[12] != "-")
         {

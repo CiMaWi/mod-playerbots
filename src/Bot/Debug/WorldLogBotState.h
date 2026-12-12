@@ -47,8 +47,9 @@ inline bool InFlight(std::unique_ptr<BotLog> const& log) { return log && log->in
 // PlayerbotAI::UpdateAI calls this when IsInFlight() differs from the noted state: a Flight start or end row
 void NoteFlightEdge(Player* bot, std::unique_ptr<BotLog>& log, bool flying);
 
-// QU4: the bot's Carry row (EventLogFormat.h), from what it holds; on the bot's thread, or on the world thread while no
-// map update runs. WriteLogoutCarry writes it for a bot that logs out (nothing for a person's player or a selfbot)
+// QU4: the bot's Carry row (EventLogFormat.h), from what it holds, and its CarryLag row (strength SG3, StrengthRead.h);
+// on the bot's thread, or on the world thread while no map update runs. WriteLogoutCarry writes them for a bot that
+// logs out (nothing for a person's player or a selfbot)
 void WriteCarry(Player* bot, char const* source);
 void WriteLogoutCarry(Player* player);
 
