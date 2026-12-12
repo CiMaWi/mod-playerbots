@@ -319,6 +319,8 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
+    bool quick{false};
 };
 }  // namespace Planner
 

@@ -419,6 +419,12 @@ bool RowWorks(Row const& row)
     if (name == "nodraw")
         return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
                !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
+    // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "quickorder")
+        return untouched && OrdersQuickened(QUICKORDER) && OrdersQuickened(HOLD | QUICKORDER) && !OrdersQuickened(0) &&
+               !OrdersQuickened(STATES & ~QUICKORDER) && !OrdersQuickened(HOLD) && (QUICKORDER & HOLD) == 0 &&
+               !EndsStatus(0, QUICKORDER);
     // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
     // it ends no status
     if (name == "joins")
@@ -522,7 +528,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat, nodraw, clientlog",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, nodraw, quickorder, clientlog",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
