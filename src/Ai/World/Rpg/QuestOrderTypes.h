@@ -171,6 +171,10 @@ struct QuestOrder
     float worthPerMinute{0.0f};  // what the plan expects of the priced stay
     std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
     float z{0.0f};          // the node point's height
+    // Questing-4 QU23b: the crowd the plan priced at the node, for the order's `quest_field node` row: the other bots
+    // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -188,6 +192,16 @@ struct EmptiedNode
     float seconds{0.0f};
 
     bool operator==(EmptiedNode const& other) const = default;
+};
+
+// A node other bots are ordered to (questing-4 QU23a, QU.37): the bot shares its field's supply with them
+// (NodeRoute::CrowdShare). Players are not counted: they have no order
+struct NodeCrowd
+{
+    std::uint32_t node{0};
+    std::uint32_t bots{0};  // the other bots ordered to the node
+
+    bool operator==(NodeCrowd const& other) const = default;
 };
 
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry

@@ -7,6 +7,9 @@
 #ifndef _PLAYERBOT_QUESTITEMRULES_H
 #define _PLAYERBOT_QUESTITEMRULES_H
 
+#include <algorithm>
+#include <vector>
+
 // Whether a bot owns an item as a quest item (questing QU14, QU.3). Game-free, for tests/item-worth-selftest.cpp;
 // QuestItemUse.h reads the ties from the game
 namespace WorldTravel
@@ -26,6 +29,14 @@ inline bool StarterOwned(QuestItemTie const& tie) { return tie.startsQuest && !t
 
 // Owned: the bot keeps the item as a quest item, never sells or destroys it; an unowned one is an ordinary item
 inline bool OwnedQuestItem(QuestItemTie const& tie) { return tie.wantedByLog || StarterOwned(tie); }
+
+// The smart destroy's quest usage step (QU51): what a quest of the bot still wants stays in the bags; `owns` is
+// QuestItemUse.h's OwnsQuestItem of the entry's template, an unowned item stays in the list and goes as an ordinary one
+template <typename Entry, typename Owns>
+inline void EraseOwnedQuestItems(std::vector<Entry>& entries, Owns owns)
+{
+    entries.erase(std::remove_if(entries.begin(), entries.end(), owns), entries.end());
+}
 }  // namespace WorldTravel
 
 #endif

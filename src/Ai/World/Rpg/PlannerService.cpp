@@ -1124,7 +1124,8 @@ void LogDangerLeft(Player* bot, GoalApply::BotGoals& goals, Goals::GoalPlan cons
 // later step's search failed, the route holds the stops before it), `unreached` (open needs no node holds: QS24b's
 // gap, also a need whose objective has no known place at all) or `ok`; value the count unreached; alternatives the
 // first order's node and up to two unreached quests; ref what the tie decided of the first stop (questing-3 QT34,
-// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37).
+// NodeRoute::TieWord: 0 nothing, 1 work at hand, 2 yellow hand-ins, 3 the shorter walk, 4 the stop under way, QT37,
+// 5 a begun quest, 6 the draw among equal new starts in the bot's zone, QU48).
 // With the node targets final but not published (no dataset, refused, failed; the server log holds the cause) every
 // plan writes reason `no_nodes`: no route is built and no field order given
 constexpr std::size_t ROUTE_ROW_QUESTS = 2;
@@ -1866,6 +1867,7 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.offers = OffersOf(botAI->planner, bot);
     situation.dead = !bot->IsAlive();
     situation.joinsForced = TestConstraints::JoinsForced(botAI->testConstraints);
+    situation.noDraw = TestConstraints::DrawHeld(botAI->testConstraints);
     if (!situation.offers.empty())
         situation.specRoles = SpecRoles(bot);
     if (situation.governed)
@@ -1998,6 +2000,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     if (goals.strengthDue &&
         Strength::LevelOf(Strength::Part::Gear, inputs.snapshot.strength) == Strength::PartLevel::FarBehind)
         inputs.situation.strength.gearWayMinutes = AuctioneerWalkMinutes(botAI, bot);
+    inputs.situation.fieldOrderNode = GoalApply::FieldOrderNode(goals);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;
@@ -2589,6 +2592,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         for (uint32 const quest : FieldQuests(order))
             NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
                                                     NewRpgInternal::QuestProgress(bot, quest)));
+    // Questing-4 QU52: the second danger end of a quest's orders at one node sets it aside (`route`: once per order)
+    if (route && end == QuestOrderEnd::Danger)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
+                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
@@ -2608,6 +2616,11 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
+    // Questing-4 QU52: a status danger (awareness's causes) counts like the order's own danger end
+    if (route && outcome == StatusEnd::Outcome::Danger)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
+                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 namespace

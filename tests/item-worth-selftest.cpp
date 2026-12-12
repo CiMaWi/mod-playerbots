@@ -185,6 +185,21 @@ void CheckItemWorth()
     Check(!WorldTravel::StarterOwned(done), "the done starter itself counts as no starter");
 }
 
+// QU51: the smart destroy's quest usage step takes no item the bot owns as a quest item, an unowned one stays
+void CheckDestroyKeepsOwned()
+{
+    // item entries stand for Item*: 100 and 300 are wanted by a quest of the log, 200 starts a done quest
+    std::vector<uint32_t> items = {100, 200, 300};
+    WorldTravel::EraseOwnedQuestItems(items, [](uint32_t entry) { return entry != 200; });
+    Check(items.size() == 1 && items[0] == 200, "destroy: the quest step keeps what a quest wants, takes the unowned");
+    std::vector<uint32_t> owned = {100, 300};
+    WorldTravel::EraseOwnedQuestItems(owned, [](uint32_t) { return true; });
+    Check(owned.empty(), "destroy: a quest step of owned items destroys nothing");
+    std::vector<uint32_t> none;
+    WorldTravel::EraseOwnedQuestItems(none, [](uint32_t) { return true; });
+    Check(none.empty(), "destroy: an empty quest step stays empty");
+}
+
 void CheckDestroy()
 {
     std::vector<SpaceCandidate> const candidates = {
@@ -642,6 +657,7 @@ int main()
     CheckBands();
     CheckItemWorth();
     CheckDestroy();
+    CheckDestroyKeepsOwned();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();

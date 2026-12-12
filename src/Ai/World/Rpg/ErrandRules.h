@@ -159,6 +159,13 @@ struct ErrandPlace
     float Z = 0.0f;
 };
 
+// Questing-4 QU50 (QU.38): a place that serves an errand the bot wants done, which the route's tie reads
+struct WantedService
+{
+    ErrandKind Kind = ErrandKind::Sell;
+    ErrandPlace Place;
+};
+
 inline float Yards(ErrandPlace const& a, ErrandPlace const& b)
 {
     if (a.MapId != b.MapId)

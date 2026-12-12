@@ -968,6 +968,37 @@ void SetAside()
               "nor two with a credit between (mutant: a stall end counted across credits)");
     }
     {
+        // QU52: two danger ends at one node set the quest aside, two at different nodes do not
+        Book same;
+        bool const first = !NoteDangerEnd(same, 7, 100, 5, 0);
+        std::optional<Aside> const second = NoteDangerEnd(same, 7, 100, 5, 0);
+        Book apart;
+        bool const apartNone = !NoteDangerEnd(apart, 7, 100, 5, 0) && !NoteDangerEnd(apart, 7, 200, 5, 0) &&
+                               Returns(apart, 5, held(0)).empty();
+        Book credit;
+        NoteDangerEnd(credit, 7, 100, 5, 0);
+        bool const creditNone = !NoteDangerEnd(credit, 7, 100, 5, 1) && Returns(credit, 5, held(1)).empty();
+        bool const nodeZero = !NoteDangerEnd(credit, 8, 0, 5, 0) && !NoteDangerEnd(credit, 8, 0, 5, 0);
+        Check(first && second && second->cause == Cause::Danger && second->count == ASIDE_DANGERS &&
+                  CauseName(second->cause) == "danger" && Returns(same, 5, held(0)) == Quests{7} && apartNone &&
+                  creditNone && nodeZero && Returns(same, 6, held(0)).empty(),
+              "aside: two danger ends at one node set the quest aside, cause danger; two at different nodes, two "
+              "with a credit between and a node of 0 do not; a level-up returns it (mutant: any two ends)");
+    }
+    {
+        // QU52: an order's end that arrives as an order's end and as a status failure is the route's order once
+        BotGoals goals;
+        QuestOrder const order = OrderAt(5, 0, QuestOrderWord::Field, {{1, 0, 3}});
+        TakePlan(goals, RouteOf({order}), 1000);
+        NextOrder(goals, [](QuestOrderNeed const&) { return true; }, NodeMemory{});
+        bool const own = IsRouteOrder(goals, order);
+        EndRouteOrder(goals, order, QuestOrderEnd::Danger, 11, 1000, 600000);
+        bool const second = IsRouteOrder(goals, order);
+        Check(own && !second,
+              "aside: a danger end consumes the route's running order, so the second report of it is no route "
+              "order and counts for nothing (the service's `route` guard)");
+    }
+    {
         Book book;
         bool given = false;
         for (std::uint32_t node : {1u, 2u, 3u, 1u})

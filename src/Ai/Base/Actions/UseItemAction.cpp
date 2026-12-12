@@ -20,6 +20,7 @@
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
 #include "ServerFacade.h"
+#include "TestConstraints.h"
 
 static constexpr uint32 SPELL_LEARNING_1 = 483;
 static constexpr uint32 SPELL_LEARNING_2 = 55884;
@@ -469,7 +470,7 @@ bool UseStartQuestItem::Execute(Event /*event*/)
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
     {
         Quest const* qInfo = sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest);
-        if (!QuestAction::CanAcceptQuest(bot, qInfo))
+        if (!TestConstraints::StartItemQuestTaken(QuestAction::CanAcceptQuest(bot, qInfo), botAI->testConstraints))
             continue;
 
         // UseItem can fail before the start-quest accept (e.g. a transient cast state), so keep
@@ -492,6 +493,8 @@ bool UseStartQuestItem::isUseful()
 
 bool UseStartQuestItem::isPossible()
 {
+    if (!TestConstraints::QuestChoicesAllowed(botAI->testConstraints))
+        return false;
     for (Item* questItem : AI_VALUE2(std::vector<Item*>, "inventory items", "start quest"))
         if (QuestAction::CanAcceptQuest(bot, sObjectMgr->GetQuestTemplate(questItem->GetTemplate()->StartQuest)))
             return true;
