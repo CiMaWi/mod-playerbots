@@ -250,7 +250,8 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
     NewRpgInfo::ErrandStop& stop = data->stops[data->stop];
     if (!data->arrived)
     {
-        if (bot->GetExactDist(stop.pos) > VENDOR_SEARCH_YARDS)
+        // A stop on another map (NQ25's far trainer) is not reached by distance: the walk's trip crosses to it
+        if (stop.pos.GetMapId() != bot->GetMapId() || bot->GetExactDist(stop.pos) > VENDOR_SEARCH_YARDS)
         {
             // The walk uses stock and wears gear, which the needs list's key does not hold
             data->needs.reset();
@@ -580,7 +581,24 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
 bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes const& indexes, ErrandOrder const& order,
                                  std::vector<NewRpgInfo::ErrandStop>& stops)
 {
-    if (!order.order || !order.vendor)
+    if (!order.order)
+        return false;
+    if (order.trainer)
+    {
+        // NQ25: the planner's class trainer, wherever it stands: held to neither the walk nor the route limit. A spawn
+        // the record refuses (NQ20) is not added
+        NewRpgInfo::ErrandStop stop;
+        stop.pos = order.trainerPlace;
+        stop.trainerEntry = order.trainer;
+        bool const refused =
+            !FailedAttempts::IsPlaceRefused(botAI->GetTravel().Failures(),
+                                            WorldTravel::SightPoint{stop.pos.GetMapId(), stop.pos.GetPositionX(),
+                                                                    stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
+                                            getMSTime())
+                 .empty();
+        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, refused ? nullptr : &stop);
+    }
+    if (!order.vendor)
         return false;
     // The order's vendor is the trip's purpose, so it comes first (WT63c run 2: last, behind a far stock stop, the
     // sale or the bag waited minutes beside the vendor)

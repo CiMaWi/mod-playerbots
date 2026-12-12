@@ -241,6 +241,8 @@ inline void PlaceOwnStops(Goals::Situation& situation, UpkeepNeeds::NeedList con
         {
             situation.training.walkMinutes = bestMinutes;
             situation.training.safe = best->safe;
+            situation.training.place = best->place;  // NQ25: the trip's first stop, whatever its distance
+            situation.training.entry = best->entry;
         }
     }
     if (riding && situation.riding.due && riding->trainer)

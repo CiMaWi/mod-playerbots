@@ -793,7 +793,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
 
     // An order is not refused by worth (planning 3.19 (7)): the vendor it names is on the trip
     bool const ordered = OrderedStop(botAI, *indexes, order, stops);
-    anyVendor = ordered || anyVendor;
+    anyVendor = (ordered && !order.trainer) || anyVendor;
+    anyTrainer = (ordered && order.trainer) || anyTrainer;
     // The world log's decision row: the sellable stacks and free slots, the trip's stops and errands it weighed
     WorldLogFormat::Alternatives weighed;
     if (WorldLog::Active())
@@ -801,6 +802,13 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                    {"free_slots", static_cast<float>(snapshot.FreeSlots)},
                    {"stops", static_cast<float>(stops.size())},
                    {"errands", static_cast<float>(errandCount)}};
+    // NQ25: the planner named a class trainer and none could be placed (its spawn refused): no trip without it, the
+    // planner's own fallback follows
+    if (order.trainer && !ordered)
+    {
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Errand, "skip", "no_stop", 0.0f, weighed);
+        return false;
+    }
     if (stops.empty())
     {
         LOG_DEBUG("playerbots",

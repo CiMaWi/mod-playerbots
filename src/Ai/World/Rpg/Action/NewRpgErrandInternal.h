@@ -47,11 +47,13 @@ namespace NewRpgInternal
 // bridge. An order is never refused by worth (3.19 (7)): its vendor, when it names one, is on the trip (OrderedStop)
 struct ErrandOrder
 {
-    bool order{false};            // skips the worth rules
-    uint32 vendor{0};             // the vendor the trip is built around (creature entry); 0 = none
-    uint32 item{0};               // for a bag: the item at that vendor
-    char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
-    char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
+    bool order{false};             // skips the worth rules
+    uint32 vendor{0};              // the vendor the trip is built around (creature entry); 0 = none
+    uint32 item{0};                // for a bag: the item at that vendor
+    uint32 trainer{0};             // NQ25: the class trainer the planner chose (creature entry): the trip's first stop
+    WorldPosition trainerPlace{};  // its spawn, on any map
+    char const* reason{nullptr};   // why the planner orders it: the errand row's reason when nothing on the trip is due
+    char const* word{"errand"};    // the start's Status row word (a running status ends as interrupted)
 };
 // NQ5: why an errand or bind order cannot start this second (visit, combat, dead, sick: not handed over by recover,
 // indexes: not built yet), null when it may be tried. The planner asks it first, and a start it names is no failure

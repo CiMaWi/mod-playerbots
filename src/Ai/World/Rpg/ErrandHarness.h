@@ -1684,6 +1684,47 @@ inline void TrainingTrip(std::vector<Check>& checks)
     Add(checks, "train: a trip of its own once enough levels wait, to the nearer trainer only", own, Describe(plan));
 }
 
+// NQ25: the trainer the planner ordered is the trip's first stop whatever its distance (30 minutes at 7 yd/s: 12600
+// yd), an unordered one is not; a trip stop of the same trainer is moved, not doubled; a refused spawn adds none
+inline void OrderedTrainerTrip(std::vector<Check>& checks)
+{
+    struct Stop
+    {
+        uint32_t trainerEntry{0};
+        float x{0.0f};
+    };
+    constexpr uint32_t FAR = 700;
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.Training = {3, 2, true, CLASS_SPELL};
+    bot.Stops = {{FAR, At(12600.0f, 0.0f), SERVICE_TRAINER}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    std::vector<Stop> own;
+    for (TripStop const& stop : plan.Stops)
+        own.push_back({stop.Id, stop.Place.X});
+    // Unordered: the planned trip does not hold the far trainer (the walk limit stands), and no entry adds none
+    Stop const far{FAR, 12600.0f};
+    std::vector<Stop> unordered = own;
+    bool const left = !PutOrderedTrainerFirst(unordered, 0, &far) && unordered.size() == own.size();
+    Add(checks, "train: a trainer 30 minutes away that the planner did not order is no stop of the trip",
+        plan.Stops.empty() && left, Describe(plan));
+    // Ordered: it is the first stop, ahead of the trip's own
+    std::vector<Stop> ordered = {{TRAINER, 1500.0f}};
+    bool const put = PutOrderedTrainerFirst(ordered, FAR, &far) && ordered.size() == 2 &&
+                     ordered[0].trainerEntry == FAR && ordered[1].trainerEntry == TRAINER;
+    Add(checks, "train: a trainer 30 minutes away that the planner ordered is the trip's first stop", put,
+        "stops " + std::to_string(ordered.size()));
+    // A trip stop of the same trainer is moved to the front, not doubled
+    std::vector<Stop> held = {{TRAINER, 1500.0f}, {FAR, 12600.0f}};
+    bool const moved = PutOrderedTrainerFirst(held, FAR, &far) && held.size() == 2 && held[0].trainerEntry == FAR;
+    Add(checks, "train: the ordered trainer already on the trip is moved to the front, not doubled", moved,
+        "stops " + std::to_string(held.size()));
+    // A spawn the record refuses is not added (no stop to give), a stop already on the trip still is moved
+    std::vector<Stop> refused = {{TRAINER, 1500.0f}};
+    bool const none = !PutOrderedTrainerFirst(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
+    Add(checks, "train: an ordered trainer with no placeable spawn adds no stop", none,
+        "stops " + std::to_string(refused.size()));
+}
+
 // Training not due with the trainer off the route: the detour is refused, the route stays
 inline void TrainingRefused(std::vector<Check>& checks)
 {
@@ -2439,6 +2480,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     TrainingJoins(checks);
     TrainingAtVendor(checks);
     TrainingTrip(checks);
+    OrderedTrainerTrip(checks);
     TrainingRefused(checks);
     RidingTrip(checks);
     RidingWithoutVendor(checks);

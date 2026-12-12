@@ -425,7 +425,8 @@ struct OwnStop
 {
     bool due{false};
     std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry
-    Place place;               // the beast's spawn; unset for a trainer or vendor
+    Place place;               // the beast's spawn; a class trainer's: the spawn the journey was priced to (NQ25)
+    std::uint32_t entry{0};    // a class trainer's creature entry, with `place` (NQ25)
     float walkMinutes{-1.0f};  // < 0: none known; a class trainer's: the journey's (NQ7)
     bool safe{false};          // NR3, a sick bot's only: the walk stays in the bot's safe area (Vendor::safe)
 };
@@ -649,6 +650,9 @@ struct Goal
     // NQ1: a hearth goal's home ratings, the inn's and the present home's (AddHearth): the bind entry's inn row
     std::uint16_t innRating{0};
     std::uint16_t homeRating{0};
+    // NQ25: a training goal's trainer, the creature the journey was priced to (its spawn is `place`): the errand's
+    // first stop
+    std::uint32_t trainerEntry{0};
 };
 
 // A goal with the numbers that rank it
@@ -1636,6 +1640,7 @@ private:
                 option.reason = ownReasons[first];
                 option.target = stop.target;
                 option.place = stop.place;
+                option.trainerEntry = stop.entry;
                 option.minutes = stop.walkMinutes + VISIT_MINUTES;
                 option.peaceful = owns[first] != &_situation.pet;
             }

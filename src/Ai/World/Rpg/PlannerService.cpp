@@ -918,6 +918,11 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 // due need it is, not as an ordered vendor
                 if (!Goals::OwnStopReason(goal.reason))
                     order.vendor = goal.target;
+                else if (goal.reason == Goals::TRAINING_REASON && goal.trainerEntry)
+                {
+                    order.trainer = goal.trainerEntry;
+                    order.trainerPlace = PositionOf(goal.place);
+                }
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;

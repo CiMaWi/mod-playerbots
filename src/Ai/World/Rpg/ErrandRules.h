@@ -1589,6 +1589,29 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
     }
     return "";
 }
+
+// NQ25: the trainer the planner ordered is the trip's first stop, wherever it stands: no walk limit, no route limit, no
+// worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip that already has the trainer's entry is
+// moved to the front; else `ordered` is put there. No entry (an unordered trip), or none to add (`ordered` null: its
+// spawn refused, NQ20) leaves the stops as they are. True when the trainer is the first stop afterwards. Stop needs
+// `trainerEntry`
+template <typename Stop>
+bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered)
+{
+    if (!entry)
+        return false;
+    auto const named =
+        std::find_if(stops.begin(), stops.end(), [entry](Stop const& stop) { return stop.trainerEntry == entry; });
+    if (named != stops.end())
+    {
+        std::rotate(stops.begin(), named, named + 1);
+        return true;
+    }
+    if (!ordered)
+        return false;
+    stops.insert(stops.begin(), *ordered);
+    return true;
+}
 }  // namespace WorldTravel
 
 #endif
