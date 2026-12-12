@@ -3584,6 +3584,29 @@ int main()
         other.slot.Set(GoalOf(Goals::GoalKind::BuyBag, 4498, Source::Planner));
         NoteInterludeEnd(other, Goals::GoalKind::BuyBag, Outcome::Stuck, LATE);
         Check(RetryWaits(other, Goals::GoalKind::BuyBag, 0x100u), "the wait holds across the clock's wrap");
+        // NQL4a (goal-train60-A): the plan taken during a trip ranked the trip first; at the trip's end the service
+        // moves the state version on, so that plan is no longer fresh and the idle step waits for the end's own plan.
+        // A quest order's end keeps the plan it runs on
+        {
+            auto const idleAfter = [](Goals::GoalKind kind)
+            {
+                std::uint32_t version = 4;
+                std::uint32_t const planVersion = version;  // taken during the goal, unused (it kept the goal)
+                if (EndChangesPlans(kind))  // however the trip ended: a visit may have come before its end
+                    ++version;
+                IdleInput in;
+                in.ready = true;
+                in.freshPlan = planVersion == version;
+                in.jobComing = true;  // the end asked for a plan (ASK_STATUS_END)
+                return DecideIdle(in).action;
+            };
+            Check(idleAfter(Goals::GoalKind::Errand) == IdleAction::Wait &&
+                      idleAfter(Goals::GoalKind::BuyBag) == IdleAction::Wait &&
+                      idleAfter(Goals::GoalKind::Quest) == IdleAction::Apply &&
+                      idleAfter(Goals::GoalKind::Gather) == IdleAction::Apply,
+                  "NQL4a: after an errand or a bag trip the plan from before it is not applied, the end's plan is "
+                  "waited for (mutant: the trainer twice); a quest's or gather's end applies the held plan");
+        }
         // WT63d: a bind that failed (the trip timed out, got stuck or was abandoned) stamps the hearth kind; the goal
         // it interrupted resumes without a stall; a bind set (arrived) clears the stamp
         BotGoals hearth;

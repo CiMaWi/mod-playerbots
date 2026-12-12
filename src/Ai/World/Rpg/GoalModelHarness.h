@@ -1077,6 +1077,23 @@ inline void OrderToItsEnd(std::vector<Check>& checks)
             pick.verdict == ReplanVerdict::Stay && pick.deferred && pick.reason == "order_first",
         said(rest) + ", " + said(pick));
 
+    // NQL4a (planner-interludes bag-H): a bag worth its price is no pressing need; it waits for the quest order under
+    // way and is picked up as an interlude at the order's end (Brill's first order ran 300 s after the merge)
+    Option bag = Made(GoalKind::BuyBag, 4498, 500.0f, 2.0f);
+    bag.reason = "bag_worth_price";
+    Ranked const bagFirst = Fresh({bag, route});
+    in.fresh = &bagFirst;
+    Replan const bagWaits = ReplanDecision(in);
+    in.delta.situation = false;
+    in.delta.orderEnd = true;
+    Replan const bagAtEnd = ReplanDecision(in);
+    in.delta.orderEnd = false;
+    in.delta.situation = true;
+    Add(checks, "order: a bag worth its price waits for the order under way (order_first), picked up at its end",
+        bagWaits.verdict == ReplanVerdict::Stay && bagWaits.deferred && bagWaits.reason == "order_first" &&
+            bagAtEnd.verdict == ReplanVerdict::PickUp && bagAtEnd.chosen && bagAtEnd.chosen->target == 4498,
+        said(bagWaits) + ", " + said(bagAtEnd));
+
     // NQ29: a bind is forced but no need: it waits for an order with little work left, breaks one with much left
     Option bind = Made(GoalKind::Hearth, 6740, 1.0f, 2.0f);
     bind.forced = true;

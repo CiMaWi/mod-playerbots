@@ -1705,6 +1705,16 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
                     repeats,   goal.price};
 }
 
+// NQL4a (goal-train60-A): a trip's end changes what every plan from before it priced (the gold spent, the bags, the
+// spells learned). A plan taken during the trip ranked that trip first and, unused, would start it again at its end
+// (the trainer visited twice, the second skipping `train_short`). The service moves the bot's state version on at
+// such an end (Planner::OnStatusEnd): the held plan is no longer fresh, a job still out is refused, and the plan the
+// end asked for is waited for (DecideIdle)
+inline bool EndChangesPlans(Goals::GoalKind kind)
+{
+    return kind == Goals::GoalKind::Errand || kind == Goals::GoalKind::BuyBag;
+}
+
 // An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned stamps its kind, which then
 // waits out the failed goal's wait (RetryWaits); one that arrived or finished clears the stamp. An end from outside
 // (interrupted, ordered, sick) says nothing about the interlude. A rest has no result to miss: its overrun is no
