@@ -22,8 +22,8 @@ inline constexpr auto CombatRows = spec::Rows(
     SurviveRows, InterruptRows,
     // Move: Stealth first, then the stealth set's Sprint and Cheap Shot, the openers at high energy, Sprint on the
     // approach, the openers by position
-    FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)),
-    spec::Opener("ambush").When(spec::PowerAtLeast(60)), SprintRow, PositionalOpenerRows,
+    FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)), spec::Opener("ambush"), SprintRow,
+    PositionalOpenerRows,
     // Rotation
     SapRow, TricksRow, spec::Renewal("slice and dice", Subject::Self), FlurryAoeRow, FlurryBoostRow,
     spec::Spender("riposte").When(spec::Trigger("riposte")),

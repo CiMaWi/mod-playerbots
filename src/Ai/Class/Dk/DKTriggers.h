@@ -41,12 +41,6 @@ public:
 
 BUFF_TRIGGER(UnbreakableArmorTrigger, "unbreakable armor");
 
-class BloodTapTrigger : public BuffTrigger
-{
-public:
-    BloodTapTrigger(PlayerbotAI* botAI) : BuffTrigger(botAI, "blood tap") {}
-};
-
 class PestilenceGlyphTrigger : public SpellTrigger
 {
 public:

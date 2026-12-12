@@ -25,6 +25,11 @@ protected:
     bool Attack(Unit* target, bool with_pet = true, bool immediate = false);
     // Attack's last step before the attack starts, after every refusal: false is no attack
     virtual bool NoteStart(Unit* /*target*/) { return true; }
+    // Attack swings at a target in melee reach, a melee bot at any distance
+    bool ShouldMelee(Unit* target) const;
+    // Attack's "already attacking" test (CF.80): the target is the current target and the bot's victim, the bot is in
+    // combat and its melee state matches shouldMelee; the melee filler is useless while it holds
+    bool AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const;
 };
 
 class AttackMyTargetAction : public AttackAction

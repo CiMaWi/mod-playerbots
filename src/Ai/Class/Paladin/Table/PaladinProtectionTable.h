@@ -28,7 +28,7 @@ inline constexpr auto ProtectionRows = spec::Rows(
     spec::Heal("cancel divine sacrifice", HealthTier::Low, spec::HealScope::GroupHard)
         .When(spec::Has("divine sacrifice")),
     // Rotation; Holy Shield's trigger renews it early: it keeps the rule
-    SnareRows, spec::Renewal("holy shield", Subject::Self).Instead("holy shield"),
+    SnareRows, spec::Renewal("holy shield", Subject::Self),
     spec::Spender("hammer of wrath").When(spec::Trigger("target critical health")), ProtWisdomSwapRows, ThreatRows,
     spec::Aoe("consecration", spec::Centre::Self, 3), spec::Aoe("avenger's shield", spec::Centre::Target, 3),
     spec::Aoe("judgement of wisdom", spec::Centre::Target, 3), spec::Aoe("judgement of light", spec::Centre::Target, 3),

@@ -98,7 +98,6 @@ public:
         creators["tactic interrupt silence on enemy healer"] =
             &PriestTriggerFactoryInternal::tactic_interrupt_silence_on_enemy_healer;
         creators["shadowfiend"] = &PriestTriggerFactoryInternal::shadowfiend;
-        creators["mind sear channel check"] = &PriestTriggerFactoryInternal::mind_sear_channel_check;
     }
 
 private:
@@ -132,7 +131,6 @@ private:
     {
         return new TacticInterruptTrigger(botAI, new SilenceEnemyHealerTrigger(botAI));
     }
-    static Trigger* mind_sear_channel_check(PlayerbotAI* botAI) { return new MindSearChannelCheckTrigger(botAI); }
 };
 
 class PriestAiObjectContextInternal : public NamedObjectContext<Action>

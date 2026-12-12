@@ -5,7 +5,49 @@
  */
 
 #include "CombatStrategy.h"
+
+#include "CastVetoRules.h"
+#include "EstimatedLifetimeValue.h"
+#include "GenericSpellActions.h"
+#include "Playerbots.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Strategy.h"
+
+void CombatStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+{
+    for (Multiplier* multiplier : multipliers)
+        if (multiplier->getName() == "cast veto")
+            return;
+    multipliers.push_back(new CastVetoMultiplier(botAI));
+}
+
+float CastVetoMultiplier::GetValue(Action* action)
+{
+    CastSpellAction* cast = dynamic_cast<CastSpellAction*>(action);
+    if (!cast)
+        return 1.0f;
+
+    Unit* target = action->GetTarget();
+    if (!target || !target->IsAlive() || target != AI_VALUE(Unit*, "current target") || !bot->IsHostileTo(target))
+        return 1.0f;
+
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(AI_VALUE2(uint32, "spell id", cast->getSpell()));
+    if (!spellInfo)
+        return 1.0f;
+
+    bool const channel = spellInfo->IsChanneled();
+    bool const areaAtPlace = (spellInfo->Targets & (TARGET_FLAG_DEST_LOCATION | TARGET_FLAG_SOURCE_LOCATION)) != 0;
+    uint32 const castMs = channel || areaAtPlace ? 0 : spellInfo->CalcCastTime(bot);
+    if (!castMs)
+        return 1.0f;
+
+    float othersDps = 0.0f;
+    if (EstimatedGroupDpsValue* group =
+            dynamic_cast<EstimatedGroupDpsValue*>(context->GetValue<float>("estimated group dps")))
+        othersDps = group->Get() - group->OwnDps();
+    return CastVeto::Value(CastVeto::Vetoes(castMs, channel, areaAtPlace, target->GetHealth(), othersDps));
+}
 
 void CombatStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {

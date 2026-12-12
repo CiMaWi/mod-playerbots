@@ -22,10 +22,10 @@ inline constexpr auto AfflictionRows = spec::Rows(
     SurviveRows, FelhunterRows,
     // Rotation
     TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows,
-    spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
-    spec::Renewal("unstable affliction on attacker", Subject::Target).Instead("unstable affliction on attacker"),
-    AgonyOnAttackerRow, spec::Renewal("corruption", Subject::TargetMine).Instead("corruption"),
-    spec::Renewal("unstable affliction", Subject::TargetMine).Instead("unstable affliction"), AgonyRow,
+    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
+    spec::Renewal("unstable affliction on attacker", Subject::Attacker), AgonyOnAttackerRow,
+    spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
+    spec::Renewal("unstable affliction", Subject::TargetMine), AgonyRow,
     spec::Renewal("haunt", Subject::TargetMine).Instead("haunt"),
     // Shadow Bolt on a Shadow Trance (Nightfall), Drain Soul on a dying target
     spec::Proc("shadow bolt", "shadow trance"),
