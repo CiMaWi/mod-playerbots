@@ -79,11 +79,12 @@ enum class TieWord : std::uint8_t
     // Questing-3 QT36b, QT37: the stop under way (QT.25's key, NodeRoute::Ask::underWay)
     UnderWay,
     Begun,  // questing-4 QU39 (QU.30): a quest with credits
+    Draw,   // questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (NodeRoute::DrawPick)
     COUNT
 };
 
-constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand",   "yellow",
-                                                                                      "walk", "under_way", "begun"};
+constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{
+    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw"};
 
 // The parts' times and the loop counts of one route build
 struct Meter

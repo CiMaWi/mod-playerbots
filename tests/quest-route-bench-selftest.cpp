@@ -11,7 +11,8 @@
 // NodeTargets::Build, refused as the server refuses a dataset of another graph); each step's search is a NodeSearch
 // over the given travel graph, as the planner job's.
 //   quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] [--repeats N] [--seed S]
-//                              [--per-state <file>] [--switch <arm>]... [--tie <margin>]
+//                              [--per-state <file>] [--switch <arm>]... [--tie <margin>] [--draw <margin>]...
+//                              [--bots N]
 // <graph> is a folder of graph update files (TravelGraphSql::Load). Without --fixture and --states: a generated gather,
 // node rows over the given graph's nodes and generated logs (the manifest's run). The checks: the fixture's serializer
 // lists every member of its structs and reads back what it wrote; the plan is the same with and without a meter; a
@@ -43,7 +44,13 @@
 // print gives per far place its trip, its route's worth per minute, its zone's rank among the far zones by their
 // nearest candidate's trip (a candidate's zone is that of the quest with the most of its worth,
 // QuestRecord::zoneOrSort) and how often its route is the best far route. questing-4 QU38: worths and per-minute
-// figures count quests (a yellow quest 1), not XP
+// figures count quests (a yellow quest 1), not XP. questing-4 QU48 (QU.36): --draw M (repeatable; above 0 and below 1)
+// builds each state once more for each of --bots N guids (20 unless given: the state's guid and the ones after it)
+// without a draw and with the draw at margin M (GoalRoute::Depth::drawMargin; the state's zone is its nearest graph
+// node's, NodeZones). Per state and arm it prints the different first stops among the guids and the most taken one's
+// share; per arm the states split, the routes changed, the worth they have earned at the common time (the shorter of
+// the two routes' minutes) against the same guid's route without the draw, and the mean and worst microseconds per
+// route. Not a switch: the plain route and round 4's marks stay
 
 #include <algorithm>
 #include <array>
@@ -59,6 +66,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
@@ -67,6 +75,7 @@
 
 #include "ClassQuestJoin.h"
 #include "GoalRoute.h"
+#include "NodeZones.h"
 #include "PlannerRouteCost.h"
 #include "PortalGateFiles.h"
 #include "QuestBenchFixture.h"
@@ -131,6 +140,7 @@ enum class UnderWayVerdict : std::uint8_t
     COUNT
 };
 constexpr std::size_t UNDER_WAY_VERDICTS = static_cast<std::size_t>(UnderWayVerdict::COUNT);
+constexpr std::size_t DRAW_BOTS = 20;  // questing-4 QU48: the guids per state with --draw
 constexpr std::array<char const*, UNDER_WAY_VERDICTS> UNDER_WAY_VERDICT_NAMES{
     "already", "kept", "at_hand", "no_offer", "below_margin", "route_beyond"};
 
@@ -709,6 +719,30 @@ float FirstRate(Goals::RoutePlan const& plan)
     return plan.orders.empty() ? 0.0f : plan.orders.front().worthPerMinute;
 }
 
+// questing-4 QU48: what a route has earned after the minutes, as NodeRoute::WorthAt: a walk earns nothing, a stay
+// evenly over its priced time (an order's worth is its worth per minute of the priced stay times that stay)
+float EarnedAt(Goals::RoutePlan const& plan, float minutes)
+{
+    float worth = 0.0f;
+    float at = 0.0f;
+    for (QuestOrder const& order : plan.orders)
+    {
+        at += order.walkMinutes;
+        if (!(at < minutes))
+            break;
+        float const stay = order.pricedMinutes;
+        float const whole = order.worthPerMinute * stay;
+        if (stay > 0.0f && at + stay > minutes)
+        {
+            worth += whole * (minutes - at) / stay;
+            break;
+        }
+        worth += whole;
+        at += stay;
+    }
+    return worth;
+}
+
 // questing-3 QT27a: a state's route as a --per-state line's columns after the state's own: stops, worth, minutes,
 // route and first stop worth per minute, the first stop's node, then each order as word:node:walk:priced:per-minute
 // and its needs (quest/objective/credits, h a hand-in, t a take) joined by '+', orders joined by ';'
@@ -973,6 +1007,29 @@ struct Bench
     std::size_t farNearChecked{0};
     std::size_t farNearDiffer{0};  // the near route with the far lane is not the one without
     std::size_t farPlaceNear{0};   // a far place within the bound on the bot's map
+    // questing-4 QU48 (QU.36): the draw's arms (--draw; none first), the guids per state (--bots) and each node's zone
+    std::vector<float> drawMargins{};
+    std::vector<std::string> drawNames{};
+    std::size_t drawBots{DRAW_BOTS};
+    NodeZones const* zones{nullptr};
+    struct DrawArm
+    {
+        std::size_t split{0};           // states whose guids take more than one first stop
+        double distinct{0.0};           // the different first stops, summed over the states
+        double topShare{0.0};           // the most taken first stop's share, summed over the states
+        std::size_t changed{0};         // routes not the same guid's route without the draw
+        std::size_t controlChanged{0};  // of them a control guid's (NodeRoute::InDrawControl)
+        double earned{0.0};             // the routes' worth at the common time, summed
+        double plainEarned{0.0};        // the routes without the draw at the same minutes, summed
+        double changedEarned{0.0};      // the same of the changed routes alone
+        double changedPlainEarned{0.0};
+        std::vector<float> micros{};
+    };
+    std::vector<DrawArm> drawArms{};
+    std::vector<std::string> drawLines{};
+    std::size_t drawStates{0};
+    std::size_t drawZoneless{0};  // states whose nearest node has no zone
+    std::size_t drawWorthOff{0};  // routes whose EarnedAt at their own minutes is not their worth
     // A build with each step's search a NodeSearch over the bot's route snapshot (a job's) and awareness stubbed,
     // timed from outside
     Timed Run(Snapshot const& bot, GoalRoute::PartTimer const& timer, Meter* meter,
@@ -1130,6 +1187,111 @@ struct Bench
                                                 : std::string("-\t-\t-\t-\t-\t-")) +
                            "\t" + farColumn);
         Round4(bot, plainPlan);
+        Draws(bot, plainPlan);
+    }
+
+    // Questing-4 QU48 (QU.36): the state for drawBots guids, without a draw (the first arm, which must be the state's
+    // route) and with the draw at each margin, in the zone of the state's nearest graph node
+    void Draws(Snapshot bot, Goals::RoutePlan const& plain)
+    {
+        if (drawMargins.empty() || !zones)
+            return;
+        drawArms.resize(drawMargins.size() + 1);
+        std::vector<std::uint32_t> const nearest =
+            graph.NearestNodes(bot.position.map, bot.position.x, bot.position.y, bot.position.z, 1);
+        bot.zone = nearest.empty() ? 0 : zones->ZoneOf(nearest.front());
+        ++drawStates;
+        drawZoneless += bot.zone ? 0 : 1;
+        char text[96];
+        std::snprintf(text, sizeof(text), "draw %llu level %u zone %u:", static_cast<unsigned long long>(bot.bot),
+                      static_cast<unsigned>(bot.level), bot.zone);
+        std::string line = text;
+        std::string const plainCanon = Canon(plain);
+        std::vector<Goals::RoutePlan> without(drawBots);
+        for (std::size_t a = 0; a < drawArms.size(); ++a)
+        {
+            DrawArm& arm = drawArms[a];
+            GoalRoute::Depth depth = switches.depth;
+            if (a)
+            {
+                depth.drawZones = zones;
+                depth.drawMargin = drawMargins[a - 1];
+            }
+            std::map<std::uint32_t, std::size_t> firsts;
+            for (std::size_t k = 0; k < drawBots; ++k)
+            {
+                Snapshot one = bot;
+                one.bot = bot.bot + k;
+                Timed timed = Run(one, {}, nullptr, &depth);
+                arm.micros.push_back(static_cast<float>(timed.outerNanos / 1000.0));
+                ++firsts[FirstOf(timed.plan).second];
+                Goals::RoutePlan const& base = a ? without[k] : plain;
+                bool const same = Canon(timed.plan) == (a ? Canon(base) : plainCanon);
+                float const common = std::min(base.minutes, timed.plan.minutes);
+                float const earned = EarnedAt(timed.plan, common);
+                float const baseEarned = EarnedAt(base, common);
+                arm.changed += same ? 0 : 1;
+                arm.controlChanged += !same && NodeRoute::InDrawControl(one.bot) ? 1 : 0;
+                arm.earned += earned;
+                arm.plainEarned += baseEarned;
+                arm.changedEarned += same ? 0.0f : earned;
+                arm.changedPlainEarned += same ? 0.0f : baseEarned;
+                drawWorthOff += std::fabs(EarnedAt(timed.plan, timed.plan.minutes) - timed.plan.worth) >
+                                        1e-3f * std::max(1.0f, timed.plan.worth)
+                                    ? 1
+                                    : 0;
+                if (!a)
+                    without[k] = std::move(timed.plan);
+            }
+            std::size_t most = 0;
+            for (auto const& [node, count] : firsts)
+                most = std::max(most, count);
+            double const share = static_cast<double>(most) / static_cast<double>(drawBots);
+            arm.split += firsts.size() > 1 ? 1 : 0;
+            arm.distinct += static_cast<double>(firsts.size());
+            arm.topShare += share;
+            std::snprintf(text, sizeof(text), " %s %zu %.0f%%", a ? drawNames[a - 1].c_str() : "none", firsts.size(),
+                          100.0 * share);
+            line += text;
+        }
+        drawLines.push_back(line);
+    }
+
+    void PrintDraws() const
+    {
+        if (drawArms.empty())
+            return;
+        std::printf(
+            "\ndraw (per state and arm: the different first stops among %zu guids, the most taken one's share)\n",
+            drawBots);
+        for (std::string const& line : drawLines)
+            std::printf("%s\n", line.c_str());
+        std::printf(
+            "draw: %zu states (%zu without a zone), %zu guids each; routes whose earned worth at their own minutes is "
+            "not their worth %zu\n",
+            drawStates, drawZoneless, drawBots, drawWorthOff);
+        for (std::size_t a = 0; a < drawArms.size(); ++a)
+        {
+            DrawArm const& arm = drawArms[a];
+            double const states = static_cast<double>(std::max<std::size_t>(drawStates, 1));
+            double micros = 0.0;
+            float worst = 0.0f;
+            for (float const one : arm.micros)
+            {
+                micros += one;
+                worst = std::max(worst, one);
+            }
+            micros /= static_cast<double>(std::max<std::size_t>(arm.micros.size(), 1));
+            std::printf(
+                "draw %s: states split %zu of %zu, different first stops %.2f mean, the most taken one's share %.0f%% "
+                "mean; routes changed %zu of %zu (control guids %zu); earned at the common time %.1f%% of the route "
+                "without the draw (the changed routes %.1f%%); %.0f us per route mean, %.0f worst\n",
+                a ? drawNames[a - 1].c_str() : "none", arm.split, drawStates, arm.distinct / states,
+                100.0 * arm.topShare / states, arm.changed, arm.micros.size(), arm.controlChanged,
+                arm.plainEarned > 0.0 ? 100.0 * arm.earned / arm.plainEarned : 100.0,
+                arm.changedPlainEarned > 0.0 ? 100.0 * arm.changedEarned / arm.changedPlainEarned : 100.0, micros,
+                static_cast<double>(worst));
+        }
     }
 
     // questing-3 QT2b: a state's far places counted and as the --per-state column far
@@ -1386,6 +1548,16 @@ struct Bench
             Check(farPlaceNear == 0,
                   "far: no far place lies within the bound on the bot's map (" + std::to_string(farPlaceNear) + " do)");
         }
+        if (!drawArms.empty())
+        {
+            Check(drawArms[0].changed == 0,
+                  "draw: the guid and the zone alone change no route (" + std::to_string(drawArms[0].changed) + " do)");
+            std::size_t controlChanged = 0;
+            for (DrawArm const& arm : drawArms)
+                controlChanged += arm.controlChanged;
+            Check(controlChanged == 0, "draw: a control guid's route is the one without the draw (" +
+                                           std::to_string(controlChanged) + " differ)");
+        }
         Check(routesWithStops > 0, "some route has a stop");
         Check(routesWithFieldStops > 0, "some route has a field stop");
         if (round4Level4 && switches.names.empty())
@@ -1417,7 +1589,7 @@ int main(int argc, char** argv)
     {
         std::printf(
             "usage: quest-route-bench-selftest <repo> <dbc> <graph> [--fixture <file> --states <file>] "
-            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>]\n");
+            "[--repeats N] [--seed S] [--per-state <file>] [--far N] [--gates <dir>] [--draw M]... [--bots N]\n");
         return 2;
     }
     std::filesystem::path const root = argv[1];
@@ -1430,6 +1602,9 @@ int main(int argc, char** argv)
     int repeats = 0;
     std::uint32_t seed = DEFAULT_SEED;
     Switches switches;
+    std::vector<float> drawMargins;
+    std::vector<std::string> drawNames;
+    std::size_t drawBots = DRAW_BOTS;
     for (int i = 4; i + 1 < argc; i += 2)
     {
         std::string const option = argv[i];
@@ -1465,6 +1640,19 @@ int main(int argc, char** argv)
             std::printf("quest-route-bench-selftest: --far wants 1 to 9 far places\n");
             return 2;
         }
+        else if (option == "--draw")
+        {
+            float const margin = std::strtof(argv[i + 1], nullptr);
+            if (!(margin > 0.0f && margin < 1.0f))
+            {
+                std::printf("quest-route-bench-selftest: --draw wants a margin above 0 and below 1\n");
+                return 2;
+            }
+            drawMargins.push_back(margin);
+            drawNames.emplace_back(argv[i + 1]);
+        }
+        else if (option == "--bots")
+            drawBots = static_cast<std::size_t>(std::max(1, std::atoi(argv[i + 1])));
     }
     if (fixturePath.empty() != statesPath.empty())
     {
@@ -1581,12 +1769,25 @@ int main(int argc, char** argv)
 
     Bench bench{graph, world, repeats ? repeats : (real ? FIXTURE_REPEATS : GENERATED_REPEATS)};
     bench.switches = switches;
+    std::optional<NodeZones> zones;
+    if (!drawMargins.empty())
+    {
+        zones = NodeZones::Build(graph, world.nodes, world.index);
+        NodeZoneStats const& zoneStats = zones->Stats();
+        std::printf("draw: node zones of %u nodes: %u from their quest places, %u from the nearest, %u without\n",
+                    zoneStats.nodes, zoneStats.fromPlaces, zoneStats.fromNearest, zoneStats.without);
+        bench.drawMargins = drawMargins;
+        bench.drawNames = drawNames;
+        bench.drawBots = drawBots;
+        bench.zones = &*zones;
+    }
     for (State const& state : states)
         bench.Measure(state);
     bench.Print();
     bench.PrintRound4();
     bench.PrintUnderWay();
     bench.PrintFar();
+    bench.PrintDraws();
     bench.Checks();
     if (!perStatePath.empty())
     {

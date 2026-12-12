@@ -79,6 +79,10 @@ struct Depth
     // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
     NodeZones const* zones{nullptr};
     std::span<std::uint32_t const> seenZones{};
+    // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
+    // zone; no zones: no draw, today's route
+    NodeZones const* drawZones{nullptr};
+    float drawMargin{NodeRoute::DRAW_MARGIN};
 };
 
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
@@ -252,6 +256,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
                    .seenZones = depth.seenZones,
                    .zone = bot.zone};
         ask.farPick = &farPick;
+    }
+    // Questing-4 QU48 (QU.36): the bot's draw by its guid in the zone it is in
+    NodeRoute::Draw draw;
+    if (depth.drawZones && bot.zone)
+    {
+        draw = {.guid = bot.bot, .zone = bot.zone, .zones = depth.drawZones, .margin = depth.drawMargin};
+        ask.draw = &draw;
     }
 
     Take::Facts const facts{.race = bot.race,

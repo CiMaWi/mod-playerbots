@@ -3911,6 +3911,251 @@ void GeneratedRoutes(std::uint32_t seed)
           "tie decided and far routes");
 }
 
+// --- Questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone
+
+constexpr std::uint32_t DRAW_MARK = 851;  // an object that gives its node a zone
+constexpr std::size_t DRAW_GUIDS = 20;
+constexpr std::uint64_t DRAW_FIRST_GUID = 1;
+constexpr std::array<float, 3> DRAW_MARGINS{0.2f, NodeRoute::DRAW_MARGIN, 0.5f};
+
+std::uint32_t FirstNode(NodeRoute::Plan const& plan) { return plan.stops.empty() ? 0 : plan.stops.front().order.node; }
+
+// The harness's own question: the order is work at hand (a credit that is no take within AT_PLACE_YARDS at run
+// speed), the ask's stop under way, a quest with credits or a hand-in
+bool Settled(QuestOrder const& order, std::vector<Need> const& needs, NodeRoute::Ask const& ask)
+{
+    if (ask.underWay.node && order.node == ask.underWay.node && order.word == ask.underWay.word)
+        return true;
+    float const speed = ask.runSpeed > 0.0f ? ask.runSpeed : QuestPlan::DEFAULT_RUN_SPEED;
+    bool const inReach = order.walkMinutes * SECONDS_PER_MINUTE <= NodeRoute::AT_PLACE_YARDS / speed + 0.01f;
+    for (QuestOrderNeed const& expected : order.expected)
+    {
+        if (expected.objective == ORDER_HAND_IN || (inReach && expected.objective != ORDER_TAKE))
+            return true;
+        for (Need const& need : needs)
+            if (need.quest == expected.quest && need.workPerCredit > 0.0f && need.workLeft < QuestFields::WHOLE_WORK)
+                return true;
+    }
+    return false;
+}
+
+// Two equal new starts, the wolves (quest 101) at node 2 300 yd west of the bot at node 1 and the boars (quest 102)
+// at node 3 300 yd east, all in zone 10: without a draw the lower node is the first stop; of two guids that draw the
+// quests the other way round each takes its own, the one that moves says draw. At margin 0, for a bot of the control
+// group, for a bot in another zone and with node 3 in another zone the first stop stays
+void DrawSplits()
+{
+    std::uint64_t wolves = 0;
+    std::uint64_t boars = 0;
+    std::uint64_t control = 0;
+    for (std::uint64_t guid = DRAW_FIRST_GUID; guid < 1000 && !(wolves && boars && control); ++guid)
+        if (NodeRoute::InDrawControl(guid))
+            control = control ? control : guid;
+        else if (NodeRoute::DrawOf(guid, 101) > NodeRoute::DrawOf(guid, 102))
+            wolves = wolves ? wolves : guid;
+        else
+            boars = boars ? boars : guid;
+    Check(wolves && boars && control, "draw: among the first guids some draw the wolves, some the boars, some nothing");
+    for (bool const otherZone : {false, true})
+    {
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, -300.0f, 0.0f);
+        f.p.Node(3, 300.0f, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Link(1, 3);
+        f.p.Spawns(2, WOLF, 8);
+        f.p.Spawns(3, BOAR, 8);
+        std::uint32_t const mark1 = f.p.Spawn(1, FieldKind::Object, DRAW_MARK);
+        std::uint32_t const mark3 = f.p.Spawn(3, FieldKind::Object, DRAW_MARK);
+        PlantFixed(f, "the draw's world");
+        f.index = FixedIndex({MakeQuest(101, 100, {}), MakeQuest(102, 100, {})});
+        f.needs = {KillNeed(101, WOLF, 8, 10.0f), KillNeed(102, BOAR, 8, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        QuestIndex zoneIndex;
+        QuestPlace place;
+        place.isObject = true;
+        place.spawn = mark1;
+        place.zoneId = 10;
+        zoneIndex.places.push_back(place);
+        place.spawn = mark3;
+        place.zoneId = otherZone ? 20 : 10;
+        zoneIndex.places.push_back(place);
+        NodeZones const zones = NodeZones::Build(f.world.graph, *f.world.targets, zoneIndex);
+        NodeRoute::Plan const plain = RouteOf(f);
+        std::string const plainText = RouteText(plain);
+        auto const drawn = [&f, &zones](std::uint64_t guid, float margin, std::uint32_t zone)
+        {
+            NodeRoute::Draw const draw{guid, zone, &zones, margin};
+            NodeRoute::Ask ask = f.ask;
+            ask.draw = &draw;
+            return RouteOf(f.world, f.index, f.needs, ask);
+        };
+        auto const stays = [&plainText](NodeRoute::Plan const& plan)
+        { return RouteText(plan) == plainText && plan.tie == NodeRoute::TieWord::None; };
+        std::string const what = otherZone ? " (node 3 in zone 20)" : "";
+        Check(FirstNode(plain) == 2 && plain.tie == NodeRoute::TieWord::None,
+              "draw: without a draw the lower node is the first stop" + what + ": " + TieText(plain));
+        NodeRoute::Plan const toBoars = drawn(boars, NodeRoute::DRAW_MARGIN, 10);
+        if (otherZone)
+            Check(stays(toBoars), "draw: a stop in another zone is never drawn: " + TieText(toBoars));
+        else
+            Check(FirstNode(toBoars) == 3 && toBoars.tie == NodeRoute::TieWord::Draw,
+                  "draw: the guid that draws the boars higher goes to node 3, by the draw: " + TieText(toBoars));
+        Check(stays(drawn(wolves, NodeRoute::DRAW_MARGIN, 10)),
+              "draw: the guid that draws the wolves higher keeps node 2, the route without the draw" + what);
+        Check(stays(drawn(boars, 0.0f, 10)), "draw: at margin 0 the route is the one without the draw" + what);
+        Check(stays(drawn(control, NodeRoute::DRAW_MARGIN, 10)),
+              "draw: a bot of the control group keeps the route without the draw" + what);
+        Check(stays(drawn(boars, NodeRoute::DRAW_MARGIN, 20)),
+              "draw: a first stop outside the bot's zone is never replaced" + what);
+    }
+}
+
+// The generated routes' worlds by their zones: map B zone 3, map A zone 1 west of x 0 and zone 2 east of it, by the
+// spawns the nodes hold (NodeZones); the bot's by its point
+std::uint32_t ZoneRule(std::uint32_t map, float x) { return map == MAP_B ? 3 : x < 0.0f ? 1 : 2; }
+
+NodeZones ZonesOf(Planting const& p, World const& world)
+{
+    QuestIndex zoneIndex;
+    for (FieldSpawn const& spawn : p.spawns)
+    {
+        QuestPlace place;
+        place.spawn = spawn.guid;
+        place.isObject = spawn.kind == FieldKind::Object;
+        place.zoneId = ZoneRule(spawn.mapId, spawn.x);
+        zoneIndex.places.push_back(place);
+    }
+    return NodeZones::Build(world.graph, *world.targets, zoneIndex);
+}
+
+// A search for a counterexample to the draw's rules over the generated routes' worlds (the same seed) at the route's
+// tie margin, 20 guids at margins 0.2, 0.35 and 0.5, a third of them with a stop under way and a third with a log
+// whose quests have no credits (the generated logs' are mostly begun, which the draw never moves): the draw never
+// replaces a first stop at hand, under way, begun or a hand-in, nor one outside the bot's zone; the stop it draws
+// starts something new in the bot's zone and is valued within the margin of the best; a route whose first stop it kept
+// is the route without it; margin 0 and the control group change nothing
+void GeneratedDraws(std::uint32_t seed)
+{
+    Gen gen{std::mt19937(seed ^ ROUTE_SALT)};
+    Invariant settled{"draw: no first stop at hand, under way, begun or a hand-in is replaced"};
+    Invariant zoned{"draw: no first stop outside the bot's zone is replaced and no stop outside it is drawn"};
+    Invariant starts{"draw: the drawn stop starts something new and is valued within the draw's margin of the best"};
+    Invariant kept{"draw: a route whose first stop the draw kept is the route without it; one it replaced says draw"};
+    Invariant zero{"draw: at margin 0 and for a bot of the control group the route is the one without the draw"};
+    std::size_t worlds = 0;
+    std::size_t builds = 0;
+    std::array<std::size_t, DRAW_MARGINS.size()> replaced{};
+    std::size_t settledFirsts = 0;
+    std::size_t outsideFirsts = 0;
+    for (std::size_t w = 0; w < ROUTE_WORLDS; ++w)
+    {
+        Routed const r = GenerateRoute(gen);
+        World world;
+        if (!Plant(r.p, world).empty())
+            continue;
+        ++worlds;
+        NodeZones const zones = ZonesOf(r.p, world);
+        auto const zoneOf = [&world, &zones](std::uint32_t node) { return zones.ZoneOf(world.graph.IndexOfId(node)); };
+        NodeRoute::Ask ask = AskOf(r);
+        ask.tieMargin = NodeRoute::TIE_MARGIN;
+        std::uint32_t const botZone = ZoneRule(ask.mapId, ask.x);
+        // The first step's values, of the log as generated and of the log without credits
+        std::array<std::vector<std::pair<float, std::uint32_t>>, 3> byValue;
+        std::vector<UnderWay> byStop;
+        WholeRoutes(world, r.index, r.needs, ask, &byValue[0], &byStop);
+        byValue[1] = byValue[0];
+        std::array<float, 3> best{};
+        auto const valueOf = [&byValue](std::uint32_t node, std::size_t v)
+        {
+            for (auto const& [value, at] : byValue[v])
+                if (at == node)
+                    return value;
+            return 0.0f;
+        };
+        std::array<NodeRoute::Ask, 3> asks{ask, ask, ask};
+        if (byStop.size() > 1)
+            asks[1].underWay = byStop[1 + w % std::min<std::size_t>(byStop.size() - 1, Route::FIRST_STOPS + 1)];
+        std::array<std::vector<Need>, 3> needsOf{r.needs, r.needs, r.needs};
+        for (Need& need : needsOf[2])
+            need.workLeft = need.workPerCredit > 0.0f ? 1.0f : need.workLeft;
+        WholeRoutes(world, r.index, needsOf[2], ask, &byValue[2]);
+        for (std::size_t v = 0; v < best.size(); ++v)
+            for (auto const& [value, node] : byValue[v])
+                best[v] = std::max(best[v], value);
+        std::array<NodeRoute::Plan, 3> plain;
+        for (std::size_t v = 0; v < plain.size(); ++v)
+        {
+            plain[v] = RouteOf(world, r.index, needsOf[v], asks[v]);
+            if (!plain[v].stops.empty())
+            {
+                settledFirsts += Settled(plain[v].stops.front().order, needsOf[v], asks[v]) ? 1 : 0;
+                outsideFirsts += zoneOf(FirstNode(plain[v])) != botZone ? 1 : 0;
+            }
+        }
+        for (std::size_t g = 0; g < DRAW_GUIDS; ++g)
+        {
+            std::uint64_t const guid = DRAW_FIRST_GUID + g;
+            std::size_t const v = g % plain.size();
+            std::vector<Need> const& needs = needsOf[v];
+            NodeRoute::Plan const& without = plain[v];
+            std::string const withoutText = RouteText(without);
+            bool const firstSettled = !without.stops.empty() && Settled(without.stops.front().order, needs, asks[v]);
+            bool const firstOutside = zoneOf(FirstNode(without)) != botZone;
+            for (std::size_t m = 0; m <= DRAW_MARGINS.size(); ++m)
+            {
+                if (!m && g >= plain.size())
+                    continue;  // margin 0 for a guid of each ask
+                float const margin = m ? DRAW_MARGINS[m - 1] : 0.0f;
+                NodeRoute::Draw const draw{guid, botZone, &zones, margin};
+                NodeRoute::Ask drawAsk = asks[v];
+                drawAsk.draw = &draw;
+                NodeRoute::Plan const plan = RouteOf(world, r.index, needs, drawAsk);
+                ++builds;
+                bool const same = RouteText(plan) == withoutText && plan.tie == without.tie;
+                if (!m || NodeRoute::InDrawControl(guid))
+                {
+                    zero.Note(same, w, TieText(plan));
+                    continue;
+                }
+                bool const moved = plan.tie == NodeRoute::TieWord::Draw;
+                kept.Note(moved ? FirstNode(plan) && FirstNode(without) && FirstNode(plan) != FirstNode(without) : same,
+                          w, TieText(plan) + " | without: " + TieText(without));
+                if (!moved || plan.stops.empty())
+                    continue;
+                ++replaced[m - 1];
+                QuestOrder const& drawn = plan.stops.front().order;
+                settled.Note(!firstSettled, w, TieText(plan) + " | without: " + TieText(without));
+                zoned.Note(!firstOutside && zoneOf(drawn.node) == botZone, w,
+                           TieText(plan) + " | without: " + TieText(without));
+                starts.Note(
+                    !Settled(drawn, needs, drawAsk) && AtLeast(valueOf(drawn.node, v), (1.0f - margin) * best[v]), w,
+                    TieText(plan));
+            }
+        }
+    }
+    std::uint32_t counterexamples = 0;
+    for (Invariant const* inv : {&settled, &zoned, &starts, &kept, &zero})
+        counterexamples += inv->broken;
+    std::printf(
+        "draw: seed=%u worlds=%zu guids=%zu builds=%zu first stops replaced at margin 0.2 %zu, 0.35 %zu, 0.5 %zu; "
+        "undrawn first stops settled %zu, outside the zone %zu; counterexamples=%u\n",
+        seed, worlds, DRAW_GUIDS, builds, replaced[0], replaced[1], replaced[2], settledFirsts, outsideFirsts,
+        counterexamples);
+    for (Invariant const* inv : {&settled, &zoned, &starts, &kept, &zero})
+    {
+        std::string what = inv->name;
+        if (inv->broken)
+            what += " (" + std::to_string(inv->broken) + " of " + std::to_string(inv->checked) + ", first in world " +
+                    std::to_string(inv->firstWorld) + ": " + inv->firstWhat + ")";
+        Check(inv->checked > 0 && !inv->broken, what);
+    }
+    Check(replaced[0] > 0 && replaced[1] > 0 && replaced[2] > 0 && settledFirsts > 0 && outsideFirsts > 0,
+          "draw: the search replaces first stops at each margin and meets undrawn first stops that are settled and "
+          "outside the zone");
+}
+
 // --- Part 3: the goals' route on nodes (QS24c), GoalRoute.h's node build as Goals::PlanGoals calls it
 
 constexpr std::uint32_t GOAL_SALT = 0x18A0C0DEu;  // the goal worlds' seed: the given seed with these bits flipped
@@ -5110,6 +5355,8 @@ int main(int argc, char** argv)
     LastKillsFirst();
     TestOrderNode();
     GeneratedRoutes(seed);
+    DrawSplits();
+    GeneratedDraws(seed);
     GoalRouteTakes();
     GoalNoWay();
     GoalUnderWay();
