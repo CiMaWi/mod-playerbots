@@ -46,7 +46,7 @@
 
 using namespace NewRpgInternal;
 
-namespace
+namespace NewRpgInternal
 {
 // Lots of one vendor row through the core's purchase (Player::BuyItemFromVendorSlot: count is lots, the price the
 // game's with the reputation discount; it rechecks every cost and the bag room), judged by the item count because its
@@ -69,7 +69,10 @@ uint32 BuyLots(Player* bot, Creature* vendor, uint32 slot, uint32 item, uint32 l
     }
     return bought;
 }
+}  // namespace NewRpgInternal
 
+namespace
+{
 // The riding need's mount at the vendor that sells it (upkeep §3.8, WU14): the trip's needs (new if shopping spent
 // gold), the rank bought by worth whose mount this vendor sells, bought through the core's purchase at its gold-only
 // row within the need's funded share and learned as the item's own use learns it (the learning spell in its second

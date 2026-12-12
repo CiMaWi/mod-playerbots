@@ -16,6 +16,7 @@
 #include "FishingTriggers.h"
 #include "FocusStrategy.h"
 #include "GenericTriggers.h"
+#include "GroupProvisions.h"
 #include "GuildTriggers.h"
 #include "HealthTriggers.h"
 #include "ItemFightTriggers.h"
@@ -65,6 +66,8 @@ public:
 
         creators["critical health"] = &TriggerContext::CriticalHealth;
         creators["low health"] = &TriggerContext::LowHealth;
+        creators["rest to full"] = &TriggerContext::RestToFull;
+        creators["provision vendor"] = &TriggerContext::ProvisionVendor;
         creators["medium health"] = &TriggerContext::MediumHealth;
         creators["almost full health"] = &TriggerContext::AlmostFullHealth;
 
@@ -286,7 +289,6 @@ public:
         creators["do fish status"] = &TriggerContext::do_fish_status;
         creators["do join status"] = &TriggerContext::do_join_status;
         creators["errands status"] = &TriggerContext::errands_status;
-        creators["inn bind"] = &TriggerContext::inn_bind;
         creators["trip held"] = &TriggerContext::trip_held;
         creators["follow aboard"] = &TriggerContext::follow_aboard;
         creators["inventory pressure"] = &TriggerContext::inventory_pressure;
@@ -364,6 +366,8 @@ private:
     static Trigger* LoseAggro(PlayerbotAI* botAI) { return new LoseAggroTrigger(botAI); }
     static Trigger* HasAggro(PlayerbotAI* botAI) { return new HasAggroTrigger(botAI); }
     static Trigger* LowHealth(PlayerbotAI* botAI) { return new LowHealthTrigger(botAI); }
+    static Trigger* RestToFull(PlayerbotAI* botAI) { return new RestToFullTrigger(botAI); }
+    static Trigger* ProvisionVendor(PlayerbotAI* botAI) { return new ProvisionVendorTrigger(botAI); }
     static Trigger* MediumHealth(PlayerbotAI* botAI) { return new MediumHealthTrigger(botAI); }
     static Trigger* AlmostFullHealth(PlayerbotAI* botAI) { return new AlmostFullHealthTrigger(botAI); }
     static Trigger* CriticalHealth(PlayerbotAI* botAI) { return new CriticalHealthTrigger(botAI); }
@@ -537,7 +541,6 @@ private:
     static Trigger* follow_aboard(PlayerbotAI* botAI) { return new FollowAboardTrigger(botAI); }
     static Trigger* inventory_pressure(PlayerbotAI* botAI) { return new InventoryPressureTrigger(botAI); }
     static Trigger* visit_active(PlayerbotAI* botAI) { return new VisitActiveTrigger(botAI); }
-    static Trigger* inn_bind(PlayerbotAI* botAI) { return new InnBindTrigger(botAI); }
     static Trigger* can_self_resurrect(PlayerbotAI* botAI) { return new SelfResurrectTrigger(botAI); }
     static Trigger* can_fish(PlayerbotAI* botAI) { return new CanFishTrigger(botAI); }
     static Trigger* can_use_fishing_bobber(PlayerbotAI* botAI) { return new CanUseFishingBobberTrigger(botAI); }

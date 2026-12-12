@@ -408,8 +408,8 @@ void FoodCases()
           "food and drink: a mage conjures its own (upkeep's default 0): bought ones are surplus");
     Check(KeepOf(priest, FLATBREAD).verdict == DemandVerdict::Use &&
               LineOf(priest, DemandSlot::Food).wantedStock == 12 &&
-              KeepOf(priest, TEA).verdict == DemandVerdict::Keep && KeepOf(priest, TEA).keepUnits == 12,
-          "food and drink: a priest wants 12 of each (5 food: use; 20 tea: 12 kept)");
+              KeepOf(priest, TEA).verdict == DemandVerdict::Keep && KeepOf(priest, TEA).keepUnits == 20,
+          "food and drink: a priest wants 12 of each (5 food: use; 20 tea: all kept, up to 40)");
 
     DemandInput measured = Bot(5, 80, Role::Healer, holding);
     measured.upkeepUsePerHour[static_cast<std::size_t>(Planner::UpkeepStock::Food)] = 8.0f;
@@ -421,6 +421,16 @@ void FoodCases()
     DemandAnswer const spendthrift = Demand(Bot(5, 80, Role::Healer, holding, -1.0f));
     Check(LineOf(frugal, DemandSlot::Food).wantedStock == 18 && LineOf(spendthrift, DemandSlot::Food).wantedStock == 6,
           "thrift scales the stock (frugal 18, spendthrift 6)");
+
+    // NQ27: food and water are kept up to two stacks whatever the thrift, so what a group bought stays; the wanted
+    // stock (the buy) is unchanged; a mage and a warrior's water as before
+    DemandAnswer const warrior = Demand(Bot(1, 80, Role::Melee, holding));
+    Check(LineOf(spendthrift, DemandSlot::Drink).wantedStock < 20 && KeepOf(spendthrift, TEA).keepUnits == 20 &&
+              KeepOf(spendthrift, TEA).verdict == DemandVerdict::Keep,
+          "a priest keeps all 20 tea above its wanted stock (NQ27)");
+    Check(KeepOf(mage, FLATBREAD).verdict == DemandVerdict::Surplus && KeepOf(mage, TEA).verdict == DemandVerdict::Surplus,
+          "a mage still keeps no bought food or drink (it conjures)");
+    Check(KeepOf(warrior, TEA).verdict == DemandVerdict::Surplus, "a warrior keeps no water");
 }
 
 void UpkeepCases()
@@ -1437,16 +1447,16 @@ void StockWantCases()
               KeepOf(twoFoods, 4542).verdict == DemandVerdict::Use,
           "stock want (food-pick-A): below the target both foods are kept, the buy is demand's first (4544)");
 
-    // Upkeep WU37b (one keeper): the scenario two-foods-A's bags, a priest at the target of 12 with the stronger food
-    // alone; demand keeps the apples and leaves the bread surplus, the stock rule no longer keeps it
+    // Upkeep WU37b (one keeper): the scenario two-foods-A's bags, a priest with the stronger food up to
+    // the keep of 40 (NQ27); demand keeps the apples and leaves the bread surplus, the stock rule no longer keeps it
     Holding atTarget;
-    atTarget.Add(4539, 12);
+    atTarget.Add(4539, 40);
     atTarget.Add(4540, 2);
     DemandAnswer const priest = Demand(Bot(5, ROGUE_LEVEL, Role::Healer, atTarget));
-    Show("priest 25, 12 Goldenbark Apple and 2 Tough Hunk of Bread", priest);
+    Show("priest 25, 40 Goldenbark Apple and 2 Tough Hunk of Bread", priest);
     Check(LineOf(priest, DemandSlot::Food).wantedStock == 12 && KeepOf(priest, 4539).verdict == DemandVerdict::Keep &&
-              KeepOf(priest, 4539).keepUnits == 12 && KeepOf(priest, 4540).verdict == DemandVerdict::Surplus,
-          "two-foods-A: at the target the stronger food is kept, the weaker one is surplus (sold by demand alone)");
+              KeepOf(priest, 4539).keepUnits == 40 && KeepOf(priest, 4540).verdict == DemandVerdict::Surplus,
+          "two-foods-A: at the keep the stronger food is kept, the weaker one is surplus (sold by demand alone)");
 
     // Upkeep WU37c: the scenario drink-grade-H's bags, a level-32 priest with 2 Sweet Nectar and 4 Refreshing Spring
     // Water; a drink ranks by the mana its periodic dummy restores, so the nectar is the best and kept, and of the two

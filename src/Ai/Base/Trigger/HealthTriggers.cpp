@@ -5,7 +5,21 @@
  */
 
 #include "HealthTriggers.h"
+
 #include "Playerbots.h"
+#include "UpkeepRules.h"
+
+bool RestToFullTrigger::IsActive()
+{
+    Player* bot = botAI->GetBot();
+    uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
+    float const mana = maxMana ? Upkeep::REST_FULL_PERCENT * static_cast<float>(bot->GetPower(POWER_MANA)) /
+                                     static_cast<float>(maxMana)
+                               : -1.0f;
+    _resting = Upkeep::RestGoesOn(_resting, bot->GetHealthPct(), mana, !bot->IsAlive(), sPlayerbotAIConfig.LowHealth,
+                                  sPlayerbotAIConfig.MediumMana);
+    return _resting;
+}
 
 bool HealthInRangeTrigger::IsActive()
 {

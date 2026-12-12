@@ -265,15 +265,6 @@ private:
     void EndTrip(HeldTrip& data, StatusEnd::Outcome outcome, char const* why, char const* source, bool noted = false);
 };
 
-// Starts an inn errand: a trip (RPG_TRAVEL) to the nearest level-fitting inn on the bot's map, where the bot binds its
-// hearthstone through the "home" action. Started by the "inn bind" trigger (the bind is far)
-class NewRpgStartInnAction : public NewRpgBaseAction
-{
-public:
-    NewRpgStartInnAction(PlayerbotAI* botAI) : NewRpgBaseAction(botAI, "new rpg start inn") {}
-    bool Execute(Event event) override;
-};
-
 // A trip at a transport leg past its approach (waiting at the dock, boarding, aboard, walking off) keeps the bot on
 // foot: the boarding and exit moves dismount it, and the mount check would mount it again before the next one (WT54)
 bool TravelKeepsOnFoot(PlayerbotAI* botAI);

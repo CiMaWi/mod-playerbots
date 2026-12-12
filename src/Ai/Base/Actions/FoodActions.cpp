@@ -7,9 +7,13 @@
 #include "FoodActions.h"
 #include "Event.h"
 #include "EventLog.h"
+#include "GroupProvisions.h"
 #include "NewRpgAction.h"
 #include "Playerbots.h"
+#include "SpellAuraEffects.h"
 #include "Upkeep.h"
+#include "UpkeepRules.h"
+#include "WorldLog.h"
 #include <algorithm>
 
 namespace
@@ -91,6 +95,43 @@ bool IsDisallowedFoodState(PlayerbotAI* botAI, Player* bot)
 
     return bot->getClass() == CLASS_PRIEST && bot->GetShapeshiftForm() == FORM_SPIRITOFREDEMPTION;
 }
+// A meal is an aura the bot keeps while it sits (food: health, drink: mana; a feast has both)
+bool SeatedAura(Player* bot, AuraType type)
+{
+    for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+        if (effect->GetSpellInfo()->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED)
+            return true;
+    return false;
+}
+
+bool Eating(Player* bot) { return SeatedAura(bot, SPELL_AURA_MOD_REGEN) || SeatedAura(bot, SPELL_AURA_OBS_MOD_HEALTH); }
+
+bool Drinking(Player* bot)
+{
+    return SeatedAura(bot, SPELL_AURA_MOD_POWER_REGEN) || SeatedAura(bot, SPELL_AURA_OBS_MOD_POWER);
+}
+
+// The rest's step: a piece started or a sitting second. A started piece would hold the AI for its own guess
+// (UseItemAction); the rest looks again at once, so the other half starts beside it and the meal, not the guess, ends
+// the sitting
+constexpr uint32 REST_STEP_MS = 1 * IN_MILLISECONDS;
+
+// Without a refused attempt for this long, the next one is another rest
+constexpr uint32 NO_MEAL_REST_GAP_MS = 30 * IN_MILLISECONDS;
+
+// A grouped bot that should eat or drink and has nothing to (NQ27, NQ.8): one row a rest. A sitting bot may be
+// finishing its last piece
+void NoteNoMeal(Player* bot, uint32& lastMs, char const* reason, float percent)
+{
+    if (!Provisions::Grouped(bot) || bot->IsSitState())
+        return;
+
+    uint32 const now = getMSTime();
+    bool const newRest = !lastMs || getMSTimeDiff(lastMs, now) > NO_MEAL_REST_GAP_MS;
+    lastMs = now;
+    if (newRest)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "rest", reason, percent);
+}
 } // end anonymous namespace
 
 bool DrinkAction::Execute(Event event)
@@ -126,7 +167,33 @@ bool DrinkAction::isPossible()
         return false;
     }
 
-    return Upkeep::FoodCheat(botAI) || UseItemAction::isPossible();
+    if (Upkeep::FoodCheat(botAI) || UseItemAction::isPossible())
+        return true;
+
+    if (bot->GetMaxPower(POWER_MANA) && bot->GetPowerPct(POWER_MANA) < sPlayerbotAIConfig.MediumMana)
+        NoteNoMeal(bot, _noMealMs, "no_water", bot->GetPowerPct(POWER_MANA));
+
+    return false;
+}
+
+bool RestToFullAction::Execute(Event event)
+{
+    bool const needHealth = !bot->IsFullHealth();
+    bool const needMana = bot->GetMaxPower(POWER_MANA) && !IsFullMana(bot);
+    bool const eating = Eating(bot);
+    bool const drinking = Drinking(bot);
+    bool const started = (needMana && !drinking && botAI->DoSpecificAction("drink", event, true)) ||
+                         (needHealth && !eating && botAI->DoSpecificAction("eat", event, true));
+    if (!started && !Upkeep::MealHolds(needHealth, needMana, eating, drinking))
+        return false;
+
+    SetDuration(REST_STEP_MS);
+    return true;
+}
+
+bool RestToFullAction::isPossible()
+{
+    return !bot->IsInCombat() && !bot->IsMounted() && !IsDisallowedFoodState(botAI, bot);
 }
 
 bool EatAction::Execute(Event event)
@@ -159,5 +226,11 @@ bool EatAction::isPossible()
         return false;
     }
 
-    return Upkeep::FoodCheat(botAI) || UseItemAction::isPossible();
+    if (Upkeep::FoodCheat(botAI) || UseItemAction::isPossible())
+        return true;
+
+    if (bot->GetHealthPct() < sPlayerbotAIConfig.LowHealth)
+        NoteNoMeal(bot, _noMealMs, "no_food", bot->GetHealthPct());
+
+    return false;
 }

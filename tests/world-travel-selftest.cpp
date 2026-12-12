@@ -312,10 +312,6 @@ void CheckHearthAndInns()
     Check(WorldTravel::BindIsFar(true, 1000.5f), "a bind past 1000 yd is far");
     Check(WorldTravel::BindIsFar(false, 0.0f), "a bind on another map is far");
 
-    Check(WorldTravel::InnCheckDue(0, 5000), "the first inn check is due at once");
-    Check(!WorldTravel::InnCheckDue(1000, 1000 + WorldTravel::INN_RETRY_MS - 1), "the next waits 30 minutes");
-    Check(WorldTravel::InnCheckDue(1000, 1000 + WorldTravel::INN_RETRY_MS), "and is due after them");
-
     using WorldTravel::InnCandidate;
     float const reach = WorldTravel::INN_MAX_WALK_SECONDS * 7.0f;
     Check(WorldTravel::PickInn({}, reach) == -1, "no inns on the map, no errand");

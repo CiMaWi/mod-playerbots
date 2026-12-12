@@ -178,7 +178,7 @@ inline std::vector<Check> StrengthChecks()
     quest.targetType = TargetType::Route;
     Option grind = Made(GoalKind::Grind, 9, 200.0f);
     Option visit = Made(GoalKind::Errand, TRAINER, 0.1f);
-    visit.due = true;
+    visit.level = NeedLevel::Pressing;
     visit.strength = true;
     Ranked const ordered = Fresh({grind, quest, earning, classTrip, visit});
     std::vector<Tier> tiers;
@@ -204,7 +204,7 @@ inline std::vector<Check> StrengthChecks()
         "still due",
         !away.strength && !Marked(away) && TopIs(away, GoalKind::Errand, TRAINER, TRAINING_REASON) && at.strength &&
             at.strength->choice.remedy == Remedy::Train && at.strength->choice.reason == Reason::Holds && top &&
-            top->strength && top->due && TierOf(*top) == Tier::Due,
+            top->strength && top->level >= NeedLevel::Pressing && TierOf(*top) == Tier::Due,
         TopWord(away) + " / " + ChoiceText(at) + ": " + TopWord(at));
 
     // The earning (SG8, PLAN 3.6): the same training too costly for the purse, Choose names Earn. With the circuit
@@ -507,10 +507,10 @@ inline std::vector<Check> StrengthChecks()
         "strength (SG7): a price the purse covers and an auctioneer 4 minutes away make the buy errand, marked "
         "strength "
         "in the strength tier; 45 minutes away it is bound, away from a checkpoint or sick there is none",
-        buy.strength && buy.strength->choice.remedy == Remedy::Buy && trip && trip->strength && !trip->due &&
-            TierOf(*trip) == Tier::Strength && trip->target == 0 && bound.strength &&
-            bound.strength->choice.reason == Reason::Bound && !buyOption(bound) && !notAsked.strength &&
-            !buyOption(notAsked) && !buyOption(sick),
+        buy.strength && buy.strength->choice.remedy == Remedy::Buy && trip && trip->strength &&
+            trip->level < NeedLevel::Pressing && TierOf(*trip) == Tier::Strength && trip->target == 0 &&
+            bound.strength && bound.strength->choice.reason == Reason::Bound && !buyOption(bound) &&
+            !notAsked.strength && !buyOption(notAsked) && !buyOption(sick),
         ChoiceText(buy) + " / " + ChoiceText(bound) + " / " + TopWord(buy));
 
     // The checkpoint gap (SG6 review): a plan asked before the checkpoint is taken after it. It made no choice, so the

@@ -108,9 +108,8 @@ void TravelOrders::DropOwnTarget(Player& bot)
 // A test's constraint change: the state rows applied or undone, one Constraint row whose amount is the ms from the
 // command to the take (also on an idle bot). A hold row turning on ends the current status unless a trip comes with
 // it, so the bot stands idle; the idle gate then keeps it there. The planner's next snapshot sees the hearth bit; the
-// errand row turning off forgets the last errand check (TestConstraints::FreesErrands): an errand check stamped before
-// the hold (an inn trip, the login) would otherwise keep the released bot from its errands for the retry time (WB8b
-// run 1: up to 5 minutes)
+// errand row turning off forgets the needs' spoken levels (TestConstraints::FreesErrands), so a level spoken while the
+// hold refused the errand speaks again at the released bot's next look
 void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder const& order, bool tripFollows)
 {
     TestConstraints::Set const before = botAI->testConstraints;
@@ -122,7 +121,7 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     ++botAI->planner.stateVersion;
     botAI->planner.AskPlan(Planner::ASK_OTHER);
     if (TestConstraints::FreesErrands(before, after))
-        WorldTravel::ForgetErrandChecks(
+        WorldTravel::ForgetSpokenLevels(
             botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet());
     // A release ends the planner goals the bot holds (GoalApply::Release); the snapshot due above gives its first goal.
     // A status that runs on (a route order on a held bot) is not the goal's: the hold ended the goal's own

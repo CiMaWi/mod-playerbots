@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -149,10 +150,6 @@ void ResetPlanner(PlayerbotAI* botAI, StatusEnd::ResetList const& list);
 // The errand trigger's bag edge for a planner bot: a change of the bag capacity (a bag lost, sold, bought or put on)
 // changes what the bag offers are worth, so it is a changed situation (GoalApply::BagSlotsChanged). O(bag slots)
 void NoteBagSlots(PlayerbotAI* botAI);
-// The inn trigger's edge for a bot with planner goals (planning WT63d): a bind that turned far or near
-// (GoalApply::BindFarChanged) is a changed situation: the planner weighs the bind at an inn, a stale plan goes. So is
-// a stay near an inn that reached its dwell under a far bind (NR.5); the stays the bot left end here. O(1): a few inns
-void NoteBindFar(PlayerbotAI* botAI, bool bindFar);
 // The errand trigger's edge for a sick planner bot (NR3): recover's hand-over that turned open
 // (GoalApply::SickOpenChanged) is a changed situation, the plan that rested until then goes; its upkeep row sick_area
 // names the safe area the bot stands in (Upkeep::SafeAreaWord). O(1) but at the edge
@@ -177,6 +174,14 @@ void NoteBagBought(PlayerbotAI* botAI);
 // NR14: a trip's trainer taught the spells or the riding rank, a vendor sold the mount, or the tame took: an errand to
 // a stop of its own got what it went for, and its trip's end clears the retry stamp (GoalApply::NoteInterludeEnd). O(1)
 void NoteOwnStopDone(PlayerbotAI* botAI);
+// NQ23: a vendor took something of the bot's: an errand for full bags that ends without it missed
+// (GoalApply::NoteInterludeEnd). O(1)
+void NoteSold(PlayerbotAI* botAI);
+// Needs-and-errands-4 NQ1 (plan 3.2): the bot did something where it stands (a hand-in, a take, an errand's stop): the
+// town it stands in keeps the mark (Goals::BusinessBegins) until the bot leaves it, and its inns are weighed for a bind
+// (FillInnSeen). The first business of a visit to a town with an inn, under a far bind, is a changed situation (once
+// per visit). Map thread; a hub lookup near the bot
+void NoteBusiness(PlayerbotAI* botAI);
 // The status core's end check of a status a planner goal may run (GO_GRIND, WANDER_RANDOM, DO_GATHER, REST), on the
 // bot's map thread every update: a planned status ends by its order (GoalApply::PlannedEnd, its outcome and word),
 // any other one when `timerOver` (upstream's timer; a sick bot's Upkeep::RestEnds). True when it ended. O(1)
@@ -276,6 +281,9 @@ bool HandleCrowdCommand(ChatHandler* handler, char const* args);
 bool HandleWhoCommand(ChatHandler* handler, char const* args);
 // LC18g: `playerbots bridge sides`, every town's and service NPC's side (PLACESIDE and SERVICE lines)
 bool HandleSidesCommand(ChatHandler* handler, char const* args);
+// NQ21: whether the bot may use a vendor, trainer, banker, auctioneer or inn of the faction in the (parent) zone: the
+// core's interact test (Player::GetNPCIfCanInteractWith), a reaction above Unfriendly, and FarTaste::HomeService
+bool Usable(Player const* bot, std::uint32_t factionTemplate, std::uint32_t zoneId);
 // World thread: how the faction template stands to the two teams (hostile: unfriendly or worse); false without one
 bool ReactionsOf(std::uint32_t factionTemplate, bool& hostileToAlliance, bool& hostileToHorde);
 // World thread (questing-3 QT45b): the sides a quest giver or ender of the faction template does not serve
@@ -430,12 +438,12 @@ Goals::Situation LiveSituation(PlayerbotAI* botAI, Player* bot);
 struct GoalsInputs;
 GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, std::uint32_t stateVersion, std::uint32_t now);
 // The innkeepers of the index the bot can use (the core's interact test) on the point's map within maxYards (0: any),
-// nearest first, each with its bind spot and whether its zone fits the bot's level: the planner's inns and the bind
+// nearest first, each at his own place and whether its zone fits the bot's level: the planner's inns and the bind
 // entry's pick (planning WT63d). Map thread
-std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards);
-// `playerbots planner inns <bot>`: the old inn list (TravelMgr::GetInns) against the index's innkeepers, the nearest
-// of each at every hub of every map, the differences with their causes (the WT63d lookup harness). World thread
-bool HandleInnsCommand(ChatHandler* handler, char const* args);
+// NQ1: `onlyHub` (the default is NO_HUB: any) keeps that town's innkeepers only; `capital` says whether its zone is one
+// of the bot's own side's capitals
+std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
+                                     std::uint32_t onlyHub = std::numeric_limits<std::uint32_t>::max());
 
 // The goal model (WT14, GoalModel.h): the ranked goals with reasons
 // World thread: the synthetic checks plus the real-data scenarios (Goldshire, the Crossroads, Grom'gol; synthetic

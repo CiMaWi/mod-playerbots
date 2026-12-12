@@ -105,6 +105,15 @@ constexpr std::uint32_t BUFF_CHECK_MS = 60000;
 constexpr std::uint32_t BUFF_RETRY_MS = 1000;
 constexpr std::uint32_t BUFF_QUEUE_MS = 30000;
 constexpr std::uint32_t BUFF_RENEW_MS = 180000;
+// A buff food gives its buff after 10 s of sitting (NQ.5): the wait the picker asks for after such a meal
+constexpr std::uint32_t BUFF_MEAL_MS = 11000;
+
+// A sitting bot stands up once what its meal restores is full (the user, 2026-11-28). A buff meal is held until the
+// buff is there (NQ.5): its health and mana are usually full already
+inline bool MealStandsUp(bool eats, bool fullHealth, bool drinks, bool fullMana, bool buffMeal)
+{
+    return !buffMeal && (eats || drinks) && (!eats || fullHealth) && (!drinks || fullMana);
+}
 
 // The stats a buff's auras raise, the index of the weights. Words: see BUFF_STAT_WORDS
 enum class BuffStat : std::uint8_t

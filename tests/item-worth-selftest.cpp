@@ -405,25 +405,13 @@ TripInput FullBotTrip(uint32_t sellableSlots, float walkMinutes)
 
 void CheckErrands()
 {
-    SlotMeasure measure;
-    uint32_t const now = 5000;
-    Check(!WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now),
-          "no check below the pressure");
-    Check(WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT, now), "a check at the pressure");
-    WorldTravel::StampErrandCheck(measure, now);
-    Check(!WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS - 1),
-          "cool-down: no check within the retry time of the last one");
-    Check(WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS), "a check after the retry time");
-    // WB8b: a mail or bank errand starts the same check without bag pressure, under the same retry time
-    Check(!WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS - 1) &&
-              WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS) &&
-              WorldTravel::ErrandRetryOver(SlotMeasure{}, now),
-          "the retry time alone: none within it, one after it and one before any check");
-    SlotMeasure wrapped;
-    WorldTravel::StampErrandCheck(wrapped, UINT32_MAX - 1000);
-    Check(!WorldTravel::ErrandDue(wrapped, 100, 1000) &&
-              WorldTravel::ErrandDue(wrapped, 100, WorldTravel::ERRAND_RETRY_MS),
-          "the cool-down survives the millisecond clock wrapping");
+    // NQ29: the bags' level (BagsLevel) replaces the errand check's retry time; the trigger speaks at its crossings
+    Check(WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT - 1, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::None &&
+              WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::Wanted &&
+              WorldTravel::BagsLevel(100, WorldTravel::ERRAND_PRESSURE_PERCENT) == WorldTravel::NeedLevel::Pressing,
+          "bags: none below the pressure, wanted at it, pressing when full");
 
     // Band 20-39 defaults: r 20, t 10, e 100; a full bot freeing 10 slots saves (60 - 200 / 11) minutes an hour
     Check(WorldTravel::TripWorthIt(FullBotTrip(10, 5.0f)),
@@ -475,23 +463,18 @@ void CheckErrands()
 
     // While looting, the trip counts only when the errand can start now
     TripInput const worthIt = FullBotTrip(10, 5.0f);
-    SlotMeasure looting;
-    Check(WorldTravel::LootWaitsForTrip(true, looting, 100, now, worthIt),
-          "loot waits for a trip the bot may start now");
-    Check(!WorldTravel::LootWaitsForTrip(false, looting, 100, now, worthIt),
+    Check(WorldTravel::LootWaitsForTrip(true, 100, worthIt), "loot waits for a trip the bot may start now");
+    Check(!WorldTravel::LootWaitsForTrip(false, 100, worthIt),
           "a questing bot (its status allows no errand) does not wait for a trip");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now, worthIt),
+    Check(!WorldTravel::LootWaitsForTrip(true, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, worthIt),
           "below the pressure loot does not wait");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now, FullBotTrip(2, 5.0f)),
+    Check(!WorldTravel::LootWaitsForTrip(true, 100, FullBotTrip(2, 5.0f)),
           "loot does not wait for a trip not worth it");
-    WorldTravel::StampErrandCheck(looting, now);
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now + 1000, worthIt),
-          "within the retry time of the last errand check loot does not wait");
     DestroyForSpaceInput questDrop;
     questDrop.LootWorth = WorldTravel::WORTH_PRICELESS;
     questDrop.VictimWorth = 100;
     questDrop.MarginPercent = 50;
-    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, SlotMeasure(), 100, now, worthIt);
+    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, 100, worthIt);
     Check(WorldTravel::ShouldDestroyFor(questDrop), "review 1: a questing bot destroys junk for a quest drop");
 }
 // Greys are no stock (upkeep WU31, CS.15): mod-junk-to-gold sells and destroys a looted grey at once, so it fills no
@@ -652,6 +635,78 @@ void CheckProfessionMaterials()
 }
 }  // namespace
 
+// NQ23: one answer to what a vendor visit sells. The count (one walk, SaleWalk) and the sale (which counts the bags
+// again at each stack) free the same stacks, whatever is kept
+void CheckSaleKeeps()
+{
+    using WorldTravel::SaleKeep;
+    using WorldTravel::SaleKeeps;
+    struct Result
+    {
+        uint32_t counted = 0;  // the stacks the count calls sold whole
+        uint32_t freed = 0;    // the stacks the sale leaves empty
+        uint32_t sold = 0;     // units sold
+        SaleKeep why = SaleKeep::None;
+    };
+    auto const run = [](SaleKeeps const& keeps, std::vector<uint32_t> bags, bool worn = false)
+    {
+        Result result;
+        uint32_t carried = 0;
+        for (uint32_t stack : bags)
+            carried += stack;
+        WorldTravel::SaleWalk walk{keeps, carried};
+        for (uint32_t stack : bags)
+        {
+            WorldTravel::SaleAnswer const answer = walk.Take(stack, worn);
+            result.counted += answer.Sell == stack;
+            if (answer.Why != SaleKeep::None)
+                result.why = answer.Why;
+        }
+        for (uint32_t& stack : bags)
+        {
+            uint32_t now = 0;
+            for (uint32_t other : bags)
+                now += other;
+            SaleKeeps mine = keeps;
+            mine.Worn = worn;
+            uint32_t const sell = WorldTravel::SaleOf(mine, stack, now).Sell;
+            stack -= sell;
+            result.sold += sell;
+            result.freed += sell && !stack;
+        }
+        return result;
+    };
+    auto const is = [](Result const& result, uint32_t stacks, uint32_t units, SaleKeep why)
+    { return result.counted == stacks && result.freed == stacks && result.sold == units && result.why == why; };
+
+    SaleKeeps quest;
+    quest.Quest = 40;
+    SaleKeeps reagent;
+    reagent.Reagent = 40;
+    SaleKeeps stock;
+    stock.Stock = 40;
+    std::vector<std::pair<SaleKeeps, SaleKeep>> const kinds = {
+        {quest, SaleKeep::Quest}, {reagent, SaleKeep::Reagent}, {stock, SaleKeep::Stock}};
+    for (auto const& [keeps, why] : kinds)
+    {
+        std::string const name = WorldTravel::SaleKeepWord(why);
+        Check(is(run(keeps, {20, 20}), 0, 0, why), "sale " + name + ": all kept sells and counts nothing");
+        Check(is(run(keeps, {20, 20, 5}), 0, 5, why),
+              "sale " + name + ": an excess below one stack sells part and frees no slot");
+        Check(is(run(keeps, {5, 20, 20}), 1, 5, why), "sale " + name + ": a stack that is the excess is sold whole");
+        Check(is(run(keeps, {20, 20, 20, 7}), 1, 27, why),
+              "sale " + name + ": several stacks, one whole and one partly, by a running total");
+    }
+    Check(is(run(SaleKeeps{}, {20, 7}), 2, 27, SaleKeep::None), "sale: nothing kept sells every stack whole");
+    Check(is(run(SaleKeeps{}, {1}, true), 0, 0, SaleKeep::Worn), "sale: a worn stack is kept");
+    SaleKeeps most;
+    most.Quest = 5;
+    most.Reagent = 40;
+    most.Stock = 10;
+    Check(is(run(most, {20, 20, 20}), 1, 20, SaleKeep::Reagent), "sale: the largest keep holds and names the reason");
+    Check(std::string(WorldTravel::SaleKeepWord(SaleKeep::Worn)) == "kept_worn", "sale: the worn word");
+}
+
 int main()
 {
     CheckBands();
@@ -664,6 +719,7 @@ int main()
     CheckBagPurchase();
     CheckErrands();
     CheckGreys();
+    CheckSaleKeeps();
     CheckProfessionMaterials();
 
     std::cout << passed << " passed, " << failed << " failed\n";

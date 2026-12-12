@@ -1176,8 +1176,11 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 UpkeepNeeds::NeedList needs;
                 path = NeedsWithPath(snapshot, *upkeep, rates, pathInputs, pathData, needs);
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
+                // NQ7: a pressing training's trainer by the journey, on a search allowance of its own
+                TravelCost const trainerTravel =
+                    filled.training.due ? JobTravel(route, snapshot.route, NeedBridge::TRAINER_SEARCHES) : TravelCost{};
                 NeedBridge::PlaceOwnStops(filled, needs, *upkeep, snapshot.race, snapshot.cls, snapshot.position,
-                                          snapshot.runSpeed);
+                                          snapshot.runSpeed, trainerTravel);
                 // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list; SG7: with
                 // gear far behind a typical upgrade's price from the market's immutable snapshot
                 if (filled.strengthAsked)

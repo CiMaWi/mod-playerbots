@@ -266,9 +266,8 @@ std::vector<Planner::Service const*> TrainerSpawns(Player* bot, Planner::Planner
                             bot->GetPositionZ(), reachYards))
     {
         Planner::Service const& spawn = indexes.services[found.index];
-        // The vendors' interact test (NewRpgStartErrandsAction::Execute)
         if (!std::binary_search(trainer->entries.begin(), trainer->entries.end(), spawn.entry) ||
-            bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(spawn.factionTemplate), bot) <= REP_UNFRIENDLY)
+            !Planner::Usable(bot, spawn.factionTemplate, spawn.zoneId))
             continue;
         result.push_back(&spawn);
         if (result.size() == TRAINER_STOPS)

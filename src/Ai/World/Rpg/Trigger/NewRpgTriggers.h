@@ -53,15 +53,21 @@ bool SickErrandOpen(PlayerbotAI* botAI);
 // at (StartBind's trip) or an order of a route of safe hand-ins and takes (questing-3 QT8, Upkeep::SickGoal). The
 // status update keeps it (Upkeep::SickEndsStatus), recover moves the bot no more
 bool SickGoalRuns(PlayerbotAI* botAI);
-// Map thread: the repair need makes an errand worth a trip of its own (UpkeepNeedRules.h RepairErrandDue)
-bool RepairErrandWanted(Player* bot);
+enum class NeedLevel : std::uint8_t;  // ItemWorthRules.h
+// Map thread: the repair need's level (UpkeepNeedRules.h RepairLevel); the price pass only for worn gear
+NeedLevel RepairLevelOf(Player* bot);
+// NQ32: the world log's rise row (upkeep level_rose): the need's word (repair, bags, stock, training) and the level it
+// rose to (ref: 1 wanted, 2 pressing, 3 blocking), once per rise (the bags at the trigger's LevelRose; the repair, the
+// stock and the training at the plan that first found them). The share of rises to wanted served before pressing is
+// needs.sql's
+void LogLevelRose(Player* bot, char const* need, NeedLevel level);
 // Map thread: a due stock the gold pays a lot of, due training or a riding rank bought (UpkeepNeedRules.h
-// AnyErrandDue); one snapshot and needs list, for the errand check after its retry time only
+// AnyErrandDue); one snapshot and needs list, for the trigger's look (LOOK_MS) only
 bool NeedErrandWanted(PlayerbotAI* botAI);
 }  // namespace WorldTravel
 
-// A persistent bot with full bags, gear due for repair or a due consumable stock, in an RPG status it may leave, due
-// for an errand check (ItemWorthRules.h ErrandDue and ErrandRetryOver)
+// A persistent bot whose needs' level rose (ItemWorthRules.h LevelRose, NQ29): a planner bot's planner is told; any
+// other bot in an RPG status it may leave starts its errand check
 class InventoryPressureTrigger : public Trigger
 {
 public:
@@ -78,17 +84,6 @@ class VisitActiveTrigger : public Trigger
 public:
     VisitActiveTrigger(PlayerbotAI* botAI) : Trigger(botAI, "visit active") {}
     bool IsActive() override;
-};
-
-// A persistent bot whose bind is far (WorldTravel::BindIsFar) and whose inn check is due (every 30 minutes)
-class InnBindTrigger : public Trigger
-{
-public:
-    InnBindTrigger(PlayerbotAI* botAI) : Trigger(botAI, "inn bind", CHECK_SECONDS) {}
-    bool IsActive() override;
-
-private:
-    static constexpr int32 CHECK_SECONDS = 60;
 };
 
 #endif

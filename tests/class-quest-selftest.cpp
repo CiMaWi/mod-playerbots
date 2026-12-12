@@ -1248,7 +1248,7 @@ void Wiring()
     G::GoalPlan const resting =
         G::PlanGoals(Planner::TakeFixture::Answered(sick, farContext), farContext, GovernedAt());
     std::printf("info: sick: %s\n", Ranked(resting).c_str());
-    Check(GH::Top(resting.ranked) && GH::Top(resting.ranked)->kind == G::GoalKind::Rest &&
+    Check(GH::Top(resting.ranked) && GH::Top(resting.ranked)->kind == G::GoalKind::SickWait &&
               !HasClassOption(resting.ranked),
           "wiring: a sick bot rests first");
 
@@ -1374,7 +1374,6 @@ void Decisions(std::uint32_t seed)
             situation.knownClassQuestSpells = {71};
         if (rng() % 10 == 0)
             situation.givenUpQuests = {CLASS_QUEST};
-        situation.healthPercent = rng() % 5 == 0 ? static_cast<float>(20 + rng() % 60) : 100.0f;
         if (rng() % 2)
             situation.spots = {GH::Spot(21, static_cast<float>(40 + rng() % 200), 5.0f)};
         int const goal = static_cast<int>(rng() % 3);  // none, the near route, grinding spot 21
@@ -1429,7 +1428,7 @@ void Decisions(std::uint32_t seed)
         bool const takeable = situation.governed && bot.cls == 1 && bot.race == 2 && bot.level >= 10 && prev &&
                               !classDone && !classInLog && situation.knownClassQuestSpells.empty() &&
                               situation.givenUpQuests.empty();
-        if (!takeable || bot.sickMs || situation.healthPercent < 100.0f)
+        if (!takeable || bot.sickMs)
             continue;
         ++j2;
         bool const bonus = !plan.classBonus.empty() && plan.classBonus.front().first == CLASS_QUEST;

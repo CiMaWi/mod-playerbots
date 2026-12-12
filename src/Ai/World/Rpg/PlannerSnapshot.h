@@ -126,7 +126,7 @@ struct Snapshot
     std::uint8_t lowestDurabilityPercent{100};  // the most worn equipped item
     std::uint8_t brokenItems{0};                // equipped items at durability 0
     std::uint32_t repairCost{0};                // copper to repair every worn item, the core's formula, no discount
-    std::uint32_t repairCheapest{0};            // copper for the cheapest worn item (RepairErrandDue's money test)
+    std::uint32_t repairCheapest{0};            // copper for the cheapest worn item (RepairLevel's money test)
     std::vector<Skill> skills;                  // riding and the professions the bot has
     std::vector<QuestSlot> quests;
     bool noLogLimit{false};  // the log has no limit (questing WQ40, Player::HasUnlimitedQuestLog): no rule for room
