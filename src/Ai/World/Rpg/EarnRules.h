@@ -8,9 +8,12 @@
 #define _PLAYERBOT_EARNRULES_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 #include "GatherRules.h"
@@ -22,8 +25,6 @@
 // only, no state. tests/earn-rules-selftest.cpp checks this code
 namespace Strength
 {
-// SG.9: earning is given up after this many of its part's bounds
-constexpr double EARN_SHORT_BOUNDS = 1.5;
 
 struct EarnScope
 {
@@ -45,16 +46,72 @@ enum class EarnEnd : std::uint8_t
 // the better of a vendor's price and a listing's proceeds (Market::View::SaleOf)
 inline double Progress(std::uint32_t purse, double goodsCopper) { return purse + goodsCopper; }
 
+// The purse an earning counts for its part (SG8): Choose's own (PurseFor), the money held above the reserve the plan
+// read for gear, all of it for training and riding
+inline std::uint32_t EarnPurse(EarnScope const& scope, std::uint64_t held, std::uint64_t reserve)
+{
+    return PurseFor(scope.part, Purses(held, reserve));
+}
+
+// One and a half bounds have passed since the start: the end is decided now, reached or short. O(1), so the executor
+// asks it between laps and reads the purse and the goods only once it holds
+inline bool BoundPassed(EarnScope const& scope, double nowMinutes)
+{
+    return nowMinutes - scope.startMinutes >= EARN_SHORT_BOUNDS * scope.boundMinutes;
+}
+
 inline EarnEnd EndOf(EarnScope const& scope, double progress, bool hasCircuit, double nowMinutes)
 {
     if (progress >= scope.sum)
         return EarnEnd::Reached;
     if (!hasCircuit)
         return EarnEnd::NoCircuit;
-    if (nowMinutes - scope.startMinutes >= EARN_SHORT_BOUNDS * scope.boundMinutes)
+    if (BoundPassed(scope, nowMinutes))
         return EarnEnd::Short;
 
     return EarnEnd::Running;
+}
+
+// The strength row's reason for an earning's end (SG8): reached, short, no_circuit (the choice row's: not started);
+// an earning that ended otherwise (another goal replaced it, the stall net, it could not go on after an interlude) is
+// `ended`; full bags and a circuit with no stop back end nothing (the executor waits)
+inline std::string_view EarnEndWord(EarnEnd end)
+{
+    switch (end)
+    {
+        case EarnEnd::Reached:
+            return "reached";
+        case EarnEnd::Short:
+            return "short";
+        case EarnEnd::NoCircuit:
+            return "no_circuit";
+        case EarnEnd::Running:
+            return "ended";
+    }
+
+    return "ended";
+}
+
+// Full bags hold an earning (the executor waits): it tells the planner once per spell of full bags, so the needs' trip
+// can be chosen at once instead of at the next retry of the bags' check; bags below the limit arm it again
+inline bool AskAtFullBags(bool& asked, bool full)
+{
+    if (!full)
+    {
+        asked = false;
+        return false;
+    }
+    if (asked)
+        return false;
+
+    asked = true;
+    return true;
+}
+
+// The status row's word of the executor's own ends; none while it runs or for no circuit (no status started)
+inline char const* EarnStatusWord(EarnEnd end)
+{
+    return end == EarnEnd::Reached ? "earn_reached" : end == EarnEnd::Short ? "earn_short" : nullptr;
 }
 
 // The copper one lap is expected to fetch from the stops the bot may use: each yield at the better of its vendor price
@@ -110,6 +167,26 @@ inline std::optional<std::size_t> CircuitByCopper(std::vector<Gather::Circuit> c
     }
 
     return best;
+}
+
+// The circuit an earning walks (SG8, PLAN 3.6): built around the bot as a gather circuit is for a bot short of gold
+// (creature stops and a vendor's price count, BuildCircuit), with its creature stops and without them; the one with
+// the most copper per lap (CircuitByCopper), none when neither fetches any
+inline std::optional<Gather::Circuit> EarnCircuit(Planner::QuestPlan::Point const& anchor,
+                                                  std::vector<Gather::Node> const& nodes, Gather::Gatherer bot)
+{
+    bot.shortOfGold = true;
+    std::vector<Gather::Circuit> circuits = {Gather::BuildCircuit(anchor, nodes, bot)};
+    std::vector<Gather::Node> plain;
+    std::copy_if(nodes.begin(), nodes.end(), std::back_inserter(plain),
+                 [](Gather::Node const& node) { return node.kind != Gather::StopKind::Creature; });
+    if (!plain.empty() && plain.size() != nodes.size())
+        circuits.push_back(Gather::BuildCircuit(anchor, plain, bot));
+    std::optional<std::size_t> const best = CircuitByCopper(circuits, nodes, bot);
+    if (!best)
+        return std::nullopt;
+
+    return circuits[*best];
 }
 }  // namespace Strength
 

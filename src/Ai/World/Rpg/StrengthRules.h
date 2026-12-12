@@ -327,6 +327,8 @@ inline PartLevel LevelOf(Part part, Parts const& parts)
 constexpr float GEAR_BOUND_MINUTES = 30.0f;
 constexpr float TRAIN_BOUND_MINUTES = 30.0f;
 constexpr float RIDE_BOUND_MINUTES = 60.0f;
+// SG.9: earning is given up after this many of its part's bounds (EarnRules.h EndOf)
+constexpr double EARN_SHORT_BOUNDS = 1.5;
 // PLAN 3.3: with several parts far behind, training first (the cheapest strength), then gear, then riding
 constexpr std::array<Part, 3> CHOICE_ORDER = {Part::Training, Part::Gear, Part::Riding};
 // SG.5: a remembered part is chosen again once its lag grew by this many levels
@@ -409,6 +411,18 @@ inline float BoundMinutes(Part part)
 inline std::uint32_t CostOf(Part part, Money const& money)
 {
     return part == Part::Gear ? money.gearPrice : part == Part::Training ? money.trainCost : money.rideCost;
+}
+
+// The two purses of a bot holding `held` with the needs' reserve `reserve` (StrengthRead.h MoneyOf, the earning's
+// progress): all it holds, and what the reserve leaves of it
+inline Money Purses(std::uint64_t held, std::uint64_t reserve)
+{
+    auto const copper = [](std::uint64_t value)
+    { return static_cast<std::uint32_t>(std::min<std::uint64_t>(value, std::numeric_limits<std::uint32_t>::max())); };
+    Money money;
+    money.held = copper(held);
+    money.spendable = copper(held > reserve ? held - reserve : 0);
+    return money;
 }
 
 inline std::uint32_t PurseFor(Part part, Money const& money)

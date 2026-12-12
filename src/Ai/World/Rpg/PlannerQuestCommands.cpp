@@ -1257,11 +1257,10 @@ bool RunGoalsHarness(ChatHandler* handler)
             Goals::GoalPlan const broke = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
             lines.push_back(name + " broke");
             lines.push_back(GoalsLine(broke.ranked));
-            // LT1a: a bot in its first zone farms no money, its quests pay
-            bool const firstZone = FarTaste::InFirstZone(bot.level);
-            checks.push_back({name + (firstZone ? ": a broke bot in its first zone weighs no money-making"
-                                                : ": a broke bot weighs money-making"),
-                              broke.ranked.ok && GoalHarness::Has(broke.ranked, Goals::GoalKind::Money) != firstZone,
+            // Strength SG8: only an earning Choose names at a checkpoint is a money goal; a broke bot's spots and
+            // circuits keep their kind at any level (in its first zone LT1a drops them, its quests pay)
+            checks.push_back({name + ": a broke bot is offered no money option",
+                              broke.ranked.ok && !GoalHarness::Has(broke.ranked, Goals::GoalKind::Money),
                               GoalHarness::Summary(broke.ranked)});
             std::vector<GoalLog::Row> const rows = GoalLog::Rows(broke.ranked);
             bool const rowOk = rows.size() == 1 && !broke.ranked.options.empty() &&

@@ -166,6 +166,8 @@ struct NewRpgInfo
         // A creature stop: the bot's skin cast went at its kill (NoteHarvestCast). A node stop's take is read from
         // the record of harvest casts instead (Gather::OwnTakeInStatus), whichever came first, cast or target
         bool harvestCast{false};
+        // Strength SG8: an earning at full bags told the planner (Strength::AskAtFullBags)
+        bool bagsAsked{false};
         // The walk to the target and its watch (GatherRules.h Gather::WalkStalled), reset with the target
         std::array<float, 3> walkAnchor{};
         uint32 walkStalledMs{0};

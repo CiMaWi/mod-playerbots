@@ -67,7 +67,7 @@ void PrintTable()
     Option carrier = Made(GoalKind::Quest, 0, TargetType::Route);
     carrier.bonus = 1.0f;
     rows.emplace_back("quest:route_0 that takes a class quest", carrier);
-    Option strength = Made(GoalKind::Money, 0, TargetType::Spot);
+    Option strength = Made(GoalKind::Money, 0, TargetType::Node);
     strength.strength = true;
     rows.emplace_back("strength: the remedy Strength::Choose names at a checkpoint (SG7's buy trip, SG8's earning)",
                       strength);
@@ -82,7 +82,6 @@ void PrintTable()
     rows.emplace_back("fish, by the fishing skill or the Fishing interest", ownFish);
     rows.emplace_back("gather", Made(GoalKind::Gather, 0, TargetType::Default));
     rows.emplace_back("fish", Made(GoalKind::Fish, 0, TargetType::Default));
-    rows.emplace_back("money: gold short", Made(GoalKind::Money, 0, TargetType::Spot));
     rows.emplace_back("grind", Made(GoalKind::Grind, 0, TargetType::Default));
     Option fallback = Made(GoalKind::Rest, 0, TargetType::Default);
     fallback.fallback = true;

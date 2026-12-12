@@ -118,6 +118,8 @@ constexpr char const* PET_REASON = "pet";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
 // Strength SG7 (PLAN 3.4): the buy trip Choose named, one stop at the nearest auctioneer of the bot's side
 constexpr char const* STRENGTH_GEAR_REASON = "strength_gear";
+// Strength SG8 (PLAN 3.6): the earning Choose named, the Money goal on its circuit
+constexpr char const* STRENGTH_EARN_REASON = "earn";
 
 inline bool OwnStopReason(std::string_view reason)
 {
@@ -413,6 +415,9 @@ struct Bags
     float minutesToNextStop{30.0f};  // until the bot passes a vendor anyway
     Vendor vendor;
     Vendor repairer;  // the nearest that repairs (planning WT63c); none known: the vendor's own flag decides
+    // Strength SG8 (PLAN 3.6): a running earning waits at full bags (the gather limit, Gather::BagsTooFull), so its
+    // bags press there whatever the bot's orderliness; an untidy bot's later pressure would leave it waiting
+    bool earningHeld{false};
 };
 
 // The skill path's craft queue at a station (professions WR14b): what the queue is worth and the walk to the nearest
@@ -544,6 +549,13 @@ struct StrengthInputs
     Strength::Memory memory{};
 };
 
+// The choice at a checkpoint from its inputs (SG6): a part that reads fine loses its memory first. The job asks it
+// too, for the earning's circuit (SG8), so both read the same choice
+inline Strength::Choice ChoiceOf(StrengthInputs const& in)
+{
+    return Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts));
+}
+
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 struct Situation
 {
@@ -569,7 +581,6 @@ struct Situation
     // The questing test's setting (questing WQ37, WQ.50 item 5), copied from the config on the map thread: only the
     // options that serve levelling are kept (GoalBuilder::Add)
     bool questingOnly{false};
-    bool trainingUnpayable{false};  // a due trainer spell the gold cannot pay (NeedBridge): money may be earned
     Bags bags;
     CraftQueue craft;
     OwnStop training;  // NR14: the class trainer
@@ -623,6 +634,9 @@ struct Situation
     // (GoalApply::BotGoals::strengthDue); strength is chosen only then
     bool strengthAsked{false};
     StrengthInputs strength;
+    // Strength SG8 (PLAN 3.6): the circuit an earning Choose named walks (Strength::EarnCircuit), kept apart from the
+    // profession's gather option in nodes; none when no earning was chosen or no circuit fetches copper
+    std::optional<GatherNode> earn;
 };
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
@@ -1023,7 +1037,7 @@ inline Model Prepare(Snapshot const& bot, Situation const& situation)
     model.weights = FromTraits(bot);
     model.need = NeedFor(bot, model.weights, situation.reserveCopper);
     // LT1a (the user's rule): in its first zone the quests pay what a bot needs, so it is never short of its reserve
-    // and a copper weighs at most what it weighs at the reserve: no money goal (MoneyOr), no broke bot's weight
+    // and a copper weighs at most what it weighs at the reserve: no broke bot's weight
     if (FarTaste::InFirstZone(bot.level))
         model.need = NeedAt(model.need, std::max<std::uint64_t>(bot.money, model.need.reserve));
     model.band = WorldTravel::LevelBand(bot.level);
@@ -1061,6 +1075,7 @@ public:
         ChooseStrength();
         AddErrand();
         AddStrengthBuy();
+        AddStrengthEarn();
         AddBagOffers();
         if (!Sick())
             AddRest();
@@ -1080,8 +1095,8 @@ private:
     bool Sick() const { return _bot.sickMs > 0; }
 
     // Strength (SG6, PLAN 3.3): at a checkpoint, with the parts read, a part that reads fine loses its memory and
-    // Choose names the remedy. Its options: the needs' trainer or riding trip (AddErrand marks it, StrengthStop), the
-    // buy trip (AddStrengthBuy, SG7); an earning (SG8) builds none yet, the decision row still names it
+    // Choose names the remedy (ChoiceOf). Its options: the needs' trainer or riding trip (AddErrand marks it,
+    // StrengthStop), the buy trip (AddStrengthBuy, SG7), the earning's circuit (AddStrengthEarn, SG8)
     void ChooseStrength()
     {
         StrengthInputs const& in = _situation.strength;
@@ -1089,7 +1104,7 @@ private:
             return;
         StrengthPlan plan;
         plan.parts = in.parts;
-        plan.choice = Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts));
+        plan.choice = ChoiceOf(in);
         _ranked.strength = plan;
     }
 
@@ -1148,10 +1163,6 @@ private:
             case GoalKind::Errand:
                 return option.reason == "bags_full" || option.reason == "bags_full_vendor_near" ||
                        option.reason == "repair" || OwnStopReason(option.reason);
-            case GoalKind::Money:
-                return _situation.trainingUnpayable ||
-                       (UpkeepNeeds::RepairDue(_bot.brokenItems, _bot.lowestDurabilityPercent) &&
-                        _bot.repairCheapest > _bot.money);
             default:
                 return false;
         }
@@ -1212,15 +1223,6 @@ private:
             return;
         }
         _options.push_back(std::move(option));
-    }
-
-    // The money a spot or node earns drives it more than the rest while the bot is short of its reserve; a bot that
-    // is not short keeps the option's kind (it still gathers to sell, weighed by the lowered need factor)
-    GoalKind MoneyOr(GoalKind kind, Option const& option) const
-    {
-        float const money = option.copper * _model.need.factor;
-        float const rest = option.xp + option.itemWorth * _model.need.exchange + option.expected;
-        return _model.need.shortOfReserve && money > 0.0f && money >= rest ? GoalKind::Money : kind;
     }
 
     float BandRate() const { return BAND_XP_PER_MINUTE[_model.band]; }
@@ -1380,14 +1382,7 @@ private:
             option.xp = greyMobs ? 0.0f : kills * spot.xpPerKill;
             option.copper = kills * spot.copperPerKill;
             option.crowd = CompetingCrowd(spot.competingBots);
-            option.kind = MoneyOr(GoalKind::Grind, option);
-            if (option.kind == GoalKind::Money)
-            {
-                option.targetType = TargetType::Spot;
-                option.reason = "gold_short";
-            }
-            else
-                option.reason = greyMobs ? "grey_mobs" : "xp";
+            option.reason = greyMobs ? "grey_mobs" : "xp";
             ApplyCuriosity(option, spot.explored);
             float const midLevel = static_cast<float>(spot.minLevel + spot.maxLevel) / 2.0f;
             Add(std::move(option), {midLevel - static_cast<float>(_bot.level), spot.eliteShare,
@@ -1459,18 +1454,10 @@ private:
             if (skillUp)
                 option.expected = BandRate() * SKILLUP_MINUTES * node.skillPoints;
             option.crowd = CompetingCrowd(node.competingBots);
-            option.kind = MoneyOr(GoalKind::Gather, option);
-            if (option.kind == GoalKind::Money)
-            {
-                option.targetType = TargetType::Node;
-                option.reason = "gold_short";
-            }
-            else
-                option.reason = skillUp ? "skill_up" : "node";
-            option.ownInterest = own && option.kind == GoalKind::Gather;
-            option.profession =
-                option.kind == GoalKind::Gather && skill &&
-                std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) != GATHERING_SKILLS.end();
+            option.reason = skillUp ? "skill_up" : "node";
+            option.ownInterest = own;
+            option.profession = skill && std::find(GATHERING_SKILLS.begin(), GATHERING_SKILLS.end(), node.skill) !=
+                                             GATHERING_SKILLS.end();
             Apply(option, Factor(W().greed, GREED_GATHER_SPAN), W().greed, "greedy", "content");
             ApplyCuriosity(option, node.explored);
             Add(std::move(option), {node.levelsAbove, node.eliteShare, 0.0f, 0.0f});
@@ -1559,7 +1546,7 @@ private:
         std::uint32_t const usedPercent = _bot.bagSlots ? (_bot.bagSlots - std::min(_bot.bagFree, _bot.bagSlots)) *
                                                               WorldTravel::PERCENT / _bot.bagSlots
                                                         : 0;
-        bool const bagsPressed = _bot.bagSlots && usedPercent >= ErrandPressurePercent(W());
+        bool const bagsPressed = _bot.bagSlots && (usedPercent >= ErrandPressurePercent(W()) || bags.earningHeld);
         if (sick && !_situation.sickSafeHere)
         {
             AddSickHearthErrand(repairWanted, bagsPressed, rates);
@@ -1677,6 +1664,29 @@ private:
         option.peaceful = true;
         option.expected = DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate;
         Add(std::move(option), {});
+    }
+
+    // Strength SG8 (PLAN 3.6, SG.9): the earning Choose named, a Money goal on the circuit around the bot with the
+    // most copper per lap (Situation::earn), its target the circuit's first stop. Its minutes are the most it may run,
+    // one and a half bounds (Strength::EndOf ends it first; the overrun rule twice that); its tier ranks it, valued as
+    // one due stop. None without a circuit (the choice row says no_circuit) or for a sick bot
+    void AddStrengthEarn()
+    {
+        if (!_ranked.strength || _ranked.strength->choice.remedy != Strength::Remedy::Earn || Sick() ||
+            !_situation.earn || _situation.earn->stops.empty())
+            return;
+
+        GatherNode const& circuit = *_situation.earn;
+        Option option;
+        option.strength = true;
+        option.kind = GoalKind::Money;
+        option.targetType = TargetType::Node;
+        option.target = circuit.id;
+        option.place = circuit.place;
+        option.reason = STRENGTH_EARN_REASON;
+        option.minutes = static_cast<float>(Strength::EARN_SHORT_BOUNDS) * _ranked.strength->choice.bound;
+        option.expected = DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate;
+        Add(std::move(option), {circuit.levelsAbove, circuit.eliteShare, 0.0f, 0.0f});
     }
 
     // The worth of the bag slots a vendor stop frees until the bot passes a vendor anyway, in copper
@@ -1988,6 +1998,8 @@ struct GoalPlan
     std::vector<std::uint32_t> gatherStops;
     std::uint32_t gatherHerbStops{0};
     std::uint32_t gatherLaps{1};
+    // Strength SG8: the earning's circuit (Situation::earn), its stops in walk order (walked until the earning ends)
+    std::vector<std::uint32_t> earnStops;
     std::uint32_t gatherRefusedItem{0};  // Situation::gatherRefusedItem: the map thread's skip row (WR20c)
     float gatherRefusedLevels{0.0f};
     std::uint32_t gatherBagsFull{0};  // Situation::gatherBagsFull: the map thread's skip row (WPC9)
@@ -2204,6 +2216,8 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
             plan.gatherLaps = std::max<std::uint32_t>(node.laps, 1);
             break;
         }
+    if (situation.earn)
+        plan.earnStops = situation.earn->stops;
     plan.gatherRefusedItem = situation.gatherRefusedItem;
     plan.gatherRefusedLevels = situation.gatherRefusedLevels;
     plan.gatherBagsFull = situation.gatherBagsFull;

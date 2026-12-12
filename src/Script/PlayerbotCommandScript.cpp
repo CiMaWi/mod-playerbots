@@ -588,17 +588,20 @@ public:
     // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
     // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
     // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
-    // forces a planner moment, so game masters only
-    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word)
+    // forces a planner moment, so game masters only. SG8, a test's `age <minutes>`: the earning under way started that
+    // much earlier, so its bound passes without the wait (Planner::StrengthAge); game masters only
+    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word,
+                                      Optional<uint32> minutes)
     {
-        if (word && *word != "checkpoint")
+        bool const age = word && *word == "age";
+        if ((word && *word != "checkpoint" && !age) || (age && !minutes))
         {
-            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint]");
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | age <minutes>]");
             return false;
         }
         if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
         {
-            handler->SendErrorMessage("playerbots strength <bot> checkpoint: game masters only");
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint or age: game masters only");
             return false;
         }
         static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
@@ -610,6 +613,16 @@ public:
             return false;
 
         Player* bot = botAI->GetBot();
+        if (age)
+        {
+            if (!Planner::StrengthAge(botAI, static_cast<float>(*minutes)))
+            {
+                handler->PSendSysMessage("{}: no earning under way", target.GetName());
+                return false;
+            }
+            handler->PSendSysMessage("{}: the earning started {} minutes earlier", target.GetName(), *minutes);
+            return true;
+        }
         if (word)
         {
             Planner::StrengthCheckpoint(botAI);

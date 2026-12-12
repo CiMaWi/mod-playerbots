@@ -64,9 +64,7 @@ inline Money MoneyOf(UpkeepNeeds::NeedList const& list, std::uint64_t held, std:
 {
     auto const copper = [](std::uint64_t value)
     { return static_cast<std::uint32_t>(std::min<std::uint64_t>(value, std::numeric_limits<std::uint32_t>::max())); };
-    Money money;
-    money.held = copper(held);
-    money.spendable = copper(held > reserve ? held - reserve : 0);
+    Money money = Purses(held, reserve);
     money.earnRate = earnRate;
     for (UpkeepNeeds::Need const& need : list.needs)
         if (need.order == UpkeepNeeds::NeedOrder::Training)

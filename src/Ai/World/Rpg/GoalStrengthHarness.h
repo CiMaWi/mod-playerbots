@@ -8,8 +8,10 @@
 #define _PLAYERBOT_GOALSTRENGTHHARNESS_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -190,26 +192,146 @@ inline std::vector<Check> StrengthChecks()
         Summary(ordered));
 
     // Training far behind, the gold pays and the needs offer the trainer trip: away from a checkpoint no choice and
-    // the trip is the needs' own; at a checkpoint Choose names it and the same trip is marked, still due. An earning
-    // (SG8) builds no option yet
+    // the trip is the needs' own; at a checkpoint Choose names it and the same trip is marked, still due
     State far{"training far, paid", PartsAt(0.0f, 4, 2), true};
     Snapshot const rich = Bot(LEVEL, RICH);
     RoutePlan const route = NearRoute(rich, Base(LEVEL), 8000.0f, 2000.0f, 20.0f);
     Ranked const away = Rank(rich, SituationOf(rich, far, false, route));
     Ranked const at = Rank(rich, SituationOf(rich, far, true, route));
-    State shortOf = far;
-    shortOf.money = POOR;
-    Snapshot const poor = Bot(LEVEL, POOR);
-    Ranked const earn = Rank(poor, SituationOf(poor, shortOf, true, route));
     Option const* top = Top(at);
     Add(checks,
         "strength (SG6): no choice away from a checkpoint; at one Choose names the trainer and marks the needs' trip, "
-        "still due; an earning chosen builds no option before SG8",
+        "still due",
         !away.strength && !Marked(away) && TopIs(away, GoalKind::Errand, TRAINER, TRAINING_REASON) && at.strength &&
             at.strength->choice.remedy == Remedy::Train && at.strength->choice.reason == Reason::Holds && top &&
-            top->strength && top->due && TierOf(*top) == Tier::Due && earn.strength &&
-            earn.strength->choice.remedy == Remedy::Earn && !Marked(earn),
-        TopWord(away) + " / " + ChoiceText(at) + ": " + TopWord(at) + " / " + ChoiceText(earn) + ": " + TopWord(earn));
+            top->strength && top->due && TierOf(*top) == Tier::Due,
+        TopWord(away) + " / " + ChoiceText(at) + ": " + TopWord(at));
+
+    // The earning (SG8, PLAN 3.6): the same training too costly for the purse, Choose names Earn. With the circuit
+    // the job found (Situation::earn) one Money option on it, marked strength, in the strength tier, reason earn, its
+    // target the circuit's first stop, the first goal; without a circuit, or for a sick bot, none
+    State shortOf = far;
+    shortOf.money = POOR;
+    Snapshot const poor = Bot(LEVEL, POOR);
+    GatherNode circuit;
+    circuit.id = Gather::CREATURE_STOP | 70001u;
+    circuit.stops = {circuit.id, circuit.id + 1, 70003u};
+    circuit.place = {EASTERN, -9420.0f, 60.0f, 0.0f};
+    circuit.laps = 12;
+    auto const earnAt = [&](Snapshot const& bot, bool withCircuit)
+    {
+        Situation situation = SituationOf(bot, shortOf, true, route);
+        if (withCircuit)
+            situation.earn = circuit;
+        return Rank(bot, situation);
+    };
+    auto const earnOption = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Money)
+                return &option;
+        return nullptr;
+    };
+    Ranked const earned = earnAt(poor, true);
+    Ranked const noCircuit = earnAt(poor, false);
+    Snapshot sickPoor = poor;
+    sickPoor.sickMs = 60000;
+    Ranked const sickEarn = earnAt(sickPoor, true);
+    Option const* const earnTrip = earnOption(earned);
+    std::size_t const moneyOptions =
+        static_cast<std::size_t>(std::count_if(earned.options.begin(), earned.options.end(),
+                                               [](Option const& option) { return option.kind == GoalKind::Money; }));
+    Add(checks,
+        "strength (SG8): an earning Choose names with a circuit is one Money option on it, strength, reason earn, "
+        "first; without a circuit or sick none",
+        earned.strength && earned.strength->choice.remedy == Remedy::Earn && earnTrip && moneyOptions == 1 &&
+            earnTrip->strength && TierOf(*earnTrip) == Tier::Strength && earnTrip->reason == STRENGTH_EARN_REASON &&
+            earnTrip->target == circuit.id && earnTrip->targetType == TargetType::Node && Top(earned) == earnTrip &&
+            noCircuit.strength && noCircuit.strength->choice.remedy == Remedy::Earn && !earnOption(noCircuit) &&
+            !Marked(noCircuit) && !earnOption(sickEarn),
+        ChoiceText(earned) + ": " + TopWord(earned) + " / " + TopWord(noCircuit) + " / " + TopWord(sickEarn));
+
+    // The earning's start (GoalApply::StartStrength): its scope is the part, its price (Choice::cost) and its bound,
+    // the reserve the plan read; its end is remembered with what it lacked, the price (SG.5), so the part is not
+    // chosen again until its lag grows or the purse covers that price
+    GoalApply::BotGoals earner;
+    GoalPlan earnPlan;
+    earnPlan.ranked = earned;
+    GoalApply::TakePlan(earner, std::make_shared<GoalPlan const>(std::move(earnPlan)), 0);
+    bool scoped = false;
+    bool lackedKept = false;
+    if (earnTrip)
+    {
+        Strength::Choice const& choice = earner.plan->ranked.strength->choice;
+        earner.slot.Set(GoalApply::FromOption(*Top(earner.plan->ranked), GoalApply::Source::Planner, 100));
+        GoalApply::StartStrength(earner, *Top(earner.plan->ranked), 100);
+        if (earner.strengthRun && earner.strengthRun->earn)
+        {
+            GoalApply::EarnRun const& run = *earner.strengthRun->earn;
+            scoped = run.scope.part == Strength::Part::Training && run.scope.sum == choice.cost && choice.cost > 0 &&
+                     run.scope.boundMinutes == choice.bound && run.scope.startMinutes == 0.0 &&
+                     run.reserve == earner.plan->ranked.need.baseReserve && run.end == Strength::EarnEnd::Running;
+        }
+        GoalApply::NoteStrengthEnd(earner);
+        Strength::PartMemory const& kept = earner.strength[static_cast<std::size_t>(Strength::Part::Training)];
+        lackedKept = kept.kept && kept.lacked == choice.cost;
+    }
+    Add(checks,
+        "strength (SG8): an earning starts with its part, price, bound and the plan's reserve; its end remembers the "
+        "price it lacked",
+        scoped && lackedKept, std::string(scoped ? "scoped" : "no scope") + (lackedKept ? ", lacked kept" : ""));
+
+    // Full bags are the needs' matter (PLAN 3.6): the needs' trip, an interlude, keeps the earning it interrupts. Its
+    // run is set aside while the earning's status hands over (that end ends nothing), waits behind the trip (the trip's
+    // own end neither), and follows the goal when it resumes: its circuit kept, its clock not stopped by the trip. A
+    // new goal that replaces it ends it, remembered with the price it lacked
+    bool tripKeeps = false;
+    bool replacedEnds = false;
+    if (earnTrip)
+    {
+        std::size_t const part = static_cast<std::size_t>(Strength::Part::Training);
+        GoalApply::BotGoals trip;
+        GoalPlan tripPlan;
+        tripPlan.ranked = earned;
+        tripPlan.earnStops = circuit.stops;
+        GoalApply::TakePlan(trip, std::make_shared<GoalPlan const>(std::move(tripPlan)), 0);
+        Option const& earnFirst = *Top(trip.plan->ranked);
+        trip.slot.Set(GoalApply::FromOption(earnFirst, GoalApply::Source::Planner, 100));
+        bool const began = GoalApply::StartStrength(trip, earnFirst, 100);
+        Option errand;
+        errand.kind = GoalKind::Errand;
+        errand.reason = "bags_full";
+        errand.target = 5;
+        std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(trip, errand.kind);
+        bool const setAside = aside.has_value();
+        GoalApply::NoteStrengthEnd(trip);  // the earning's status hands over to the trip's
+        trip.slot.Set(GoalApply::FromOption(errand, GoalApply::Source::Planner, 600));
+        GoalApply::StartStrength(trip, errand, 600, std::move(aside));
+        GoalApply::NoteStrengthEnd(trip);  // the trip's own end
+        std::uint32_t const behind = trip.slot.PreviousStartedMs();
+        bool const resumed = trip.slot.End(60600);
+        GoalApply::FollowStrength(trip, behind);
+        GoalApply::Active const& goal = trip.slot.Query();
+        double const shifted = static_cast<double>(goal.startedMs - 100) / 60000.0;
+        tripKeeps = began && setAside && resumed && goal.kind == GoalKind::Money && goal.startedMs > 100 &&
+                    trip.strengthRun && trip.strengthRun->earn && trip.strengthRun->startedMs == goal.startedMs &&
+                    std::abs(trip.strengthRun->earn->scope.startMinutes + shifted) < 1e-9 &&
+                    trip.strengthRun->earn->stops == circuit.stops && !trip.strength[part].kept;
+        Option quest;
+        quest.kind = GoalKind::Quest;
+        quest.target = 7;
+        GoalApply::NoteStrengthEnd(trip);  // the earning's status hands over to the new goal's
+        trip.slot.Set(GoalApply::FromOption(quest, GoalApply::Source::Planner, 70000));
+        GoalApply::StartStrength(trip, quest, 70000);
+        replacedEnds = !trip.strengthRun && trip.strength[part].kept &&
+                       trip.strength[part].lacked == trip.plan->ranked.strength->choice.cost;
+    }
+    Add(checks,
+        "strength (SG8): full bags do not end an earning: the needs' trip keeps it behind, it resumes with its run, "
+        "circuit and clock; a new goal ends it, remembered",
+        tripKeeps && replacedEnds,
+        std::string(tripKeeps ? "kept through the trip" : "lost at the trip") +
+            (replacedEnds ? ", replaced: remembered" : ", replaced: not remembered"));
 
     // The memory across checkpoints, through the planner state's steps: the first takes the trip and its end remembers
     // it; the next does not choose it again; a fine reading forgets it; far again, a lag grown by one, a purse that
@@ -308,7 +430,8 @@ inline std::vector<Check> StrengthChecks()
 
     // The bench's synthetic states (the recorded goal rows hold no strength state): per state the choice, and the goal
     // taken away from a checkpoint and at one. SG6 changes no goal: the trainer and riding visits it names are the
-    // needs' due trips already first, the buy trip and the earning build nothing until SG7 and SG8
+    // needs' due trips already first; these states give no auctioneer way and no circuit, so the buy trip (SG7) and
+    // the earning (SG8) build nothing here (their options are checked above and below)
     Strength::Memory remembered{};
     Strength::Choice visited;
     visited.part = Strength::Part::Training;
@@ -391,28 +514,45 @@ inline std::vector<Check> StrengthChecks()
         ChoiceText(buy) + " / " + ChoiceText(bound) + " / " + TopWord(buy));
 
     // The checkpoint gap (SG6 review): a plan asked before the checkpoint is taken after it. It made no choice, so the
-    // strength flag stays and the next plan is asked; that plan carries the choice and taking it spends the flag
-    GoalApply::BotGoals flagged;
-    GoalPlan early;
-    early.ranked = Rank(rich, SituationOf(rich, gearFar, false, route));
-    early.strengthAsked = false;
-    flagged.strengthDue = true;  // EndRouteOrder of a done order, after the early plan was asked
-    GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(early)), 0);
-    bool const askAgain = GoalApply::SpendStrength(flagged);
-    bool const stays = flagged.strengthDue && !flagged.plan->ranked.strength;
-    Situation lateSituation = SituationOf(rich, gearFar, flagged.strengthDue, route);
-    GoalPlan late;
-    late.ranked = Rank(rich, lateSituation);
-    late.strengthAsked = lateSituation.strengthAsked;
-    GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(late)), 0);
-    bool const chose = flagged.plan->ranked.strength.has_value();
-    bool const askedOnce = !GoalApply::SpendStrength(flagged);
+    // strength flag stays and the next plan is asked; that plan carries the choice and taking it spends the flag. The
+    // same for an earning (SG8): the early plan holds no Money option, the late one its earning
+    auto const gap =
+        [&route](Snapshot const& bot, State const& state, std::optional<GatherNode> const& earn, Remedy remedy)
+    {
+        GoalApply::BotGoals flagged;
+        GoalPlan early;
+        Situation earlySituation = SituationOf(bot, state, false, route);
+        earlySituation.earn = earn;
+        early.ranked = Rank(bot, earlySituation);
+        early.strengthAsked = false;
+        bool const earlyMoney = Has(early.ranked, GoalKind::Money);
+        flagged.strengthDue = true;  // EndRouteOrder of a done order, after the early plan was asked
+        GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(early)), 0);
+        bool const askAgain = GoalApply::SpendStrength(flagged);
+        bool const stays = flagged.strengthDue && !flagged.plan->ranked.strength;
+        Situation lateSituation = SituationOf(bot, state, flagged.strengthDue, route);
+        lateSituation.earn = earn;
+        GoalPlan late;
+        late.ranked = Rank(bot, lateSituation);
+        late.strengthAsked = lateSituation.strengthAsked;
+        GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(late)), 0);
+        bool const chose =
+            flagged.plan->ranked.strength.has_value() && flagged.plan->ranked.strength->choice.remedy == remedy;
+        bool const earns = remedy != Remedy::Earn || (!earlyMoney && Has(flagged.plan->ranked, GoalKind::Money));
+        bool const askedOnce = !GoalApply::SpendStrength(flagged);
+        bool const pass = askAgain && stays && chose && earns && askedOnce && !flagged.strengthDue &&
+                          !GoalApply::SpendStrength(flagged);
+        std::string const text = std::string(askAgain ? "asks again" : "no ask") + (stays ? ", flag stays" : "") +
+                                 (chose ? ", chose" : "") + (earns ? "" : ", no earning") +
+                                 (flagged.strengthDue ? ", flag left" : ", spent");
+        return std::make_pair(pass, text);
+    };
+    auto const [buyGap, buyText] = gap(rich, gearFar, std::nullopt, Remedy::None);
+    auto const [earnGap, earnText] = gap(poor, shortOf, circuit, Remedy::Earn);
     Add(checks,
-        "strength (SG7): a plan asked before the checkpoint leaves the strength flag and asks the next plan; that plan "
-        "makes the choice and spends the flag",
-        askAgain && stays && chose && askedOnce && !flagged.strengthDue && !GoalApply::SpendStrength(flagged),
-        std::string(askAgain ? "asks again" : "no ask") + (stays ? ", flag stays" : "") + (chose ? ", chose" : "") +
-            (flagged.strengthDue ? ", flag left" : ", spent"));
+        "strength (SG7, SG8): a plan asked before the checkpoint leaves the strength flag and asks the next plan; that "
+        "plan makes the choice (an earning with its option) and spends the flag",
+        buyGap && earnGap, buyText + " / " + earnText);
 
     return checks;
 }

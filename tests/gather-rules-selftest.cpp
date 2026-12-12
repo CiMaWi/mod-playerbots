@@ -1237,19 +1237,13 @@ void PrintCircuit(std::string const& where, Point const& anchor, Scenario const&
         std::cout << "none (no stop pays)\n";
         return;
     }
-    double const money = option.copperWorth * s.bot.rates.factor;
-    double const rest = option.xpWorth + option.itemWorth * s.bot.rates.exchange +
-                        Planner::Goals::BAND_XP_PER_MINUTE[WorldTravel::LevelBand(s.bot.level)] *
-                            Planner::Goals::SKILLUP_MINUTES * option.skillPoints;
     std::cout << circuit.stops.size() << " stops (" << kills << " kills, " << circuit.stops.size() - kills
               << " nodes), lap " << Fixed(circuit.lapYards, 0) << " yd / " << Fixed(circuit.lapMinutes) << " min, "
               << (circuit.once ? std::string("walked once")
                                : std::to_string(circuit.laps) + (circuit.laps == 1 ? " lap" : " laps"))
               << "; option: " << Fixed(option.gatherMinutes) << " min, copper " << Fixed(option.copperWorth, 0)
               << ", item worth " << Fixed(option.itemWorth, 0) << " c, skill points " << Fixed(option.skillPoints, 2)
-              << ", XP " << Fixed(option.xpWorth, 0) << "; to the planner a "
-              << (s.bot.shortOfGold && money > 0.0 && money >= rest ? "money goal (gold_short)" : "gather goal")
-              << " (money " << Fixed(money, 0) << " vs the rest " << Fixed(rest, 0) << " value units)\n";
+              << ", XP " << Fixed(option.xpWorth, 0) << "; to the planner a gather goal\n";
 }
 
 void PrintScenario(Scenario const& s)

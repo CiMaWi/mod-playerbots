@@ -1200,6 +1200,12 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                     SkillPathBridge::RatesOf(snapshot, SkillPathBridge::ReserveBeforeProfession(needs)));
                 FillGatherCircuit(snapshot, path.get(), *gatherRates, pathData, competing,
                                   SkillPathBridge::ShortOfGold(snapshot, needs), filled);
+                // Strength SG8: the earning's circuit, when the checkpoint's choice is to earn (the model makes the
+                // same choice from the same inputs, Goals::ChoiceOf)
+                if (filled.strengthAsked && filled.strength.read)
+                    if (Strength::Choice const choice = Goals::ChoiceOf(filled.strength);
+                        choice.remedy == Strength::Remedy::Earn)
+                        FillEarnCircuit(snapshot, path.get(), *gatherRates, pathData, filled);
                 // A fishing trip in the zone at the same prices (professions WR16b)
                 FillFishWaters(snapshot, path.get(), *gatherRates, filled);
             }

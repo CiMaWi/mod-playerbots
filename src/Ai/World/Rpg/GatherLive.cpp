@@ -10,12 +10,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 #include "BotTravel.h"
 #include "Chat.h"
 #include "DBCStores.h"
+#include "EarnRules.h"
 #include "Formulas.h"
 #include "GatherNodeMgr.h"
 #include "GatherRules.h"
@@ -28,6 +30,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "PoolMgr.h"
 #include "SkillPathBridge.h"
 #include "SkillPathLive.h"
 #include "SpellInfo.h"
@@ -391,11 +394,12 @@ bool HoldsGatherTool(std::vector<uint32> const& toolsHeld, uint16 skill)
                        });
 }
 
-void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
-                       PathData const& data, uint32 competing, bool shortOfGold, Goals::Situation& situation)
+namespace
 {
-    if (!data.recipes)
-        return;
+// The bot as the circuit rules see it (WR13b)
+Gather::Gatherer GathererOf(Snapshot const& snapshot, Materials::Rates const& rates, PathData const& data,
+                            bool shortOfGold)
+{
     Gather::Gatherer gatherer;
     // A miner without a pick plans no vein (WPC8): the cast asks for one, so each vein timed out until the tool errand
     // bought it
@@ -412,6 +416,16 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
     if (snapshot.runSpeed > 0.0f)
         gatherer.rates.runSpeed = snapshot.runSpeed;
     gatherer.rates.groupSize = std::max<uint8>(snapshot.groupSize, 1);
+    return gatherer;
+}
+}  // namespace
+
+void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
+                       PathData const& data, uint32 competing, bool shortOfGold, Goals::Situation& situation)
+{
+    if (!data.recipes)
+        return;
+    Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, shortOfGold);
     std::vector<Gather::Node> nodes;
     if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
         if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
@@ -441,6 +455,34 @@ void FillGatherCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Ma
         return;
     option.competingBots = competing;
     situation.nodes.push_back(std::move(option));
+}
+
+void FillEarnCircuit(Snapshot const& snapshot, SkillPath::Path const* path, Materials::Rates const& rates,
+                     PathData const& data, Goals::Situation& situation)
+{
+    if (!data.recipes)
+        return;
+    Gather::Gatherer const gatherer = GathererOf(snapshot, rates, data, true);
+    std::vector<Gather::Node> nodes;
+    if (gatherer.Find(SKILL_HERBALISM) || gatherer.Find(SKILL_MINING))
+        if (std::vector<GatherNodeSpawn> const* spawns = ZoneSpawns(snapshot.position.map, snapshot.zone))
+            nodes = NodesOf(*spawns, snapshot.zone, snapshot.level, path, data);
+    CreatureStops creatures = CreatureStopsOf(snapshot, path, data, gatherer);
+    Gather::DropCreatureStops(creatures.stops, situation.fightsHeld, snapshot.unarmed);
+    nodes.insert(nodes.end(), std::make_move_iterator(creatures.stops.begin()),
+                 std::make_move_iterator(creatures.stops.end()));
+    if (nodes.empty())
+        return;
+    Gather::DropRefused(nodes, snapshot.position.map, snapshot.gatherRefused);
+    Gather::ApplySight(nodes, snapshot.gatherUp, snapshot.gatherDown);
+    Planner::QuestPlan::Point const here{snapshot.position.x, snapshot.position.y, snapshot.position.z};
+    std::optional<Gather::Circuit> const circuit = Strength::EarnCircuit(here, nodes, gatherer);
+    if (!circuit)
+        return;
+    Goals::GatherNode option = Gather::CircuitOption(*circuit, nodes, gatherer, snapshot.position.map);
+    if (!option.id)
+        return;
+    situation.earn = std::move(option);
 }
 
 void FillGatherSight(Player* bot, Snapshot& snapshot)
@@ -506,6 +548,50 @@ void UpdateGatherRates(uint32 diff)
 }
 
 GatherRate::View GatherRatesNow() { return {rateSlot.Current()}; }
+
+bool HandleStandCommand(ChatHandler* handler, std::vector<std::string> const& args)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("professions stand");
+    constexpr uint32 STAND_DRAWS = 64;  // a pool of n members misses one spawn 64 times with chance (1 - 1/n)^64
+    WorldSession* const session = handler->GetSession();
+    if (session && session->GetSecurity() < SEC_GAMEMASTER)
+    {
+        handler->SendErrorMessage("Professions stand needs a game master (a test fixture)");
+        return false;
+    }
+    std::string name = args.size() > 1 ? args[1] : "";
+    Player* bot = !name.empty() && normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
+    Optional<uint32> const spawnId = args.size() > 2 ? Acore::StringTo<uint32>(args[2]) : Optional<uint32>();
+    if (!bot || !bot->IsInWorld() || !spawnId || !*spawnId)
+    {
+        handler->SendErrorMessage(
+            "Usage: playerbots professions stand <bot> <spawnId> (an online bot, a pooled spawn)");
+        return false;
+    }
+    uint32 const pool = sPoolMgr->IsPartOfAPool<GameObject>(*spawnId);
+    if (!pool)
+    {
+        handler->SendErrorMessage("Professions stand: spawn {} is in no pool", *spawnId);
+        return false;
+    }
+    SpawnedPoolData& spawns = bot->GetMap()->GetPoolData();
+    uint32 draws = 0;
+    while (!spawns.IsSpawnedObject<GameObject>(*spawnId) && draws < STAND_DRAWS)
+    {
+        sPoolMgr->DespawnPool(spawns, pool);
+        sPoolMgr->SpawnPool(spawns, pool);
+        ++draws;
+    }
+    if (!spawns.IsSpawnedObject<GameObject>(*spawnId))
+    {
+        handler->SendErrorMessage("Professions stand {}: spawn {} of pool {} not drawn after {} draws", bot->GetName(),
+                                  *spawnId, pool, draws);
+        return false;
+    }
+    handler->PSendSysMessage("Professions stand {}: ok, spawn {} of pool {} up after {} draws", bot->GetName(),
+                             *spawnId, pool, draws);
+    return true;
+}
 
 bool HandleRatesCommand(ChatHandler* handler, std::vector<std::string> const& args)
 {
