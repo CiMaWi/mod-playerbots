@@ -11292,6 +11292,14 @@ void TestAs11aNamed()
     Check(TakesFlight(judged, lives) && !TakesFlight(judged, caught) && !TakesFlight(taken, lives) &&
               !TakesFlight(player, lives) && !TakesFlight(better, lives),
           "flight: taken only when lost, forecast to live, and keeping more health than staying");
+    // The refused leave's row: stay with rule (a) holding, written once when the state turns true
+    FightAnswer refusedStay = judged;
+    FightAnswer wonStay = taken;
+    FightAnswer leaving = judged;
+    leaving.verdict = FightVerdict::Leave;
+    Check(LeaveRefused(refusedStay) && !LeaveRefused(wonStay) && !LeaveRefused(leaving) && !LeaveRefused(player) &&
+              !LeaveRefused(FightAnswer{}),
+          "flight: a leave is refused when the answer is stay while the units would not be taken");
     // The ends
     FlightNow now{false, 1, true, 1000, 30000, 2000};
     FlightNow dead = now;

@@ -2389,6 +2389,15 @@ inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecas
     return forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, judged.stayEnd);
 }
 
+// A leave the forecast refused (AS11b): the answer is stay, but rule (a) holds (the units would not be taken at this
+// health); so the bot would have left, had the flight lived through the resets and kept more than staying. TakeFlight
+// turns a Leave answer to stay too, so the same state marks its refusal: a row is written when this turns true
+inline bool LeaveRefused(FightAnswer const& judged)
+{
+    return judged.verdict == FightVerdict::Stay && judged.scope == FightScope::Judged && judged.chaserCount > 0 &&
+           !Takes(judged.ours, judged.theirs);
+}
+
 // The judgement's chasers (AS11b): each unit at its place and home, just struck (the bot fights it), its leash timer at
 // its level, the class's rate by its strength as its cost per second; in guid order, so the forecast's sum does not
 // depend on the units' order

@@ -2266,6 +2266,10 @@ void JudgeOpenFight(Player* bot, Store& store, AwarenessRules::FightWhy why)
     AwarenessRules::FightInput const input = FightInputOf(bot, store, why);
     AwarenessRules::FightAnswer const answer = AwarenessRules::JudgeFight(input);
     bool const changed = answer.verdict != store.fightAnswer.verdict;
+    // The leave the forecast refused (once, when the state turns true; a refused take already wrote its row)
+    if (AwarenessRules::LeaveRefused(answer) && !AwarenessRules::LeaveRefused(store.fightAnswer))
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", answer.chaserCount,
+                       static_cast<int64>(std::lround(answer.leaveEnd * 100.0)));
     store.fightAnswer = answer;
     store.fightJudgedPct = input.healthPct;
     if (changed)
