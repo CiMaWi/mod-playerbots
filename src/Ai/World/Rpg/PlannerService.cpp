@@ -1819,6 +1819,7 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         walk.working = walk.runs && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
     }
     inputs.situation.underWay = GoalApply::UnderWayOf(goals, walk);
+    inputs.situation.fieldOrderNode = GoalApply::FieldOrderNode(goals);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;

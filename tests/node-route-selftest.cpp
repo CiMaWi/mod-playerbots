@@ -36,6 +36,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -3036,7 +3037,46 @@ void CrowdedField()
         Check(!plan.stops.empty() && plan.stops[0].order.node == first,
               "crowd: the boars " + std::to_string(done) + " of 8 at one bot per spawn, the first stop is node " +
                   std::to_string(first) + ": " + TieText(plan));
+        // Questing-4 QU23b: the order names the crowd and the spawns its stop was priced at (its `node` row)
+        std::uint32_t const bots = done ? 8u : 0u;
+        Check(
+            !plan.stops.empty() && plan.stops[0].order.crowdBots == bots && plan.stops[0].order.spawns == 8,
+            "crowd: the first order carries the " + std::to_string(bots) + " other bots and the 8 spawns of its stop");
     }
+}
+
+// Questing-4 QU23b (QU.37): the count the world thread's pass makes and the route's ask reads. A bot counts at the node
+// of its running field order (from the order's start, its walk included); a hand-in, a way, an order at no node and
+// no order count nothing. The ask's crowd is sorted by node and leaves the bot's own order out, never below 0
+void CrowdCount()
+{
+    using GoalApply::BotGoals;
+    using GoalApply::FieldOrderNode;
+    BotGoals goals;
+    Check(FieldOrderNode(goals) == 0, "crowd count: no running order counts at no node");
+    QuestOrder order;
+    order.word = QuestOrderWord::Field;
+    order.node = 7;
+    goals.route.running = order;
+    Check(FieldOrderNode(goals) == 7, "crowd count: a running field order counts at its node");
+    goals.route.running->word = QuestOrderWord::HandIn;
+    Check(FieldOrderNode(goals) == 0, "crowd count: a hand-in order counts nowhere");
+    goals.route.running->word = QuestOrderWord::Way;
+    Check(FieldOrderNode(goals) == 0, "crowd count: a way counts nowhere");
+    goals.route.running->word = QuestOrderWord::Field;
+    goals.route.running->node = 0;
+    Check(FieldOrderNode(goals) == 0, "crowd count: a field order at no node counts nowhere");
+
+    std::unordered_map<std::uint32_t, std::uint32_t> const fieldBots = {{30, 2}, {5, 10}, {12, 1}, {9, 0}};
+    std::vector<NodeCrowd> const others = {{5, 10}, {12, 1}, {30, 2}};
+    Check(GoalRoute::CrowdOf(fieldBots, 0) == others, "crowd count: a bot with no order reads every count, by node");
+    Check(GoalRoute::CrowdOf(fieldBots, 99) == others,
+          "crowd count: an order at a node nobody counted changes nothing");
+    std::vector<NodeCrowd> const withoutOwn = {{5, 9}, {12, 1}, {30, 2}};
+    Check(GoalRoute::CrowdOf(fieldBots, 5) == withoutOwn, "crowd count: the bot's own order is left out of its node");
+    std::vector<NodeCrowd> const alone = {{5, 10}, {30, 2}};
+    Check(GoalRoute::CrowdOf(fieldBots, 12) == alone, "crowd count: alone at its node the bot sees no crowd there");
+    Check(GoalRoute::CrowdOf({}, 5).empty(), "crowd count: no snapshot count, no crowd");
 }
 
 // Round 4's state (questing-3 QT28, PLAN 3.6 point 1): the bot stands at the last two kills of a quest whose ender is
@@ -5634,6 +5674,7 @@ int main(int argc, char** argv)
     PricedByWork();
     SeenEmpty();
     CrowdedField();
+    CrowdCount();
     LastKillsFirst();
     TestOrderNode();
     GeneratedRoutes(seed);

@@ -603,6 +603,8 @@ inline QuestOrder OrderOf(Choice const& choice, std::span<Need const> needs, Ask
     order.pricedMinutes = offer.pricedMinutes;
     order.worthPerMinute = Route::StopValue(offer.worth, 0.0f, order.pricedMinutes);
     order.node = candidate.node;
+    order.crowdBots = offer.crowdBots;
+    order.spawns = offer.spawns;
     order.z = candidate.z;
     return order;
 }

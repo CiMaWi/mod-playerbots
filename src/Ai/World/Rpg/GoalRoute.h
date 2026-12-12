@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,25 @@ namespace Planner
 {
 namespace GoalRoute
 {
+// Questing-4 QU23b (QU.37): the crowd the route's offers read (NodeRoute::Ask::crowd), sorted by node, from the bots
+// the world thread's pass counted on a field order at each node (CrowdingSnapshot::fieldBots). The bot's own running
+// field order at `ownNode` is left out; the snapshot may predate it, so the count errs low, the safe side. Players
+// hold no order and are never counted
+inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uint32_t> const& fieldBots,
+                                      std::uint32_t ownNode)
+{
+    std::vector<NodeCrowd> crowd;
+    crowd.reserve(fieldBots.size());
+    for (auto const& [node, bots] : fieldBots)
+    {
+        std::uint32_t const others = node == ownNode && bots ? bots - 1 : bots;
+        if (node && others)
+            crowd.push_back({node, others});
+    }
+    std::sort(crowd.begin(), crowd.end(), [](NodeCrowd const& a, NodeCrowd const& b) { return a.node < b.node; });
+    return crowd;
+}
+
 // A part of the build as its caller times it (questing WQ18b part 3: the service's PerfMonitor rows, where a goals
 // job's route time goes; a harness hands none in and no clock is read). Questing-2 QS21: the stops' part split by
 // NodeRoute::Meter, each reported once per build
@@ -234,6 +254,10 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
     ask.emptiedNodes = remembered.emptied;
+    // Questing-4 QU23b: the other bots ordered to each node, as the job's snapshot counted them
+    std::vector<NodeCrowd> const crowd =
+        context.crowding ? CrowdOf(context.crowding->fieldBots, situation.fieldOrderNode) : std::vector<NodeCrowd>{};
+    ask.crowd = crowd;
     ask.pricing = pricing;
     ask.meter = meter;
     ask.services = situation.wantedServices;

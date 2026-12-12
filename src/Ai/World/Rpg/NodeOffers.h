@@ -210,6 +210,10 @@ struct Offer
     // Questing-4 QU39 (QU.32): the credits of the needs its takes open, worked in the same stay (Offers::Opening), into
     // the look ahead's needs (NodeRoute::Detail::Walk::ahead), ascending; their worth is in `worth`
     std::vector<NeedCredits> opened;
+    // Questing-4 QU23b: the crowd the share was taken at, for the order's row: the other bots ordered to the node and
+    // the spawns of the kinds the stop needs there (Detail::Stay)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
 };
 
 // The nodes of one need
@@ -377,6 +381,8 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         if (!i || hits[i].row != hits[i - 1].row)
             spawns += supply[hits[i].row].spawns;
     float const crowd = CrowdShare(crowdBots, spawns);
+    offer.crowdBots = crowdBots;
+    offer.spawns = spawns;
     for (std::size_t i = 0; i < hits.size();)
     {
         std::size_t j = i;

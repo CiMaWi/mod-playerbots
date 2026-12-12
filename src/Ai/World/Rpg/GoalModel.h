@@ -541,6 +541,9 @@ struct Situation
     NodeMemory remembered;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
     UnderWay underWay;
+    // Questing-4 QU23b: the node of the bot's running field order (GoalApply::FieldOrderNode), left out of the crowd
+    // its route reads (GoalRoute::CrowdOf); 0: none
+    std::uint32_t fieldOrderNode{0};
     // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; the live fill is needs and errands 4's
     // NQ32, a harness fills it today
     std::vector<WorldTravel::WantedService> wantedServices;

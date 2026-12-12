@@ -171,6 +171,10 @@ struct QuestOrder
     float worthPerMinute{0.0f};  // what the plan expects of the priced stay
     std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
     float z{0.0f};          // the node point's height
+    // Questing-4 QU23b: the crowd the plan priced at the node, for the order's `quest_field node` row: the other bots
+    // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
