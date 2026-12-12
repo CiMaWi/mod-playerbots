@@ -29,7 +29,7 @@ struct TickFacts
     bool targetInReach = false;
     bool sightFailed = false;    // a candidate's cast test failed for line of sight
     bool noPowerFailed = false;  // a candidate's cast failed with SPELL_FAILED_NO_POWER
-    bool gateUnmet = false;      // a power gate unmet within GATE_WINDOW_MS and the power still below it
+    bool gateUnmet = false;      // a power gate unmet within GATE_WINDOW_MS and its resource still below it
     bool otherFailed = false;    // a candidate that passed useful and possible failed for another reason
 };
 
@@ -97,9 +97,19 @@ constexpr bool AtCap(PowerKind kind, std::uint32_t value, std::uint32_t max)
     return counted && max && value >= max;
 }
 
-// An unmet power gate (a table row's PowerAtLeast term, the base's rage and energy triggers): one store per unmet
-// check, the lowest amount of a tick wins; evidence of waiting while it is recent and the power still below it
+// An unmet power gate (a table row's PowerAtLeast term, the base's rage and energy triggers, the cast gate): per
+// resource, the lowest amount of a tick wins; evidence of waiting while it is recent and the resource still below it
 constexpr std::uint32_t GATE_WINDOW_MS = 2000;
+
+static_assert(static_cast<std::uint8_t>(Resource::Mana) == static_cast<std::uint8_t>(PowerKind::Mana) &&
+              static_cast<std::uint8_t>(Resource::Rage) == static_cast<std::uint8_t>(PowerKind::Rage) &&
+              static_cast<std::uint8_t>(Resource::Focus) == static_cast<std::uint8_t>(PowerKind::Focus) &&
+              static_cast<std::uint8_t>(Resource::Energy) == static_cast<std::uint8_t>(PowerKind::Energy) &&
+              static_cast<std::uint8_t>(Resource::Runes) == static_cast<std::uint8_t>(PowerKind::Rune) &&
+              static_cast<std::uint8_t>(Resource::RunicPower) == static_cast<std::uint8_t>(PowerKind::RunicPower));
+
+// A power's resource: the same value
+constexpr Resource ResourceOf(PowerKind kind) { return static_cast<Resource>(kind); }
 
 // The rows' fields: 15-bit times in tenths of a second, capped at TIME_MAX (54.6 minutes); a fight writes a running
 // pair every SPLIT_MS (at the bot's update, CF.32) so no time reaches the cap

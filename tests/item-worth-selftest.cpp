@@ -17,6 +17,7 @@
 
 #include "ItemWorthRules.h"
 #include "LootInteraction.h"
+#include "QuestItemRules.h"
 
 using WorldTravel::OutletYield;
 
@@ -140,6 +141,63 @@ void CheckItemWorth()
     Check(WorldTravel::LowestWorthVictim(full) == 2, "full bags: junk goes before a kept item");
     Check(WorldTravel::LowestWorthVictim({{400, false}, {900, false}}) == 0,
           "full bags: the kept item goes only when everything else is worth more");
+
+    // Questing QU14 (QU.3): a quest item the bot owns is kept as one; an unowned one is an ordinary item. Its usage
+    // carries the answer into the facts (ItemUsageValue::ItemWorth)
+    auto const factsOf = [](WorldTravel::QuestItemTie const& tie)
+    {
+        ItemFacts facts;
+        facts.Kept = WorldTravel::OwnedQuestItem(tie);
+        return facts;
+    };
+    WorldTravel::QuestItemTie held;
+    held.wantedByLog = true;
+    Check(WorldTravel::ClassifyForSpace(factsOf(held)) == SpaceClass::Priceless,
+          "owned: an item a held quest wants stays priceless");
+    // A held quest's source item has no price: the log wants it all the same
+    WorldTravel::QuestItemTie source;
+    source.wantedByLog = true;
+    Check(WorldTravel::ItemWorth(WorldTravel::ClassifyForSpace(factsOf(source)), 0, 0, 1, 1.0f) ==
+              WorldTravel::WORTH_PRICELESS,
+          "owned: a held quest's source item without a price is never destroyed");
+    WorldTravel::QuestItemTie const loose;  // of the class "quest", wanted by no quest of the log, starts none
+    SpaceClass const looseClass = WorldTravel::ClassifyForSpace(factsOf(loose));
+    Check(looseClass == SpaceClass::Sell && WorldTravel::ItemWorth(looseClass, 125, 0, 2, 1.0f) == 250,
+          "unowned: a quest item with a price sells");
+    uint32_t const boundWorth = WorldTravel::ItemWorth(looseClass, 0, 0, 1, 1.0f);
+    std::vector<SpaceCandidate> const laden = {
+        {WorldTravel::WORTH_PRICELESS, false}, {250, false}, {boundWorth, false}, {40, false}};
+    Check(boundWorth == 0 && WorldTravel::LowestWorthVictim(laden) == 2,
+          "unowned: a bound quest item without a price goes first for space");
+
+    WorldTravel::QuestItemTie starter;
+    starter.startsQuest = true;
+    Check(WorldTravel::OwnedQuestItem(starter),
+          "a starter of a quest the bot could still take is owned (place, level, give-up do not count)");
+    WorldTravel::QuestItemTie done = starter;
+    done.starterDone = true;
+    Check(!WorldTravel::OwnedQuestItem(done), "a starter of a quest the bot has done is unowned");
+    WorldTravel::QuestItemTie barred = starter;
+    barred.starterBarred = true;
+    Check(!WorldTravel::OwnedQuestItem(barred), "a starter its class or race can never take is unowned");
+    done.wantedByLog = true;
+    Check(WorldTravel::OwnedQuestItem(done), "a done quest's starter a held quest wants stays owned");
+    Check(!WorldTravel::StarterOwned(done), "the done starter itself counts as no starter");
+}
+
+// QU51: the smart destroy's quest usage step takes no item the bot owns as a quest item, an unowned one stays
+void CheckDestroyKeepsOwned()
+{
+    // item entries stand for Item*: 100 and 300 are wanted by a quest of the log, 200 starts a done quest
+    std::vector<uint32_t> items = {100, 200, 300};
+    WorldTravel::EraseOwnedQuestItems(items, [](uint32_t entry) { return entry != 200; });
+    Check(items.size() == 1 && items[0] == 200, "destroy: the quest step keeps what a quest wants, takes the unowned");
+    std::vector<uint32_t> owned = {100, 300};
+    WorldTravel::EraseOwnedQuestItems(owned, [](uint32_t) { return true; });
+    Check(owned.empty(), "destroy: a quest step of owned items destroys nothing");
+    std::vector<uint32_t> none;
+    WorldTravel::EraseOwnedQuestItems(none, [](uint32_t) { return true; });
+    Check(none.empty(), "destroy: an empty quest step stays empty");
 }
 
 void CheckDestroy()
@@ -599,6 +657,7 @@ int main()
     CheckBands();
     CheckItemWorth();
     CheckDestroy();
+    CheckDestroyKeepsOwned();
     CheckMeasure();
     CheckTravel();
     CheckSlotWorth();

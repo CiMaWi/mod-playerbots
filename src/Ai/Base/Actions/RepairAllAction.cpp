@@ -29,6 +29,7 @@ bool RepairAllAction::Execute(Event event)
 
         if (!Steering::Refuses(botAI, Steering::Raw::Turn))
             bot->SetFacingToObject(unit);
+        unit->PauseMovementForInteraction(bot);
         float discountMod = bot->GetReputationPriceDiscount(unit);
 
         uint32 botMoney = bot->GetMoney();

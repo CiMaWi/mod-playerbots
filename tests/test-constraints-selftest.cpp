@@ -441,6 +441,17 @@ bool RowWorks(Row const& row)
         return untouched && GhostWalksStand(GHOSTSTALL) && GhostWalksStand(HOLD | GHOSTSTALL) && !GhostWalksStand(0) &&
                !GhostWalksStand(STATES & ~GHOSTSTALL) && !GhostWalksStand(HOLD) && (GHOSTSTALL & HOLD) == 0 &&
                !EndsStatus(0, GHOSTSTALL);
+    // Only nodraw puts the bot in the questing draw's control group (questing-4 QU49): nothing on the bot changes, the
+    // hold never sets it, it ends no status
+    if (name == "nodraw")
+        return untouched && DrawHeld(NODRAW) && DrawHeld(HOLD | NODRAW) && !DrawHeld(0) &&
+               !DrawHeld(STATES & ~NODRAW) && !DrawHeld(HOLD) && (NODRAW & HOLD) == 0 && !EndsStatus(0, NODRAW);
+    // Only quickorder quickens the bot's field orders (questing-4 QU55): nothing on the bot changes, the hold never
+    // sets it, it ends no status
+    if (name == "quickorder")
+        return untouched && OrdersQuickened(QUICKORDER) && OrdersQuickened(HOLD | QUICKORDER) && !OrdersQuickened(0) &&
+               !OrdersQuickened(STATES & ~QUICKORDER) && !OrdersQuickened(HOLD) && (QUICKORDER & HOLD) == 0 &&
+               !EndsStatus(0, QUICKORDER);
     // Only joins makes every offer the bot may take a forced Join; nothing on the bot changes, the hold never sets it,
     // it ends no status
     if (name == "joins")
@@ -544,7 +555,8 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, clientlog, steer, slow",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, nodraw, quickorder, clientlog, steer, "
+              "slow",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,
@@ -573,6 +585,9 @@ void TestTable()
               GiverSought(true, true, NOQUEST) && !GiverSought(false, true, NOQUEST) && !GiverSought(false, false, 0) &&
               GiverSought(false, true, HOLD & ~NOQUEST),
           "noquest: the giver search seeks a giver for a turn-in, never for an accept the bot may not make");
+    Check(StartItemQuestTaken(true, 0) && !StartItemQuestTaken(false, 0) && !StartItemQuestTaken(true, NOQUEST) &&
+              !StartItemQuestTaken(true, HOLD) && StartItemQuestTaken(true, HOLD & ~NOQUEST),
+          "noquest: a quest a bag item starts (the accept's source other) is not taken while the bot may accept none");
 }
 
 void TestHeldIdle()

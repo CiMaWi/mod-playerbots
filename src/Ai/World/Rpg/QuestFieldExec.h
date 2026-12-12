@@ -46,6 +46,8 @@ namespace QuestFieldExec
 // Quiet (QuietMs: no candidate and no credit) this long: dry. Since questing-3 QT30 it is the bound, not the rule: a
 // node seen empty asks the planner at once (SeesEmpty)
 constexpr std::uint32_t LOOK_MS = 60 * 1000;
+// Questing-4 QU55: a field order under the test constraint quickorder waits a quarter as long (QuickMs)
+constexpr std::uint32_t QUICK_DIVISOR = 4;
 constexpr float WALK_SLACK = 2.0f;            // not at the place after this many times the planned walk plus the
                                               // stay: the order ends `time` (every order ends)
 constexpr float MAX_MINUTES = 24.0f * 60.0f;  // a stay or walk longer than this counts as this long
@@ -209,9 +211,32 @@ std::vector<std::uint32_t> TurnedReady(std::span<QuestOrderOpen const> open, Rea
     return quests;
 }
 
+// Questing-4 QU55: a quest the order expects to hand in that is ready (ready(quest): complete) but was never named
+// (counted(quest): its QuestReady row was written, PlayerbotAI::RecordQuestCompleted), each once, ascending. A quest
+// that turned ready between two orders was worked by neither order's count (TurnedReady), so the order that starts
+// to hand it in writes its row
+template <typename Ready, typename Counted>
+std::vector<std::uint32_t> ReadyUnnamed(QuestOrder const& order, Ready const& ready, Counted const& counted)
+{
+    std::vector<std::uint32_t> quests;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective == QuestFields::HAND_IN && ready(need.quest) && !counted(need.quest))
+            quests.push_back(need.quest);
+    std::sort(quests.begin(), quests.end());
+    quests.erase(std::unique(quests.begin(), quests.end()), quests.end());
+    return quests;
+}
+
 inline std::uint32_t MinutesMs(float minutes)
 {
     return static_cast<std::uint32_t>(std::clamp(minutes, 0.0f, MAX_MINUTES) * static_cast<float>(MS_PER_MINUTE));
+}
+
+// Questing-4 QU55: a field order's wait under the test constraint quickorder (run.quick): a QUICK_DIVISOR-th of it;
+// an order at NPCs and a way keep theirs
+inline std::uint32_t QuickMs(QuestOrderRun const& run, std::uint32_t ms)
+{
+    return run.quick && run.order.word == QuestOrderWord::Field ? ms / QUICK_DIVISOR : ms;
 }
 
 // Questing-2 QS16a (DP.23: danger is awareness's): a candidate awareness left or does not see is not taken; one not
@@ -608,7 +633,7 @@ inline bool BeginPaidWait(QuestOrderRun& run, std::uint32_t now, float pricedMin
     if (!EmptyHolds(run) || run.paidSince || !(pricedMinutes > 0.0f))
         return false;
     run.paidSince = Stamp(now);
-    run.paidMs = MinutesMs(pricedMinutes);
+    run.paidMs = QuickMs(run, MinutesMs(pricedMinutes));
     return true;
 }
 
@@ -662,13 +687,13 @@ inline std::optional<QuestOrderEnd> End(QuestOrderRun const& run, std::uint32_t 
     // restarts it, as a credit restarts the walk's bound); a field's stay is the planned one, from the arrival
     bool const atNpc = order.word == QuestOrderWord::HandIn;
     std::uint32_t const stayed = atNpc && run.lastCount ? std::min(atPlace, now - run.lastCount) : atPlace;
-    if (stayed >= MinutesMs(order.minutes) + NpcSlackMs(order))
+    if (stayed >= QuickMs(run, MinutesMs(order.minutes)) + NpcSlackMs(order))
         return PaidWait(run) && !finding ? QuietEnd(run, now) : QuestOrderEnd::Time;
     if (finding)
         return std::nullopt;
     if (PaidWait(run))
         return now - run.paidSince >= run.paidMs ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
-    return QuietMs(run, now) >= LOOK_MS ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
+    return QuietMs(run, now) >= QuickMs(run, LOOK_MS) ? std::optional<QuestOrderEnd>(QuietEnd(run, now)) : std::nullopt;
 }
 
 // Questing-3 QT29 (QT.15): whether a field order is working, asked each time a plan is taken: it holds a target, or
@@ -714,6 +739,7 @@ constexpr StatusEnd::Outcome OutcomeOf(QuestOrderEnd end)
         case QuestOrderEnd::Dry:
         case QuestOrderEnd::Bags:    // WQ18b: the bags refused the hand-ins; no failure row either
         case QuestOrderEnd::Danger:  // QS16a: not StatusEnd's Danger, which stalls the whole run (GoalInterface.h)
+        case QuestOrderEnd::Stall:   // questing-4 QU35: the stall net
             return StatusEnd::Outcome::TimedOut;
         case QuestOrderEnd::Replaced:
             return StatusEnd::Outcome::Ordered;
@@ -818,6 +844,22 @@ inline std::vector<std::uint32_t> NoEnderQuests(QuestOrderRun const& run)
     return quests;
 }
 
+// questing-4 QU18: an order's arrival drops the giver skips (skips: giver -> when) of the enders of the hand-ins it
+// expects, so a skip of the trip's rule does not hide them from it; every other skip stays. isEnder(giver, quest):
+// whether the giver ends the quest. Returns how many it dropped
+template <class Skips, class IsEnder>
+std::size_t DropEnderSkips(Skips& skips, QuestOrder const& order, IsEnder&& isEnder)
+{
+    auto const expectedEnder = [&order, &isEnder](auto const& skip)
+    {
+        for (QuestOrderNeed const& need : order.expected)
+            if (need.objective == QuestFields::HAND_IN && isEnder(skip.first, need.quest))
+                return true;
+        return false;
+    };
+    return std::erase_if(skips, expectedEnder);
+}
+
 // WQ18b: the takes an order expects are open needs while the bot can still take them (takeable(quest): not in its
 // log, not handed in, not given up). The log's needs (QuestFields::Needs) hold none, because a quest not yet taken is
 // in no log: an order of takes only found nothing open and ended done at its first tick. Appended after the log's
@@ -847,9 +889,9 @@ bool NeedOpen(std::span<QuestOrderOpen const> open, QuestOrderNeed const& need, 
 // WQ18b: the end the executor names when End finds one. A hand-in the bags refuse (bagsRefuse(quest): the quest is
 // ready and only the room for its reward is missing; since WQ43 the bot makes room at the ender, so this is left only
 // when nothing it may destroy covers the reward) is no failed hand-in: its need closes, so it gets no failure row
-// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops a ready quest only for a
-// failed hand-in on record). When every expected hand-in still open is such a one, no_ender becomes `bags` (ends by
-// the clock, no row: the bot comes back with room); one its ender failed keeps no_ender, with a row for it alone
+// (NoEnderQuests) and the log upkeep keeps the ready quest (QuestLogRules' Abandon drops no ready quest). When every
+// expected hand-in still open is such a one, no_ender becomes `bags` (ends by the clock, no row: the bot comes back
+// with room); one its ender failed keeps no_ender, with a row for it alone
 // WQ18b part 4: no_ender is said at the ender. A hand-in whose ender stands elsewhere in the order's field
 // (elsewhere(quest): EnderElsewhere; the order looked at another NPC) did not fail either: its need closes, it gets no
 // row and the quest stays for the route's next order. With none left the look found nothing where the bot stands: dry
@@ -897,7 +939,7 @@ inline std::optional<QuestOrderEnd> OwnEnd(char const* word, StatusEnd::Outcome 
         return std::nullopt;
     for (QuestOrderEnd const own :
          {QuestOrderEnd::Done, QuestOrderEnd::Arrived, QuestOrderEnd::Time, QuestOrderEnd::Dry, QuestOrderEnd::Replaced,
-          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger})
+          QuestOrderEnd::NoEnder, QuestOrderEnd::Bags, QuestOrderEnd::Danger, QuestOrderEnd::Stall})
         if (std::string_view(word) == QuestOrderEndName(own) && OutcomeOf(own) == outcome)
             return own;
     return std::nullopt;
@@ -1133,14 +1175,15 @@ inline std::int64_t StallRowAmount(std::uint32_t minutes, std::uint64_t cell)
 // The QuestOrder row's source: the order's word and its end, "field:done"
 inline char const* RowSource(QuestOrderWord word, QuestOrderEnd end)
 {
-    static constexpr char const* SOURCES[3][8] = {
+    static constexpr char const* SOURCES[3][9] = {
         {"field:done", "field:arrived", "field:time", "field:dry", "field:replaced", "field:no_ender", "field:bags",
-         "field:danger"},
+         "field:danger", "field:stall_net"},
         {"hand_in:done", "hand_in:arrived", "hand_in:time", "hand_in:dry", "hand_in:replaced", "hand_in:no_ender",
-         "hand_in:bags", "hand_in:danger"},
-        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger"}};
+         "hand_in:bags", "hand_in:danger", "hand_in:stall_net"},
+        {"way:done", "way:arrived", "way:time", "way:dry", "way:replaced", "way:no_ender", "way:bags", "way:danger",
+         "way:stall_net"}};
     std::size_t const w = std::min<std::size_t>(static_cast<std::size_t>(word), 2);
-    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 7);
+    std::size_t const e = std::min<std::size_t>(static_cast<std::size_t>(end), 8);
     return SOURCES[w][e];
 }
 }  // namespace QuestFieldExec

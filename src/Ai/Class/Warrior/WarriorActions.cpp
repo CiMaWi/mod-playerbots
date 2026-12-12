@@ -231,8 +231,9 @@ bool CastShatteringThrowAction::isPossible()
     if (!bot->IsWithinLOSInMap(target))
         return false;
 
-    // If the minimal checks above pass, simply return true.
-    return true;
+    // CanCastSpell lets Shattering Throw through the target's immunity (it breaks it); the cast gate asks its rage
+    // (CF9: an always-true answer here cast it without, a no_power of I-C1)
+    return CastSpellAction::isPossible();
 }
 
 namespace

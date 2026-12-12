@@ -489,10 +489,14 @@ bool HandleClassQuestsCommand(ChatHandler* handler, char const* args)
         for (ClassQuests::Row const& row : rows)
         {
             QuestRecord const* record = quests->Find(row.quest());
+            // questing-4 QU5: the database's race mask (the record's keeps a class quest version for its home's
+            // races), so a dump written again still compares with the old table
+            Quest const* questTemplate = sObjectMgr->GetQuestTemplate(row.quest());
             file << row.quest() << '\t' << (record ? 1 : 0) << '\t' << (record ? record->classMask : 0) << '\t'
-                 << (record ? record->raceMask : 0) << '\t' << (record ? record->minLevel : 0) << '\t'
-                 << (record ? record->prev : 0) << '\t' << (record ? list(record->prevAny) : std::string("-")) << '\t'
-                 << row.refused[0] << '\t' << row.refused[1] << '\t' << row.giverIndexed << '\n';
+                 << (record && questTemplate ? questTemplate->GetAllowableRaces() : 0) << '\t'
+                 << (record ? record->minLevel : 0) << '\t' << (record ? record->prev : 0) << '\t'
+                 << (record ? list(record->prevAny) : std::string("-")) << '\t' << row.refused[0] << '\t'
+                 << row.refused[1] << '\t' << row.giverIndexed << '\n';
         }
         handler->PSendSysMessage("CLASSQUESTS {} rows written to {}", rows.size(), path);
     }
@@ -1253,11 +1257,10 @@ bool RunGoalsHarness(ChatHandler* handler)
             Goals::GoalPlan const broke = Goals::PlanGoals(bot, context, GoalsSituation(bot, start));
             lines.push_back(name + " broke");
             lines.push_back(GoalsLine(broke.ranked));
-            // LT1a: a bot in its first zone farms no money, its quests pay
-            bool const firstZone = FarTaste::InFirstZone(bot.level);
-            checks.push_back({name + (firstZone ? ": a broke bot in its first zone weighs no money-making"
-                                                : ": a broke bot weighs money-making"),
-                              broke.ranked.ok && GoalHarness::Has(broke.ranked, Goals::GoalKind::Money) != firstZone,
+            // Strength SG8: only an earning Choose names at a checkpoint is a money goal; a broke bot's spots and
+            // circuits keep their kind at any level (in its first zone LT1a drops them, its quests pay)
+            checks.push_back({name + ": a broke bot is offered no money option",
+                              broke.ranked.ok && !GoalHarness::Has(broke.ranked, Goals::GoalKind::Money),
                               GoalHarness::Summary(broke.ranked)});
             std::vector<GoalLog::Row> const rows = GoalLog::Rows(broke.ranked);
             bool const rowOk = rows.size() == 1 && !broke.ranked.options.empty() &&
@@ -1405,14 +1408,14 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     if (!plan.ranked.ok)
         handler->PSendSysMessage("  no ranking: {}", plan.ranked.failure);
     for (Goals::Option const& option : plan.ranked.options)
-        handler->PSendSysMessage("  {} {} {:.1f}/min over {:.1f} min: {}", player->GetName(), Goals::ChoiceWord(option),
+        handler->PSendSysMessage("  {} {} {:.3f}/min over {:.1f} min: {}", player->GetName(), Goals::ChoiceWord(option),
                                  option.valuePerMinute, option.minutes, option.reason);
     if (!withRoute)
         return true;
 
     Goals::RoutePlan const& route = plan.route;
     handler->PSendSysMessage(
-        "GOALS {} route: worth {:.1f} over {:.1f} min, {} orders, {} searches, {} unreached{}, {} deadly nodes",
+        "GOALS {} route: worth {:.2f} quests over {:.1f} min, {} orders, {} searches, {} unreached{}, {} deadly nodes",
         player->GetName(), route.worth, route.minutes, route.orders.size(), route.walkCalls, route.unreached.size(),
         route.noWay      ? " (the first search found no way)"
         : route.cutShort ? " (a later search found no way: cut short)"
@@ -1429,14 +1432,14 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
     {
         NodeRoute::ComparedRoute const& one = compared.routes[i];
         handler->PSendSysMessage(
-            "  {} route {}: first stop {} node {}, worth {:.1f} at {:.2f} min, {:.1f} over {:.2f} min, {} stops{}",
+            "  {} route {}: first stop {} node {}, worth {:.2f} at {:.2f} min, {:.2f} over {:.2f} min, {} stops{}",
             player->GetName(), i + 1, QuestOrderWordName(one.word), one.node, one.worthAtCommon, compared.commonMinutes,
             one.worth, one.minutes, one.stops, one.taken ? " (taken)" : "");
     }
     // QT24: the first step's best choices in the order the first stops are taken from (QT34: the tie's within its
     // margin, then value order), and the first stop when it ranks below them, with what the tie decided of it; a
-    // quest's share of a choice's worth by its terms: XP (with the class bonus) and money at the colour's share, the
-    // item, the follow-up
+    // quest's share of a choice's worth in quests by its terms: its count (with the class bonus) at the colour's share,
+    // the item, the follow-up
     static constexpr std::array<char const*, 3> KIND_WORDS{"field", "hand-in", "take"};
     std::string const firstStop =
         route.tie ? Acore::StringFormat(" (first stop, tie: {})", NodeRoute::TIE_WORDS[route.tie]) : " (first stop)";
@@ -1445,12 +1448,11 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         NodeRoute::ListedChoice const& choice = choices[i];
         std::string quests;
         for (NodeRoute::QuestPart const& part : choice.quests)
-            quests += Acore::StringFormat(
-                "{}{} {:.1f} = xp {:.1f} + money {:.1f} + item {:.1f} + follow-up {:.1f} (colour {:.2f})",
-                quests.empty() ? "" : "; ", part.quest, part.worth, part.xp, part.money, part.item, part.followUp,
-                part.colourShare);
+            quests += Acore::StringFormat("{}{} {:.2f} = count {:.2f} + item {:.2f} + follow-up {:.2f} (colour {:.2f})",
+                                          quests.empty() ? "" : "; ", part.quest, part.worth, part.count, part.item,
+                                          part.followUp, part.colourShare);
         handler->PSendSysMessage(
-            "  {} choice {}: node {} {}, worth {:.1f}, walk {:.2f} min, stay {:.2f} min, {:.2f}/min{}: {}",
+            "  {} choice {}: node {} {}, worth {:.2f}, walk {:.2f} min, stay {:.2f} min, {:.3f}/min{}: {}",
             player->GetName(), i < NodeRoute::LISTED_CHOICES ? std::to_string(i + 1) : std::string("below"),
             choice.node, KIND_WORDS[static_cast<std::size_t>(choice.kind)], choice.worth, choice.walkMinutes,
             choice.stayMinutes, choice.value, choice.taken ? firstStop : std::string(), quests);
@@ -1482,7 +1484,7 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         }
         handler->PSendSysMessage(
             "  {} order {}: {} node {} cell {} map {} ({:.1f}, {:.1f}, {:.1f}), walk {:.2f} min, stay {:.2f} min "
-            "(at most {:.2f}), {:.2f}/min: {}",
+            "(at most {:.2f}), {:.3f}/min: {}",
             player->GetName(), i, QuestOrderWordName(order.word), order.node, order.cell, order.mapId, order.x, order.y,
             order.z, order.walkMinutes, order.pricedMinutes, order.minutes, order.worthPerMinute, quests);
     }
@@ -1504,27 +1506,34 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         }
         handler->PSendSysMessage("GOALS {} left out: {}", player->GetName(), leftOut.empty() ? "none" : leftOut);
     }
-    // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth (Take::Worth, at the
-    // copper weight of the band's exchange, as RouteWeightsFor gives it; without the class bonus)
-    RouteWeights weights;
-    weights.xp = 1.0f;
-    weights.copper = plan.ranked.need.exchange;
-    QuestFields::Pricing const without{weights, {}, 0.0f, snapshot.level, snapshot.race, snapshot.cls, {}};
+    // questing-2 QS5 (d), strength SG9: the snapshot's reward upgrades (tenths of a weighted level the item closes) and
+    // what each adds to its quest's worth in quests (Take::Worth, doubled while the gear part is behind; without the
+    // class bonus)
+    QuestFields::Pricing const without{{}, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
+    with.gearBehind = Strength::LevelOf(Strength::Part::Gear, snapshot.strength) != Strength::PartLevel::Fine;
     with.upgrades = snapshot.upgrades;
-    handler->PSendSysMessage("GOALS {} upgrades: {} quests, copper weight {:.2f}", player->GetName(),
-                             snapshot.upgrades.size(), weights.copper);
+    with.chainUpgrades = snapshot.chainUpgrades;  // questing-4 QU12
+    std::vector<std::uint32_t> lifted;            // the quests with an upgrade of their own or further down their chain
+    for (auto const* list : {&snapshot.upgrades, &snapshot.chainUpgrades})
+        for (auto const& entry : *list)
+            lifted.push_back(entry.first);
+    std::sort(lifted.begin(), lifted.end());
+    lifted.erase(std::unique(lifted.begin(), lifted.end()), lifted.end());
+    handler->PSendSysMessage("GOALS {} upgrades: {} quests, gear {}", player->GetName(), lifted.size(),
+                             with.gearBehind ? "behind" : "fine");
     static constexpr std::array<char const*, 5> COLOUR_WORDS{"grey", "green", "yellow", "orange", "red"};
-    for (auto const& [id, copper] : snapshot.upgrades)
+    for (std::uint32_t const id : lifted)
     {
         QuestRecord const* record = data.quests ? data.quests->Find(id) : nullptr;
         if (!record)
             continue;
         std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
-        handler->PSendSysMessage("  {} upgrade {} ({}): {} c, worth {:.1f} -> {:.1f}", player->GetName(), id,
-                                 colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?", copper, base,
-                                 QuestFields::QuestWorth(*record, with, *data.quests));
+        handler->PSendSysMessage("  {} upgrade {} ({}): {} tenths, chain {} tenths, worth {:.2f} -> {:.2f}",
+                                 player->GetName(), id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",
+                                 Take::UpgradeOf(snapshot.upgrades, id), Take::UpgradeOf(snapshot.chainUpgrades, id),
+                                 base, QuestFields::QuestWorth(*record, with, *data.quests));
     }
     return true;
 }

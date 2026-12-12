@@ -142,9 +142,14 @@ constexpr Set REDIRECT = Set{1} << 47;
 constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
 // the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
 constexpr Set STEER = Set{1} << 49;
+// the bot is in the questing draw's control group: its route draws nothing (questing-4 QU49; bit 50)
+constexpr Set NODRAW = Set{1} << 50;
+// the bot's field orders end a few times sooner: their stay, paid wait and look time are QuestFieldExec::QUICK_DIVISOR
+// times shorter, so a test's order ends `time` or `dry` in a minute or two (questing-4 QU55; bit 51)
+constexpr Set QUICKORDER = Set{1} << 51;
 // the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
-// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 50: 46 is another branch's)
-constexpr Set SLOW = Set{1} << 50;
+// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 52: 46 is another branch's)
+constexpr Set SLOW = Set{1} << 52;
 constexpr std::uint32_t SLOW_SPELL = 1715;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
@@ -171,7 +176,8 @@ constexpr Row ROWS[] = {
     {"errand", Kind::Hold, ERRAND, "errand and inn triggers (an order passes)"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
-     "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},
+     "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
+     "goal offered or kept"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
@@ -242,6 +248,11 @@ constexpr Row ROWS[] = {
      "fight lost trigger (awareness AW17): the bot does not retreat from a fight its judgement says to leave"},
     {"redirect", Kind::Other, REDIRECT,
      "scripted mover (AwarenessRedirect.cpp, awareness-2 AS1): `aw redirect` runs only under it; nothing to apply"},
+    {"nodraw", Kind::Other, NODRAW,
+     "planner route build (GoalRoute::Build): the bot draws nothing among equal new starts, as the control group"},
+    {"quickorder", Kind::Other, QUICKORDER,
+     "quest executor (QuestFieldExec::End, BeginPaidWait): a field order's stay, paid wait and look time are a quarter "
+     "as long"},
     {"clientlog", Kind::Other, CLIENTLOG,
      "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
     {"steer", Kind::Other, STEER,
@@ -362,6 +373,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 {
     return canReward || (canAccept && QuestChoicesAllowed(set));
 }
+// the quest a bag item starts (UseStartQuestItem, the accept's row source `other`) is taken on the bot's own only while
+// it may accept one (questing-4 QU54: a looted item's quest came in under noquest)
+inline bool StartItemQuestTaken(bool accepts, Set set) { return accepts && QuestChoicesAllowed(set); }
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
@@ -473,6 +487,11 @@ inline std::int64_t DeathAgeSeconds(std::int64_t seconds, Set set)
 }
 // ghoststall, read where a walk of the dead is ordered (ReviveFromCorpseAction.cpp; nothing to apply or undo)
 inline bool GhostWalksStand(Set set) { return (set & GHOSTSTALL) != 0; }
+// nodraw, read where the planner's situation is built (Goals::Situation::noDraw; nothing to apply or undo)
+inline bool DrawHeld(Set set) { return (set & NODRAW) != 0; }
+// quickorder, read where an order starts (NewRpgQuest.cpp StartOrder sets QuestOrderRun::quick; nothing to apply or
+// undo): a test's field order ends by its stay, paid wait or look time in a quarter of their length
+inline bool OrdersQuickened(Set set) { return (set & QUICKORDER) != 0; }
 // slowplan, read where the bot's planner job is submitted (PlannerService.cpp SubmitGoals; nothing to apply or undo)
 inline bool PlansSlowed(Set set) { return (set & SLOWPLAN) != 0; }
 // joins, read where the planner's situation is built (Goals::Situation::joinsForced; nothing to apply or undo)

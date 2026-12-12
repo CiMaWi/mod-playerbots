@@ -6,11 +6,14 @@
 
 #include "NewRpgDoGather.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 
 #include "Creature.h"
+#include "EarnRules.h"
 #include "GameObject.h"
 #include "GatherLive.h"
 #include "GatherNodeMgr.h"
@@ -21,6 +24,7 @@
 #include "NewRpgStatusEnd.h"
 #include "ObjectDefines.h"
 #include "ObjectMgr.h"
+#include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -222,12 +226,28 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     if (!bot->IsAlive())
         return false;
 
+    // Strength SG8 (PLAN 3.6): an earning ends once one and a half bounds passed, also in the middle of a lap or
+    // while it waits (O(1) until then)
+    if (char const* earned = Planner::EarnEnded(botAI, false))
+    {
+        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+        return true;
+    }
+
     // (Nearly) full bags: the loot pipeline refuses to store new items
     // above this fill level (see StoreLootAction), so every harvest would
     // open the node, store nothing and stall until the timeout. Stop
     // farming and let the maintenance logic (sell/destroy) catch up.
-    if (Gather::BagsTooFull(AI_VALUE(uint8, "bag space")))
+    // Strength SG8: full bags are the needs' matter and do not end an earning; it waits while the needs' trip (an
+    // interlude, after which it goes on) or the bag upkeep makes room
+    bool const bagsFull = Gather::BagsTooFull(AI_VALUE(uint8, "bag space"));
+    bool const earns = Planner::EarnRuns(botAI);
+    if (earns && Strength::AskAtFullBags(data.bagsAsked, bagsFull))
+        Planner::SituationChanged(botAI);
+    if (bagsFull)
     {
+        if (earns)
+            return false;
         RpgStatus::End(botAI, StatusEnd::Outcome::Abandoned, {.word = "bags_full"});
         return true;
     }
@@ -415,12 +435,33 @@ bool NewRpgDoGatherAction::TargetNextStop(NewRpgInfo::DoGather& data)
         // status), a written-off one is skipped, one it sees empty from here
         // resolves at once (WR13d)
         uint32 const now = getMSTime();
-        while (!target && data.lap < data.laps)
+        // Strength SG8 (PLAN 3.6): an earning walks lap after lap until its own end (reached or short), its purse and
+        // goods read at each lap's end; a lap read with no stop back waits there for the first respawn
+        bool const earning = Planner::EarnRuns(botAI);
+        if (earning && data.lap && !data.next &&
+            std::none_of(data.circuit.begin(), data.circuit.end(),
+                         [&](uint32 key) { return !data.visited.contains(key) && !info.gatherMemory.Away(key, now); }))
+            return false;
+        bool earnAsked = false;
+        bool wrapped = false;
+        while (!target && (earning || data.lap < data.laps))
         {
             if (data.next >= data.circuit.size())
             {
                 data.next = 0;
+                if (earning && std::exchange(wrapped, true))
+                    return false;  // a whole lap and nothing back (a stop seen empty from afar): it waits
                 ++data.lap;
+                // Strength SG8: an earning asks its end after a lap (the purse and the goods read once)
+                if (!earnAsked)
+                {
+                    earnAsked = true;
+                    if (char const* earned = Planner::EarnEnded(botAI, true))
+                    {
+                        RpgStatus::End(botAI, StatusEnd::Outcome::Finished, {.word = earned});
+                        return false;
+                    }
+                }
                 continue;
             }
             // A creature stop (WR20c): its spawn point from the world's creature data; it resolves when the bot

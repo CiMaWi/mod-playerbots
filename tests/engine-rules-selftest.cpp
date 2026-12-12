@@ -66,6 +66,107 @@ Seen FirstAct(Facts const& facts, Memory& memory, std::uint64_t fromMs, std::uin
     return Seen{};
 }
 
+// The control rule (CF.88, I-C8) and the master's order: the clause from controlled, bit and ordered; the bit's fold
+// over a scan; the order's start and end. Model of the predicate's order of tests (CombatTarget::Refusal and
+// PossibleRefusal): friendly, the drop's mark unless ordered, then the control clause
+struct Unit
+{
+    std::uint64_t guid = 0;
+    bool breakable = false;  // a control damage breaks (the core's test; a fear under a damage cap fails it)
+    bool banished = false;
+    bool friendly = false;
+    bool marked = false;  // the drop's mark holds
+};
+
+bool FreeBit(std::vector<Unit> const& scan)
+{
+    for (Unit const& unit : scan)
+        if (FreeOfControl(unit.breakable, unit.banished))
+            return true;
+    return false;
+}
+
+Refusal Predicate(Unit const& unit, std::vector<Unit> const& scan, std::uint64_t ordered)
+{
+    if (unit.friendly)
+        return Refusal::Friendly;
+    bool const exempt = Exempts(ordered, unit.guid);
+    if (unit.marked && !exempt)
+        return Refusal::Dropped;
+    if (RefusedForControl(unit.breakable, unit.banished, FreeBit(scan), exempt))
+        return Refusal::Cc;
+    return Refusal::None;
+}
+
+void ControlCases()
+{
+    Unit const freeOne{1};
+    Unit sapped{2, true};
+    Unit const feared{3};  // under a damage cap: the core's test fails, so it is no control here
+    Unit const banished{4, false, true};
+
+    // A sapped unit beside a free one: refused (passing); alone: fightable
+    Check(Predicate(sapped, {freeOne, sapped}, 0) == Refusal::Cc, "control: sapped beside a free one refused");
+    Check(IsPassing(Refusal::Cc), "control: the refusal is passing");
+    Check(Predicate(freeOne, {freeOne, sapped}, 0) == Refusal::None, "control: the free one fought");
+    Check(Predicate(sapped, {sapped}, 0) == Refusal::None, "control: sapped alone fightable");
+
+    // Two controlled: neither refused; the first attacked ends its control, then the other is refused
+    Unit other{5, true};
+    Check(Predicate(sapped, {sapped, other}, 0) == Refusal::None, "control: two controlled, the first fightable");
+    Check(Predicate(other, {sapped, other}, 0) == Refusal::None, "control: two controlled, the other fightable");
+    sapped.breakable = false;  // its control ended by the first damage
+    Check(Predicate(other, {sapped, other}, 0) == Refusal::Cc, "control: the other refused once the first is free");
+    Check(Predicate(sapped, {sapped, other}, 0) == Refusal::None, "control: the first stays fightable");
+    sapped.breakable = true;
+
+    // A fear under a cap: fightable whatever the other
+    Check(Predicate(feared, {freeOne, feared}, 0) == Refusal::None, "control: a fear under a cap fightable");
+
+    // Banish: refused alone, beside a free one and on order; a banished unit is no free enemy
+    Check(Predicate(banished, {banished}, 0) == Refusal::Cc, "control: banish alone refused");
+    Check(Predicate(banished, {freeOne, banished}, 4) == Refusal::Cc, "control: banish refused on order");
+    Check(!FreeBit({banished, sapped}), "control: a banished unit is not free");
+    Check(Predicate(sapped, {banished, sapped}, 0) == Refusal::None, "control: sapped beside banished fightable");
+
+    // The order: a controlled unit and a marked one exempt; a friendly one refused
+    Check(Predicate(sapped, {freeOne, sapped}, 2) == Refusal::None, "order: a controlled unit exempt");
+    Unit marked{6};
+    marked.marked = true;
+    Check(Predicate(marked, {freeOne, marked}, 0) == Refusal::Dropped, "order: a marked unit refused without it");
+    Check(Predicate(marked, {freeOne, marked}, 6) == Refusal::None, "order: a marked unit exempt");
+    Unit friendly{7};
+    friendly.friendly = true;
+    Check(Predicate(friendly, {freeOne}, 7) == Refusal::Friendly, "order: a friendly unit refused");
+    Check(Predicate(sapped, {freeOne, sapped}, 6) == Refusal::Cc, "order: exempts its unit only");
+
+    // The order's end: the bot's own attack on another unit, the rule's drop of the unit; not the attack on its unit
+    // or a drop of another; a new order exempts again
+    Check(OrderAfterAttack(2, 2) == 2, "order: an attack on its unit keeps it");
+    Check(OrderAfterAttack(2, 1) == 0, "order: the own pick of another ends it");
+    Check(OrderAfterDrop(2, 2) == 0, "order: the drop of its unit ends it");
+    Check(OrderAfterDrop(2, 1) == 2, "order: the drop of another keeps it");
+    Check(!Exempts(0, 0), "order: none exempts no unit");
+    std::uint64_t ordered = OrderAfterAttack(2, 1);
+    Check(Predicate(sapped, {freeOne, sapped}, ordered) == Refusal::Cc, "order: after its end the control refuses");
+    ordered = 2;
+    Check(Predicate(sapped, {freeOne, sapped}, ordered) == Refusal::None, "order: a new order exempts again");
+
+    // I-C8 over every input: with the bit set no unit held by a control is entered unless ordered; with it clear none
+    // is refused for its control (banish aside, a fact)
+    for (int bits = 0; bits < 16; ++bits)
+    {
+        bool const breakable = bits & 1, banished = bits & 2, freeEnemy = bits & 4, ordered = bits & 8;
+        bool const refused = RefusedForControl(breakable, banished, freeEnemy, ordered);
+        if (banished)
+            Check(refused, "I-C8: banish refused");
+        else if (freeEnemy && breakable && !ordered)
+            Check(refused, "I-C8: bit set, controlled, not ordered: refused");
+        else
+            Check(!refused, "I-C8: otherwise not refused for control");
+    }
+}
+
 void Cases()
 {
     // Judge: the predicate first, then the rule's own tests
@@ -1016,6 +1117,7 @@ void Search()
 int main()
 {
     Cases();
+    ControlCases();
     Search();
     std::cout << "engine-rules selftest: " << (checks - failed) << "/" << checks << " checks passed\n";
     return failed ? 1 : 0;

@@ -56,7 +56,6 @@ BotFacts Bot(std::uint32_t cls, std::uint32_t race, std::uint32_t level, std::ve
     bot.race = race;
     bot.level = level;
     bot.governed = true;
-    bot.levelXp = 8000;
     std::sort(rewarded.begin(), rewarded.end());
     bot.rewarded = std::move(rewarded);
     return bot;
@@ -261,10 +260,28 @@ std::vector<DumpRow> LoadDump(std::string const& path)
     return out;
 }
 
-// A QuestIndex from the dump (its limits, prev lists and refusals), joined: lab7's rows
-Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump)
+// A QuestIndex from the dump (its limits, prev lists and refusals), joined: lab7's rows. questing-4 QU5: with the
+// first steps' givers and their zones (tests/class-quest-giver-zones.tsv), narrowed to the versions' homes as the load
+// narrows them
+Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump, char const* zonesPath = nullptr)
 {
     Planner::QuestGather gather;
+    if (zonesPath)
+    {
+        std::ifstream file(zonesPath);
+        for (std::string line; std::getline(file, line);)
+        {
+            if (line.empty() || line[0] == '#')
+                continue;
+            std::istringstream in(line);
+            Planner::QuestPlace place;
+            std::uint32_t quest = 0;
+            in >> quest >> place.mapId >> place.x >> place.y >> place.zoneId;
+            place.entry = 100000 + static_cast<std::uint32_t>(gather.places.size());  // one giver per spawn
+            gather.relations.push_back({quest, place.entry, false, false});
+            gather.places.push_back(place);
+        }
+    }
     for (DumpRow const& row : dump)
         if (row.inIndex)
         {
@@ -282,8 +299,13 @@ Planner::QuestIndex DumpIndex(std::vector<DumpRow> const& dump)
         for (DumpRow const& row : dump)
             if (row.quest == record.id)
                 record.refused = {static_cast<std::uint8_t>(row.refused[0]), static_cast<std::uint8_t>(row.refused[1])};
+#ifndef QU5_BEFORE  // built with /DQU5_BEFORE: the cases of Homes() on the index as it loaded before QU5
+    if (zonesPath)
+        Planner::ClassQuests::NarrowToHomes(index);
+#endif
     Planner::ClassQuests::JoinInto(index);
-    index.classRows = Restored(std::move(index.classRows));
+    if (!zonesPath)
+        index.classRows = Restored(std::move(index.classRows));
     return index;
 }
 
@@ -373,8 +395,8 @@ void JoinEquality()
           "the joined limits (class, race, level) equal the old table's for every row" +
               (firstDiff.empty() ? std::string() : ": " + firstDiff));
     Check(lost == 0, "every old predecessor is among the index's: " + std::to_string(lost) + " lost");
-    Check(unreached == 0 && counts.classQuests == 50 && refusedRows == 9,
-          "the chains walked from the index reach every old step row; 50 class quests, 9 refused on a side");
+    Check(unreached == 0 && counts.classQuests == 50 && refusedRows == 8,
+          "the chains walked from the index reach every old step row; 50 class quests, 8 refused on a side");
 }
 
 std::string DueList(std::vector<Due> const& due)
@@ -491,11 +513,18 @@ void NamedCases()
     Check(DueHas(due, 5487, 6002) && JudgeD(6002, Bot(DRUID, TAUREN, 10)).verdict == Verdict::NotDoable,
           "case 1: a refused step makes the class quest automatic: due at level-up");
 
-    // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 (its step 1640 refused), then with 1678
+    // 2 and 3: an Alliance warrior whose only Defensive Stance quest is 1665 with a refused step (1640 here, as the
+    // executor refused it before questing-4 QU25), then with 1678; 2b: 1640 done, as since QU25, 1665 is doable
     Planner::QuestIndex const only1665 =
         Mini({recOf(1638, false), recOf(1639, false), recOf(1640, true), recOf(1665, false)});
     due = Case("2 human warrior 10, 1665 only", only1665.classRows, Bot(WARRIOR, HUMAN, 10), {1665}, anyRoute, &bonus);
     Check(DueHas(due, 71, 1665) && bonus.empty(), "case 2: the only quest of the spell is automatic: due, no bonus");
+    Planner::QuestIndex const done1640 =
+        Mini({recOf(1638, false), recOf(1639, false), recOf(1640, false), recOf(1665, false)});
+    due =
+        Case("2b human warrior 10, 1665 doable", done1640.classRows, Bot(WARRIOR, HUMAN, 10), {1665}, anyRoute, &bonus);
+    Check(due.empty() && BonusHas(bonus, 1638),
+          "case 2b: 1640 not refused: 1665 is doable, the bonus on 1638, nothing due");
     Planner::QuestIndex const with1678 = Mini({recOf(1638, false), recOf(1639, false), recOf(1640, true),
                                                recOf(1665, false), recOf(1678, false, 1101), recOf(1679, false, 1101)});
     due = Case("3 human warrior 10, 1665 and 1678", with1678.classRows, Bot(WARRIOR, HUMAN, 10), {1665, 1678}, anyRoute,
@@ -579,18 +608,20 @@ void NamedCases()
     Walk const horde = WalkChain(D(), *Find(D(), 1795), undeadLock);
     bool const sides = alliance.remaining.size() > 1 && alliance.remaining[1]->quest() == 1804 &&
                        horde.remaining.size() > 1 && horde.remaining[1]->quest() == 1805;
+    // Questing-4 QU25: 1665's step 1640 is done since, so 1665 is doable for both, its bonus on its first step 1638
     Check(!DueHas(dwarf, 71) && BonusHas(dwarfBonus, 1679) && !DueHas(human, 71) && !BonusHas(bonus, 1679) &&
-              JudgeD(1665, Bot(WARRIOR, DWARF, 10)).verdict == Verdict::NotDoable && sides,
-          "case 12: a dwarf's and a human's Defensive Stance sets differ (1678 dwarf only), 1665 automatic for both; "
-          "1795's walk takes 1804 for Alliance, 1805 for Horde");
+              BonusHas(dwarfBonus, 1638) && BonusHas(bonus, 1638) &&
+              JudgeD(1665, Bot(WARRIOR, DWARF, 10)).verdict == Verdict::Bonus && sides,
+          "case 12: a dwarf's and a human's Defensive Stance sets differ (1678 dwarf only), 1665 doable for both "
+          "(bonus on 1638); 1795's walk takes 1804 for Alliance, 1805 for Horde");
 }
 
 void Scenarios()
 {
     BotFacts const warrior = Bot(WARRIOR, ORC, 10, {1505});
     Judgement const path = JudgeId(1498, warrior);
-    std::printf("info: warrior 10 (orc, 1505 rewarded) 1498: %s, bonus %.0f XP\n", Show(path).c_str(),
-                BonusXp(warrior));
+    std::printf("info: warrior 10 (orc, 1505 rewarded) 1498: %s, bonus %.0f quests\n", Show(path).c_str(),
+                CLASS_BONUS_QUESTS);
     Check(path.verdict == Verdict::Bonus && path.step->quest() == 1498, "a warrior at 10 with 1498 takeable: bonus");
 
     BotFacts const fresh = Bot(WARRIOR, ORC, 10);
@@ -626,12 +657,11 @@ void Scenarios()
     Check(JudgeId(1498, ungoverned).verdict == Verdict::NotGoverned &&
               Bonuses(R(), ungoverned, noTrainer, anyRoute).empty(),
           "an ungoverned bot gets no bonus");
-    BotFacts topLevel = warrior;
-    topLevel.levelXp = 0;
-    Check(Bonuses(R(), topLevel, noTrainer, anyRoute).empty(), "without level XP no bonus entry");
-    topLevel.levelXp = LevelXpBasis(0, 7900);
-    Check(LevelXpBasis(4000, 7900) == 4000 && !Bonuses(R(), topLevel, noTrainer, anyRoute).empty(),
-          "at the top level the last level's XP is the bonus basis (WU.30): the doable quests keep their bonus");
+    auto const counted = Bonuses(R(), warrior, noTrainer, anyRoute);
+    Check(
+        !counted.empty() && std::all_of(counted.begin(), counted.end(), [](std::pair<std::uint32_t, float> const& entry)
+                                        { return entry.second == CLASS_BONUS_QUESTS; }),
+        "every bonus entry counts CLASS_BONUS_QUESTS quests, whatever the bot's level (questing-4 QU38)");
 
     auto const bonuses = Bonuses(R(), warrior, noTrainer, anyRoute);
     std::printf("info: the orc warrior's bonuses:%s\n", BonusList(bonuses).c_str());
@@ -700,8 +730,8 @@ void Add(std::vector<std::uint32_t>& sorted, std::uint32_t id)
 
 struct Tally
 {
-    int bots{0}, spells{0}, due{0}, bonus{0}, unknown{0}, waits{0}, top{0}, moves{0}, maxMoves{0}, walked{0};
-    std::string first, firstWaits, firstTop;
+    int bots{0}, spells{0}, due{0}, bonus{0}, unknown{0}, waits{0}, moves{0}, maxMoves{0}, walked{0};
+    std::string first, firstWaits;
 };
 
 // One bot's state: exactly one of due, bonus, or (neither) unknown or waiting on a predecessor ordinary questing does
@@ -717,7 +747,7 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
     for (std::uint32_t const spell : covered)
     {
         bool const due = DueHas(levelUp, spell);
-        bool offered = false, unknown = false, waits = false, top = false, twice = false;
+        bool offered = false, unknown = false, waits = false, twice = false;
         for (Row const& row : rows)
         {
             if (!IsClassQuest(row) || row.own->learns != spell || !Fits(row, bot))
@@ -727,7 +757,6 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
             waits = waits || judgement.verdict == Verdict::StepWaits;
             if (judgement.verdict != Verdict::Bonus)
                 continue;
-            top = top || BonusXp(bot) <= 0.0f;
             bool const listed = BonusHas(bonus, judgement.step->quest());
             offered = offered || listed;
             bool shared = false;  // the step is another spell's chain step too (the hunter's 6062)
@@ -746,17 +775,14 @@ std::string CheckState(Rows const& rows, BotFacts const& bot, Teaches const& tea
             tally.bonus += !due && offered ? 1 : 0;
             tally.unknown += !due && !offered && unknown ? 1 : 0;
             tally.waits += !due && !offered && !unknown && waits ? 1 : 0;
-            tally.top += !due && !offered && !unknown && !waits && top ? 1 : 0;
         }
         if (twice)
             return "spell " + std::to_string(spell) + " is due and gets the bonus";
-        if (!due && !offered && !unknown && !waits && !top)
+        if (!due && !offered && !unknown && !waits)
             return "spell " + std::to_string(spell) + " stalls: not due, no bonus, no unknown way, no wait";
         if (!due && !offered && !unknown && waits && tally.firstWaits.empty())
             tally.firstWaits = "spell " + std::to_string(spell) + " (class " + std::to_string(bot.cls) + ", race " +
                                std::to_string(bot.race) + ", level " + std::to_string(bot.level) + ")";
-        if (!due && !offered && !unknown && !waits && top && tally.firstTop.empty())
-            tally.firstTop = "spell " + std::to_string(spell) + " (class " + std::to_string(bot.cls) + ")";
     }
     // The feed can offer every bonus step: fits, not refused for the side, unlocked, at the bot's level, a route
     for (auto const& [quest, xp] : bonus)
@@ -807,8 +833,6 @@ BotFacts Fresh(BotFacts const& bot)
     return fresh;
 }
 
-std::uint32_t LevelXp(std::uint32_t level) { return LevelXpBasis(level < 80 ? 400 + 100 * level : 0, 400 + 100 * 79); }
-
 // Follows the rule's own moves until every covered spell is known at the top level: do the offered step (or give it up;
 // twice is failed), resolve an unknown way, let ordinary questing do a waited-on predecessor, level up (the due
 // function at each level-up, the check's after each move). A stall or a run past the bound is a counterexample
@@ -832,7 +856,6 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
             if (bot.level >= 80)
                 break;
             ++bot.level;
-            bot.levelXp = LevelXp(bot.level);
             Grant(rows, bot, dueFn(rows, bot, When::LevelUp, teaches, route));
             continue;
         }
@@ -842,7 +865,7 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
             if (IsClassQuest(row) && row.own->learns == spell && Fits(row, bot))
             {
                 Judgement const judgement = Judge(rows, row, bot, teaches, route);
-                if (judgement.verdict == Verdict::Bonus && BonusXp(bot) > 0.0f)
+                if (judgement.verdict == Verdict::Bonus)
                     act = judgement;
                 else if ((judgement.verdict == Verdict::Unknown || judgement.verdict == Verdict::StepWaits) &&
                          act.verdict != Verdict::Bonus)
@@ -870,7 +893,6 @@ std::string Moves(Rows const& rows, BotFacts bot, Teaches const& teaches, std::m
         else if (DueHas(dueFn(rows, bot, When::LevelUp, teaches, route), spell) && bot.level < 80)
         {
             ++bot.level;  // an automatic quest whose chain came within the bot's level: the next level-up grants it
-            bot.levelXp = LevelXp(bot.level);
             Grant(rows, bot, dueFn(rows, bot, When::LevelUp, teaches, route));
         }
         else if (bot.level >= 80)
@@ -899,7 +921,7 @@ Planner::QuestIndex Fixture()
         for (std::uint32_t const prev : {o.prev0, o.prev1})
             if (prev)
                 rec.prev.push_back(static_cast<std::int32_t>(prev));
-        rec.refused = o.quest == 1640 || o.quest == 5929 || o.quest == 9467 || o.quest == 6083;
+        rec.refused = o.quest == 5929 || o.quest == 9467 || o.quest == 6083;  // 1640 done since questing-4 QU25
         if (o.quest == 1649)
             rec.prev = {91001};  // a human paladin's Tome of Valor (1652) waits past the walk
         if (o.quest == 1498)
@@ -945,7 +967,6 @@ void Invariant(char const* name, Rows const& rows, std::uint32_t seed, DueFn due
         bot.race = races[rng() % 10];
         bot.level = 1 + rng() % 80;
         bot.governed = rng() % 4 != 0;
-        bot.levelXp = LevelXp(bot.level);
         // A random prefix of random chains (walked with nothing rewarded), random class quests, spells, give-ups
         for (Row const& row : rows)
             if (IsClassQuest(row) && Fits(row, bot) && rng() % 3 == 0)
@@ -995,15 +1016,13 @@ void Invariant(char const* name, Rows const& rows, std::uint32_t seed, DueFn due
     }
     std::printf(
         "info: invariant %s seed %u (%s): %d bots, %d covered spells: %d due, %d bonus, %d unknown, %d wait on a "
-        "predecessor ordinary questing does%s, %d at the top level without a bonus%s; moves to done %d on %d "
-        "bots, at most %d\n",
+        "predecessor ordinary questing does%s; moves to done %d on %d bots, at most %d\n",
         name, seed, expectHolds ? "the rules" : "without a due function", tally.bots, tally.spells, tally.due,
         tally.bonus, tally.unknown, tally.waits,
-        tally.firstWaits.empty() ? "" : (" (first " + tally.firstWaits + ")").c_str(), tally.top,
-        tally.firstTop.empty() ? "" : (" (first " + tally.firstTop + ")").c_str(), tally.moves, tally.walked,
+        tally.firstWaits.empty() ? "" : (" (first " + tally.firstWaits + ")").c_str(), tally.moves, tally.walked,
         tally.maxMoves);
     if (expectHolds)
-        Check(tally.first.empty() && tally.bonus > 0 && tally.due > 0 && tally.unknown > 0 && tally.top == 0 &&
+        Check(tally.first.empty() && tally.bonus > 0 && tally.due > 0 && tally.unknown > 0 &&
                   (tally.waits > 0 || std::string(name) != "fixture"),
               std::string("WU39 invariant on ") + name + ": no stall, never due and bonus, bounded moves" +
                   (tally.first.empty() ? std::string() : ": first counterexample " + tally.first));
@@ -1076,7 +1095,6 @@ G::Situation GovernedAt()
 {
     G::Situation situation = GH::Base();
     situation.governed = true;
-    situation.levelXp = 7600;
     return situation;
 }
 
@@ -1147,13 +1165,13 @@ G::Situation OnRoute(G::Situation situation, G::RoutePlan const& route)
     return situation;
 }
 
-G::ReplanInput Interval(G::CurrentGoal const& current, G::GoalPlan const& plan)
+// A plan put up against the goal at a moment (questing-4 QU35: an order's checkpoint; no clock ranks a goal again)
+G::ReplanInput AtMoment(G::CurrentGoal const& current, G::GoalPlan const& plan)
 {
     G::ReplanInput in;
     in.current = current;
     in.fresh = &plan.ranked;
-    in.nowMs = G::REPLAN_INTERVAL_MS + 10;
-    in.lastPlanMs = 1;
+    in.delta.checkpoint = true;
     return in;
 }
 
@@ -1191,22 +1209,27 @@ void Wiring()
     Check(TopRouteTaking(carried, CLASS_QUEST) && !HasClassOption(carried.ranked),
           "wiring: a near route that takes 1498 with the quests near it stands for the class quest");
 
-    // Mid-route: the route goes on (the stay test without the bonus keeps it), the trip comes when the route ends
+    // Mid-order: the order under way goes on (QU34), the trip comes at the order's end (QU37: the class quest is a
+    // kind above the quest goal, taken at the next moment that may change the goal)
     Planner::Snapshot running = bot;
     running.currentGoal = {static_cast<std::uint32_t>(G::GoalKind::Quest), 0, 1};
     G::GoalPlan const mid =
         G::PlanGoals(Planner::TakeFixture::Answered(running, farContext), farContext, OnRoute(GovernedAt(), plain));
-    G::CurrentGoal current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
-    G::Replan const stays = G::ReplanDecision(Interval(current, mid));
-    G::Replan const bare = G::DecideReplan(Interval(current, mid));
-    std::printf("info: mid-route: %s; with the bonus-less stay test: %s; without it: %s\n", Ranked(mid).c_str(),
-                Verdict(stays).c_str(), Verdict(bare).c_str());
-    Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay,
-          "wiring: a bot mid-route finishes its route first (" + Verdict(stays) + ")");
-    current.ended = true;
-    G::Replan const after = G::ReplanDecision(Interval(current, mid));
+    G::CurrentGoal const current{G::GoalKind::Quest, 0, 0.0f, false, false, G::TargetType::Route};
+    G::ReplanInput midOrder = AtMoment(current, mid);
+    midOrder.delta = {};
+    midOrder.delta.situation = true;
+    midOrder.orderRuns = true;
+    G::Replan const stays = G::ReplanDecision(midOrder);
+    std::printf("info: mid-order: %s; %s\n", Ranked(mid).c_str(), Verdict(stays).c_str());
+    Check(!mid.classBonus.empty() && stays.verdict == G::ReplanVerdict::Stay && stays.deferred &&
+              stays.reason == "order_first",
+          "wiring: a bot mid-order finishes its order first (" + Verdict(stays) + ")");
+    midOrder.delta = {};
+    midOrder.delta.orderEnd = true;
+    G::Replan const after = G::ReplanDecision(midOrder);
     Check(after.verdict == G::ReplanVerdict::Switch && after.chosen && after.chosen->reason == REASON_WORD,
-          "wiring: when the route ends the next decision takes the class trip (" + Verdict(after) + ")");
+          "wiring: at the order's end the next decision takes the class trip (" + Verdict(after) + ")");
 
     // A bridge goal outranks the class quest; a sick bot rests first
     G::GoalPlan const bridge = G::PlanGoals(Planner::TakeFixture::Answered(bot, farContext), farContext, GovernedAt());
@@ -1313,7 +1336,7 @@ void Decisions(std::uint32_t seed)
     Planner::Snapshot const base = Orc();
     Planner::QuestIndex const worlds[2] = {World(false, base), World(true, base)};
     int const STATES = 3000;
-    int j1 = 0, j1Flips = 0, j1Held = 0, j1Leaves = 0, j2 = 0, j2Trips = 0, j2Routes = 0;
+    int j1 = 0, j1Orders = 0, j1Breaks = 0, j1Takes = 0, j2 = 0, j2Trips = 0, j2Routes = 0;
     std::string first1, first2;
     for (int n = 0; n < STATES; ++n)
     {
@@ -1347,7 +1370,6 @@ void Decisions(std::uint32_t seed)
         bot.sickMs = rng() % 8 == 0 ? 60000 : 0;
         G::Situation situation = GH::Base();
         situation.governed = rng() % 5 != 0;
-        situation.levelXp = 7000 + rng() % 3000;
         if (rng() % 6 == 0)
             situation.knownClassQuestSpells = {71};
         if (rng() % 10 == 0)
@@ -1381,31 +1403,24 @@ void Decisions(std::uint32_t seed)
 
         if (goal)
         {
-            // J1: what the plan without the bonus keeps, the bot keeps
-            G::Situation plainSituation = situation;
-            plainSituation.governed = false;
-            G::GoalPlan const without = G::PlanGoals(answered, context, plainSituation);
-            G::ReplanInput in = Interval(current, plan);
-            if (rng() % 3 == 0)
-                in.lastPlanMs = in.nowMs - 1000;  // no interval trigger
-            in.delta.situation = rng() % 4 == 0;
+            // J1 (QU37): a class trip never breaks an order under way; with none under way a moment may take it
+            G::ReplanInput in = AtMoment(current, plan);
+            in.orderRuns = rng() % 2 == 0;
+            if (in.orderRuns || rng() % 3 == 0)
+                in.delta.checkpoint = false;  // an order under way meets situation moments only; else no moment
+            in.delta.situation = in.orderRuns || rng() % 4 == 0;
             G::Replan const with = G::ReplanDecision(in);
-            G::ReplanInput plainIn = in;
-            plainIn.fresh = &without.ranked;
-            G::Replan const reference = G::ReplanDecision(plainIn);
-            G::Replan const unguarded = G::DecideReplan(in);
+            bool const classTaken =
+                with.verdict != G::ReplanVerdict::Stay && with.chosen && G::TierOf(*with.chosen) == G::Tier::ClassQuest;
             ++j1;
-            if (reference.verdict == G::ReplanVerdict::Stay && with.verdict != G::ReplanVerdict::Stay)
+            j1Orders += in.orderRuns ? 1 : 0;
+            if (in.orderRuns && classTaken)
             {
-                ++j1Flips;
+                ++j1Breaks;
                 if (first1.empty())
-                    first1 = state + ": without the bonus " + Verdict(reference) + ", with it " + Verdict(with) + "; " +
-                             Ranked(plan);
+                    first1 = state + ": under an order " + Verdict(with) + "; " + Ranked(plan);
             }
-            if (reference.verdict == G::ReplanVerdict::Stay && unguarded.verdict != G::ReplanVerdict::Stay)
-                ++j1Held;
-            if (with.verdict != G::ReplanVerdict::Stay)
-                ++j1Leaves;
+            j1Takes += !in.orderRuns && classTaken ? 1 : 0;
             continue;
         }
 
@@ -1426,14 +1441,12 @@ void Decisions(std::uint32_t seed)
             first2 = state + ": " + Ranked(plan);
     }
     std::printf(
-        "info: invariant J1/J2 seed %u, %d states: J1 %d with a running goal (%d leave, %d kept only by the "
-        "bonus-less stay test), J2 %d (%d lone trips, %d routes)\n",
-        seed + 1, STATES, j1, j1Leaves, j1Held, j2, j2Trips, j2Routes);
-    // The stay test subtracts the bonus from the one plan; a plan without the bonus may price its route otherwise, so
-    // the bonus-less rate is an estimate and a flip can happen (WT65: 2 of 2255): allowed in at most 1% of the states
-    Check(j1 > 0 && j1Flips * 100 <= j1,
-          "J1: the bonus rarely ends a running trip or route the bonus-less plan keeps (" + std::to_string(j1Flips) +
-              " of " + std::to_string(j1) + ")" +
+        "info: invariant J1/J2 seed %u, %d states: J1 %d with a running goal (%d under an order, %d take the class "
+        "quest at a moment), J2 %d (%d lone trips, %d routes)\n",
+        seed + 1, STATES, j1, j1Orders, j1Takes, j2, j2Trips, j2Routes);
+    Check(j1Orders > 0 && j1Takes > 0 && !j1Breaks,
+          "J1: a class trip never breaks an order under way and is taken at a moment without one (" +
+              std::to_string(j1Breaks) + " of " + std::to_string(j1Orders) + " orders broken)" +
               (first1.empty() ? std::string() : ": first counterexample " + first1));
     Check(first2.empty() && j2 > 0 && j2Trips > 0 && j2Routes > 0,
           "J2: a governed bot with a takeable class quest picks it or a near route that takes it" +
@@ -1491,12 +1504,187 @@ void Tools()
           "tool: an item the spell names counts, and a held one is not given");
 }
 
+namespace
+{
+// questing-4 QU5: lab7's rows as the database gives them (D() restores the matrix's causes; these keep them) and
+// narrowed to the versions' homes
+Planner::QuestIndex const& Unnarrowed()
+{
+    static Planner::QuestIndex const index =
+        DumpIndex(LoadDump("tests/class-quest-index-dump.tsv"), "");  // no zones: no home
+    return index;
+}
+
+Planner::QuestIndex const& Homed()
+{
+    static Planner::QuestIndex const index =
+        DumpIndex(LoadDump("tests/class-quest-index-dump.tsv"), "tests/class-quest-giver-zones.tsv");
+    return index;
+}
+
+bool FitsH(std::uint32_t quest, std::uint32_t cls, std::uint32_t race)
+{
+    Row const* row = Find(Homed().classRows, quest);
+    return row && Fits(*row, Bot(cls, race, 80));
+}
+
+std::string ZoneName(std::uint32_t zone)
+{
+    static std::map<std::uint32_t, char const*> const names = {
+        {12, "Elwynn Forest"}, {1519, "Stormwind"},     {1, "Dun Morogh"},    {1537, "Ironforge"}, {141, "Teldrassil"},
+        {1657, "Darnassus"},   {3524, "Azuremyst"},     {3557, "the Exodar"}, {14, "Durotar"},     {1637, "Orgrimmar"},
+        {215, "Mulgore"},      {1638, "Thunder Bluff"}, {85, "Tirisfal"},     {1497, "Undercity"}, {3430, "Eversong"},
+        {3487, "Silvermoon"},  {17, "the Barrens"},     {4, "Blasted Lands"}, {361, "Felwood"},    {16, "Azshara"},
+        {4298, "Ebon Hold"}};
+    auto const it = names.find(zone);
+    return it != names.end() ? it->second : "zone " + std::to_string(zone);
+}
+
+// The zones of a class quest's first steps' givers
+std::string StartZones(std::uint32_t quest)
+{
+    Planner::QuestIndex const& index = Homed();
+    Rows const& rows = index.classRows;
+    Row const* row = Find(rows, quest);
+    std::set<std::string> zones;
+    if (row)
+    {
+        std::vector<std::uint32_t> const chain = ChainQuests(rows, *row);
+        for (std::uint32_t const step : chain)
+        {
+            Planner::QuestRecord const* record = index.Find(step);
+            Row const* stepRow = Find(rows, step);
+            bool const first =
+                stepRow && std::none_of(stepRow->prev.begin(), stepRow->prev.end(), [&chain](std::uint32_t prev)
+                                        { return std::find(chain.begin(), chain.end(), prev) != chain.end(); });
+            for (std::uint32_t const giver : first&& record ? record->givers : std::vector<std::uint32_t>{})
+                zones.insert(ZoneName(index.places[giver].zoneId));
+        }
+    }
+    std::string out;
+    for (std::string const& zone : zones)
+        out += (out.empty() ? "" : "/") + zone;
+    return out.empty() ? "no giver" : out;
+}
+
+void Homes()
+{
+    constexpr std::uint32_t GNOME = 7, TROLL = 8, BLOOD_ELF = 10, DRAENEI = 11;
+    Check(FitsH(1665, WARRIOR, HUMAN) && FitsH(1638, WARRIOR, HUMAN) && !FitsH(9582, WARRIOR, HUMAN) &&
+              !FitsH(10350, WARRIOR, HUMAN) && !FitsH(1683, WARRIOR, HUMAN) && !FitsH(1678, WARRIOR, HUMAN),
+          "QU5: a human warrior keeps Stormwind's Defensive Stance chain (1638 > 1665), never 9582 or another home's");
+    Check(FitsH(9582, WARRIOR, DRAENEI) && FitsH(10350, WARRIOR, DRAENEI) && !FitsH(1665, WARRIOR, DRAENEI) &&
+              !FitsH(1638, WARRIOR, DRAENEI) && !FitsH(1683, WARRIOR, DRAENEI),
+          "QU5: a draenei warrior keeps Azuremyst's (9582, 10350), not Stormwind's or Teldrassil's");
+    Check(!FitsH(1498, WARRIOR, UNDEAD) && !FitsH(1505, WARRIOR, UNDEAD) && FitsH(1819, WARRIOR, UNDEAD) &&
+              FitsH(1498, WARRIOR, TAUREN) && FitsH(1498, WARRIOR, ORC) && FitsH(1498, WARRIOR, TROLL) &&
+              !FitsH(1819, WARRIOR, ORC),
+          "QU5: 1498 (its start 1505 in Durotar, Mulgore, Orgrimmar) loses the undead, who keep Tirisfal's 1819");
+    Check(FitsH(1795, WARLOCK, ORC) && FitsH(1805, WARLOCK, ORC) && FitsH(1801, WARLOCK, ORC) &&
+              FitsH(1795, WARLOCK, HUMAN) && FitsH(1804, WARLOCK, GNOME) && FitsH(1719, WARRIOR, TAUREN) &&
+              FitsH(1719, WARRIOR, DRAENEI),
+          "QU5: a single version keeps every race it had (1795, its Alliance start at Stormwind and Ironforge; 1719)");
+    Check(FitsH(1474, WARLOCK, BLOOD_ELF) && FitsH(1472, WARLOCK, BLOOD_ELF) && !FitsH(1513, WARLOCK, BLOOD_ELF) &&
+              !FitsH(1507, WARLOCK, BLOOD_ELF) && FitsH(1513, WARLOCK, ORC) && !FitsH(1474, WARLOCK, ORC) &&
+              FitsH(1474, WARLOCK, UNDEAD) && !FitsH(1513, WARLOCK, UNDEAD),
+          "QU5: a race without a version at its home takes the nearest: a blood elf warlock Undercity's 1474, an orb "
+          "away, not Orgrimmar's 1513");
+    int narrowed = 0;
+    bool none0 = true;
+    for (Planner::QuestRecord const& record : Homed().quests)
+    {
+        Planner::QuestRecord const* before = Unnarrowed().Find(record.id);
+        if (before && before->raceMask != record.raceMask)
+        {
+            ++narrowed;
+            none0 = none0 && record.raceMask != 0;
+        }
+    }
+    Check(narrowed > 0 && none0,
+          "QU5: no narrowed record ends with mask 0 (any race): " + std::to_string(narrowed) + " records narrowed");
+    // The take set (FillTakeable) and the accept (OfferOf) read one test of the record: the narrowed mask, not the
+    // database's, which still lets a dwarf take Stormwind's 1638 or a human Azuremyst's 9582
+    auto const takes = [](std::uint32_t quest, std::uint32_t race)
+    {
+        Planner::QuestRecord const* record = Homed().Find(quest);
+        return record && record->AllowsRaces(1u << (race - 1));
+    };
+    Planner::QuestRecord const* dbMask = Unnarrowed().Find(1638);
+    Check(dbMask && dbMask->AllowsRaces(1u << (DWARF - 1)) && !takes(1638, DWARF) && takes(1638, HUMAN) &&
+              !takes(9582, HUMAN) && !takes(9582, DWARF) && takes(9582, DRAENEI) && !takes(1498, UNDEAD) &&
+              takes(1498, TROLL) && !takes(1513, BLOOD_ELF) && takes(1474, BLOOD_ELF) && takes(1795, HUMAN) &&
+              takes(1795, ORC),
+          "QU5: the take test reads the narrowed mask (1638 not for a dwarf, 9582 only for a draenei, 1498 not for "
+          "the undead); a single version stays open (1795)");
+
+    // Every race and class the game has: per spell, the class quests a bot may take before and after, the doable ones
+    // (the table's own causes: a matrix-failed one is automatic) and where the version's chain starts
+    static char const* const RACE_NAMES[] = {"",       "human", "orc",   "dwarf", "night elf", "undead",
+                                             "tauren", "gnome", "troll", "",      "blood elf", "draenei"};
+    static char const* const CLASS_NAMES[] = {"",       "warrior",      "paladin", "hunter", "rogue",
+                                              "priest", "death knight", "shaman",  "mage",   "warlock",
+                                              "",       "druid"};
+    static std::map<std::uint32_t, std::vector<std::uint32_t>> const classes = {
+        {1, {1, 2, 4, 5, 6, 8, 9}},  {2, {1, 3, 4, 6, 7, 9}},    {3, {1, 2, 3, 4, 5, 6}}, {4, {1, 3, 4, 5, 6, 11}},
+        {5, {1, 4, 5, 6, 8, 9}},     {6, {1, 3, 7, 6, 11}},      {7, {1, 4, 6, 8, 9}},    {8, {1, 3, 4, 5, 6, 7, 8}},
+        {10, {2, 3, 4, 5, 6, 8, 9}}, {11, {1, 2, 3, 5, 6, 7, 8}}};
+    int pairs = 0, changed = 0;
+    std::string lostDoable;
+    for (auto const& [race, classList] : classes)
+        for (std::uint32_t const cls : classList)
+        {
+            ++pairs;
+            BotFacts const bot = Bot(cls, race, 80);
+            std::map<std::uint32_t, std::pair<std::string, std::string>> spells;  // spell: before, after
+            std::map<std::uint32_t, std::pair<bool, bool>> doable;
+            std::map<std::uint32_t, std::pair<std::set<std::uint32_t>, std::set<std::uint32_t>>> ids;
+            for (int after = 0; after < 2; ++after)
+            {
+                Rows const& rows = (after ? Homed() : Unnarrowed()).classRows;
+                for (Row const& row : rows)
+                {
+                    if (!IsClassQuest(row) || !Fits(row, bot))
+                        continue;
+                    bool const can = StateFor(row, WalkChain(rows, row, bot), bot, noTrainer) == State::Doable;
+                    std::string& list = after ? spells[row.own->learns].second : spells[row.own->learns].first;
+                    list += (list.empty() ? "" : ", ") + std::to_string(row.quest()) + (can ? " doable" : "") +
+                            (after ? " (" + StartZones(row.quest()) + ")" : "");
+                    (after ? ids[row.own->learns].second : ids[row.own->learns].first).insert(row.quest());
+                    bool& flag = after ? doable[row.own->learns].second : doable[row.own->learns].first;
+                    flag = flag || can;
+                }
+            }
+            for (auto const& [spell, lists] : spells)
+            {
+                bool const same = ids[spell].first == ids[spell].second;
+                changed += same ? 0 : 1;
+                std::printf("info: home %s %s, spell %u: before %s; after %s%s\n", RACE_NAMES[race], CLASS_NAMES[cls],
+                            spell, lists.first.empty() ? "none" : lists.first.c_str(),
+                            lists.second.empty() ? "none" : lists.second.c_str(), same ? "" : " [changed]");
+                if (doable[spell].first && !doable[spell].second)
+                    lostDoable += std::string(lostDoable.empty() ? "" : ", ") + RACE_NAMES[race] + " " +
+                                  CLASS_NAMES[cls] + " (spell " + std::to_string(spell) + ")";
+            }
+        }
+    std::printf("info: home table: %d race and class pairs, %d spell rows changed; a doable class quest lost by: %s\n",
+                pairs, changed, lostDoable.empty() ? "none" : lostDoable.c_str());
+    // QU.2: a foreign version is not taken at all. These three had only Stormwind's 1665 (or Azuremyst's 10350) to do;
+    // their own (1678 Dun Morogh, 1683 Teldrassil) is matrix-failed, so the first level-up grants Defensive Stance
+    Check(
+        pairs == 62 && lostDoable == "dwarf warrior (spell 71), night elf warrior (spell 71), gnome warrior (spell 71)",
+        "QU5: every pair that had a doable class quest keeps one, but for the warriors whose own version is "
+        "automatic: " +
+            lostDoable);
+}
+}  // namespace
+
 int main(int argc, char** argv)
 {
     std::uint32_t const seed = argc > 1 ? static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10)) : 20261114u;
     Table();
     FinalTable();
     JoinEquality();
+    Homes();
     Scenarios();
     NamedCases();
     Tools();

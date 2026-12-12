@@ -67,7 +67,30 @@ GuidVector AttackersValue::Calculate()
         }
     }
 
+    // The bit (CF.88): a unit of this scan free of every control the predicate reads
+    freeEnemy = false;
+    for (ObjectGuid const guid : result)
+    {
+        Unit* unit = botAI->GetUnit(guid);
+        if (unit && EngineRules::FreeOfControl(unit->HasBreakableByDamageCrowdControlAura(),
+                                               unit->HasUnitState(UNIT_STATE_ISOLATED)))
+        {
+            freeEnemy = true;
+            break;
+        }
+    }
+
     return result;
+}
+
+bool AttackersValue::FreeEnemy(PlayerbotAI* botAI)
+{
+    AttackersValue* value =
+        dynamic_cast<AttackersValue*>(botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers"));
+    if (!value)
+        return false;
+    value->Get();
+    return value->freeEnemy;
 }
 
 void AttackersValue::AddAttackersOf(Group* group, std::unordered_set<Unit*>& targets)
@@ -127,9 +150,8 @@ void AttackersValue::RemoveNonThreating(std::unordered_set<Unit*>& targets)
 
 bool AttackersValue::hasRealThreat(Unit* attacker)
 {
-    return attacker && attacker->IsInWorld() && attacker->IsAlive() && !attacker->IsPolymorphed() &&
-           // !attacker->isInRoots() &&
-           !attacker->IsFriendlyTo(bot);
+    // A controlled unit stays an attacker like any other (CF.88): the predicate and the picks leave it alone
+    return attacker && attacker->IsInWorld() && attacker->IsAlive() && !attacker->IsFriendlyTo(bot);
 }
 
 bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range*/)

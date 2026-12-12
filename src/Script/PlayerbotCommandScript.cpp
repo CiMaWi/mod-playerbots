@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -49,6 +50,7 @@
 #include "DBCStores.h"
 #include "DisableMgr.h"
 #include "EventLog.h"
+#include "EventLogFormat.h"
 #include "Fixture.h"
 #include "FriendMgr.h"
 #include "GearSweep.h"
@@ -93,6 +95,8 @@
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
 #include "Steering.h"
+#include "StrengthBuy.h"
+#include "StrengthRead.h"
 #include "StringConvert.h"
 #include "Tactics.h"
 #include "TestConstraintStates.h"
@@ -108,6 +112,7 @@
 #include "TravelLegRules.h"
 #include "TravelPlaces.h"
 #include "WorldLog.h"
+#include "WorldLogBotState.h"
 #include "WorldPacket.h"
 #include "WorldPvp.h"
 #include "WorldSession.h"
@@ -460,6 +465,8 @@ public:
             // Shows are read-only; set and reroll check for a game master themselves
             {"professions", BotProfessionMgr::HandleProfessionsCommand, SEC_PLAYER, Console::Yes},
             {"record", BotRecordMgr::HandleRecordCommand, SEC_GAMEMASTER, Console::Yes},
+            {"carry", HandleCarryCommand, SEC_PLAYER, Console::Yes},
+            {"strength", HandleStrengthCommand, SEC_PLAYER, Console::Yes},
             {"acquaintances", AcquaintanceMgr::HandleCommand, SEC_GAMEMASTER, Console::Yes},
             {"friends", playerbotsFriendsCommandTable},
             {"debug", playerbotsDebugCommandTable},
@@ -549,6 +556,117 @@ public:
         if (!botAI)
             handler->SendErrorMessage("{} is not an online bot", target.GetName());
         return botAI;
+    }
+
+    // The world log's Carry row of a bot now (questing QU4): it only logs
+    static bool HandleCarryCommand(ChatHandler* handler, PlayerIdentifier target)
+    {
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        if (!WorldLog::Active() || IsSelfBot(botAI->GetBot()))
+        {
+            handler->SendErrorMessage("no carry row: the world log is off, or this is a selfbot");
+            return false;
+        }
+
+        WorldLog::WriteCarry(botAI->GetBot(), EventLog::CARRY_ASK);
+        handler->PSendSysMessage("{}: carry row written", target.GetName());
+        return true;
+    }
+
+    static char const* StrengthLevelWord(Strength::PartLevel level)
+    {
+        switch (level)
+        {
+            case Strength::PartLevel::Behind:
+                return "behind";
+            case Strength::PartLevel::FarBehind:
+                return "far behind";
+            default:
+                return "fine";
+        }
+    }
+
+    // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
+    // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
+    // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
+    // forces a planner moment, so game masters only. SG8, a test's `age <minutes>`: the earning under way started that
+    // much earlier, so its bound passes without the wait (Planner::StrengthAge); game masters only
+    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word,
+                                      Optional<uint32> minutes)
+    {
+        bool const age = word && *word == "age";
+        if ((word && *word != "checkpoint" && !age) || (age && !minutes))
+        {
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint | age <minutes>]");
+            return false;
+        }
+        if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
+        {
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint or age: game masters only");
+            return false;
+        }
+        static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
+            "head", "neck",      "shoulders", "shirt",    "chest",    "waist",     "legs",
+            "feet", "wrists",    "hands",     "finger 1", "finger 2", "trinket 1", "trinket 2",
+            "back", "main hand", "off hand",  "ranged",   "tabard"};
+        PlayerbotAI* botAI = GetOnlineBotAI(handler, target);
+        if (!botAI)
+            return false;
+
+        Player* bot = botAI->GetBot();
+        if (age)
+        {
+            if (!Planner::StrengthAge(botAI, static_cast<float>(*minutes)))
+            {
+                handler->PSendSysMessage("{}: no earning under way", target.GetName());
+                return false;
+            }
+            handler->PSendSysMessage("{}: the earning started {} minutes earlier", target.GetName(), *minutes);
+            return true;
+        }
+        if (word)
+        {
+            Planner::StrengthCheckpoint(botAI);
+            handler->PSendSysMessage("{}: strength checkpoint set, a plan asked", target.GetName());
+            return true;
+        }
+        Strength::Reading const reading = Strength::ReadNow(bot, botAI);
+        Strength::Parts const& parts = reading.parts;
+        uint32 const tenths = Strength::GearTenths(parts);
+        handler->PSendSysMessage(
+            "{}: level {}; gear lag {}.{} over {} slots ({}); training lag {}, {} waiting ({}); "
+            "riding lag {}, rank level {} ({}){}",
+            target.GetName(), parts.level, tenths / 10, tenths % 10, reading.slotsCounted,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Gear, parts)), parts.trainLag, parts.trainWaiting,
+            StrengthLevelWord(Strength::LevelOf(Strength::Part::Training, parts)), Strength::RidingLag(parts),
+            parts.rideRankLevel, StrengthLevelWord(Strength::LevelOf(Strength::Part::Riding, parts)),
+            reading.needsRead ? "" : "; training and riding unread: the upkeep index is not ready");
+        std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+        handler->PSendSysMessage("  typical green upgrade for level {}: {} copper{}", parts.level,
+                                 market ? Strength::TypicalGearPrice(market->items, parts.level) : 0,
+                                 market ? "" : " (the market index is not published)");
+
+        Strength::GearReading const gear = Strength::ReadGear(bot);
+        for (uint8 slot = 0; slot < Strength::EQUIPMENT_SLOTS; ++slot)
+        {
+            Strength::SlotLag const& lag = gear.lag.slots[slot];
+            if (!lag.counts)
+                continue;
+
+            Strength::Slot const& worn = gear.gear.slots[slot];
+            std::string piece = "empty";
+            if (slot == Strength::SLOT_OFF_HAND && gear.gear.mainHandFillsOffHand)
+                piece = "the two-hander's";
+            else if (worn.worn)
+                piece = Acore::StringFormat("item level {}{}", worn.itemLevel,
+                                            gear.scaling & (1u << slot) ? " (scales)" : "");
+            handler->PSendSysMessage("  {}: {}, lag {:.1f} x{}", SLOT_NAMES[slot], piece, lag.lag, lag.weight);
+        }
+
+        return true;
     }
 
     // Why `route go` and `route transport` refuse a bot (the same six checks, in this order), or null

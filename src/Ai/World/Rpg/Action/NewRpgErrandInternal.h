@@ -52,6 +52,7 @@ struct ErrandOrder
     uint32 item{0};               // for a bag: the item at that vendor
     char const* reason{nullptr};  // why the planner orders it: the errand row's reason when nothing on the trip is due
     char const* word{"errand"};   // the start's Status row word (a running status ends as interrupted)
+    bool strengthGear{false};     // strength SG7: the buy trip, one stop at the nearest auctioneer of the bot's side
 };
 // The errand entry, on the bot's map thread over the immutable indexes: builds the trip's stops and the needs list
 // once and starts the trip. False when it cannot be done (a test's hold, no stop in reach; for an order also a

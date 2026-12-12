@@ -24,7 +24,7 @@ inline constexpr auto FireRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     FleeMoveRows, race::RaceRows,
     // Rotation
-    ManaRows, FireAoeRows, CcRow, ChannelRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
+    ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Mirror Image
     spec::Cooldown("combustion").Instead("combustion").Option("boost"),
     spec::Cooldown("mirror image").Instead("mirror image").Option("boost"),

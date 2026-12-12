@@ -89,7 +89,8 @@ enum class QuestOrderEnd : std::uint8_t
     Replaced = 4,  // a newer route gave another order
     NoEnder = 5,   // WQ19b: at the place the look time passed with an expected hand-in not handed in (its failure row)
     Bags = 6,      // WQ18b: as no_ender, but every such hand-in is one the bags refuse: no failure row, the quest stays
-    Danger = 7  // questing-2 QS16a: as dry, but the place showed targets since its quiet began, each one awareness left
+    Danger = 7,    // questing-2 QS16a: as dry, but each target the place showed since its quiet began, awareness left
+    Stall = 8      // questing-4 QU35: the stall net, no progress for STALL_MINUTES (dry there, unreached before it)
 };
 
 // Questing-2 QS16a: awareness's judgement of a candidate target the bot would fight (Awareness::JudgeTarget, the
@@ -134,6 +135,8 @@ constexpr char const* QuestOrderEndName(QuestOrderEnd end)
             return "bags";
         case QuestOrderEnd::Danger:
             return "danger";
+        case QuestOrderEnd::Stall:
+            return "stall_net";
         default:
             return "done";
     }
@@ -168,6 +171,10 @@ struct QuestOrder
     float worthPerMinute{0.0f};  // what the plan expects of the priced stay
     std::uint32_t node{0};  // questing-2 QS24b: the travel graph node of the place (playerbots_travelnode.id); 0: none
     float z{0.0f};          // the node point's height
+    // Questing-4 QU23b: the crowd the plan priced at the node, for the order's `quest_field node` row: the other bots
+    // ordered there and the spawns of the kinds the stop needs (NodeRoute::Offer)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
 };
 
 // Whether a refreshed route's order is the running one: the same word and the same place, which is the node when
@@ -185,6 +192,16 @@ struct EmptiedNode
     float seconds{0.0f};
 
     bool operator==(EmptiedNode const& other) const = default;
+};
+
+// A node other bots are ordered to (questing-4 QU23a, QU.37): the bot shares its field's supply with them
+// (NodeRoute::CrowdShare). Players are not counted: they have no order
+struct NodeCrowd
+{
+    std::uint32_t node{0};
+    std::uint32_t bots{0};  // the other bots ordered to the node
+
+    bool operator==(NodeCrowd const& other) const = default;
 };
 
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
@@ -302,6 +319,8 @@ struct QuestOrderRun
     std::uint32_t emptyAt{0};
     std::uint32_t paidSince{0};
     std::uint32_t paidMs{0};
+    // Questing-4 QU55: the test constraint quickorder at the order's start (QuestFieldExec::QuickMs)
+    bool quick{false};
 };
 }  // namespace Planner
 

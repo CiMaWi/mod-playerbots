@@ -114,6 +114,9 @@ bool StartOrderedQuest(PlayerbotAI* botAI, Player* bot, uint32 questId);
 // bot's map that holds an open need (none: at x, y, z) for `minutes`, expecting the needs worked there; false while
 // the indexes build
 bool StartFieldOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float minutes);
+// The quest's progress in the bot's log, its objectives' counts summed (questing WT35c: the give-up clock restarts when
+// it rises; questing-4 QU36: a credit starts a set-aside round anew)
+uint32 QuestProgress(Player* bot, uint32 questId);
 // The executor on a way (questing WQ20, `route way`): DoQuest in order mode to x, y, z of the bot's map, ended by the
 // arrival, taking what the log needs within `allowance` yards of the way (QuestFieldExec::OnOrder)
 bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, float allowance);
@@ -126,8 +129,8 @@ bool StartWayOrder(PlayerbotAI* botAI, Player* bot, float x, float y, float z, f
 // not run this order, else whether it has arrived at its present aim. MarkOrderWaits (QT30): the newest route begins
 // with this order and prices its stay at `pricedMinutes`; when the executor runs it and had reported its node as seen
 // empty, the order waits there for that time (QuestFieldExec::BeginPaidWait), with one `paid_wait` decision row.
-// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as a
-// working field order its first stop waits behind; when the executor runs it, one `kept_first` or `kept_working`
+// MarkOrderKept (questing-3 QT13): the newest plan keeps this order, as its route's first stop or (`working`) as an
+// order its first stop waits behind (questing-4 QU34); when the executor runs it, one `kept_first` or `kept_working`
 // decision row per order and way, and the way goes into the order's QuestOrder row (ORDER_KEPT_*). MarkOrderNeeds
 // (questing-3 QT46): the executor's running order, when it is this one, takes this one's needs, with their takes
 // open; its start and progress stay. A new take aims the order again at once (the arrival is taken anew only where

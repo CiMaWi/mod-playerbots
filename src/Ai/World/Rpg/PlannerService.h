@@ -77,7 +77,8 @@ Snapshot FillSnapshot(Player* bot, std::uint32_t stateVersion);
 // (Acore::XP::GetGrayLevel); PerfMonitor row `planner take set`. The goals job's snapshot carries it
 void FillTakeable(Player* bot, Snapshot& snapshot);
 // Map thread only (the bot's): the reward items of the log's and the takeable quests that are upgrades, with their
-// copper (questing-2 QS5 (d)), into snapshot.upgrades; after FillTakeable. PerfMonitor row `planner upgrades`. The
+// copper (questing-2 QS5 (d)), into snapshot.upgrades, and those further down their chains into snapshot.chainUpgrades
+// (questing-4 QU12); after FillTakeable. PerfMonitor row `planner upgrades`. The
 // goals job's snapshot carries it, read again when the level, the worn gear or the quests change
 void FillUpgrades(Player* bot, Snapshot& snapshot);
 // Map thread (the bot's): the next goals snapshot asks the game again about takes (questing WQ41b): an order ended at a
@@ -110,9 +111,23 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+// Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
+// route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
+void StrengthCheckpoint(PlayerbotAI* botAI);
+// Strength SG8 (PLAN 3.6), the gather executor on the bot's map thread: whether the earning that holds the slot ended
+// (Strength::EndOf), its status word then (earn_reached, earn_short), else nullptr. `lap` at a lap's end: the purse and
+// the goods are read. Between laps only the bound's clock, O(1); the goods are read once it has passed. Any other
+// goal: nullptr
+char const* EarnEnded(PlayerbotAI* botAI, bool lap);
+// Strength SG8: an earning holds the slot and has no end yet (the gather executor waits where it would end a plain
+// circuit: full bags, no stop back). O(1)
+bool EarnRuns(PlayerbotAI* botAI);
+// Strength SG8, a test's `playerbots strength <bot> age <minutes>`: the earning under way started that much earlier
+// (its scope's start moves back), so its bound passes without the wait; false when no earning holds the slot
+bool StrengthAge(PlayerbotAI* botAI, float minutes);
 // Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
-// due, so a hand-in at hand is weighed at once, and a job out from before the completion is not used. The first plan
-// taken after it meets a working field order by the ordinary rule (GoalApply::RefreshRoute). O(1)
+// due, and a job out from before the completion is not used. The running order goes on to its own end (questing-4
+// QU34: a completion is no breaking moment, GoalApply::RefreshRoute). O(1)
 void QuestTurnedReady(PlayerbotAI* botAI);
 // Questing-3 QT30 (QT.12, QT.19): the executor's look saw the node of its field order empty
 // (QuestFieldExec::SeesEmpty). The bot's node memory keeps the time (GoalApply::NoteEmpty), a snapshot is due as
@@ -185,8 +200,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
 // The same door, when an order's status ended by anything else (part 3). A failure of its walk or work
 // (GoalApply::FailsOrder: stuck, abandoned, timed out, danger; `note`: the end's word, a literal) ends the route's
 // running order and remembers its node (danger, or unreached), so the route does not give it again, and counts as an
-// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing. O(1)
+// end in place does above; any other end (a take-over) leaves the order to be given again and counts nothing but
+// where the bot left it (questing-4 QU35, GoalApply::NoteOrderLeft). O(1)
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note);
+// Questing-4 QU35: progress the bot's log does not show (an order's arrival) starts the stall net's window anew
+void NoteProgress(PlayerbotAI* botAI);
 // A test's memory (`playerbots route remember`, questing-3 QT25b): the bot remembers the travel-graph node as a
 // failed order's, with the cause `dry`, `danger` or `unreached`, as that order's own end would (GoalApply::FailOfEnd,
 // RememberOrder: the same GoalStalled row), or as seen empty now (`empty`, QT30: GoalApply::NoteEmpty, no row), and a

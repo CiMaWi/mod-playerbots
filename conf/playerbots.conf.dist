@@ -1536,6 +1536,11 @@ Playerbots.Test.MissLog = 0
 # skipped:questing_only names the dropped ones. Read again on .reload config. Bots led by a player keep their own ways.
 Playerbots.Test.QuestingOnly = 0
 
+# Questing draw control group (questing-4 QU49): bots whose guid satisfies (guid / 10) % 100 < this value draw nothing
+# among equal new quest starts in their zone and keep the route without the draw; 0 = every bot draws. A switch for
+# the nights' comparison of the two groups. Read at the start (0..100).
+Playerbots.Questing.DrawControlPercent = 10
+
 # World log (on when Dir is set)
 # The server writes the world log to Dir, the session folder the hub's tools/ac.js sets on every start (empty = off):
 # append-only CSV segments per stream (event, state, meta, decision, recorder), each with a header row, named
@@ -1968,14 +1973,15 @@ Playerbots.WorldTravel.InnDwellMinutes = 15
 Playerbots.WorldTravel.Traits.AllowEdit = 0
 
 # The planner of persistent bots. Threads workers (read at startup) run planning jobs off the map threads on a
-# snapshot of the bot, built on its map thread when its situation changes (level, zone, life, group), a goal ends, or
-# SnapshotMinutes have passed. A result is used while the bot is alive and its situation unchanged, however long it
-# took: a changed situation asks for the next plan at once. Until the planner has an answer the bot waits a few
+# snapshot of the bot, built on its map thread when a plan is asked for: its situation changes (level, zone, life,
+# group), a goal or an order ends, or its goal made no progress for some minutes; never by the clock. A result is used
+# while the bot is alive and its situation unchanged, however long it took: a changed situation asks for the next plan
+# at once. Until the planner has an answer the bot waits a few
 # seconds, then rests or wanders until the plan comes. BlockMinutes: how long a planner goal that
 # ended without progress, or whose start was refused, may not start again while the quest log stays as it was (a
 # changed log lifts it sooner). Crowding.RefreshSeconds: how often the live crowding data the planner reads is
-# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; SnapshotMinutes 1-60;
-# BlockMinutes 1-240; Crowding.RefreshSeconds 1-300.) Defaults: 16, 5, 10, 5
+# rebuilt. `.playerbots planner status` shows the counters. (Ranges: Threads 1-16; BlockMinutes 1-240;
+# Crowding.RefreshSeconds 1-300.) Defaults: 16, 10, 5
 # Persistent bots take their next activity from the planner's ranked goals.
 
 # Honest upkeep of persistent bots: free handouts (food, ammo, repairs, trainer spells, weapon skills, riding, mounts,

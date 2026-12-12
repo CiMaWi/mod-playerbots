@@ -55,7 +55,6 @@ constexpr std::uint32_t CLASS_QUEST = 1504;   // an orc warlock's class quest th
 constexpr std::uint32_t CLASS_PREV = 1501;
 constexpr std::uint8_t CLASS_QUEST_CLASS = 9;  // warlock
 constexpr std::uint32_t HORDE_RACES = 690;
-constexpr std::uint32_t CLASS_LEVEL_XP = 7600;
 constexpr float CLASS_EAST = 1000.0f;  // the class giver's spot east of the far camp
 constexpr std::uint32_t SHIP = 20808;  // the vessel to the far continent
 constexpr std::uint32_t ISLAND_SHIP = 20809;
@@ -336,7 +335,6 @@ inline void Cases(std::vector<Check>& checks, SeaWorld const& world, TravelGraph
     orc.rewardedQuests = {CLASS_PREV};
     Situation governed;
     governed.governed = true;
-    governed.levelXp = CLASS_LEVEL_XP;
     RouteContext context;
     context.quests = &world.quests;
     context.indexes = &world.indexes;
@@ -409,7 +407,6 @@ inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapsho
         bot.cls = CLASS_QUEST_CLASS;
         bot.rewardedQuests = {CLASS_PREV};
         live.governed = true;
-        live.levelXp = CLASS_LEVEL_XP;
     }
     Run const run = Plan(world, graph, bot, transport, cap, live);
     ++tally.states;

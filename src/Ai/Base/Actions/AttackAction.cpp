@@ -10,6 +10,7 @@
 
 #include "Awareness.h"
 #include "CheckMountStateAction.h"
+#include "CombatTarget.h"
 #include "CreatureAI.h"
 #include "Event.h"
 #include "LastMovementValue.h"
@@ -53,6 +54,8 @@ bool AttackMyTargetAction::Execute(Event /*event*/)
     }
 
     botAI->GetAiObjectContext()->GetValue<GuidVector>("prioritized targets")->Set({guid});
+    // The master's explicit order (CF.88): its unit is exempt from the control clause and the drop's mark
+    context->GetValue<ObjectGuid>("ordered target")->Set(guid);
     bool result = Attack(botAI->GetUnit(guid));
     if (result)
         context->GetValue<ObjectGuid>("pull target")->Set(guid);
@@ -133,7 +136,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
     }
 
-    if (IsUnavailableCombatTarget(bot, target))
+    // The door asks invalid target's one function for every attack, ordered or not (CF.84, CF.88, CF.89: I-C10), so
+    // it admits no unit the value drops a tick later: an order exempts its unit only from the control clause and the
+    // drop's mark (CombatTarget::Ordered)
+    if (CombatTarget::InvalidCause(botAI, target))
         return false;
 
     if (!bot->IsWithinLOSInMap(target))
@@ -151,13 +157,9 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     Unit* oldTarget = context->GetValue<Unit*>("current target")->Get();
-    bool shouldMelee = bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+    bool shouldMelee = ShouldMelee(target);
 
-    bool sameTarget = oldTarget == target && bot->GetVictim() == target;
-    bool inCombat = botAI->GetState() == BOT_STATE_COMBAT;
-    bool sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
-
-    if (sameTarget && inCombat && sameAttackMode)
+    if (AlreadyAttacking(target, oldTarget, shouldMelee))
     {
         if (verbose)
             botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
@@ -182,6 +184,10 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
         return false;
 
     ObjectGuid guid = target->GetGUID();
+    // The master's order ends at the bot's own attack on another unit (CF.88)
+    ObjectGuid const ordered = AI_VALUE(ObjectGuid, "ordered target");
+    if (ordered && !EngineRules::OrderAfterAttack(ordered.GetRawValue(), guid.GetRawValue()))
+        context->GetValue<ObjectGuid>("ordered target")->Set(ObjectGuid::Empty);
     bot->SetSelection(target->GetGUID());
     // awareness AW5: the bot's own attack on a target it picked; the fight's enter edge reads the note
     Awareness::NoteAttack(botAI, guid.GetRawValue(), getName());
@@ -251,6 +257,19 @@ bool AttackAction::Attack(Unit* target, bool /*with_pet*/ /*true*/, bool immedia
     return true;
 }
 
+bool AttackAction::ShouldMelee(Unit* target) const
+{
+    return bot->IsWithinMeleeRange(target) || PlayerbotAI::IsMelee(bot);
+}
+
+bool AttackAction::AlreadyAttacking(Unit* target, Unit* currentTarget, bool shouldMelee) const
+{
+    bool const sameTarget = currentTarget == target && bot->GetVictim() == target;
+    bool const inCombat = botAI->GetState() == BOT_STATE_COMBAT;
+    bool const sameAttackMode = bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == shouldMelee;
+    return sameTarget && inCombat && sameAttackMode;
+}
+
 bool AttackDuelOpponentAction::isUseful() { return AI_VALUE(Unit*, "duel target"); }
 
 bool AttackDuelOpponentAction::Execute(Event /*event*/) { return Attack(AI_VALUE(Unit*, "duel target")); }
@@ -263,5 +282,14 @@ bool MeleeAction::isUseful()
 
     // Do not start autoattack while stealthed (rogue stealth, druid prowl): let opener spells break stealth
     // intentionally.
-    return !bot->HasStealthAura();
+    if (bot->HasStealthAura())
+        return false;
+
+    // The filler is useless while its swing runs at the target (CF.80): Attack would refuse it as already attacking,
+    // so the engine skips it instead of trying it every tick
+    Unit* target = context->GetValue<Unit*>("current target")->Get();
+    if (!target || bot->GetVictim() != target)
+        return true;
+
+    return !AlreadyAttacking(target, target, ShouldMelee(target));
 }

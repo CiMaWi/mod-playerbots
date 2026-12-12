@@ -297,19 +297,54 @@ void TestSplit()
 void TestGate()
 {
     PowerGate gate;
-    Check(!gate.Unmet(0, 0), "no gate noted: no waiting");
+    Check(!gate.Unmet(Resource::Rage, 0, 0) && gate.Recent(0) == 0, "no gate noted: no waiting");
     gate.NewTick();
-    gate.Note(40, 1000, 3);
-    gate.Note(25, 1001);
-    gate.Note(60, 1002);
-    Check(gate.Unmet(1500, 24) && !gate.Unmet(1500, 25), "the lowest amount of a tick wins");
-    Check(gate.Row() == NO_ROW, "the winning note's row");
-    Check(!gate.Unmet(1001 + GATE_WINDOW_MS + 1, 0), "a gate older than its window is no evidence");
+    gate.Note(Resource::Rage, 40, 1000, 3);
+    gate.Note(Resource::Rage, 25, 1001);
+    gate.Note(Resource::Rage, 60, 1002);
+    Check(gate.Unmet(Resource::Rage, 1500, 24) && !gate.Unmet(Resource::Rage, 1500, 25),
+          "the lowest amount of a tick wins");
+    Check(gate.Row() == 3, "a note without a row (the cast gate's) keeps the tick's row");
+    Check(!gate.Unmet(Resource::Rage, 1001 + GATE_WINDOW_MS + 1, 0), "a gate older than its window is no evidence");
     gate.NewTick();
-    gate.Note(60, 4000, 7);
-    Check(gate.NotedThisTick() && gate.Unmet(4000, 59) && gate.Row() == 7, "a new tick replaces the note");
+    gate.Note(Resource::Rage, 60, 4000, 7);
+    Check(gate.NotedThisTick(Resource::Rage) && gate.Unmet(Resource::Rage, 4000, 59) && gate.Row() == 7,
+          "a new tick replaces the note");
     gate.NewTick();
-    Check(!gate.NotedThisTick() && gate.Unmet(4100, 59), "the note outlives its tick inside the window");
+    Check(!gate.NotedThisTick(Resource::Rage) && gate.Unmet(Resource::Rage, 4100, 59) && gate.Row() == NO_ROW,
+          "the note outlives its tick inside the window, the row does not");
+
+    // Resources do not mix (a cat's mana heal, a death knight's runes)
+    gate.NewTick();
+    gate.Note(Resource::Energy, 60, 5000, 2);
+    gate.Note(Resource::Mana, 5, 5001);
+    Check(gate.Amount(Resource::Energy) == 60 && gate.Amount(Resource::Mana) == 5 && gate.Row() == 2,
+          "a mana note neither lowers the energy note nor takes its row");
+    Check(gate.NotedThisTick(Resource::Energy) && gate.NotedThisTick(Resource::Mana) &&
+              !gate.NotedThisTick(Resource::Rage),
+          "the scheduler's energy wake sees the energy note alone");
+    Check(gate.Unmet(Resource::Energy, 5100, 59) && !gate.Unmet(Resource::Mana, 5100, 5),
+          "each note compares with its own resource");
+    std::uint32_t const recent = gate.Recent(5100);
+    Check(recent == ((1u << static_cast<unsigned>(Resource::Energy)) | (1u << static_cast<unsigned>(Resource::Mana)) |
+                     (1u << static_cast<unsigned>(Resource::Rage))),
+          "the recent resources: energy, mana and the rage of 1.1 s ago");
+    gate.Note(Resource::Energy, 40, 5002, 9);
+    gate.Note(Resource::Energy, 70, 5003, 4);
+    Check(gate.Row() == 9 && gate.Amount(Resource::Energy) == 40, "the lowest row note of a tick names the row");
+    gate.Note(Resource::Runes, 1, 5004);
+    Check(
+        gate.Unmet(Resource::Runes, 5004 + GATE_WINDOW_MS, 0) && !gate.Unmet(Resource::Runes, 5005 + GATE_WINDOW_MS, 0),
+        "a rune note is evidence while it is recent");
+
+    // The cast gate's refusals per resource (Recover, CF9f); a reagent is no evidence of waiting
+    gate.Note(Resource::Reagent, 1, 6000);
+    Check((gate.Recent(6000) & (1u << static_cast<unsigned>(Resource::Reagent))) == 0, "a reagent is never noted");
+    Check(!gate.RefusedWithin(Resource::Reagent, 6000, 2000), "never refused: no refusal");
+    gate.Refused(Resource::Reagent, 6000);
+    Check(gate.RefusedWithin(Resource::Reagent, 8000, 2000) && !gate.RefusedWithin(Resource::Reagent, 8001, 2000) &&
+              !gate.RefusedWithin(Resource::Ammo, 6000, 2000),
+          "a refusal for its resource within the window");
 }
 
 void TestPacking()

@@ -56,8 +56,10 @@ enum class RejectReason : uint8
     Target,
     Impossible,  // any other failed test
     Failed,
-    NoPower,   // the execute failed with SPELL_FAILED_NO_POWER
-    PowerGate  // a table row's power term was unmet (choice = the row's action)
+    NoPower,    // the execute failed with SPELL_FAILED_NO_POWER (the cast gate's invariant I-C1 broken)
+    PowerGate,  // a table row's power term was unmet (choice = the row's action, relevance 0), or the cast gate found
+                // the bot cannot pay the power or runes (relevance > 0)
+    Reagents    // the cast gate: a reagent or ammunition is missing
 };
 
 // The cast test's refusal as a reject reason (no refusal: impossible)
@@ -99,8 +101,9 @@ void Executed(PlayerbotAI* botAI, Action* action, float relevance);
 // The tick's unmet table power gate as a power_gate reject (before the candidates)
 void AddPowerGate(PlayerbotAI* botAI, Rejects& rejects);
 // combat_reject: the first limit rejects of a tick, each pair of action and reason the first time in a fight and then
-// once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting
-void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs);
+// once every CombatRecord::REJECT_REPEAT_MS while it keeps meeting; swinging: the tick is "idle, swinging" (CF.80), the
+// rows without a veto carry it as alt1 "swinging" = 1
+void Rejected(PlayerbotAI* botAI, Rejects const& rejects, std::size_t limit, uint32 nowMs, bool swinging = false);
 // combat_known: the bot's active class abilities, highest ranks only, each row's value the bot's level; sets the bot's
 // combatKnownTraced
 void Known(PlayerbotAI* botAI);

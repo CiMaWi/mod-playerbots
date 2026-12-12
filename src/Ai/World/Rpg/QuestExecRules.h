@@ -71,6 +71,7 @@ enum class Work : std::uint8_t
     Talk,   // a kill objective's friendly creature that gives its credit through its gossip (WT35f)
     Use,    // a quest item used at the objective's use rule target, through the item-use framework (WT35b)
     Cast,   // a class spell cast on the objective's use rule target (WT35b)
+    Beat,   // questing-4 QU25: an event's giver that turns on the bot taking the quest, fought until it credits it
     Count
 };
 constexpr std::size_t WORKS = static_cast<std::size_t>(Work::Count);
@@ -95,6 +96,7 @@ constexpr std::array<Capability, WORKS> CAPABILITIES = {{
     {"talk", "unsupported:talk_option", true},  // opens the gossip and picks the option the gather ties to the credit
     {"use", "unsupported:use", true},           // seeks the rule's target, walks into its range, uses the item
     {"cast", "unsupported:cast", true},         // casts its own class spell on the rule's target (WT35b)
+    {"beat", "unsupported:beat", true},         // takes the quest at the giver again and fights it (BeatVerdict)
 }};
 
 inline Capability const& CapabilityOf(Work work) { return CAPABILITIES[static_cast<std::size_t>(work)]; }
@@ -125,6 +127,8 @@ inline Work WorkOf(QuestObjective const& objective, std::uint8_t team = ANY_TEAM
             return Work::Object;
         case ObjectiveKind::Explore:
             return Work::Explore;
+        case ObjectiveKind::Turnin:  // questing-4 QU25: an event's giver beaten down for it (QuestRecord::eventUse)
+            return objective.talk.how == TalkHow::Beat ? Work::Beat : Work::Count;
         default:
             return Work::Count;
     }
@@ -180,10 +184,12 @@ inline bool AwaitsBroughtForth(QuestObjective const& objective, std::uint32_t si
     return sinceEngageMs < BROUGHT_FORTH_WAIT_MS && (KillsAfterUse(objective) || TalksAfterUse(objective));
 }
 
-// WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE)
+// WT35b: the quest's objectives, then its event when a use rule completes it (QuestRecord::eventUse, POI_NONE);
+// questing-4 QU25: or when its giver is beaten down for it (TalkHow::Beat)
 inline std::uint32_t ObjectiveCount(QuestRecord const& quest)
 {
-    return static_cast<std::uint32_t>(quest.objectives.size()) + (quest.eventUse.use != UseHow::None ? 1 : 0);
+    bool const worked = quest.eventUse.use != UseHow::None || quest.eventUse.talk.how == TalkHow::Beat;
+    return static_cast<std::uint32_t>(quest.objectives.size()) + (worked ? 1 : 0);
 }
 
 inline QuestObjective const& ObjectiveAt(QuestRecord const& quest, std::uint32_t i)
@@ -512,6 +518,44 @@ inline TalkAct TalkVerdict(TalkSeen const& seen)
     if (!seen.usable)
         return TalkAct::NoInteract;
     return seen.inReach || seen.shortReach ? TalkAct::Hello : TalkAct::Walk;
+}
+
+// Questing-4 QU25 (QU.10): the giver of an event beaten out of it (TalkHow::Beat). Taking the quest turns it on the
+// bot, the fight runs until it credits the event and makes peace; a bot holding the quest unfinished (a death, a
+// flight, an evade, a restart) starts it again by taking it again at the giver, as a player does. What an engagement
+// sees: alive and in the world, passed over in this run, hostile to the bot (the fight's), in a fight or its evade, in
+// the take's reach and in sight, the bot in a fight, and the restarts at this hold
+struct BeatSeen
+{
+    bool present{false};
+    bool passed{false};
+    bool hostile{false};
+    bool busy{false};
+    bool inReach{false};
+    bool inCombat{false};
+    std::uint8_t restarts{0};
+};
+
+enum class BeatAct : std::uint8_t
+{
+    Skip,     // gone or passed over: the next giver
+    Hold,     // a fight, its evade or another's fight with the giver: wait, the pursuit clock bounds it
+    Walk,     // into reach
+    Restart,  // friendly and idle in reach: the quest dropped and taken again in one call, which starts the fight
+    PassOver  // BEAT_RESTARTS restarts at this hold gave no credit
+};
+
+constexpr std::uint8_t BEAT_RESTARTS = 3;
+
+inline BeatAct BeatVerdict(BeatSeen const& seen)
+{
+    if (!seen.present || seen.passed)
+        return BeatAct::Skip;
+    if (seen.inCombat || seen.hostile || seen.busy)
+        return BeatAct::Hold;
+    if (!seen.inReach)
+        return BeatAct::Walk;
+    return seen.restarts < BEAT_RESTARTS ? BeatAct::Restart : BeatAct::PassOver;
 }
 
 // An area trigger (WT35f): outside it the bot walks to its centre (a sphere counts its height, a box is reached at

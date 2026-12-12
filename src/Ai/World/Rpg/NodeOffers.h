@@ -78,11 +78,14 @@ enum class TieWord : std::uint8_t
     Walk,    // the shorter walk to the first stop
     // Questing-3 QT36b, QT37: the stop under way (QT.25's key, NodeRoute::Ask::underWay)
     UnderWay,
+    Begun,  // questing-4 QU39 (QU.30): a quest with credits
+    Draw,   // questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (NodeRoute::DrawPick)
+    Need,   // questing-4 QU50 (QU.38): the stop stands where a wanted need is served (Ask::services)
     COUNT
 };
 
-constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{"none", "at_hand", "yellow",
-                                                                                      "walk", "under_way"};
+constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{
+    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw", "need"};
 
 // The parts' times and the loop counts of one route build
 struct Meter
@@ -144,11 +147,35 @@ struct OfferAsk
     float stayMinutes{Route::STAY_MINUTES};
     std::span<std::uint32_t const> dryNodes;    // sorted: nodes that list only hand-ins and takes (VisitAlone)
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: each offers what has respawned when the bot arrives
+    std::span<NodeCrowd const> crowdNodes;      // sorted by node: each shares its field with these bots (CrowdShare)
     Meter* meter{nullptr};                      // null: nothing is counted and no clock is read
     QuestFields::RoughFigures rough{};          // questing-3 QT33: the bench's test inputs (Pricing::rough)
     // Questing-3 QT2 (QT.32): a need is listed at its nodes on every map, not only on the route's (the far lane)
     bool everyMap{false};
 };
+
+// Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): the bot's share of a field's supply by the other bots ordered to its
+// node per spawn of the kinds the stop needs there, from QU40's credits per bot minute: 1 up to a quarter bot per
+// spawn, 0.6 at a half, 0.5 at one, 0.45 from two, linear between. No bots or no spawns: the whole supply
+constexpr std::array<std::pair<float, float>, 4> CROWD_SHARE = {
+    {{0.25f, 1.0f}, {0.5f, 0.6f}, {1.0f, 0.5f}, {2.0f, 0.45f}}};
+
+inline float CrowdShare(std::uint32_t bots, std::uint32_t spawns)
+{
+    if (!bots || !spawns)
+        return 1.0f;
+    float const perSpawn = static_cast<float>(bots) / static_cast<float>(spawns);
+    if (perSpawn <= CROWD_SHARE.front().first)
+        return CROWD_SHARE.front().second;
+    for (std::size_t i = 1; i < CROWD_SHARE.size(); ++i)
+        if (perSpawn < CROWD_SHARE[i].first)
+        {
+            auto const& [lowAt, low] = CROWD_SHARE[i - 1];
+            auto const& [highAt, high] = CROWD_SHARE[i];
+            return low + (high - low) * (perSpawn - lowAt) / (highAt - lowAt);
+        }
+    return CROWD_SHARE.back().second;
+}
 
 // A need a node the bot's memory holds dry still lists (questing-3 QT25, QT.11): a hand-in or a take, not field work
 inline bool VisitAlone(NeedKind kind) { return kind == NeedKind::HandIn || kind == NeedKind::Take; }
@@ -179,6 +206,14 @@ struct Offer
     // the respawns it counts on; at least Route::STAY_FLOOR_MINUTES, at most `minutes`
     float pricedMinutes{0.0f};
     bool visitOnly{false};  // hand-ins and takes alone
+    bool takes{false};      // questing-4 QU39: it takes a quest, which counts nothing itself (Detail::LookAhead)
+    // Questing-4 QU39 (QU.32): the credits of the needs its takes open, worked in the same stay (Offers::Opening), into
+    // the look ahead's needs (NodeRoute::Detail::Walk::ahead), ascending; their worth is in `worth`
+    std::vector<NeedCredits> opened;
+    // Questing-4 QU23b: the crowd the share was taken at, for the order's row: the other bots ordered to the node and
+    // the spawns of the kinds the stop needs there (Detail::Stay)
+    std::uint32_t crowdBots{0};
+    std::uint32_t spawns{0};
 };
 
 // The nodes of one need
@@ -309,13 +344,19 @@ inline float StandingShare(NodeSupply const& row, std::optional<float> emptiedFo
 // The stay at one node: the best worth per second first, as much of it as its supply, the stay's seconds and the
 // credits left of the needs it serves allow, then the next, a kind's worth counted over the needs still open. Each
 // pass ends a kind, a need or the stay. Ties: the needs worked alone in the needs' order, then the kinds by kind and
-// entry. `hits` are ordered by row then need; a need with no count left takes no credit. A kind's supply is what
-// stands when the stay begins (StandingShare) and what respawns in the stay. The price is the time until the last
-// credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is longer (all standing:
-// the first kill's respawn, then one per kill; part standing: the rest come back evenly over the respawn time)
+// entry. A take goes first (questing-4 QU39: it counts nothing itself, the route judges it by the work it opens, and
+// it costs its few seconds). `hits` are ordered by row then need; a need with no count left takes no credit. A kind's
+// supply is what stands when the stay begins (StandingShare) and what respawns in the stay, times the bot's share of
+// it when `crowdBots` other bots are ordered to the node (CrowdShare, questing-4 QU23a). The share is the bot's rate
+// too (QU40's credits per bot minute; QU23b round 3, QU.47): a kill of a shared kind takes its seconds over the share,
+// so the stop counts the share of the bot's credits alone whether its supply or its time bounds it. The price is the
+// time until the last credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is
+// longer (all standing: the first kill's respawn, then one per kill; part standing or shared: the rest of the bot's
+// share comes back evenly over the respawn time)
 inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::span<Need const> needs,
                   std::span<Working const> listed, std::span<Hit const> hits, float stayMinutes,
-                  std::optional<float> emptiedFor = std::nullopt, QuestFields::RoughFigures const& rough = {})
+                  std::optional<float> emptiedFor = std::nullopt, QuestFields::RoughFigures const& rough = {},
+                  std::uint32_t crowdBots = 0)
 {
     Offer offer;
     offer.node = node;
@@ -337,6 +378,13 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         items.push_back({static_cast<std::uint32_t>(serves.size()), 1, left[at], need.seconds, 0.0f, NO_ROW});
         serves.push_back({NO_ROW, at, 1.0f});
     }
+    std::uint32_t spawns = 0;  // of the kinds the stop needs at the node
+    for (std::size_t i = 0; i < hits.size(); ++i)
+        if (!i || hits[i].row != hits[i - 1].row)
+            spawns += supply[hits[i].row].spawns;
+    float const crowd = CrowdShare(crowdBots, spawns);
+    offer.crowdBots = crowdBots;
+    offer.spawns = spawns;
     for (std::size_t i = 0; i < hits.size();)
     {
         std::size_t j = i;
@@ -345,8 +393,8 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         NodeSupply const& row = supply[hits[i].row];
         float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
-                         row.weight * (StandingShare(row, emptiedFor) + respawns),
-                         QuestFields::SecondsPerTarget(row.kind, rough), 0.0f, hits[i].row});
+                         row.weight * crowd * (StandingShare(row, emptiedFor) + respawns),
+                         QuestFields::SecondsPerTarget(row.kind, rough) / crowd, 0.0f, hits[i].row});
         serves.insert(serves.end(), hits.begin() + static_cast<std::ptrdiff_t>(i),
                       hits.begin() + static_cast<std::ptrdiff_t>(j));
         i = j;
@@ -362,12 +410,18 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             if (!(item.supply > 0.0f))
                 continue;
             float value = 0.0f;
+            bool take = false;
             for (std::uint32_t s = item.first; s < item.first + item.count; ++s)
                 if (left[serves[s].at] > 0.0f)
-                    value += serves[s].chance * needs[listed[serves[s].at].need].worthPerCredit;
-            if (!(value > 0.0f))
+                {
+                    Need const& need = needs[listed[serves[s].at].need];
+                    value += serves[s].chance * need.worthPerCredit;
+                    take = take || need.kind == NeedKind::Take;
+                }
+            if (!(value > 0.0f) && !take)
                 continue;
-            float const rate = item.seconds > 0.0f ? value / item.seconds : std::numeric_limits<float>::infinity();
+            float const rate =
+                item.seconds > 0.0f && !take ? value / item.seconds : std::numeric_limits<float>::infinity();
             if (!best || rate > bestRate)
             {
                 best = &item;
@@ -407,6 +461,7 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             continue;
         offer.needs.push_back({listed[at].need, credits});
         offer.worth += credits * need.worthPerCredit;
+        offer.takes = offer.takes || need.kind == NeedKind::Take;
         visitOnly = visitOnly && (need.kind == NeedKind::HandIn || need.kind == NeedKind::Take);
     }
     float work = offer.seconds;
@@ -416,14 +471,16 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
             continue;
         NodeSupply const& row = supply[item.row];
         offer.kills.push_back({row.kind, row.entry, item.taken});
+        float const weight = row.weight * crowd;  // the bot's share of the kind's spawns
         float const share = StandingShare(row, emptiedFor);
-        float const standing = row.weight * share;
-        if (!row.medianRespawn || !(row.weight > 0.0f) || !(item.taken > standing))
+        float const standing = weight * share;
+        if (!row.medianRespawn || !(weight > 0.0f) || !(item.taken > standing))
             continue;
         float const respawn = static_cast<float>(row.medianRespawn);
         float const more = item.taken - standing;
-        work = std::max(work, share < 1.0f ? more * respawn / row.weight
-                                           : respawn + more * QuestFields::SecondsPerTarget(row.kind, rough));
+        work = std::max(work, share < 1.0f || crowd < 1.0f
+                                  ? more * respawn / weight
+                                  : respawn + more * QuestFields::SecondsPerTarget(row.kind, rough));
     }
     offer.visitOnly = visitOnly && !offer.needs.empty();
     // A stay shorter than the floor bounds its own price
@@ -468,7 +525,7 @@ inline std::vector<Hit> HitsOf(std::span<NodeSupply const> supply, std::span<Nee
 // node lists hand-ins and takes alone, as Offers::List does at a dry node; `emptiedFor`: seen empty so many seconds
 // before the stay begins
 inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs, std::uint32_t node, float stayMinutes,
-                        bool dry = false, std::optional<float> emptiedFor = std::nullopt)
+                        bool dry = false, std::optional<float> emptiedFor = std::nullopt, std::uint32_t crowdBots = 0)
 {
     std::span<NodeSupply const> const supply = targets.SupplyOf(node);
     std::span<NodeMember const> const members = targets.MembersOf(node);
@@ -514,7 +571,7 @@ inline Offer OfferAlone(NodeTargets const& targets, std::span<Need const> needs,
                 if (supply[row].kind == source.kind && supply[row].entry == source.entry && source.chance > 0.0f)
                     hits.push_back({row, at, source.chance});
         }
-    return Detail::Stay(node, supply, needs, listed, hits, stayMinutes, emptiedFor);
+    return Detail::Stay(node, supply, needs, listed, hits, stayMinutes, emptiedFor, {}, crowdBots);
 }
 
 // A listed node one search priced, with its offer
@@ -526,8 +583,15 @@ struct Candidate
     float y{0.0f};
     float z{0.0f};
     float seconds{0.0f};          // the search's
-    Offer const* offer{nullptr};  // kept by the Offers; good until its next List or Changed
+    Offer const* offer{nullptr};  // kept by the Offers (good until its next List or Changed), or by `joined`
     std::uint32_t mapId{0};       // the node's
+    // Questing-4 QU39 (QU.30): with quests taken, the count of the next stop they open and that stop's minutes from
+    // here, walk and priced stay (NodeRoute::Detail::LookAhead); 0: none
+    float opened{0.0f};
+    float openedMinutes{0.0f};
+    // Questing-4 QU39 (QU.32): the stay with the work its takes open at the node (Offers::Opening), which `offer` then
+    // points to; null: none
+    std::shared_ptr<Offer const> joined{};
 };
 
 // The offers of one route, listed need-first. The needs are the route's log: List takes each need once, in the log's
@@ -582,7 +646,68 @@ public:
             _ask.meter->Lap(Meter::LIST);
     }
 
-    // A listed need's count left fell: the offers of its nodes are computed anew when a search next prices them
+    // Questing-4 QU39: this listing asks awareness's answers of the other's (the look ahead's needs beside the log's)
+    void ShareGround(Offers const& other) { _ground = other._ground; }
+
+    // Questing-4 QU39 (QU.32): the stay at a listed node that takes the quests `quests`, with the work the takes open
+    // there: the needs listed at the node and those `opening` (the look ahead's listing, its needs `openingNeeds`)
+    // lists there of these quests, in one stay (Detail::Stay: the takes first). The opened needs' credits are
+    // Offer::opened, the others Offer::needs as this listing's. None when no such need is listed at the node or the
+    // stay gives none of them a credit. `arrivalSeconds`: the route's time when the bot arrives, for a node seen empty
+    std::optional<Offer> Opening(std::uint32_t node, std::span<Need const> needs, Offers const& opening,
+                                 std::span<Need const> openingNeeds, std::span<std::uint32_t const> quests,
+                                 float arrivalSeconds) const
+    {
+        auto const mine = _slotOf.find(node);
+        auto const theirs = opening._slotOf.find(node);
+        if (mine == _slotOf.end() || theirs == opening._slotOf.end())
+            return std::nullopt;
+        std::vector<Detail::Working> opened;  // into openingNeeds
+        for (Detail::Working const& one : opening._nodes[theirs->second].needs)
+        {
+            Need const& need = openingNeeds[one.need];
+            if (need.left && std::find(quests.begin(), quests.end(), need.quest) != quests.end())
+                opened.push_back(one);
+        }
+        if (opened.empty())
+            return std::nullopt;
+        Node const& at = _nodes[mine->second];
+        std::vector<Need> joined;
+        std::vector<Detail::Working> listed;
+        joined.reserve(at.needs.size() + opened.size());
+        listed.reserve(at.needs.size() + opened.size());
+        for (Detail::Working const& one : at.needs)
+        {
+            listed.push_back({static_cast<std::uint32_t>(joined.size()), one.alone});
+            joined.push_back(needs[one.need]);
+        }
+        for (Detail::Working const& one : opened)
+        {
+            listed.push_back({static_cast<std::uint32_t>(joined.size()), one.alone});
+            joined.push_back(openingNeeds[one.need]);
+        }
+        std::span<NodeSupply const> const supply = _targets->SupplyOf(node);
+        std::optional<float> emptiedFor;
+        if (at.seenEmpty)
+            emptiedFor = *at.seenEmpty + arrivalSeconds;
+        Offer offer = Detail::Stay(node, supply, joined, listed, Detail::HitsOf(supply, joined, listed),
+                                   _ask.stayMinutes, emptiedFor, _ask.rough, at.crowd);
+        if (_ask.meter)
+            ++_ask.meter->offers;
+        std::vector<NeedCredits> const credits = std::move(offer.needs);
+        offer.needs.clear();
+        for (NeedCredits const& one : credits)
+            if (one.need < at.needs.size())
+                offer.needs.push_back({at.needs[one.need].need, one.credits});
+            else
+                offer.opened.push_back({opened[one.need - at.needs.size()].need, one.credits});
+        if (offer.opened.empty())
+            return std::nullopt;
+        return offer;
+    }
+
+    // A listed need's count left fell or its pull changed: the offers of its nodes are computed anew when a search
+    // next prices them
     void Changed(std::uint32_t need)
     {
         if (need < _needs.size())
@@ -611,12 +736,12 @@ public:
                 if (node.seenEmpty)
                     emptiedFor = *node.seenEmpty + elapsedSeconds + costs.seconds[node.index];
                 node.offer = Detail::Stay(node.id, supply, needs, node.needs, Detail::HitsOf(supply, needs, node.needs),
-                                          _ask.stayMinutes, emptiedFor, _ask.rough);
+                                          _ask.stayMinutes, emptiedFor, _ask.rough, node.crowd);
                 node.fresh = !node.seenEmpty;
                 if (_ask.meter)
                     ++_ask.meter->offers;
             }
-            if (!(node.offer.worth > 0.0f) || DeadlyNode(node))
+            if (!(node.offer.worth > 0.0f || node.offer.takes) || DeadlyNode(node))
                 continue;
             TravelGraphNode const& at = _graph->GetNode(node.index);
             candidates.push_back(
@@ -673,6 +798,7 @@ private:
         Offer offer;
         bool fresh{false};               // the offer is that of the needs as they are
         std::optional<float> seenEmpty;  // the ask's seconds for a node seen empty
+        std::uint32_t crowd{0};          // the other bots ordered to the node (OfferAsk::crowdNodes)
     };
 
     static constexpr std::int8_t GROUND_NOT_ASKED = -1;
@@ -697,6 +823,11 @@ private:
                                  [](EmptiedNode const& known, std::uint32_t asked) { return known.node < asked; });
             if (emptied != _ask.emptiedNodes.end() && emptied->node == id)
                 node.seenEmpty = emptied->seconds;
+            auto const crowd =
+                std::lower_bound(_ask.crowdNodes.begin(), _ask.crowdNodes.end(), id,
+                                 [](NodeCrowd const& known, std::uint32_t asked) { return known.node < asked; });
+            if (crowd != _ask.crowdNodes.end() && crowd->node == id)
+                node.crowd = crowd->bots;
             _nodes.push_back(std::move(node));
         }
         return slot->second;

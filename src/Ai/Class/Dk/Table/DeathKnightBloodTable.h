@@ -28,7 +28,7 @@ inline constexpr auto BloodRows = spec::Rows(
     // Flight (awareness AS12b): the move tools, the racials, the hinders
     race::RaceRows, FleeHinderRows,
     // Rotation
-    AoeHeadRows, spec::Recover("blood tap").Instead("blood tap"), DiseaseRows, EmpowerRow,
+    AoeHeadRows, spec::Recover("blood tap", spec::Resource::Runes), DiseaseRows, EmpowerRow,
     spec::Builder("death strike").When(spec::Trigger("high unholy rune")), PestilenceAoeRow,
     spec::Cooldown("hysteria").Instead("hysteria no cd"), BloodBoilAoeRow,
     // Rune Strike whenever it can be cast: only after a dodge or parry

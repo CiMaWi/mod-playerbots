@@ -79,37 +79,3 @@ bool ProwlTrigger::IsActive()
 
     return target && ServerFacade::instance().GetDistance2d(bot, target) < distance;
 }
-
-const std::set<uint32> HurricaneChannelCheckTrigger::HURRICANE_SPELL_IDS = {
-    16914,  // Hurricane Rank 1
-    17401,  // Hurricane Rank 2
-    17402,  // Hurricane Rank 3
-    27012,  // Hurricane Rank 4
-    48467   // Hurricane Rank 5
-};
-
-bool HurricaneChannelCheckTrigger::IsActive()
-{
-    if (Spell* spell = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
-    {
-        if (!HURRICANE_SPELL_IDS.count(spell->m_spellInfo->Id))
-            return false;
-
-        // Find this bot's own Hurricane DynamicObject
-        DynamicObject* dynObj = nullptr;
-        for (uint32 spellId : HURRICANE_SPELL_IDS)
-        {
-            dynObj = bot->GetDynObject(spellId);
-            if (dynObj)
-                break;
-        }
-
-        if (!dynObj)
-            return false;
-
-        // Count attackers actually inside the Hurricane AoE
-        return !HasEnoughAoeTargets(botAI, dynObj->GetPosition(), dynObj->GetRadius(), minEnemies);
-    }
-
-    return false;
-}

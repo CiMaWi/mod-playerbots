@@ -23,6 +23,7 @@ class WorldObject;
 namespace Planner
 {
 struct QuestOrderRun;
+class QuestIndex;
 namespace QuestLog
 {
 struct Held;
@@ -71,9 +72,10 @@ std::shared_ptr<Planner::QuestLog::Record const> OrderRecord(PlayerbotAI* botAI,
 void KeepLogKillValues(PlayerbotAI* botAI, Player* bot, std::uint64_t& log);
 
 // Questing WQ34 (WQ.46): whether a bot KeepsLogRule covers takes a quest, QuestLogRules' Accepts with the game's
-// answer for that quest (CanTakeQuest, WQ41) and its holiday. The facts (the grey level, the failure record) are read
-// at the first quest that asks and kept for the one search or menu; an accept changes none of them. LT1a2: a bot in
-// its first zone takes nothing outside its race's start zone but a class quest (FarTaste::TakeZone). Map thread
+// answer for that quest (CanTakeQuest, WQ41), its holiday and whether the quest index lists it as impossible (not
+// listed while the index builds). The facts (the grey level, the failure record, the index) are read at the first
+// quest that asks and kept for the one search or menu; an accept changes none of them. The bot takes nothing in
+// another race's start zone, and in its first zone only in its own but a class quest (FarTaste::TakesIn). Map thread
 class LogAccept
 {
 public:
@@ -88,7 +90,7 @@ private:
     bool _built{false};
     std::int32_t _grayLevel{0};
     std::vector<std::uint32_t> _givenUp;
-    std::uint32_t _takeZone{0};  // LT1a2: FarTaste::TakeZone, the one zone the bot takes in; 0: any
+    std::shared_ptr<Planner::QuestIndex const> _index;  // null while it builds
 };
 
 // The one accept for a single quest outside a giver's menu (a start item, a shared quest, a party's escort, the

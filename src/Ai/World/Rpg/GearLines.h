@@ -24,6 +24,7 @@ struct AuctionGear
 {
     std::vector<AuctionRules::BuyLine> lines;  // one per slot, the largest surplus first, each naming its auction
     std::uint8_t noOfferSlot{NO_SLOT};         // without a line: the slot the visit's no_offer row names
+    std::vector<std::uint8_t> slots;           // per line, the equipment slot it replaces (strength SG7's order)
 };
 
 // The bot's thread, once per auction visit (R7), at the visit's buy step (I4: not in Planner::BuyListOf, which is

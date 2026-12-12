@@ -101,6 +101,16 @@ public:
     DropTargetAction(PlayerbotAI* botAI) : Action(botAI, "drop target") {}
 
     bool Execute(Event event) override;
+
+    // The drop row (CF.89, MEASURES §8): the unit the last execute dropped (its counter, 0 without one) and, for a
+    // casttrace bot, its cause (CombatTarget::Cause::Word; none without a target or untraced). CombatTrace::Executed
+    // reads them: the execute has cleared the target
+    uint32 DroppedUnit() const { return droppedUnit; }
+    char const* DroppedCause() const { return droppedCause; }
+
+private:
+    uint32 droppedUnit = 0;
+    char const* droppedCause = "none";
 };
 
 class TargetRequesterAction : public Action

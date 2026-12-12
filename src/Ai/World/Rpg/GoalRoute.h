@@ -13,9 +13,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -42,6 +44,25 @@ namespace Planner
 {
 namespace GoalRoute
 {
+// Questing-4 QU23b (QU.37): the crowd the route's offers read (NodeRoute::Ask::crowd), sorted by node, from the bots
+// the world thread's pass counted on a field order at each node (CrowdingSnapshot::fieldBots). The bot's own running
+// field order at `ownNode` is left out; the snapshot may predate it, so the count errs low, the safe side. Players
+// hold no order and are never counted
+inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uint32_t> const& fieldBots,
+                                      std::uint32_t ownNode)
+{
+    std::vector<NodeCrowd> crowd;
+    crowd.reserve(fieldBots.size());
+    for (auto const& [node, bots] : fieldBots)
+    {
+        std::uint32_t const others = node == ownNode && bots ? bots - 1 : bots;
+        if (node && others)
+            crowd.push_back({node, others});
+    }
+    std::sort(crowd.begin(), crowd.end(), [](NodeCrowd const& a, NodeCrowd const& b) { return a.node < b.node; });
+    return crowd;
+}
+
 // A part of the build as its caller times it (questing WQ18b part 3: the service's PerfMonitor rows, where a goals
 // job's route time goes; a harness hands none in and no clock is read). Questing-2 QS21: the stops' part split by
 // NodeRoute::Meter, each reported once per build
@@ -78,23 +99,27 @@ struct Depth
     // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
     NodeZones const* zones{nullptr};
     std::span<std::uint32_t const> seenZones{};
+    // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
+    // zone; no zones: no draw, today's route
+    NodeZones const* drawZones{nullptr};
+    float drawMargin{NodeRoute::DRAW_MARGIN};
+    std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
 
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
 inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& context, Depth const& depth = {})
 {
-    float const questItemShare =  // questing WQ44
-        bot.bagSlots ? static_cast<float>(std::min(bot.questItemSlots, bot.bagSlots)) / bot.bagSlots : 0.0f;
     return {.weights = context.weights,
             .unlockBonus = context.unlockBonus,
-            .questItemShare = questItemShare,
             .level = bot.level,
             .race = bot.race,
             .cls = bot.cls,
             .upgrades = bot.upgrades,
             .rough = depth.rough,
             .taste = bot.traits ? depth.taste : nullptr,
-            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level)};
+            .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
+            .chainUpgrades = bot.chainUpgrades,
+            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
@@ -197,8 +222,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
         begun = Meter::Clock::now();
     QuestIndex const& index = *context.quests;
     QuestFields::Pricing const pricing = PricingOf(bot, context, depth);
+    // Questing-4 QU36: the quests the planner set aside give no need either, for the route alone (the takes and the
+    // class quests read givenUpQuests)
+    std::vector<std::uint32_t> notWorked;
+    std::set_union(situation.givenUpQuests.begin(), situation.givenUpQuests.end(), situation.setAsideQuests.begin(),
+                   situation.setAsideQuests.end(), std::back_inserter(notWorked));
     std::vector<QuestFields::Need> needs =
-        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, situation.givenUpQuests);
+        QuestFields::Needs(index, bot.quests, bot.team, pricing, bot.groupSize, notWorked);
 
     std::vector<std::uint32_t> inLog;
     for (QuestSlot const& slot : bot.quests)
@@ -221,12 +251,17 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.deadly = &context.deadly;
     ask.runSpeed = NodeSearchSpeed(bot.route);
     ask.groupSize = bot.groupSize;
-    ask.givenUp = situation.givenUpQuests;
+    ask.givenUp = notWorked;
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
     ask.emptiedNodes = remembered.emptied;
+    // Questing-4 QU23b: the other bots ordered to each node, as the job's snapshot counted them
+    std::vector<NodeCrowd> const crowd =
+        context.crowding ? CrowdOf(context.crowding->fieldBots, situation.fieldOrderNode) : std::vector<NodeCrowd>{};
+    ask.crowd = crowd;
     ask.pricing = pricing;
     ask.meter = meter;
+    ask.services = situation.wantedServices;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
@@ -235,6 +270,8 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     // Questing-3 QT37 (QT.25): the stop the bot is walking to, the bench's where its depth names one
     ask.underWay = depth.underWay.node ? depth.underWay : situation.underWay;
     ask.farPlaces = situation.sickSafePlace ? 0 : depth.farPlaces;
+    // Questing-4 QU39 (QU.33): a sick bot's takes open only safe visits
+    ask.safe = situation.sickSafePlace ? &situation.sickSafePlace : nullptr;
     // Questing-3 QT45b (QT.38): a bot with a taste and the nodes' zones picks its far places by its own factors, one in
     // each zone other than its own (QT.39)
     NodeRoute::FarPick farPick;
@@ -246,6 +283,17 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
                    .seenZones = depth.seenZones,
                    .zone = bot.zone};
         ask.farPick = &farPick;
+    }
+    // Questing-4 QU48 (QU.36): the bot's draw by its guid in the zone it is in
+    NodeRoute::Draw draw;
+    if (depth.drawZones && bot.zone && !situation.noDraw)
+    {
+        draw = {.guid = bot.bot,
+                .zone = bot.zone,
+                .zones = depth.drawZones,
+                .margin = depth.drawMargin,
+                .controlPercent = depth.drawControlPercent};
+        ask.draw = &draw;
     }
 
     Take::Facts const facts{.race = bot.race,
@@ -350,15 +398,22 @@ constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
 
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
                                  std::shared_ptr<NodeZones const> zones, NodeRoute::Search search, PartTimer timer = {},
-                                 NodeRoute::Meter* meter = nullptr)
+                                 NodeRoute::Meter* meter = nullptr,
+                                 std::uint32_t drawControlPercent = NodeRoute::DRAW_CONTROL_PERCENT)
 {
     if (!targets || !search)
         return {};
     return [&graph, targets = std::move(targets), zones = std::move(zones), search = std::move(search),
-            timer = std::move(timer), meter](Snapshot const& bot, RouteContext const& context, Goals::Model const&,
-                                             Goals::Situation const& situation)
+            timer = std::move(timer), meter, drawControlPercent](Snapshot const& bot, RouteContext const& context,
+                                                                 Goals::Model const&, Goals::Situation const& situation)
     {
         Depth depth;
+        // Questing-4 QU49 (QU.36): the draw runs wherever the zones are known, apart from the far lane
+        if (zones)
+        {
+            depth.drawZones = zones.get();
+            depth.drawControlPercent = drawControlPercent;
+        }
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;

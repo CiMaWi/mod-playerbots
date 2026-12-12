@@ -5,19 +5,18 @@
  */
 
 #include "SpellIdValue.h"
+
 #include "ChatHelper.h"
 #include "Playerbots.h"
+#include "SpellIdRules.h"
 #include "Vehicle.h"
 
 namespace
 {
-// A name can match a rank chain and unrelated chainless spells. Always prefer the chained spell.
+// A name can match a rank chain and unrelated chainless spells. Always prefer the chained spell (SpellIdRules.h).
 bool IsBetterRank(SpellInfo const* candidate, SpellInfo const* best)
 {
-    if (candidate->IsRanked() != best->IsRanked())
-        return candidate->IsRanked();
-
-    return candidate->GetRank() > best->GetRank();
+    return SpellIdRules::IsBetterRank(candidate->IsRanked(), candidate->GetRank(), best->IsRanked(), best->GetRank());
 }
 }
 
@@ -47,11 +46,14 @@ uint32 SpellIdValue::Calculate()
     LocaleConstant loc = LOCALE_enUS;
 
     std::set<uint32> spellIds;
+    uint8 const activeSpec = bot->GetActiveSpec();
     for (PlayerSpellMap::iterator itr = bot->GetSpellMap().begin(); itr != bot->GetSpellMap().end(); ++itr)
     {
         uint32 spellId = itr->first;
 
-        if (itr->second->State == PLAYERSPELL_REMOVED || !itr->second->Active)
+        // A talent outside the active spec is not known (CF9b)
+        if (!SpellIdRules::Usable(itr->second->State == PLAYERSPELL_REMOVED, itr->second->Active, itr->second->specMask,
+                                  activeSpec))
             continue;
 
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);

@@ -176,12 +176,14 @@ uint32 PlayerbotAI::NextTimerMs()
         if (cooldown.end > gameMs)
             next = std::min(next, cooldown.end - gameMs);
 
-    if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick())
+    // Only an energy note: a cat's mana heal or a death knight's runes wait for something else
+    if (bot->getPowerType() == POWER_ENERGY && powerGate.NotedThisTick(CombatTally::Resource::Energy))
     {
         float const perSecond =
             (10.0f + bot->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_ENERGY))) *
             sWorld->getRate(RATE_POWER_ENERGY);
-        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_ENERGY), powerGate.Amount(), perSecond))
+        if (uint32 const wait = BotEvents::PowerWaitMs(bot->GetPower(POWER_ENERGY),
+                                                       powerGate.Amount(CombatTally::Resource::Energy), perSecond))
             next = std::min(next, wait);
     }
 

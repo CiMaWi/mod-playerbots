@@ -1793,6 +1793,52 @@ void FieldDry()
     Check(X::OutcomeOf(QuestOrderEnd::Dry) == StatusEnd::Outcome::TimedOut, "field-dry: its outcome writes no failure");
 }
 
+// Questing-4 QU55: under the test constraint quickorder (run.quick) a field order's stay, its paid wait and its look
+// time are a QUICK_DIVISOR-th as long; a plain order's and a quick hand-in order's are not
+void QuickOrder()
+{
+    QuestOrderRun run;
+    run.order.word = QuestOrderWord::Field;
+    run.order.end = QuestOrderEnd::Done;
+    run.order.minutes = 5.0f;
+    run.startedAt = 1;
+    run.arrivedAt = 1000;
+    std::uint32_t const stay = X::MinutesMs(5.0f);
+    std::uint32_t const quick = stay / X::QUICK_DIVISOR;
+    Check(!X::End(run, 1000 + quick, true).has_value() && X::End(run, 1000 + stay, true) == QuestOrderEnd::Time,
+          "quick: a plain field order's stay is its minutes");
+    Check(!X::End(run, 1000 + X::LOOK_MS / X::QUICK_DIVISOR, false).has_value(), "quick: a plain look time is LOOK_MS");
+    run.quick = true;
+    Check(!X::End(run, 1000 + quick - 1, true).has_value() && X::End(run, 1000 + quick, true) == QuestOrderEnd::Time,
+          "quick: a quick field order's stay is a quarter");
+    Check(X::End(run, 1000 + X::LOOK_MS / X::QUICK_DIVISOR, false) == QuestOrderEnd::Dry,
+          "quick: a quick field order's look time is a quarter");
+    run.emptyAt = 2000;
+    Check(X::BeginPaidWait(run, 3000, 4.0f) && run.paidMs == X::MinutesMs(4.0f) / X::QUICK_DIVISOR,
+          "quick: a quick field order's paid wait is a quarter of its price");
+    QuestOrderRun npc = run;
+    npc.order.word = QuestOrderWord::HandIn;
+    Check(X::QuickMs(npc, stay) == stay && X::QuickMs(run, stay) == quick,
+          "quick: only a field order is quickened, an order at NPCs keeps its stay");
+}
+
+// Questing-4 QU55: a quest that turned ready between two orders (no order counted it) gets its QuestReady row where an
+// order that expects its hand-in starts: the hand-ins expected of quests ready and not yet counted, each once
+void ReadyAtStart()
+{
+    QuestOrder order;
+    order.word = QuestOrderWord::HandIn;
+    order.expected = {
+        {13, ORDER_HAND_IN, 0}, {10, ORDER_HAND_IN, 0}, {11, ORDER_HAND_IN, 0}, {12, 0, 1}, {10, ORDER_HAND_IN, 0}};
+    auto const ready = [](std::uint32_t quest) { return quest == 10 || quest == 12 || quest == 13; };
+    auto const counted = [](std::uint32_t quest) { return quest == 13; };
+    std::vector<std::uint32_t> const named = X::ReadyUnnamed(order, ready, counted);
+    Check(named == std::vector<std::uint32_t>{10},
+          "ready-at-start: a ready hand-in no count named, once; not a counted one, an unready one or an objective");
+    Check(X::ReadyUnnamed(order, ready, [](std::uint32_t) { return true; }).empty(),
+          "ready-at-start: nothing when every ready quest was counted");
+}
+
 // WQ19b, handin-two and turnin-object: two ready quests with one creature ender at the place and one whose ender (an
 // object) stands there too are expected, one ready quest with its ender elsewhere is not. Every ender takes them: done
 // with three hand-ins; none does: no_ender after the look time with a failure row for each of the three; one does:
@@ -3294,6 +3340,23 @@ void ShareAndAmounts()
 // Questing-2 QS7a, field-sit: the quiet wait is sat out once SIT_AFTER_MS of it passed, once per quiet; the wait's own
 // way out spends the quiet, a find starts a new one, a stand by something else lets it sit again SIT_AFTER_MS later;
 // not before the arrival and not while it moves
+// questing-4 QU18: giver 100 ends quest 1 (a hand-in the order expects), 200 ends quest 2 (expected as a take), 300
+// ends nothing of the order
+void ArrivalDropsEnderSkips()
+{
+    QuestOrder order;
+    order.expected = {{.quest = 1, .objective = HAND_IN}, {.quest = 2, .objective = TAKE}};
+    std::map<std::uint32_t, std::uint32_t> skips = {{100, 1}, {200, 2}, {300, 3}};
+    auto const isEnder = [](std::uint32_t giver, std::uint32_t quest) { return giver == 100 * quest; };
+    std::size_t const dropped = X::DropEnderSkips(skips, order, isEnder);
+    Check(dropped == 1 && !skips.contains(100) && skips.contains(200) && skips.contains(300),
+          "arrive: the skip of an expected hand-in's ender is dropped, of no other giver (QU18)");
+    order.expected.erase(order.expected.begin());
+    skips[100] = 1;
+    Check(X::DropEnderSkips(skips, order, isEnder) == 0 && skips.size() == 3,
+          "arrive: an order that expects no hand-in drops no skip (mutant: a take's giver dropped)");
+}
+
 // Questing-2 QS25a (QS.23): a field order at a node arrives 150 yards from its point and its clocks start there; a
 // target in sight is the aim, none the point, arrived or not; the bot sits and the order ends dry at the point; the
 // walk's bound is the search's seconds
@@ -3997,6 +4060,8 @@ int main(int argc, char** argv)
     FieldAbove();
     FieldTwo();
     FieldDry();
+    QuickOrder();
+    ReadyAtStart();
     HandIns();
     WayCases();
     Bounds();
@@ -4011,6 +4076,7 @@ int main(int argc, char** argv)
     WalkWhileClosing(seed);
     HandInLeftLog();
     SitOut();
+    ArrivalDropsEnderSkips();
     ArrivalAndAim();
     PickByWorth();
     SeenEmpty(seed);
