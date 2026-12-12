@@ -2207,11 +2207,12 @@ void FillTakeable(Player* bot, Snapshot& snapshot)
     }
 }
 
-// questing-2 QS5 (d): the gear plan's worth of an upgrade (GearWorth::Worth: the copper the gain earns while the bot
-// wears the item), read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth
-// nothing); per quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once
-// it has the level counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
-// (Take::ChainUpgrade). The worn gear's scores are read once per fill, and each quest's items once
+// questing-2 QS5 (d), strength SG9 (SG.5): the lag a reward item closes on its slot (Strength::ClosedLag, in tenths of
+// a weighted level; the slot is the gear worth reader's, the item's level its template's, an heirloom's the reference),
+// read for the reward items of the log's quests and the takeable ones (a red or grey quest is worth nothing); per
+// quest its best item, fixed or chosen, as the reward choice takes one. An item the bot may wear once it has the level
+// counts: the quest is done later. questing-4 QU12: also the best item further down each one's chain
+// (Take::ChainUpgrade). The worn gear is read once per fill, and each quest's items once
 void FillUpgrades(Player* bot, Snapshot& snapshot)
 {
     if (PlannerPool::IsWorkerThread())
@@ -2230,13 +2231,14 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
     std::sort(asked.begin(), asked.end());
     asked.erase(std::unique(asked.begin(), asked.end()), asked.end());
     std::optional<GearWorth::InputReader> reader;  // set up at the first item with an equipment slot
+    Strength::GearReading const worn = Strength::ReadGear(bot);
     std::vector<std::pair<std::uint32_t, std::uint32_t>>
-        scored;  // (quest, its best item's copper): chains share quests
-    auto const copperOf = [&](QuestRecord const& record) -> std::uint32_t
+        scored;  // (quest, the lag its best item closes, in tenths): chains share quests
+    auto const lagOf = [&](QuestRecord const& record) -> std::uint32_t
     {
-        for (auto const& [id, copper] : scored)
+        for (auto const& [id, tenths] : scored)
             if (id == record.id)
-                return copper;
+                return tenths;
         Quest const* quest = sObjectMgr->GetQuestTemplate(record.id);
         if (!quest)
             return 0;
@@ -2252,7 +2254,12 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
             if (!reader)
                 reader.emplace(botAI);
             if (std::optional<GearWorth::LiveInput> const input = reader->Read(proto, 0))
-                best = std::max(best, GearWorth::Worth(input->worth));
+            {
+                std::uint32_t const itemLevel =
+                    proto->ScalingStatDistribution ? Strength::ReferenceItemLevel(worn.gear.level) : proto->ItemLevel;
+                float const closed = Strength::ClosedLag(worn.gear, input->slot, itemLevel);
+                best = std::max(best, static_cast<std::uint32_t>(std::lround(closed * Take::LAG_UNITS)));
+            }
         };
         for (uint32 const item : quest->RewardItemId)
             read(item);
@@ -2266,11 +2273,11 @@ void FillUpgrades(Player* bot, Snapshot& snapshot)
         QuestRecord const* record = quests->Find(id);
         if (!record || !(Take::ColourShare(Take::ColourOf(*record, snapshot.level)) > 0.0f))
             continue;
-        if (std::uint32_t const copper = copperOf(*record))
-            snapshot.upgrades.emplace_back(id, copper);
-        if (std::uint32_t const copper =
-                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, copperOf))
-            snapshot.chainUpgrades.emplace_back(id, copper);
+        if (std::uint32_t const tenths = lagOf(*record))
+            snapshot.upgrades.emplace_back(id, tenths);
+        if (std::uint32_t const tenths =
+                Take::ChainUpgrade(*quests, *record, snapshot.level, snapshot.race, snapshot.cls, lagOf))
+            snapshot.chainUpgrades.emplace_back(id, tenths);
     }
 }
 

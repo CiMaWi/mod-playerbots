@@ -1506,12 +1506,12 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         }
         handler->PSendSysMessage("GOALS {} left out: {}", player->GetName(), leftOut.empty() ? "none" : leftOut);
     }
-    // questing-2 QS5 (d): the snapshot's reward upgrades and what each adds to its quest's worth in quests
-    // (Take::Worth, at the copper weight of the band's exchange, as RouteWeightsFor gives it; without the class bonus)
-    RouteWeights weights;
-    weights.copper = plan.ranked.need.exchange;
-    QuestFields::Pricing const without{weights, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
+    // questing-2 QS5 (d), strength SG9: the snapshot's reward upgrades (tenths of a weighted level the item closes) and
+    // what each adds to its quest's worth in quests (Take::Worth, doubled while the gear part is behind; without the
+    // class bonus)
+    QuestFields::Pricing const without{{}, {}, snapshot.level, snapshot.race, snapshot.cls, {}};
     QuestFields::Pricing with = without;
+    with.gearBehind = Strength::LevelOf(Strength::Part::Gear, snapshot.strength) != Strength::PartLevel::Fine;
     with.upgrades = snapshot.upgrades;
     with.chainUpgrades = snapshot.chainUpgrades;  // questing-4 QU12
     std::vector<std::uint32_t> lifted;            // the quests with an upgrade of their own or further down their chain
@@ -1520,8 +1520,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
             lifted.push_back(entry.first);
     std::sort(lifted.begin(), lifted.end());
     lifted.erase(std::unique(lifted.begin(), lifted.end()), lifted.end());
-    handler->PSendSysMessage("GOALS {} upgrades: {} quests, copper weight {:.2f}", player->GetName(), lifted.size(),
-                             weights.copper);
+    handler->PSendSysMessage("GOALS {} upgrades: {} quests, gear {}", player->GetName(), lifted.size(),
+                             with.gearBehind ? "behind" : "fine");
     static constexpr std::array<char const*, 5> COLOUR_WORDS{"grey", "green", "yellow", "orange", "red"};
     for (std::uint32_t const id : lifted)
     {
@@ -1530,8 +1530,8 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
             continue;
         std::size_t const colour = static_cast<std::size_t>(Take::ColourOf(*record, snapshot.level));
         float const base = QuestFields::QuestWorth(*record, without, *data.quests);
-        handler->PSendSysMessage("  {} upgrade {} ({}): {} c, chain {} c, worth {:.2f} -> {:.2f}", player->GetName(),
-                                 id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",
+        handler->PSendSysMessage("  {} upgrade {} ({}): {} tenths, chain {} tenths, worth {:.2f} -> {:.2f}",
+                                 player->GetName(), id, colour < COLOUR_WORDS.size() ? COLOUR_WORDS[colour] : "?",
                                  Take::UpgradeOf(snapshot.upgrades, id), Take::UpgradeOf(snapshot.chainUpgrades, id),
                                  base, QuestFields::QuestWorth(*record, with, *data.quests));
     }

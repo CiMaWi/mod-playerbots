@@ -147,15 +147,18 @@ struct Pricing
     std::uint8_t level{0};  // questing-2 QS.6: the bot's level, for the quests' colour; 0: no colour is asked
     std::uint8_t race{0};   // QS5: the bot's race and class, for the follow-ups it may work; 0: not asked
     std::uint8_t cls{0};
-    // QS5 (d): (quest, copper) of the quests whose reward item is an upgrade for the bot, sorted (Snapshot::upgrades)
+    // QS5 (d), SG9: (quest, tenths of a weighted level) of the quests whose reward item closes lag on its slot,
+    // sorted (Snapshot::upgrades)
     std::span<std::pair<std::uint32_t, std::uint32_t> const> upgrades{};
     RoughFigures rough{};
     // Questing-3 QT45 (QT.35): the bot's taste for the zone of each quest's giver, one factor on the quest's worth
     // (TasteOf); null: none, every price today's. The planner job hands in none until QT3 (GoalRoute::Depth::taste)
     FarTaste::Numbers const* taste{nullptr};
     FarTaste::Bot tasteBot{};
-    // questing-4 QU12: (quest, copper) of the quests whose chain pays an upgrade further on (Snapshot::chainUpgrades)
+    // questing-4 QU12: (quest, tenths) of the quests whose chain pays an upgrade further on (Snapshot::chainUpgrades)
     std::span<std::pair<std::uint32_t, std::uint32_t> const> chainUpgrades{};
+    // strength SG9 (SG.5): the bot's gear part is behind or far behind: its upgrades count double
+    bool gearBehind{false};
 };
 
 inline float UnlockBonusOf(Pricing const& pricing, std::uint32_t quest)
@@ -176,10 +179,9 @@ inline float TasteOf(QuestRecord const& quest, Pricing const& pricing, QuestInde
 inline Take::WorthParts QuestParts(QuestRecord const& quest, Pricing const& pricing, QuestIndex const& index)
 {
     Take::WorthParts parts = Take::PartsOf(
-        &index, quest, pricing.level, pricing.race, pricing.cls, pricing.weights.copper,
-        Take::UpgradeOf(pricing.upgrades, quest.id),
+        &index, quest, pricing.level, pricing.race, pricing.cls, Take::UpgradeOf(pricing.upgrades, quest.id),
         [&pricing](std::uint32_t id) { return UnlockBonusOf(pricing, id); }, pricing.rough.itemCeiling,
-        Take::UpgradeOf(pricing.chainUpgrades, quest.id));
+        Take::UpgradeOf(pricing.chainUpgrades, quest.id), pricing.gearBehind);
     float const taste = TasteOf(quest, pricing, index);
     if (taste != 1.0f)
     {

@@ -134,11 +134,11 @@ struct Snapshot
     // The game's answer (questing WQ41a, decision WQ.47): the quests of the index the core's CanTakeQuest lets the
     // bot take now, sorted; filled by FillTakeable on the bot's map thread, empty in a snapshot built without it
     std::vector<std::uint32_t> takeable;
-    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item is an upgrade for the bot, with
-    // that upgrade's copper (GearWorth::Worth), sorted by quest; filled by FillUpgrades on the bot's map thread (the
-    // planner's threads score no item), empty in a snapshot built without it
+    // questing-2 QS5 (d): the quests of the log and of takeable whose best reward item closes lag on its slot, with
+    // the lag in tenths of a weighted level (strength SG9, Strength::ClosedLag), sorted by quest; filled by
+    // FillUpgrades on the bot's map thread (the planner's threads score no item), empty in a snapshot built without it
     std::vector<std::pair<std::uint32_t, std::uint32_t>> upgrades;
-    // questing-4 QU12: the same quests whose chain pays an upgrade further on, with Take::ChainUpgrade's copper, sorted
+    // questing-4 QU12: the same quests whose chain pays an upgrade further on, with Take::ChainUpgrade's tenths, sorted
     // by quest; filled with upgrades
     std::vector<std::pair<std::uint32_t, std::uint32_t>> chainUpgrades;
     bool hasHearthstone{false};

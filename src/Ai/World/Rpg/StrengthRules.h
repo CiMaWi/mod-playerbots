@@ -264,6 +264,22 @@ inline GearLagResult GearLag(Gear const& gear)
     return result;
 }
 
+// SG9 (SG.5, PLAN 3.5): the lag a reward item closes on its slot, in weighted levels: the slot's lag with what is worn
+// less its lag with the item (item level `itemLevel`), times the slot's weight (the main weapon three times). 0 for a
+// slot that does not count at the bot's level, an item no better than what is worn, and a slot at the reference (its
+// lag is 0 already). The same SlotLagOf the gear lag is made of, so a quest's item and the bot's gear part agree
+inline float ClosedLag(Gear const& gear, std::uint8_t slot, std::uint32_t itemLevel)
+{
+    std::uint32_t const countsFrom = CountsFrom(slot, gear.playerClass);
+    if (slot >= EQUIPMENT_SLOTS || gear.level < countsFrom)
+        return 0.0f;
+
+    float const now = SlotLagOf(gear.slots[slot], gear.level, countsFrom);
+    float const with = SlotLagOf(Slot{true, itemLevel}, gear.level, countsFrom);
+    std::uint32_t const weight = slot == MainWeaponSlot(gear.playerClass) ? MAIN_WEAPON_WEIGHT : SLOT_WEIGHT;
+    return std::max(0.0f, now - with) * static_cast<float>(weight);
+}
+
 enum class Part : std::uint8_t
 {
     Gear,

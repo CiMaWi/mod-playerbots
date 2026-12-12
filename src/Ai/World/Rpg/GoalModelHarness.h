@@ -2573,11 +2573,8 @@ inline void Routes(std::vector<Check>& checks)
     paying.level = 10;
     paying.xpBase = 840;
     paying.copperReward = 500;
-    auto const worthAt = [&](float copper)
-    {
-        return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, copper, 0,
-                           [](std::uint32_t) { return 0.0f; });
-    };
+    auto const worthAt = [&](float /*copper*/)
+    { return Take::Worth(nullptr, paying, poor.level, poor.race, poor.cls, 0, [](std::uint32_t) { return 0.0f; }); };
     float const before = worthAt(poorModel.need.factor);
     float const after = worthAt(RouteWeightsFor(poorModel).copper);
     constexpr std::uint32_t SHORT_SPOT = 31;

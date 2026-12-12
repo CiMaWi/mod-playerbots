@@ -93,7 +93,8 @@ inline QuestFields::Pricing PricingOf(Snapshot const& bot, RouteContext const& c
             .rough = depth.rough,
             .taste = bot.traits ? depth.taste : nullptr,
             .tasteBot = FarTaste::BotOf(bot.bot, bot.traits, bot.race, bot.level),
-            .chainUpgrades = bot.chainUpgrades};
+            .chainUpgrades = bot.chainUpgrades,
+            .gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine};
 }
 
 // Questing-3 QT3a (design 4): the worth of the needs the bot holds (the log's open objectives and ready quests, no
