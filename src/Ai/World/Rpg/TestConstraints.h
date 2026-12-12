@@ -316,9 +316,8 @@ inline Set Next(Set set, Set on, Set off) { return (set & ~off) | on; }
 // row changing never does
 inline bool EndsStatus(Set before, Set after) { return (after & ~before & CHOICES) != 0; }
 
-// The errand row turning off frees the errand checks at once: the retry wait after the last check (ERRAND_RETRY_MS,
-// ItemWorthRules.h) starts over from no check, so a check from before the hold does not delay the released bot's first
-// errand by up to five minutes
+// The errand row turning off forgets the needs' spoken levels (ItemWorthRules.h ForgetSpokenLevels), so a level spoken
+// while the hold refused the errand speaks again at the released bot's next look
 inline bool FreesErrands(Set before, Set after) { return (before & ~after & ERRAND) != 0; }
 
 // A release: a hold row turning off (`route release`, `route constraint <row> off`). The planner goals the bot holds

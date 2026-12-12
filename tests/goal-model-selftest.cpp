@@ -53,10 +53,10 @@ void PrintTable()
     std::vector<std::pair<char const*, Option>> rows;
     Option forced = Made(GoalKind::Rest, 0, TargetType::Default);
     forced.forced = true;
-    rows.emplace_back("forced: a sick bot's rest, a test's joins, the way to its purpose's meeting place", forced);
+    rows.emplace_back("forced: a sick bot's rest, a test's joins, its purpose's meeting place, a bind", forced);
     Option due = Made(GoalKind::Errand, 0, TargetType::Default);
-    due.due = true;
-    rows.emplace_back("due: the errand for a due repair or a stop of its own", due);
+    due.level = Planner::Goals::NeedLevel::Pressing;
+    rows.emplace_back("due: an option for a pressing or blocking need (repair, bags, a stop of its own)", due);
     rows.emplace_back("join: an assembly offer", Made(GoalKind::Join, 0, TargetType::Default));
     rows.emplace_back("rest", Made(GoalKind::Rest, 0, TargetType::Default));
     rows.emplace_back("errand: sell, craft", Made(GoalKind::Errand, 0, TargetType::Default));
@@ -149,27 +149,28 @@ std::vector<std::string> Split(std::string const& text, char separator)
     return parts;
 }
 
-// The best's flags from its reason (GoalModel.h: a due repair or own stop, the sick rest, a test's or a purpose's
+// The best's flags from its reason (GoalModel.h: a pressing repair or own stop, the sick rest, a test's or a purpose's
 // join); the alternatives' flags are not logged, and none ranks above a best that has none
 void MarkFlags(Option& best)
 {
     if (best.kind == GoalKind::Errand && (best.reason == "repair" || Planner::Goals::OwnStopReason(best.reason)))
-        best.due = true;
+        best.level = Planner::Goals::NeedLevel::Pressing;
     if (best.kind == GoalKind::Rest && best.reason == Planner::Goals::SICK_REASON)
         best.forced = true;
     if (best.kind == GoalKind::Join && (best.reason == "joins" || best.reason == "gathering" || best.reason == "city"))
         best.forced = true;
 }
 
-// The ranking before QU37 (5922783d's RankBefore): forced, due, then the figure across every kind. Kept here only to
-// order the logged rows the old way: a goal row's best is the goal taken, which is the running route where a plan
-// without a moment replaced its order (world-log `goal`), not always the old ranking's first
+// The ranking before QU37 (5922783d's RankBefore): forced, due (NQ29: pressing), then the figure across every kind.
+// Kept here only to order the logged rows the old way: a goal row's best is the goal taken, which is the running route
+// where a plan without a moment replaced its order (world-log `goal`), not always the old ranking's first
 bool FigureBefore(Option const& a, Option const& b)
 {
     if (a.forced != b.forced)
         return a.forced;
-    if (a.due != b.due)
-        return a.due;
+    bool const aDue = a.level >= Planner::Goals::NeedLevel::Pressing;
+    if (aDue != (b.level >= Planner::Goals::NeedLevel::Pressing))
+        return aDue;
     if (a.valuePerMinute != b.valuePerMinute)
         return a.valuePerMinute > b.valuePerMinute;
     if (a.kind != b.kind)

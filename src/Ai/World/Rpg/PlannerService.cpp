@@ -1022,6 +1022,22 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
 // (questing-2 QS24c: the job waits for them as for the indexes; until then the bot takes the fallback's pick)
 bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPending(); }
 
+// The share of each quest's work the bot has left (QuestFields::WorkLeft), from its log and the shared index; a quest
+// the bot does not hold, or an index still building, counts as all its work left
+std::function<float(uint32)> WorkLeftOf(Player* bot)
+{
+    std::shared_ptr<QuestIndex const> quests = QuestsReady() ? Quests() : nullptr;
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    return [quests = std::move(quests), slots = std::move(slots)](uint32 quest)
+    {
+        QuestRecord const* record = quests ? quests->Find(quest) : nullptr;
+        auto const slot =
+            std::find_if(slots.begin(), slots.end(), [quest](QuestSlot const& held) { return held.quest == quest; });
+        return record && slot != slots.end() ? QuestFields::WorkLeft(*record, *slot) : 1.0f;
+    };
+}
+
 // One option started as the bot's goal (GoalApply::StartActive); its row shows the ranking with it first. A goal (no
 // interlude) starts its run anew, and does not start while its key stalled (log: the
 // signature at this plan). An interlude keeps the run and progress of the goal it interrupts
@@ -1038,6 +1054,10 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         retrySkips.fetch_add(1, std::memory_order_relaxed);
         return GoalApply::StartResult::Retry;
     }
+    // NQ29: a pressing or blocking need over an order under way ends it (GoalApply::NoteReplan); the work its quests
+    // had left goes on the need row below
+    bool const endsOrder = option.level >= Goals::NeedLevel::Pressing && GoalApply::OrderUnderWay(goals);
+    float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
     GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
     // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
@@ -1057,6 +1077,12 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         GoalApply::NoteRefused(goals, goal, bot->GetLevel(), now);
     if (result != GoalApply::StartResult::Started)
         return result;
+    // NQ29: the need row (world-log upkeep need_<level>): an option a need made started, the option's reason, the most
+    // work a quest of the order it ended had left (ref 1; 0 and ref 0 when it ended none)
+    if (option.level != Goals::NeedLevel::None)
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Upkeep, std::string("need_") + WorldTravel::NeedLevelWord(option.level),
+            Goals::LogWord(option.reason.empty() ? "none" : option.reason), workLeft, {}, endsOrder ? 1 : 0);
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
     goals.sold = false;
@@ -1186,19 +1212,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     // a quest the bot does not hold, or an index still building, counts as all its work left
     in.orderRuns = GoalApply::OrderUnderWay(goals);
     if (in.orderRuns)
-    {
-        std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-        std::vector<QuestSlot> slots;
-        FillSlots(bot, slots);
-        auto const workLeft = [&quests, &slots](uint32 quest)
-        {
-            QuestRecord const* record = quests ? quests->Find(quest) : nullptr;
-            auto const slot = std::find_if(slots.begin(), slots.end(),
-                                           [quest](QuestSlot const& held) { return held.quest == quest; });
-            return record && slot != slots.end() ? QuestFields::WorkLeft(*record, *slot) : 1.0f;
-        };
-        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, workLeft);
-    }
+        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, WorkLeftOf(bot));
     // Questing-4 QU37c: the variation's draw
     in.botKey = bot->GetGUID().GetCounter();
     in.ordersDone = goals.ordersDone;
@@ -2369,7 +2383,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         // finished reads whether its repair is still due (the gear once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
-                               WorldTravel::RepairErrandWanted(botAI->GetBot());
+                               WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
     }
 }

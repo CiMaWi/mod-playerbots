@@ -87,65 +87,101 @@ void CookedFood(UpkeepIndex const& index)
           "the rest of the target is a need; not due while the cooked half covers the low share");
 }
 
-void RepairDueRule()
+// NQ29 (NQ.17, plan 3.7 rule 1): the levels' table, each need's level from its one function
+void NeedLevelsTable()
 {
-    std::cout << "Scenario: the repair need's due rule and the repair errand\n";
-    struct Case
-    {
-        std::uint8_t broken;
-        std::uint8_t lowest;
-        bool due;
-        char const* what;
-    };
-    Case const cases[] = {
-        {0, 29, true, "due below 30 %"},
-        {1, 80, true, "due with a broken item"},
-        {0, 30, false, "not due at 30 % with nothing broken"},
-        {0, 100, false, "not due with unworn gear"},
-    };
-    for (Case const& c : cases)
-    {
-        std::cout << "    broken " << int(c.broken) << ", lowest " << int(c.lowest)
-                  << " %: " << (RepairDue(c.broken, c.lowest) ? "due" : "not due") << "\n";
-        Check(RepairDue(c.broken, c.lowest) == c.due, c.what);
-    }
-
-    struct ErrandCase
+    std::cout << "Scenario: the needs' levels (none, wanted, pressing, blocking)\n";
+    using WorldTravel::NeedLevel;
+    using WorldTravel::NeedLevelWord;
+    struct RepairCase
     {
         std::uint8_t broken;
         std::uint8_t lowest;
         std::uint64_t cheapest;
         std::uint64_t money;
-        bool errand;
+        NeedLevel level;
         char const* what;
     };
-    ErrandCase const errands[] = {
-        {0, 10, 120, 5000, true, "worn gear and the gold for it: an errand"},
-        {1, 0, 120, 120, true, "a broken item and gold for exactly the cheapest item: an errand"},
-        {1, 0, 120, 119, false, "gold below the cheapest worn item: no trip for nothing"},
-        {1, 0, 120, 0, false, "no gold: no errand, the bot keeps playing"},
-        {0, 60, 120, 5000, false, "gear not due: no errand"},
-        {1, 0, 0, 5000, false, "nothing priced: no errand"},
+    RepairCase const repairs[] = {
+        {0, 60, 120, 5000, NeedLevel::None, "repair: 60 % is none"},
+        {0, 50, 120, 5000, NeedLevel::None, "repair: 50 % is none"},
+        {0, 49, 120, 5000, NeedLevel::Wanted, "repair: below half durability is wanted"},
+        {0, 30, 120, 5000, NeedLevel::Wanted, "repair: 30 % is still wanted"},
+        {0, 29, 120, 5000, NeedLevel::Pressing, "repair: below 30 % is pressing"},
+        {1, 100, 120, 5000, NeedLevel::Blocking, "repair: a broken piece is blocking"},
+        {1, 0, 120, 120, NeedLevel::Blocking, "repair: gold for exactly the cheapest item keeps the level"},
+        {1, 0, 120, 119, NeedLevel::None, "repair: gold below the cheapest worn item is none (a stop for nothing)"},
+        {1, 0, 120, 0, NeedLevel::None, "repair: no gold is none, the bot keeps playing"},
+        {1, 0, 0, 5000, NeedLevel::None, "repair: nothing priced is none"},
     };
-    for (ErrandCase const& c : errands)
+    for (RepairCase const& c : repairs)
     {
-        bool const errand = RepairErrandDue(c.broken, c.lowest, c.cheapest, c.money);
-        std::cout << "    broken " << int(c.broken) << ", lowest " << int(c.lowest) << " %, cheapest item "
-                  << c.cheapest << " c, gold " << c.money << " c: " << (errand ? "errand" : "no errand") << "\n";
-        Check(errand == c.errand, c.what);
+        NeedLevel const level = RepairLevel(c.broken, c.lowest, c.cheapest, c.money);
+        std::cout << "    repair: broken " << int(c.broken) << ", lowest " << int(c.lowest) << " %, cheapest "
+                  << c.cheapest << " c, gold " << c.money << " c: " << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
+    }
+    Check(RepairWear(0, 29) == NeedLevel::Pressing && RepairWear(1, 0) == NeedLevel::Blocking &&
+              RepairWear(0, 100) == NeedLevel::None,
+          "repair: the wear alone gives the level before the price pass");
+
+    struct BagsCase
+    {
+        std::uint32_t used;
+        std::uint32_t wanted;
+        NeedLevel level;
+    };
+    BagsCase const bags[] = {{70, 80, NeedLevel::None},      {80, 80, NeedLevel::Wanted}, {99, 80, NeedLevel::Wanted},
+                             {100, 80, NeedLevel::Pressing}, {70, 65, NeedLevel::Wanted}, {94, 95, NeedLevel::None}};
+    bool bagsHold = true;
+    for (BagsCase const& c : bags)
+    {
+        NeedLevel const level = WorldTravel::BagsLevel(c.used, c.wanted);
+        std::cout << "    bags: " << c.used << " % used, wanted from " << c.wanted << " %: " << NeedLevelWord(level)
+                  << "\n";
+        bagsHold = bagsHold && level == c.level && level != NeedLevel::Blocking;
+    }
+    Check(bagsHold, "bags: wanted from the bot's pressure share, pressing when full, never blocking");
+
+    struct StockCase
+    {
+        std::uint32_t held;
+        std::uint32_t target;
+        bool hunterAmmo;
+        NeedLevel level;
+        char const* what;
+    };
+    StockCase const stocks[] = {
+        {3, 10, false, NeedLevel::None, "stock: 0.3 of the target is none"},
+        {2, 10, false, NeedLevel::Wanted, "stock: 0.2 of the target (below a quarter) is wanted"},
+        {0, 10, false, NeedLevel::Pressing, "stock: out of it is pressing"},
+        {0, 10, true, NeedLevel::Blocking, "stock: a hunter out of ammunition is blocking"},
+        {2, 10, true, NeedLevel::Wanted, "stock: a hunter low on ammunition is wanted"},
+        {0, 0, true, NeedLevel::None, "stock: no target is none"},
+    };
+    for (StockCase const& c : stocks)
+    {
+        NeedLevel const level = StockLevel(c.held, c.target, c.hunterAmmo);
+        std::cout << "    stock: " << c.held << " of " << c.target << (c.hunterAmmo ? " (hunter ammo)" : "") << ": "
+                  << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
     }
 
-    // The trigger asks RepairErrandDue only after the errand retry time, as the bag errand does
-    WorldTravel::SlotMeasure measure;
-    Check(WorldTravel::ErrandRetryOver(measure, 1000), "never checked: the repair errand may start");
-    WorldTravel::StampErrandCheck(measure, 1000);
-    Check(!WorldTravel::ErrandRetryOver(measure, 1000 + WorldTravel::ERRAND_RETRY_MS - 1),
-          "inside the retry time: the repair errand waits");
-    Check(WorldTravel::ErrandRetryOver(measure, 1000 + WorldTravel::ERRAND_RETRY_MS),
-          "after the retry time: the repair errand may start again");
-    Check(!WorldTravel::ErrandDue(measure, 100, 1000 + WorldTravel::ERRAND_RETRY_MS - 1) &&
-              WorldTravel::ErrandDue(measure, 100, 1000 + WorldTravel::ERRAND_RETRY_MS),
-          "full bags keep the same retry time");
+    Need training;
+    training.kind = UpkeepKind::TrainerSpell;
+    training.cheapest = 100;
+    training.funded = 100;
+    NeedLevel const waiting = TrainingLevel(training);
+    training.due = true;
+    NeedLevel const behind = TrainingLevel(training);
+    training.funded = 99;
+    NeedLevel const unpaid = TrainingLevel(training);
+    std::cout << "    training: one spell waiting " << NeedLevelWord(waiting) << ", its trip span reached "
+              << NeedLevelWord(behind) << ", unpaid " << NeedLevelWord(unpaid) << "\n";
+    Check(waiting == NeedLevel::Wanted && behind == NeedLevel::Pressing && unpaid == NeedLevel::None,
+          "training: wanted with one spell waiting, pressing at its trip span, never blocking, none unpaid");
+    Check(WantedOnlyLevel(true) == NeedLevel::Wanted && WantedOnlyLevel(false) == NeedLevel::None,
+          "mail, auction and bank: wanted only");
 }
 
 void PartialRepair(UpkeepIndex const& index)
@@ -2705,7 +2741,7 @@ int main(int argc, char** argv)
     UpkeepIndex const index = Fixture();
     RepairBeforeFood(index);
     CookedFood(index);
-    RepairDueRule();
+    NeedLevelsTable();
     PartialRepair(index);
     AmmoAndWater(index);
     GroupProvisions(index);

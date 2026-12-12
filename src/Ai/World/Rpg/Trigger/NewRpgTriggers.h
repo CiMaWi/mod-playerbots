@@ -53,15 +53,16 @@ bool SickErrandOpen(PlayerbotAI* botAI);
 // at (StartBind's trip) or an order of a route of safe hand-ins and takes (questing-3 QT8, Upkeep::SickGoal). The
 // status update keeps it (Upkeep::SickEndsStatus), recover moves the bot no more
 bool SickGoalRuns(PlayerbotAI* botAI);
-// Map thread: the repair need makes an errand worth a trip of its own (UpkeepNeedRules.h RepairErrandDue)
-bool RepairErrandWanted(Player* bot);
+enum class NeedLevel : std::uint8_t;  // ItemWorthRules.h
+// Map thread: the repair need's level (UpkeepNeedRules.h RepairLevel); the price pass only for worn gear
+NeedLevel RepairLevelOf(Player* bot);
 // Map thread: a due stock the gold pays a lot of, due training or a riding rank bought (UpkeepNeedRules.h
-// AnyErrandDue); one snapshot and needs list, for the errand check after its retry time only
+// AnyErrandDue); one snapshot and needs list, for the trigger's look (LOOK_MS) only
 bool NeedErrandWanted(PlayerbotAI* botAI);
 }  // namespace WorldTravel
 
-// A persistent bot with full bags, gear due for repair or a due consumable stock, in an RPG status it may leave, due
-// for an errand check (ItemWorthRules.h ErrandDue and ErrandRetryOver)
+// A persistent bot whose needs' level rose (ItemWorthRules.h LevelRose, NQ29): a planner bot's planner is told; any
+// other bot in an RPG status it may leave starts its errand check
 class InventoryPressureTrigger : public Trigger
 {
 public:

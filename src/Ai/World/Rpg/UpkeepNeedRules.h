@@ -41,19 +41,33 @@ using Planner::TrainerSpell;
 using Planner::UpkeepIndex;
 using Planner::UpkeepStock;
 using Planner::VendorOffer;
+using WorldTravel::NeedLevel;
 
 // The tuning table [E]: defaults until measured numbers exist; TuningLines prints it
-constexpr std::uint8_t REPAIR_DUE_PERCENT = 30;   // repair is due below this durability or with a broken item
-constexpr float STOCK_TARGET_HOURS = 3.0f;        // a stock target is what the bot uses in this many hours
-constexpr std::uint32_t STOCK_MAX_STACKS = 2;     // a stock is never more than this many stacks (NE.6; the backpack
-                                                  // alone holds 16 slots)
-constexpr float STOCK_LOW_SHARE = 0.25f;          // a stock below this share of its target is due
-constexpr float THRIFT_STOCK_SCALE = 0.5f;        // target x (1 + this x thrift): frugal 1.5x, spendthrift 0.5x
-constexpr float THRIFT_RESERVE_SCALE = 0.5f;      // reserve x (1 + this x thrift)
-constexpr float TRAINING_SPAN_LEVELS = 2.0f;      // training gets its own trip this many levels behind ...
-constexpr float TRAINING_SPAN_THOROUGH = 1.0f;    // ... for a thorough bot (thoroughness +1)
-constexpr float TRAINING_SPAN_CARELESS = 4.0f;    // ... for a careless one (-1); linear in between
-constexpr std::uint32_t RIDING_REACH_LEVELS = 2;  // a riding rank joins the reserve this many levels before its level
+constexpr std::uint8_t REPAIR_WANTED_PERCENT = 50;  // repair is wanted below this durability of the most worn piece
+constexpr std::uint8_t REPAIR_DUE_PERCENT = 30;     // repair is pressing below this, blocking with a broken item
+constexpr float STOCK_TARGET_HOURS = 3.0f;          // a stock target is what the bot uses in this many hours
+constexpr std::uint32_t STOCK_MAX_STACKS = 2;       // a stock is never more than this many stacks (NE.6; the backpack
+                                                    // alone holds 16 slots)
+constexpr float STOCK_LOW_SHARE = 0.25f;            // a stock below this share of its target is due
+constexpr float THRIFT_STOCK_SCALE = 0.5f;          // target x (1 + this x thrift): frugal 1.5x, spendthrift 0.5x
+constexpr float THRIFT_RESERVE_SCALE = 0.5f;        // reserve x (1 + this x thrift)
+constexpr float TRAINING_SPAN_LEVELS = 2.0f;        // training gets its own trip this many levels behind ...
+constexpr float TRAINING_SPAN_THOROUGH = 1.0f;      // ... for a thorough bot (thoroughness +1)
+constexpr float TRAINING_SPAN_CARELESS = 4.0f;      // ... for a careless one (-1); linear in between
+constexpr std::uint32_t RIDING_REACH_LEVELS = 2;    // a riding rank joins the reserve this many levels before its level
+
+// A consumable stock's level (food, water, ammunition, reagents; NQ29): wanted below STOCK_LOW_SHARE of its target,
+// pressing when out; a hunter out of ammunition is blocking (it cannot fight as its class does). No target: none
+constexpr NeedLevel StockLevel(std::uint32_t held, std::uint32_t target, bool hunterAmmo)
+{
+    if (!target)
+        return NeedLevel::None;
+    if (!held)
+        return hunterAmmo ? NeedLevel::Blocking : NeedLevel::Pressing;
+    return static_cast<float>(held) < static_cast<float>(target) * STOCK_LOW_SHARE ? NeedLevel::Wanted
+                                                                                   : NeedLevel::None;
+}
 // No profession below this level (the user, 2026-11-30, QS32): no learn, rank, recipe or tool need, so no trainer
 // errand and no learn in passing; the bot quests first
 constexpr std::uint32_t PROFESSION_MIN_LEVEL = 6;
@@ -785,7 +799,8 @@ inline void AddStockNeed(NeedList& list, UpkeepIndex const& index, Snapshot cons
     need.stock = kind;
     need.units = target - stock;
     need.copper = offer->PriceFor(need.units);
-    need.due = static_cast<float>(stock) < static_cast<float>(target) * STOCK_LOW_SHARE;
+    need.due =
+        StockLevel(stock, target, kind == UpkeepStock::Ammo && snapshot.cls == CLASS_HUNTER) >= NeedLevel::Wanted;
     need.item = offer->item;
     need.vendor = offer->vendorEntry;  // trusted for stock needs only (a riding need's mount vendor ignores the race)
     need.target = target;
@@ -851,7 +866,7 @@ inline void AddDemandStockNeed(NeedList& list, UpkeepIndex const& index, Snapsho
     need.stock = kind;
     need.units = want.units;
     need.copper = offer->PriceFor(need.units);
-    need.due = static_cast<float>(want.held) < static_cast<float>(want.target) * STOCK_LOW_SHARE;
+    need.due = StockLevel(want.held, want.target, false) >= NeedLevel::Wanted;
     need.item = offer->item;
     need.vendor = offer->vendorEntry;
     need.target = want.target;
@@ -1467,30 +1482,48 @@ inline void AddRiding(NeedList& list, UpkeepIndex const& index, Snapshot const& 
     }
 }
 
-// The repair need's due rule (§3.5): an equipped item is broken or the most worn one is below REPAIR_DUE_PERCENT
-constexpr bool RepairDue(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent)
+// The repair need's level by the wear alone (§3.5, NQ29): blocking with a broken piece, pressing below
+// REPAIR_DUE_PERCENT durability of the most worn one, wanted below REPAIR_WANTED_PERCENT
+constexpr NeedLevel RepairWear(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent)
 {
-    return brokenItems > 0 || lowestDurabilityPercent < REPAIR_DUE_PERCENT;
+    if (brokenItems > 0)
+        return NeedLevel::Blocking;
+    if (lowestDurabilityPercent < REPAIR_DUE_PERCENT)
+        return NeedLevel::Pressing;
+    return lowestDurabilityPercent < REPAIR_WANTED_PERCENT ? NeedLevel::Wanted : NeedLevel::None;
 }
 
-// The repair need makes an errand worth a trip of its own (WT3b's errand check, until WT15): it is due and the bot's
-// gold pays at least one worn item. Repair is first in Fund's order, so it gets all the gold; Player::DurabilityRepair
-// repairs an item only when the gold pays it whole, so gold below the cheapest worn item would buy a trip for nothing.
-// After the visit every item left worn costs more than the gold left, so the rule does not send the bot again
-constexpr bool RepairErrandDue(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent,
-                               std::uint64_t cheapestItemCopper, std::uint64_t money)
+// The repair need's level: its wear's while the bot's gold pays at least one worn item, else none. Repair is first in
+// Fund's order, so it gets all the gold; Player::DurabilityRepair repairs an item only when the gold pays it whole, so
+// gold below the cheapest worn item would buy a stop for nothing. After the visit every item left worn costs more than
+// the gold left, so the need does not send the bot again
+constexpr NeedLevel RepairLevel(std::uint8_t brokenItems, std::uint8_t lowestDurabilityPercent,
+                                std::uint64_t cheapestItemCopper, std::uint64_t money)
 {
-    return RepairDue(brokenItems, lowestDurabilityPercent) && cheapestItemCopper > 0 && money >= cheapestItemCopper;
+    return cheapestItemCopper > 0 && money >= cheapestItemCopper ? RepairWear(brokenItems, lowestDurabilityPercent)
+                                                                 : NeedLevel::None;
 }
+
+// Mail, auction and bank (NQ29): wanted only; they ride on a stop the bot makes anyway
+constexpr NeedLevel WantedOnlyLevel(bool waits) { return waits ? NeedLevel::Wanted : NeedLevel::None; }
 
 // The training need makes an errand worth a trip of its own: it is due and its funded gold pays the cheapest waiting
-// spell that needs no other waiting one (as RepairErrandDue; the core's trainer path sells a spell for its whole
+// spell that needs no other waiting one (as RepairLevel; the core's trainer path sells a spell for its whole
 // price, and refuses a rank before its prerequisite, so a cheap rank behind a dearer one does not count). After the
 // visit every spell left that can be bought costs more than the gold left, so the rule does not send the bot again.
 // A reputation discount only makes the spells cheaper, so the test never sends a bot that cannot pay
 constexpr bool TrainingErrandDue(Need const& need)
 {
     return need.due && need.cheapest > 0 && need.funded >= need.cheapest;
+}
+
+// Training's level (NQ29): wanted with one spell waiting that the funded gold pays; pressing when a trip of its own is
+// due (TrainingErrandDue: the levels-behind span; NQ7 replaces that rule); never blocking
+constexpr NeedLevel TrainingLevel(Need const& need)
+{
+    if (need.kind != UpkeepKind::TrainerSpell || !need.cheapest || need.funded < need.cheapest)
+        return NeedLevel::None;
+    return need.due ? NeedLevel::Pressing : NeedLevel::Wanted;
 }
 
 // The riding need makes an errand worth a trip of its own only when its funded share pays it whole (the rank and its
@@ -1972,7 +2005,7 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
         need.order = NeedOrder::Repair;
         need.kind = UpkeepKind::Repair;
         need.copper = snapshot.repairCost;
-        need.due = RepairDue(snapshot.brokenItems, snapshot.lowestDurabilityPercent);
+        need.due = RepairWear(snapshot.brokenItems, snapshot.lowestDurabilityPercent) >= NeedLevel::Pressing;
         need.units = 1;
         need.without = "fights with worn or broken gear";
         list.needs.push_back(need);
@@ -2072,7 +2105,7 @@ inline std::string Describe(RankValue const& value)
 }
 
 // The stock errand (WU6, §3.6): a consumable stock below a quarter of its target makes an errand worth a trip of its
-// own when the gold Fund gives it pays at least one lot; else the trip would buy nothing (as RepairErrandDue)
+// own when the gold Fund gives it pays at least one lot; else the trip would buy nothing (as RepairLevel)
 inline bool StockPayable(Need const& need)
 {
     return need.stock != UpkeepStock::Count && need.lotPrice > 0 && need.funded >= need.lotPrice;
@@ -2088,7 +2121,7 @@ inline bool StockErrandDue(NeedList const& list)
 
 // A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, due training the
 // gold pays (TrainingErrandDue), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
-// WeaponErrandDue), a pet to tame (PetErrandDue). The repair is the trigger's own test first (RepairErrandDue reads the
+// WeaponErrandDue), a pet to tame (PetErrandDue). The repair is the trigger's own test first (RepairLevel reads the
 // cheapest item's price)
 inline bool AnyErrandDue(NeedList const& list)
 {
@@ -2516,7 +2549,13 @@ inline std::vector<std::string> TuningLines()
 {
     auto const f = [](float value) { return std::to_string(value); };
     return {
-        "repair due below " + std::to_string(REPAIR_DUE_PERCENT) + "% durability or with a broken item",
+        "repair wanted below " + std::to_string(REPAIR_WANTED_PERCENT) + "% durability, pressing below " +
+            std::to_string(REPAIR_DUE_PERCENT) + "%, blocking with a broken item",
+        "bags wanted from " + std::to_string(WorldTravel::ERRAND_PRESSURE_PERCENT) +
+            "% used (orderliness shifts it), pressing when full, never blocking",
+        "stock wanted below " + f(STOCK_LOW_SHARE) +
+            " of its target, pressing when out, blocking for a hunter out of ammo; training wanted with a spell "
+            "waiting, pressing at its trip span; mail, auction and bank wanted only",
         "stock target " + f(STOCK_TARGET_HOURS) + " h of use, at most " + std::to_string(STOCK_MAX_STACKS) +
             " stacks, due below " + f(STOCK_LOW_SHARE) + " of it; thrift scales targets by 1 + " +
             f(THRIFT_STOCK_SCALE) + " x thrift and the reserve by 1 + " + f(THRIFT_RESERVE_SCALE) + " x thrift",

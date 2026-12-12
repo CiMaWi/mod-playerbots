@@ -134,7 +134,7 @@ inline std::string Describe(TripPlan const& plan)
 inline void OneHub(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(0, 12);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     bot.Stops = {{REPAIR_HUB, At(300.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR},
                  {PLAIN_VENDOR, At(-200.0f, 0.0f), SERVICE_VENDOR}};
     bot.Completed = {{HUB_QUEST, ENDER, false, At(315.0f, 10.0f)}};
@@ -303,7 +303,7 @@ inline void VendorRoute(std::vector<Check>& checks)
     constexpr float MOUNTED_YARDS_PER_SECOND = 14.0f;
     constexpr float LIMIT_SECONDS = ERRAND_MAX_WALK_MINUTES * 60.0f;
     ErrandSnapshot bot = Bot(0, 20);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     TripRequest request = Request(bot);
     request.YardsPerSecond = MOUNTED_YARDS_PER_SECOND;
     std::size_t asked = 0;
@@ -340,7 +340,7 @@ inline void VendorRoute(std::vector<Check>& checks)
             dropped[0].Entry == REPAIR_HUB && std::string(dropped[0].Reason) == VENDOR_ROUTE_TOO_FAR,
         Describe(straight) + " | " + text(over));
 
-    bot.RepairDue = false;
+    bot.Repair = NeedLevel::None;
     std::vector<ServiceStop> const two = {{PLAIN_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR},
                                           {ROAD_VENDOR, At(450.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const none = plan(two, [](ErrandPlace const& place) { return place.X < 400.0f ? -1.0f : 60.0f; });
@@ -515,36 +515,31 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
             std::to_string(whiteMismatches) + " mismatches");
 }
 
-// An errand trip's end (the status core's errand clean-up): every end stamps the check, only a healthy trip with a
-// visited stop that opened a trip adds its minutes
+// An errand trip's end (the status core's errand clean-up): only a healthy trip with a visited stop that opened a trip
+// adds its minutes
 inline void ErrandEnds(std::vector<Check>& checks)
 {
     SlotMeasure aborted;
-    ErrandEndRow const abortRow = ErrandEnd(aborted, 1000, 7.0f, false, true, false);
-    Add(checks, "end: a trip without a visited stop stamps the check, records errand_abort and adds no minutes",
-        abortRow == ErrandEndRow::Abort && aborted.ErrandChecked && aborted.ErrandCheckMs == 1000 && !aborted.HasTrip,
-        ErrandEndWord(abortRow));
+    ErrandEndRow const abortRow = ErrandEnd(aborted, 7.0f, false, true, false);
+    Add(checks, "end: a trip without a visited stop records errand_abort and adds no minutes",
+        abortRow == ErrandEndRow::Abort && !aborted.HasTrip, ErrandEndWord(abortRow));
     SlotMeasure run;
-    ErrandEndRow const runRow = ErrandEnd(run, 2000, 7.0f, true, true, false);
-    Add(checks, "end: a trip with a visited stop stamps the check, records errand_run and adds its minutes",
-        runRow == ErrandEndRow::Run && run.ErrandChecked && run.HasTrip && run.TripMinutes == 7.0f,
-        ErrandEndWord(runRow));
+    ErrandEndRow const runRow = ErrandEnd(run, 7.0f, true, true, false);
+    Add(checks, "end: a trip with a visited stop records errand_run and adds its minutes",
+        runRow == ErrandEndRow::Run && run.HasTrip && run.TripMinutes == 7.0f, ErrandEndWord(runRow));
     SlotMeasure sick;
-    ErrandEndRow const sickRow = ErrandEnd(sick, 3000, 7.0f, true, true, true);
-    Add(checks, "end: a sick end after a visited stop stamps the check, records errand_sick and adds no minutes",
-        sickRow == ErrandEndRow::Sick && sick.ErrandChecked && !sick.HasTrip, ErrandEndWord(sickRow));
+    ErrandEndRow const sickRow = ErrandEnd(sick, 7.0f, true, true, true);
+    Add(checks, "end: a sick end after a visited stop records errand_sick and adds no minutes",
+        sickRow == ErrandEndRow::Sick && !sick.HasTrip, ErrandEndWord(sickRow));
     // CS14d: a stuck walk is a not-sick end, now cleaned up (the status core runs this for Outcome::Stuck)
     SlotMeasure stuckEarly;
-    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 4000, 5.0f, false, true, false);
-    Add(checks, "end: stuck before any stop stamps the check, records errand_abort and adds no minutes",
-        stuckEarlyRow == ErrandEndRow::Abort && stuckEarly.ErrandChecked && stuckEarly.ErrandCheckMs == 4000 &&
-            !stuckEarly.HasTrip,
-        ErrandEndWord(stuckEarlyRow));
+    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 5.0f, false, true, false);
+    Add(checks, "end: stuck before any stop records errand_abort and adds no minutes",
+        stuckEarlyRow == ErrandEndRow::Abort && !stuckEarly.HasTrip, ErrandEndWord(stuckEarlyRow));
     SlotMeasure stuckLate;
-    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5000, 5.0f, true, true, false);
-    Add(checks, "end: stuck after a visited stop stamps the check, records errand_run and adds its minutes",
-        stuckLateRow == ErrandEndRow::Run && stuckLate.ErrandChecked && stuckLate.HasTrip &&
-            stuckLate.TripMinutes == 5.0f,
+    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5.0f, true, true, false);
+    Add(checks, "end: stuck after a visited stop records errand_run and adds its minutes",
+        stuckLateRow == ErrandEndRow::Run && stuckLate.HasTrip && stuckLate.TripMinutes == 5.0f,
         ErrandEndWord(stuckLateRow));
     // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
     // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
@@ -553,7 +548,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
     handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const atHand = Plan(handIn, Request(handIn));
     SlotMeasure quick;
-    ErrandEndRow const quickRow = ErrandEnd(quick, 6000, 0.107f, true, TripOpened(atHand), false);
+    ErrandEndRow const quickRow = ErrandEnd(quick, 0.107f, true, TripOpened(atHand), false);
     bool fullSells = !atHand.Stops.empty() && quickRow == ErrandEndRow::Run;
     std::string text = "at hand: " + Describe(atHand) + ", " + ErrandEndWord(quickRow) + ", t " +
                        std::to_string(CurrentRates(quick, band).TripMinutes);
@@ -576,7 +571,7 @@ inline void ErrandEnds(std::vector<Check>& checks)
     // the visit a sale costs; read t is floored at a visit (CurrentRates), so a full bot sells at 20 and 300 yd and a
     // bot with 3 free slots at 20 yd, while the recorded t stays the measured one
     SlotMeasure brief;
-    ErrandEndRow const briefRow = ErrandEnd(brief, 7000, 0.107f, true, true, false);
+    ErrandEndRow const briefRow = ErrandEnd(brief, 0.107f, true, true, false);
     bool briefSells = briefRow == ErrandEndRow::Run && brief.HasTrip && brief.TripMinutes == 0.107f;
     std::string briefText = std::string(ErrandEndWord(briefRow)) + ", recorded t " + std::to_string(brief.TripMinutes) +
                             ", read t " + std::to_string(CurrentRates(brief, band).TripMinutes);
@@ -597,67 +592,44 @@ inline void ErrandEnds(std::vector<Check>& checks)
         briefSells, briefText);
 }
 
-// The trigger's needs check (WU27, NeedsCheckDue as InventoryPressureTrigger calls it): "nothing due" is computed once
-// per retry time; a due answer, the release of a hold and the other errand paths are not held by it
-inline void NeedsCheckOnce(std::vector<Check>& checks)
+// NQ29 (plan 3.7 rule 2): the trigger's crossings (LevelRose as InventoryPressureTrigger calls it). Over a walk of
+// the bags from empty to full and back, a level speaks once per rise and never at an unchanged level; a fall is taken
+// silently, so the next rise speaks again; a released hold forgets the spoken levels. The look (LookDue) computes the
+// gear and the needs once per LOOK_MS, across the clock wrap too
+inline void LevelCrossings(std::vector<Check>& checks)
 {
-    constexpr uint32_t CHECK_MS = 30 * 1000;  // InventoryPressureTrigger's interval
-    uint32_t computations = 0;
-    bool answer = false;
-    auto const due = [&computations, &answer]
-    {
-        ++computations;
-        return answer;
-    };
-    auto const quiet = [&due](SlotMeasure& measure, uint32_t start)
-    {
-        bool fired = NeedsCheckDue(measure, start, due);
-        for (uint32_t at = CHECK_MS; at < ERRAND_RETRY_MS; at += CHECK_MS)
-            fired = NeedsCheckDue(measure, start + at, due) || fired;
-        return NeedsCheckDue(measure, start + ERRAND_RETRY_MS - 1, due) || fired;
-    };
-    SlotMeasure idle;
-    bool const idleFired = quiet(idle, 1000);
-    uint32_t const inWindow = computations;
-    NeedsCheckDue(idle, 1000 + ERRAND_RETRY_MS, due);
-    Add(checks, "nothing due: no second needs computation before the retry time",
-        !idleFired && inWindow == 1 && computations == 2 && idle.NeedsCheckMs == 1000 + ERRAND_RETRY_MS &&
-            !idle.ErrandChecked,
-        std::to_string(inWindow) + " computations in the retry time, " + std::to_string(computations) + " after it");
+    SlotMeasure measure;
+    std::vector<std::string> asks;
+    std::uint32_t const walk[] = {0, 50, 70, 79, 80, 85, 90, 99, 100, 100, 95, 85, 60, 82, 100};
+    for (std::uint32_t used : walk)
+        if (LevelRose(measure.BagsSpoken, BagsLevel(used, ERRAND_PRESSURE_PERCENT)))
+            asks.push_back(std::to_string(used));
+    std::string said;
+    for (std::string const& ask : asks)
+        said += (said.empty() ? "" : " ") + ask;
+    Add(checks, "crossing: the bags speak at 80 (wanted) and 100 (pressing), after a fall to 60 at 82 and 100 again",
+        said == "80 100 82 100", "asks at " + said);
 
-    computations = 0;
-    answer = true;
-    SlotMeasure wanted;
-    bool const first = NeedsCheckDue(wanted, 1000, due);
-    bool const again = NeedsCheckDue(wanted, 1000 + CHECK_MS, due);
-    Add(checks, "nothing due: a due answer is not stamped (the start's errand check stamps)",
-        first && again && computations == 2 && !wanted.NeedsChecked, std::to_string(computations) + " computations");
-
-    computations = 0;
-    answer = false;
     SlotMeasure held;
-    NeedsCheckDue(held, 1000, due);
-    StampErrandCheck(held, 1000);
-    ForgetErrandChecks(held);
-    bool const released = !NeedsCheckDue(held, 1000 + CHECK_MS, due) && computations == 2;
-    Add(checks, "nothing due: a released hold forgets both stamps, the next check computes at once",
-        released && ErrandRetryOver(held, 1000 + CHECK_MS),
-        std::to_string(computations) + " computations, errand check " + (held.ErrandChecked ? "kept" : "forgotten"));
+    LevelRose(held.BagsSpoken, NeedLevel::Pressing);
+    LevelRose(held.RepairSpoken, NeedLevel::Wanted);
+    bool const quiet = !LevelRose(held.BagsSpoken, NeedLevel::Pressing);
+    ForgetSpokenLevels(held);
+    Add(checks, "crossing: a released hold forgets the spoken levels, the next look speaks at once",
+        quiet && LevelRose(held.BagsSpoken, NeedLevel::Pressing) && LevelRose(held.RepairSpoken, NeedLevel::Wanted),
+        "");
 
-    SlotMeasure full;
-    NeedsCheckDue(full, 1000, due);
-    Add(checks, "nothing due: the needs stamp holds neither full bags nor the mail and bank check",
-        ErrandDue(full, ERRAND_PRESSURE_PERCENT, 1000 + CHECK_MS) && ErrandRetryOver(full, 1000 + CHECK_MS), "");
-
-    computations = 0;
+    std::uint32_t looks = 0;
+    SlotMeasure look;
+    for (std::uint32_t at = 0; at < LOOK_MS * 3; at += 5000)
+        looks += LookDue(look, 1000 + at) ? 1 : 0;
+    std::uint32_t wrapLooks = 0;
     SlotMeasure wrap;
-    uint32_t const late = std::numeric_limits<uint32_t>::max() - CHECK_MS;
-    bool const wrapFired = quiet(wrap, late);
-    uint32_t const wrapWindow = computations;
-    NeedsCheckDue(wrap, late + ERRAND_RETRY_MS, due);
-    Add(checks, "nothing due: the retry time holds across the clock wrap",
-        !wrapFired && wrapWindow == 1 && computations == 2,
-        std::to_string(wrapWindow) + " computations in the retry time, " + std::to_string(computations) + " after it");
+    std::uint32_t const late = std::numeric_limits<std::uint32_t>::max() - LOOK_MS;
+    for (std::uint32_t at = 0; at < LOOK_MS * 3; at += 5000)
+        wrapLooks += LookDue(wrap, late + at) ? 1 : 0;
+    Add(checks, "crossing: the look runs once per LOOK_MS, across the clock wrap too", looks == 3 && wrapLooks == 3,
+        std::to_string(looks) + " looks, " + std::to_string(wrapLooks) + " across the wrap");
 }
 
 inline bool SameNeeds(UpkeepNeeds::NeedList const& a, UpkeepNeeds::NeedList const& b)
@@ -781,7 +753,7 @@ inline void VisitOnce(std::vector<Check>& checks)
 inline void NoStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     bot.Stops = {{PLAIN_VENDOR, At(100.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const plan = Plan(bot, Request(bot));
     bool const refused = plan.Stops.empty() && plan.Refused.size() == 1 &&
@@ -1586,28 +1558,33 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
         stats + ", " + std::to_string(handIns) + " plans with a hand-in; " + handIn);
 }
 
-// The repair need's due rule is WU5's (UpkeepNeeds::RepairErrandDue): worn below 30 % and the gold pays an item
+// The repair need's level is WU5's and NQ29's (UpkeepNeeds::RepairLevel): pressing below 30 % while the gold pays an
+// item makes a stop of its own; wanted below 50 % only joins a trip made anyway
 inline void RepairByNeed(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
     bot.Stops = {{REPAIR_HUB, At(300.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
-    bot.RepairDue = UpkeepNeeds::RepairErrandDue(0, 25, CHEAPEST_REPAIR, bot.Money);
+    bot.Repair = UpkeepNeeds::RepairLevel(0, 25, CHEAPEST_REPAIR, bot.Money);
     TripPlan const plan = Plan(bot, Request(bot));
     bool const taken = plan.Stops.size() == 1 && plan.Stops[0].Id == REPAIR_HUB &&
                        HasErrand(plan.Stops[0], ErrandKind::Repair) && plan.Refused.empty();
     Add(checks, "repair: gear at 25 % is due and gets its own stop at a repairer", taken, Describe(plan));
 
     ErrandSnapshot worn = bot;
-    worn.RepairDue = UpkeepNeeds::RepairErrandDue(0, 30, CHEAPEST_REPAIR, bot.Money);
+    worn.Repair = UpkeepNeeds::RepairLevel(0, 30, CHEAPEST_REPAIR, bot.Money);
     ErrandSnapshot poor = bot;
     poor.Money = CHEAPEST_REPAIR - 1;
-    poor.RepairDue = UpkeepNeeds::RepairErrandDue(1, 0, CHEAPEST_REPAIR, poor.Money);
+    poor.Repair = UpkeepNeeds::RepairLevel(1, 0, CHEAPEST_REPAIR, poor.Money);
     TripPlan const wornPlan = Plan(worn, Request(worn));
     TripPlan const poorPlan = Plan(poor, Request(poor));
-    bool const none =
-        wornPlan.Stops.empty() && wornPlan.Refused.empty() && poorPlan.Stops.empty() && poorPlan.Refused.empty();
-    Add(checks, "repair: no offer at 30 % or when the gold pays no item", none,
-        Describe(wornPlan) + "; " + Describe(poorPlan));
+    // NQ29: the wanted repair is a join offer; with no trip made anyway its detour is refused
+    bool const joinOnly = wornPlan.Stops.empty() && wornPlan.Refused.size() == 1 &&
+                          wornPlan.Refused[0].Offer.Kind == ErrandKind::Repair &&
+                          std::string(wornPlan.Refused[0].Reason) == "detour_not_worth";
+    bool const none = joinOnly && poorPlan.Stops.empty() && poorPlan.Refused.empty();
+    Add(checks,
+        "repair: at 30 % (wanted) no stop of its own (its join offer finds no trip), none when the gold pays no item",
+        none, Describe(wornPlan) + "; " + Describe(poorPlan));
 }
 
 // The shopping need: one stop at the vendor covering the most due kinds; a kind not due never opens a detour
@@ -2454,7 +2431,7 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     GreyOnlyNoTrip(checks);
     NoStop(checks);
     ErrandEnds(checks);
-    NeedsCheckOnce(checks);
+    LevelCrossings(checks);
     VisitOnce(checks);
     LaterProvider(checks);
     RepairByNeed(checks);

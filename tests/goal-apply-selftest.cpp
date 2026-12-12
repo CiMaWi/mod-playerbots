@@ -1525,7 +1525,7 @@ void OrderToItsEnd()
     Goals::Option route = option(Goals::GoalKind::Quest, 0, 100.0f);
     route.targetType = Goals::TargetType::Route;
     Goals::Option errand = option(Goals::GoalKind::Errand, 7, 50.0f);
-    errand.due = true;
+    errand.level = Goals::NeedLevel::Pressing;
     errand.reason = "repair_due";
     Goals::Ranked due;
     due.ok = true;
@@ -1581,7 +1581,7 @@ void OrderToItsEnd()
     Goals::Replan const follows = decide(finishing, due, 1.0f / 8.0f);
     BotGoals handing = walking(handIn);
     Goals::Replan const handInWaits = decide(handing, due, 1.0f);
-    errand.due = false;
+    errand.level = Goals::NeedLevel::None;
     errand.forced = true;
     Goals::Ranked forced;
     forced.ok = true;
@@ -3513,7 +3513,7 @@ int main()
         constexpr std::uint64_t ERRAND_KEY = 12;
         constexpr std::uint64_t LOG = 22;
         constexpr std::uint32_t NOW = 1000;
-        constexpr std::uint32_t RETRY = WorldTravel::ERRAND_RETRY_MS;
+        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
         auto const starts = [] { return true; };
         BotGoals goals;
         Active const quest = GoalOf(Goals::GoalKind::Quest, 7, Source::Planner);
@@ -3658,7 +3658,7 @@ int main()
         plan->ranked.ok = true;
         Goals::Option errand;
         errand.kind = Goals::GoalKind::Errand;
-        errand.due = true;
+        errand.level = Goals::NeedLevel::Pressing;
         errand.reason = "repair";
         plan->ranked.options.push_back(errand);
         goals.plan = plan;
@@ -3669,7 +3669,7 @@ int main()
               "NR3: the sickness rest yields to the option the sick gate passed (mutant: kept, the bot rests out the "
               "sickness)");
         Check(OnFreshPlan(goals, false) == FreshPlan::Keep, "a status a switch may not cut stays");
-        plan->ranked.options.front().due = false;
+        plan->ranked.options.front().level = Goals::NeedLevel::None;
         Check(OnFreshPlan(goals, true) == FreshPlan::Take,
               "NR3: an errand that is not due (full bags in a capital) replaces the sickness rest too");
         plan->ranked.sickGoal = false;
@@ -3947,7 +3947,7 @@ int main()
             NoteInterludeEnd(goals, kind, outcome, NOW, repairDue);
             return RetryWaits(goals, kind, at);
         };
-        constexpr std::uint32_t RETRY = WorldTravel::ERRAND_RETRY_MS;
+        constexpr std::uint32_t RETRY = FAILED_GOAL_WAIT_MS;
         BotGoals repaired;
         repaired.failedMs[static_cast<std::size_t>(GoalKind::Errand)] = NOW;
         NoteInterludeEnd(repaired, GoalKind::Errand, Outcome::Finished, NOW + 1, false);

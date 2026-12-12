@@ -390,25 +390,13 @@ TripInput FullBotTrip(uint32_t sellableSlots, float walkMinutes)
 
 void CheckErrands()
 {
-    SlotMeasure measure;
-    uint32_t const now = 5000;
-    Check(!WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now),
-          "no check below the pressure");
-    Check(WorldTravel::ErrandDue(measure, WorldTravel::ERRAND_PRESSURE_PERCENT, now), "a check at the pressure");
-    WorldTravel::StampErrandCheck(measure, now);
-    Check(!WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS - 1),
-          "cool-down: no check within the retry time of the last one");
-    Check(WorldTravel::ErrandDue(measure, 100, now + WorldTravel::ERRAND_RETRY_MS), "a check after the retry time");
-    // WB8b: a mail or bank errand starts the same check without bag pressure, under the same retry time
-    Check(!WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS - 1) &&
-              WorldTravel::ErrandRetryOver(measure, now + WorldTravel::ERRAND_RETRY_MS) &&
-              WorldTravel::ErrandRetryOver(SlotMeasure{}, now),
-          "the retry time alone: none within it, one after it and one before any check");
-    SlotMeasure wrapped;
-    WorldTravel::StampErrandCheck(wrapped, UINT32_MAX - 1000);
-    Check(!WorldTravel::ErrandDue(wrapped, 100, 1000) &&
-              WorldTravel::ErrandDue(wrapped, 100, WorldTravel::ERRAND_RETRY_MS),
-          "the cool-down survives the millisecond clock wrapping");
+    // NQ29: the bags' level (BagsLevel) replaces the errand check's retry time; the trigger speaks at its crossings
+    Check(WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT - 1, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::None &&
+              WorldTravel::BagsLevel(WorldTravel::ERRAND_PRESSURE_PERCENT, WorldTravel::ERRAND_PRESSURE_PERCENT) ==
+                  WorldTravel::NeedLevel::Wanted &&
+              WorldTravel::BagsLevel(100, WorldTravel::ERRAND_PRESSURE_PERCENT) == WorldTravel::NeedLevel::Pressing,
+          "bags: none below the pressure, wanted at it, pressing when full");
 
     // Band 20-39 defaults: r 20, t 10, e 100; a full bot freeing 10 slots saves (60 - 200 / 11) minutes an hour
     Check(WorldTravel::TripWorthIt(FullBotTrip(10, 5.0f)),
@@ -460,23 +448,18 @@ void CheckErrands()
 
     // While looting, the trip counts only when the errand can start now
     TripInput const worthIt = FullBotTrip(10, 5.0f);
-    SlotMeasure looting;
-    Check(WorldTravel::LootWaitsForTrip(true, looting, 100, now, worthIt),
-          "loot waits for a trip the bot may start now");
-    Check(!WorldTravel::LootWaitsForTrip(false, looting, 100, now, worthIt),
+    Check(WorldTravel::LootWaitsForTrip(true, 100, worthIt), "loot waits for a trip the bot may start now");
+    Check(!WorldTravel::LootWaitsForTrip(false, 100, worthIt),
           "a questing bot (its status allows no errand) does not wait for a trip");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, now, worthIt),
+    Check(!WorldTravel::LootWaitsForTrip(true, WorldTravel::ERRAND_PRESSURE_PERCENT - 1, worthIt),
           "below the pressure loot does not wait");
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now, FullBotTrip(2, 5.0f)),
+    Check(!WorldTravel::LootWaitsForTrip(true, 100, FullBotTrip(2, 5.0f)),
           "loot does not wait for a trip not worth it");
-    WorldTravel::StampErrandCheck(looting, now);
-    Check(!WorldTravel::LootWaitsForTrip(true, looting, 100, now + 1000, worthIt),
-          "within the retry time of the last errand check loot does not wait");
     DestroyForSpaceInput questDrop;
     questDrop.LootWorth = WorldTravel::WORTH_PRICELESS;
     questDrop.VictimWorth = 100;
     questDrop.MarginPercent = 50;
-    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, SlotMeasure(), 100, now, worthIt);
+    questDrop.TripWorthIt = WorldTravel::LootWaitsForTrip(false, 100, worthIt);
     Check(WorldTravel::ShouldDestroyFor(questDrop), "review 1: a questing bot destroys junk for a quest drop");
 }
 // Greys are no stock (upkeep WU31, CS.15): mod-junk-to-gold sells and destroys a looted grey at once, so it fills no

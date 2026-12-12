@@ -356,11 +356,13 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
         if (WorldTravel::MoveSpareBagToBackpack(bot, ItemUsageValue::SmallestBagSize(bot)))
             botAI->DoSpecificAction("equip upgrades packet action");
 
-        // "can repair" wants the whole repair within the money kept for it; gear due for repair gets what the gold
-        // pays
+        // "can repair" wants the whole repair within the money kept for it; gear that wants a repair (NQ29: wanted
+        // rides on this stop) gets what the gold pays
         bool repaired = false;
+        WorldTravel::NeedLevel const repairLevel =
+            vendor->HasNpcFlag(UNIT_NPC_FLAG_REPAIR) ? WorldTravel::RepairLevelOf(bot) : WorldTravel::NeedLevel::None;
         if (vendor->HasNpcFlag(UNIT_NPC_FLAG_REPAIR) &&
-            (AI_VALUE(bool, "can repair") || WorldTravel::RepairErrandWanted(bot)))
+            (AI_VALUE(bool, "can repair") || repairLevel >= WorldTravel::NeedLevel::Wanted))
         {
             uint32 const moneyBefore = bot->GetMoney();
             Planner::GearWear const wearBefore = Planner::ReadGearWear(bot);
@@ -370,10 +372,10 @@ bool NewRpgErrandsAction::Execute(Event /*event*/)
             Planner::GearWear const wearAfter = Planner::ReadGearWear(bot);
             LOG_DEBUG("playerbots",
                       "[Errand] {} repair at {} ({}) found {} money {} -> {} broken {} -> {} lowest {}% -> {}% "
-                      "can_repair {} wanted {}",
+                      "can_repair {} level {}",
                       bot->GetName(), vendor->GetEntry(), vendor->GetGUID().ToString(), found, moneyBefore,
                       bot->GetMoney(), wearBefore.broken, wearAfter.broken, wearBefore.lowestPercent,
-                      wearAfter.lowestPercent, AI_VALUE(bool, "can repair"), WorldTravel::RepairErrandWanted(bot));
+                      wearAfter.lowestPercent, AI_VALUE(bool, "can repair"), WorldTravel::NeedLevelWord(repairLevel));
         }
 
         if (shopping)

@@ -106,7 +106,7 @@ void EndErrands(PlayerbotAI* botAI, NewRpgInfo::Errands const& data, Outcome out
     uint32 const now = getMSTime();
     float const minutes = static_cast<float>(getMSTimeDiff(botAI->rpgInfo.startT, now)) / (MINUTE * IN_MILLISECONDS);
     WorldTravel::ErrandEndRow const row =
-        WorldTravel::ErrandEnd(measure, now, minutes, data.visited, data.opened, outcome == Outcome::Sick);
+        WorldTravel::ErrandEnd(measure, minutes, data.visited, data.opened, outcome == Outcome::Sick);
     if (row == WorldTravel::ErrandEndRow::Run)
         EventLog::Emit(bot, EventLog::EventType::Inventory, WorldTravel::ErrandEndWord(row), data.vendorEntry,
                        int64(bot->GetMoney()) - int64(data.moneyAtStart));

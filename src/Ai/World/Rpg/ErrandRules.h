@@ -306,9 +306,9 @@ struct ErrandSnapshot
     uint32_t BankDueWorth = 0;        // their worth
     uint32_t BankDepositSlots = 0;    // bag slots kept items hold that a deposit would free
     // The upkeep needs (UpkeepNeedRules.h): the stops that answer them carry the services above
-    bool RepairDue = false;   // UpkeepNeeds::RepairErrandDue, and a repairer within the walk limit
-    uint16_t DueStock = 0;    // the stock kinds due whose lot the gold pays
-    uint16_t OtherStock = 0;  // the stock kinds below their target whose lot the gold pays
+    NeedLevel Repair = NeedLevel::None;  // UpkeepNeeds::RepairLevel, with a repairer within the walk limit
+    uint16_t DueStock = 0;               // the stock kinds due whose lot the gold pays
+    uint16_t OtherStock = 0;             // the stock kinds below their target whose lot the gold pays
     TrainingAt Training;
     RidingAt Riding;          // one rank per trip, the lowest
     WeaponAt Weapon;          // one weapon skill per trip
@@ -391,17 +391,18 @@ inline void ProvideSale(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>
     offers.push_back(offer);
 }
 
-// The repair need (§3.5) at any vendor that repairs, when due and the gold pays an item
+// The repair need (§3.5) at any vendor that repairs, while the gold pays an item: a trip of its own from pressing, a
+// stop the trip makes anyway when wanted (NQ29)
 inline void ProvideRepair(ErrandSnapshot const& snapshot, std::vector<ErrandOffer>& offers)
 {
-    if (!snapshot.RepairDue)
+    if (snapshot.Repair == NeedLevel::None)
         return;
 
     ErrandOffer offer;
     offer.Kind = ErrandKind::Repair;
     offer.Service = SERVICE_REPAIR;
-    offer.WorthCopper = DueWorth(snapshot.Rates);
-    offer.Due = true;
+    offer.Due = snapshot.Repair >= NeedLevel::Pressing;
+    offer.WorthCopper = offer.Due ? DueWorth(snapshot.Rates) : JOIN_WORTH;
     offers.push_back(offer);
 }
 
@@ -1561,12 +1562,11 @@ inline bool TripOpened(TripPlan const& plan)
     return std::any_of(plan.Stops.begin(), plan.Stops.end(), [](TripStop const& stop) { return stop.OpensTrip; });
 }
 
-// Every end stamps the errand check; only a healthy trip with a visited stop that opened a trip (TripOpened) adds its
+// Only a healthy trip with a visited stop that opened a trip (TripOpened) adds its
 // minutes to t, the usual trip's minutes. A trip of stops at hand opened none: its seconds as t would pull t down to a
 // visit (the floor CurrentRates reads it at), and the bot would price a trip of its own as one stop (NQ8 review)
-inline ErrandEndRow ErrandEnd(SlotMeasure& measure, uint32_t nowMs, float minutes, bool visited, bool opened, bool sick)
+inline ErrandEndRow ErrandEnd(SlotMeasure& measure, float minutes, bool visited, bool opened, bool sick)
 {
-    StampErrandCheck(measure, nowMs);
     if (sick)
         return ErrandEndRow::Sick;
     if (!visited)

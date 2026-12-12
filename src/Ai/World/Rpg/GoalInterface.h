@@ -841,8 +841,8 @@ struct PlanView
 };
 
 // The breaking moments the service finds when a plan is taken (questing-4 QU34, rule 1): each ends the running order
-// early when the new route begins elsewhere. Danger ends an order in its executor; a forced or due option chosen breaks
-// it in the plan's switch (NoteReplan)
+// early when the new route begins elsewhere. Danger ends an order in its executor; a forced option or a pressing or
+// blocking need chosen breaks it in the plan's switch (NoteReplan)
 struct OrderAtPlan
 {
     bool died{false};  // the bot died since the last plan taken
@@ -957,8 +957,19 @@ inline bool FinishesFirst(QuestOrder const& order, std::function<float(std::uint
                        });
 }
 
-// A forced or due option started over the running order breaks it: the goal resumed after it takes the newest
-// route's first order (ResumeRoute)
+// The most work any quest of the order has left (the share FinishesFirst compares; a hand-in or a take has none): the
+// figure of the need row that ended an order early (NQ29)
+inline float MostWorkLeft(QuestOrder const& order, std::function<float(std::uint32_t)> const& workLeft)
+{
+    float most = 0.0f;
+    for (QuestOrderNeed const& need : order.expected)
+        if (need.objective != ORDER_HAND_IN && need.objective != ORDER_TAKE)
+            most = std::max(most, workLeft(need.quest));
+    return most;
+}
+
+// A forced option or a pressing or blocking need started over the running order breaks it: the goal resumed after it
+// takes the newest route's first order (ResumeRoute)
 inline void BreakOrder(RouteGoal& goal)
 {
     if (!goal.running)
@@ -970,13 +981,13 @@ inline void BreakOrder(RouteGoal& goal)
 }
 
 // What the plan's switch (Goals::ReplanDecision) does to the running order: a deferred switch waits for its end
-// (EndRouteOrder sets BotGoals::orderEnded), and a forced or due option that started breaks it
+// (EndRouteOrder sets BotGoals::orderEnded), and a forced option or a pressing or blocking need that started breaks it
 inline void NoteReplan(BotGoals& goals, Goals::Replan const& replan, bool started)
 {
     if (replan.deferred)
         goals.route.switchWaits = true;
     if (started && replan.verdict == Goals::ReplanVerdict::Switch && replan.chosen &&
-        (replan.chosen->forced || replan.chosen->due))
+        (replan.chosen->forced || replan.chosen->level >= Goals::NeedLevel::Pressing))
         BreakOrder(goals.route);
 }
 
@@ -1685,21 +1696,24 @@ inline std::uint32_t OrderedBagOf(BotGoals const& goals)
     return ordered && !goals.bagBought ? current.target : 0;
 }
 
-// The kind failed as an interlude within the errand retry time: the planner passes it over until then
+// A failed goal's own memory (NQ.10: a failure is remembered by its own end, not by a need's repeat): the wait after it
+constexpr std::uint32_t FAILED_GOAL_WAIT_MS = 5 * 60 * 1000;
+
+// The kind failed as an interlude within the failed goal's wait: the planner passes it over until then
 inline bool RetryWaits(BotGoals const& goals, Goals::GoalKind kind, std::uint32_t nowMs)
 {
     if (kind >= Goals::GoalKind::Count)
         return false;
     std::uint32_t const failed = goals.failedMs[static_cast<std::size_t>(kind)];
-    return failed && nowMs - failed < WorldTravel::ERRAND_RETRY_MS;
+    return failed && nowMs - failed < FAILED_GOAL_WAIT_MS;
 }
 
-// The missed goal waits the errand retry time doubled per repeat (WorldTravel::StuckAvoidMs: 5, 10, 20, then 40 min),
-// so a due stop that keeps failing, which ranks first, is tried less and less often and the bot's quests fill the time
+// The missed goal waits the failed goal's wait doubled per repeat (WorldTravel::StuckAvoidMs: 5, 10, 20, then 40 min),
+// so a pressing stop that keeps failing, which ranks first, is tried less and less often and the quests fill the time
 inline bool MissedWaits(BotGoals const& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
 {
     return SameMissed(goals.missed, goal, level) &&
-           nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(WorldTravel::ERRAND_RETRY_MS, goals.missed.repeats);
+           nowMs - goals.missed.lastMs < WorldTravel::StuckAvoidMs(FAILED_GOAL_WAIT_MS, goals.missed.repeats);
 }
 
 // The running goal's executor ended: its key stalls for the block time (BlockKey) when the log is as it was at the

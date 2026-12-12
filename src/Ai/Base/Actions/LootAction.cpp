@@ -122,7 +122,7 @@ bool DestroyForLoot(PlayerbotAI* botAI, AiObjectContext* context, uint32 lootWor
         float const walkMinutes = WorldTravel::WalkMinutes(
             bot->GetExactDist(measure.VendorX, measure.VendorY, measure.VendorZ), bot->GetSpeed(MOVE_RUN));
         input.TripWorthIt = WorldTravel::LootWaitsForTrip(
-            WorldTravel::ErrandMayStart(botAI), measure, AI_VALUE(uint8, "bag space"), getMSTime(),
+            WorldTravel::ErrandMayStart(botAI), AI_VALUE(uint8, "bag space"),
             WorldTravel::MakeTripInput(measure, config.SlotBands[WorldTravel::LevelBand(bot->GetLevel())],
                                        WorldTravel::FreeGeneralSlots(bot), SellAction(botAI).ReadSale().slots,
                                        walkMinutes, config.ErrandNextStopMinutes));

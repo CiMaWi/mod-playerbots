@@ -46,6 +46,7 @@ namespace Planner
 {
 namespace Goals
 {
+using WorldTravel::NeedLevel;
 constexpr std::size_t RANK_KEEP = 5;
 constexpr float MIN_OPTION_MINUTES = 0.5f;
 constexpr float MIN_FACTOR = 0.1f;  // no trait weight drops a value below this share
@@ -92,11 +93,7 @@ constexpr float SKILLUP_MINUTES = 1.0f;      // a skill point is worth about a m
 constexpr float NEAR_VENDOR_MINUTES = 2.0f;
 constexpr float VISIT_MINUTES = WorldTravel::STOP_VISIT_MINUTES;
 constexpr std::uint32_t ORDER_PRESSURE_PERCENT = 15;  // an orderly bot sells this much earlier, an untidy one later
-constexpr std::uint32_t PRESSURE_MIN_PERCENT = 50;
-// A due errand's worth: the minutes a bot with broken or badly worn gear would lose, or one that waits for a stop
-// upkeep makes worth a trip of its own (its rules are upkeep's: UpkeepNeeds::RepairErrandDue, OwnStop); the due
-// option ranks first, whatever its worth
-constexpr float DUE_ERRAND_MINUTES_SAVED = 10.0f;
+constexpr std::uint32_t PRESSURE_MIN_PERCENT = 50;    // the floor of the shifted share
 constexpr std::uint32_t BAG_BUDGET_PERCENT = 50;
 
 constexpr float REST_BASE = 0.5f;  // rests below this share of health or mana, caution raises it, drive lowers it
@@ -426,8 +423,9 @@ struct CraftQueue
 };
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
-// TrainingErrandDue, RidingErrandDue, PetErrandDue). NeedBridge sets due, target and place from the needs list; the
-// walk and its safety come from the map thread's facts. The goal model keeps no threshold of its own
+// TrainingErrandDue, RidingErrandDue, PetErrandDue): a pressing need (NQ29). NeedBridge sets due, target and place from
+// the needs list; the walk and its safety come from the map thread's facts. The goal model keeps no threshold of its
+// own
 struct OwnStop
 {
     bool due{false};
@@ -667,13 +665,17 @@ struct Option : Goal
     float crowd{1.0f};      // multiplier
     float traitFactor{1.0f};
     float value{0.0f};
-    float bonus{0.0f};   // the class-quest unlock bonus in valuePerMinute (AddClassQuests): a class quest's option
-    bool forced{false};  // ranks above everything and replaces any goal: a sick bot's rest (AddSickRest)
-    // ranks right after forced and replaces any goal but itself: the errand for a due repair (NE.3) or a stop of its
-    // own (NR14), or a bind in the town the bot visits (NQ1, AddHearth). AddErrand makes one errand option and
-    // AddHearth none while it is due, so one option at most is due; a due bind also waits for a running interlude
-    // (DecideReplan): the errand goes first
-    bool due{false};
+    float bonus{0.0f};  // the class-quest unlock bonus in valuePerMinute (AddClassQuests): a class quest's option
+    // Ranks above everything and replaces any goal; no need: a sick bot's rest (AddSickRest), a test's or a purpose's
+    // join (AddOffers, AddOwnJoin), a bind in the town the bot visits (NQ1, AddHearth: it waits for a running
+    // interlude)
+    bool forced{false};
+    // NQ29 (NQ.17): the level of the needs the option answers (an errand: the highest of its parts). Pressing and
+    // blocking rank right after forced and replace any goal but themselves: blocking ends an order under way now,
+    // pressing unless little of its quest is left (ReplanDecision). Wanted ranks by its kind and is made only where it
+    // rides on a stop at hand (AddErrand: the sale at hand). AddErrand makes one errand option, so one option at most
+    // is pressing or blocking, and AddHearth makes none beside it
+    NeedLevel level{NeedLevel::None};
     // The sick gate's facts (NR3, NR.4): the option starts no fight, and every stop of its route keeps to the safe area
     // (Upkeep::SafeLeg). Only the options that set both pass while the bot is sick; a healthy bot's ignore them
     bool peaceful{false};
@@ -868,8 +870,8 @@ inline float RawRisk(RiskInput const& in, std::uint8_t groupSize)
 // between ClassQuest and Quest
 enum class Tier : std::uint8_t
 {
-    Forced,      // a sick bot's rest, a test's joins, the way to its own purpose's meeting place
-    Due,         // the errand for a due repair or a stop of its own (NE.3, NR14)
+    Forced,      // a sick bot's rest, a test's joins, the way to its own purpose's meeting place, a bind in town
+    Due,         // an option for a pressing or blocking need: an errand for the repair, the bags, a stop of its own
     Offer,       // an assembly offer taken (Join)
     Need,        // a need its own rule offers, in a fixed order: rest, errand, bag, hearth
     ClassQuest,  // the near route that takes a class quest, a lone trip to a class quest's giver (QT.36)
@@ -899,7 +901,7 @@ struct KindPlace
     }
 };
 
-// Each kind's place (GoalKind order) before an option's own flags lift it (forced, due, a class quest); one row per
+// Each kind's place (GoalKind order) before an option's own flags lift it (forced, a level, a class quest); one row per
 // kind (clang-format would pack them)
 // clang-format off
 constexpr std::array<KindPlace, static_cast<std::size_t>(GoalKind::Count)> KIND_PLACES = {{
@@ -924,9 +926,11 @@ constexpr std::uint16_t FISHING_SKILL = 356;
 
 inline KindPlace KindPlaceOf(Option const& option)
 {
+    // Forced options keep their kinds' order among themselves: a rest or a join before a bind
     if (option.forced)
-        return {Tier::Forced, 0};
-    if (option.due)
+        return {Tier::Forced, option.kind < GoalKind::Count ? KIND_PLACES[static_cast<std::size_t>(option.kind)].inner
+                                                            : std::uint8_t{0}};
+    if (option.level >= NeedLevel::Pressing)
         return {Tier::Due, 0};
     if (option.fallback)
         return {Tier::Fallback, 0};
@@ -1017,14 +1021,16 @@ inline std::uint32_t BagsUsedPercent(Snapshot const& bot)
                         : 0;
 }
 
-// The bags are used to the share at which an errand is wanted
-inline bool BagsPressed(Snapshot const& bot, Weights const& weights)
+// The bags' level (NQ29, WorldTravel::BagsLevel): wanted from the bot's own pressure share, pressing when full
+inline NeedLevel BagsLevelOf(Snapshot const& bot, Weights const& weights)
 {
-    return bot.bagSlots && BagsUsedPercent(bot) >= ErrandPressurePercent(weights);
+    return bot.bagSlots ? WorldTravel::BagsLevel(BagsUsedPercent(bot), ErrandPressurePercent(weights))
+                        : NeedLevel::None;
 }
 
 // NR3 (NR.4, NQ.6): what the hearthstone gives a sick bot with no errand in reach, and the word of the row sick_area:
-// no stone, on cooldown, nothing due (no repair, no pressed bags), or offered. A home needs no safety test
+// no stone, on cooldown, nothing due (neither the repair nor the bags pressing: a trip of its own, NQ29), or offered.
+// A home needs no safety test
 constexpr std::string_view SICK_STONE_OFFERED = "offered";
 inline std::string_view SickStoneWord(Snapshot const& bot, Weights const& weights)
 {
@@ -1032,8 +1038,9 @@ inline std::string_view SickStoneWord(Snapshot const& bot, Weights const& weight
         return "no_stone";
     if (bot.hearthCooldownMs)
         return "cooling";
-    if (!UpkeepNeeds::RepairErrandDue(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money) &&
-        !BagsPressed(bot, weights))
+    if (UpkeepNeeds::RepairLevel(bot.brokenItems, bot.lowestDurabilityPercent, bot.repairCheapest, bot.money) <
+            NeedLevel::Pressing &&
+        BagsLevelOf(bot, weights) < NeedLevel::Pressing)
         return "nothing_due";
     return SICK_STONE_OFFERED;
 }
@@ -1146,7 +1153,8 @@ private:
                        option.reason == "repair" || OwnStopReason(option.reason);
             case GoalKind::Money:
                 return _situation.trainingUnpayable ||
-                       (UpkeepNeeds::RepairDue(_bot.brokenItems, _bot.lowestDurabilityPercent) &&
+                       (UpkeepNeeds::RepairWear(_bot.brokenItems, _bot.lowestDurabilityPercent) >=
+                            NeedLevel::Pressing &&
                         _bot.repairCheapest > _bot.money);
             default:
                 return false;
@@ -1202,7 +1210,8 @@ private:
                           std::max(option.itemWorth, 0.0f) * _model.need.exchange + std::max(option.expected, 0.0f);
         option.value = raw * option.risk * std::clamp(option.crowd, 0.0f, 1.0f) * option.traitFactor;
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
-        if (!std::isfinite(option.valuePerMinute) || option.value <= 0.0f)
+        // A pressing or blocking need ranks by its level, whatever its worth (NQ30 prices it)
+        if (!std::isfinite(option.valuePerMinute) || (option.value <= 0.0f && option.level < NeedLevel::Pressing))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
             return;
@@ -1539,9 +1548,11 @@ private:
         auto const known = [sick](Vendor const& vendor)
         { return vendor.walkMinutes >= 0.0f && std::isfinite(vendor.walkMinutes) && (!sick || vendor.safe); };
         Vendor const& repairer = known(bags.repairer) ? bags.repairer : bags.vendor;
-        bool const repairWanted = UpkeepNeeds::RepairErrandDue(_bot.brokenItems, _bot.lowestDurabilityPercent,
-                                                               _bot.repairCheapest, _bot.money);
-        bool const repair = known(repairer) && repairer.repairs && repairWanted &&
+        // NQ29: a repair makes a trip of its own from pressing; a wanted one rides on a trip made anyway (the errand
+        // trip's join offer, WorldTravel::ProvideRepair)
+        NeedLevel const repairLevel =
+            UpkeepNeeds::RepairLevel(_bot.brokenItems, _bot.lowestDurabilityPercent, _bot.repairCheapest, _bot.money);
+        bool const repair = known(repairer) && repairer.repairs && repairLevel >= NeedLevel::Pressing &&
                             repairer.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES;
         // The craft queue counts only when the errand rules would take its station stop: its worth in copper above the
         // round trip of a trip of its own (WorldTravel::RoundTripCost, the most PlanTrip prices it by; WR14b run 2: a
@@ -1552,7 +1563,9 @@ private:
                            queue.walkMinutes <= WorldTravel::ERRAND_MAX_WALK_MINUTES && _model.need.exchange > 0.0f &&
                            queue.worth / _model.need.exchange > WorldTravel::RoundTripCost(rates, queue.walkMinutes) &&
                            (!sick || queue.safe);
-        bool const bagsPressed = BagsPressed(_bot, W());
+        NeedLevel const bagsLevel = BagsLevelOf(_bot, W());
+        // The level a sick bot's stone errand answers (AddSickHearthErrand): bags with nothing to sell ask no trip
+        NeedLevel const sickLevel = std::max(repairLevel, bags.sellableSlots ? bagsLevel : NeedLevel::None);
         // NR14 (NR.14): the stops of their own upkeep makes due, in the needs' fixed order (training, riding, the pet);
         // the first known one names the trip when nothing above does, the trip takes the others as any trip does. The
         // tame fights: a sick bot or one under a test's nofight is not offered it (NR.4)
@@ -1579,7 +1592,7 @@ private:
         if (!known(bags.vendor) && !repair && !craft && !ownDue)
         {
             if (sick)
-                AddSickHearthErrand(repairWanted, rates);
+                AddSickHearthErrand(sickLevel, rates);
             return;
         }
 
@@ -1591,13 +1604,13 @@ private:
         // stops are the safe vendors above
         option.peaceful = true;
         option.safeStops = true;
-        // A vendor at hand (NQ8, NQ.10) needs no bag pressure: the slots its sale frees (BagsSaved, the slot price) pay
-        // its walk and visit, as the errand trip prices such a stop; one farther opens a trip (TripWorthIt). A bot with
-        // more free slots than used ones walks past, a free slot being worth little then: at hand every bot sells
-        // from the most orderly bot's pressure share (the order of kinds, QU37, takes any need offered, so the offer
-        // itself says whether the sale is wanted)
+        // NQ29 (NQ8, NQ.10): wanted bags ride on a stop at hand, a vendor within the join distance, where the slots
+        // its sale frees (BagsSaved, the slot price) pay its walk and visit, as the errand trip prices such a stop.
+        // Full bags press: a vendor farther opens a trip of its own (TripWorthIt). Wanted bags and a far vendor make no
+        // option: a wanted need wins no checkpoint
         bool const vendorAtHand = known(bags.vendor) && AtHand(bags.vendor.walkMinutes, _bot.runSpeed);
-        if (known(bags.vendor) && (bagsPressed || vendorAtHand))
+        if (known(bags.vendor) &&
+            (bagsLevel >= NeedLevel::Pressing || (vendorAtHand && bagsLevel >= NeedLevel::Wanted)))
         {
             WorldTravel::TripInput in;
             in.Rates = rates;
@@ -1606,12 +1619,13 @@ private:
             in.WalkMinutes = bags.vendor.walkMinutes;
             in.MinutesToNextStop = bags.minutesToNextStop;
             bool const worth =
-                vendorAtHand ? bags.sellableSlots && BagsUsedPercent(_bot) >= PRESSURE_MIN_PERCENT &&
+                vendorAtHand ? bags.sellableSlots &&
                                    BagsSaved(rates) > WorldTravel::DetourCost(rates, bags.vendor.walkMinutes, false)
                              : WorldTravel::TripWorthIt(in);
             if (worth)
             {
                 option.expected += BagsSaved(rates) * _model.need.exchange;
+                option.level = bagsLevel;
                 option.reason = bags.vendor.walkMinutes <= NEAR_VENDOR_MINUTES ? "bags_full_vendor_near" : "bags_full";
                 if (std::abs(W().orderliness) >= NOTICEABLE_UNIT)
                     option.traitNotes.emplace_back(W().orderliness > 0.0f ? "orderly" : "untidy");
@@ -1619,8 +1633,7 @@ private:
         }
         if (repair)
         {
-            option.expected += DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate;
-            option.due = true;
+            option.level = std::max(option.level, repairLevel);
             if (option.reason.empty())
             {
                 option.reason = "repair";
@@ -1640,11 +1653,10 @@ private:
                 option.minutes = queue.walkMinutes + VISIT_MINUTES + queue.minutes;
             }
         }
-        // A stop of its own is due as a repair is: upkeep's rule said it is worth the trip, it ranks first
+        // A stop of its own presses as a repair does: upkeep's rule said it is worth the trip, it ranks first
         if (ownDue)
         {
-            option.expected += static_cast<float>(ownDue) * DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate;
-            option.due = true;
+            option.level = std::max(option.level, NeedLevel::Pressing);
             if (option.reason.empty())
             {
                 OwnStop const& stop = *owns[first];
@@ -1658,7 +1670,7 @@ private:
         if (!option.reason.empty())
             Add(std::move(option), {});
         else if (sick)
-            AddSickHearthErrand(repairWanted, rates);
+            AddSickHearthErrand(sickLevel, rates);
     }
 
     // The worth of the bag slots a vendor stop frees until the bot passes a vendor anyway, in copper
@@ -1670,10 +1682,10 @@ private:
     }
 
     // NR3 (NR.4): a sick bot with no errand in reach takes the one safe way to one, its hearthstone, when the stone is
-    // ready and an errand is wanted (SickStoneWord; a home's town is safe, NQ.6); its errand then runs at the inn,
-    // planned there from the new place. Else no option, the bot rests at a clear point. Never a walk to the nearest
-    // safe area
-    void AddSickHearthErrand(bool repairWanted, WorldTravel::SlotRates const& rates)
+    // ready and the repair or the bags press (SickStoneWord; a home's town is safe, NQ.6); its errand then runs at the
+    // inn, planned there from the new place, and carries the level that sent it. Else no option, the bot rests at a
+    // clear point. Never a walk to the nearest safe area
+    void AddSickHearthErrand(NeedLevel level, WorldTravel::SlotRates const& rates)
     {
         if (SickStoneWord(_bot, W()) != SICK_STONE_OFFERED)
             return;
@@ -1681,8 +1693,8 @@ private:
         option.kind = GoalKind::Errand;
         option.place = _bot.hearth;
         option.minutes = HEARTH_CAST_MINUTES + VISIT_MINUTES;
-        option.expected =
-            repairWanted ? DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate : BagsSaved(rates) * _model.need.exchange;
+        option.expected = BagsSaved(rates) * _model.need.exchange;
+        option.level = level;
         option.reason = SICK_HEARTH_REASON;
         option.peaceful = true;
         option.safeStops = true;
@@ -1855,9 +1867,10 @@ private:
     // map thread lists the inns of the town the bot stands in once it did something there (an errand's stop, a
     // hand-in, a take); the bot binds at the best rated (then nearest) when its home is far (BindIsFar, from the bot
     // and from the inn: Inn::usual), the inn is rated HOME_RATING_MIN at least and higher than the home. No price and
-    // no stay: a due stop with a nominal value (Add drops a value of 0), so it breaks into any goal but a due errand
-    // (none is made beside one) and waits for a running interlude (DecideReplan). Its zone's level is not asked: a
-    // capital has no level bracket. Reason `capital` where only the capital's floor makes it qualify, else `home`
+    // no stay: a forced stop with a nominal value (Add drops a value of 0; NQ29: no need, so no level), so it breaks
+    // into any goal but a pressing errand (none is made beside one) and waits for a running interlude and for an
+    // order with little work left (ReplanDecision). Its zone's level is not asked: a capital has no level bracket.
+    // Reason `capital` where only the capital's floor makes it qualify, else `home`
     void AddHearth()
     {
         if (!_bot.hasHearthstone || _situation.inns.empty())
@@ -1867,7 +1880,8 @@ private:
         float const bindYards = std::hypot(_bot.hearth.x - _bot.position.x, _bot.hearth.y - _bot.position.y);
         if (!std::isfinite(bindYards) || !WorldTravel::BindIsFar(sameMap, bindYards))
             return;
-        if (std::any_of(_options.begin(), _options.end(), [](Option const& option) { return option.due; }))
+        if (std::any_of(_options.begin(), _options.end(),
+                        [](Option const& option) { return option.level >= NeedLevel::Pressing; }))
             return;
 
         Inn const* best = nullptr;
@@ -1889,7 +1903,7 @@ private:
         option.place = inn.place;
         option.minutes = WorldTravel::WalkMinutes(inn.yards, _model.runSpeed);
         option.expected = static_cast<float>(inn.rating);
-        option.due = true;
+        option.forced = true;
         option.reason = inn.capital && inn.quests < HOME_RATING_MIN ? "capital" : "home";
         option.innRating = static_cast<std::uint16_t>(std::min<std::uint32_t>(inn.rating, RATING_ROW_MAX));
         option.homeRating = static_cast<std::uint16_t>(std::min<std::uint32_t>(_situation.homeRating, RATING_ROW_MAX));
@@ -2338,8 +2352,8 @@ inline Replan ReplanDecision(ReplanInput const& in)
             now = options[i];
             continue;
         }
-        // NQ1: a due bind waits for a running interlude (the errand goes first); the plan after it asks again
-        if (options[i].due && options[i].kind == GoalKind::Hearth && IsInterlude(current.kind))
+        // NQ1: a bind waits for a running interlude (the errand goes first); the plan after it asks again
+        if (options[i].kind == GoalKind::Hearth && IsInterlude(current.kind))
             continue;
         if (best == none)
             best = i;
@@ -2347,24 +2361,32 @@ inline Replan ReplanDecision(ReplanInput const& in)
             rest = i;
     }
 
-    // A forced goal (a sick bot's rest) replaces any other
+    // Questing-4 QU34: an order under way ends by itself; only a forced option or a pressing or blocking need breaks
+    // it, and a pressing one waits for the end of an order whose quests have little work left (NQ29). Its end is a
+    // moment of its own (order_end), and so are a checkpoint and the stall net (QU35): the order that ran has ended
+    bool const orderRuns = in.orderRuns && !in.delta.orderEnd && !in.delta.checkpoint && !in.delta.stall;
+
+    // A forced goal (a sick bot's rest, a join) replaces any other. A bind is neither a need nor a danger: it waits for
+    // the end of an order with little work left, as a pressing need does
     if (best != none && options[best].forced)
     {
+        if (options[best].kind == GoalKind::Hearth && orderRuns && in.finishFirst)
+        {
+            replan.reason = "finish_first";
+            replan.deferred = true;
+            return replan;
+        }
         replan.verdict = ReplanVerdict::Switch;
         replan.reason = options[best].reason;
         replan.chosen = options[best];
         return replan;
     }
 
-    // Questing-4 QU34: an order under way ends by itself; only a forced option or a due one breaks it, and a due one
-    // waits for the end of an order whose quests have little work left. Its end is a moment of its own (order_end), and
-    // so are a checkpoint and the stall net (QU35): the order that ran has ended
-    bool const orderRuns = in.orderRuns && !in.delta.orderEnd && !in.delta.checkpoint && !in.delta.stall;
-
-    // A due errand replaces any goal but itself (it is the only due option, so a due current is it)
-    if (best != none && options[best].due)
+    // A pressing or blocking need replaces any goal but itself (it is the only such option, so such a current is it);
+    // blocking ends the order now, the bot returns to it after (GoalApply::BreakOrder, ResumeRoute)
+    if (best != none && options[best].level >= NeedLevel::Pressing)
     {
-        if (orderRuns && in.finishFirst)
+        if (options[best].level == NeedLevel::Pressing && orderRuns && in.finishFirst)
         {
             replan.reason = "finish_first";
             replan.deferred = true;
@@ -2387,9 +2409,9 @@ inline Replan ReplanDecision(ReplanInput const& in)
         return replan;
     };
 
-    // Questing-4 QU37: a forced goal, or a due one running, stays until it ends; every other option ranks below it,
-    // and only a rest at its situation moment breaks in (a blocking need, 3.6 rule 1), an offer ranked above it or not
-    if (now.forced || now.due)
+    // Questing-4 QU37: a forced goal, or a pressing or blocking one running, stays until it ends; every other option
+    // ranks below it, and only a rest at its situation moment breaks in (3.6 rule 1), an offer ranked above it or not
+    if (now.forced || now.level >= NeedLevel::Pressing)
     {
         if (rest != none)
             return pickUp(options[rest]);

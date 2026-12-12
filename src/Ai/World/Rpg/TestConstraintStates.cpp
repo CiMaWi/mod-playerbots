@@ -122,7 +122,7 @@ void TravelOrders::ApplyConstraints(PlayerbotAI* botAI, Player* bot, TravelOrder
     ++botAI->planner.stateVersion;
     botAI->planner.AskPlan(Planner::ASK_OTHER);
     if (TestConstraints::FreesErrands(before, after))
-        WorldTravel::ForgetErrandChecks(
+        WorldTravel::ForgetSpokenLevels(
             botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet());
     // A release ends the planner goals the bot holds (GoalApply::Release); the snapshot due above gives its first goal.
     // A status that runs on (a route order on a held bot) is not the goal's: the hold ended the goal's own

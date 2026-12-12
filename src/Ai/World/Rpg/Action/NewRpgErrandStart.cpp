@@ -350,9 +350,8 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         return false;
 
     WorldTravel::SlotMeasure& measure = context->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet();
-    // The repair need the trigger saw (its wear test first)
-    bool const repairWanted = WorldTravel::RepairErrandWanted(bot);
-    WorldTravel::StampErrandCheck(measure, getMSTime());
+    // The repair need's level (its wear test first): pressing makes a stop of its own, wanted joins the trip (NQ29)
+    WorldTravel::NeedLevel const repairLevel = WorldTravel::RepairLevelOf(bot);
     measure.HasVendor = false;
     // The errand stops come from the planner's index; while it is built (a worker) the check finds no vendor
     std::shared_ptr<Planner::PlannerIndexes const> const indexes =
@@ -419,22 +418,26 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     // The needs the trip planner cannot answer, once per errand check: the repair with no repairer on the map or none
     // within the walk limit; each due stock no vendor in reach sells, too far or on no vendor of this map
     float constexpr ANY_WALK = std::numeric_limits<float>::max();
-    bool repairing = repairWanted;
-    if (repairing)
+    WorldTravel::NeedLevel repair = repairLevel;
+    if (repair != WorldTravel::NeedLevel::None)
     {
+        bool const pressing = repair >= WorldTravel::NeedLevel::Pressing;
         std::size_t const nearestRepairer = UpkeepNeeds::PickVendor(candidates, true, 0, 0, ANY_WALK);
         if (nearestRepairer == UpkeepNeeds::NO_VENDOR)
         {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "no_repairer", 0.0f);
-            repairing = false;
+            if (pressing)
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "no_repairer", 0.0f);
+            repair = WorldTravel::NeedLevel::None;
         }
         else if (candidates[nearestRepairer].walkMinutes > WorldTravel::ERRAND_MAX_WALK_MINUTES)
         {
-            WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "too_far",
-                               static_cast<float>(Planner::PriceRepair(bot).total));
-            repairing = false;
+            if (pressing)
+                WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "skip", "too_far",
+                                   static_cast<float>(Planner::PriceRepair(bot).total));
+            repair = WorldTravel::NeedLevel::None;
         }
     }
+    bool const repairing = repair >= WorldTravel::NeedLevel::Pressing;
 
     Planner::StockMask dueInReach = 0;
     for (UpkeepNeeds::VendorCandidate const& candidate : candidates)
@@ -533,7 +536,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
     snapshot.SellableSlots = sellableSlots;
     snapshot.MinutesToNextStop = static_cast<float>(config.ErrandNextStopMinutes);
     // The needs (one list, WU.4), each an errand provider's input; the stops that answer them carry its service
-    snapshot.RepairDue = repairing;
+    snapshot.Repair = repair;
     snapshot.DueStock = dueKinds;
     snapshot.OtherStock = unmetKinds;
     if (training)
@@ -580,7 +583,7 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
         bool const repairs = creature && (creature->npcflag & UNIT_NPC_FLAG_REPAIR);
         bool const repairStop = repairing && repairs;
         bool const mountStop = snapshot.Riding.MountVendor && entry == snapshot.Riding.MountVendor;
-        // A stop answers a need only when it covers a due kind, repairs while a repair is due, or sells the mount
+        // A stop answers a need only when it covers a due kind, repairs while a repair presses, or sells the mount
         bool const answers = (covers & dueKinds) || repairStop || mountStop;
         bool const answersNew =
             (covers & dueKinds & ~dueTaken) || (repairStop && !repairTaken) || (mountStop && !mountTaken);

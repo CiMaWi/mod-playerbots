@@ -225,12 +225,15 @@ struct SlotMeasure
     float LostCopperPerHour = 0.0f;  // d: destroyed or left behind for lack of space
     bool HasTrip = false;
     float TripMinutes = 0.0f;  // t: from the start of an errand to the end of its vendor visit
-    // The last errand check (a start, an end or a refusal) and the vendor it found, for TripWorthIt while looting
-    bool ErrandChecked = false;
-    uint32_t ErrandCheckMs = 0;
-    // The last needs check that found nothing due (the trigger's own stamp, not the errand check's)
-    bool NeedsChecked = false;
-    uint32_t NeedsCheckMs = 0;
+    // The needs' levels the trigger last spoke (NeedLevel, LevelRose) and its last look at the gear and the needs
+    uint8_t BagsSpoken = 0;
+    uint8_t RepairSpoken = 0;
+    uint8_t NeedsSpoken = 0;
+    uint8_t BankMailSpoken = 0;
+    bool Looked = false;
+    uint32_t LookMs = 0;
+    uint8_t BagsWantedPercent = 0;  // the bot's own pressure share, set at each look (Goals::ErrandPressurePercent)
+    // The vendor of the last errand check, for TripWorthIt while looting
     bool HasVendor = false;
     uint32_t VendorMapId = 0;
     float VendorX = 0.0f;
@@ -438,62 +441,70 @@ inline bool ShouldBuyBag(BagBuyInput const& in)
 }
 
 // Inventory errands: a trip to a vendor to sell, repair and maybe buy a bag. A bot whose general bags are this full
-// checks whether a trip is worth it
+// wants a sale (BagsLevel; a bot's orderliness shifts it, Goals::ErrandPressurePercent)
 constexpr uint32_t ERRAND_PRESSURE_PERCENT = 80;
-// After an errand check (a start, an end or a refusal) the next waits this long, so that bags full of things no vendor
-// takes do not send the bot on trip after trip
-constexpr uint32_t ERRAND_RETRY_MS = 5 * 60 * 1000;
 // A vendor farther than this walk is never chosen; the deadline leaves room for the walk, fights and the visit
 constexpr float ERRAND_MAX_WALK_MINUTES = 10.0f;
 constexpr uint32_t ERRAND_DEADLINE_MS = 20 * 60 * 1000;
 constexpr float SECONDS_PER_MINUTE = 60.0f;
 
-inline void StampErrandCheck(SlotMeasure& measure, uint32_t nowMs)
+// Needs-and-errands-4 NQ29 (NQ.17, plan 3.7 rule 1): how much a need asks for. Wanted rides on a stop the bot makes
+// anyway; pressing is taken at the next checkpoint and ends an order under way unless little of its quest is left;
+// blocking ends the order now. One function per need gives it (BagsLevel, UpkeepNeeds::RepairLevel, StockLevel ...)
+enum class NeedLevel : uint8_t
 {
-    measure.ErrandChecked = true;
-    measure.ErrandCheckMs = nowMs;
+    None,
+    Wanted,
+    Pressing,
+    Blocking
+};
+
+inline char const* NeedLevelWord(NeedLevel level)
+{
+    constexpr char const* WORDS[] = {"none", "wanted", "pressing", "blocking"};
+    return WORDS[static_cast<uint8_t>(level) <= static_cast<uint8_t>(NeedLevel::Blocking) ? static_cast<uint8_t>(level)
+                                                                                          : 0];
 }
 
-// No errand check (a start, an end or a refusal) within the retry time; the repair errand shares it
-inline bool ErrandRetryOver(SlotMeasure const& measure, uint32_t nowMs)
+// The bags: wanted from `wantedPercent` used, pressing when full; never blocking, since a full bag makes room by the
+// items' worth (MakeRoomForLoot)
+constexpr NeedLevel BagsLevel(uint32_t usedPercent, uint32_t wantedPercent)
 {
-    return !measure.ErrandChecked || nowMs - measure.ErrandCheckMs >= ERRAND_RETRY_MS;
+    if (usedPercent >= PERCENT)
+        return NeedLevel::Pressing;
+    return usedPercent >= wantedPercent ? NeedLevel::Wanted : NeedLevel::None;
 }
 
-// The trigger's needs check (repair, stock, training, riding) found nothing due within the retry time
-inline bool NeedsCheckOver(SlotMeasure const& measure, uint32_t nowMs)
+// NQ29 (plan 3.7 rule 2): a need speaks when its level rises, once. `spoken` is the level it last spoke; a level that
+// falls is taken silently, so the next rise speaks again. No clock: a level that did not rise never asks
+inline bool LevelRose(uint8_t& spoken, NeedLevel now)
 {
-    return !measure.NeedsChecked || nowMs - measure.NeedsCheckMs >= ERRAND_RETRY_MS;
+    uint8_t const level = static_cast<uint8_t>(now);
+    bool const rose = level > spoken;
+    spoken = level;
+    return rose;
 }
 
-// The trigger's needs check after the errand check's retry time: due() computes the needs only when no check found
-// nothing due within the retry time, and a "nothing due" answer is stamped; a due one is not (the start stamps)
-template <class Due>
-bool NeedsCheckDue(SlotMeasure& measure, uint32_t nowMs, Due&& due)
+// The trigger's look at the gear and the needs that cost more than a cached value (the repair's price pass, a needs
+// list): every LOOK_MS (wear comes in fights; a death is the planner's state-key edge)
+constexpr uint32_t LOOK_MS = 30 * 1000;
+inline bool LookDue(SlotMeasure& measure, uint32_t nowMs)
 {
-    if (!NeedsCheckOver(measure, nowMs))
+    if (measure.Looked && nowMs - measure.LookMs < LOOK_MS)
         return false;
-    if (due())
-        return true;
-    measure.NeedsChecked = true;
-    measure.NeedsCheckMs = nowMs;
-    return false;
+    measure.Looked = true;
+    measure.LookMs = nowMs;
+    return true;
 }
 
-// A released hold forgets both stamps: the bot's next check decides at once (352e6467)
-inline void ForgetErrandChecks(SlotMeasure& measure)
+// A released hold forgets the spoken levels and the last look: the bot's next look speaks at once (352e6467)
+inline void ForgetSpokenLevels(SlotMeasure& measure)
 {
-    measure.ErrandChecked = false;
-    measure.NeedsChecked = false;
-}
-
-// The cheap part of the errand rule, for the trigger: bags this full and no errand check within the retry time
-inline bool ErrandDue(SlotMeasure const& measure, uint32_t usedPercent, uint32_t nowMs)
-{
-    if (usedPercent < ERRAND_PRESSURE_PERCENT)
-        return false;
-
-    return ErrandRetryOver(measure, nowMs);
+    measure.BagsSpoken = 0;
+    measure.RepairSpoken = 0;
+    measure.NeedsSpoken = 0;
+    measure.BankMailSpoken = 0;
+    measure.Looked = false;
 }
 
 // Straight-line minutes at the bot's run speed
@@ -622,12 +633,11 @@ inline bool TripWorthIt(TripInput const& in)
 }
 
 // While looting, a full bot leaves loot for a trip only when the errand can start now: it may leave its RPG status (a
-// questing or travelling bot may not) and is due for an errand check. Otherwise the destroy rule without a trip holds,
-// so a questing bot still makes room for a quest drop.
-inline bool LootWaitsForTrip(bool mayLeaveStatus, SlotMeasure const& measure, uint32_t usedPercent, uint32_t nowMs,
-                             TripInput const& in)
+// questing or travelling bot may not) and its bags want a sale (BagsLevel). Otherwise the destroy rule without a trip
+// holds, so a questing bot still makes room for a quest drop.
+inline bool LootWaitsForTrip(bool mayLeaveStatus, uint32_t usedPercent, TripInput const& in)
 {
-    return mayLeaveStatus && ErrandDue(measure, usedPercent, nowMs) && TripWorthIt(in);
+    return mayLeaveStatus && BagsLevel(usedPercent, ERRAND_PRESSURE_PERCENT) >= NeedLevel::Wanted && TripWorthIt(in);
 }
 }  // namespace WorldTravel
 
