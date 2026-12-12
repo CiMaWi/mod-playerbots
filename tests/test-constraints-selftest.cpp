@@ -551,6 +551,9 @@ void TestTable()
               GiverSought(true, true, NOQUEST) && !GiverSought(false, true, NOQUEST) && !GiverSought(false, false, 0) &&
               GiverSought(false, true, HOLD & ~NOQUEST),
           "noquest: the giver search seeks a giver for a turn-in, never for an accept the bot may not make");
+    Check(StartItemQuestTaken(true, 0) && !StartItemQuestTaken(false, 0) && !StartItemQuestTaken(true, NOQUEST) &&
+              !StartItemQuestTaken(true, HOLD) && StartItemQuestTaken(true, HOLD & ~NOQUEST),
+          "noquest: a quest a bag item starts (the accept's source other) is not taken while the bot may accept none");
 }
 
 void TestHeldIdle()

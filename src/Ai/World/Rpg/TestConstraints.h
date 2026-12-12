@@ -165,7 +165,8 @@ constexpr Row ROWS[] = {
     {"errand", Kind::Hold, ERRAND, "errand and inn triggers (an order passes)"},
     {"hearth", Kind::Hold, HEARTH, "trip and planner hearth, class teleport, off-mesh hearth"},
     {"noquest", Kind::Hold, NOQUEST,
-     "rpg quest pick: no quest accepted, none dropped by the log upkeep; planner: no quest goal offered or kept"},
+     "rpg quest pick and a bag item's quest: no quest accepted, none dropped by the log upkeep; planner: no quest "
+     "goal offered or kept"},
     {"nofight", Kind::Other, NOFIGHT, "immune to NPCs (bot and its pets), no grind or enemy player pick"},
     {"nodamage", Kind::Other, NODAMAGE, "god mode (CHEAT_GOD)"},
     {"flyfail", Kind::Other, FLYFAIL, "fly follower: the fly leg fails in the air past its middle, the trip replans"},
@@ -352,6 +353,9 @@ inline bool GiverSought(bool canReward, bool canAccept, Set set)
 {
     return canReward || (canAccept && QuestChoicesAllowed(set));
 }
+// the quest a bag item starts (UseStartQuestItem, the accept's row source `other`) is taken on the bot's own only while
+// it may accept one (questing-4 QU54: a looted item's quest came in under noquest)
+inline bool StartItemQuestTaken(bool accepts, Set set) { return accepts && QuestChoicesAllowed(set); }
 // "attack anything" picks no mob the bot could not hit anyway (the engine refuses both directions), and the enemy
 // player scan picks no player on sight (one already fighting the bot is still answered)
 inline bool StartsFights(Set set) { return !(set & NOFIGHT); }
