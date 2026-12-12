@@ -10143,6 +10143,7 @@ struct FightReference
     double stayEnd = 0.0;
     double leaveEnd = 0.0;
     bool leave = false;
+    bool fixedLeave = false;  // by the fixed flight price per class AS.27 replaced (C = rate x T x the strengths)
 };
 
 FightReference ReferenceFight(FightInput const& fight)
@@ -10192,13 +10193,24 @@ FightReference ReferenceFight(FightInput const& fight)
             break;
     }
     double const stay = (ref.theirs / 1000.0 / worth) * (ref.theirs / 1000.0 / worth);
-    double const cost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
+    // AS.27: each unit costs its rate until its own reset, its timer from now (the bot struck it); within 30 yd of its
+    // home at the run pace the lead (at most 30 / 7 s) is shorter than every timer
+    double cost = 0.0;
+    for (std::uint8_t i = 0; i < fight.count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        int const level = std::max(1, fight.level + unit.levelDiff);
+        std::uint32_t const timer = static_cast<std::uint32_t>(11 + std::max(0, level / 10 - 2));
+        cost += rate / 1000.0 * (CreatureStrength(unit.rank, unit.levelDiff) / 1000.0) * timer;
+    }
+    double const fixedCost = rate / 1000.0 * ref.timer * (static_cast<double>(full) / 1000.0);
     ref.stayEnd = h - stay;
     ref.leaveEnd = h - cost;
     ref.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
     bool const scoped = fight.player || fight.helped || fight.instanced || fight.fled;
-    ref.leave =
-        !scoped && fight.count > 0 && ref.ours < ref.theirs && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
+    bool const lost = !scoped && fight.count > 0 && ref.ours < ref.theirs;
+    ref.leave = lost && ref.leaveEnd > 0.0 && std::max(0.0, ref.leaveEnd) > std::max(0.0, ref.stayEnd);
+    ref.fixedLeave = lost && std::max(0.0, h - fixedCost) > std::max(0.0, ref.stayEnd);
     return ref;
 }
 
@@ -10364,11 +10376,13 @@ void TestAw56Fight()
         INVARIANT_CASES, bad, seed);
 
     bad = 0;
+    int fixedChanged = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         FightInput const fight = RandomFightInput(generator, guid);
         FightAnswer const answer = JudgeFight(fight);
         FightReference const ref = ReferenceFight(fight);
+        fixedChanged += ref.leave != ref.fixedLeave;
         bool const leave = answer.verdict == FightVerdict::Leave;
         bad += leave && !(std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd));
         bad += leave != ref.leave || std::fabs(answer.stayEnd - ref.stayEnd) > 1e-9 ||
@@ -10376,6 +10390,8 @@ void TestAw56Fight()
                answer.ours != ref.ours || answer.timerSeconds != ref.timer || answer.why != fight.why;
         bad += fight.count == 0 && leave;
     }
+    std::printf("AS11b reading: %d of %d fights judged otherwise than by the fixed flight price\n", fixedChanged,
+                INVARIANT_CASES);
     ReportAw56(
         "fight-better: leave exactly when `target` would not take it and max(0, h - C) > max(0, h - S); no "
         "unit, stay",

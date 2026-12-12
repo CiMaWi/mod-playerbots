@@ -206,8 +206,19 @@ struct Store
     // until the caller hears (LeftFight), `leftCare` while it is the careful stretch's newest start (a rise ends that)
     float takeX = 0.0f;
     float takeY = 0.0f;
-    // LT1b: the way the bot came (KeepTrail), a flight's fallback point
+    // LT1b: the way the bot came (KeepTrail); AS11b: the flight's direction
     AwarenessRules::Trail trail;
+    // AS11b (INTERFACE.md §19.2): the flight on the steering layer: its chasers (read again at each step), the trail as
+    // kept at the take and the step on it, the target to give back at `caught`, the last renewal of the entries, and
+    // the watch of AS.26 (steps the layer was pressed; of them, steps the bot still gained on the nearest home)
+    AwarenessRules::FlightChasers flightChasers;
+    AwarenessRules::Trail flightTrail;
+    std::uint8_t flightTrailStep = 0;
+    std::uint64_t flightTarget = 0;
+    std::uint32_t flightSetMs = 0;
+    float flightHomeYards = 0.0f;
+    std::uint32_t flightPressed = 0;
+    std::uint32_t flightPressedAway = 0;
     bool leftFight = false;
     bool leftCare = false;
     std::uint32_t leftMs = 0;
@@ -483,12 +494,12 @@ bool Fleeing(PlayerbotAI const* botAI);
 // AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
 // once no flight is under way it is heard and false from then on. After Cornered, Bound or Died it is false. O(1)
 bool LeftFight(PlayerbotAI* botAI);
-// AW17, the take (the action `retreat`, once per fight): the point from a picture at most FRESH_IN_FIGHT_MS old, the
-// bot walks to it (MoveTo); with the walk under way it stops its attack, its casts and its target and its pets and
-// guardians with pet controls are held passive (else it fights on, AW.56). The fight is marked fled and judged again
-// (`stay`, scope Fled); a `Retreat take` row, and the take's own step (Cornered: no usable point, or the walk
-// refused). False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e: attackers the bot
-// cannot fight) is not held back by a flight this fight had
+// AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
+// flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
+// stops its attack, its casts and its target, its pets and guardians with pet controls are held passive, the flight's
+// entries go onto the steering layer (Source::Flight) and the fight is marked fled and judged again (`stay`, scope
+// Fled); a `Retreat take` row. False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e:
+// attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast
 enum class FlightCause : std::uint8_t
 {
     Lost,        // the fight judgement's leave
@@ -498,10 +509,10 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause = FlightCause::Lost);
 // LT1b: the bot's place onto its trail (AwarenessRules::KeepOnTrail) at each AI update of a living bot that does not
 // flee, fly or ride a transport and has a store. O(1)
 void KeepTrail(PlayerbotAI* botAI);
-// AW17, the flight's step (§3.10 part 4), at each AI update of a fleeing bot before its engine, a dead one too:
-// Died, Reset, Bound, else the walk ordered again when it stopped short of the point, and the three moments from the
-// bot's auras by type and its chasers' reach. An end writes its `Retreat` row and gives the held stances back.
-// O(the bot's combat references)
+// AW17, AS11b, the flight's step, at each AI update of a fleeing bot before its engine, a dead one too: the chasers
+// read again and the forecast asked (AwarenessRules::FlightNext: died, reset, caught, bound), else the entries renewed
+// on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
+// `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
 // The flight's walk (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's memory
 // cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned). The test

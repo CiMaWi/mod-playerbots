@@ -54,7 +54,9 @@
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathBridge.h"
+#include "SpellAuraEffects.h"
 #include "StartingHistoryRules.h"
+#include "Steering.h"
 #include "StringConvert.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -2181,6 +2183,34 @@ std::uint32_t CombatRefs(Player* bot)
 // The fight judgement's input (§3.10 part 1): the units on the bot's combat references now, alive and not evading
 // (never the stored guids: those may be dead), at most FIGHT_UNITS_MAX; helped is the worth's `fightBeside` from the
 // open or a unit other than the bot and what it owns striking one of them
+// AS11b: the bot as the forecast reads it (AS.27): its health, its pace on foot without a slow, and the slow on it now
+// for its remaining length (a root or stun takes all of it; an aura without an end lasts FLIGHT_NEVER_MS)
+AwarenessRules::FlightSelf BotFlightSelf(Player* bot)
+{
+    AwarenessRules::FlightSelf self;
+    self.x = bot->GetPositionX();
+    self.y = bot->GetPositionY();
+    self.health = bot->GetMaxHealth() ? static_cast<double>(bot->GetHealth()) / bot->GetMaxHealth() : 0.0;
+    auto lasting = [bot](AuraType type)
+    {
+        std::uint32_t ms = 0;
+        for (AuraEffect const* effect : bot->GetAuraEffectsByType(type))
+        {
+            int32 const left = effect->GetBase()->GetDuration();
+            ms = std::max(ms, left < 0 ? AwarenessRules::FLIGHT_NEVER_MS : static_cast<std::uint32_t>(left));
+        }
+        return ms;
+    };
+    float const pace = bot->GetSpeed(MOVE_RUN);
+    std::uint32_t const held = std::max(lasting(SPELL_AURA_MOD_ROOT), lasting(SPELL_AURA_MOD_STUN));
+    float const share = std::clamp(
+        -static_cast<float>(bot->GetMaxNegativeAuraModifier(SPELL_AURA_MOD_DECREASE_SPEED)) / 100.0f, 0.0f, 1.0f);
+    self.speed = held || share >= 1.0f ? (held ? pace : AwarenessRules::FLIGHT_RUN_YARDS) : pace / (1.0f - share);
+    self.slowShare = held ? 1.0f : share;
+    self.slowMs = held ? held : (share > 0.0f ? lasting(SPELL_AURA_MOD_DECREASE_SPEED) : 0);
+    return self;
+}
+
 AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRules::FightWhy why)
 {
     AwarenessRules::FightInput fight;
@@ -2192,6 +2222,10 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
     fight.instanced = bot->GetMap() && bot->GetMap()->Instanceable();
     fight.helped = store.fightBeside;
     fight.fled = store.fled;
+    AwarenessRules::FlightSelf const self = BotFlightSelf(bot);
+    fight.speed = self.speed;
+    fight.slowShare = self.slowShare;
+    fight.slowMs = self.slowMs;
     ObjectGuid const own = bot->GetGUID();
     auto add = [&](auto const& refs)
     {
@@ -2205,8 +2239,8 @@ AwarenessRules::FightInput FightInputOf(Player* bot, Store& store, AwarenessRule
                 continue;
             Seen const seen = DescribeOne(bot, store, unit);
             fight.player = fight.player || seen.type != UnitType::Creature;
-            fight.units[fight.count++] =
-                AwarenessRules::FightUnit{seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY};
+            fight.units[fight.count++] = AwarenessRules::FightUnit{
+                seen.guid, seen.levelDiff, seen.rank, seen.healthPct, seen.homeX, seen.homeY, seen.x, seen.y};
             if (!fight.helped)
                 for (Unit const* striker : unit->getAttackers())
                     if (striker != bot && striker->GetCharmerOrOwnerGUID() != own)
@@ -2484,20 +2518,138 @@ AwarenessRules::FlightFacts FlightFactsOf(Player* bot, Store const& store, bool&
     return facts;
 }
 
-// The end (§3.10 part 4): the `Retreat` row (the end with Cornered's cause; id the yards walked | seconds << 16, amount
-// the health lost in % of the maximum, all of it at a death), the held stances back, the moments cleared. The fight's
-// answer stays `stay` (scope Fled) until it closes; no engine changes
-void EndFlight(Player* bot, Store& store, AwarenessRules::FlightEnd end)
+// AS11b: the flight's entries live FLIGHT_LAPSE_MS and are renewed every FLIGHT_RENEW_MS, or at once on a change of
+// the chasers or the trail's step; a bot whose updates stop is handed back by the lapse
+constexpr std::uint32_t FLIGHT_LAPSE_MS = 2000;
+constexpr std::uint32_t FLIGHT_RENEW_MS = 1000;
+
+// AS11b: the chasers now (AS.27), read again at each step: the creatures on the bot's PvE combat references, alive and
+// not evading, each at its place with its home, its strike reach (its melee reach, or the distance it keeps to attack
+// from range), the core's leash timer and the bot's last strike on it (kept from the take, which stands for the last
+// strike; a joiner's is its first sight). One striking someone else than the bot or its minions gets no entry and no
+// cost. `inReach`: one that fights the bot stands within its melee reach (AW58's moment). True on a change of the set
+bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach)
 {
-    std::uint32_t const lowest = end == AwarenessRules::FlightEnd::Died ? 0 : store.fleeLowestHealth;
-    EventLog::Emit(bot, EventLog::EventType::Retreat, AwarenessRules::RetreatEndWord(end, store.flight.found),
+    AwarenessRules::FlightChasers const before = store.flightChasers;
+    AwarenessRules::FlightChasers& now = store.flightChasers;
+    now.count = 0;
+    inReach = false;
+    bool changed = false;
+    ObjectGuid const own = bot->GetGUID();
+    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
+    {
+        Unit* other = ref->GetOther(bot);
+        Creature* creature = other ? other->ToCreature() : nullptr;
+        if (!creature || !creature->IsAlive() || creature->IsInEvadeMode() || now.count >= now.units.size())
+            continue;
+        std::uint64_t const raw = creature->GetGUID().GetRawValue();
+        AwarenessRules::FlightChaser& chaser = now.units[now.count];
+        auto const keptEnd = before.units.begin() + before.count;
+        auto const kept = std::find_if(before.units.begin(), keptEnd,
+                                       [raw](AwarenessRules::FlightChaser const& one) { return one.guid == raw; });
+        if (kept != keptEnd)
+            chaser = *kept;
+        else
+        {
+            Seen const seen = DescribeOne(bot, store, creature);
+            chaser = AwarenessRules::FlightChaser{};
+            chaser.guid = raw;
+            chaser.homeX = seen.homeX;
+            chaser.homeY = seen.homeY;
+            chaser.lastStrikeMs = nowMs;
+            chaser.costPerSecond = AwarenessRules::FlightCostEstimate(bot->getClass(), seen.rank, seen.levelDiff);
+            changed = true;
+        }
+        bool const fought = chaser.fightsBot;
+        Unit const* victim = creature->GetVictim();
+        chaser.fightsBot = !victim || victim == bot || victim->GetCharmerOrOwnerGUID() == own;
+        changed = changed || (kept != keptEnd && fought != chaser.fightsBot);
+        chaser.x = creature->GetPositionX();
+        chaser.y = creature->GetPositionY();
+        chaser.reachYards = std::max(creature->GetMeleeRange(bot), creature->m_CombatDistance);
+        chaser.timerSeconds = creature->GetLeashTimer();
+        inReach = inReach || (chaser.fightsBot && creature->IsWithinMeleeRange(bot));
+        ++now.count;
+    }
+    return changed || now.count != before.count;
+}
+
+// The planar distance from (x, y) to the nearest home of a chaser that fights the bot; 0 with none
+float NearestHome(AwarenessRules::FlightChasers const& chasers, float x, float y)
+{
+    float nearest = 0.0f;
+    bool any = false;
+    for (std::size_t i = 0; i < chasers.count; ++i)
+        if (chasers.units[i].fightsBot)
+        {
+            float const yards = std::hypot(chasers.units[i].homeX - x, chasers.units[i].homeY - y);
+            nearest = any ? std::min(nearest, yards) : yards;
+            any = true;
+        }
+    return nearest;
+}
+
+// A flight row's place in the layer's one rank table
+constexpr Steering::Rank SteeringRankOf(AwarenessRules::FlightRank rank)
+{
+    switch (rank)
+    {
+        case AwarenessRules::FlightRank::Home:
+            return Steering::Rank::FlightHome;
+        case AwarenessRules::FlightRank::Reach:
+            return Steering::Rank::FlightReach;
+        default:
+            return Steering::Rank::FlightTrail;
+    }
+}
+
+// AS.26's entries (AwarenessRules::FlightEntriesOf) onto the layer as Source::Flight, at most the layer's list
+void SetFlightEntries(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
+{
+    AwarenessRules::FlightEntries flight;
+    AwarenessRules::FlightEntriesOf(flight, store.flightChasers, store.flightTrail, store.flightTrailStep,
+                                    bot->GetMapId(), store.flight.takeMs, 0);
+    std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> entries{};
+    std::size_t const count = std::min<std::size_t>(flight.count, entries.size());
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        AwarenessRules::FlightEntry const& from = flight.entries[i];
+        SteeringRules::Entry& to = entries[i];
+        to.anchor = from.anchor == AwarenessRules::FlightAnchor::Unit ? SteeringRules::Anchor::Unit
+                                                                      : SteeringRules::Anchor::Point;
+        to.unitId = from.unitId;
+        to.x = from.x;
+        to.y = from.y;
+        to.kind = from.kind == AwarenessRules::FlightKind::Within ? SteeringRules::Kind::Within
+                                                                  : SteeringRules::Kind::FartherThan;
+        to.range = from.range;
+        to.rank = Steering::RankValue(SteeringRankOf(from.rank));
+        to.source = Steering::SourceValue(Steering::Source::Flight);
+    }
+    Steering::Set(botAI, Steering::Source::Flight, entries.data(), count, FLIGHT_LAPSE_MS);
+    store.flightSetMs = nowMs;
+}
+
+// The end (AS11b, INTERFACE.md §19.2): the layer's source cleared, the `Retreat` row (the word of FlightNext; id the
+// yards walked | seconds << 16, amount the health lost in % of the maximum, all of it at a death), AS.26's watch row
+// `pressed` for a flight the layer was pressed in, the held stances back, the moments cleared. `caught`: the bot turns,
+// its target back (else the nearest chaser that fights it), and the fight is judged again with the chasers left (one
+// flight per fight: scope Fled, stay). The fight's answer stays `stay` until it closes; no engine changes
+void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::FlightOutcome end)
+{
+    Steering::Clear(botAI, Steering::Source::Flight);
+    std::uint32_t const lowest = end == AwarenessRules::FlightOutcome::Died ? 0 : store.fleeLowestHealth;
+    EventLog::Emit(bot, EventLog::EventType::Retreat, AwarenessRules::Word(end),
                    AwarenessRules::RetreatEndId(store.fleeWalked, getMSTimeDiff(store.flight.takeMs, getMSTime())),
                    AwarenessRules::RetreatLostPct(store.fleeStartHealth, lowest, bot->GetMaxHealth()));
+    if (store.flightPressed)
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "pressed", store.flightPressed,
+                       static_cast<int64>(store.flightPressedAway));
     EncounterHelpers::SetMinionStancesForHold(bot, false, store.stances);
     store.stances.clear();
     store.fleeing = false;
     // AW18 (AW.52): only a fight really left: the caller hears of it and the careful stretch starts at its place
-    if (end == AwarenessRules::FlightEnd::Reset)
+    if (end == AwarenessRules::FlightOutcome::Reset)
     {
         store.leftFight = true;
         store.leftCare = true;
@@ -2505,6 +2657,35 @@ void EndFlight(Player* bot, Store& store, AwarenessRules::FlightEnd end)
         store.leftMapId = store.fleeMapId;
         store.leftX = store.takeX;
         store.leftY = store.takeY;
+    }
+    if (end == AwarenessRules::FlightOutcome::Caught && bot->IsAlive())
+    {
+        Unit* target = store.flightTarget ? ObjectAccessor::GetUnit(*bot, ObjectGuid(store.flightTarget)) : nullptr;
+        if (!target || !target->IsAlive() || !bot->IsInCombatWith(target))
+        {
+            target = nullptr;
+            float nearest = 0.0f;
+            for (std::size_t i = 0; i < store.flightChasers.count; ++i)
+            {
+                AwarenessRules::FlightChaser const& chaser = store.flightChasers.units[i];
+                Creature* creature =
+                    chaser.fightsBot ? ObjectAccessor::GetCreature(*bot, ObjectGuid(chaser.guid)) : nullptr;
+                if (!creature || !creature->IsAlive())
+                    continue;
+                float const yards = bot->GetExactDist2d(creature);
+                if (!target || yards < nearest)
+                {
+                    target = creature;
+                    nearest = yards;
+                }
+            }
+        }
+        if (target)
+        {
+            botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(target);
+            bot->SetSelection(target->GetGUID());
+        }
+        JudgeOpenFight(bot, store, store.fightAnswer.why);
     }
     store.moments = AwarenessRules::FleeMoments{};
 }
@@ -2543,21 +2724,37 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
         return false;
     PerfMonitorOperation* pmo =
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;
-    // The point, from a picture at most FRESH_IN_FIGHT_MS old and the units fighting the bot now
-    Picture const& picture = Look(botAI);
-    AwarenessRules::FightInput const input = FightInputOf(bot, *store, store->fightAnswer.why);
-    Position const centre = bot->GetPosition();
-    auto walkable = [bot, &centre](std::size_t, AwarenessRules::Spot const& spot, bool mayTest)
+    std::uint32_t const nowMs = getMSTime();
+    bool inReach = false;
+    store->flightChasers = AwarenessRules::FlightChasers{};
+    ReadChasers(bot, *store, nowMs, inReach);
+    AwarenessRules::FlightForecast const forecast =
+        AwarenessRules::ForecastFlight(store->flightChasers, BotFlightSelf(bot), AwarenessRules::FlightTools{}, nowMs);
+    // AS.27: a flight the bot would not live through is not taken; it fights on, the answer stay until the next moment
+    // judges again. The engine rule's leave (Unfightable) has no fight to stay in
+    if (cause != FlightCause::Unfightable && !AwarenessRules::TakesFlight(store->fightAnswer, forecast))
     {
-        if (!mayTest)
-            return AwarenessRules::WalkAnswer{};
-        float ground = centre.GetPositionZ();
-        bool const ok = WalkableFrom(bot, centre, spot, ground);
-        return AwarenessRules::WalkAnswer{ok ? AwarenessRules::Walk::Yes : AwarenessRules::Walk::No, true, ground};
-    };
-    store->flight = AwarenessRules::RetreatGoalOf(picture, input, getMSTime(), walkable);
-    AwarenessRules::TrailFallback(store->flight, store->trail, bot->GetMapId(), input, walkable);
-    AwarenessRules::RetreatGoal const& goal = store->flight;
+        store->fightAnswer.verdict = AwarenessRules::FightVerdict::Stay;
+        EventLog::Emit(bot, EventLog::EventType::Retreat, "refused", forecast.chasing,
+                       static_cast<int64>(std::lround(forecast.healthEnd * 100.0)));
+        if (pmo)
+            pmo->finish();
+        return false;
+    }
+    Unit const* target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+    store->flightTarget = target ? target->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
+    store->flight = AwarenessRules::RetreatGoal{};
+    store->flight.found = true;
+    store->flight.takeMs = nowMs;
+    store->flight.boundMs = AwarenessRules::FlightBoundOf(store->flightChasers);
+    store->flight.chaserCount = forecast.chasing;
+    // The trail as kept at the take: the flight's own way adds no point to it (KeepTrail skips a fleeing bot)
+    store->flightTrail = store->trail;
+    store->flightTrailStep =
+        AwarenessRules::FlightTrailStep(store->flightTrail, 0, bot->GetPositionX(), bot->GetPositionY());
+    store->flightHomeYards = NearestHome(store->flightChasers, bot->GetPositionX(), bot->GetPositionY());
+    store->flightPressed = 0;
+    store->flightPressedAway = 0;
     store->fleeing = true;
     store->fled = true;
     store->fleeMapId = bot->GetMapId();
@@ -2568,38 +2765,25 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     store->fleeWalked = 0.0f;
     store->fleeStartHealth = bot->GetHealth();
     store->fleeLowestHealth = store->fleeStartHealth;
-    store->moments = AwarenessRules::FleeMoments{};
 
-    float const yards = goal.found ? bot->GetExactDist2d(goal.x, goal.y) : 0.0f;
-    bool const walked = goal.found && FleeWalk(botAI, store->fleeMapId, goal.x, goal.y, goal.z);
-    // The stop, only with a walk under way (AW.56: no point, no flight; the bot fights on): the attack, the casts (Auto
-    // Shot too), the target; the pets and guardians with pet controls called back and held passive (their stances kept)
-    if (walked)
-    {
-        bot->AttackStop();
-        bot->InterruptNonMeleeSpells(true);
-        botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
-        bot->SetSelection(ObjectGuid::Empty);
-        // A minion already passive is not held, but may strike on an order: every one is called back
-        EncounterHelpers::CallBackPets(bot);
-        EncounterHelpers::SetMinionStancesForHold(bot, true, store->stances);
-    }
+    // The stop (AW.56): the attack, the casts (Auto Shot too), the target; the pets and guardians with pet controls
+    // called back and held passive (their stances kept). The ban on every action stays (a strike restarts a timer)
+    bot->AttackStop();
+    bot->InterruptNonMeleeSpells(true);
+    botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+    bot->SetSelection(ObjectGuid::Empty);
+    // A minion already passive is not held, but may strike on an order: every one is called back
+    EncounterHelpers::CallBackPets(bot);
+    EncounterHelpers::SetMinionStancesForHold(bot, true, store->stances);
+    // The layer moves the bot from here on: the flight issues no move of its own (INTERFACE.md §19.2)
+    SetFlightEntries(botAI, bot, *store, nowMs);
 
-    EventLog::Emit(bot, EventLog::EventType::Retreat, "take", goal.chaserCount, static_cast<int64>(std::lround(yards)));
+    // The take row's amount: the forecast's seconds until the last chaser resets, the flight's expected length
+    EventLog::Emit(bot, EventLog::EventType::Retreat, "take", forecast.chasing,
+                   static_cast<int64>(std::lround(forecast.lastResetMs / 1000.0)));
     // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
     JudgeOpenFight(bot, *store, store->fightAnswer.why);
-
-    // The take's own step: Cornered without a point or a walk
-    bool inReach = false;
-    AwarenessRules::FlightFacts facts = FlightFactsOf(bot, *store, inReach);
-    facts.atTake = true;
-    facts.pointFound = goal.found;
-    facts.walkStarted = walked;
-    AwarenessRules::FlightEnd const end = AwarenessRules::FlightStep(facts);
-    if (end != AwarenessRules::FlightEnd::On)
-        EndFlight(bot, *store, end);
-    else
-        store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
     if (pmo)
         pmo->finish();
     return true;
@@ -2629,12 +2813,46 @@ void OnFlightTick(PlayerbotAI* botAI)
         store->fleeLastX = bot->GetPositionX();
         store->fleeLastY = bot->GetPositionY();
     }
+    // AS11b: the chasers read again and the forecast asked; the step of AS11a (FlightNext) ends the flight or goes on
+    std::uint32_t const nowMs = getMSTime();
+    AwarenessRules::FlightNow now;
+    now.dead = !bot->IsAlive();
+    now.takeMs = store->flight.takeMs;
+    now.boundMs = store->flight.boundMs;
+    now.nowMs = nowMs;
     bool inReach = false;
-    AwarenessRules::FlightEnd const end = AwarenessRules::FlightStep(FlightFactsOf(bot, *store, inReach));
-    if (end != AwarenessRules::FlightEnd::On)
-        EndFlight(bot, *store, end);
-    else
-        GoOn(botAI, bot, *store, inReach);
+    bool changed = false;
+    if (!now.dead)
+    {
+        changed = ReadChasers(bot, *store, nowMs, inReach);
+        AwarenessRules::FlightForecast const forecast = AwarenessRules::ForecastFlight(
+            store->flightChasers, BotFlightSelf(bot), AwarenessRules::FlightTools{}, nowMs);
+        now.fighting = forecast.chasing;
+        now.lives = forecast.lives;
+    }
+    AwarenessRules::FlightOutcome const outcome = AwarenessRules::FlightNext(now);
+    if (outcome != AwarenessRules::FlightOutcome::On)
+    {
+        EndFlight(botAI, bot, *store, outcome);
+        return;
+    }
+    // AS.26's watch: an update whose last layer step was pressed, and whether the bot still gained on the nearest home
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const home = NearestHome(store->flightChasers, x, y);
+    SteeringRules::Report const* report = Steering::Read(botAI);
+    if (report && report->state == SteeringRules::State::Pressed)
+    {
+        ++store->flightPressed;
+        store->flightPressedAway += home > store->flightHomeYards;
+    }
+    store->flightHomeYards = home;
+    std::uint8_t const step = AwarenessRules::FlightTrailStep(store->flightTrail, store->flightTrailStep, x, y);
+    changed = changed || step != store->flightTrailStep;
+    store->flightTrailStep = step;
+    if (changed || getMSTimeDiff(store->flightSetMs, nowMs) >= FLIGHT_RENEW_MS)
+        SetFlightEntries(botAI, bot, *store, nowMs);
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
 }
 
 namespace

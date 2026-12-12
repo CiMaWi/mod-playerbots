@@ -1858,6 +1858,16 @@ void Timing()
 }
 }  // namespace
 
+// AS11b: the flight's rows sit in AS.26's order directly under the default keep-out, above the test goals
+bool FlightRanksHold()
+{
+    return RankOf(Rank::DefaultKeepOut) + 1 == RankOf(Rank::FlightHome) &&
+           RankOf(Rank::FlightHome) + 1 == RankOf(Rank::FlightReach) &&
+           RankOf(Rank::FlightReach) + 1 == RankOf(Rank::FlightTrail) &&
+           RankOf(Rank::FlightTrail) < RankOf(Rank::TestBand) &&
+           RankOf(Rank::FlightHome) > Steering::RankValue(Steering::WAKE_RANK);
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
@@ -1892,6 +1902,9 @@ int main(int argc, char** argv)
         }
         return 0;
     }
+    Check(0, FlightRanksHold(),
+          "flight: the default keep-out above the home distance, above the strike reach, above the trail, above the "
+          "test goals; none of the flight's rows wakes the AI (AS.26, INTERFACE.md §19.1)");
     HandMade();
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);
     Search(SEARCH_WORLDS, true);

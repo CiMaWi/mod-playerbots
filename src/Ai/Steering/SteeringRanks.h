@@ -19,7 +19,8 @@ namespace Steering
 // The parts of the AI that add entries; each owns its entries and sees its own part of the report
 enum class Source : std::uint8_t
 {
-    Test,  // the as-steer scenario's source (AS5d)
+    Test,    // the as-steer scenario's source (AS5d)
+    Flight,  // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
     Count
 };
 
@@ -29,8 +30,12 @@ enum class Rank : std::uint8_t
     TestKeepOut,     // Source::Test: out of a unit's reach, above its hold-still (as-steer hold-range, hold-still)
     TestHoldStill,   // Source::Test: hold still, in the middle (as-steer hold-still)
     DefaultKeepOut,  // the layer's own: farther than a creature's aggro reach plus the margin (INTERFACE.md §4)
-    TestBand,        // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
-    TestPlace,       // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    // The flight's rows (AS.26, §19.1), below the default so a flight pulls no fresh creature, and in AS.27's order:
+    FlightHome,   // farther than 35 yd from each chaser's home: the reset is the goal, so it outranks the reach
+    FlightReach,  // farther than each chaser's strike reach: broken while a faster chaser keeps up (AS.25)
+    FlightTrail,  // near the way the bot came: the direction, lowest, so it never buys a break of the two above
+    TestBand,     // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,    // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
     Count
 };
 

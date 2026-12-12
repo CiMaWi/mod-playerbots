@@ -176,6 +176,8 @@ char const* SourceWord(std::uint8_t source)
     {
         case Source::Test:
             return "test";
+        case Source::Flight:
+            return "flight";
         default:
             return "other";
     }

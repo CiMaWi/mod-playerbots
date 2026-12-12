@@ -1688,10 +1688,7 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
 // now when running keeps it more health than staying, walks to one point beyond the chasers' leash whose way pulls
 // nothing, and the flight ends when the chasers reset. Pure: the caller (Awareness) builds the inputs.
 
-// Tuning values (§3.10 part 2). FLIGHT_RATE: thousandths of the maximum health lost per chaser-second to a normal
-// creature of the bot's level while it flees, by class id (the median over a class's bare walks); AW16 measured
-// warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id without a class takes the mage's
-constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
+// Tuning values (§3.10 part 2)
 // A fall of the bot's health by this share since the last judgement is a new moment of the fight
 constexpr double FIGHT_JUDGE_STEP = 0.05;
 // A retreat point's least planar distance from every chaser's home: the core's CreatureLeashRadius 30 yd and a margin
@@ -1706,11 +1703,8 @@ constexpr std::size_t RETREAT_CANDIDATES = 108;
 constexpr std::uint32_t LEASH_TIMER_SECONDS = 11;
 // A flight ends at the latest this many leash timers after the take
 constexpr std::uint32_t FLIGHT_BOUND_TIMERS = 2;
-
-inline double FlightRate(std::uint8_t playerClass)
-{
-    return FLIGHT_RATE[playerClass < FLIGHT_RATE.size() ? playerClass : 0];
-}
+// The bot's pace where a FightInput gives none: the core's run speed (baseMoveSpeed[MOVE_RUN]), yd/s
+constexpr float FLIGHT_RUN_YARDS = 7.0f;
 
 // A creature's leash timer in seconds at its level (at least 1)
 constexpr std::uint32_t LeashTimerSeconds(int level)
@@ -1822,6 +1816,8 @@ struct FightUnit
     float healthPct = 100.0f;
     float homeX = 0.0f;  // its home, the centre of its leash
     float homeY = 0.0f;
+    float x = 0.0f;  // its place (AS11b: the forecast's lead from its home)
+    float y = 0.0f;
 };
 
 constexpr std::size_t FIGHT_UNITS_MAX = PICTURE_SIZE;
@@ -1839,6 +1835,10 @@ struct FightInput
     bool helped = false;     // anyone fights beside the bot (its own pet is the bot's side)
     bool instanced = false;  // dungeon, raid, battleground or arena
     bool fled = false;       // this fight had a flight
+    // AS11b: the bot's pace for the forecast (FlightSelf): its speed on foot without a slow, and a slow on it now
+    float speed = FLIGHT_RUN_YARDS;
+    float slowShare = 0.0f;
+    std::uint32_t slowMs = 0;
 };
 
 struct FightAnswer
@@ -1850,7 +1850,7 @@ struct FightAnswer
     double leaveEnd = 0.0;           // and at the end of a flight, h - C
     std::uint32_t theirs = 0;        // the units' strength by the table, thousandths
     std::uint32_t ours = 0;          // the bot's worth at its health less RESERVE, thousandths
-    double cost = 0.0;               // C, the flight's expected cost as a share of health
+    double cost = 0.0;               // C, the forecast's loss until the chasers' resets as a share of health
     std::uint32_t timerSeconds = 0;  // T, the highest leash timer among the chasers
     std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // the units' guids, ascending
     std::uint8_t chaserCount = 0;
@@ -1876,51 +1876,6 @@ inline std::uint32_t FlightTimerSeconds(FightInput const& fight)
     for (std::size_t i = 0; i < count; ++i)
         timer = std::max(timer, LeashTimerSeconds(static_cast<int>(fight.level) + fight.units[i].levelDiff));
     return timer;
-}
-
-// The fight judgement (§3.10 part 1, AW.48 as AW.54 reads it): stay costs S = (theirs / W)^2, a flight
-// C = FLIGHT_RATE / 1000 x T x the units' strengths at full health; leave exactly when (a) `target` would not take
-// these units at this health (Takes with RESERVE) and (b) the flight keeps more health than staying, an end at or below
-// 0 being death. The scope's cases answer stay first; so does a fight with no unit
-inline FightAnswer JudgeFight(FightInput const& fight)
-{
-    FightAnswer answer;
-    answer.why = fight.why;
-    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
-    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
-    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
-    // Whole thousandths, so no sum depends on the units' order: their strengths now, and at full health for the
-    // flight (a hurt creature strikes as hard as a whole one)
-    std::uint32_t full = 0;
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        FightUnit const& unit = fight.units[i];
-        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
-        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
-        full += StrengthByShare(base, unit.levelDiff, 1.0);
-    }
-    answer.timerSeconds = FlightTimerSeconds(fight);
-    answer.chaserCount = ChasersOf(fight, answer.chasers);
-    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
-    answer.cost = FlightRate(fight.playerClass) / 1000.0 * answer.timerSeconds * (full / 1000.0);
-    answer.stayEnd = health - stay;
-    answer.leaveEnd = health - answer.cost;
-    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
-    if (fight.player)
-        answer.scope = FightScope::Player;
-    else if (fight.helped)
-        answer.scope = FightScope::Helped;
-    else if (fight.instanced)
-        answer.scope = FightScope::Instance;
-    else if (fight.fled)
-        answer.scope = FightScope::Fled;
-    if (answer.scope != FightScope::Judged || count == 0)
-        return answer;
-    bool const lost = !Takes(answer.ours, answer.theirs);
-    bool const better = std::max(0.0, answer.leaveEnd) > std::max(0.0, answer.stayEnd);
-    if (lost && better)
-        answer.verdict = FightVerdict::Leave;
-    return answer;
 }
 
 // The point of a flight (§3.10 part 3), chosen once at the take: data, so a later steering layer can take the
@@ -2404,8 +2359,20 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
     return forecast;
 }
 
-// The cost per second by the leave judgement's estimate: JudgeFight's flight cost C over its T, for one chaser. AS11a's
-// replay of AS2's chases took it over the loss seen in the flight (scratchpad/awareness-2/AS11a-record.md)
+// The forecast's cost per second (AS11b moved it here from the leave judgement's fixed price, AS.27): thousandths of
+// the maximum health lost per chaser-second to a normal creature of the bot's level while it flees, by class id (the
+// median over a class's bare walks); AW16 measured warrior, rogue, hunter (pet off) and mage, AW17 the other six; an id
+// without a class takes the mage's
+constexpr std::array<double, 12> FLIGHT_RATE{19.4, 7.7, 9.2, 6.0, 8.9, 3.5, 8.1, 9.4, 19.4, 16.5, 19.4, 8.1};
+
+inline double FlightRate(std::uint8_t playerClass)
+{
+    return FLIGHT_RATE[playerClass < FLIGHT_RATE.size() ? playerClass : 0];
+}
+
+// The cost per second of one chaser: the class's rate by the chaser's strength at full health (a hurt creature strikes
+// as hard as a whole one). AS11a's replay of AS2's chases took it over the loss seen in the flight
+// (scratchpad/awareness-2/AS11a-record.md)
 inline double FlightCostEstimate(std::uint8_t playerClass, Rank rank, int levelDiff)
 {
     double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(rank), STRENGTH.rank.size() - 1)];
@@ -2420,6 +2387,83 @@ inline bool TakesFlight(FightAnswer const& judged, FlightForecast const& forecas
     if (judged.scope != FightScope::Judged || judged.chaserCount == 0 || Takes(judged.ours, judged.theirs))
         return false;
     return forecast.lives && std::max(0.0, forecast.healthEnd) > std::max(0.0, judged.stayEnd);
+}
+
+// The judgement's chasers (AS11b): each unit at its place and home, just struck (the bot fights it), its leash timer at
+// its level, the class's rate by its strength as its cost per second; in guid order, so the forecast's sum does not
+// depend on the units' order
+inline FlightChasers JudgedChasers(FightInput const& fight)
+{
+    FlightChasers chasers;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    std::array<std::uint8_t, FIGHT_UNITS_MAX> order{};
+    for (std::size_t i = 0; i < count; ++i)
+        order[i] = static_cast<std::uint8_t>(i);
+    std::sort(order.begin(), order.begin() + count,
+              [&fight](std::uint8_t a, std::uint8_t b) { return fight.units[a].guid < fight.units[b].guid; });
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FightUnit const& unit = fight.units[order[i]];
+        FlightChaser& chaser = chasers.units[chasers.count++];
+        chaser.guid = unit.guid;
+        chaser.x = unit.x;
+        chaser.y = unit.y;
+        chaser.homeX = unit.homeX;
+        chaser.homeY = unit.homeY;
+        chaser.timerSeconds = LeashTimerSeconds(static_cast<int>(fight.level) + unit.levelDiff);
+        chaser.costPerSecond = FlightCostEstimate(fight.playerClass, unit.rank, unit.levelDiff);
+    }
+    return chasers;
+}
+
+inline FlightSelf JudgedSelf(FightInput const& fight)
+{
+    FlightSelf self;
+    self.health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    self.speed = fight.speed;
+    self.slowShare = fight.slowShare;
+    self.slowMs = fight.slowMs;
+    return self;
+}
+
+// The fight judgement (§3.10 part 1, AW.48 as AW.54 reads it; AS.27): stay costs S = (theirs / W)^2, a flight what the
+// forecast says its chasers cost until their resets (JudgedChasers), in place of a fixed price per class; leave exactly
+// when TakesFlight: (a) `target` would not take these units at this health (Takes with RESERVE) and (b) the bot lives
+// through the resets and keeps more health than staying, an end at or below 0 being death. The scope's cases answer
+// stay first; so does a fight with no unit
+inline FightAnswer JudgeFight(FightInput const& fight)
+{
+    FightAnswer answer;
+    answer.why = fight.why;
+    double const worth = std::clamp(fight.worth, WORTH_FLOOR, WORTH_TOP);
+    double const health = std::clamp(static_cast<double>(fight.healthPct), 0.0, 100.0) / 100.0;
+    std::size_t const count = std::min<std::size_t>(fight.count, FIGHT_UNITS_MAX);
+    // Whole thousandths, so no sum depends on the units' order
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        FightUnit const& unit = fight.units[i];
+        double const base = STRENGTH.rank[std::min(static_cast<std::size_t>(unit.rank), STRENGTH.rank.size() - 1)];
+        answer.theirs += Strength(base, unit.levelDiff, unit.healthPct);
+    }
+    answer.timerSeconds = FlightTimerSeconds(fight);
+    answer.chaserCount = ChasersOf(fight, answer.chasers);
+    double const stay = (answer.theirs / 1000.0 / worth) * (answer.theirs / 1000.0 / worth);
+    FlightForecast const forecast = ForecastFlight(JudgedChasers(fight), JudgedSelf(fight), FlightTools{}, 0);
+    answer.cost = forecast.lost;
+    answer.stayEnd = health - stay;
+    answer.leaveEnd = forecast.healthEnd;
+    answer.ours = StrengthKept(worth, 0, fight.healthPct, RESERVE);
+    if (fight.player)
+        answer.scope = FightScope::Player;
+    else if (fight.helped)
+        answer.scope = FightScope::Helped;
+    else if (fight.instanced)
+        answer.scope = FightScope::Instance;
+    else if (fight.fled)
+        answer.scope = FightScope::Fled;
+    if (TakesFlight(answer, forecast))
+        answer.verdict = FightVerdict::Leave;
+    return answer;
 }
 
 // The trail's point `step` places back from its newest
