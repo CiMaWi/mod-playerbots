@@ -2396,6 +2396,11 @@ void OnOrderEnd(PlayerbotAI* botAI, QuestOrder const& order, QuestOrderEnd end, 
         for (uint32 const quest : FieldQuests(order))
             NoteAside(bot, QuestAside::NoteStallEnd(goals.aside, quest, bot->GetLevel(),
                                                     NewRpgInternal::QuestProgress(bot, quest)));
+    // Questing-4 QU52: the second danger end of a quest's orders at one node sets it aside (`route`: once per order)
+    if (route && end == QuestOrderEnd::Danger)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
+                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outcome outcome, char const* note)
@@ -2415,6 +2420,11 @@ void OnOrderFailed(PlayerbotAI* botAI, QuestOrder const& order, StatusEnd::Outco
         NoteStalled(bot, goals);  // the remembered node's row
     if (route && GoalApply::EndInPlace(goals, SpotOf(bot), log, now, BlockMs()))
         NoteStalled(bot, goals);  // the route goal's row
+    // Questing-4 QU52: a status danger (awareness's causes) counts like the order's own danger end
+    if (route && outcome == StatusEnd::Outcome::Danger)
+        for (uint32 const quest : FieldQuests(order))
+            NoteAside(bot, QuestAside::NoteDangerEnd(goals.aside, quest, order.node, bot->GetLevel(),
+                                                     NewRpgInternal::QuestProgress(bot, quest)));
 }
 
 namespace
