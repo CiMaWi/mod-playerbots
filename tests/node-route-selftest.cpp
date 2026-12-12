@@ -4007,6 +4007,39 @@ bool Settled(QuestOrder const& order, std::vector<Need> const& needs, NodeRoute:
 // at node 3 300 yd east, all in zone 10: without a draw the lower node is the first stop; of two guids that draw the
 // quests the other way round each takes its own, the one that moves says draw. At margin 0, for a bot of the control
 // group, for a bot in another zone and with node 3 in another zone the first stop stays
+// Questing-4 QU53 (QU.38): the search the route is given carries the bot's stone as the travel route's search does. A
+// hand-in a quarter hour away on foot, at the bind, is priced at the stone's seconds while it is ready or cooling
+// within the wait cap, and on foot above the cap or without a stone; from a later step's place too
+void HearthWalks()
+{
+    Planting p;
+    p.Node(1, 0.0f);
+    p.Node(2, 6300.0f);  // 900 s on foot at RUN_SPEED
+    p.Node(3, 3000.0f);
+    p.Link(1, 3);
+    p.Link(3, 2);
+    World world;
+    Check(Plant(p, world).empty(), "hearth walks: the graph plants");
+    std::uint32_t const index = world.graph.IndexOfId(2);
+    auto const price = [&](bool stone, std::uint32_t cooldownMs, std::uint32_t from)
+    {
+        TravelRoute::Snapshot bot;
+        bot.runSpeed = RUN_SPEED;
+        bot.hasHearthstone = stone;
+        bot.hearth = {MAP_A, 6300.0f, 0.0f, 0.0f};
+        bot.hearthCooldownMs = cooldownMs;
+        NodeCostSearch const search = NodeSearch(world.graph, bot, RouteCostInputs{});
+        return search(p.PlaceOf(from), BOUND_SECONDS).seconds[index];
+    };
+    float const stone = TravelRoute::HEARTH_CAST_SECONDS + TravelRoute::HEARTH_WORTH_SECONDS;
+    Check(Near(price(false, 0, 1), 900.0), "hearth walks: no stone, on foot");
+    Check(Near(price(true, 0, 1), stone), "hearth walks: a ready stone is priced at its cast and worth");
+    Check(Near(price(true, 120000, 1), stone + 120.0f), "hearth walks: a cooling stone adds its cooldown");
+    Check(Near(price(true, TravelRoute::HEARTH_WAIT_CAP_MS + 1000, 1), 900.0),
+          "hearth walks: above the wait cap, on foot");
+    Check(Near(price(true, 0, 3), stone), "hearth walks: a later step's place is offered the stone too");
+}
+
 void DrawSplits()
 {
     std::uint64_t wolves = 0;
@@ -5436,6 +5469,7 @@ int main(int argc, char** argv)
     TestOrderNode();
     GeneratedRoutes(seed);
     DrawSplits();
+    HearthWalks();
     GeneratedDraws(seed);
     GoalRouteTakes();
     GoalNoWay();
