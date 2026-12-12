@@ -190,6 +190,16 @@ struct EmptiedNode
     bool operator==(EmptiedNode const& other) const = default;
 };
 
+// A node other bots are ordered to (questing-4 QU23a, QU.37): the bot shares its field's supply with them
+// (NodeRoute::CrowdShare). Players are not counted: they have no order
+struct NodeCrowd
+{
+    std::uint32_t node{0};
+    std::uint32_t bots{0};  // the other bots ordered to the node
+
+    bool operator==(NodeCrowd const& other) const = default;
+};
+
 // The nodes the bot's failed orders keep it from for the block time (questing-3 QT25, QT.11), each list sorted: a dry
 // node gives no field work, so a hand-in or a take there stays a stop; a shut node (danger, unreached) gives nothing.
 // No node beside them is touched. The nodes it saw empty (QT30, sorted by node) keep it from nothing: the route

@@ -1236,7 +1236,8 @@ private:
     }
 
     // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own
-    // and no crowd factor until batch F3. Kept, it owns the bot's map (_routed)
+    // and no crowd factor of its own: the route prices each field by the bot's share of it (NodeRoute::CrowdShare,
+    // questing-4 QU23a). Kept, it owns the bot's map (_routed)
     void AddRoute()
     {
         RoutePlan const* route = _situation.route;

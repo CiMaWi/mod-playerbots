@@ -100,6 +100,7 @@ struct Ask
     std::span<std::uint32_t const> dryNodes;  // sorted: nodes whose field work the bot's memory leaves out (NodeMemory)
     std::span<std::uint32_t const> shutNodes;   // sorted: nodes the bot's memory leaves out whole
     std::span<EmptiedNode const> emptiedNodes;  // sorted by node: nodes the bot saw empty, with the seconds since
+    std::span<NodeCrowd const> crowd;           // sorted by node: the other bots ordered to a node (QU23a, QU.37)
     QuestFields::Pricing pricing{};
     QuestFields::PlaceTest const* safe{nullptr};  // questing-4 QU39 (QU.33): a sick bot's safe area (Route::Ask::safe)
     // Test inputs, not tuning values: the first stops a whole route is built from, and whether the build reads a
@@ -226,6 +227,7 @@ inline OfferAsk OfferAskOf(Ask const& ask)
     offers.stayMinutes = ask.stayMinutes;
     offers.dryNodes = ask.dryNodes;
     offers.emptiedNodes = ask.emptiedNodes;
+    offers.crowdNodes = ask.crowd;
     offers.meter = ask.meter;
     offers.rough = ask.pricing.rough;
     offers.everyMap = ask.farPlaces > 0;
