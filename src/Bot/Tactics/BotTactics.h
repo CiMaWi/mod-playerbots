@@ -52,6 +52,8 @@ public:
     // The skill profile from the bot's (new) skill: PlayerbotAI::SetPvpSkill, after it stored the skill and the first
     // roll
     void SetSkill(uint8 skill, uint8 firstRoll);
+    // The busy bot and the queue-like follow-up (G0h3-b) apply: UpdateAI's cast wait and the reaction engine (CF11)
+    bool BusyModel(uint8 pvpSkill) const { return stretchOff && cadenceCombat && pvpSkill != 0; }
     // Reaction-delay factor from the hidden skill (Playerbots.Skill.React*), cached by SetPvpSkill. 1.0 when the
     // skill system or the factor range is off, and in PvE fights when Playerbots.Skill.FullAbilityInPvE is on.
     // Also 1.0 where the natural cadence and the natural reaction both run (the model replaces the stretch).

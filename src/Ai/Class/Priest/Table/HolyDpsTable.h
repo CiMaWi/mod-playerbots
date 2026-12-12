@@ -30,7 +30,6 @@ inline constexpr auto HolyDpsRows = spec::Rows(
     // Rotation
     RotationRows, ManaRows,
     // option "shadow aoe"
-    spec::Spender("cancel channel").When(spec::Trigger("mind sear channel check")).Option("shadow aoe"),
     spec::Aoe("mind sear", spec::Centre::Target, 3).Option("shadow aoe"),
     // option "shadow debuff"
     spec::Renewal("vampiric touch", spec::Subject::TargetMine).Option("shadow debuff"),

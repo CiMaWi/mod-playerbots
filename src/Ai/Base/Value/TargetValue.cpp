@@ -6,6 +6,7 @@
 
 #include "TargetValue.h"
 #include "CombatManager.h"
+#include "CombatTarget.h"
 #include "LastMovementValue.h"
 #include "ObjectGuid.h"
 #include "Playerbots.h"
@@ -17,7 +18,22 @@
 GuidSet GatherStrategyTargetExclusions(PlayerbotAI* botAI, TargetValueExclusionType type)
 {
     GuidSet exclusions;
-    if (!botAI || !botAI->HasTargetExclusions())
+    if (!botAI)
+        return exclusions;
+
+    // The picks' seam (CF.88, I-C9): the attack and debuff picks leave out every attacker the predicate refuses for
+    // its control; the crowd-control picks do not ask this, and area counts (Aoe) still count such a unit (CF14's)
+    if (type != TargetValueExclusionType::Aoe)
+    {
+        for (ObjectGuid const guid : botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get())
+        {
+            Unit* unit = botAI->GetUnit(guid);
+            if (unit && CombatTarget::RefusedForControl(botAI, unit))
+                exclusions.insert(guid);
+        }
+    }
+
+    if (!botAI->HasTargetExclusions())
         return exclusions;
 
     for (auto const& strategyName : botAI->GetStrategies(BOT_STATE_COMBAT))

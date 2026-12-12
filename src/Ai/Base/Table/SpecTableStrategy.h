@@ -31,6 +31,9 @@ public:
     std::string const getName() override { return name; }
     uint32 GetType() const override { return table.type; }
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    // The rows of a reaction kind (spec::IsCastReaction), as InitTriggers emits them: the reaction engine asks them
+    // while the bot casts or channels (CF.81)
+    void InitReactionTriggers(std::vector<TriggerNode*>& triggers) override;
 
     spec::TableView const& Table() const { return table; }
 

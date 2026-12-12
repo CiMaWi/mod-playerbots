@@ -34,7 +34,7 @@ enum class Refusal : std::uint8_t
 {
     None = 0,
     // passing
-    Cc,            // polymorphed, feared, banished
+    Cc,            // banished, or a control damage breaks while a free enemy is in the fight (CF.88)
     Immune,        // immune to all damage
     Untargetable,  // not selectable or not attackable by flag
     Unseen,        // not visible to the bot
@@ -163,6 +163,32 @@ private:
     };
     std::vector<Mark> marks;
 };
+
+// A unit under a control (CF.88): breakable, the core's damage test (Unit::HasBreakableByDamageCrowdControlAura: the
+// take-damage interrupt flag on a confuse, fear, stun, root or transform aura; one under a damage cap fails it);
+// banished, UNIT_STATE_ISOLATED. A unit free of both is free: the attackers scan folds one bit over its units
+constexpr bool FreeOfControl(bool breakable, bool banished) { return !breakable && !banished; }
+
+// The control clause of the predicate (CF.88, I-C8): banish always, as it cannot be damaged; a control damage breaks
+// only while the fight has a free enemy (the bit), and not on the unit the master ordered
+constexpr bool RefusedForControl(bool breakable, bool banished, bool freeEnemy, bool ordered)
+{
+    return banished || (breakable && freeEnemy && !ordered);
+}
+
+// The master's order (CF.88): its unit (a raw GUID, 0 for none) is exempt from the control clause and the drop's mark
+// until the bot attacks another unit by its own pick or the rule drops the unit; a new order exempts it again
+constexpr std::uint64_t OrderAfterAttack(std::uint64_t ordered, std::uint64_t attacked)
+{
+    return attacked == ordered ? ordered : 0;
+}
+
+constexpr std::uint64_t OrderAfterDrop(std::uint64_t ordered, std::uint64_t dropped)
+{
+    return dropped == ordered ? 0 : ordered;
+}
+
+constexpr bool Exempts(std::uint64_t ordered, std::uint64_t guid) { return ordered != 0 && guid == ordered; }
 
 // What holds the bot (step 3); each hold ends by its owner
 enum class Held : std::uint8_t

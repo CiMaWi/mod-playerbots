@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "AllSpellScript.h"
+#include "CastBreakRules.h"
 #include "CombatTrace.h"
 #include "EventWanted.h"
 #include "Item.h"
@@ -102,7 +103,8 @@ static_assert(KindData::DISPEL_TYPE_MAGIC == DISPEL_MAGIC && KindData::DISPEL_TY
 static_assert(KindData::STATE_HEALTHLESS_20 == AURA_STATE_HEALTHLESS_20_PERCENT &&
               KindData::STATE_HEALTHLESS_35 == AURA_STATE_HEALTHLESS_35_PERCENT);
 static_assert(POWER_MANA == 0 && POWER_RAGE == 1 && POWER_FOCUS == 2 && POWER_ENERGY == 3 && POWER_RUNIC_POWER == 6);
-static_assert(CombatKinds::SHARE_WORDS.size() == CombatTally::SHARE_COUNT &&
+static_assert(CombatKinds::SHARE_WORDS.size() == CombatTally::SHARE_COUNT + 1 &&
+              CombatKinds::SWINGING_WORD == CombatTally::SHARE_COUNT &&
               static_cast<std::size_t>(CombatTally::Share::Idle) == 0 &&
               static_cast<std::size_t>(CombatTally::Share::Acting) == 4);
 static_assert(MAX_RUNES == 6);
@@ -143,6 +145,11 @@ std::unordered_map<EffectKey, OpenEffect, EffectKeyHash> openEffects;
 
 // ModifyHealReceived's amount and spell for the OnHeal of the same call chain
 thread_local CombatRecordRules::HealSlot healSlot;
+
+// The own stops (CF11): the bot whose update runs on this thread, and the stop the code names while it interrupts
+thread_local Unit const* ownUpdate = nullptr;
+thread_local Unit const* stopping = nullptr;
+thread_local CastBreak::Reason stopWhy = CastBreak::Reason::None;
 
 constexpr std::string_view CHOICE_ON = "on";
 constexpr std::string_view CHOICE_OFF = "off";
@@ -222,7 +229,7 @@ bool CanStop(Unit const* caster, SpellInfo const* info)
 
 // One row per cast: the caster's (a traced bot, its pet), else the traced bot (or its pet's owner) a hostile caster
 // aims at or attacks
-void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, bool bySelf)
+void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view choice, CastBreak::Reason why)
 {
     if (!spell || !caster || !info || spell->IsTriggered())
         return;
@@ -255,11 +262,14 @@ void CastRow(Spell* spell, Unit* caster, SpellInfo const* info, std::string_view
     WorldLogFormat::Alternatives alternatives;
     alternatives.Add({"unit", KeyNumber(KeyOf(caster))});
     alternatives.Add({"can_stop", CanStop(caster, info) ? 1.0f : 0.0f});
+    // a row holds three alternatives (DECISION_ALTERNATIVES): a stop's reason code is its value
     if (choice == CHOICE_STOPPED)
-        alternatives.Add({"by_self", bySelf ? 1.0f : 0.0f});
+        alternatives.Add({"by_self", why != CastBreak::Reason::None ? 1.0f : 0.0f});
     else
         alternatives.Add({"target", KeyNumber(KeyOf(target))});
-    float const value = choice == CHOICE_START ? CombatRecordRules::Seconds(spell->GetCastTime()) : 0.0f;
+    float const value = choice == CHOICE_START     ? CombatRecordRules::Seconds(spell->GetCastTime())
+                        : choice == CHOICE_STOPPED ? static_cast<float>(why)
+                                                   : 0.0f;
     WorldLog::Decision(found.state->key, DecisionKind::CombatCast, choice, reason, value, alternatives, info->Id);
 }
 
@@ -457,7 +467,7 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_START, false);
+        CastRow(spell, caster, spellInfo, CHOICE_START, CastBreak::Reason::None);
     }
 
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool /*skipCheck*/) override
@@ -465,15 +475,22 @@ public:
         if (!CombatRecord::Any())
             return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_DONE, false);
+        CastRow(spell, caster, spellInfo, CHOICE_DONE, CastBreak::Reason::None);
     }
 
     void OnSpellCastCancel(Spell* spell, Unit* caster, SpellInfo const* spellInfo, bool bySelf) override
     {
         if (!CombatRecord::Any())
             return;
+        // an automatic attack (Auto Shot, a wand's Shoot) or an on-next-swing spell is no cast: its end is no stop
+        // (Spell::cancel has cleared the spell's own autorepeat flag before this hook: ask the spell data)
+        if ((spellInfo && spellInfo->IsAutoRepeatRangedSpell()) ||
+            (spell && spell->GetCurrentContainer() == CURRENT_MELEE_SPELL))
+            return;
         PerfMonitorScope scope(HookPerf());
-        CastRow(spell, caster, spellInfo, CHOICE_STOPPED, bySelf);
+        CastBreak::Reason const named = caster && caster == stopping ? stopWhy : CastBreak::Reason::None;
+        CastRow(spell, caster, spellInfo, CHOICE_STOPPED,
+                CastBreak::RowReason(named, caster && caster == ownUpdate, bySelf));
     }
 };
 
@@ -526,7 +543,7 @@ bool AttacksBot(Unit* enemy, Player* bot, Pet* pet)
 
 // The samples of one second: self, the enemies (the target first, then those attacking the bot or its pet, 8 rows at
 // most, from the bot's combat references: no search of the map), the bot's own stacking effects, its pet
-void Sample(Player* bot, State& state, CombatTally::Share share)
+void Sample(Player* bot, State& state, CombatTally::Share share, bool swinging)
 {
     Unit* target = bot->GetVictim();
     if (!target)
@@ -563,7 +580,7 @@ void Sample(Player* bot, State& state, CombatTally::Share share)
     if (classExtra || extra)
         self.Add({"extra", static_cast<float>(extra)});
     WorldLog::Decision(bot, DecisionKind::CombatSample, CHOICE_SAMPLE_SELF,
-                       CombatKinds::SHARE_WORDS[static_cast<std::size_t>(share)], bot->GetHealthPct(), self,
+                       CombatKinds::ShareWord(static_cast<std::size_t>(share), swinging), bot->GetHealthPct(), self,
                        KeyOf(target));
 
     Pet* const pet = bot->GetPet();
@@ -731,10 +748,11 @@ std::uint32_t PowerOf(Unit const* unit)
     return CombatKinds::Points(power, unit->GetPower(power));
 }
 
-void OnTick(PlayerbotAI* botAI, CombatTally::Share share)
+void OnTick(PlayerbotAI* botAI, CombatTally::Share share, bool swinging)
 {
     State& state = StateOf(botAI);
     state.lastShare = share;
+    state.lastSwinging = swinging;
     state.combatTickMs = getMSTime();
 }
 
@@ -744,7 +762,7 @@ void OnUpdate(PlayerbotAI* botAI, uint32 nowMs)
     if (!state.sample.Due(nowMs) || !WorldLog::Active())
         return;
     PerfMonitorScope scope(RecordPerf());
-    Sample(botAI->GetBot(), state, state.lastShare);
+    Sample(botAI->GetBot(), state, state.lastShare, state.lastSwinging);
     CombatTrace::OffEngineStill(botAI);
     CombatTrace::OffEngineUnits(botAI, nowMs);
 }
@@ -798,6 +816,30 @@ Known KnownOf(Player* bot, SpellInfo const* info)
     known.cost = CombatKinds::Points(info->PowerType, info->CalcPowerCost(bot, info->GetSchoolMask()));
     return known;
 }
+
+void StopOwnCast(Player* bot, Spell* spell, CastBreak::Reason why)
+{
+    if (!bot || !spell)
+        return;
+    Unit const* const previous = std::exchange(stopping, bot);
+    CastBreak::Reason const previousWhy = std::exchange(stopWhy, why);
+    bot->InterruptSpell(spell->GetCurrentContainer(), false);
+    stopping = previous;
+    stopWhy = previousWhy;
+}
+
+void StopOwnCasts(Player* bot, CastBreak::Reason why)
+{
+    if (!bot)
+        return;
+    for (CurrentSpellTypes const type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+        if (Spell* const spell = bot->GetCurrentSpell(type))
+            StopOwnCast(bot, spell, why);
+}
+
+OwnUpdate::OwnUpdate(Unit const* bot) : previous(std::exchange(ownUpdate, bot)) {}
+
+OwnUpdate::~OwnUpdate() { ownUpdate = previous; }
 }  // namespace CombatRecord
 
 void AddSC_combat_record()

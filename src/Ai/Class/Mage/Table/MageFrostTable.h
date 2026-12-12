@@ -32,7 +32,7 @@ inline constexpr auto FrostRows = spec::Rows(
     spec::Cooldown("cold snap")
         .When(spec::Trigger("icy veins on cd"), spec::Trigger("deep freeze on cd"))
         .Option("boost"),
-    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"), ChannelRow,
+    spec::Cooldown("icy veins").Instead("icy veins").Option("boost"),
     spec::Cooldown("mirror image").Instead("mirror image").Option("boost"), AoeRows,
     spec::Aoe("cone of cold", spec::Centre::Self, 2).Option("aoe"),
     // Brain Freeze: Frostfire Bolt, Fireball where it is not learned

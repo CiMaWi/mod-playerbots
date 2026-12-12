@@ -107,7 +107,7 @@ bool RageAvailable::IsActive()
     if (AI_VALUE2(uint8, "rage", "self target") >= amount)
         return true;
     if (bot->getPowerType() == POWER_RAGE)
-        botAI->powerGate.Note(static_cast<uint32>(amount), getMSTime());
+        botAI->powerGate.Note(CombatTally::Resource::Rage, static_cast<uint32>(amount), getMSTime());
     return false;
 }
 
@@ -116,7 +116,7 @@ bool EnergyAvailable::IsActive()
     if (AI_VALUE2(uint8, "energy", "self target") >= amount)
         return true;
     if (bot->getPowerType() == POWER_ENERGY)
-        botAI->powerGate.Note(static_cast<uint32>(amount), getMSTime());
+        botAI->powerGate.Note(CombatTally::Resource::Energy, static_cast<uint32>(amount), getMSTime());
     return false;
 }
 

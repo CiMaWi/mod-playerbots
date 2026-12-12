@@ -48,8 +48,8 @@ inline constexpr auto PetRows = spec::Rows(spec::Pet("mend pet").Instead("hunter
 inline constexpr auto UpkeepRows =
     spec::Rows(spec::Spender("explosive trap").When(spec::Trigger("enemy within melee")),
                spec::Spender("immolation trap").When(spec::Trigger("enemy within melee")),
-               // the ammunition the shots spend, equipped in the fight (CF.57)
-               spec::Recover("equip upgrades packet action").Instead("no ammo"),
+               // the ammunition the shots spend, equipped in the fight on a cast refused for it (CF.57, CF.78)
+               spec::Recover("equip upgrades packet action", spec::Resource::Ammo).When(spec::Trigger("no ammo")),
                spec::Renewal("hunter's mark", Subject::TargetMine), spec::Cooldown("rapid fire").Instead("rapid fire"),
                spec::Cooldown("readiness").Instead("rapid fire"),
                spec::Renewal("aspect of the viper", Subject::Self).Instead("aspect of the viper"));
@@ -57,7 +57,6 @@ inline constexpr auto UpkeepRows =
 // Misdirection, the options' rows at their old places, the melee answers and the aspects, the snares last
 inline constexpr auto UtilityRows = spec::Rows(
     spec::Cooldown("misdirection on main tank").Instead("low tank threat"),
-    spec::Spender("cancel channel").When(spec::Trigger("volley channel check")).Option("aoe"),
     spec::Control("scare beast on cc").Instead("scare beast").Option("cc"),
     spec::Control("freezing trap on cc").Instead("freezing trap").Option("cc"),
     spec::Aoe("volley", spec::Centre::Ground, 3).Option("aoe"),

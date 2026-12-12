@@ -55,14 +55,10 @@ inline constexpr auto CatRows = spec::Rows(
     spec::Spender("ferocious bite").When(spec::Trigger("ferocious bite time")),
     // Mangle and Rake on the target
     spec::Renewal("mangle (cat)", Subject::Target).Instead("mangle (cat)"),
-    spec::Renewal("rake", Subject::TargetMine).Instead("rake"),
-    // the builders: Shred, Mangle, Claw at full energy or while the combo points are not full
-    spec::Builder("shred").When(spec::PowerAtLeast(90)),
-    spec::Builder("shred").When(spec::Trigger("combo points not full")),
-    spec::Builder("mangle (cat)").When(spec::PowerAtLeast(90)),
-    spec::Builder("mangle (cat)").When(spec::Trigger("combo points not full and high energy")),
-    spec::Builder("claw").When(spec::PowerAtLeast(90)),
-    spec::Builder("claw").When(spec::Trigger("combo points not full and high energy")),
+    spec::Renewal("rake", Subject::TargetMine).When(spec::Lacks("prowl")),
+    // the builders, held at five combo points by their rule (CF.78): Shred, then Mangle and Claw on high energy
+    spec::Builder("shred"), spec::Builder("mangle (cat)").When(spec::PowerAtLeast(60)),
+    spec::Builder("claw").When(spec::PowerAtLeast(60)),
     spec::Renewal("faerie fire (feral)", Subject::Target).Instead("faerie fire (feral)"),
     // Filler
     FillerRow);

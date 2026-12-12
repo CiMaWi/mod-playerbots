@@ -8,14 +8,28 @@
 
 #include "ReactionEngine.h"
 
+#include <algorithm>
+
 #include "Action.h"
 #include "BotTactics.h"
+#include "CombatRecord.h"
+#include "CombatTrace.h"
 #include "Event.h"
+#include "GenericSpellActions.h"
+#include "PerfMonitor.h"
+#include "PetCast.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "Queue.h"
+#include "SpecRowTrigger.h"
+#include "SpecTableStrategy.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "Strategy.h"
+#include "TestConstraints.h"
+#include "Value.h"
 
 void Reaction::SetAction(Action* inAction)
 {
@@ -36,6 +50,8 @@ ReactionEngine::ReactionEngine(PlayerbotAI* botAI, AiObjectContext* factory)
     : Engine(botAI, factory, BOT_STATE_REACTION), aiReactionUpdateDelay(0U)
 {
 }
+
+ReactionEngine::~ReactionEngine() { ClearCastReactions(); }
 
 void ReactionEngine::Init()
 {
@@ -58,7 +74,7 @@ void ReactionEngine::Init()
     }
 }
 
-bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf)
+bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf, OwnCastNow const* own)
 {
     if (!IsReacting())
     {
@@ -67,6 +83,21 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf)
             botAI->HandleCommands();
 
         ProcessTriggers(minimal);
+
+        // CF.81: while the bot casts or channels in a fight, the combat engine's reaction rows are asked here (the
+        // combat engine has them at every other moment); a channel of an AoE row whose count no longer holds ends
+        if (own)
+        {
+            if (!castBuilt || castBuild != botAI->GetCombatEngineBuild())
+                BuildCastReactions();
+            if (own->channel && AreaChannelEnds(own->spell))
+            {
+                CombatRecord::StopOwnCast(botAI->GetBot(), own->spell, CastBreak::Reason::AreaEmpty);
+                own = nullptr;
+            }
+            else
+                ProcessTriggers(castTriggers, minimal);
+        }
 
         ActionBasket* reactionItem = nullptr;
 
@@ -86,6 +117,23 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf)
                 if (reactionNode)
                 {
                     Action* reaction = InitializeAction(reactionNode);
+                    // A cast reaction breaks the own cast: a Defensive always, an Interrupt where note 1 says so. An
+                    // answer the pet casts plays at once and breaks nothing; note 1 weighs a break, so it is not asked
+                    CastBreak::Reason breakWhy = CastBreak::Reason::None;
+                    bool byPet = false;
+                    if (reaction && own)
+                    {
+                        if (CastAsker const* asker = CastAskerOf(reactionNode->getName()))
+                        {
+                            breakWhy = asker->asker == CastBreak::Asker::Defensive ? CastBreak::Reason::Defensive
+                                                                                   : CastBreak::Reason::Interrupt;
+                            byPet = asker->spellId && PetCasts(botAI->GetBot(), asker->spellId->Get());
+                            if (!byPet && asker->asker == CastBreak::Asker::Interrupt &&
+                                !InterruptBreaksNow(reaction, own->leftMs))
+                                reaction = nullptr;
+                        }
+                    }
+                    asksToBreak = breakWhy != CastBreak::Reason::None && !byPet;
                     if (reaction)
                     {
                         reaction->setRelevance(reactionRelevance);
@@ -110,11 +158,14 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf)
                                                     false, reactionEvent, "prereq"))
                                 {
                                     PushAgain(reactionNode, reactionRelevance + 0.01f, reactionEvent);
+                                    asksToBreak = false;
                                     continue;
                                 }
 
                                 incomingReaction.SetAction(reaction);
                                 incomingReaction.SetEvent(reactionEvent);
+                                incomingReaction.SetBreak(breakWhy, byPet);
+                                asksToBreak = false;
                                 delete reactionNode;
                                 break;
                             }
@@ -126,6 +177,7 @@ bool ReactionEngine::FindReaction(bool minimal, bool canControlSelf)
                         }
                     }
 
+                    asksToBreak = false;
                     delete reactionNode;
                 }
             }
@@ -168,9 +220,15 @@ bool ReactionEngine::StartReaction()
         // Engine::ListenAndExecute runs the listeners and the debug output, then hands the
         // action's duration to PlayerbotAI::SetActionDuration, which routes reactions back
         // to SetReactionDuration below.
-        reactionExecuted = ListenAndExecute(incomingReaction.GetAction(), incomingReaction.GetEvent());
+        Action* const action = incomingReaction.GetAction();
+        reactionExecuted = ListenAndExecute(action, incomingReaction.GetEvent());
         if (reactionExecuted)
+        {
+            // a cast reaction answers for a combat table row (CF.81): traced as the combat engine traces its rows
+            if (incomingReaction.IsCastReaction() && TestConstraints::CombatTraced(botAI->testConstraints))
+                CombatTrace::Executed(botAI, action, action->getRelevance());
             ongoingReaction = incomingReaction;
+        }
 
         incomingReaction.Reset();
     }
@@ -209,8 +267,17 @@ bool ReactionEngine::Update(uint32 elapsed, bool minimal, bool canControlSelf, b
             }
             else
             {
-                if (FindReaction(minimal, canControlSelf))
-                    reactionFound = true;
+                // The cast reactions' one cheap test (CF.81): the bot casts or channels while its combat engine runs
+                OwnCastNow const own = CastNow();
+                OwnCastNow const* const casting = own.spell && botAI->GetState() == BOT_STATE_COMBAT ? &own : nullptr;
+                if (PerfMonitor::IsEnabled())
+                {
+                    PerfMonitorScope scope(sPerfMonitor.acquire(
+                        PERF_MON_TOTAL, casting ? "ReactionEngine::Find (casting)" : "ReactionEngine::Find"));
+                    reactionFound = FindReaction(minimal, canControlSelf, casting);
+                }
+                else
+                    reactionFound = FindReaction(minimal, canControlSelf, casting);
             }
         }
 
@@ -286,4 +353,121 @@ Reaction const* ReactionEngine::GetReaction() const
         return &incomingReaction;
 
     return nullptr;
+}
+
+ReactionEngine::OwnCastNow ReactionEngine::CastNow() const
+{
+    Player* const bot = botAI->GetBot();
+    OwnCastNow now;
+    Spell* const generic = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (generic && generic->getState() == SPELL_STATE_PREPARING)
+        now.spell = generic;
+    else if (Spell* const channel = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+             channel && channel->getState() == SPELL_STATE_CASTING)
+    {
+        now.spell = channel;
+        now.channel = true;
+    }
+    if (now.spell)
+        now.leftMs = static_cast<uint32>(std::max(0, now.spell->GetCastTimeRemaining()));
+    return now;
+}
+
+void ReactionEngine::ClearCastReactions()
+{
+    for (TriggerNode* node : castTriggers)
+        delete node;
+    castTriggers.clear();
+    castAskers.clear();
+    areaRows.clear();
+}
+
+// The combat engine's tables: their reaction rows (as InitReactionTriggers emits them) with each row's kind, and the
+// AoE rows' spells with the kind's rule. The tables are the combat engine's own (never the context's: an alias is a
+// second object under the same name, INTERFACE §6)
+void ReactionEngine::BuildCastReactions()
+{
+    ClearCastReactions();
+    castBuilt = true;
+    castBuild = botAI->GetCombatEngineBuild();
+    Engine* const combat = botAI->engines[BOT_STATE_COMBAT];
+    if (!combat)
+        return;
+
+    for (std::string const& name : combat->GetStrategies())
+    {
+        SpecTableStrategy* const table = dynamic_cast<SpecTableStrategy*>(combat->GetStrategy(name));
+        if (!table)
+            continue;
+        table->InitReactionTriggers(castTriggers);
+        spec::TableView const& view = table->Table();
+        for (size_t i = 0; i < view.count; ++i)
+        {
+            spec::Row const& row = view.rows[i];
+            if (spec::IsCastReaction(row.kind))
+            {
+                CastSpellAction* const answer =
+                    dynamic_cast<CastSpellAction*>(aiObjectContext->GetAction(std::string(row.action)));
+                castAskers.push_back(
+                    {std::string(row.action),
+                     row.kind == spec::Kind::Defensive ? CastBreak::Asker::Defensive : CastBreak::Asker::Interrupt,
+                     answer ? aiObjectContext->GetValue<uint32>("spell id", answer->getSpell()) : nullptr});
+            }
+            if (row.kind != spec::Kind::Aoe)
+                continue;
+            CastSpellAction* const cast =
+                dynamic_cast<CastSpellAction*>(aiObjectContext->GetAction(std::string(row.action)));
+            if (!cast)
+                continue;
+            std::string const spell = cast->getSpell();
+            KindRule::Rule const rule = KindRule::Make(botAI, row, spell, spell);
+            Trigger* const holds = rule.registered.empty() ? nullptr : aiObjectContext->GetTrigger(rule.registered);
+            if (holds)
+                areaRows.push_back({aiObjectContext->GetValue<uint32>("spell id", spell), holds});
+        }
+    }
+}
+
+ReactionEngine::CastAsker const* ReactionEngine::CastAskerOf(std::string const& action) const
+{
+    for (CastAsker const& entry : castAskers)
+        if (entry.action == action)
+            return &entry;
+    return nullptr;
+}
+
+// User note 1 at the Interrupt's own target: its cast bar (a generic spell preparing) against the own cast's time left
+bool ReactionEngine::InterruptBreaksNow(Action* reaction, uint32 ownLeftMs) const
+{
+    Unit* const enemy = reaction->GetTarget();
+    if (!enemy || !enemy->IsInWorld() || !enemy->IsAlive())
+        return false;
+    Spell* const cast = enemy->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (!cast || cast->getState() != SPELL_STATE_PREPARING || cast->GetCastTime() <= 0)
+        return false;
+
+    uint32 const castMs = static_cast<uint32>(cast->GetCastTime());
+    uint32 const enemyLeft = static_cast<uint32>(std::clamp(cast->GetCastTimeRemaining(), 0, cast->GetCastTime()));
+    bool const naturalBusyStop =
+        sPlayerbotAIConfig.NaturalReaction.Reeval.Enable && botAI->GetTactics().BusyModel(botAI->GetPvpSkill());
+    return CastBreak::InterruptBreaks(naturalBusyStop, castMs, enemyLeft, ownLeftMs);
+}
+
+// The base's area rule: the channel is an AoE row's spell (any rank) and no such row's count holds
+bool ReactionEngine::AreaChannelEnds(Spell const* channel) const
+{
+    if (!channel || !channel->GetSpellInfo())
+        return false;
+    uint32 const first = sSpellMgr->GetFirstSpellInChain(channel->GetSpellInfo()->Id);
+    bool matched = false;
+    for (AreaRow const& row : areaRows)
+    {
+        uint32 const id = row.spellId->Get();
+        if (!id || sSpellMgr->GetFirstSpellInChain(id) != first)
+            continue;
+        if (row.holds->IsActive())
+            return false;
+        matched = true;
+    }
+    return CastBreak::AreaEnds(true, !matched);
 }

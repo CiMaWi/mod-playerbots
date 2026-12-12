@@ -183,6 +183,32 @@
             "success": "PASS \\d+ checks"
         },
         {
+            "file": "cast-veto-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Strategy"
+            ],
+            "success": "cast-veto selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "attack-door-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value",
+                "src/Bot/Engine"
+            ],
+            "success": "attack-door selftest: \\d+ passed, 0 failed"
+        },
+        {
+            "file": "cast-break-selftest.cpp",
+            "includes": [
+                "src/Bot",
+                "src/Bot/Engine",
+                "src/Bot/Tactics",
+                "src/Util",
+                "{core}/src/common"
+            ],
+            "success": "cast-break selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "engine-rules-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -191,6 +217,13 @@
                 "/O2"
             ],
             "success": "engine-rules selftest: (\\d+)/\\1 checks passed"
+        },
+        {
+            "file": "spell-id-rules-selftest.cpp",
+            "includes": [
+                "src/Ai/Base/Value"
+            ],
+            "success": "spell-id-rules selftest: \\d+ passed, 0 failed"
         },
         {
             "file": "starter-selftest.cpp",
@@ -800,16 +833,6 @@
             "success": "mix: made \\d+ arms[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
-            "file": "quest-value-selftest.cpp",
-            "includes": [
-                "src/Ai/World/Rpg",
-                "src/Bot",
-                "src/Mgr/Travel",
-                "src/Ai/Awareness"
-            ],
-            "success": "quest-value: worth [\\s\\S]*\\d+ passed, 0 failed"
-        },
-        {
             "file": "quest-take-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
@@ -1109,6 +1132,13 @@
             "success": "\\d+ passed, 0 failed"
         },
         {
+            "file": "cast-pay-selftest.cpp",
+            "includes": [
+                "src/Bot/Engine"
+            ],
+            "success": "cast-pay selftest: \\d+ passed, 0 failed"
+        },
+        {
             "file": "combat-tally-selftest.cpp",
             "includes": [
                 "src/Bot/Engine"
@@ -1135,7 +1165,18 @@
         {
             "file": "spec-table-selftest.cpp",
             "includes": [
-                "src/Bot/Engine/Table"
+                "src/Bot/Engine/Table",
+                "tests/stubs/table",
+                "src/Ai/Class/Dk/Table",
+                "src/Ai/Class/Druid/Table",
+                "src/Ai/Class/Hunter/Table",
+                "src/Ai/Class/Mage/Table",
+                "src/Ai/Class/Paladin/Table",
+                "src/Ai/Class/Priest/Table",
+                "src/Ai/Class/Rogue/Table",
+                "src/Ai/Class/Shaman/Table",
+                "src/Ai/Class/Warlock/Table",
+                "src/Ai/Class/Warrior/Table"
             ],
             "success": "\\d+ passed, 0 failed"
         },

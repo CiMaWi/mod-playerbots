@@ -21,7 +21,8 @@
 //   choice  <kind>:<target>, e.g. grind:12, quest:30, money:spot_7, move_zone:camp_21, quest:quest_40, rest:0
 //           (kind words of KIND_WORDS; the target type of TARGET_WORDS where the kind does not say what the id is)
 //   reason  the option's reason word (gold_short, route_far, class_quest ...), [a-z0-9_:]
-//   value   the option's value per minute (XP-equivalent units), 0 for an unusable number
+//   value   the option's value per minute (a quest option's in quests, the others' in XP-equivalent units), 0 for
+//           an unusable number
 // A failed ranking gives none:0 with the failure as the reason. Trait numbers never appear (C4). With the questing
 // test's setting a second row may follow: skipped:questing_only (AddSkipped), the options the setting dropped.
 namespace Planner::GoalLog
@@ -40,6 +41,7 @@ struct Row
     std::string reason;
     float value{0.0f};
     std::vector<Alt> alternatives;
+    std::uint32_t ref{0};  // questing-4 QU37c: a variation's draw seed (VariationRows); 0 otherwise
 };
 
 inline float Safe(float value) { return std::isfinite(value) ? value : 0.0f; }
@@ -88,6 +90,26 @@ inline std::vector<Row> Rows(Goals::Ranked const& ranked)
     AddSkipped(ranked, rows);
     return rows;
 }
+
+// Questing-4 QU37c: the row of a variation a checkpoint drew (Goals::ReplanDecision): the trip as the choice, reason
+// `variation`, the ranking's first other options as its alternatives (the quest goal it interrupts first) and the
+// draw's seed as ref, so the draw replays from the row (Goals::VariationDrawn)
+inline std::vector<Row> VariationRows(Goals::Ranked const& ranked, Goals::Option const& chosen, std::uint32_t seed)
+{
+    Row row;
+    row.choice = Goals::ChoiceWord(chosen);
+    row.reason = Goals::VARIATION_REASON;
+    row.value = Safe(chosen.valuePerMinute);
+    row.ref = seed;
+    for (Goals::Option const& option : ranked.options)
+        if (row.alternatives.size() < ALTERNATIVES && !Goals::SameTarget(option, chosen))
+            row.alternatives.push_back({Goals::ChoiceWord(option), Safe(option.valuePerMinute)});
+    std::vector<Row> rows;
+    rows.push_back(std::move(row));
+    AddSkipped(ranked, rows);
+    return rows;
+}
+
 // Questing-3 QT3c: what each route option of a ranking was worth, beside the goal row (which lists four options by
 // value only): `near` with its minutes, `far` with the move's counted trip, the content's minutes and the bot's taste
 // for the zone. Rows only for the route options the ranking holds. QT5a (QT.46, a reading only): `near` also gives the

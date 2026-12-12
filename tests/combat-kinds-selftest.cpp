@@ -191,6 +191,9 @@ void Samples()
               PowerWord(6) == "runic" && PowerWord(4) == "power",
           "power words");
     Check(SHARE_WORDS[0] == "idle" && SHARE_WORDS[4] == "acting", "share words in CombatTally::Share's order");
+    Check(ShareWord(0, true) == "swinging" && ShareWord(0, false) == "idle" && ShareWord(1, true) == "waiting" &&
+              ShareWord(4, true) == "acting",
+          "an idle tick splits by its automatic attack, the other shares do not (CF.80)");
     Check(VictimWord(Victim::Me) == "me" && VictimWord(Victim::Pet) == "pet" && VictimWord(Victim::Mate) == "mate" &&
               VictimWord(Victim::Other) == "other" && VictimWord(Victim::None) == "none",
           "victim words");
