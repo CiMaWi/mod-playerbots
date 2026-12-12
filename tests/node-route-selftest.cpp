@@ -2691,6 +2691,41 @@ void TieKeys()
               TieText(plain) + " / " + TieText(keptOn));
 }
 
+// Questing-4 QU50 (QU.38): of two equal hand-ins, the clerk 300 yd west and the ender 350 yd east, the shorter walk
+// is the first stop; with a vendor beside the ender's node that one is, by the word of the need
+void ServiceHandIns()
+{
+    Fixed f;
+    f.p.Node(1, 0.0f, 0.0f);
+    f.p.Node(2, -300.0f, 0.0f);
+    f.p.Node(3, 350.0f, 0.0f);
+    f.p.Link(1, 2);
+    f.p.Link(1, 3);
+    f.p.Spawn(2, FieldKind::Creature, CLERK);
+    f.p.Spawn(3, FieldKind::Creature, ENDER);
+    PlantFixed(f, "two hand-ins");
+    f.index = FixedIndex({MakeQuest(103, 100, {}), MakeQuest(104, 100, {})});
+    f.needs = {VisitNeed(103, NeedKind::HandIn, CLERK, 10.0f), VisitNeed(104, NeedKind::HandIn, ENDER, 10.0f)};
+    f.ask = RouteAsk(f.p.PlaceOf(1));
+    f.ask.firstStops = 1;
+    f.ask.tieMargin = NodeRoute::TIE_MARGIN;
+    Check(ValueAt(f, 3) < ValueAt(f, 2) && ValueAt(f, 3) >= (1.0f - NodeRoute::TIE_MARGIN) * ValueAt(f, 2),
+          "route: two hand-ins: the ender's is worth less per minute, within the tie's margin");
+    NodeRoute::Plan const plain = RouteOf(f);
+    Check(!plain.stops.empty() && plain.stops.front().order.node == 2,
+          "route: of two equal hand-ins without a service the shorter walk is the first stop: " + TieText(plain));
+    Place const at = f.p.PlaceOf(3);
+    std::vector<WorldTravel::WantedService> const services{
+        {WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}}};
+    f.ask.services = services;
+    NodeRoute::Meter meter;
+    f.ask.meter = &meter;
+    NodeRoute::Plan const served = RouteOf(f);
+    Check(!served.stops.empty() && served.stops.front().order.node == 3 && served.tie == NodeRoute::TieWord::Need &&
+              meter.tied[static_cast<std::size_t>(NodeRoute::TieWord::Need)] == 1,
+          "route: of two equal hand-ins the one beside a vendor is the first stop, by the need: " + TieText(served));
+}
+
 // A failed search gives an empty plan, and so does none
 void FailedSearch()
 {
@@ -4003,10 +4038,6 @@ bool Settled(QuestOrder const& order, std::vector<Need> const& needs, NodeRoute:
     return false;
 }
 
-// Two equal new starts, the wolves (quest 101) at node 2 300 yd west of the bot at node 1 and the boars (quest 102)
-// at node 3 300 yd east, all in zone 10: without a draw the lower node is the first stop; of two guids that draw the
-// quests the other way round each takes its own, the one that moves says draw. At margin 0, for a bot of the control
-// group, for a bot in another zone and with node 3 in another zone the first stop stays
 // Questing-4 QU53 (QU.38): the search the route is given carries the bot's stone as the travel route's search does. A
 // hand-in a quarter hour away on foot, at the bind, is priced at the stone's seconds while it is ready or cooling
 // within the wait cap, and on foot above the cap or without a stone; from a later step's place too
@@ -4040,6 +4071,10 @@ void HearthWalks()
     Check(Near(price(true, 0, 3), stone), "hearth walks: a later step's place is offered the stone too");
 }
 
+// Two equal new starts, the wolves (quest 101) at node 2 300 yd west of the bot at node 1 and the boars (quest 102)
+// at node 3 300 yd east, all in zone 10: without a draw the lower node is the first stop; of two guids that draw the
+// quests the other way round each takes its own, the one that moves says draw. At margin 0, for a bot of the control
+// group, for a bot in another zone and with node 3 in another zone the first stop stays
 void DrawSplits()
 {
     std::uint64_t wolves = 0;
@@ -5462,6 +5497,7 @@ int main(int argc, char** argv)
     MemberTakenOnce();
     TieByNode();
     TieKeys();
+    ServiceHandIns();
     FailedSearch();
     PricedByWork();
     SeenEmpty();
