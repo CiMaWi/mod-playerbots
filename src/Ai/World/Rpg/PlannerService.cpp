@@ -1940,7 +1940,7 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
     if (!situation.inns.empty())
     {
         std::vector<Goals::InnSeen> const atHome = InnsNear(bot, indexes, bind, INN_HOME_YARDS);
-        situation.home = atHome.empty() ? bind : atHome.front().place;
+        situation.homeInn = atHome.empty() ? bind : atHome.front().place;
         if (!atHome.empty())
             situation.homeCapital = atHome.front().capital;
         else if (AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->m_homebindAreaId))

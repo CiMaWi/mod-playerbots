@@ -1461,7 +1461,7 @@ inline Ranked VisitTown(QuestIndex const& index, std::vector<QuestSlot> const& l
     bot.quests = log;
     Situation situation = Base();
     situation.inns = InnInputs(town, home, {});
-    situation.home = home;
+    situation.homeInn = home;
     situation.homeCapital = homeCapital;
     RateInns(index, bot, situation);
     return Rank(bot, situation);
@@ -1587,7 +1587,7 @@ inline void RestAndHearth(std::vector<Check>& checks)
     {
         Situation out = Base();
         out.inns = InnInputs(inns, bot.hearth, refused);
-        out.home = bot.hearth;
+        out.homeInn = bot.hearth;
         RateInns(indexA, bot, out);
         return Rank(bot, out);
     };

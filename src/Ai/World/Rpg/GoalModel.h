@@ -616,7 +616,7 @@ struct Situation
     // FillInnSeen); the home as an inn (the innkeeper it was bound at, else the bind; unset: the snapshot's hearth),
     // whether it lies in the bot's own capital, and its rating (RateInns)
     std::vector<Inn> inns;
-    std::optional<Place> home;
+    std::optional<Place> homeInn;
     bool homeCapital{false};
     std::uint32_t homeRating{0};
     // Questing-3 QT8 (NR.4), a sick bot's only: whether its walk to a quest's giver or ender (map, x, y, zone, area)
@@ -2237,7 +2237,7 @@ inline std::uint32_t HomeRating(QuestIndex const& index, Snapshot const& bot, st
 inline void RateInns(QuestIndex const& index, Snapshot const& bot, Situation& situation)
 {
     situation.homeRating =
-        HomeRating(index, bot, situation.givenUpQuests, situation.home.value_or(bot.hearth), situation.homeCapital);
+        HomeRating(index, bot, situation.givenUpQuests, situation.homeInn.value_or(bot.hearth), situation.homeCapital);
     for (Inn& inn : situation.inns)
         inn.rating = HomeRating(index, bot, situation.givenUpQuests, inn.place, inn.capital, &inn.quests);
 }
