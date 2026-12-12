@@ -11,7 +11,7 @@
 // and the shortfall, the unknown pet diet, and gold+currency mounts never priced. Class mounts and Swift Flight Form
 // come with training once the riding rank is known; a collector's want never moves the reserve; a frugal bot never
 // buys a rank and reports a shortfall in the same list. The repair need (WU5): due below 30 % or with a broken item,
-// an errand of its own when the gold pays a worn item and the errand retry is over, and short gold repairs first.
+// an errand of its own when the gold pays a worn item, and short gold repairs first.
 // Shopping (WU6): ammo of the ranged weapon's type only, a due stock as an errand of its own when the gold pays a lot,
 // the shopping list in the fixed order within each need's funded share, the vendor covering the most due needs (the
 // nearest on a tie, repairers only for a repair), and the use per hour measured from stock falls between visits.

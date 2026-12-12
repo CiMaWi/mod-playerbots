@@ -135,7 +135,7 @@ inline std::vector<Check> OfferChecks()
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
     provider = kept;
 
-    // A test's joins: every offer the bot may take is a forced Join, worth the reference rate without a provider; a
+    // A test's joins: every offer the bot may take is a forced Join, worth the band's rate without a provider; a
     // sick bot still declines, and an offer it may not take stays declined
     Situation forced = OfferSituation({OfferOf(9.0f), OfferOf(1.0f, 1)}, true);
     forced.offers.back().asker = OFFER_ASKER + 1;

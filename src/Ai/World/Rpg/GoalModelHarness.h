@@ -124,7 +124,7 @@ inline bool SameOptions(Ranked const& a, Ranked const& b)
 
 inline bool SameRanked(Ranked const& a, Ranked const& b)
 {
-    return SameOptions(a, b) && a.considered == b.considered && a.referenceRate == b.referenceRate &&
+    return SameOptions(a, b) && a.considered == b.considered &&
            std::equal(a.dropped.begin(), a.dropped.end(), b.dropped.begin(), b.dropped.end(),
                       [](Dropped const& x, Dropped const& y)
                       { return x.kind == y.kind && x.target == y.target && std::string(x.reason) == y.reason; });
@@ -2123,7 +2123,6 @@ inline void OutsideGoal(std::vector<Check>& checks)
     outside.forced = true;
     outside.reason = "user_asked";
     Ranked fresh = Fresh({outside, Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Quest, 40, 100.0f)});
-    fresh.referenceRate = 120.0f;
     ReplanInput in;
     in.current = {GoalKind::TravelElsewhere, OUTSIDE_TARGET, 0.0f, false, true};
     in.fresh = &fresh;
@@ -2148,7 +2147,6 @@ inline void OutsideGoal(std::vector<Check>& checks)
     in.delta = {};
     in.delta.situation = true;
     Ranked hurt = Fresh({outside, Made(GoalKind::Rest, 0, 500.0f, 0.5f), Made(GoalKind::Grind, 41, 120.0f)});
-    hurt.referenceRate = 120.0f;
     in.fresh = &hurt;
     Replan const rest = ReplanDecision(in);
     Option other = outside;

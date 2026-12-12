@@ -1567,7 +1567,7 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
 }
 
 // An interlude's status ended (3.19 (6)): one that timed out, got stuck or was abandoned stamps its kind, which then
-// waits out the errand retry time (RetryWaits); one that arrived or finished clears the stamp. An end from outside
+// waits out the failed goal's wait (RetryWaits); one that arrived or finished clears the stamp. An end from outside
 // (interrupted, ordered, sick) says nothing about the interlude. A rest has no result to miss: its overrun is no
 // failure (PlannedEnd). An interlude that finished without its result missed it, as a failure: a bag trip without its
 // bag (bagBought unset), an errand with the repair still due (repairDue, read at that end: a repairer dead or gone, a

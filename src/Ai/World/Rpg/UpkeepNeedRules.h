@@ -1651,8 +1651,8 @@ constexpr bool PetErrandDue(Need const& need) { return need.kind == UpkeepKind::
 // The tame at the beast's spawn (§3.11, WU21b-2): the hunter casts Tame Beast from TAME_CAST_YARDS and channels while
 // the beast fights it; below TAME_BREAK_OFF_HEALTH_PCT it breaks the channel off and fights the beast. A new try waits
 // until the health is back to TAME_START_HEALTH_PCT, for TAME_REST_MS at most (a bot never stalls), and a stop casts
-// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip at the errand retry. Tuning values,
-// read from the nights
+// TAME_MAX_TRIES times at most; then it is given up and the need plans a new trip after the missed goal's wait
+// (GoalApply::MissedWaits). Tuning values, read from the nights
 constexpr float TAME_CAST_YARDS = 20.0f;
 constexpr float TAME_BREAK_OFF_HEALTH_PCT = 35.0f;
 constexpr float TAME_START_HEALTH_PCT = 60.0f;
@@ -1809,7 +1809,7 @@ constexpr bool TameBetter(TamePick const& a, TamePick const& b)
 
 // At the cast the site is read again from the hunter's spot: with no threat it casts, else it fights the nearest
 // threat first (an ordinary fight clears it) and looks again, TAME_MAX_CLEARS times at most; a site that stays busy
-// gives the stop up (the need plans a new trip at the errand retry)
+// gives the stop up (the need plans a new trip after the missed goal's wait)
 constexpr std::uint8_t TAME_MAX_CLEARS = 4;
 
 enum class TameSite : std::uint8_t

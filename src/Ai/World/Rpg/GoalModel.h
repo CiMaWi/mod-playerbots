@@ -753,9 +753,6 @@ struct Ranked
     std::uint64_t shortfallCopper{0};  // the situation's, carried for NeedShort and the goal view
     std::string shortKind;
     std::string shortText;
-    // The best activity's value per minute: the needs' price of a minute, in their own figures, which no order reads
-    // (questing-4 QU37; needs and errands 4's NQ30 deletes them)
-    float referenceRate{0.0f};
     std::uint32_t considered{0};
     std::vector<Option> options;  // the first RANK_KEEP in the order of kinds (RankBefore), best first
     std::vector<Dropped> dropped;
@@ -1085,7 +1082,6 @@ public:
         AddSpots();
         AddNodes();
         AddWaters();
-        _ranked.referenceRate = ReferenceRate();
         AddErrand();
         AddBagOffers();
         if (!Sick())
@@ -1210,7 +1206,7 @@ private:
                           std::max(option.itemWorth, 0.0f) * _model.need.exchange + std::max(option.expected, 0.0f);
         option.value = raw * option.risk * std::clamp(option.crowd, 0.0f, 1.0f) * option.traitFactor;
         option.valuePerMinute = option.value / std::max(option.minutes, MIN_OPTION_MINUTES);
-        // A pressing or blocking need ranks by its level, whatever its worth (NQ30 prices it)
+        // A pressing or blocking need ranks by its level and has no worth in experience (NQ.16)
         if (!std::isfinite(option.valuePerMinute) || (option.value <= 0.0f && option.level < NeedLevel::Pressing))
         {
             Drop(option, option.value <= 0.0f ? "no_value" : "bad_input");
@@ -1517,18 +1513,6 @@ private:
         }
     }
 
-    // The best activity's rate: what a minute spent on a stop costs (questing-3 QT6b: with the circuit and the
-    // delivery option gone no option holds a one-off reward, so each option's rate is one the bot keeps up). Only
-    // figures in XP: a quest option counts quests (questing-4 QU38), so it is left out
-    float ReferenceRate() const
-    {
-        float best = 0.0f;
-        for (Option const& option : _options)
-            if (!IsInterlude(option.kind) && option.kind != GoalKind::Quest)
-                best = std::max(best, option.valuePerMinute);
-        return best > 0.0f ? best : BandRate();
-    }
-
     WorldTravel::SlotRates Rates() const
     {
         if (_situation.bags.ratesSet)
@@ -1741,7 +1725,8 @@ private:
         }
     }
 
-    // Resting is worth the death it avoids: the chance grows as health or mana fall below the caution's threshold
+    // Resting is worth the death it avoids: the chance grows as health or mana fall below the caution's threshold, the
+    // minutes lost at the band's rate (NQ31 replaces this rest)
     void AddRest()
     {
         float lowest = std::isfinite(_situation.healthPercent) ? _situation.healthPercent : PERCENT_F;
@@ -1760,7 +1745,7 @@ private:
         option.kind = GoalKind::Rest;
         option.place = _bot.position;
         option.minutes = REST_MINUTES;
-        option.expected = chance * DEATH_MINUTES * _ranked.referenceRate;
+        option.expected = chance * DEATH_MINUTES * BandRate();
         option.reason = reason;
         if (std::abs(W().caution) >= NOTICEABLE_UNIT)
             option.traitNotes.emplace_back(W().caution > 0.0f ? "careful" : "daring");
@@ -1769,8 +1754,8 @@ private:
 
     // A sick bot rests at a clear point until the sickness ends (upkeep §3.5, NR3): the one recover walks it to
     // (Snapshot::sickRest), else where it stands. Added last: with no option the sick gate passed it is forced, so it
-    // ranks above everything, a bridge goal too, its worth the time at the reference rate the sickness would cost in a
-    // fight. With one (NR.4: an errand, the bind, the stone in) it is the plan's fallback and ranks below them
+    // ranks above everything, a bridge goal too. With one (NR.4: an errand, the bind, the stone in) it is the plan's
+    // fallback and ranks below them. A wait in a safe area, not a rest with a price: it has no worth (NQ.16)
     void AddSickRest()
     {
         Option option;
@@ -1779,9 +1764,6 @@ private:
         option.minutes = std::max(static_cast<float>(_bot.sickMs) / MINUTE_MS, REST_MINUTES);
         option.forced = _options.empty();
         option.fallback = !option.forced;
-        option.expected = option.forced ? option.minutes * _ranked.referenceRate : 0.0f;
-        option.value = option.expected;
-        option.valuePerMinute = option.forced ? _ranked.referenceRate : 0.0f;
         option.reason = SICK_REASON;
         ++_ranked.considered;
         _options.push_back(std::move(option));
@@ -1789,7 +1771,7 @@ private:
 
     // Assembly's offers (groups and guilds WS12c, plan section 3.6): a Join option per offer the bot may take, at the
     // meeting place, its minutes the way there and the wait, its worth the kind's provider's, so it competes with the
-    // bot's other goals by worth per minute. A test's joins makes each a forced option at the reference rate (a value
+    // bot's other goals by worth per minute. A test's joins makes each a forced option at the band's rate (a value
     // without a provider). Every offer gets its answer (Ranked::offerAnswers)
     void AddOffers()
     {
@@ -1808,7 +1790,7 @@ private:
                 answer.reason = "no_way";
             else if (_situation.joinsForced)
             {
-                float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
+                float const rate = BandRate();
                 option.forced = true;
                 option.reason = "joins";
                 option.expected = rate * std::max(option.minutes, MIN_OPTION_MINUTES);
@@ -1835,7 +1817,7 @@ private:
     // The way to its own purpose's meeting place (groups and guilds WS12d, plan section 3.6): a bot whose live purpose
     // gathers, the asker and every member, gets one forced Join, its target the asker, so a reset, a relog or a restart
     // sends it there again with one rule. The asker alone gets it before that for the step city (WS12e), to the capital
-    // the job picked. Not while sick (the sick rest comes first) or dead. Worth the reference rate, a value without a
+    // the job picked. Not while sick (the sick rest comes first) or dead. Worth the band's rate, a value without a
     // provider; forced, so its minutes rank nothing
     void AddOwnJoin()
     {
@@ -1848,7 +1830,7 @@ private:
         if (!Finite(place))
             return;
 
-        float const rate = _ranked.referenceRate > 0.0f ? _ranked.referenceRate : BandRate();
+        float const rate = BandRate();
         Option option;
         option.kind = GoalKind::Join;
         option.target = _bot.purposeAsker;
