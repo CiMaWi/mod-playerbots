@@ -126,6 +126,9 @@ public:
         creators["safe to drink"] = &TriggerContext::safe_to_drink;
         creators["world pvp retreat"] = &TriggerContext::world_pvp_retreat;
         creators["fight lost"] = &TriggerContext::fight_lost;
+        creators["fleeing"] = [](PlayerbotAI* botAI) { return new FleeingTrigger(botAI); };
+        creators["fleeing in reach"] = [](PlayerbotAI* botAI) { return new FleeingInReachTrigger(botAI); };
+        creators["fleeing held"] = [](PlayerbotAI* botAI) { return new FleeingHeldTrigger(botAI); };
         creators["not dps aoe target active"] = &TriggerContext::not_dps_aoe_target_active;
         creators["enemy player near"] = &TriggerContext::enemy_player_near;
 

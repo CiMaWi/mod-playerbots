@@ -99,7 +99,9 @@ Rule Make(PlayerbotAI* botAI, spec::Row const& row, std::string const& spell)
                 owned(new InterruptEnemyHealerTrigger(botAI, spell));
             break;
         case spec::Kind::MoveTool:
-            rule.registered = row.purpose == spec::Purpose::Close ? "enemy out of melee" : "enemy is close";
+            rule.registered = row.purpose == spec::Purpose::Close    ? "enemy out of melee"
+                              : row.purpose == spec::Purpose::Escape ? "enemy is close"
+                                                                     : "fleeing held";
             break;
         case spec::Kind::Heal:
             if (row.scope == spec::HealScope::Group)

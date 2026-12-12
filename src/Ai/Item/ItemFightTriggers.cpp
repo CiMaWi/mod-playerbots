@@ -7,6 +7,7 @@
 #include "ItemFightTriggers.h"
 
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "FleeRules.h"
 #include "Group.h"
 #include "ItemUsable.h"
@@ -53,7 +54,7 @@ bool ItemFlightTrigger::IsActive()
         return false;
     ItemUse::KindMask const kinds = ItemUse::FightKindsOf(botAI);
     if ((!ItemUse::HasEntryFor(kinds, ItemUse::Need::Speed) && !ItemUse::HasEntryFor(kinds, ItemUse::Need::Protect)) ||
-        !context->GetValue<FleeRules::Flight&>("flee flight")->Get().active)
+        (!Awareness::Fleeing(botAI) && !context->GetValue<FleeRules::Flight&>("flee flight")->Get().active))
         return false;
     ItemUse::Offer const& offer = ItemUse::FightOffer(botAI);
     return offer.any && (offer.need == ItemUse::Need::Speed || offer.need == ItemUse::Need::Protect);

@@ -491,6 +491,9 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI);
 bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
+// AS12a: the flight's three moments of its last step (the triggers `fleeing`, `fleeing in reach`, `fleeing held` and
+// the gate's get-free rows); all false outside a flight. O(1)
+AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
 // AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
 // once no flight is under way it is heard and false from then on. After Caught, Bound or Died it is false. O(1)
 bool LeftFight(PlayerbotAI* botAI);

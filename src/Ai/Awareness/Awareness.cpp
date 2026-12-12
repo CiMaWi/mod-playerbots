@@ -2495,7 +2495,8 @@ constexpr std::uint32_t FLIGHT_RENEW_MS = 1000;
 // not evading, each at its place with its home, its strike reach (its melee reach, or the distance it keeps to attack
 // from range), the core's leash timer and the bot's last strike on it (kept from the take, which stands for the last
 // strike; a joiner's is its first sight). One striking someone else than the bot or its minions gets no entry and no
-// cost. `inReach`: one that fights the bot stands within its melee reach (AW58's moment). True on a change of the set
+// cost. `inReach`: the strike-reach entry of one that fights the bot is broken, the bot stands within that reach
+// (AS12a's moment `fleeing in reach`). True on a change of the set
 bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach)
 {
     AwarenessRules::FlightChasers const before = store.flightChasers;
@@ -2536,7 +2537,8 @@ bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach)
         chaser.y = creature->GetPositionY();
         chaser.reachYards = std::max(creature->GetMeleeRange(bot), creature->m_CombatDistance);
         chaser.timerSeconds = creature->GetLeashTimer();
-        inReach = inReach || (chaser.fightsBot && creature->IsWithinMeleeRange(bot));
+        // The layer's measure of the entry (FlightEntriesOf: farther than the reach from the unit, planar)
+        inReach = inReach || (chaser.fightsBot && bot->GetExactDist2d(creature) < chaser.reachYards);
         ++now.count;
     }
     return changed || now.count != before.count;
@@ -2661,6 +2663,11 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
 }  // namespace
 
 bool Fleeing(PlayerbotAI const* botAI) { return botAI && botAI->awareness && botAI->awareness->fleeing; }
+
+AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI)
+{
+    return botAI && botAI->awareness ? botAI->awareness->moments : AwarenessRules::FleeMoments{};
+}
 
 bool LeftFight(PlayerbotAI* botAI)
 {

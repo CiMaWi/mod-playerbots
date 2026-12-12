@@ -6,12 +6,19 @@
 
 #include "AwarenessRetreat.h"
 
+#include <unordered_map>
+
 #include "AiObjectContext.h"
 #include "Awareness.h"
+#include "GenericSpellActions.h"
+#include "ItemUsable.h"
 #include "LastMovementValue.h"
 #include "MovementActions.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "SpecTableStrategy.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "TestConstraints.h"
 
 namespace
@@ -60,7 +67,106 @@ bool FightLostTrigger::IsActive() { return Awareness::LeaveWaits(botAI); }
 
 bool AwarenessRetreatAction::Execute([[maybe_unused]] Event event) { return Awareness::TakeFlight(botAI); }
 
-float AwarenessRetreatMultiplier::GetValue([[maybe_unused]] Action* action)
+struct AwarenessRetreatMultiplier::Lookup
 {
-    return Awareness::Fleeing(botAI) ? 0.0f : 1.0f;
+    struct Rows
+    {
+        std::vector<AwarenessRules::FlightGateRow> rows;
+        bool heals = false;  // a heal row: its pass reads the action's target
+    };
+
+    spec::Row const* table = nullptr;  // the table built from, and its standing state's version
+    uint32 version = 0;
+    bool checked = false;  // checked against the bot's table in the flight under way
+    std::unordered_map<std::string, Rows> byName;
+};
+
+namespace
+{
+// The one action for every fight item (ItemFightStrategy); the gate reads its offer's need, it has no row
+constexpr char const* USE_ITEM_FIGHT = "use item fight";
+
+// A row's spell has a cast time or is channelled, from the spell data in memory (no query)
+bool HasCastTime(AiObjectContext* context, Player* bot, Action* action)
+{
+    CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(action);
+    if (!cast)
+        return false;
+    uint32 const spellId = context->GetValue<uint32>("spell id", cast->getSpell())->Get();
+    SpellInfo const* const info = spellId ? sSpellMgr->GetSpellInfo(spellId) : nullptr;
+    return info && (info->CalcCastTime(bot) > 0 || info->IsChanneled());
 }
+
+// At a flight's first ask: the bot's table, rebuilt only when it or its standing state changed
+void CheckLookup(PlayerbotAI* botAI, AwarenessRetreatMultiplier::Lookup& lookup)
+{
+    lookup.checked = true;
+    SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
+    spec::TableView const* const view = strategy ? &strategy->Table() : nullptr;
+    spec::Row const* const rows = view ? view->rows : nullptr;
+    uint32 const version = strategy ? strategy->StandingVersion() : 0;
+    if (rows == lookup.table && version == lookup.version)
+        return;
+
+    lookup.table = rows;
+    lookup.version = version;
+    lookup.byName.clear();
+    if (!view)
+        return;
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    Player* const bot = botAI->GetBot();
+    for (size_t i = 0; i < view->count; ++i)
+    {
+        spec::Row const& row = view->rows[i];
+        std::string const name(row.action);
+        AwarenessRetreatMultiplier::Lookup::Rows& entry = lookup.byName[name];
+        entry.rows.push_back(AwarenessRules::FlightGateRow{row.kind, row.purpose, row.scope,
+                                                           HasCastTime(context, bot, context->GetAction(name))});
+        entry.heals = entry.heals || row.kind == spec::Kind::Heal;
+    }
+}
+
+// The fight item's offer is a heal, a protection or speed (a healing potion, a healthstone, a speed item)
+bool ItemHelpsFlight(PlayerbotAI* botAI)
+{
+    ItemUse::Offer const& offer = ItemUse::FightOffer(botAI);
+    return offer.any && (offer.need == ItemUse::Need::Heal || offer.need == ItemUse::Need::Protect ||
+                         offer.need == ItemUse::Need::Speed);
+}
+}  // namespace
+
+AwarenessRetreatMultiplier::AwarenessRetreatMultiplier(PlayerbotAI* botAI)
+    : Multiplier(botAI, "retreat"), lookup(std::make_unique<Lookup>())
+{
+}
+
+AwarenessRetreatMultiplier::~AwarenessRetreatMultiplier() = default;
+
+float AwarenessRetreatMultiplier::GetValue(Action* action)
+{
+    if (!Awareness::Fleeing(botAI))
+    {
+        lookup->checked = false;
+        return 1.0f;
+    }
+    if (!action)
+        return 0.0f;
+    AwarenessRules::FleeMoments moments = Awareness::Moments(botAI);
+    moments.fleeing = true;
+    std::string const name = action->getName();
+    if (name == USE_ITEM_FIGHT)
+        return ItemHelpsFlight(botAI) ? 1.0f : 0.0f;
+    if (!lookup->checked)
+        CheckLookup(botAI, *lookup);
+    auto const found = lookup->byName.find(name);
+    if (found == lookup->byName.end())
+        return 0.0f;
+    bool const healsBot = found->second.heals && action->GetTarget() == botAI->GetBot();
+    return AwarenessRules::FlightNamePasses(moments, found->second.rows, healsBot) ? 1.0f : 0.0f;
+}
+
+bool FleeingTrigger::IsActive() { return Awareness::Moments(botAI).fleeing; }
+
+bool FleeingInReachTrigger::IsActive() { return Awareness::Moments(botAI).inReach; }
+
+bool FleeingHeldTrigger::IsActive() { return Awareness::Moments(botAI).held; }

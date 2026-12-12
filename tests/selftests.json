@@ -60,6 +60,7 @@
                 "src/Ai/Awareness",
                 "src/Ai/World/Rpg",
                 "src/Bot",
+                "src/Bot/Engine/Table",
                 "src/Mgr/Travel"
             ],
             "success": "\\d+ passed, 0 failed"

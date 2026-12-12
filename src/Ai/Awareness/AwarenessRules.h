@@ -12,8 +12,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <utility>
+
+#include "SpecTable.h"
 
 // The bot's picture of the units around it, both sides, and the small rules read off it. Game-free for the
 // selftest (tests/awareness-rules-selftest.cpp); a rule here decides nothing, its caller chooses.
@@ -2395,23 +2398,70 @@ constexpr FlightOutcome FlightNext(FlightNow const& now)
 struct FleeFacts
 {
     bool fleeing = false;        // a flight is under way: from the take to its end
-    bool chaserInReach = false;  // a chaser stands within its attack reach of the bot
+    bool chaserInReach = false;  // a chaser's strike-reach entry is broken: the bot stands within that reach
     bool heldAura = false;       // a root, slow (a daze is one) or stun effect on the bot
 };
 
 struct FleeMoments
 {
     bool fleeing = false;
-    bool caught = false;
+    bool inReach = false;
     bool held = false;
 
     bool operator==(FleeMoments const&) const = default;
 };
 
-// The three moments, false outside a flight: fleeing; caught, a chaser can strike now; held, under a root, slow or stun
+// The three moments (AS.28's triggers `fleeing`, `fleeing in reach`, `fleeing held`), false outside a flight
 constexpr FleeMoments MomentsOf(FleeFacts const& facts)
 {
     return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach, facts.fleeing && facts.heldAura};
+}
+
+// AS12a (AS.28): a spec-table row as the flight's gate reads it. `castTime`: its spell has a cast time or is
+// channelled; it fails while the layer moves the bot, and such tools come in a later step
+struct FlightGateRow
+{
+    spec::Kind kind = spec::Kind::Filler;
+    spec::Purpose purpose = spec::Purpose::Close;
+    spec::HealScope scope = spec::HealScope::One;
+    bool castTime = false;
+};
+
+// Whether a row's action may run: always outside a flight; during one only an instant tool of AS.28's four purposes:
+// survive (a defensive; a heal of one whose target is the bot itself), get away (a move tool of purpose Escape), hinder
+// (a control row), get free (a move tool of purpose Free, while held). Attacks, taunts and the pet's rows stay refused
+constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& row, bool healsBot)
+{
+    if (!moments.fleeing)
+        return true;
+    if (row.castTime)
+        return false;
+    switch (row.kind)
+    {
+        case spec::Kind::Defensive:
+        case spec::Kind::Control:
+            return true;
+        case spec::Kind::MoveTool:
+            return row.purpose == spec::Purpose::Escape || (row.purpose == spec::Purpose::Free && moments.held);
+        case spec::Kind::Heal:
+            return row.scope == spec::HealScope::One && healsBot;
+        default:
+            return false;
+    }
+}
+
+// An action's name may stand for several rows (the cat's dash closes in, the flag carrier's escapes): during a flight
+// it passes only with a row and every row of the name passing, so no gap closer slips through a shared name
+constexpr bool FlightNamePasses(FleeMoments const& moments, std::span<FlightGateRow const> rows, bool healsBot)
+{
+    if (!moments.fleeing)
+        return true;
+    if (rows.empty())
+        return false;
+    for (FlightGateRow const& row : rows)
+        if (!FlightRowPasses(moments, row, healsBot))
+            return false;
+    return true;
 }
 
 // The `Retreat` end row's id (AW17): the yards walked (whole, at most 65535) | the whole seconds since the take (at

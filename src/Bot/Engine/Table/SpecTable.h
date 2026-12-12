@@ -126,7 +126,8 @@ enum class Who : uint8_t
 enum class Purpose : uint8_t
 {
     Close,
-    Escape
+    Escape,
+    Free  // breaks a slow or root on the bot (awareness AS.28, AW.49); its rule is "fleeing held"
 };
 
 enum class Centre : uint8_t

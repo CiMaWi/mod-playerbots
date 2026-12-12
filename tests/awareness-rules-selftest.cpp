@@ -11354,6 +11354,120 @@ void TestAs11aReplay(char const* file, char const* tableFile)
     Check(rows == 342, "flight replay: AS2's 342 bots are read");
 }
 
+// AS12a (AS.28): the flight's gate by kind and purpose. Every attack kind is refused in every moment of a flight, with
+// every purpose, scope, cast time and target; outside a flight every row passes
+void TestAs12aAttacksRefused()
+{
+    using spec::Kind;
+    constexpr std::array<Kind, 14> attacks = {
+        Kind::Opener, Kind::Builder, Kind::Spender,   Kind::Filler,   Kind::Aoe,     Kind::Taunt,   Kind::Pet,
+        Kind::Proc,   Kind::Dispel,  Kind::Interrupt, Kind::Cooldown, Kind::Recover, Kind::Renewal, Kind::Form};
+    constexpr std::array<spec::Purpose, 3> purposes = {spec::Purpose::Close, spec::Purpose::Escape,
+                                                       spec::Purpose::Free};
+    constexpr std::array<spec::HealScope, 3> scopes = {spec::HealScope::One, spec::HealScope::Group,
+                                                       spec::HealScope::GroupHard};
+    bool attackRefused = true;
+    bool outsidePasses = true;
+    std::size_t toolKinds = 0;
+    for (std::size_t k = 0; k < spec::KIND_COUNT; ++k)
+    {
+        Kind const kind = static_cast<Kind>(k);
+        bool const attack = std::find(attacks.begin(), attacks.end(), kind) != attacks.end();
+        bool anyPass = false;
+        for (spec::Purpose const purpose : purposes)
+            for (spec::HealScope const scope : scopes)
+                for (bool const castTime : {false, true})
+                    for (bool const healsBot : {false, true})
+                    {
+                        FlightGateRow const row{kind, purpose, scope, castTime};
+                        outsidePasses = outsidePasses && FlightRowPasses(FleeMoments{}, row, healsBot);
+                        for (bool const inReach : {false, true})
+                            for (bool const held : {false, true})
+                            {
+                                bool const passes = FlightRowPasses(FleeMoments{true, inReach, held}, row, healsBot);
+                                anyPass = anyPass || passes;
+                                attackRefused = attackRefused && !(attack && passes);
+                            }
+                    }
+        toolKinds += anyPass;
+    }
+    Check(attackRefused,
+          "flight gate: no attack, taunt, pet, proc, dispel, interrupt, cooldown, recover, renewal or "
+          "form row passes during a flight");
+    Check(outsidePasses, "flight gate: outside a flight every row passes (the gate is a no-op)");
+    Check(toolKinds == 4, "flight gate: exactly four kinds can pass: defensive, control, move tool, heal");
+}
+
+// AS12a: the four purposes of AS.28 by name: survive, get away, hinder, get free; each instant only
+void TestAs12aPurposes()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, false, false};
+    FleeMoments const inReach{true, true, false};
+    FleeMoments const held{true, false, true};
+    FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const control{Kind::Control, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const getFree{Kind::MoveTool, Purpose::Free, spec::HealScope::One, false};
+    FlightGateRow const healOne{Kind::Heal, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const healGroup{Kind::Heal, Purpose::Close, spec::HealScope::Group, false};
+    FlightGateRow const healHard{Kind::Heal, Purpose::Close, spec::HealScope::GroupHard, false};
+
+    Check(FlightRowPasses(fleeing, defensive, false) && FlightRowPasses(inReach, defensive, false),
+          "flight gate: survive: an instant defensive passes (its own health rule decides when)");
+    FlightGateRow slowDefensive = defensive;
+    slowDefensive.castTime = true;
+    Check(!FlightRowPasses(fleeing, slowDefensive, false), "flight gate: a defensive with a cast time is refused");
+    Check(FlightRowPasses(fleeing, escape, false) && FlightRowPasses(inReach, escape, false),
+          "flight gate: get away: an instant move tool of purpose Escape passes");
+    Check(!FlightRowPasses(fleeing, closer, false) && !FlightRowPasses(inReach, closer, false) &&
+              !FlightRowPasses(held, closer, false),
+          "flight gate: a gap closer (move tool of purpose Close) is refused");
+    Check(FlightRowPasses(fleeing, control, false) && FlightRowPasses(inReach, control, false),
+          "flight gate: hinder: an instant control row passes");
+    FlightGateRow slowControl = control;
+    slowControl.castTime = true;
+    Check(!FlightRowPasses(inReach, slowControl, false), "flight gate: a control row with a cast time is refused");
+    Check(!FlightRowPasses(fleeing, getFree, false) && !FlightRowPasses(inReach, getFree, false) &&
+              FlightRowPasses(held, getFree, false) && FlightRowPasses(FleeMoments{true, true, true}, getFree, false),
+          "flight gate: get free: a move tool of purpose Free passes only while the bot is held");
+    FlightGateRow slowFree = getFree;
+    slowFree.castTime = true;
+    Check(!FlightRowPasses(held, slowFree, false), "flight gate: a get-free tool with a cast time is refused");
+    Check(FlightRowPasses(fleeing, healOne, true) && !FlightRowPasses(fleeing, healOne, false),
+          "flight gate: survive: an instant heal of one passes only when its target is the bot itself");
+    Check(!FlightRowPasses(fleeing, healGroup, true) && !FlightRowPasses(fleeing, healHard, true),
+          "flight gate: a group heal is refused even with the bot as its target");
+    FlightGateRow slowHeal = healOne;
+    slowHeal.castTime = true;
+    Check(!FlightRowPasses(fleeing, slowHeal, true), "flight gate: a heal with a cast time is refused");
+}
+
+// AS12a: an action's name with several rows passes only when every row does; a name without a row is refused
+void TestAs12aNames()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, false, false};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const defensive{Kind::Defensive, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const heal{Kind::Heal, Purpose::Close, spec::HealScope::One, false};
+    std::array<FlightGateRow, 2> const dash = {escape, closer};
+    std::array<FlightGateRow, 2> const twoEscapes = {escape, escape};
+    std::array<FlightGateRow, 2> const shieldAndHeal = {defensive, heal};
+
+    Check(!FlightNamePasses(fleeing, {}, false) && FlightNamePasses(FleeMoments{}, {}, false),
+          "flight gate: an action without a row is refused during a flight and passes outside one");
+    Check(!FlightNamePasses(fleeing, dash, false) && FlightNamePasses(FleeMoments{}, dash, false),
+          "flight gate: a name that is an escape in one row and a gap closer in another is refused");
+    Check(FlightNamePasses(fleeing, twoEscapes, false), "flight gate: a name whose rows all pass passes");
+    Check(!FlightNamePasses(fleeing, shieldAndHeal, false) && FlightNamePasses(fleeing, shieldAndHeal, true),
+          "flight gate: a name with a heal row passes only with the bot as the heal's target");
+}
+
 int main(int argc, char** argv)
 {
     TestValues();
@@ -11428,6 +11542,9 @@ int main(int argc, char** argv)
     TestAs11aGenerated();
     TestAs11aMutants();
     TestAs11aReplay(argc > 4 ? argv[4] : "tests/data/as-chase-cases.tsv", argc > 5 ? argv[5] : nullptr);
+    TestAs12aAttacksRefused();
+    TestAs12aPurposes();
+    TestAs12aNames();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
