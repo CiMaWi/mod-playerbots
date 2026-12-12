@@ -22,7 +22,7 @@ inline constexpr auto DestructionRows = spec::Rows(
     SurviveRows, FelhunterRows,
     // Rotation
     TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows,
-    spec::Renewal("immolate", Subject::TargetMine).Instead("immolate"),
+    spec::Renewal("immolate", Subject::TargetMine),
     // Conflagrate and Chaos Bolt whenever they are ready (their old nodes named no trigger; Conflagrate needs its
     // Immolate on the target, the spell's own state)
     spec::Spender("conflagrate"), spec::Spender("chaos bolt"), AgonyOnAttackerRow,
@@ -31,9 +31,9 @@ inline constexpr auto DestructionRows = spec::Rows(
     spec::Spender("shadowburn").When(spec::Trigger("target critical health")), AgonyRow,
     // the old defaults, the corruption renewals among them at their old place
     spec::Spender("immolate"), spec::Spender("incinerate"),
-    spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
-    spec::Renewal("corruption", Subject::TargetMine).Instead("corruption"), spec::Spender("corruption"),
-    spec::Spender("shadow bolt"), LastTapRow,
+    spec::Renewal("corruption on attacker", Subject::Attacker).Instead("corruption on attacker"),
+    spec::Renewal("corruption", Subject::TargetMine).When(spec::TargetLacks("seed of corruption", spec::Mine)),
+    spec::Spender("corruption"), spec::Spender("shadow bolt"), LastTapRow,
     // Filler
     FillerRows);
 

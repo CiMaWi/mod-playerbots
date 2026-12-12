@@ -34,14 +34,15 @@ inline constexpr auto SurvivalRows = spec::Rows(
     spec::Spender("kill shot").When(spec::Trigger("target critical health")),
     spec::Renewal("black arrow", Subject::TargetMine).Instead("black arrow"),
     spec::Recover("viper sting", spec::ManaTier::Low),
-    spec::Renewal("serpent sting", Subject::TargetMine).Instead("no stings"),
-    spec::Renewal("serpent sting on attacker", Subject::Target).Instead("serpent sting on attacker"),
+    spec::Renewal("serpent sting", Subject::TargetMine)
+        .When(spec::TargetLacks("scorpid sting", spec::Mine), spec::TargetLacks("viper sting", spec::Mine)),
+    spec::Renewal("serpent sting on attacker", Subject::Attacker).Instead("serpent sting on attacker"),
     // the old defaults
     spec::Cooldown("kill command"), spec::Spender("kill shot"), spec::Spender("black arrow"),
     spec::Spender("serpent sting"), spec::Spender("aimed shot"), spec::Spender("arcane shot"),
     spec::Spender("steady shot"),
-    // Filler
-    spec::Filler("auto shot"));
+    // Filler: Auto Shot, then melee where Auto Shot is too close (CF10b: a hunter in melee reach had no filler)
+    spec::Filler("auto shot"), spec::Filler("melee"));
 
 inline constexpr spec::Table SurvivalTable{"surv",       spec::Role::Ranged, STRATEGY_TYPE_DPS | STRATEGY_TYPE_RANGED,
                                            SurvivalRows, TrapWeave,          FleeTrigger};

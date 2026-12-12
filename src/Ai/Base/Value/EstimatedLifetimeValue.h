@@ -33,10 +33,14 @@ public:
 
 public:
     float Calculate() override;
+    // The bot's own share of the last estimate (the cast veto, CF.82, takes the others' damage)
+    float OwnDps() const { return ownDps; }
 
 protected:
     float GetBasicDps(uint32 level);
     float GetBasicGs(uint32 level);
+
+    float ownDps = 0.0f;
 };
 
 #endif

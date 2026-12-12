@@ -20,7 +20,7 @@ inline constexpr auto FrostfireRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
     SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, FireMoveRows, BlinkRow,
     // Rotation
-    ManaRows, FireAoeRows, CcRow, ChannelRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
+    ManaRows, FireAoeRows, CcRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Icy Veins, Mirror Image
     spec::Cooldown("combustion").Instead("combustion").Option("boost"),
     spec::Cooldown("icy veins").Instead("icy veins").Option("boost"),
