@@ -201,12 +201,12 @@ int main()
             plan.ranked.options.push_back(
                 OptionOf(Goals::GoalKind::Grind, i + 1, "xp", 450.4f - static_cast<float>(i), 20.0f));
         plan.ranked.options[0].traitNotes = {"careful 0.8", "curious"};
-        plan.ranked.options[1].kind = Goals::GoalKind::Rest;
-        plan.ranked.options[1].reason = "low_health";
+        plan.ranked.options[1].kind = Goals::GoalKind::SickWait;
+        plan.ranked.options[1].reason = "sick";
         OptionsItems(in, items);
         Check(items.size() == Limit(BotStateTopic::Options), "options: seven options are cut to five");
         Check(items.size() == 5 && items[0].name == "grind xp careful curious" && items[0].value == 450 &&
-                  items[0].extra == 1200 && items[1].name == "rest low_health" && items[4].value == 446,
+                  items[0].extra == 1200 && items[1].name == "rest sick" && items[4].value == 446,
               "options: kind, reason and trait words in ranking order, value per minute, seconds");
         bool clean = true;
         for (BotStateItem const& item : items)

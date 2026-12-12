@@ -488,14 +488,15 @@ uint32 LimitSeconds() { return AUCTION_VISIT_SECONDS; }
 
 uint32 GameTick() { return static_cast<uint32>(GameTime::GetGameTimeMS().count()); }
 
-// An auctioneer serves the bot as a banker does: its reaction above Unfriendly (the core's own interaction check)
+// An auctioneer serves the bot as a banker does (Planner::Usable)
 struct AuctioneerCheck
 {
     Player* bot;
     bool operator()(Creature* creature) const
     {
         return creature->IsAlive() && creature->HasNpcFlag(UNIT_NPC_FLAG_AUCTIONEER) &&
-               BankerServes(bot, creature->GetFaction()) && bot->IsWithinDistInMap(creature, AUCTIONEER_SEARCH_YARDS);
+               bot->IsWithinDistInMap(creature, AUCTIONEER_SEARCH_YARDS) &&
+               Planner::Usable(bot, creature->GetFaction(), creature->GetZoneId());
     }
 };
 
@@ -1387,7 +1388,7 @@ std::optional<AuctioneerSpot> AuctioneerSpotNear(Player* bot, uint32 mapId, floa
          indexes->Nearest(Planner::ServiceKind::Auctioneer, mapId, x, y, z, AUCTIONEER_CANDIDATES, yards))
     {
         Planner::Service const& service = indexes->services[candidate.index];
-        if (BankerServes(bot, service.factionTemplate))
+        if (Planner::Usable(bot, service.factionTemplate, service.zoneId))
             return AuctioneerSpot{service.mapId, service.x,     service.y,
                                   service.z,     service.entry, bot->GetExactDist(service.x, service.y, service.z)};
     }

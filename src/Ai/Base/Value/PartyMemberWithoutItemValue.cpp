@@ -5,90 +5,76 @@
  */
 
 #include "PartyMemberWithoutItemValue.h"
+
+#include "Group.h"
+#include "GroupProvisions.h"
 #include "Playerbots.h"
 
-class PlayerWithoutItemPredicate : public FindPlayerPredicate, public PlayerbotAIAware
+std::vector<Item*> Handout::Stacks(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
-public:
-    PlayerWithoutItemPredicate(PlayerbotAI* botAI, std::string const item)
-        : FindPlayerPredicate(), PlayerbotAIAware(botAI), item(item)
+    bool const water = kind == Planner::UpkeepStock::Water;
+    uint32 const category = water ? 59 : 11;
+    std::vector<Item*> stacks;
+    // "conjured water" falls back to any food when the bot holds no drink: only the kind's category counts
+    for (Item* item : botAI->GetAiObjectContext()
+                          ->GetValue<std::vector<Item*>>("inventory items", water ? "conjured water" : "conjured food")
+                          ->Get())
+        if (item->GetTemplate()->Spells[0].SpellCategory == category)
+            stacks.push_back(item);
+    return stacks;
+}
+
+Player* Handout::Next(PlayerbotAI* botAI, Planner::UpkeepStock kind)
+{
+    Player* bot = botAI->GetBot();
+    Group* group = bot->GetGroup();
+    if (!group || bot->IsInCombat())
+        return nullptr;
+
+    std::vector<Item*> const stacks = Stacks(botAI, kind);
+    std::vector<Player*> players;
+    std::vector<UpkeepNeeds::HandoutMember> members;
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
+        Player* player = ref->GetSource();
+        if (!player || player == bot || !player->IsInWorld() || player->GetMap() != bot->GetMap())
+            continue;
+
+        UpkeepNeeds::HandoutMember member;
+        member.cls = player->getClass();
+        member.bot = GET_PLAYERBOT_AI(player) && !IsSelfBot(player);
+        member.reach =
+            player->IsAlive() && !player->isMoving() && bot->GetDistance(player) <= sPlayerbotAIConfig.SpellDistance;
+        if (!member.bot || !member.reach || !UpkeepNeeds::ProvidesFor(member.cls, kind))
+            continue;
+
+        // A mage without a stack conjures its own first: what the member can use shows once it holds one
+        member.takes = stacks.empty();
+        for (Item* item : stacks)
+        {
+            ItemPosCountVec dest;
+            if (player->CanUseItem(item->GetTemplate()) == EQUIP_ERR_OK &&
+                player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false) == EQUIP_ERR_OK)
+            {
+                member.takes = true;
+                break;
+            }
+        }
+        std::pair<uint32, uint32> const held = Provisions::Held(player);
+        member.held = kind == Planner::UpkeepStock::Food ? held.first : held.second;
+        member.healer = PlayerbotAI::IsHeal(player);
+        players.push_back(player);
+        members.push_back(member);
     }
 
-    bool Check(Unit* unit) override
-    {
-        if (!unit->IsAlive())
-            return false;
-
-        Player* member = unit->ToPlayer();
-        if (!member)
-            return false;
-
-        if (!(member->IsInSameGroupWith(botAI->GetBot()) || member->IsInSameRaidWith(botAI->GetBot())))
-            return false;
-
-        PlayerbotAI* memberbotAI = GET_PLAYERBOT_AI(member);
-        if (!memberbotAI)
-            return false;
-
-        return !memberbotAI->GetAiObjectContext()->GetValue<uint32>("item count", item)->Get();
-    }
-
-private:
-    std::string const item;
-};
+    std::size_t const next = UpkeepNeeds::NextHandout(kind, members);
+    return next < players.size() ? players[next] : nullptr;
+}
 
 Unit* PartyMemberWithoutItemValue::Calculate()
 {
-    FindPlayerPredicate* predicate = CreatePredicate();
-    Unit* unit = FindPartyMember(*predicate);
-    delete predicate;
-    return unit;
+    if (Handout::Stacks(botAI, kind).size() < UpkeepNeeds::HANDOUT_STACKS)
+        return nullptr;
+
+    return Handout::Next(botAI, kind);
 }
-
-FindPlayerPredicate* PartyMemberWithoutItemValue::CreatePredicate()
-{
-    return new PlayerWithoutItemPredicate(botAI, qualifier);
-}
-
-class PlayerWithoutFoodPredicate : public PlayerWithoutItemPredicate
-{
-public:
-    PlayerWithoutFoodPredicate(PlayerbotAI* botAI) : PlayerWithoutItemPredicate(botAI, "conjured food") {}
-
-    bool Check(Unit* unit) override
-    {
-        if (!PlayerWithoutItemPredicate::Check(unit))
-            return false;
-
-        Player* member = unit->ToPlayer();
-        if (!member)
-            return false;
-
-        return member->getClass() != CLASS_MAGE;
-    }
-};
-
-class PlayerWithoutWaterPredicate : public PlayerWithoutItemPredicate
-{
-public:
-    PlayerWithoutWaterPredicate(PlayerbotAI* botAI) : PlayerWithoutItemPredicate(botAI, "conjured water") {}
-
-    bool Check(Unit* unit) override
-    {
-        if (!PlayerWithoutItemPredicate::Check(unit))
-            return false;
-
-        Player* member = dynamic_cast<Player*>(unit);
-        if (!member)
-            return false;
-
-        uint8 cls = member->getClass();
-        return cls == CLASS_DRUID || cls == CLASS_HUNTER || cls == CLASS_PALADIN || cls == CLASS_PRIEST ||
-               cls == CLASS_SHAMAN || cls == CLASS_WARLOCK;
-    }
-};
-
-FindPlayerPredicate* PartyMemberWithoutFoodValue::CreatePredicate() { return new PlayerWithoutFoodPredicate(botAI); }
-
-FindPlayerPredicate* PartyMemberWithoutWaterValue::CreatePredicate() { return new PlayerWithoutWaterPredicate(botAI); }

@@ -188,22 +188,24 @@ constexpr std::uint8_t FIRST_ZONE_END_LEVEL = 10;
 
 constexpr bool InFirstZone(std::uint32_t level) { return level && level < FIRST_ZONE_END_LEVEL; }
 
-// The eight start zones (AreaTable.dbc) and the races that start there; a death knight's start is none of them
+// The eight start zones (AreaTable.dbc), the races that start there and their capital; a death knight's start is none
+// of them
 struct StartZone
 {
     std::uint32_t zone{0};
     std::uint32_t races{0};
+    std::uint32_t capital{0};
 };
 
 inline constexpr std::array<StartZone, 8> RACE_START_ZONES{{
-    {12, Races::HUMAN},                // Elwynn Forest
-    {1, Races::DWARF | Races::GNOME},  // Dun Morogh
-    {141, Races::NIGHT_ELF},           // Teldrassil
-    {3524, Races::DRAENEI},            // Azuremyst Isle
-    {14, Races::ORC | Races::TROLL},   // Durotar
-    {215, Races::TAUREN},              // Mulgore
-    {85, Races::UNDEAD},               // Tirisfal Glades
-    {3430, Races::BLOOD_ELF},          // Eversong Woods
+    {12, Races::HUMAN, 1519},                // Elwynn Forest
+    {1, Races::DWARF | Races::GNOME, 1537},  // Dun Morogh
+    {141, Races::NIGHT_ELF, 1657},           // Teldrassil
+    {3524, Races::DRAENEI, 3557},            // Azuremyst Isle
+    {14, Races::ORC | Races::TROLL, 1637},   // Durotar
+    {215, Races::TAUREN, 1638},              // Mulgore
+    {85, Races::UNDEAD, 1497},               // Tirisfal Glades
+    {3430, Races::BLOOD_ELF, 3487},          // Eversong Woods
 }};
 
 // LT1a: whether a far route may go to the zone. A start zone only for the races that start there, at every level (no
@@ -215,6 +217,18 @@ constexpr bool FarDestination(std::uint32_t zone, std::uint8_t race, std::uint32
         if (start.zone == zone)
             return (start.races & RaceBit(race)) != 0;
     return !InFirstZone(level);
+}
+
+// NQ21 (NQ.3, the user): whether a bot may use a service that stands in the zone: below level 10 only in its race's
+// start zone and capital, from 10 on everywhere
+constexpr bool HomeService(std::uint32_t zone, std::uint8_t race, std::uint32_t level)
+{
+    if (!InFirstZone(level))
+        return true;
+    for (StartZone const& start : RACE_START_ZONES)
+        if (start.races & RaceBit(race))
+            return zone == start.zone || zone == start.capital;
+    return true;
 }
 
 // LT1a2: the race's start zone (RACE_START_ZONES); 0: none

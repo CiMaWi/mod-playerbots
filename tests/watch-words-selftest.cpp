@@ -201,7 +201,7 @@ int main()
     std::set<std::string> const classQuest = GoalReasons("src/Ai/World/Rpg/ClassQuestRules.h");
     reasons.insert(classQuest.begin(), classQuest.end());
     Check(reasons.size() >= 25, "the goal reasons are read: " + std::to_string(reasons.size()));
-    Check(reasons.count("class_quest") && reasons.count("low_mana") && reasons.count("bags_full"),
+    Check(reasons.count("class_quest") && reasons.count("gold_short") && reasons.count("bags_full"),
           "constants, locals and conditions are read");
     for (std::string const& reason : reasons)
         Check(!WatchWords::GoalWhy(reason).empty(), "goal reason without words: " + reason);

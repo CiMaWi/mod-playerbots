@@ -500,6 +500,54 @@ inline std::vector<Need> Needs(QuestIndex const& index, std::span<QuestSlot cons
     return needs;
 }
 
+// Needs-and-errands-4 NQ1 (plan 3.2): the quests of the log that call the bot back to a place: a usable hand-in, or a
+// usable open objective area, on the place's map within `reach` yards (2D). A quest counts once. The route's filters
+// hold (Needs): a given-up, red or refused quest, one whose hand-in only a group reaches, and a group quest of a lone
+// bot call it nowhere. `hasSkill(id)` says whether the bot has the skill an area needs (AreaUsable)
+template <typename HasSkill>
+std::uint32_t QuestsNear(QuestIndex const& index, std::span<QuestSlot const> log, std::uint8_t team, std::uint8_t level,
+                         std::uint32_t groupSize, std::span<std::uint32_t const> givenUp, Place const& place,
+                         float reach, HasSkill hasSkill)
+{
+    auto const within = [&place, reach](std::uint32_t map, float x, float y)
+    { return map == place.map && (x - place.x) * (x - place.x) + (y - place.y) * (y - place.y) <= reach * reach; };
+    std::uint32_t count = 0;
+    for (QuestSlot const& slot : log)
+    {
+        QuestRecord const* quest = slot.quest ? index.Find(slot.quest) : nullptr;
+        if (!quest || Take::Holds(givenUp, quest->id) || Take::IsRed(*quest, level))
+            continue;
+        bool calls = false;
+        if (slot.state & QuestPlan::SLOT_COMPLETE)
+        {
+            if (!Take::EndsInDungeonAlone(*quest, groupSize))
+                for (std::uint32_t const at : quest->enders)
+                    if (at < index.places.size() && EnderUsable(index.places[at], team) &&
+                        within(index.places[at].mapId, index.places[at].x, index.places[at].y))
+                    {
+                        calls = true;
+                        break;
+                    }
+        }
+        else if (!RefusedFor(*quest, team) && !Listed(*quest) &&
+                 !((quest->flags & (Take::GROUP_FLAGS | Take::INSTANCE_FLAGS)) && groupSize <= 1))
+            for (std::uint32_t at = 0; at < QuestExec::ObjectiveCount(*quest) && !calls; ++at)
+            {
+                QuestObjective const& objective = QuestExec::ObjectiveAt(*quest, at);
+                if (!Detail::Worked(*quest, at) || !Detail::LeftOf(objective, slot))
+                    continue;
+                for (AreaPoint const& area : objective.areas)
+                    if (AreaUsable(area, team, hasSkill) && within(area.mapId, area.x, area.y))
+                    {
+                        calls = true;
+                        break;
+                    }
+            }
+        count += calls ? 1 : 0;
+    }
+    return count;
+}
+
 // WQ17b: the take of a quest as a need at its givers (on that map, any map when none): one credit that counts nothing
 // itself (questing-4 QU39). None for a quest that counts nothing (its work would count nothing), for one without a
 // giver there (one only an item starts) or whose givers are hostile to the side or

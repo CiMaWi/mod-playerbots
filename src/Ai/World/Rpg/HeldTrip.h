@@ -34,9 +34,10 @@ struct HeldTrip
     uint32 tripStartMs{0};
     float routeSeconds{0.0f};
     std::string place;     // a GM order's place (`playerbots route go`): its first route is logged
-    bool bindInn{false};   // an inn errand: at the end the bot binds at the innkeeper in front of it
-    uint8 bindTries{0};    // an inn errand: binds tried in front of the innkeeper
-    ObjectGuid innKeeper;  // an inn errand: the innkeeper a bind out of his sight walks up to (WT63e-b)
+    bool bindInn{false};   // an inn errand: at the end the bot approaches the innkeeper and binds
+    uint8 bindTries{0};    // an inn errand: binds tried at the innkeeper
+    uint32 innEntry{0};    // an inn errand: the innkeeper's entry, found at the trip's end (his own place)
+    ObjectGuid innKeeper;  // an inn errand: the innkeeper found there, approached on the stand of every visit (NQ34)
     uint32 tripId{0};      // the world log's trip id (WL7)
     // A transport leg's last scan (TravelLegs::TRANSPORT_SCAN_MS)
     uint32 transportScanMs{0};

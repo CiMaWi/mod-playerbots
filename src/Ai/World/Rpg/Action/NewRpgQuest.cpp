@@ -633,6 +633,7 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
         if (accept)
         {
             AcceptQuest(quest, guid);
+            Planner::NoteBusiness(botAI);
             if (onOrder)
                 Planner::NotePickup(botAI, true, true);
             if (botAI->GetMaster())
@@ -647,6 +648,7 @@ bool NewRpgBaseAction::InteractWithNpcOrGameObjectForQuest(ObjectGuid guid)
         if (status == QUEST_STATUS_COMPLETE && MakeRoomForHandIn(quest))
         {
             TurnInQuest(quest, guid);
+            Planner::NoteBusiness(botAI);
             if (botAI->GetMaster())
                 botAI->TellMasterNoFacing(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                     "new_rpg_quest_rewarded",

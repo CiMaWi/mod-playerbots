@@ -696,9 +696,6 @@ struct DangerPart
     float deadlyYards = 0.0f;
     std::uint16_t unquietLinks = 0;  // links that are not quiet for the level: a sick bot's measure (§3.6)
     float penaltySeconds = 0.0f;     // what the deadly links added to the way's seconds
-    // 0 since AW47 (passable ground costs its walk). Kept only for the errand's vendor check, which subtracts it
-    // (Action/NewRpgErrandStart.cpp, not this plan's file); it goes with that reader (ToDo 2026-12-08)
-    float fightSeconds = 0.0f;
     Ground goal = Ground::Quiet;
     Ground start = Ground::Quiet;
 };

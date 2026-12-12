@@ -7,47 +7,57 @@
 #ifndef PLAYERBOTS_PARTYMEMBERWITHOUTITEMVALUE_H
 #define PLAYERBOTS_PARTYMEMBERWITHOUTITEMVALUE_H
 
+#include <vector>
+
 #include "NamedObjectContext.h"
 #include "PartyMemberValue.h"
+#include "UpkeepNeedRules.h"
 
+class Item;
+class Player;
 class PlayerbotAI;
 class Unit;
 
-class PartyMemberWithoutItemValue : public PartyMemberValue, public Qualified
+// A mage's conjured food and water for its group (needs and errands NQ28; the rules in UpkeepNeedRules.h)
+namespace Handout
+{
+// The mage's conjured stacks of the kind (food or water, never the other)
+std::vector<Item*> Stacks(PlayerbotAI* botAI, Planner::UpkeepStock kind);
+// The bot member near the mage that is short of the kind and is served next, or null. Outside combat only
+Player* Next(PlayerbotAI* botAI, Planner::UpkeepStock kind);
+}  // namespace Handout
+
+// Whom the mage hands a stack of the kind now: Handout::Next while it holds a stack to spare
+class PartyMemberWithoutItemValue : public PartyMemberValue
 {
 public:
-    PartyMemberWithoutItemValue(PlayerbotAI* botAI, std::string const name = "party member without item")
-        : PartyMemberValue(botAI, name)
+    PartyMemberWithoutItemValue(PlayerbotAI* botAI, std::string const name, Planner::UpkeepStock kind)
+        : PartyMemberValue(botAI, name), kind(kind)
     {
     }
 
 protected:
     Unit* Calculate() override;
-    virtual FindPlayerPredicate* CreatePredicate();
+
+    Planner::UpkeepStock const kind;
 };
 
 class PartyMemberWithoutFoodValue : public PartyMemberWithoutItemValue
 {
 public:
     PartyMemberWithoutFoodValue(PlayerbotAI* botAI, std::string const name = "party member without food")
-        : PartyMemberWithoutItemValue(botAI, name)
+        : PartyMemberWithoutItemValue(botAI, name, Planner::UpkeepStock::Food)
     {
     }
-
-protected:
-    FindPlayerPredicate* CreatePredicate() override;
 };
 
 class PartyMemberWithoutWaterValue : public PartyMemberWithoutItemValue
 {
 public:
     PartyMemberWithoutWaterValue(PlayerbotAI* botAI, std::string const name = "party member without water")
-        : PartyMemberWithoutItemValue(botAI, name)
+        : PartyMemberWithoutItemValue(botAI, name, Planner::UpkeepStock::Water)
     {
     }
-
-protected:
-    FindPlayerPredicate* CreatePredicate() override;
 };
 
 #endif

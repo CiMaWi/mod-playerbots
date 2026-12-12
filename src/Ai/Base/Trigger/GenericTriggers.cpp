@@ -21,6 +21,7 @@
 #include "LastSpellCastValue.h"
 #include "NewRpgTriggers.h"
 #include "ObjectGuid.h"
+#include "PartyMemberWithoutItemValue.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -228,32 +229,22 @@ bool AoeTrigger::IsActive()
     return HasEnoughAoeTargets(botAI, current_target->GetPosition(), range, static_cast<uint32>(amount));
 }
 
-// The mage's conjure triggers. A bot with the food cheat eats and drinks without items and keeps not conjuring; an
-// honest one conjures what it lacks. With no free bag slot the conjured item has no room, so the trigger stays quiet
-// instead of a futile cast every interval.
-bool NoFoodTrigger::IsActive()
+// The mage's conjure triggers (UpkeepNeeds::ConjureWanted): its own stock first (a bot with the food cheat eats and
+// drinks without items), then a stack for a bot member that is short (NQ28). With no free bag slot the conjured item
+// has no room, so the trigger stays quiet instead of a futile cast every interval.
+static bool ConjureActive(PlayerbotAI* botAI, Planner::UpkeepStock kind)
 {
-    if (Upkeep::FoodCheat(botAI))
-        return false;
-
-    return AI_VALUE2(std::vector<Item*>, "inventory items", "conjured food").empty() &&
-           bot->GetFreeInventorySpace() > 0;
+    uint32 const stacks = static_cast<uint32>(Handout::Stacks(botAI, kind).size());
+    bool const freeSlot = botAI->GetBot()->GetFreeInventorySpace() > 0;
+    bool const cheat = Upkeep::FoodCheat(botAI);
+    // The group is asked only where the answer hangs on it
+    bool const own = UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, false);
+    return own || (UpkeepNeeds::ConjureWanted(stacks, freeSlot, cheat, true) && Handout::Next(botAI, kind));
 }
 
-bool NoDrinkTrigger::IsActive()
-{
-    if (Upkeep::FoodCheat(botAI))
-        return false;
+bool NoFoodTrigger::IsActive() { return ConjureActive(botAI, Planner::UpkeepStock::Food); }
 
-    // "conjured water" falls back to any food when the bot holds no drink: only a drink (category 59) counts
-    for (Item* item : AI_VALUE2(std::vector<Item*>, "inventory items", "conjured water"))
-    {
-        if (item->GetTemplate()->Spells[0].SpellCategory == 59)
-            return false;
-    }
-
-    return bot->GetFreeInventorySpace() > 0;
-}
+bool NoDrinkTrigger::IsActive() { return ConjureActive(botAI, Planner::UpkeepStock::Water); }
 
 bool TargetInSightTrigger::IsActive() { return AI_VALUE(Unit*, "grind target"); }
 
@@ -751,20 +742,7 @@ bool ReturnToStayPositionTrigger::IsActive()
     return false;
 }
 
-bool GiveItemTrigger::IsActive()
-{
-    return AI_VALUE2(Unit*, "party member without item", item) && AI_VALUE2(uint32, "item count", item);
-}
-
-bool GiveFoodTrigger::IsActive()
-{
-    return AI_VALUE(Unit*, "party member without food") && AI_VALUE2(uint32, "item count", item);
-}
-
-bool GiveWaterTrigger::IsActive()
-{
-    return AI_VALUE(Unit*, "party member without water") && AI_VALUE2(uint32, "item count", item);
-}
+bool GiveItemTrigger::IsActive() { return AI_VALUE(Unit*, value) != nullptr; }
 
 Value<Unit*>* SnareTargetTrigger::GetTargetValue() { return context->GetValue<Unit*>("snare target", spell); }
 

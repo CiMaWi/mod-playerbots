@@ -788,7 +788,11 @@ inline DemandAnswer Demand(DemandInput const& input)
                       return std::make_tuple(!x.candidate, -x.strength, x.itemLevel, x.keep.entry) <
                              std::make_tuple(!y.candidate, -y.strength, y.itemLevel, y.keep.entry);
                   });
+        // Food and water are kept up to the grouped amount, grouped or not (NQ27: what a group bought is not sold
+        // when it ends); what is bought stays the wanted stock
         std::uint32_t left = line.wantedStock;
+        if (slot == DemandSlot::Food || slot == DemandSlot::Drink)
+            left = std::max(left, UpkeepNeeds::ProvisionAmount(StockKindOf(slot), input.cls));
         for (std::size_t const i : members)
         {
             DemandKeep& keep = pending[i].keep;

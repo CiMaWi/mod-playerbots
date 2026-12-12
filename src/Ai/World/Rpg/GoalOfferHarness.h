@@ -135,7 +135,7 @@ inline std::vector<Check> OfferChecks()
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
     provider = kept;
 
-    // A test's joins: every offer the bot may take is a forced Join, worth the reference rate without a provider; a
+    // A test's joins: every offer the bot may take is a forced Join, worth the band's rate without a provider; a
     // sick bot still declines, and an offer it may not take stays declined
     Situation forced = OfferSituation({OfferOf(9.0f), OfferOf(1.0f, 1)}, true);
     forced.offers.back().asker = OFFER_ASKER + 1;
@@ -178,7 +178,7 @@ inline std::vector<Check> OfferChecks()
     // A ranked Join the plan did not start is declined: busy when it led the plan, outranked when a higher kind did (a
     // forced or a due goal)
     Ranked led = better;
-    Option sickRest = Made(GoalKind::Rest, 0, 1.0f);
+    Option sickRest = Made(GoalKind::SickWait, 0, 1.0f);
     sickRest.forced = true;
     led.options.insert(led.options.begin(), sickRest);
     Add(checks, "offers: a ranked Join not started is declined busy when it led, else outranked",
@@ -193,7 +193,7 @@ inline std::vector<Check> OfferChecks()
     auto const onlyJoinRest = [](Ranked const& ranked)
     {
         return std::all_of(ranked.options.begin(), ranked.options.end(), [](Option const& option)
-                           { return option.kind == GoalKind::Join || option.kind == GoalKind::Rest; });
+                           { return option.kind == GoalKind::Join || option.kind == GoalKind::SickWait; });
     };
     auto const droppedFor = [](Ranked const& ranked, char const* reason)
     {
@@ -205,24 +205,23 @@ inline std::vector<Check> OfferChecks()
     gathering.purposeState = PURPOSE_GATHERING;
     gathering.purposeAsker = OFFER_ASKER;
     gathering.purposePlace = {EASTERN, -9300.0f, 60.0f, 0.0f};
-    Situation hurt = OfferSituation({OfferOf(1.0f)}, true);
-    hurt.healthPercent = 30.0f;
-    Ranked const member = Rank(gathering, hurt);
+    Situation offered = OfferSituation({OfferOf(1.0f)}, true);
+    Ranked const member = Rank(gathering, offered);
     Option const* const own = Top(member);
-    Add(checks, "purpose: a gathering bot's top goal is the forced Join to its meeting place; only Join and rest stay",
+    Add(checks, "purpose: a gathering bot's top goal is the forced Join to its meeting place; only the Join stays",
         own && own->kind == GoalKind::Join && own->target == OFFER_ASKER && own->forced && own->reason == "gathering" &&
-            own->place.x == -9300.0f && Has(member, GoalKind::Rest) && onlyJoinRest(member) &&
+            own->place.x == -9300.0f && member.options.size() == 1 && onlyJoinRest(member) &&
             droppedFor(member, PURPOSE_REASON) && AnswerOf(member) == "purpose",
         Summary(member));
 
     Snapshot asking = gathering;
     asking.purposeState = 0;  // Assembling: the asker waits for its party
-    Ranked const asker = Rank(asking, hurt);
+    Ranked const asker = Rank(asking, offered);
     Situation healthy = OfferSituation({}, true);
     Ranked const idle = Rank(asking, healthy);
-    Add(checks, "purpose: an Assembling asker keeps rest only, no Join of its own",
-        !Has(asker, GoalKind::Join) && Has(asker, GoalKind::Rest) && onlyJoinRest(asker) &&
-            droppedFor(asker, PURPOSE_REASON) && idle.options.empty() && droppedFor(idle, PURPOSE_REASON),
+    Add(checks, "purpose: an Assembling asker keeps no option, no Join of its own",
+        asker.options.empty() && droppedFor(asker, PURPOSE_REASON) && idle.options.empty() &&
+            droppedFor(idle, PURPOSE_REASON),
         Summary(asker) + " | " + Summary(idle));
 
     // The step city (WS12e): the asker alone gets the forced Join, to the nearest capital by the route
@@ -231,7 +230,7 @@ inline std::vector<Check> OfferChecks()
     seeking.cities = {{EASTERN, -8000.0f, 60.0f, 0.0f}, {EASTERN, -4900.0f, -990.0f, 0.0f}};
     RouteContext routes;
     routes.travel = [](Place const&, Place const& to) { return to.x > -6000.0f ? 40.0f : 400.0f; };
-    Situation way = hurt;
+    Situation way = offered;
     FillCityWay(seeking, routes, 7.0f, way);
     Ranked const walking = Rank(seeking, way);
     Option const* const trip = Top(walking);
@@ -243,7 +242,7 @@ inline std::vector<Check> OfferChecks()
     sickSeeking.sickMs = 60000;
     RouteContext noWays;
     noWays.travel = [](Place const&, Place const&) { return -1.0f; };
-    Situation noCity = hurt;
+    Situation noCity = offered;
     FillCityWay(seeking, noWays, 7.0f, noCity);
     Add(checks, "purpose: the step city's asker gets the forced Join to the nearest capital by route, no one else",
         trip && trip->kind == GoalKind::Join && trip->forced && trip->reason == "city" && trip->place.x == -4900.0f &&
@@ -254,15 +253,15 @@ inline std::vector<Check> OfferChecks()
 
     Snapshot sickMember = gathering;
     sickMember.sickMs = 60000;
-    Situation deadSituation = hurt;
+    Situation deadSituation = offered;
     deadSituation.dead = true;
     Snapshot noAsker = gathering;
     noAsker.purposeAsker = 0;
-    Ranked const sickRanked = Rank(sickMember, hurt);
+    Ranked const sickRanked = Rank(sickMember, offered);
     Ranked const deadMember = Rank(gathering, deadSituation);
-    Ranked const askerless = Rank(noAsker, hurt);
+    Ranked const askerless = Rank(noAsker, offered);
     Add(checks, "purpose: no own Join while sick (the sick rest and gate stay), dead, or without an asker",
-        !Has(sickRanked, GoalKind::Join) && TopIs(sickRanked, GoalKind::Rest, 0) &&
+        !Has(sickRanked, GoalKind::Join) && TopIs(sickRanked, GoalKind::SickWait, 0) &&
             droppedFor(sickRanked, SICK_REASON) && !droppedFor(sickRanked, PURPOSE_REASON) &&
             !Has(deadMember, GoalKind::Join) && !Has(askerless, GoalKind::Join),
         Summary(sickRanked) + " | " + Summary(deadMember) + " | " + Summary(askerless));

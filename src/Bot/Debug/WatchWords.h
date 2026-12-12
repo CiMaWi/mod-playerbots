@@ -92,6 +92,7 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"bags_full", "bags are full"},
                                {"bags_full_vendor_near", "bags are full and a vendor is near"},
                                {"repair", "gear is damaged"},
+                               {"stock", "supplies are running low"},
                                {"craft", "materials are ready"},
                                {"bag_worth_price", "a bigger bag is worth it"},
                                {"low_health", "low health"},
@@ -100,7 +101,9 @@ constexpr Word GOAL_WORDS[] = {{"sick", "sick"},
                                {"joins", "joining others"},
                                {"gathering", "others are gathering"},
                                {"city", "to the city"},
-                               {"bind_far", "the inn is far from here"}};
+                               {"bind_far", "the inn is far from here"},
+                               {"home", "quests call me back here"},
+                               {"capital", "the capital is a good home"}};
 
 constexpr Word ERRAND_WORDS[] = {{"repair_due", "gear is damaged"},
                                  {"stock_due", "supplies are low"},

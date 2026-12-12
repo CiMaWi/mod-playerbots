@@ -2832,8 +2832,8 @@ void TravelMgr::PrepareDestinationCache()
                 ++innSpots;
 
                 LevelBracket bracket = zone2LevelBracket[areaId];
-                WorldPosition loc(mapId, x + cos(orient) * WorldTravel::INN_FRONT_YARDS,
-                                  y + sin(orient) * WorldTravel::INN_FRONT_YARDS, z + WorldTravel::INN_FRONT_RISE,
+                WorldPosition loc(mapId, x + cos(orient) * WorldTravel::INN_LANDING_YARDS,
+                                  y + sin(orient) * WorldTravel::INN_LANDING_YARDS, z + WorldTravel::INN_LANDING_RISE,
                                   orient + M_PI);
                 InnInfo const inn{loc, area->ID, areaId};
                 if (forHorde)

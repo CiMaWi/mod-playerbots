@@ -1351,11 +1351,6 @@ bool HandleGoalsCommand(ChatHandler* handler, char const* args)
         inputs.snapshot = FillSnapshot(player, 0);
         FillTakeable(player, inputs.snapshot);  // the game's answer, as the goals job's snapshot carries it (WQ41)
         FillUpgrades(player, inputs.snapshot);  // the reward upgrades, as it carries them (questing-2 QS5)
-        inputs.situation.healthPercent = player->GetHealthPct();
-        uint32 const maxMana = player->GetMaxPower(POWER_MANA);
-        inputs.situation.manaPercent =
-            maxMana > 0 ? 100.0f * static_cast<float>(player->GetPower(POWER_MANA)) / static_cast<float>(maxMana)
-                        : -1.0f;
     }
     Snapshot const& snapshot = inputs.snapshot;
     Goals::Situation& situation = inputs.situation;

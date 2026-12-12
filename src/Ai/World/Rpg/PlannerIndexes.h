@@ -212,6 +212,7 @@ struct SpawnRecord
     bool hostileToAlliance{false};
     bool hostileToHorde{false};
     std::uint32_t spawnId{0};  // NR9: its spawn in creature or gameobject data (the map's spawn id store finds it)
+    bool civilian{false};      // a creature the core flags civilian: it does not attack
 };
 
 struct ZoneRecord
@@ -267,6 +268,7 @@ struct Service
     PlaceSide side{PlaceSide::None};  // LC18g: a creature's by its reactions; an object (mailbox, station) its town's,
                                       // neutral outside one
     std::uint32_t spawnId{0};         // NR9: the spawn's id (SpawnRecord::spawnId)
+    bool civilian{false};             // SpawnRecord::civilian
 };
 
 struct Hub
@@ -565,6 +567,17 @@ public:
             ServiceKind::Station, mapId, x, y, z, k, [focus](Service const& s) { return s.focus == focus; }, maxYards);
     }
 
+    // The maps that hold a service of the kind, in map order (NQ7: a class trainer on any map)
+    std::vector<std::uint32_t> MapsWith(ServiceKind kind) const
+    {
+        std::vector<std::uint32_t> maps;
+        for (auto const& [tag, bounds] : _bounds)
+            if ((tag >> 24) == static_cast<std::uint32_t>(kind))
+                maps.push_back(tag & 0xFFFFFFu);
+        std::sort(maps.begin(), maps.end());
+        return maps;
+    }
+
     // Every service of the kind on the map, nearest first; within maxYards when given
     std::vector<Nearby> NearestAll(ServiceKind kind, std::uint32_t mapId, float x, float y, float z,
                                    float maxYards = 0.0f) const
@@ -709,7 +722,7 @@ private:
                                 spawn.mailbox || spawn.focus
                                     ? PlaceSide::Neutral
                                     : SideOfReactions(spawn.answered, spawn.hostileToAlliance, spawn.hostileToHorde),
-                                spawn.spawnId});
+                                spawn.spawnId, spawn.civilian});
             std::int32_t const cx = Detail::Cell(spawn.x, SERVICE_CELL_YARDS);
             std::int32_t const cy = Detail::Cell(spawn.y, SERVICE_CELL_YARDS);
             for (ServiceKind const kind : kinds)

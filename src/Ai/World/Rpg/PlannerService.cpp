@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "AiObjectContext.h"
 #include "AssemblyMgr.h"
 #include "Awareness.h"
 #include "Bag.h"
@@ -36,6 +37,7 @@
 #include "CraftVisit.h"
 #include "DBCStores.h"
 #include "EventLog.h"
+#include "FarTaste.h"
 #include "Formulas.h"
 #include "GameTime.h"
 #include "GatherLive.h"
@@ -304,9 +306,6 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
 uint32 BlockMs() { return sPlayerbotAIConfig.WorldTravel.PlannerBlockMinutes * MINUTE * IN_MILLISECONDS; }
 
-// How long a bot stays near an inn before the planner binds it there (NR.5); 0 = no dwell
-uint32 InnDwellMs() { return sPlayerbotAIConfig.WorldTravel.InnDwellMinutes * MINUTE * IN_MILLISECONDS; }
-
 Place PlaceOf(Player* bot) { return {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}; }
 
 // What Player::DurabilityRepair would charge for the item, without repairing it (DurabilityRepairAll(false, ...)
@@ -406,6 +405,12 @@ void FillSlots(Player* bot, std::vector<QuestSlot>& quests)
             std::copy(std::begin(it->second.ItemCount), std::end(it->second.ItemCount), entry.items.begin());
         quests.push_back(entry);
     }
+}
+
+bool Usable(Player const* bot, uint32 factionTemplate, uint32 zoneId)
+{
+    return FarTaste::HomeService(zoneId, bot->getRace(), bot->GetLevel()) &&
+           bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(factionTemplate), bot) > REP_UNFRIENDLY;
 }
 
 namespace
@@ -549,6 +554,7 @@ void NoteNotStarted(Player* bot, GoalApply::StartResult result, Goals::GoalKind 
                              : result == GoalApply::StartResult::NoExecutor ? "no_executor"
                              : result == GoalApply::StartResult::Stalled    ? "stalled"
                              : result == GoalApply::StartResult::Retry      ? "retry"
+                             : result == GoalApply::StartResult::NotYet     ? "not_yet"
                                                                             : "refused";
     EventLog::Emit(bot, EventLog::EventType::SwitchNotStarted, word, static_cast<uint32>(kind));
 }
@@ -900,7 +906,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 return false;
             RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(goal.place)), word);
             return true;
-        case GoalApply::Executor::Rest:
+        case GoalApply::Executor::Wait:
             RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
             bot->SetStandState(UNIT_STAND_STATE_SIT);
             return true;
@@ -908,14 +914,18 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
         {
             // The planner's order names its innkeeper (the hearth goal's target); the bridge's set-hearth names none:
             // the entry picks
-            NewRpgInternal::BindOrder order{.order = true, .word = word};
+            NewRpgInternal::BindOrder order{.word = word};
             if (goal.source == GoalApply::Source::Planner)
+            {
                 order.innkeeper = goal.target;
+                order.innRating = goal.innRating;
+                order.homeRating = goal.homeRating;
+            }
             return NewRpgInternal::StartBind(botAI, order);
         }
         case GoalApply::Executor::Errand:
         {
-            // A sick bot outside every safe area goes in by its hearthstone (NR3); its errand at the inn comes next
+            // A sick bot with no errand in reach goes by its hearthstone (NR3); its errand at the inn comes next
             if (goal.source == GoalApply::Source::Planner && goal.reason == Goals::SICK_HEARTH_REASON)
                 return NewRpgInternal::StartSickHearth(botAI, word);
             // The planner's order names its vendor (for a bag the nearest that sells it); the bridge's names none
@@ -927,12 +937,17 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 // due need it is, not as an ordered vendor
                 if (!Goals::OwnStopReason(goal.reason))
                     order.vendor = goal.target;
+                else if (goal.reason == Goals::TRAINING_REASON && goal.trainerEntry)
+                {
+                    order.trainer = goal.trainerEntry;
+                    order.trainerPlace = PositionOf(goal.place);
+                }
                 order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
                     order.item = goal.target;
-                    order.vendor = indexes ? NewRpgInternal::BagVendorOf(bot, *indexes, goal.target) : 0;
+                    order.vendor = indexes ? NewRpgInternal::BagVendorOf(botAI, *indexes, goal.target) : 0;
                 }
             }
             return NewRpgInternal::StartErrand(botAI, order);
@@ -1155,6 +1170,22 @@ void LogRoute(Player* bot, Goals::GoalPlan const& plan)
 // (questing-2 QS24c: the job waits for them as for the indexes; until then the bot takes the fallback's pick)
 bool GoalsDataReady() { return IndexesReady() && QuestsReady() && !NodeTargetsPending(); }
 
+// The share of each quest's work the bot has left (QuestFields::WorkLeft), from its log and the shared index; a quest
+// the bot does not hold, or an index still building, counts as all its work left
+std::function<float(uint32)> WorkLeftOf(Player* bot)
+{
+    std::shared_ptr<QuestIndex const> quests = QuestsReady() ? Quests() : nullptr;
+    std::vector<QuestSlot> slots;
+    FillSlots(bot, slots);
+    return [quests = std::move(quests), slots = std::move(slots)](uint32 quest)
+    {
+        QuestRecord const* record = quests ? quests->Find(quest) : nullptr;
+        auto const slot =
+            std::find_if(slots.begin(), slots.end(), [quest](QuestSlot const& held) { return held.quest == quest; });
+        return record && slot != slots.end() ? QuestFields::WorkLeft(*record, *slot) : 1.0f;
+    };
+}
+
 // One option started as the bot's goal (GoalApply::StartActive); its row shows the ranking with it first. A goal (no
 // interlude) starts its run anew, and does not start while its key stalled (log: the
 // signature at this plan). An interlude keeps the run and progress of the goal it interrupts
@@ -1166,19 +1197,31 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     GoalApply::Active goal = GoalApply::FromOption(option, GoalApply::Source::Planner, now);
     if (!GoalApply::MayReplace(goals.slot.Query(), goal.source))
         return GoalApply::StartResult::Refused;
-    if (GoalApply::RetryWaits(goals, goal.kind, now) || GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now))
+    if (GoalApply::RetryWaits(goals, goal.kind, now) ||
+        GoalApply::MissedWaits(goals, goal, bot->GetLevel(), now, bot->GetMoney()))
     {
         retrySkips.fetch_add(1, std::memory_order_relaxed);
         return GoalApply::StartResult::Retry;
     }
+    // NQ29: a pressing or blocking need over an order under way ends it (GoalApply::NoteReplan); the work its quests
+    // had left goes on the need row below
+    bool const endsOrder = option.level >= Goals::NeedLevel::Pressing && GoalApply::OrderUnderWay(goals);
+    float const workLeft = endsOrder ? GoalApply::MostWorkLeft(*goals.route.running, WorkLeftOf(bot)) : 0.0f;
     GoalApply::Executor const executor = GoalApply::ExecutorFor(goal, ReachOf(bot, goal, tests));
     uint64 const key = GoalApply::GoalKey(goal, executor);
+    // NQ5: an errand or bind that cannot start this second is no refusal: nothing is waited for or blocked
+    char const* const blocked = executor == GoalApply::Executor::Errand || executor == GoalApply::Executor::Bind
+                                    ? NewRpgInternal::ErrandBlocked(botAI)
+                                    : nullptr;
+    if (blocked)
+        WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "not_yet", blocked,
+                           static_cast<float>(goal.kind));
     // Strength SG8 (PLAN 3.6): an interlude keeps the strength goal it interrupts (the needs' trip does not end an
     // earning): its run is set aside while the goal's status hands over and given back once the interlude holds
     std::optional<GoalApply::StrengthRun> aside = GoalApply::SetStrengthAside(goals, goal.kind);
-    GoalApply::StartResult const result =
-        GoalApply::StartActive(goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot)},
-                               [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
+    GoalApply::StartResult const result = GoalApply::StartActive(
+        goals, goal.kind, executor, {key, log, XpNow(bot), true, now, BlockMs(), GainNow(bot), blocked != nullptr},
+        [&] { return StartGoal(botAI, bot, goals, goal, executor, tests, word); });
     if (result != GoalApply::StartResult::Started && aside)
         goals.strengthRun = std::move(aside);
     NoteStalled(bot, goals);
@@ -1188,8 +1231,15 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
         GoalApply::NoteRefused(goals, goal, bot->GetLevel(), now);
     if (result != GoalApply::StartResult::Started)
         return result;
+    // NQ29: the need row (world-log upkeep need_<level>): an option a need made started, the option's reason, the most
+    // work a quest of the order it ended had left (ref 1; 0 and ref 0 when it ended none)
+    if (option.level != Goals::NeedLevel::None)
+        WorldLog::Decision(
+            bot, WorldLogFormat::DecisionKind::Upkeep, std::string("need_") + WorldTravel::NeedLevelWord(option.level),
+            Goals::LogWord(option.reason.empty() ? "none" : option.reason), workLeft, {}, endsOrder ? 1 : 0);
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
+    goals.sold = false;
     if (!aside && !Goals::IsInterlude(goal.kind))  // strength SG8: one that waited behind an interlude, replaced
         LogStrengthEnd(botAI, goals, true);
     goals.slot.Set(std::move(goal));
@@ -1308,6 +1358,13 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.current = {current.kind, current.target, current.valuePerMinute, false, false, current.targetType};
     in.fresh = &goals.plan->ranked;
     in.delta = moments;
+    // NQ8, NQ32: the plan's errand for a need at hand is the opportunity the replan picks up (a plan holds one errand)
+    for (Goals::Option const& option : goals.plan->ranked.options)
+        if (option.kind == Goals::GoalKind::Errand)
+        {
+            in.delta.needAtHand = Goals::NeedAtHand(option, bot->GetSpeed(MOVE_RUN));
+            break;
+        }
     Snapshot traits;
     traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
     in.weights = Goals::FromTraits(traits);
@@ -1315,19 +1372,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     // a quest the bot does not hold, or an index still building, counts as all its work left
     in.orderRuns = GoalApply::OrderUnderWay(goals);
     if (in.orderRuns)
-    {
-        std::shared_ptr<QuestIndex const> const quests = QuestsReady() ? Quests() : nullptr;
-        std::vector<QuestSlot> slots;
-        FillSlots(bot, slots);
-        auto const workLeft = [&quests, &slots](uint32 quest)
-        {
-            QuestRecord const* record = quests ? quests->Find(quest) : nullptr;
-            auto const slot = std::find_if(slots.begin(), slots.end(),
-                                           [quest](QuestSlot const& held) { return held.quest == quest; });
-            return record && slot != slots.end() ? QuestFields::WorkLeft(*record, *slot) : 1.0f;
-        };
-        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, workLeft);
-    }
+        in.finishFirst = GoalApply::FinishesFirst(*goals.route.running, WorkLeftOf(bot));
     // Questing-4 QU37c: the variation's draw
     in.botKey = bot->GetGUID().GetCounter();
     in.ordersDone = goals.ordersDone;
@@ -1391,6 +1436,15 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
     goals.stall = goals.stall || at.stalled;
     GoalApply::TakePlan(goals, answer->plan, result.takenMs, at);
     goals.planVersion = result.stateVersion;
+    // NQ32: the repair's level, the needs list's wanted stock and training rise at the plan that first finds them: the
+    // rise row, as the pressure trigger writes it for the bags (WorldTravel::LogLevelRose). The repair's here too: a
+    // repair picked up at hand was done before the trigger's next look
+    if (answer->plan->repairLevel > (lastPlan ? lastPlan->repairLevel : WorldTravel::NeedLevel::None))
+        WorldTravel::LogLevelRose(bot, "repair", answer->plan->repairLevel);
+    if (answer->plan->stockWanted & ~(lastPlan ? lastPlan->stockWanted : 0))
+        WorldTravel::LogLevelRose(bot, "stock", WorldTravel::NeedLevel::Wanted);
+    if (answer->plan->trainingWanted && !(lastPlan && lastPlan->trainingWanted))
+        WorldTravel::LogLevelRose(bot, "training", WorldTravel::NeedLevel::Wanted);
     // A plan with no option starts no goal, so no start writes its row: written here, so every plan taken that ranked
     // nothing shows in the log (none:0)
     if (answer->plan->ranked.options.empty())
@@ -1479,23 +1533,24 @@ void TakeGoals(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Resu
 constexpr std::size_t VENDORS_SEEN = 8;      // the nearest vendors the live Situation weighs
 constexpr std::size_t BAG_VENDORS_SEEN = 4;  // the nearest bag vendors, each with its largest bag
 
-// The core's interact test (Player::GetNPCIfCanInteractWith), as the errand entry's: a reaction above Unfriendly
-bool Trades(Player* bot, Service const& service)
-{
-    return bot->GetFactionReactionTo(sFactionTemplateStore.LookupEntry(service.factionTemplate), bot) > REP_UNFRIENDLY;
-}
-
 static_assert(REP_HOSTILE == Upkeep::HUB_HOSTILE_RANK, "the hub's hostile rank is the core's REP_HOSTILE");
 
-// NR3: a hub is safe for the bot (Upkeep::HubSafe): not the other side's, a flight master or an innkeeper, no creature
-// member hostile to the bot by its reputation. Map thread: the reactions read the bot's reputation
+bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
+{
+    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+}
+
+// NR3: a hub is safe for the bot (Upkeep::HubSafe): its home's town; else not the other side's, a flight master or an
+// innkeeper, no creature member that attacks hostile to the bot by its reputation. Map thread: the reactions read the
+// bot's reputation
 bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
 {
+    bool const home = HubHolds(hub, bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY);
     PlaceSide const other = bot->GetTeamId() == TEAM_ALLIANCE ? PlaceSide::Horde : PlaceSide::Alliance;
     bool const otherSide = hub.side == other;
     bool const flightOrInn = hub.Has(ServiceKind::FlightMaster) || hub.Has(ServiceKind::Innkeeper);
     bool const hostile =
-        !otherSide && flightOrInn &&
+        !home && !otherSide && flightOrInn &&
         std::any_of(
             hub.members.begin(), hub.members.end(),
             [bot, &indexes](uint32_t member)
@@ -1504,30 +1559,32 @@ bool HubSafeFor(Player* bot, PlannerIndexes const& indexes, Hub const& hub)
                 FactionTemplateEntry const* faction = service.mailbox || service.focus
                                                           ? nullptr
                                                           : sFactionTemplateStore.LookupEntry(service.factionTemplate);
-                return faction && Upkeep::HostileMember(static_cast<int32>(bot->GetFactionReactionTo(faction, bot)));
+                return faction && Upkeep::HostileMember(service.civilian,
+                                                        static_cast<int32>(bot->GetFactionReactionTo(faction, bot)));
             });
-    return Upkeep::HubSafe(otherSide, flightOrInn, hostile);
+    return Upkeep::HubSafe(home, otherSide, flightOrInn, hostile);
 }
 
-bool HubHolds(Hub const& hub, uint32 mapId, float x, float y)
+// NQ1: the town a point lies in: of the nearest hub centres, the first whose circle holds it; NO_HUB outside every one
+constexpr std::size_t HUB_AT_CANDIDATES = 3;
+uint32 HubAt(PlannerIndexes const& indexes, Place const& at)
 {
-    return hub.mapId == mapId && std::hypot(hub.x - x, hub.y - y) <= hub.radius;
+    for (Nearby const& found : indexes.NearestHubs(at.map, at.x, at.y, at.z, HUB_AT_CANDIDATES))
+        if (HubHolds(indexes.hubs[found.index], at.map, at.x, at.y))
+            return found.index;
+    return NO_HUB;
 }
 
-// The bot's facts a point's safe areas read besides the point (NR3): its side and its grey level. Plain values, so the
+// The bot's facts a point's safe areas read besides the point (NR3): its side. Plain values, so the
 // planner job judges a point among known hubs without the Player (questing-3 QT8)
 struct SafeFacts
 {
     bool alliance{false};
-    uint32 greyLevel{0};
 };
 
-SafeFacts SafeFactsOf(Player* bot)
-{
-    return {bot->GetTeamId() == TEAM_ALLIANCE, static_cast<uint32>(Acore::XP::GetGrayLevel(bot->GetLevel()))};
-}
+SafeFacts SafeFactsOf(Player* bot) { return {bot->GetTeamId() == TEAM_ALLIANCE}; }
 
-// The city and the low zone a point lies in, and with `among` the hubs of that list whose circle holds it. Any thread:
+// The city a point lies in, and with `among` the hubs of that list whose circle holds it. Any thread:
 // the area store and the indexes are read only
 Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& indexes, uint32 mapId, float x, float y,
                                  uint32 zoneId, uint32 areaId, std::vector<uint32_t> const* among)
@@ -1537,10 +1594,6 @@ Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& i
     AreaTableEntry const* area = areaId ? sAreaTableStore.LookupEntry(areaId) : nullptr;
     areas.city = Upkeep::SafeCity(zoneId, areaId, PlayerbotBridge::Knowledge::IsOwnCapital(zoneId, facts.alliance),
                                   zone && zone->IsSanctuary(), area && area->IsSanctuary());
-    if (ZoneRecord const* record = indexes.FindZone(zoneId))
-        if (Upkeep::LowZoneSafe(record->high, record->side == (facts.alliance ? ZoneSide::Alliance : ZoneSide::Horde),
-                                facts.greyLevel))
-            areas.lowZone = zoneId;
     if (among)
         for (uint32_t const hub : *among)
             if (HubHolds(indexes.hubs[hub], mapId, x, y))
@@ -1548,11 +1601,10 @@ Upkeep::SafeAreas SafeAreasAmong(SafeFacts const& facts, PlannerIndexes const& i
     return areas;
 }
 
-// NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city and the low zone from the
-// point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot (not the
-// other side's, a flight master or an innkeeper, no creature member hostile to the bot by its reputation), or with
-// `among` only the hubs of that list (a stop's, against the bot's own). Only for a sick bot, once per situation and
-// stop; map thread: the reactions read the bot's reputation
+// NR3 (NR.4, Upkeep::SafeAreas): the safe areas a point lies in for this bot. The city from the
+// point's zone and area; the hubs: every hub circle of the map that holds the point and is safe for the bot
+// (HubSafeFor), or with `among` only the hubs of that list (a stop's, against the bot's own). Only for a sick bot,
+// once per situation and stop; map thread: the reactions read the bot's reputation
 Upkeep::SafeAreas SafeAreasAt(Player* bot, PlannerIndexes const& indexes, uint32 mapId, float x, float y, uint32 zoneId,
                               uint32 areaId, std::vector<uint32_t> const* among)
 {
@@ -1595,34 +1647,81 @@ bool SafeWalk(Player* bot, PlannerIndexes const& indexes, Upkeep::SafeAreas cons
 void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                     Upkeep::SafeAreas const* sick)
 {
-    auto const usable = [&](Service const& service)
-    { return Trades(bot, service) && (!sick || SafeWalk(bot, indexes, *sick, service)); };
+    // NQ21: the caps below count only the services the bot may use, or a neighbour town's would hide the home ones
+    auto const trades = [bot](Service const& service) { return Usable(bot, service.factionTemplate, service.zoneId); };
+    auto const safe = [&](Service const& service) { return !sick || SafeWalk(bot, indexes, *sick, service); };
+    // NQ20: a refused place would be dropped by the trip at once; the next one is priced by its own distance
+    auto const refused = [botAI](Service const& service) { return NewRpgInternal::SpawnRefused(botAI, service); };
     float const runSpeed = bot->GetSpeed(MOVE_RUN);
     float const reach = WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed;
     uint32 const mapId = bot->GetMapId();
     float const x = bot->GetPositionX();
     float const y = bot->GetPositionY();
     float const z = bot->GetPositionZ();
+    uint32 const sellable = NewRpgInternal::SellableSlots(botAI);
+    // NQ32 (NQ.18): the places that serve the bot's wanted needs (Goals::Situation::wantedServices): each vendor seen
+    // for the sale while the bags are wanted and something sells, the repairers while the repair is, the vendors of
+    // the stock kinds the last plan found wanted. The bags and the repair at their live levels, as the pressure trigger
+    // reads them (InventoryPressureTrigger); a sick bot's stops are its safe ones (none here)
+    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
+    Goals::GoalPlan const* const lastPlan = goals ? goals->plan.get() : nullptr;
+    bool sellWanted = false;
+    bool repairWanted = false;
+    std::vector<uint32> stockVendors;
+    if (!sick)
+    {
+        Snapshot traits;
+        traits.traits = BotTraitMgr::instance().Find(bot->GetGUID().GetCounter());
+        uint8 const bagSpace = botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get();
+        sellWanted =
+            sellable && WorldTravel::BagsLevel(bagSpace, Goals::ErrandPressurePercent(Goals::FromTraits(traits))) >=
+                            WorldTravel::NeedLevel::Wanted;
+        repairWanted = WorldTravel::RepairLevelOf(bot) >= WorldTravel::NeedLevel::Wanted;
+        std::shared_ptr<UpkeepIndex const> const index =
+            lastPlan && lastPlan->stockWanted && UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
+        for (std::size_t slot = 0; index && slot < UPKEEP_STOCK_COUNT; ++slot)
+            if (lastPlan->stockWanted & StockBit(static_cast<UpkeepStock>(slot)))
+                for (VendorOffer const& offer : index->Offers(static_cast<UpkeepStock>(slot)))
+                    stockVendors.push_back(offer.vendorEntry);
+        std::sort(stockVendors.begin(), stockVendors.end());
+        stockVendors.erase(std::unique(stockVendors.begin(), stockVendors.end()), stockVendors.end());
+    }
+    auto const want = [&](Service const& spawn, bool sells, bool repairs)
+    {
+        if (sick || refused(spawn))
+            return;
+        WorldTravel::ErrandPlace const place{spawn.mapId, spawn.x, spawn.y, spawn.z};
+        if (sells && sellWanted)
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Sell, place, spawn.entry});
+        if (repairs && repairWanted)
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Repair, place, spawn.entry});
+        if (sells && std::binary_search(stockVendors.begin(), stockVendors.end(), spawn.entry))
+            situation.wantedServices.push_back({WorldTravel::ErrandKind::Shop, place, spawn.entry});
+    };
     std::vector<Goals::VendorSeen> vendors;
-    for (Nearby const& found : indexes.Nearest(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, reach))
-        if (Service const& vendor = indexes.services[found.index]; usable(vendor))
-            vendors.push_back(
-                {vendor.entry, found.distance, (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0, sick != nullptr});
-    for (Nearby const& found : indexes.Nearest(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, reach))
-        if (Service const& repairer = indexes.services[found.index]; usable(repairer))
+    for (Nearby const& found : indexes.NearestWhere(ServiceKind::Vendor, mapId, x, y, z, VENDORS_SEEN, trades, reach))
+        if (Service const& vendor = indexes.services[found.index]; safe(vendor))
         {
-            Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr};
+            bool const repairs = (vendor.npcFlags & UNIT_NPC_FLAG_REPAIR) != 0;
+            vendors.push_back({vendor.entry, found.distance, repairs, sick != nullptr, refused(vendor)});
+            want(vendor, true, repairs);
+        }
+    for (Nearby const& found : indexes.NearestWhere(ServiceKind::Repairer, mapId, x, y, z, VENDORS_SEEN, trades, reach))
+        if (Service const& repairer = indexes.services[found.index]; safe(repairer))
+        {
+            want(repairer, false, true);
+            Goals::VendorSeen const seen{repairer.entry, found.distance, true, sick != nullptr, refused(repairer)};
             vendors.insert(std::upper_bound(vendors.begin(), vendors.end(), seen,
                                             [](Goals::VendorSeen const& a, Goals::VendorSeen const& b)
                                             { return a.yards < b.yards; }),
                            seen);
-            break;
         }
     std::vector<Goals::BagSeen> bags;
-    for (Nearby const& found : indexes.Nearest(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, reach))
+    for (Nearby const& found :
+         indexes.NearestWhere(ServiceKind::BagVendor, mapId, x, y, z, BAG_VENDORS_SEEN, trades, reach))
     {
         Service const& vendor = indexes.services[found.index];
-        VendorItemData const* items = Trades(bot, vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
+        VendorItemData const* items = !refused(vendor) ? sObjectMgr->GetNpcVendorItemList(vendor.entry) : nullptr;
         if (!items)
             continue;
         // Each size's cheapest bag: the largest alone hid the smaller bags a bot can afford (WT63c run 2)
@@ -1643,20 +1742,26 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
         }
     }
     Goals::FillErrandInputs(situation, vendors, bags, runSpeed, ItemUsageValue::SmallestBagSize(bot));
-    situation.bags.sellableSlots = NewRpgInternal::SellableSlots(botAI);
+    situation.bags.sellableSlots = sellable;
     situation.bags.earningHeld =
         EarnRuns(botAI) && Gather::BagsTooFull(botAI->GetAiObjectContext()->GetValue<uint8>("bag space")->Get());
     situation.bags.minutesToNextStop = static_cast<float>(sPlayerbotAIConfig.WorldTravel.ErrandNextStopMinutes);
+    // The bot's own slot rates, which the errand trip prices its stops by: the planner offers no sale the trip refuses
+    situation.bags.ratesSet = true;
+    situation.bags.rates = WorldTravel::CurrentRates(
+        botAI->GetAiObjectContext()->GetValue<WorldTravel::SlotMeasure>("slot measure")->RefGet(),
+        sPlayerbotAIConfig.WorldTravel.SlotBands[WorldTravel::LevelBand(bot->GetLevel())]);
 
     // The craft queue (professions WR14b): the kept path's first doable queued craft at a station and the nearest
     // station of its focus within the errand walk; a craft without a station brings the model nothing (it joins a trip
     // made anyway)
     float worthCopper = 0.0f;
     std::optional<BankMail::CraftOrder> const craft = BankMail::QueuedStationCraft(botAI, worthCopper);
-    GoalApply::BotGoals const* goals = botAI->planner.goals.get();
     if (!craft || !goals || !goals->path)
         return;
-    std::vector<Nearby> const stations = indexes.StationNearest(craft->focus, mapId, x, y, z, 1, reach);
+    auto const station = [&](Service const& spot)
+    { return spot.focus == craft->focus && FarTaste::HomeService(spot.zoneId, bot->getRace(), bot->GetLevel()); };
+    std::vector<Nearby> const stations = indexes.NearestWhere(ServiceKind::Station, mapId, x, y, z, 1, station, reach);
     if (stations.empty())
         return;
     std::shared_ptr<Recipes::RecipeIndex const> const recipes = CurrentRecipeIndex();
@@ -1669,14 +1774,6 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
                : 0.0f;
 }
 
-// NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
-// first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the class trainers of the bot's
-// class and the riding trainers, the vendors that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its
-// walk stays in its safe area. Only the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both
-// before a bot's first plan): the job finds the due needs, so a plan that finds a stop due whose list was skipped asks
-// for the next plan at once (GoalPlan::ownStopsSkipped), whose snapshot seeks it.
-// A pass over the trainers or the mount offers and a ring search that stops at STOPS_SEEN kept spawns per list; the
-// job's NeedBridge::PlaceOwnStops picks the due stop's walk from them
 // Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
 // walk limit (the trip's own reach, NewRpgErrandStart AddBankMail), as the own stops' walks are read; infinite when
 // none is known or a test's noauction holds. The bot's map thread, once per plan asked at a checkpoint with gear far
@@ -1687,7 +1784,7 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
     if (!indexes || !TestConstraints::AuctionStopsOffered(botAI->testConstraints))
         return std::numeric_limits<float>::infinity();
     float const runSpeed = bot->GetSpeed(MOVE_RUN);
-    auto const keep = [bot](Service const& spawn) { return BankMail::BankerServes(bot, spawn.factionTemplate); };
+    auto const keep = [bot](Service const& spawn) { return Usable(bot, spawn.factionTemplate, spawn.zoneId); };
     for (Nearby const& found :
          indexes->NearestWhere(ServiceKind::Auctioneer, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
@@ -1695,6 +1792,17 @@ float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
     return std::numeric_limits<float>::infinity();
 }
 
+// NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
+// first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the riding trainers, the vendors
+// that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7 (NQ.20): the
+// class trainers of the bot's class with no walk cut, on every map with a trainer: the bot's map first (from where it
+// stands), the bind's next (from the bind), then the others; each map's STOPS_SEEN nearest the bot may use, the job
+// prices the journey (NeedBridge::PlaceOwnStops). A sick bot's only on its own map, in reach and safe as before. Only
+// the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both before a bot's first plan): the job
+// finds the due needs, so a plan that finds a stop due whose list was skipped asks for the next plan at once
+// (GoalPlan::ownStopsSkipped), whose snapshot seeks it. A pass over the trainers or the mount offers and a ring search
+// that stops at STOPS_SEEN kept spawns per list; the job's NeedBridge::PlaceOwnStops picks the due stop's walk from
+// them
 void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPlan const* lastPlan,
                       Goals::Situation& situation, Upkeep::SafeAreas const* sick)
 {
@@ -1702,7 +1810,10 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
     bool const vendorsWanted = !lastPlan || lastPlan->mountVendorsWanted;
     situation.trainersSkipped = !trainersWanted;
     situation.mountVendorsSkipped = !vendorsWanted;
-    if (!trainersWanted && !vendorsWanted)
+    // NQ32 (NQ.18): wanted training (GoalPlan::trainingWanted) seeks the class trainers in reach on the bot's map, the
+    // places that serve it (Situation::wantedServices); a sick bot's stops are its safe ones (none here)
+    bool const trainingWanted = !sick && lastPlan && lastPlan->trainingWanted;
+    if (!trainersWanted && !vendorsWanted && !trainingWanted)
         return;
     std::shared_ptr<UpkeepIndex const> const index = UpkeepIndexReady() ? CurrentUpkeepIndex() : nullptr;
     if (!index)
@@ -1712,7 +1823,8 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
     float const reach = WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed;
     auto const seen = [&](ServiceKind kind, auto const& serves, std::vector<Goals::StopSeen>& out)
     {
-        auto const keep = [&](Service const& spawn) { return serves(spawn.entry) && Trades(bot, spawn); };
+        auto const keep = [&](Service const& spawn)
+        { return serves(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
         for (Nearby const& found : indexes.NearestWhere(kind, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
                                                         bot->GetPositionZ(), STOPS_SEEN, keep, reach))
         {
@@ -1721,22 +1833,65 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
                            sick && SafeWalk(bot, indexes, *sick, spawn)});
         }
     };
-    if (trainersWanted)
+    if (trainersWanted || trainingWanted)
     {
-        std::vector<UpkeepTrainer const*> trainers;
+        std::vector<UpkeepTrainer const*> riding;
+        std::vector<UpkeepTrainer const*> classTrainers;
         for (UpkeepTrainer const& trainer : index->trainers)
-            if (trainer.kind == TrainerKind::Mount ||
-                (trainer.kind == TrainerKind::Class && trainer.requirement == bot->getClass()))
-                trainers.push_back(&trainer);
-        seen(
-            ServiceKind::Trainer,
-            [&trainers](uint32 entry)
+            if (trainer.kind == TrainerKind::Mount)
+                riding.push_back(&trainer);
+            else if (trainer.kind == TrainerKind::Class && trainer.requirement == bot->getClass())
+                classTrainers.push_back(&trainer);
+        auto const taughtBy = [](std::vector<UpkeepTrainer const*> const& trainers)
+        {
+            return [&trainers](uint32 entry)
             {
                 return std::any_of(
                     trainers.begin(), trainers.end(), [entry](UpkeepTrainer const* trainer)
                     { return std::binary_search(trainer->entries.begin(), trainer->entries.end(), entry); });
-            },
-            situation.trainersSeen);
+            };
+        };
+        if (trainersWanted)
+            seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
+        auto const classTrainer = taughtBy(classTrainers);
+        auto const keep = [&](Service const& spawn)
+        { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+        uint32 const here = bot->GetMapId();
+        if (trainingWanted)
+            for (Nearby const& found :
+                 indexes.NearestWhere(ServiceKind::Trainer, here, bot->GetPositionX(), bot->GetPositionY(),
+                                      bot->GetPositionZ(), STOPS_SEEN, keep, reach))
+            {
+                Service const& spawn = indexes.services[found.index];
+                situation.wantedServices.push_back(
+                    {WorldTravel::ErrandKind::Train, {spawn.mapId, spawn.x, spawn.y, spawn.z}, spawn.entry});
+            }
+        std::vector<uint32> maps;
+        if (trainersWanted)
+            maps.push_back(here);
+        if (trainersWanted && !sick)
+        {
+            if (bot->m_homebindMapId != here)
+                maps.push_back(bot->m_homebindMapId);
+            for (uint32 const map : indexes.MapsWith(ServiceKind::Trainer))
+                if (map != here && map != bot->m_homebindMapId)
+                    maps.push_back(map);
+        }
+        for (uint32 const map : maps)
+        {
+            bool const atBind = map != here;
+            float const x = atBind ? bot->m_homebindX : bot->GetPositionX();
+            float const y = atBind ? bot->m_homebindY : bot->GetPositionY();
+            float const z = atBind ? bot->m_homebindZ : bot->GetPositionZ();
+            for (Nearby const& found :
+                 indexes.NearestWhere(ServiceKind::Trainer, map, x, y, z, STOPS_SEEN, keep, sick ? reach : 0.0f))
+            {
+                Service const& spawn = indexes.services[found.index];
+                situation.classTrainersSeen.push_back(
+                    {spawn.entry, map == here ? WorldTravel::WalkMinutes(found.distance, runSpeed) : -1.0f,
+                     sick && SafeWalk(bot, indexes, *sick, spawn), Place{spawn.mapId, spawn.x, spawn.y, spawn.z}});
+            }
+        }
     }
     if (!vendorsWanted)
         return;
@@ -1753,9 +1908,14 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
             situation.mountVendorsSeen);
 }
 
-// The inns (WT63d, InterludeInputs.h) within the inn walk, only while the bind is far (as the inn trigger sees it): the
-// model weighs a bind at an inn only then (GoalModel AddHearth). The stays near inns (NR.5) are noted either way. A
-// sick bot's (`sick`, NR3) inn is safe when its walk there stays in its safe area
+// NQ1: a bind this near an innkeeper's spot is a bind at his inn (a bind takes 12-17 yd off the spot, NE3): the home
+// is rated at the inn, so the home and its inn rate alike (no bind back at an inn whose rating its bind spot missed)
+constexpr float INN_HOME_YARDS = 30.0f;
+
+// The inns of the town the bot stands in (NQ1, plan 3.2), only once it did something there (NoteBusiness) and while the
+// bind is far: the planner rates them against its home (GoalModel RateInns, AddHearth); the home is the innkeeper's
+// spot within INN_HOME_YARDS of the bind, else the bind. A town the bot left forgets its business. A sick bot's
+// (`sick`, NR3) inn is safe when its walk there stays in its safe area
 void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes, Goals::Situation& situation,
                  Upkeep::SafeAreas const* sick)
 {
@@ -1763,23 +1923,30 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
     float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
     bool const bindFar = WorldTravel::BindIsFar(sameMap, yards);
     GoalApply::BotGoals* const goals = botAI->planner.goals.get();
-    if (!bindFar && (!goals || !InnDwellMs()))
+    if (!goals)
         return;
-    float const reach = bindFar ? WorldTravel::INN_MAX_WALK_SECONDS * std::max(bot->GetSpeed(MOVE_RUN), 1.0f)
-                                : WorldTravel::INN_BIND_FAR_YARDS;
-    std::vector<Goals::InnSeen> const seen = InnsNear(bot, indexes, PlaceOf(bot), reach);
+    Place const here = PlaceOf(bot);
     uint32 const now = getMSTime();
-    if (goals)
-        Goals::NoteInnStays(goals->innStays, seen, PlaceOf(bot), now);
-    if (!bindFar)
+    if (goals->businessHub == NO_HUB)
         return;
+    uint32 const hub = HubAt(indexes, here);
+    if (!Goals::BusinessHere(goals->businessHub, hub) || !bindFar)
+        return;
+    std::vector<Goals::InnSeen> const seen = InnsNear(bot, indexes, here, 2.0f * indexes.hubs[hub].radius, hub);
     Place const bind{bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ};
     FailedAttempts::Record const& record = botAI->GetTravel().Failures();
     std::vector<FailedAttempts::Entry> const live = FailedAttempts::LiveEntries(record, now);
     situation.inns = Goals::InnInputs(seen, bind, live);
-    std::vector<Goals::InnStay> const none;
-    std::vector<Goals::InnStay> const& stays = goals ? goals->innStays : none;
-    Goals::MarkUnstayed(situation.inns, stays, now, InnDwellMs());
+    if (!situation.inns.empty())
+    {
+        std::vector<Goals::InnSeen> const atHome = InnsNear(bot, indexes, bind, INN_HOME_YARDS);
+        situation.homeInn = atHome.empty() ? bind : atHome.front().place;
+        if (!atHome.empty())
+            situation.homeCapital = atHome.front().capital;
+        else if (AreaTableEntry const* area = sAreaTableStore.LookupEntry(bot->m_homebindAreaId))
+            situation.homeCapital = PlayerbotBridge::Knowledge::IsOwnCapital(area->zone ? area->zone : area->ID,
+                                                                             bot->GetTeamId() == TEAM_ALLIANCE);
+    }
     if (sick)
         for (Goals::Inn& inn : situation.inns)
         {
@@ -1792,8 +1959,9 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
         return;
     // A test bot's trace (WT63d); per seen inn (NE3, the inn list's causes B and C): usual, the refusing entry's cause,
     // the nearest live place entry's yards and cause (-1 none) and the record's entry count (full at MAX_ENTRIES)
-    LOG_INFO("playerbots", "[Probe] {} inns seen {} weighed {} first {}", bot->GetName(), seen.size(),
-             situation.inns.size(), situation.inns.empty() ? 0 : situation.inns.front().id);
+    LOG_INFO("playerbots", "[Probe] {} inns seen {} weighed {} first {} town {} home capital {}", bot->GetName(),
+             seen.size(), situation.inns.size(), situation.inns.empty() ? 0 : situation.inns.front().id, hub,
+             situation.homeCapital ? 1 : 0);
     for (Goals::InnSeen const& inn : seen)
     {
         float nearest = -1.0f;
@@ -1812,11 +1980,9 @@ void FillInnSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& indexes,
             }
         }
         FailedAttempts::Entry const* refusal = Goals::InnRefusal(live, inn.place);
-        Goals::InnStay const* stay = Goals::FindStay(stays, inn.entry);
-        LOG_INFO("playerbots", "[Probe] {} inn {} usual {} refused {} nearest {:.1f} {} record {} stayS {}",
-                 bot->GetName(), inn.entry, Goals::UsualInn(bind, inn.place) ? 1 : 0, refusal ? refusal->cause : "none",
-                 nearest, nearestCause, record.count,
-                 stay ? static_cast<int32>((now - stay->sinceMs) / IN_MILLISECONDS) : -1);
+        LOG_INFO("playerbots", "[Probe] {} inn {} usual {} refused {} nearest {:.1f} {} record {}", bot->GetName(),
+                 inn.entry, Goals::UsualInn(bind, inn.place) ? 1 : 0, refusal ? refusal->cause : "none", nearest,
+                 nearestCause, record.count);
     }
 }
 
@@ -1851,11 +2017,6 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     // Questing-3 QT3b: the far route is the way on once the nodes' zones are published (index and node targets: the
     // job sets Situation::routeMoves from its data); its pick reads the zones the bot has seen
     situation.seenZones = SeenZones(bot);
-    situation.healthPercent = bot->GetHealthPct();
-    uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
-    situation.manaPercent = maxMana > 0 ? static_cast<float>(PERCENT) * static_cast<float>(bot->GetPower(POWER_MANA)) /
-                                              static_cast<float>(maxMana)
-                                        : -1.0f;
     // Class quests (upkeep WU20a): a governed bot's (one that keeps its possessions) facts for the unlock bonus; the
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
@@ -1876,21 +2037,15 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     situation.givenUpQuests = QuestLog::Read(QuestFailRecord::RowsOf(bot->GetGUID().GetCounter())).givenUp;
     if (std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr)
     {
-        // NR3 (NR.4): a sick bot's safe areas, where it stands and where its hearthstone is bound
+        // NR3 (NR.4): a sick bot's safe areas where it stands
         std::optional<Upkeep::SafeAreas> sick;
         if (bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS))
         {
             sick = SafeAreasHere(bot, *indexes);
-            situation.sickSafeHere = Upkeep::IsSafe(*sick);
             // Questing-3 QT8: the route's test of a giver or ender, on the job with the facts copied (SafeWalk's)
             situation.sickSafePlace = [indexes, here = *sick, facts = SafeFactsOf(bot)](
                                           uint32_t mapId, float x, float y, uint32_t zoneId, uint32_t areaId)
             { return SafeWalk(facts, *indexes, here, mapId, x, y, zoneId, areaId); };
-            AreaTableEntry const* bindArea = sAreaTableStore.LookupEntry(bot->m_homebindAreaId);
-            uint32 const bindZone = bindArea ? (bindArea->zone ? bindArea->zone : bindArea->ID) : 0;
-            situation.sickHearthSafe =
-                Upkeep::IsSafe(SafeAreasAt(bot, *indexes, bot->m_homebindMapId, bot->m_homebindX, bot->m_homebindY,
-                                           bindZone, bot->m_homebindAreaId, nullptr));
         }
         FillErrandSeen(botAI, bot, *indexes, situation, sick ? &*sick : nullptr);
         GoalApply::BotGoals const* const goals = botAI->planner.goals.get();
@@ -1900,8 +2055,9 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     return situation;
 }
 
-// The upkeep row sick_area at recover's hand-over of a sick bot (NR3): the safe area it stands in, the sickness left
-void WriteSickArea(PlayerbotAI* botAI)
+// The upkeep row sick_area at recover's hand-over of a sick bot (NR3): the safe area it stands in, the sickness left,
+// and the stone's word as its alternative (Goals::SickStoneWord), from the facts the plan reads
+void WriteSickArea(PlayerbotAI* botAI, Snapshot const& snapshot)
 {
     if (!WorldLog::Active())
         return;
@@ -1911,7 +2067,8 @@ void WriteSickArea(PlayerbotAI* botAI)
     float const seconds =
         sickness ? static_cast<float>(std::max<int32>(sickness->GetDuration(), 0)) / IN_MILLISECONDS : 0.0f;
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Upkeep, "sick_area",
-                       indexes ? Upkeep::SafeAreaWord(SafeAreasHere(bot, *indexes)) : "unknown", seconds);
+                       indexes ? Upkeep::SafeAreaWord(SafeAreasHere(bot, *indexes)) : "unknown", seconds,
+                       {{Goals::SickStoneWord(snapshot, Goals::FromTraits(snapshot)), 0.0f}});
 }
 
 // The goals job: the snapshot with the current goal, the plan's kept quests and the log quests' ages
@@ -1925,7 +2082,7 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // trigger had seen it open waited 290 s for another change; an errand begun on the snapshot's hand-over wrote its
     // row only at its end)
     if (inputs.snapshot.sickMs && GoalApply::SickOpenChanged(goals, inputs.snapshot.sickErrandOpen))
-        WriteSickArea(botAI);
+        WriteSickArea(botAI, inputs.snapshot);
     Compute compute = GoalsCompute(inputs.situation, inputs.rates, std::move(inputs.pathInputs));
     // A test's slowplan row: the worker waits before the job, so the plan comes late (a worker a bot; tests only)
     if (TestConstraints::PlansSlowed(botAI->testConstraints))
@@ -2006,124 +2163,31 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
     return inputs;
 }
 
-std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards)
+static_assert(NO_HUB == std::numeric_limits<std::uint32_t>::max(), "InnsNear's default onlyHub is NO_HUB");
+
+std::vector<Goals::InnSeen> InnsNear(Player* bot, PlannerIndexes const& indexes, Place const& at, float maxYards,
+                                     std::uint32_t onlyHub)
 {
     std::vector<Goals::InnSeen> inns;
     uint32 const level = bot->GetLevel();
+    bool const alliance = bot->GetTeamId() == TEAM_ALLIANCE;
     for (Nearby const& found : indexes.NearestAll(ServiceKind::Innkeeper, at.map, at.x, at.y, at.z, maxYards))
     {
         Service const& innkeeper = indexes.services[found.index];
-        if (!Trades(bot, innkeeper))
+        if ((onlyHub != NO_HUB && innkeeper.hub != onlyHub) ||
+            !Usable(bot, innkeeper.factionTemplate, innkeeper.zoneId))
             continue;
-        // The bind spot in front of him, as TravelMgr's inn list has it
-        Place const spot{innkeeper.mapId, innkeeper.x + std::cos(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,
-                         innkeeper.y + std::sin(innkeeper.orientation) * WorldTravel::INN_FRONT_YARDS,
-                         innkeeper.z + WorldTravel::INN_FRONT_RISE};
+        // His own place: the bind trip walks to him and stands where its way brings it (NQ34, questing 4 QU.16)
+        Place const spot{innkeeper.mapId, innkeeper.x, innkeeper.y, innkeeper.z};
         ZoneRecord const* zone = indexes.FindZone(innkeeper.zoneId);
         float const dx = spot.x - at.x;
         float const dy = spot.y - at.y;
         float const dz = spot.z - at.z;
         inns.push_back({innkeeper.entry, spot, std::sqrt(dx * dx + dy * dy + dz * dz),
-                        zone && StartingHistory::BracketFits(level, {zone->low, zone->high}), innkeeper.zoneId});
+                        zone && StartingHistory::BracketFits(level, {zone->low, zone->high}), innkeeper.zoneId,
+                        PlayerbotBridge::Knowledge::IsOwnCapital(innkeeper.zoneId, alliance)});
     }
     return inns;
-}
-
-bool HandleInnsCommand(ChatHandler* handler, char const* args)
-{
-    std::string name = args ? args : "";
-    Player* bot = normalizePlayerName(name) ? ObjectAccessor::FindPlayerByName(name) : nullptr;
-    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
-    if (!bot || !indexes)
-    {
-        handler->SendErrorMessage("Usage: playerbots planner inns <online player> (with the indexes ready)");
-        return false;
-    }
-    // At every hub (the sample positions of each map): the old pick, the nearest inn of the team's startup list on
-    // the map (each has a level bracket), and the new, the nearest innkeeper of the index the bot can use whose zone
-    // has a level bracket. Both lists put the spot in front of the innkeeper; a spot within a yard is the same inn
-    constexpr float SAME_YARDS = 1.0f;
-    std::vector<TravelMgr::InnInfo> const& old = sTravelMgr.GetInns(bot->GetTeamId());
-    auto const yardsTo = [](Place const& a, float x, float y, float z)
-    { return std::sqrt((a.x - x) * (a.x - x) + (a.y - y) * (a.y - y) + (a.z - z) * (a.z - z)); };
-    auto const yardsToOld = [&yardsTo](Place const& a, TravelMgr::InnInfo const& inn)
-    { return yardsTo(a, inn.loc.GetPositionX(), inn.loc.GetPositionY(), inn.loc.GetPositionZ()); };
-    auto const bracketed = [&indexes](uint32 zoneId)
-    {
-        ZoneRecord const* zone = indexes->FindZone(zoneId);
-        return zone && (zone->low || zone->high);
-    };
-    std::map<uint32, std::array<uint32, 3>> perMap;  // samples, agree, differ
-    std::map<std::string, uint32> differences;       // a difference's line, the samples that showed it
-    for (Hub const& hub : indexes->hubs)
-    {
-        Place const at{hub.mapId, hub.x, hub.y, hub.z};
-        TravelMgr::InnInfo const* oldPick = nullptr;
-        float oldYards = std::numeric_limits<float>::max();
-        for (TravelMgr::InnInfo const& inn : old)
-            if (inn.loc.GetMapId() == at.map && yardsToOld(at, inn) < oldYards)
-            {
-                oldYards = yardsToOld(at, inn);
-                oldPick = &inn;
-            }
-        std::vector<Goals::InnSeen> const seen = InnsNear(bot, *indexes, at, 0.0f);
-        Goals::InnSeen const* newPick = nullptr;
-        for (Goals::InnSeen const& inn : seen)
-            if (bracketed(inn.zoneId) && (!newPick || inn.yards < newPick->yards))
-                newPick = &inn;
-        std::array<uint32, 3>& counts = perMap[at.map];
-        ++counts[0];
-        if ((!oldPick && !newPick) || (oldPick && newPick && yardsToOld(newPick->place, *oldPick) <= SAME_YARDS))
-        {
-            ++counts[1];
-            continue;
-        }
-        ++counts[2];
-        // The cause: the old pick missing from the new list, else the new pick missing from the old list, else a tie
-        Goals::InnSeen const* oldInNew = nullptr;
-        if (oldPick)
-            for (Goals::InnSeen const& inn : seen)
-                if (yardsToOld(inn.place, *oldPick) <= SAME_YARDS)
-                    oldInNew = &inn;
-        bool newInOld = false;
-        if (newPick)
-            for (TravelMgr::InnInfo const& inn : old)
-                newInOld = newInOld || (inn.loc.GetMapId() == at.map && yardsToOld(newPick->place, inn) <= SAME_YARDS);
-        std::string cause = "tie";
-        if (oldPick && !oldInNew)
-            cause = indexes->Nearest(ServiceKind::Innkeeper, at.map, oldPick->loc.GetPositionX(),
-                                     oldPick->loc.GetPositionY(), oldPick->loc.GetPositionZ(), 1,
-                                     WorldTravel::INN_FRONT_YARDS + SAME_YARDS)
-                            .empty()
-                        ? "old_only:not_an_index_innkeeper"
-                        : "old_only:no_trade_with_the_bot";
-        else if (oldPick && !bracketed(oldInNew->zoneId))
-            cause = Acore::StringFormat("old_only:index_zone_{}_unbracketed_old_zone_{}", oldInNew->zoneId,
-                                        oldPick->zoneId);
-        else if (newPick && !newInOld)
-            cause = "new_only:not_in_the_old_list";
-        std::string const oldText = oldPick
-                                        ? Acore::StringFormat("({:.0f}, {:.0f}) zone {}", oldPick->loc.GetPositionX(),
-                                                              oldPick->loc.GetPositionY(), oldPick->zoneId)
-                                        : std::string("none");
-        std::string const newText = newPick ? Acore::StringFormat("{} ({:.0f}, {:.0f}) zone {}", newPick->entry,
-                                                                  newPick->place.x, newPick->place.y, newPick->zoneId)
-                                            : std::string("none");
-        ++differences[Acore::StringFormat("map {} old {} new {}: {}", at.map, oldText, newText, cause)];
-    }
-    std::array<uint32, 3> total{};
-    for (auto const& [map, counts] : perMap)
-    {
-        handler->PSendSysMessage("INNS {} map {}: samples {}, agree {}, differ {}", bot->GetName(), map, counts[0],
-                                 counts[1], counts[2]);
-        for (std::size_t i = 0; i < total.size(); ++i)
-            total[i] += counts[i];
-    }
-    for (auto const& [line, samples] : differences)
-        handler->PSendSysMessage("INNS {} differ {} ({} samples)", bot->GetName(), line, samples);
-    handler->PSendSysMessage("INNS {} total: samples {}, agree {}, differ {}, distinct differences {}", bot->GetName(),
-                             total[0], total[1], total[2], differences.size());
-    return true;
 }
 
 GearWear ReadGearWear(Player* bot)
@@ -2490,7 +2554,7 @@ RouteCostInputs RouteCostInputsNow()
     return inputs;
 }
 
-TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot)
+TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot, uint32 cap)
 {
     if (!TravelGraph::Instance().IsReady())
         return {};
@@ -2501,8 +2565,7 @@ TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const&
             if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner route cost"))
                 row->Record(counts.micros);
     };
-    return RouteCost::Hook(
-        std::make_shared<RouteCost>(TravelGraph::Instance(), bot, inputs, ROUTE_SEARCHES_PER_JOB, record));
+    return RouteCost::Hook(std::make_shared<RouteCost>(TravelGraph::Instance(), bot, inputs, cap, record));
 }
 
 void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note)
@@ -2516,8 +2579,11 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         // The interlude that holds the slot ended: a failure stamps its kind's retry time (3.19 (6)); an errand that
         // finished reads whether its repair is still due (the gear once, only at that end)
         Goals::GoalKind const kind = state.goals->slot.Query().kind;
+        // NQL4a: a trip's end changed what the plans before it priced; the held plan and a job still out are not used
+        if (toIdle && GoalApply::EndChangesPlans(kind))
+            ++state.stateVersion;
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
-                               WorldTravel::RepairErrandWanted(botAI->GetBot());
+                               WorldTravel::RepairLevelOf(botAI->GetBot()) >= WorldTravel::NeedLevel::Pressing;
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
         LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
@@ -2760,8 +2826,7 @@ Upkeep::SafeAreas SafeAreasHere(Player* bot, PlannerIndexes const& indexes)
         if (hub.mapId != mapId)
             continue;
         float const edge = std::hypot(hub.x - x, hub.y - y) - hub.radius;
-        bool const inOwnArea = (areas.city && (hub.zoneId == areas.city || hub.areaId == areas.city)) ||
-                               (areas.lowZone && hub.zoneId == areas.lowZone);
+        bool const inOwnArea = areas.city && (hub.zoneId == areas.city || hub.areaId == areas.city);
         if (Upkeep::RoadAsked(true, edge <= 0.0f, inOwnArea, edge <= reach))
             nearest.emplace_back(edge, static_cast<uint32_t>(i));
     }
@@ -2813,7 +2878,13 @@ void NoteSickOpen(PlayerbotAI* botAI, bool open)
     if (!state.goals || !GoalApply::SickOpenChanged(*state.goals, open))
         return;
     SituationChanged(botAI);
-    WriteSickArea(botAI);
+    if (!WorldLog::Active())
+        return;
+    Snapshot snapshot = FillSnapshot(botAI->GetBot(), state.stateVersion);
+    // As the job's inputs (GoalsInputsOf): a test keeping the hearth off holds no stone
+    if (!TestConstraints::HearthAllowed(botAI->testConstraints))
+        snapshot.hasHearthstone = false;
+    WriteSickArea(botAI, snapshot);
 }
 
 bool SafeRouteRuns(PlayerbotAI* botAI)
@@ -2872,26 +2943,6 @@ void NoteBagSlots(PlayerbotAI* botAI)
         SituationChanged(botAI);
 }
 
-void NoteBindFar(PlayerbotAI* botAI, bool bindFar)
-{
-    Planner::BotState& state = botAI->planner;
-    if (!state.goals)
-        return;
-    uint8 const seen = state.goals->bindSeen;
-    bool const changed = GoalApply::BindFarChanged(*state.goals, bindFar);
-    if (TestProbe::On(botAI->testConstraints) && seen != state.goals->bindSeen)  // a test bot's trace (WT63d)
-        LOG_INFO("playerbots", "[Probe] {} bind seen {} -> {} edge {}", botAI->GetBot()->GetName(), seen,
-                 state.goals->bindSeen, changed);
-    // Snapshots can be minutes apart, so a stay the bot left ends here too, and one that reached the dwell under a far
-    // bind is a changed situation: the planner may now bind there (NR.5)
-    Goals::DropLeftStays(state.goals->innStays, PlaceOf(botAI->GetBot()));
-    bool const ripened = bindFar && Goals::StayRipened(state.goals->innStays, getMSTime(), InnDwellMs());
-    if (ripened && TestProbe::On(botAI->testConstraints))
-        LOG_INFO("playerbots", "[Probe] {} inn stay reached the dwell", botAI->GetBot()->GetName());
-    if (changed || ripened)
-        SituationChanged(botAI);
-}
-
 uint32 OrderedBag(PlayerbotAI* botAI)
 {
     // A bot whose planner a test holds keeps its goals from before the hold: its errands are the trigger's
@@ -2911,6 +2962,31 @@ void NoteOwnStopDone(PlayerbotAI* botAI)
         goals->ownStopDone = true;
 }
 
+void NoteSold(PlayerbotAI* botAI)
+{
+    if (GoalApply::BotGoals* goals = botAI->planner.goals.get())
+        goals->sold = true;
+}
+
+void NoteBusiness(PlayerbotAI* botAI)
+{
+    GoalApply::BotGoals* const goals = botAI->planner.goals.get();
+    std::shared_ptr<PlannerIndexes const> const indexes = goals && IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !Owns(botAI))
+        return;
+    Player* bot = botAI->GetBot();
+    uint32 const hub = HubAt(*indexes, PlaceOf(bot));
+    if (!Goals::BusinessBegins(goals->businessHub, hub) || !indexes->hubs[hub].Has(ServiceKind::Innkeeper))
+        return;
+    bool const sameMap = bot->m_homebindMapId == bot->GetMapId();
+    float const yards = sameMap ? bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) : 0.0f;
+    if (!WorldTravel::BindIsFar(sameMap, yards))
+        return;
+    if (TestProbe::On(botAI->testConstraints))  // a test bot's trace (NQ1)
+        LOG_INFO("playerbots", "[Probe] {} business in town {}", bot->GetName(), hub);
+    SituationChanged(botAI);
+}
+
 bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
 {
     Player* bot = botAI->GetBot();
@@ -2926,11 +3002,6 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         facts.inFallback = goals->inFallback;
         facts.sick = sick;
         facts.statusMs = GetMSTimeDiffToNow(botAI->rpgInfo.startT);
-        facts.healthPercent = bot->GetHealthPct();
-        uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
-        facts.manaPercent = maxMana ? static_cast<float>(PERCENT) * static_cast<float>(bot->GetPower(POWER_MANA)) /
-                                          static_cast<float>(maxMana)
-                                    : -1.0f;
         constexpr float AT_BIND_YARDS = 10.0f;  // the stone sets the bot down at its bind
         facts.atBind = bot->GetMapId() == bot->m_homebindMapId &&
                        bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= AT_BIND_YARDS;

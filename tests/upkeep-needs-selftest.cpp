@@ -11,7 +11,7 @@
 // and the shortfall, the unknown pet diet, and gold+currency mounts never priced. Class mounts and Swift Flight Form
 // come with training once the riding rank is known; a collector's want never moves the reserve; a frugal bot never
 // buys a rank and reports a shortfall in the same list. The repair need (WU5): due below 30 % or with a broken item,
-// an errand of its own when the gold pays a worn item and the errand retry is over, and short gold repairs first.
+// an errand of its own when the gold pays a worn item, and short gold repairs first.
 // Shopping (WU6): ammo of the ranged weapon's type only, a due stock as an errand of its own when the gold pays a lot,
 // the shopping list in the fixed order within each need's funded share, the vendor covering the most due needs (the
 // nearest on a tie, repairers only for a repair), and the use per hour measured from stock falls between visits.
@@ -88,65 +88,118 @@ void CookedFood(UpkeepIndex const& index)
           "the rest of the target is a need; not due while the cooked half covers the low share");
 }
 
-void RepairDueRule()
+// NQ29 (NQ.17, plan 3.7 rule 1): the levels' table, each need's level from its one function
+void NeedLevelsTable()
 {
-    std::cout << "Scenario: the repair need's due rule and the repair errand\n";
-    struct Case
-    {
-        std::uint8_t broken;
-        std::uint8_t lowest;
-        bool due;
-        char const* what;
-    };
-    Case const cases[] = {
-        {0, 29, true, "due below 30 %"},
-        {1, 80, true, "due with a broken item"},
-        {0, 30, false, "not due at 30 % with nothing broken"},
-        {0, 100, false, "not due with unworn gear"},
-    };
-    for (Case const& c : cases)
-    {
-        std::cout << "    broken " << int(c.broken) << ", lowest " << int(c.lowest)
-                  << " %: " << (RepairDue(c.broken, c.lowest) ? "due" : "not due") << "\n";
-        Check(RepairDue(c.broken, c.lowest) == c.due, c.what);
-    }
-
-    struct ErrandCase
+    std::cout << "Scenario: the needs' levels (none, wanted, pressing, blocking)\n";
+    using WorldTravel::NeedLevel;
+    using WorldTravel::NeedLevelWord;
+    struct RepairCase
     {
         std::uint8_t broken;
         std::uint8_t lowest;
         std::uint64_t cheapest;
         std::uint64_t money;
-        bool errand;
+        NeedLevel level;
         char const* what;
     };
-    ErrandCase const errands[] = {
-        {0, 10, 120, 5000, true, "worn gear and the gold for it: an errand"},
-        {1, 0, 120, 120, true, "a broken item and gold for exactly the cheapest item: an errand"},
-        {1, 0, 120, 119, false, "gold below the cheapest worn item: no trip for nothing"},
-        {1, 0, 120, 0, false, "no gold: no errand, the bot keeps playing"},
-        {0, 60, 120, 5000, false, "gear not due: no errand"},
-        {1, 0, 0, 5000, false, "nothing priced: no errand"},
+    RepairCase const repairs[] = {
+        {0, 60, 120, 5000, NeedLevel::None, "repair: 60 % is none"},
+        {0, 50, 120, 5000, NeedLevel::None, "repair: 50 % is none"},
+        {0, 49, 120, 5000, NeedLevel::Wanted, "repair: below half durability is wanted"},
+        {0, 30, 120, 5000, NeedLevel::Wanted, "repair: 30 % is still wanted"},
+        {0, 29, 120, 5000, NeedLevel::Pressing, "repair: below 30 % is pressing"},
+        {1, 100, 120, 5000, NeedLevel::Blocking, "repair: a broken piece is blocking"},
+        {1, 0, 120, 120, NeedLevel::Blocking, "repair: gold for exactly the cheapest item keeps the level"},
+        {1, 0, 120, 119, NeedLevel::None, "repair: gold below the cheapest worn item is none (a stop for nothing)"},
+        {1, 0, 120, 0, NeedLevel::None, "repair: no gold is none, the bot keeps playing"},
+        {1, 0, 0, 5000, NeedLevel::None, "repair: nothing priced is none"},
     };
-    for (ErrandCase const& c : errands)
+    for (RepairCase const& c : repairs)
     {
-        bool const errand = RepairErrandDue(c.broken, c.lowest, c.cheapest, c.money);
-        std::cout << "    broken " << int(c.broken) << ", lowest " << int(c.lowest) << " %, cheapest item "
-                  << c.cheapest << " c, gold " << c.money << " c: " << (errand ? "errand" : "no errand") << "\n";
-        Check(errand == c.errand, c.what);
+        NeedLevel const level = RepairLevel(c.broken, c.lowest, c.cheapest, c.money);
+        std::cout << "    repair: broken " << int(c.broken) << ", lowest " << int(c.lowest) << " %, cheapest "
+                  << c.cheapest << " c, gold " << c.money << " c: " << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
+    }
+    Check(RepairWear(0, 29) == NeedLevel::Pressing && RepairWear(1, 0) == NeedLevel::Blocking &&
+              RepairWear(0, 100) == NeedLevel::None,
+          "repair: the wear alone gives the level before the price pass");
+
+    struct BagsCase
+    {
+        std::uint32_t used;
+        std::uint32_t wanted;
+        NeedLevel level;
+    };
+    BagsCase const bags[] = {{70, 80, NeedLevel::None},      {80, 80, NeedLevel::Wanted}, {99, 80, NeedLevel::Wanted},
+                             {100, 80, NeedLevel::Pressing}, {70, 65, NeedLevel::Wanted}, {94, 95, NeedLevel::None}};
+    bool bagsHold = true;
+    for (BagsCase const& c : bags)
+    {
+        NeedLevel const level = WorldTravel::BagsLevel(c.used, c.wanted);
+        std::cout << "    bags: " << c.used << " % used, wanted from " << c.wanted << " %: " << NeedLevelWord(level)
+                  << "\n";
+        bagsHold = bagsHold && level == c.level && level != NeedLevel::Blocking;
+    }
+    Check(bagsHold, "bags: wanted from the bot's pressure share, pressing when full, never blocking");
+
+    struct StockCase
+    {
+        std::uint32_t held;
+        std::uint32_t target;
+        bool hunterAmmo;
+        NeedLevel level;
+        char const* what;
+    };
+    StockCase const stocks[] = {
+        {3, 10, false, NeedLevel::None, "stock: 0.3 of the target is none"},
+        {2, 10, false, NeedLevel::Wanted, "stock: 0.2 of the target (below a quarter) is wanted"},
+        {0, 10, false, NeedLevel::Pressing, "stock: out of it is pressing"},
+        {0, 10, true, NeedLevel::Blocking, "stock: a hunter out of ammunition is blocking"},
+        {2, 10, true, NeedLevel::Wanted, "stock: a hunter low on ammunition is wanted"},
+        {0, 0, true, NeedLevel::None, "stock: no target is none"},
+    };
+    for (StockCase const& c : stocks)
+    {
+        NeedLevel const level = StockLevel(c.held, c.target, c.hunterAmmo);
+        std::cout << "    stock: " << c.held << " of " << c.target << (c.hunterAmmo ? " (hunter ammo)" : "") << ": "
+                  << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
     }
 
-    // The trigger asks RepairErrandDue only after the errand retry time, as the bag errand does
-    WorldTravel::SlotMeasure measure;
-    Check(WorldTravel::ErrandRetryOver(measure, 1000), "never checked: the repair errand may start");
-    WorldTravel::StampErrandCheck(measure, 1000);
-    Check(!WorldTravel::ErrandRetryOver(measure, 1000 + WorldTravel::ERRAND_RETRY_MS - 1),
-          "inside the retry time: the repair errand waits");
-    Check(WorldTravel::ErrandRetryOver(measure, 1000 + WorldTravel::ERRAND_RETRY_MS),
-          "after the retry time: the repair errand may start again");
-    Check(!WorldTravel::ErrandDue(measure, 100, 1000 + WorldTravel::ERRAND_RETRY_MS - 1) &&
-              WorldTravel::ErrandDue(measure, 100, 1000 + WorldTravel::ERRAND_RETRY_MS),
-          "full bags keep the same retry time");
+    // NQ7 (NQ.20): training by the abilities waiting (Need::units) and the levels the oldest waited
+    struct TrainingCase
+    {
+        std::uint32_t units;
+        std::uint32_t levelsBehind;
+        std::uint64_t funded;
+        NeedLevel level;
+        char const* what;
+    };
+    TrainingCase const trainings[] = {
+        {1, 0, 100, NeedLevel::Wanted, "training: one ability waiting is wanted"},
+        {3, 1, 100, NeedLevel::Wanted, "training: three waiting one level are wanted"},
+        {TRAIN_PRESSING, 0, 100, NeedLevel::Pressing, "training: four abilities waiting press"},
+        {1, TRAIN_PRESSING_LEVELS, 100, NeedLevel::Pressing, "training: one waiting two levels presses"},
+        {TRAIN_PRESSING, TRAIN_PRESSING_LEVELS, 99, NeedLevel::None, "training: unpaid is none, never blocking"},
+        {0, 0, 100, NeedLevel::None, "training: nothing waiting is none"},
+    };
+    for (TrainingCase const& c : trainings)
+    {
+        Need training;
+        training.kind = UpkeepKind::TrainerSpell;
+        training.cheapest = 100;
+        training.units = c.units;
+        training.levelsBehind = c.levelsBehind;
+        training.funded = c.funded;
+        NeedLevel const level = TrainingLevel(training);
+        std::cout << "    training: " << c.units << " waiting, " << c.levelsBehind << " levels, funded " << c.funded
+                  << ": " << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
+    }
+    Check(WantedOnlyLevel(true) == NeedLevel::Wanted && WantedOnlyLevel(false) == NeedLevel::None,
+          "mail, auction and bank: wanted only");
 }
 
 void PartialRepair(UpkeepIndex const& index)
@@ -223,17 +276,14 @@ void Training(UpkeepIndex const& index)
     Check(need && need->units == 3,
           "the level-10 and level-12 spells and the second rank of the first count; the talent rank does not");
     Snapshot one = Bot(index, CLASS_MAGE, 11, 100 * GOLD, 9);
-    NeedList const neutral = Show("mage one level behind, neutral", one, index, Rates(11));
-    Check(Find(neutral, NeedOrder::Training) && !Find(neutral, NeedOrder::Training)->due,
-          "one level behind: a need that joins a passing trip, not due");
+    NeedList const neutral = Show("mage one level behind", one, index, Rates(11));
+    Check(Find(neutral, NeedOrder::Training) && !Find(neutral, NeedOrder::Training)->due &&
+              TrainingLevel(*Find(neutral, NeedOrder::Training)) == NeedLevel::Wanted,
+          "one level behind with fewer than four waiting: wanted, it joins a passing trip");
     one.traits = Traits(0, TraitRules::MAX_VALUE, false);
     NeedList const thorough = Show("the same mage, thorough", one, index, Rates(11));
-    Check(Find(thorough, NeedOrder::Training) && Find(thorough, NeedOrder::Training)->due,
-          "a thorough bot's training is due earlier");
-    one.traits = Traits(0, TraitRules::MIN_VALUE, false);
-    Check(TrainingSpan(-1.0f) == TRAINING_SPAN_CARELESS && TrainingSpan(1.0f) == TRAINING_SPAN_THOROUGH &&
-              TrainingSpan(0.0f) == TRAINING_SPAN_LEVELS,
-          "the span runs 4 (careless), 2 (neutral), 1 (thorough)");
+    Check(Find(thorough, NeedOrder::Training) && !Find(thorough, NeedOrder::Training)->due,
+          "NQ.20: no trait moves the training rule (the old span by thoroughness is gone)");
 }
 
 void GroundRiding(UpkeepIndex const& index)
@@ -346,7 +396,8 @@ void TrainingPlaces(UpkeepIndex const& index)
     NeedList const untrained = ComputeNeeds(Bot(portals, CLASS_MAGE, 30, 50 * GOLD, 22), portals, Rates(30));
     Need const* mage = Find(untrained, NeedOrder::Training);
     Check(mage && mage->trainer == TRAINER_MAGE && mage->lastSpell == 6127 && mage->units == 3 &&
-              mage->copper == 17000 && mage->levelsBehind == 6 && mage->due && TrainingErrandDue(*mage),
+              mage->copper == 17000 && mage->levelsBehind == 6 && mage->due &&
+              TrainingLevel(*mage) == NeedLevel::Pressing,
           "a mage's need goes to the class trainer and counts its spells, not the portal trainer's teleport");
     Snapshot trained = Bot(portals, CLASS_MAGE, 30, 50 * GOLD, 22);
     for (std::uint32_t const spell : {2121u, 120u, 6127u})
@@ -1084,31 +1135,33 @@ void TrainingGold(UpkeepIndex const& index)
     Need const* need = Find(list, NeedOrder::Training);
     Check(need && need->due && need->cheapest == 2000 && need->funded == 800,
           "the need is due, its cheapest buyable spell costs 2000 (rank 2 at 900 needs 2010) and the gold pays 800");
-    Check(need && !TrainingErrandDue(*need) && !AnyErrandDue(list), "gold below the cheapest spell: no errand");
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(list),
+          "gold below the cheapest spell: no errand");
     Snapshot rankOnly = Bot(index, CLASS_MAGE, 12, 900, 9);
     NeedList const behind = ComputeNeeds(rankOnly, index, Rates(12));
     need = Find(behind, NeedOrder::Training);
-    Check(need && !TrainingErrandDue(*need) && !AnyErrandDue(behind),
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(behind),
           "gold for rank 2 only: no errand (the visit would buy nothing, so the trip would repeat)");
     Snapshot paying = Bot(index, CLASS_MAGE, 12, 2000, 9);
     NeedList const payable = ComputeNeeds(paying, index, Rates(12));
     need = Find(payable, NeedOrder::Training);
-    Check(need && need->cheapest == 2000 && TrainingErrandDue(*need) && AnyErrandDue(payable),
+    Check(need && need->cheapest == 2000 && TrainingLevel(*need) == NeedLevel::Pressing && AnyErrandDue(payable),
           "gold for the first rank: the errand is due");
     Snapshot priest = Bot(index, CLASS_PRIEST, 58, 6500, 51);
     NeedList const priestPoor = ComputeNeeds(priest, index, Rates(58));
     need = Find(priestPoor, NeedOrder::Training);
-    Check(need && need->due && need->cheapest == 42000 && !TrainingErrandDue(*need),
+    Check(need && need->due && need->cheapest == 42000 && TrainingLevel(*need) < NeedLevel::Pressing,
           "priest 25315 (6500) needs 10929 (42000): 6500 gold buys no trip");
     priest.money = 42000;
     NeedList const priestRich = ComputeNeeds(priest, index, Rates(58));
     need = Find(priestRich, NeedOrder::Training);
-    Check(need && TrainingErrandDue(*need), "42000 pays the prerequisite: the trip is due");
+    Check(need && TrainingLevel(*need) == NeedLevel::Pressing, "42000 pays the prerequisite: the trip is due");
     Snapshot close = Bot(index, CLASS_MAGE, 11, 100 * GOLD, 9);
     NeedList const notDue = ComputeNeeds(close, index, Rates(11));
     need = Find(notDue, NeedOrder::Training);
-    Check(need && !need->due && need->cheapest > 0 && !TrainingErrandDue(*need) && !AnyErrandDue(notDue),
-          "rich but not due: no errand of its own");
+    Check(
+        need && !need->due && need->cheapest > 0 && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(notDue),
+        "rich but not due: no errand of its own");
 }
 
 // What a visit buys: level order within the gold, at the game's price, a skipped spell stays a need
@@ -1587,6 +1640,17 @@ void ProfessionNeeds()
         itemNeed = itemNeed || (candidate.step == ProfessionStep::Recipe && candidate.item == SMITH_ITEM_RECIPE);
     }
     Check(!lockedNeed && itemNeed, "MayLearn false removes the path's recipe need, the others stay (WR.11)");
+    // A path kept from before the bot dropped the craft (NQ35: a miner whose smith's path still named its recipes)
+    // buys none of them: a recipe of a skill the bot does not hold is no need, so no errand goes to that trainer
+    Snapshot dropped = bot;
+    dropped.level = 12;
+    hold(dropped, MINING, 30, 75);
+    NeedList const minerList = ComputeNeeds(dropped, index, past);
+    bool foreignRecipe = false;
+    for (Need const& candidate : minerList.needs)
+        foreignRecipe = foreignRecipe || (candidate.step == ProfessionStep::Recipe && candidate.skill == SMITHING);
+    Check(!foreignRecipe && need(minerList, ProfessionStep::Tool, MINING),
+          "a path's recipe of a skill the bot does not hold is no need; the held skill's tool stays (NQ35)");
 }
 
 // The pet need (WU21b): a hunter of 10 or above with Tame Beast and no pet wants the nearest tameable spawn of a
@@ -2559,6 +2623,166 @@ void SickTrip()
           "the tame and the stable's swap start a fight, a sale and a repair do not");
 }
 
+// NQ27: a grouped bot's food and water at a vendor where the group stands (alone or grouped, class, stock, money,
+// combat), and Provisioned's half
+std::vector<VendorOffer> OffersAt(UpkeepIndex const& index, UpkeepStock kind, std::uint32_t vendor)
+{
+    std::vector<VendorOffer> offers;
+    for (VendorOffer const& offer : index.Offers(kind))
+        if (offer.vendorEntry == vendor)
+            offers.push_back(offer);
+    return offers;
+}
+
+ProvisionLine const* LineOf(std::vector<ProvisionLine> const& lines, UpkeepStock kind)
+{
+    for (ProvisionLine const& line : lines)
+        if (line.kind == kind)
+            return &line;
+    return nullptr;
+}
+
+void GroupProvisions(UpkeepIndex const& index)
+{
+    std::cout << "Scenario: grouped bots at the inn's vendor (NQ27)\n";
+    std::vector<VendorOffer> const food = OffersAt(index, UpkeepStock::Food, VENDOR_INN);
+    std::vector<VendorOffer> const water = OffersAt(index, UpkeepStock::Water, VENDOR_INN);
+    auto const bot = [](std::uint8_t cls, std::uint8_t level, bool grouped, std::uint64_t money, std::uint32_t held,
+                        std::uint32_t drink)
+    {
+        ProvisionBot input;
+        input.cls = cls;
+        input.race = RACE_HUMAN;
+        input.level = level;
+        input.grouped = grouped;
+        input.money = money;
+        input.food = held;
+        input.water = drink;
+        return input;
+    };
+    auto const show = [](char const* what, std::vector<ProvisionLine> const& lines)
+    {
+        std::cout << "  " << what << ":";
+        for (ProvisionLine const& line : lines)
+            std::cout << " " << ShopWord(line.kind) << " item " << (line.offer ? line.offer->item : 0) << " lots "
+                      << line.lots << "x" << line.lotSize << " of " << line.units << " to " << line.target << " for "
+                      << line.copper;
+        std::cout << (lines.empty() ? " nothing\n" : "\n");
+    };
+
+    Check(ProvisionAmount(UpkeepStock::Food, CLASS_WARRIOR) == 40 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_PRIEST) == 40 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_WARRIOR) == 0 &&
+              ProvisionAmount(UpkeepStock::Food, CLASS_MAGE) == 0 &&
+              ProvisionAmount(UpkeepStock::Water, CLASS_MAGE) == 0,
+          "the grouped amount: 40 of each kind the class uses, none for a mage");
+
+    std::vector<ProvisionLine> const alone = PlanProvisions(bot(CLASS_WARRIOR, 20, false, 10 * GOLD, 0, 0), food, water);
+    show("warrior 20 alone, empty bags", alone);
+    Check(alone.empty(), "alone: nothing is bought at a vendor in passing");
+
+    ProvisionBot fighting = bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0);
+    fighting.inCombat = true;
+    Check(PlanProvisions(fighting, food, water).empty(), "in combat: nothing is bought");
+
+    std::vector<ProvisionLine> const warrior = PlanProvisions(bot(CLASS_WARRIOR, 20, true, 10 * GOLD, 0, 0), food, water);
+    show("warrior 20 grouped, empty bags", warrior);
+    ProvisionLine const* warriorFood = LineOf(warrior, UpkeepStock::Food);
+    Check(warriorFood && warriorFood->offer && warriorFood->offer->item == ITEM_GOOD_BREAD && warriorFood->lots == 40 &&
+              warriorFood->copper == 40 * 200 && !LineOf(warrior, UpkeepStock::Water),
+          "grouped warrior: 40 of the best bread for its level, no water");
+
+    std::vector<ProvisionLine> const low = PlanProvisions(bot(CLASS_PRIEST, 10, true, 10 * GOLD, 0, 0), food, water);
+    show("priest 10 grouped, empty bags", low);
+    ProvisionLine const* lowFood = LineOf(low, UpkeepStock::Food);
+    ProvisionLine const* lowWater = LineOf(low, UpkeepStock::Water);
+    Check(lowFood && lowFood->offer && lowFood->offer->item == ITEM_BREAD && lowFood->lots == 40 && lowWater &&
+              lowWater->offer && lowWater->offer->item == ITEM_WATER && lowWater->lots == 40,
+          "grouped priest 10: 40 of the bread it can eat (not the level 15 one) and 40 water");
+
+    std::vector<ProvisionLine> const half = PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 20, 19), food, water);
+    show("priest 20 grouped, 20 food, 19 water", half);
+    ProvisionLine const* halfWater = LineOf(half, UpkeepStock::Water);
+    Check(!LineOf(half, UpkeepStock::Food) && halfWater && halfWater->units == 21 && halfWater->lots == 21,
+          "half or more is enough: no food; 19 water is short and is filled up to 40");
+
+    Check(PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 40, 40), food, water).empty(),
+          "a full stock buys nothing");
+    Check(PlanProvisions(bot(CLASS_MAGE, 20, true, 10 * GOLD, 0, 0), food, water).empty(),
+          "a grouped mage buys nothing: it conjures");
+
+    std::vector<ProvisionLine> const poor = PlanProvisions(bot(CLASS_PRIEST, 20, true, 30 * 200 + 50, 0, 0), food, water);
+    show("priest 20 grouped, empty bags, 60.50 silver", poor);
+    ProvisionLine const* poorFood = LineOf(poor, UpkeepStock::Food);
+    ProvisionLine const* poorWater = LineOf(poor, UpkeepStock::Water);
+    Check(poorFood && poorFood->lots == 30 && poorWater && poorWater->lots == 2 && poorWater->copper == 50,
+          "short money: food first as far as it pays, then water from the rest");
+    Check(PlanProvisions(bot(CLASS_PRIEST, 20, true, 10, 0, 0), food, water).size() == 2 &&
+              PlanProvisions(bot(CLASS_PRIEST, 20, true, 10, 0, 0), food, water).front().lots == 0,
+          "no money: the lines stand without a lot (the budget row)");
+
+    std::vector<ProvisionLine> const elsewhere =
+        PlanProvisions(bot(CLASS_PRIEST, 20, true, 10 * GOLD, 0, 0), OffersAt(index, UpkeepStock::Food, VENDOR_ARMS),
+                       OffersAt(index, UpkeepStock::Water, VENDOR_ARMS));
+    Check(elsewhere.size() == 2 && !elsewhere[0].offer && !elsewhere[1].offer,
+          "a vendor without food or water: no offer, nothing bought");
+
+    Check(ProvisionedOf(CLASS_PRIEST, 20, 20) && !ProvisionedOf(CLASS_PRIEST, 20, 19) &&
+              ProvisionedOf(CLASS_WARRIOR, 20, 0) && !ProvisionedOf(CLASS_WARRIOR, 19, 0) &&
+              ProvisionedOf(CLASS_MAGE, 0, 0),
+          "Provisioned: half of the grouped amount of each kind the class uses");
+}
+
+// A mage's hand-over (NQ28): who is short, who is served first, and when it conjures
+void MageHandout()
+{
+    auto const member = [](std::uint8_t cls, std::uint32_t held, bool healer = false)
+    {
+        UpkeepNeeds::HandoutMember out;
+        out.cls = cls;
+        out.held = held;
+        out.healer = healer;
+        out.bot = out.reach = out.takes = true;
+        return out;
+    };
+    std::uint32_t const half = UpkeepNeeds::ProvisionAmount(UpkeepStock::Water, CLASS_PRIEST) / 2;
+
+    Check(UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_PRIEST, half - 1)) &&
+              !UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_PRIEST, half)),
+          "short below half of the grouped amount, not at it");
+    Check(!UpkeepNeeds::HandoutShort(UpkeepStock::Water, member(CLASS_WARRIOR, 0)) &&
+              UpkeepNeeds::HandoutShort(UpkeepStock::Food, member(CLASS_WARRIOR, 0)) &&
+              !UpkeepNeeds::HandoutShort(UpkeepStock::Food, member(CLASS_MAGE, 0)),
+          "a warrior is short of food, never of water; a mage of neither");
+    UpkeepNeeds::HandoutMember person = member(CLASS_PRIEST, 0);
+    person.bot = false;
+    UpkeepNeeds::HandoutMember gone = member(CLASS_PRIEST, 0);
+    gone.reach = false;
+    UpkeepNeeds::HandoutMember young = member(CLASS_PRIEST, 0);
+    young.takes = false;
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Water, {person, gone, young}) == 3,
+          "a real player, a member far or walking and one who cannot use the item are passed over");
+
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 5), member(CLASS_ROGUE, 0)}) == 1,
+          "the one holding the least first");
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 0), member(CLASS_PRIEST, 10, true)}) == 1,
+          "a healer before one holding less");
+    Check(
+        UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_PRIEST, half, true), member(CLASS_WARRIOR, 0)}) == 1,
+        "a healer with enough is not served");
+    Check(UpkeepNeeds::NextHandout(UpkeepStock::Food, {member(CLASS_WARRIOR, 3), member(CLASS_ROGUE, 3)}) == 0,
+          "a tie goes to the first");
+
+    using UpkeepNeeds::ConjureWanted;
+    Check(ConjureWanted(0, true, false, false) && !ConjureWanted(1, true, false, false),
+          "alone a mage conjures only when it has none");
+    Check(ConjureWanted(1, true, false, true) && !ConjureWanted(2, true, false, true),
+          "for a short member it conjures until it holds a stack to give");
+    Check(!ConjureWanted(0, true, true, false) && ConjureWanted(0, true, true, true),
+          "under the food cheat only for others");
+    Check(!ConjureWanted(0, false, false, true), "full bags: nothing");
+}
+
 int main(int argc, char** argv)
 {
     std::uint64_t const seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 2811;
@@ -2571,9 +2795,10 @@ int main(int argc, char** argv)
     UpkeepIndex const index = Fixture();
     RepairBeforeFood(index);
     CookedFood(index);
-    RepairDueRule();
+    NeedLevelsTable();
     PartialRepair(index);
     AmmoAndWater(index);
+    GroupProvisions(index);
     PetDiet(index);
     Training(index);
     TrainingGold(index);
@@ -2615,6 +2840,8 @@ int main(int argc, char** argv)
     MarketNeeds();
     MarketKeptNeeds(index);
     DemandStockNeeds();
+
+    MageHandout();
 
     std::cout << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

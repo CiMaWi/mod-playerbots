@@ -134,10 +134,10 @@ inline std::string Describe(TripPlan const& plan)
 inline void OneHub(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(0, 12);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     bot.Stops = {{REPAIR_HUB, At(300.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR},
                  {PLAIN_VENDOR, At(-200.0f, 0.0f), SERVICE_VENDOR}};
-    bot.Completed = {{HUB_QUEST, ENDER, false, At(315.0f, 10.0f), 600.0f}};
+    bot.Completed = {{HUB_QUEST, ENDER, false, At(315.0f, 10.0f)}};
     TripPlan const plan = Plan(bot, Request(bot));
     bool const one = plan.Stops.size() == 1 && plan.Refused.empty();
     bool const all = one && plan.Stops[0].Id == REPAIR_HUB && HasErrand(plan.Stops[0], ErrandKind::TurnIn) &&
@@ -166,31 +166,71 @@ inline void BagOnTheWay(std::vector<Check>& checks)
     Add(checks, "on the way: a bag at a vendor on the route joins it at no detour", joined, Describe(plan));
 }
 
-// A turn-in far off the route, worth less than its detour: refused, the route stays as it was
-inline void DetourRefused(std::vector<Check>& checks)
+// NQ19: a hand-in is done only where the trip stops anyway (within STOP_JOIN_YARDS of its ender). It opens no stop and
+// writes no refusal row: the route owns the rest
+inline void HandInOnTheWay(std::vector<Check>& checks)
+{
+    ErrandSnapshot bot = Bot(0, 12);
+    bot.Stops = {{PLAIN_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR}};
+    auto const handIn = [](ErrandSnapshot snapshot, float yards)
+    {
+        snapshot.Completed = {{HUB_QUEST, ENDER, false, At(300.0f, yards)}};
+        return Plan(snapshot, Request(snapshot));
+    };
+    TripPlan const near = handIn(bot, 30.0f);
+    Add(checks, "hand-in: an ender 30 yd from the vendor stop joins it",
+        near.Stops.size() == 1 && HasErrand(near.Stops[0], ErrandKind::TurnIn) && near.Refused.empty(), Describe(near));
+    TripPlan const far = handIn(bot, 100.0f);
+    Add(checks, "hand-in: an ender 100 yd from the vendor stop opens none and is not refused",
+        far.Stops.size() == 1 && far.Stops[0].Id == PLAIN_VENDOR && !HasErrand(far.Stops[0], ErrandKind::TurnIn) &&
+            far.Refused.empty(),
+        Describe(far));
+    ErrandSnapshot idle = bot;
+    idle.FreeSlots = 10;
+    idle.SellableSlots = 0;
+    TripPlan const none = handIn(idle, 100.0f);
+    Add(checks, "hand-in: with no other stop there is no trip", none.Stops.empty() && none.Refused.empty(),
+        Describe(none));
+
+    // A craft without a station is done wherever the trip stops: the ender's place is no stop for it either
+    ErrandOffer craft;
+    craft.Kind = ErrandKind::Craft;
+    craft.WorthCopper = 50000.0f;
+    ErrandSnapshot quest = idle;
+    quest.Completed = {{HUB_QUEST, ENDER, false, At(300.0f, 0.0f)}};
+    std::vector<ErrandOffer> offers = CollectOffers(quest, TravelProviders());
+    offers.push_back(craft);
+    TripPlan const crafted = PlanTrip(Request(quest), {}, offers);
+    Add(checks, "hand-in: a craft without a station opens no stop at an ender", crafted.Stops.empty(),
+        Describe(crafted));
+}
+
+// A flight node far off the route: refused when worth less than its detour (the route stays as it was), taken before
+// the destination when worth more
+inline void DetourWorth(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
-    bot.Completed = {{FAR_QUEST, ENDER, false, At(300.0f, 500.0f), 50.0f}};
+    bot.FlightNodes = {{FAR_QUEST, ENDER, At(300.0f, 500.0f), 50.0f}};
     TripStop destination;
     destination.Place = At(600.0f, 0.0f);
     destination.Services = SERVICE_QUEST_ENDER;
     TripPlan const plan = Plan(bot, Request(bot, {destination}));
     bool const refused = plan.Refused.size() == 1 && std::string(plan.Refused[0].Reason) == "detour_not_worth" &&
                          plan.Refused[0].CostCopper > plan.Refused[0].Offer.WorthCopper;
-    Add(checks, "detour: a turn-in worth less than its detour is refused", refused, Describe(plan));
+    Add(checks, "detour: a flight node worth less than its detour is refused", refused, Describe(plan));
     bool const unchanged = plan.Stops.size() == 1 && plan.Stops[0].OnRoute && plan.Stops[0].Errands.empty();
     Add(checks, "detour: a refused detour leaves the route unchanged", unchanged, Describe(plan));
 
     ErrandSnapshot rich = bot;
-    rich.Completed[0].WorthCopper = 5000.0f;
+    rich.FlightNodes[0].WorthCopper = 5000.0f;
     TripPlan const richPlan = Plan(rich, Request(rich, {destination}));
     bool const taken = richPlan.Stops.size() == 2 && !richPlan.Stops[0].OnRoute &&
-                       HasErrand(richPlan.Stops[0], ErrandKind::TurnIn) && richPlan.Refused.empty();
-    Add(checks, "detour: the same turn-in worth more than its detour gets one, before the destination", taken,
+                       HasErrand(richPlan.Stops[0], ErrandKind::LearnFlight) && richPlan.Refused.empty();
+    Add(checks, "detour: the same flight node worth more than its detour gets one, before the destination", taken,
         Describe(richPlan));
 }
 
-// Three turn-ins beyond the destination take the trip's three detours; a fourth far off is refused by the cap
+// Three flight nodes beyond the destination take the trip's three detours; a fourth far off is refused by the cap
 // (detour_cap) when worth more than its cheapest detour, and by its own cost (detour_not_worth) when worth less
 inline void DetourCap(std::vector<Check>& checks)
 {
@@ -209,21 +249,22 @@ inline void DetourCap(std::vector<Check>& checks)
         return count;
     };
     ErrandSnapshot bot = Bot(10, 0);
-    bot.Completed = {{FIRST_FAR, ENDER, false, At(900.0f, 0.0f), 5000.0f},
-                     {SECOND_FAR, ENDER, false, At(900.0f, -300.0f), 5000.0f},
-                     {THIRD_FAR, ENDER, false, At(900.0f, 300.0f), 5000.0f},
-                     {FOURTH_FAR, ENDER, false, At(300.0f, 500.0f), 5000.0f}};
+    bot.FlightNodes = {{FIRST_FAR, ENDER, At(900.0f, 0.0f), 5000.0f},
+                       {SECOND_FAR, ENDER, At(900.0f, -300.0f), 5000.0f},
+                       {THIRD_FAR, ENDER, At(900.0f, 300.0f), 5000.0f},
+                       {FOURTH_FAR, ENDER, At(300.0f, 500.0f), 5000.0f}};
     TripPlan const capped = Plan(bot, Request(bot, {destination}));
     bool const cap =
         capped.Refused.size() == 1 && std::string(capped.Refused[0].Reason) == "detour_cap" && detourCount(capped) == 3;
-    Add(checks, "detour cap: a fourth turn-in worth above its detour, with three detours taken, is detour_cap", cap,
+    Add(checks, "detour cap: a fourth flight node worth above its detour, with three detours taken, is detour_cap", cap,
         Describe(capped));
 
-    bot.Completed[3].WorthCopper = 50.0f;
+    bot.FlightNodes[3].WorthCopper = 50.0f;
     TripPlan const cheap = Plan(bot, Request(bot, {destination}));
     bool const notWorth = cheap.Refused.size() == 1 && std::string(cheap.Refused[0].Reason) == "detour_not_worth" &&
                           detourCount(cheap) == 3;
-    Add(checks, "detour cap: a fourth turn-in worth below its detour, with three detours taken, is detour_not_worth",
+    Add(checks,
+        "detour cap: a fourth flight node worth below its detour, with three detours taken, is detour_not_worth",
         notWorth, Describe(cheap));
 
     // A mount no trainer on the trip makes buyable is worth more than its detour with every slot free: not the cap
@@ -262,7 +303,7 @@ inline void VendorRoute(std::vector<Check>& checks)
     constexpr float MOUNTED_YARDS_PER_SECOND = 14.0f;
     constexpr float LIMIT_SECONDS = ERRAND_MAX_WALK_MINUTES * 60.0f;
     ErrandSnapshot bot = Bot(0, 20);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     TripRequest request = Request(bot);
     request.YardsPerSecond = MOUNTED_YARDS_PER_SECOND;
     std::size_t asked = 0;
@@ -299,7 +340,7 @@ inline void VendorRoute(std::vector<Check>& checks)
             dropped[0].Entry == REPAIR_HUB && std::string(dropped[0].Reason) == VENDOR_ROUTE_TOO_FAR,
         Describe(straight) + " | " + text(over));
 
-    bot.RepairDue = false;
+    bot.Repair = NeedLevel::None;
     std::vector<ServiceStop> const two = {{PLAIN_VENDOR, At(300.0f, 0.0f), SERVICE_VENDOR},
                                           {ROAD_VENDOR, At(450.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const none = plan(two, [](ErrandPlace const& place) { return place.X < 400.0f ? -1.0f : 60.0f; });
@@ -322,8 +363,8 @@ inline void VendorRoute(std::vector<Check>& checks)
         text(capped));
 }
 
-// Two errands each worth less than the detour, worth more together: one stop does both (a sale and a turn-in whose
-// ender stands at the vendor, worth the detour less half the sale)
+// Two errands each worth less than the detour, worth more together: one stop does both (a sale and a flight node at
+// the vendor, worth the detour less half the sale)
 inline void TwoAtOneStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(6, 3);
@@ -332,19 +373,70 @@ inline void TwoAtOneStop(std::vector<Check>& checks)
     bot.Stops = {{REPAIR_HUB, At(150.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
     std::vector<ErrandOffer> const sale = CollectOffers(bot, TravelProviders());
     float const saleWorth = sale.empty() ? 0.0f : sale[0].WorthCopper;
-    float const cost = DetourCost(bot.Rates, WalkMinutes(150.0f, RUN_YARDS_PER_SECOND));
-    bot.Completed = {{HUB_QUEST, ENDER, false, At(150.0f, 0.0f), cost - saleWorth / 2.0f}};
+    float const cost = DetourCost(bot.Rates, WalkMinutes(150.0f, RUN_YARDS_PER_SECOND), true);
+    bot.FlightNodes = {{HUB_QUEST, ENDER, At(150.0f, 0.0f), cost - saleWorth / 2.0f}};
     ErrandSnapshot sellOnly = bot;
-    sellOnly.Completed.clear();
-    ErrandSnapshot turnInOnly = bot;
-    turnInOnly.SellableSlots = 0;
+    sellOnly.FlightNodes.clear();
+    ErrandSnapshot nodeOnly = bot;
+    nodeOnly.SellableSlots = 0;
     bool const aloneRefused = saleWorth > 0.0f && Plan(sellOnly, Request(sellOnly)).Stops.empty() &&
-                              Plan(turnInOnly, Request(turnInOnly)).Stops.empty();
+                              Plan(nodeOnly, Request(nodeOnly)).Stops.empty();
     TripPlan const plan = Plan(bot, Request(bot));
     bool const both =
         aloneRefused && plan.Stops.size() == 1 && plan.Stops[0].Errands.size() == 2 && plan.Refused.empty();
     Add(checks, "stop: two errands not worth a detour alone share one stop", both,
         std::string(aloneRefused ? "alone refused; " : "alone taken; ") + Describe(plan));
+}
+
+// NQ8: a vendor 10 yd from a stop the trip makes anyway (a route's hand-in) is priced by its walk and visit, not by a
+// usual trip: a sale worth between the two prices joins and opens no trip, one worth less is refused at the walk's
+// price; the same vendor 200 yd from the bot and every stop opens a trip and pays its minutes
+inline void NearStopPricedByWalk(std::vector<Check>& checks)
+{
+    TripStop ender;
+    ender.Place = At(200.0f, 0.0f);
+    ender.Services = SERVICE_QUEST_ENDER;
+    ender.Id = ENDER;
+    // The sale's worth is set by the minutes to the next stop it frees the slots for (SaleWorth is linear in them)
+    auto const plan = [&ender](bool route, float worth)
+    {
+        ErrandSnapshot bot = Bot(6, 5);
+        bot.MinutesToNextStop =
+            worth * MINUTES_PER_HOUR / SlotsWorthPerHour(bot.Rates, bot.FreeSlots, bot.SellableSlots);
+        bot.Stops = {{PLAIN_VENDOR, At(200.0f, 10.0f), SERVICE_VENDOR}};
+        return Plan(bot, Request(bot, route ? std::vector<TripStop>{ender} : std::vector<TripStop>{}));
+    };
+    auto const sold = [](TripPlan const& trip)
+    {
+        for (TripStop const& stop : trip.Stops)
+            if (stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell))
+                return &stop;
+        return static_cast<TripStop const*>(nullptr);
+    };
+    auto const refusedAt = [](TripPlan const& trip)
+    {
+        for (Refusal const& refusal : trip.Refused)
+            if (refusal.Offer.Kind == ErrandKind::Sell && std::string(refusal.Reason) == "detour_not_worth")
+                return refusal.CostCopper;
+        return -1.0f;
+    };
+    SlotRates const rates = Bot(6, 5).Rates;
+    float const nearWalk = WalkMinutes(10.0f, RUN_YARDS_PER_SECOND);
+    float const farWalk = WalkMinutes(Yards(At(0.0f, 0.0f), At(200.0f, 10.0f)), RUN_YARDS_PER_SECOND);
+    float const walkPrice = DetourCost(rates, nearWalk, false);
+    float const tripPrice = DetourCost(rates, nearWalk, true);
+    TripPlan const taken = plan(true, (walkPrice + tripPrice) / 2.0f);
+    TripPlan const cheap = plan(true, walkPrice * 0.9f);
+    TripPlan const far = plan(false, (DetourCost(rates, farWalk, false) + DetourCost(rates, farWalk, true)) / 2.0f);
+    TripStop const* const joined = sold(taken);
+    bool const near = joined && !joined->OpensTrip && !sold(cheap) && std::abs(refusedAt(cheap) - walkPrice) < 0.01f;
+    bool const opens = !sold(far) && std::abs(refusedAt(far) - DetourCost(rates, farWalk, true)) < 0.01f;
+    Add(checks,
+        "stop (NQ8): a vendor 10 yd from a route stop is priced by its walk and visit, one 200 yd away opens a trip",
+        near && opens,
+        "walk price " + std::to_string(walkPrice) + " trip price " + std::to_string(tripPrice) +
+            "; taken: " + Describe(taken) + "; cheap refused at " + std::to_string(refusedAt(cheap)) +
+            "; far refused at " + std::to_string(refusedAt(far)));
 }
 
 // WT3's sale rule is unchanged: a trip just for selling opens exactly when TripWorthIt says so
@@ -423,100 +515,121 @@ inline void GreyOnlyNoTrip(std::vector<Check>& checks)
             std::to_string(whiteMismatches) + " mismatches");
 }
 
-// An errand trip's end (the status core's errand clean-up): every end stamps the check, only a healthy trip with a
-// visited stop adds its minutes
+// An errand trip's end (the status core's errand clean-up): only a healthy trip with a visited stop that opened a trip
+// adds its minutes
 inline void ErrandEnds(std::vector<Check>& checks)
 {
     SlotMeasure aborted;
-    ErrandEndRow const abortRow = ErrandEnd(aborted, 1000, 7.0f, false, false);
-    Add(checks, "end: a trip without a visited stop stamps the check, records errand_abort and adds no minutes",
-        abortRow == ErrandEndRow::Abort && aborted.ErrandChecked && aborted.ErrandCheckMs == 1000 && !aborted.HasTrip,
-        ErrandEndWord(abortRow));
+    ErrandEndRow const abortRow = ErrandEnd(aborted, 7.0f, false, true, false);
+    Add(checks, "end: a trip without a visited stop records errand_abort and adds no minutes",
+        abortRow == ErrandEndRow::Abort && !aborted.HasTrip, ErrandEndWord(abortRow));
     SlotMeasure run;
-    ErrandEndRow const runRow = ErrandEnd(run, 2000, 7.0f, true, false);
-    Add(checks, "end: a trip with a visited stop stamps the check, records errand_run and adds its minutes",
-        runRow == ErrandEndRow::Run && run.ErrandChecked && run.HasTrip && run.TripMinutes == 7.0f,
-        ErrandEndWord(runRow));
+    ErrandEndRow const runRow = ErrandEnd(run, 7.0f, true, true, false);
+    Add(checks, "end: a trip with a visited stop records errand_run and adds its minutes",
+        runRow == ErrandEndRow::Run && run.HasTrip && run.TripMinutes == 7.0f, ErrandEndWord(runRow));
     SlotMeasure sick;
-    ErrandEndRow const sickRow = ErrandEnd(sick, 3000, 7.0f, true, true);
-    Add(checks, "end: a sick end after a visited stop stamps the check, records errand_sick and adds no minutes",
-        sickRow == ErrandEndRow::Sick && sick.ErrandChecked && !sick.HasTrip, ErrandEndWord(sickRow));
+    ErrandEndRow const sickRow = ErrandEnd(sick, 7.0f, true, true, true);
+    Add(checks, "end: a sick end after a visited stop records errand_sick and adds no minutes",
+        sickRow == ErrandEndRow::Sick && !sick.HasTrip, ErrandEndWord(sickRow));
     // CS14d: a stuck walk is a not-sick end, now cleaned up (the status core runs this for Outcome::Stuck)
     SlotMeasure stuckEarly;
-    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 4000, 5.0f, false, false);
-    Add(checks, "end: stuck before any stop stamps the check, records errand_abort and adds no minutes",
-        stuckEarlyRow == ErrandEndRow::Abort && stuckEarly.ErrandChecked && stuckEarly.ErrandCheckMs == 4000 &&
-            !stuckEarly.HasTrip,
-        ErrandEndWord(stuckEarlyRow));
+    ErrandEndRow const stuckEarlyRow = ErrandEnd(stuckEarly, 5.0f, false, true, false);
+    Add(checks, "end: stuck before any stop records errand_abort and adds no minutes",
+        stuckEarlyRow == ErrandEndRow::Abort && !stuckEarly.HasTrip, ErrandEndWord(stuckEarlyRow));
     SlotMeasure stuckLate;
-    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5000, 5.0f, true, false);
-    Add(checks, "end: stuck after a visited stop stamps the check, records errand_run and adds its minutes",
-        stuckLateRow == ErrandEndRow::Run && stuckLate.ErrandChecked && stuckLate.HasTrip &&
-            stuckLate.TripMinutes == 5.0f,
+    ErrandEndRow const stuckLateRow = ErrandEnd(stuckLate, 5.0f, true, true, false);
+    Add(checks, "end: stuck after a visited stop records errand_run and adds its minutes",
+        stuckLateRow == ErrandEndRow::Run && stuckLate.HasTrip && stuckLate.TripMinutes == 5.0f,
         ErrandEndWord(stuckLateRow));
+    // NQ8 review: a sale at hand opened no trip; it records errand_run but its 6.4 s (the live run) do not become t.
+    // With full bags the bot then still sells at 20 yd (its walk and visit) and at 300 yd (a trip of its own)
+    SlotBand const& band = DEFAULT_SLOT_BANDS[LevelBand(BAND_LEVEL)];
+    ErrandSnapshot handIn = Bot(6, 5);
+    handIn.Stops = {{PLAIN_VENDOR, At(10.0f, 0.0f), SERVICE_VENDOR}};
+    TripPlan const atHand = Plan(handIn, Request(handIn));
+    SlotMeasure quick;
+    ErrandEndRow const quickRow = ErrandEnd(quick, 0.107f, true, TripOpened(atHand), false);
+    bool fullSells = !atHand.Stops.empty() && quickRow == ErrandEndRow::Run;
+    std::string text = "at hand: " + Describe(atHand) + ", " + ErrandEndWord(quickRow) + ", t " +
+                       std::to_string(CurrentRates(quick, band).TripMinutes);
+    for (float const yards : {20.0f, 300.0f})
+    {
+        ErrandSnapshot full = Bot(0, 15);
+        full.Rates = CurrentRates(quick, band);
+        full.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
+        TripPlan const trip = Plan(full, Request(full));
+        fullSells = fullSells && std::any_of(trip.Stops.begin(), trip.Stops.end(), [](TripStop const& stop)
+                                             { return stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell); });
+        text += "; full bags at " + std::to_string(static_cast<int>(yards)) + " yd: " + Describe(trip);
+    }
+    Add(checks,
+        "end (NQ8): a sale at hand records errand_run but not its minutes as t; with full bags the bot still sells at "
+        "20 and 300 yd",
+        fullSells, text);
+    // NQ8 review 2: a trip of its own can still record a t below a visit (a far stop opened it and the status ended
+    // after a stop at hand; a vendor just past the join distance). Freed slots priced by that t were worth less than
+    // the visit a sale costs; read t is floored at a visit (CurrentRates), so a full bot sells at 20 and 300 yd and a
+    // bot with 3 free slots at 20 yd, while the recorded t stays the measured one
+    SlotMeasure brief;
+    ErrandEndRow const briefRow = ErrandEnd(brief, 0.107f, true, true, false);
+    bool briefSells = briefRow == ErrandEndRow::Run && brief.HasTrip && brief.TripMinutes == 0.107f;
+    std::string briefText = std::string(ErrandEndWord(briefRow)) + ", recorded t " + std::to_string(brief.TripMinutes) +
+                            ", read t " + std::to_string(CurrentRates(brief, band).TripMinutes);
+    for (auto const& [free, yards] : {std::pair{0u, 20.0f}, std::pair{0u, 300.0f}, std::pair{3u, 20.0f}})
+    {
+        ErrandSnapshot bot = Bot(free, 15);
+        bot.Rates = CurrentRates(brief, band);
+        bot.Stops = {{PLAIN_VENDOR, At(yards, 0.0f), SERVICE_VENDOR}};
+        TripPlan const trip = Plan(bot, Request(bot));
+        briefSells =
+            briefSells && std::any_of(trip.Stops.begin(), trip.Stops.end(), [](TripStop const& stop)
+                                      { return stop.Id == PLAIN_VENDOR && HasErrand(stop, ErrandKind::Sell); });
+        briefText += "; " + std::to_string(free) + " free at " + std::to_string(static_cast<int>(yards)) +
+                     " yd: " + Describe(trip);
+    }
+    Add(checks,
+        "end (NQ8): a recorded t below a visit is read as a visit; full bags sell at 20 and 300 yd, 3 free at 20 yd",
+        briefSells, briefText);
 }
 
-// The trigger's needs check (WU27, NeedsCheckDue as InventoryPressureTrigger calls it): "nothing due" is computed once
-// per retry time; a due answer, the release of a hold and the other errand paths are not held by it
-inline void NeedsCheckOnce(std::vector<Check>& checks)
+// NQ29 (plan 3.7 rule 2): the trigger's crossings (LevelRose as InventoryPressureTrigger calls it). Over a walk of
+// the bags from empty to full and back, a level speaks once per rise and never at an unchanged level; a fall is taken
+// silently, so the next rise speaks again; a released hold forgets the spoken levels. The look (LookDue) computes the
+// gear and the needs once per LOOK_MS, across the clock wrap too
+inline void LevelCrossings(std::vector<Check>& checks)
 {
-    constexpr uint32_t CHECK_MS = 30 * 1000;  // InventoryPressureTrigger's interval
-    uint32_t computations = 0;
-    bool answer = false;
-    auto const due = [&computations, &answer]
-    {
-        ++computations;
-        return answer;
-    };
-    auto const quiet = [&due](SlotMeasure& measure, uint32_t start)
-    {
-        bool fired = NeedsCheckDue(measure, start, due);
-        for (uint32_t at = CHECK_MS; at < ERRAND_RETRY_MS; at += CHECK_MS)
-            fired = NeedsCheckDue(measure, start + at, due) || fired;
-        return NeedsCheckDue(measure, start + ERRAND_RETRY_MS - 1, due) || fired;
-    };
-    SlotMeasure idle;
-    bool const idleFired = quiet(idle, 1000);
-    uint32_t const inWindow = computations;
-    NeedsCheckDue(idle, 1000 + ERRAND_RETRY_MS, due);
-    Add(checks, "nothing due: no second needs computation before the retry time",
-        !idleFired && inWindow == 1 && computations == 2 && idle.NeedsCheckMs == 1000 + ERRAND_RETRY_MS &&
-            !idle.ErrandChecked,
-        std::to_string(inWindow) + " computations in the retry time, " + std::to_string(computations) + " after it");
+    SlotMeasure measure;
+    std::vector<std::string> asks;
+    std::uint32_t const walk[] = {0, 50, 70, 79, 80, 85, 90, 99, 100, 100, 95, 85, 60, 82, 100};
+    for (std::uint32_t used : walk)
+        if (LevelRose(measure.BagsSpoken, BagsLevel(used, ERRAND_PRESSURE_PERCENT)))
+            asks.push_back(std::to_string(used));
+    std::string said;
+    for (std::string const& ask : asks)
+        said += (said.empty() ? "" : " ") + ask;
+    Add(checks, "crossing: the bags speak at 80 (wanted) and 100 (pressing), after a fall to 60 at 82 and 100 again",
+        said == "80 100 82 100", "asks at " + said);
 
-    computations = 0;
-    answer = true;
-    SlotMeasure wanted;
-    bool const first = NeedsCheckDue(wanted, 1000, due);
-    bool const again = NeedsCheckDue(wanted, 1000 + CHECK_MS, due);
-    Add(checks, "nothing due: a due answer is not stamped (the start's errand check stamps)",
-        first && again && computations == 2 && !wanted.NeedsChecked, std::to_string(computations) + " computations");
-
-    computations = 0;
-    answer = false;
     SlotMeasure held;
-    NeedsCheckDue(held, 1000, due);
-    StampErrandCheck(held, 1000);
-    ForgetErrandChecks(held);
-    bool const released = !NeedsCheckDue(held, 1000 + CHECK_MS, due) && computations == 2;
-    Add(checks, "nothing due: a released hold forgets both stamps, the next check computes at once",
-        released && ErrandRetryOver(held, 1000 + CHECK_MS),
-        std::to_string(computations) + " computations, errand check " + (held.ErrandChecked ? "kept" : "forgotten"));
+    LevelRose(held.BagsSpoken, NeedLevel::Pressing);
+    LevelRose(held.RepairSpoken, NeedLevel::Wanted);
+    bool const quiet = !LevelRose(held.BagsSpoken, NeedLevel::Pressing);
+    ForgetSpokenLevels(held);
+    Add(checks, "crossing: a released hold forgets the spoken levels, the next look speaks at once",
+        quiet && LevelRose(held.BagsSpoken, NeedLevel::Pressing) && LevelRose(held.RepairSpoken, NeedLevel::Wanted),
+        "");
 
-    SlotMeasure full;
-    NeedsCheckDue(full, 1000, due);
-    Add(checks, "nothing due: the needs stamp holds neither full bags nor the mail and bank check",
-        ErrandDue(full, ERRAND_PRESSURE_PERCENT, 1000 + CHECK_MS) && ErrandRetryOver(full, 1000 + CHECK_MS), "");
-
-    computations = 0;
+    std::uint32_t looks = 0;
+    SlotMeasure look;
+    for (std::uint32_t at = 0; at < LOOK_MS * 3; at += 5000)
+        looks += LookDue(look, 1000 + at) ? 1 : 0;
+    std::uint32_t wrapLooks = 0;
     SlotMeasure wrap;
-    uint32_t const late = std::numeric_limits<uint32_t>::max() - CHECK_MS;
-    bool const wrapFired = quiet(wrap, late);
-    uint32_t const wrapWindow = computations;
-    NeedsCheckDue(wrap, late + ERRAND_RETRY_MS, due);
-    Add(checks, "nothing due: the retry time holds across the clock wrap",
-        !wrapFired && wrapWindow == 1 && computations == 2,
-        std::to_string(wrapWindow) + " computations in the retry time, " + std::to_string(computations) + " after it");
+    std::uint32_t const late = std::numeric_limits<std::uint32_t>::max() - LOOK_MS;
+    for (std::uint32_t at = 0; at < LOOK_MS * 3; at += 5000)
+        wrapLooks += LookDue(wrap, late + at) ? 1 : 0;
+    Add(checks, "crossing: the look runs once per LOOK_MS, across the clock wrap too", looks == 3 && wrapLooks == 3,
+        std::to_string(looks) + " looks, " + std::to_string(wrapLooks) + " across the wrap");
 }
 
 inline bool SameNeeds(UpkeepNeeds::NeedList const& a, UpkeepNeeds::NeedList const& b)
@@ -640,7 +753,7 @@ inline void VisitOnce(std::vector<Check>& checks)
 inline void NoStop(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
-    bot.RepairDue = true;
+    bot.Repair = NeedLevel::Pressing;
     bot.Stops = {{PLAIN_VENDOR, At(100.0f, 0.0f), SERVICE_VENDOR}};
     TripPlan const plan = Plan(bot, Request(bot));
     bool const refused = plan.Stops.empty() && plan.Refused.size() == 1 &&
@@ -1122,8 +1235,8 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         refusedAs(farBankerPlan, "too_far"), Describe(farBankerPlan));
 
     // The banker's detour counts: 1200 c banked with the banker 2000 yd behind is refused as 1200 c in the bags is at
-    // 2000 yd; with the banker beside the auctioneer (one stop) the same gain pays, and with it 100 yd away (a stop of
-    // its own, a second detour) 2500 c do
+    // 2000 yd. A gain of the auction's detour and half a visit pays with the banker beside the auctioneer (one stop),
+    // not with it 100 yd away (a stop of its own, priced by its walk and visit since NQ8); 2500 c do
     ErrandSnapshot behind = banked;
     behind.BankStockWorth = 1200;
     WithServices(
@@ -1134,12 +1247,17 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     bagsFar.AuctionStockWorth = 1200;
     WithServices(bagsFar, {}, {{AUCTIONEER_ID, At(2000.0f, 0.0f), SERVICE_AUCTIONEER}});
     TripPlan const bagsFarPlan = Plan(bagsFar, Request(bagsFar), TripProviders());
+    SlotRates const& rates = behind.Rates;
+    float const halfVisit = 0.5f * STOP_VISIT_MINUTES * rates.EarnCopperPerMinute;
+    uint32_t const betweenStops =
+        static_cast<uint32_t>(DetourCost(rates, WalkMinutes(400.0f, RUN_YARDS_PER_SECOND), true) + halfVisit);
     ErrandSnapshot beside = behind;
+    beside.BankStockWorth = betweenStops;
     WithServices(
         beside, {},
         {{BANKER_ID, At(390.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(400.0f, 0.0f), SERVICE_AUCTIONEER}});
     TripPlan const besidePlan = Plan(beside, Request(beside), TripProviders());
-    ErrandSnapshot onWay = behind;
+    ErrandSnapshot onWay = beside;
     WithServices(
         onWay, {},
         {{BANKER_ID, At(300.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(400.0f, 0.0f), SERVICE_AUCTIONEER}});
@@ -1149,7 +1267,8 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     stockStops(onWayPlan, bankAt, auctionAt);
     Add(checks,
         "NR12b: 1200 c banked pays no 9.5 min bank detour (refused detour_not_worth, as 1200 c in the bags far away); "
-        "it pays at a banker beside the auctioneer, 2500 c pay at one 100 yd before it, 1200 c do not",
+        "the auction's detour and half a visit pay at a banker beside the auctioneer, not at one 100 yd before it; "
+        "2500 c do",
         behindPlan.Stops.empty() && behindPlan.Refused.size() == 1 &&
             std::string(behindPlan.Refused[0].Reason) == "detour_not_worth" &&
             behindPlan.Refused[0].CostCopper > behindPlan.Refused[0].Offer.WorthCopper && bagsFarPlan.Stops.empty() &&
@@ -1158,9 +1277,12 @@ inline void AuctionScenarios(std::vector<Check>& checks)
         Describe(behindPlan) + "; " + Describe(bagsFarPlan) + "; " + Describe(besidePlan) + "; " +
             Describe(onWayLittle) + "; " + Describe(onWayPlan));
 
-    // An auction stop the bags' stock earns: the banker in front of it is a detour of its own, worth the banked gain
+    // An auction stop the bags' stock earns: the banker 2000 yd behind joins in front of it, priced by its walk and
+    // visit (NQ8): a banked gain half a visit below that stays out
     ErrandSnapshot bagsAndBank = behind;
     bagsAndBank.AuctionStockWorth = 5000;
+    bagsAndBank.BankStockWorth =
+        static_cast<uint32_t>(DetourCost(rates, WalkMinutes(4000.0f, RUN_YARDS_PER_SECOND), false) - halfVisit);
     TripPlan const bagsOnlyPlan = Plan(bagsAndBank, Request(bagsAndBank), TripProviders());
     stockStops(bagsOnlyPlan, bankAt, auctionAt);
     bool const bagsOnly = bagsOnlyPlan.Stops.size() == 1 && auctionAt == 0 && bankAt == 1 &&
@@ -1171,29 +1293,29 @@ inline void AuctionScenarios(std::vector<Check>& checks)
     stockStops(bagsBankPlan, bankAt, auctionAt);
     Add(checks,
         "NR12b: with 5000 c in the bags the auction stop opens alone; the banker 2000 yd behind joins in front of it "
-        "for 20000 c banked, not for 1200 c",
+        "for 20000 c banked, not for half a visit less than its walk and visit",
         bagsOnly && bagsBankPlan.Stops.size() == 2 && bankAt == 0 && auctionAt == 1 && bagsBankPlan.Refused.empty(),
         Describe(bagsOnlyPlan) + "; " + Describe(bagsBankPlan));
 
-    // The banker counts against MAX_DETOUR_STOPS: two turn-ins worth more open two detours, and the pair needing two
-    // more stays out; with one turn-in the pair fills the trip's three
+    // The banker counts against MAX_DETOUR_STOPS: two flight nodes worth more open two detours, and the pair needing
+    // two more stays out; with one node the pair fills the trip's three
     ErrandSnapshot capped = banked;
     capped.BankStockWorth = 20000;
-    capped.Completed = {{HUB_QUEST, ENDER, false, At(0.0f, 600.0f), 50000.0f},
-                        {FAR_QUEST, ENDER, false, At(0.0f, -600.0f), 50000.0f}};
+    capped.FlightNodes = {{HUB_QUEST, ENDER, At(0.0f, 600.0f), 50000.0f},
+                          {FAR_QUEST, ENDER, At(0.0f, -600.0f), 50000.0f}};
     WithServices(
         capped, {},
         {{BANKER_ID, At(600.0f, 0.0f), SERVICE_BANKER}, {AUCTIONEER_ID, At(700.0f, 0.0f), SERVICE_AUCTIONEER}});
     TripPlan const cappedPlan = Plan(capped, Request(capped), TripProviders());
-    ErrandSnapshot oneQuest = capped;
-    oneQuest.Completed.pop_back();
-    TripPlan const oneQuestPlan = Plan(oneQuest, Request(oneQuest), TripProviders());
-    stockStops(oneQuestPlan, bankAt, auctionAt);
-    Add(checks, "NR12b: the banker is a detour of the cap: no fourth stop for the pair, three with one turn-in",
+    ErrandSnapshot oneNode = capped;
+    oneNode.FlightNodes.pop_back();
+    TripPlan const oneNodePlan = Plan(oneNode, Request(oneNode), TripProviders());
+    stockStops(oneNodePlan, bankAt, auctionAt);
+    Add(checks, "NR12b: the banker is a detour of the cap: no fourth stop for the pair, three with one flight node",
         DetourStops(cappedPlan) == 2 && !PlanHasKind(cappedPlan, ErrandKind::BankWithdraw) &&
-            !PlanHasKind(cappedPlan, ErrandKind::Auction) && DetourStops(oneQuestPlan) == 3 && bankAt < auctionAt &&
-            auctionAt < oneQuestPlan.Stops.size(),
-        Describe(cappedPlan) + "; " + Describe(oneQuestPlan));
+            !PlanHasKind(cappedPlan, ErrandKind::Auction) && DetourStops(oneNodePlan) == 3 && bankAt < auctionAt &&
+            auctionAt < oneNodePlan.Stops.size(),
+        Describe(cappedPlan) + "; " + Describe(oneNodePlan));
 
     // A bank beside an auction house beyond the walk limit is no pair's banker for a plain auctioneer short of it: the
     // auction would join the bank's stop and leave the auctioneer's stop empty (the review's fuzz case)
@@ -1250,8 +1372,11 @@ inline SlotRates RandomRates(Rng& rng)
     if (rng.Chance(50))
         return CurrentRates(SlotMeasure{}, DEFAULT_SLOT_BANDS[rng.Below(LEVEL_BAND_COUNT)]);
 
+    SlotMeasure measured;  // t is read through CurrentRates, as every live price reads it (at least a visit)
+    measured.HasTrip = true;
+    measured.TripMinutes = rng.Chance(10) ? 0.0f : rng.Range(0.1f, 20.0f);
     rates.LootSlotsPerHour = rng.Range(0.0f, 60.0f);
-    rates.TripMinutes = rng.Chance(10) ? 0.0f : rng.Range(0.1f, 20.0f);
+    rates.TripMinutes = CurrentRates(measured, DEFAULT_SLOT_BANDS[0]).TripMinutes;
     rates.LostCopperPerHour = rng.Range(0.0f, 2000.0f);
     rates.EarnCopperPerMinute = rng.Chance(10) ? 0.0f : rng.Range(1.0f, 3000.0f);
     return rates;
@@ -1343,6 +1468,7 @@ inline std::string Replay(uint64_t seed, uint32_t iteration, TripPlan const& pla
 //  3. at a shared stop: banker withdrawal before the sale, the sale before the mailbox
 //  4. every provider's worth is finite and not negative
 //  5. a craft is done only at a stop with its station, a craft without one only at a stop the trip makes anyway
+//  6. a hand-in changes no stop and is never refused (NQ19)
 inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t iterations)
 {
     Rng rng(seed);
@@ -1351,6 +1477,8 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
     std::string order;
     std::string worth;
     std::string craft;
+    std::string handIn;
+    uint32_t handIns = 0;
     uint32_t crafts = 0;
     uint32_t mailJoined = 0;
     uint32_t detoured = 0;
@@ -1374,9 +1502,23 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
 
         // 2, 3, 4: everything
         ErrandSnapshot all = RandomSnapshot(rng, true, true);
-        all.Completed = {{FAR_QUEST, ENDER, false, RandomPlace(rng), rng.Range(0.0f, 5000.0f)}};
+        all.Completed = {{FAR_QUEST, ENDER, false, RandomPlace(rng)}};
+        if (!all.Stops.empty())
+            all.Completed.push_back({HUB_QUEST, ENDER, false, all.Stops.front().Place});
         std::vector<ErrandOffer> const offers = CollectOffers(all, TripProviders());
-        TripPlan const plan = Plan(all, Request(all, RandomRoute(rng, all)), TripProviders());
+        TripRequest const request = Request(all, RandomRoute(rng, all));
+        TripPlan const plan = Plan(all, request, TripProviders());
+        ErrandSnapshot noQuest = all;
+        noQuest.Completed.clear();
+        TripPlan const bare = Plan(noQuest, request, TripProviders());
+        bool same = bare.Stops.size() == plan.Stops.size();
+        for (std::size_t s = 0; same && s < plan.Stops.size(); ++s)
+            same = bare.Stops[s].Id == plan.Stops[s].Id && Yards(bare.Stops[s].Place, plan.Stops[s].Place) == 0.0f;
+        for (Refusal const& refusal : plan.Refused)
+            same = same && refusal.Offer.Kind != ErrandKind::TurnIn;
+        handIns += PlanHasKind(plan, ErrandKind::TurnIn) ? 1 : 0;
+        if (!same && handIn.empty())
+            handIn = Replay(seed, i, plan);
         detoured += DetourStops(plan) ? 1 : 0;
         for (ErrandOffer const& offer : offers)
         {
@@ -1412,30 +1554,37 @@ inline void InvariantSearch(std::vector<Check>& checks, uint64_t seed, uint32_t 
     Add(checks, "search: every provider's worth is finite and not negative", worth.empty(), stats + "; " + worth);
     Add(checks, "search: a craft only at its station, one without a station only at a stop made anyway",
         craft.empty() && crafts > 0, stats + ", " + std::to_string(crafts) + " crafts on stops; " + craft);
+    Add(checks, "search: a hand-in changes no stop and is never refused", handIn.empty() && handIns > 0,
+        stats + ", " + std::to_string(handIns) + " plans with a hand-in; " + handIn);
 }
 
-// The repair need's due rule is WU5's (UpkeepNeeds::RepairErrandDue): worn below 30 % and the gold pays an item
+// The repair need's level is WU5's and NQ29's (UpkeepNeeds::RepairLevel): pressing below 30 % while the gold pays an
+// item makes a stop of its own; wanted below 50 % only joins a trip made anyway
 inline void RepairByNeed(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
     bot.Stops = {{REPAIR_HUB, At(300.0f, 0.0f), SERVICE_VENDOR | SERVICE_REPAIR}};
-    bot.RepairDue = UpkeepNeeds::RepairErrandDue(0, 25, CHEAPEST_REPAIR, bot.Money);
+    bot.Repair = UpkeepNeeds::RepairLevel(0, 25, CHEAPEST_REPAIR, bot.Money);
     TripPlan const plan = Plan(bot, Request(bot));
     bool const taken = plan.Stops.size() == 1 && plan.Stops[0].Id == REPAIR_HUB &&
                        HasErrand(plan.Stops[0], ErrandKind::Repair) && plan.Refused.empty();
     Add(checks, "repair: gear at 25 % is due and gets its own stop at a repairer", taken, Describe(plan));
 
     ErrandSnapshot worn = bot;
-    worn.RepairDue = UpkeepNeeds::RepairErrandDue(0, 30, CHEAPEST_REPAIR, bot.Money);
+    worn.Repair = UpkeepNeeds::RepairLevel(0, 30, CHEAPEST_REPAIR, bot.Money);
     ErrandSnapshot poor = bot;
     poor.Money = CHEAPEST_REPAIR - 1;
-    poor.RepairDue = UpkeepNeeds::RepairErrandDue(1, 0, CHEAPEST_REPAIR, poor.Money);
+    poor.Repair = UpkeepNeeds::RepairLevel(1, 0, CHEAPEST_REPAIR, poor.Money);
     TripPlan const wornPlan = Plan(worn, Request(worn));
     TripPlan const poorPlan = Plan(poor, Request(poor));
-    bool const none =
-        wornPlan.Stops.empty() && wornPlan.Refused.empty() && poorPlan.Stops.empty() && poorPlan.Refused.empty();
-    Add(checks, "repair: no offer at 30 % or when the gold pays no item", none,
-        Describe(wornPlan) + "; " + Describe(poorPlan));
+    // NQ29: the wanted repair is a join offer; with no trip made anyway its detour is refused
+    bool const joinOnly = wornPlan.Stops.empty() && wornPlan.Refused.size() == 1 &&
+                          wornPlan.Refused[0].Offer.Kind == ErrandKind::Repair &&
+                          std::string(wornPlan.Refused[0].Reason) == "detour_not_worth";
+    bool const none = joinOnly && poorPlan.Stops.empty() && poorPlan.Refused.empty();
+    Add(checks,
+        "repair: at 30 % (wanted) no stop of its own (its join offer finds no trip), none when the gold pays no item",
+        none, Describe(wornPlan) + "; " + Describe(poorPlan));
 }
 
 // The shopping need: one stop at the vendor covering the most due kinds; a kind not due never opens a detour
@@ -1476,6 +1625,31 @@ inline void TrainingJoins(std::vector<Check>& checks)
     bool const joined = plan.Stops.size() == 1 && plan.Stops[0].OnRoute && plan.Stops[0].DetourMinutes == 0.0f &&
                         HasErrand(plan.Stops[0], ErrandKind::Train) && plan.Refused.empty();
     Add(checks, "train: training not due joins a trip that passes a trainer", joined, Describe(plan));
+}
+
+// NQ32 (NQ.18): a wanted need's errand at hand stops at a repairing vendor the order ended beside; that stop takes
+// every wanted offer its services serve (JOIN_WORTH): the repair, the sale, the stock below target and the hand-in 20
+// yd away, with no detour of its own and nothing refused
+inline void WantedJoinAtStop(std::vector<Check>& checks)
+{
+    Planner::StockMask const food = Planner::StockBit(Planner::UpkeepStock::Food);
+    ErrandSnapshot bot = Bot(10, 5);
+    bot.Repair = UpkeepNeeds::RepairLevel(0, 45, CHEAPEST_REPAIR, bot.Money);
+    bot.OtherStock = food;
+    bot.Completed = {{HUB_QUEST, ENDER, false, At(320.0f, 0.0f)}};
+    TripStop vendor;
+    vendor.Place = At(300.0f, 0.0f);
+    vendor.Services = VendorServices(bot, REPAIR_HUB, true, food);
+    vendor.Id = REPAIR_HUB;
+    TripPlan const plan = Plan(bot, Request(bot, {vendor}));
+    bool const joined = bot.Repair == NeedLevel::Wanted && plan.Stops.size() == 1 && plan.Stops[0].Id == REPAIR_HUB &&
+                        plan.Stops[0].OnRoute && HasErrand(plan.Stops[0], ErrandKind::Repair) &&
+                        HasErrand(plan.Stops[0], ErrandKind::Sell) && HasErrand(plan.Stops[0], ErrandKind::Shop) &&
+                        HasErrand(plan.Stops[0], ErrandKind::TurnIn) && plan.Refused.empty();
+    Add(checks,
+        "wanted at a stop (NQ32): the repairing vendor's stop takes the wanted repair, sale, stock and the hand-in "
+        "beside it, nothing refused",
+        joined, Describe(plan));
 }
 
 // A vendor stop with the class trainer within STOP_JOIN_YARDS takes training too (WU12 NOTE 3): the stop keeps its own
@@ -1523,7 +1697,7 @@ inline void TrainingAtVendor(std::vector<Check>& checks)
     Add(checks, "train: a route vendor 100 yd from the trainer takes no training", refused, Describe(apartPlan));
 }
 
-// Due training (levels behind reach the span) is a trip of its own, to one trainer: the nearer of two
+// Due (pressing) training is a trip of its own, to one trainer: the nearer of two
 inline void TrainingTrip(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);
@@ -1533,6 +1707,78 @@ inline void TrainingTrip(std::vector<Check>& checks)
     bool const own = plan.Stops.size() == 1 && !plan.Stops[0].OnRoute && plan.Stops[0].Id == TRAINER &&
                      HasErrand(plan.Stops[0], ErrandKind::Train) && plan.Refused.empty();
     Add(checks, "train: a trip of its own once enough levels wait, to the nearer trainer only", own, Describe(plan));
+}
+
+// NQ25: the trainer the planner ordered is the trip's first stop whatever its distance (30 minutes at 7 yd/s: 12600
+// yd), an unordered one is not; a trip stop of the same trainer is moved, not doubled; a refused spawn adds none.
+// NQL4a: one class trainer a trip (goal-train60-A: Stormwind's 914 trained, then the trip's own stop at 5480 beside it
+// skipped train_short): another stop's class trainer is no second visit, the stop's other parts stay
+inline void OrderedTrainerTrip(std::vector<Check>& checks)
+{
+    struct Stop
+    {
+        uint32_t trainerEntry{0};
+        float x{0.0f};
+        uint32_t vendorEntry{0};
+        bool trainerRiding{false};
+        bool trainerWeapon{false};
+        bool trainerProfession{false};
+    };
+    // A stop with no part left (the errand visit asks the same of each of its parts)
+    auto const bare = [](Stop const& stop) { return !stop.trainerEntry && !stop.vendorEntry; };
+    auto const put = [&bare](std::vector<Stop>& stops, uint32_t entry, Stop const* ordered)
+    { return PutOrderedTrainerFirst(stops, entry, ordered, bare); };
+    auto const classTrainer = [](Stop const& stop)
+    { return stop.trainerEntry && !stop.trainerRiding && !stop.trainerWeapon && !stop.trainerProfession; };
+    auto const classVisits = [&classTrainer](std::vector<Stop> const& stops)
+    { return std::count_if(stops.begin(), stops.end(), classTrainer); };
+    constexpr uint32_t FAR = 700;
+    constexpr uint32_t BESIDE = 701;  // another class trainer that teaches the spell, beside the ordered one
+    constexpr uint32_t WEAPONS = 702;
+    ErrandSnapshot bot = Bot(10, 0);
+    bot.Training = {3, 2, true, CLASS_SPELL};
+    bot.Stops = {{FAR, At(12600.0f, 0.0f), SERVICE_TRAINER}};
+    TripPlan const plan = Plan(bot, Request(bot));
+    std::vector<Stop> own;
+    for (TripStop const& stop : plan.Stops)
+        own.push_back({stop.Id, stop.Place.X});
+    // Unordered: the planned trip does not hold the far trainer (the walk limit stands), and no entry adds none
+    Stop const far{FAR, 12600.0f};
+    std::vector<Stop> unordered = own;
+    bool const left = !put(unordered, 0, &far) && unordered.size() == own.size();
+    Add(checks, "train: a trainer 30 minutes away that the planner did not order is no stop of the trip",
+        plan.Stops.empty() && left, Describe(plan));
+    // Ordered: it is the first stop, ahead of the trip's own (a vendor stop, which keeps its sale)
+    std::vector<Stop> ordered = {{0, 1500.0f, PLAIN_VENDOR}};
+    bool const first = put(ordered, FAR, &far) && ordered.size() == 2 && ordered[0].trainerEntry == FAR &&
+                       ordered[1].vendorEntry == PLAIN_VENDOR;
+    Add(checks, "train: a trainer 30 minutes away that the planner ordered is the trip's first stop", first,
+        "stops " + std::to_string(ordered.size()));
+    // A trip stop of the same trainer is moved to the front, not doubled; a class trainer's own stop beside it goes, a
+    // riding trainer's stays
+    std::vector<Stop> held = {{BESIDE, 12610.0f}, {RIDING_TRAINER, 1600.0f, 0, true}, {FAR, 12600.0f}};
+    bool const moved = put(held, FAR, &far) && held.size() == 2 && held[0].trainerEntry == FAR &&
+                       held[1].trainerEntry == RIDING_TRAINER && classVisits(held) == 1;
+    Add(checks, "train: the ordered trainer already on the trip is moved to the front, not doubled", moved,
+        "stops " + std::to_string(held.size()) + ", class visits " + std::to_string(classVisits(held)));
+    // NQL4a: the ordered trainer is added beside the trip's own class trainer stop (another entry) and a vendor stop
+    // that carries a class trainer: one class visit, the ordered one; the vendor keeps its sale, the weapon master and
+    // the riding trainer their stops
+    std::vector<Stop> beside = {{BESIDE, 12610.0f},
+                                {TRAINER, 1500.0f, PLAIN_VENDOR},
+                                {RIDING_TRAINER, 1600.0f, 0, true},
+                                {WEAPONS, 1700.0f, 0, false, true}};
+    bool const once = put(beside, FAR, &far) && classVisits(beside) == 1 && beside.size() == 4 &&
+                      beside[0].trainerEntry == FAR && beside[1].vendorEntry == PLAIN_VENDOR &&
+                      !beside[1].trainerEntry && beside[2].trainerEntry == RIDING_TRAINER &&
+                      beside[3].trainerEntry == WEAPONS;
+    Add(checks, "train: a trip stop of another class trainer is no second class visit beside the ordered one", once,
+        "stops " + std::to_string(beside.size()) + ", class visits " + std::to_string(classVisits(beside)));
+    // A spawn the record refuses is not added (no stop to give), a stop already on the trip still is moved
+    std::vector<Stop> refused = {{TRAINER, 1500.0f}};
+    bool const none = !put(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
+    Add(checks, "train: an ordered trainer with no placeable spawn adds no stop", none,
+        "stops " + std::to_string(refused.size()));
 }
 
 // Training not due with the trainer off the route: the detour is refused, the route stays
@@ -1677,7 +1923,7 @@ inline void RidingCrowded(std::vector<Check>& checks)
             for (int pair = 0; pair < 2; ++pair)
             {
                 ErrandOffer offer;
-                offer.Kind = ErrandKind::TurnIn;
+                offer.Kind = ErrandKind::LearnFlight;
                 offer.Placed = true;
                 offer.Place = place;
                 offer.WorthCopper = DueWorth(bot.Rates);
@@ -2066,19 +2312,18 @@ inline void RecordRefusedStops(std::vector<Check>& checks)
     Add(checks, "record: a mailbox a live trip_deaths entry refuses is no stop, the next mailbox is (I1)",
         premise && moved, Describe(unfiltered) + " | " + Describe(next) + " " + DescribeRefused(refused));
 
-    // The only mailbox refused, and a turn-in placed at that place: both are left out with place_refused, not no_stop
+    // The only mailbox refused, and a turn-in placed at that place: both are left out, the mail with place_refused (not
+    // no_stop), the turn-in without a row
     ErrandSnapshot one = two;
     WithServices(one, {}, {{MAILBOX_ID, deaths, SERVICE_MAILBOX}});
-    one.Completed = {{FAR_QUEST, ENDER, false, At(300.0f, 5.0f), 50000.0f}};
+    one.Completed = {{FAR_QUEST, ENDER, false, At(300.0f, 5.0f)}};
     TripPlan const none = filtered(one, RECORD_NOW_MS, refused);
-    bool words = refused.size() == 2;
-    for (Refusal const& refusal : refused)
-        words = words && std::string(refusal.Reason) == PLACE_REFUSED &&
-                (refusal.Offer.Kind == ErrandKind::Mail || refusal.Offer.Kind == ErrandKind::TurnIn);
+    bool const words = refused.size() == 1 && std::string(refused[0].Reason) == PLACE_REFUSED &&
+                       refused[0].Offer.Kind == ErrandKind::Mail;
     bool noStop = false;
     for (Refusal const& refusal : none.Refused)
         noStop = noStop || std::string(refusal.Reason) == "no_stop";
-    Add(checks, "record: the only mailbox and a turn-in at a refused place are refused place_refused, no stop (I1)",
+    Add(checks, "record: the only mailbox at a refused place is refused place_refused, a turn-in there silently (I1)",
         words && none.Stops.empty() && !noStop, Describe(none) + " " + DescribeRefused(refused));
 
     // Past the entry's live time the place is planned again
@@ -2102,8 +2347,9 @@ inline void VendorPassedWords(std::vector<Check>& checks)
 }
 
 // Questing-2's round 3 (QS5): a level 3 rogue in Northshire Valley with training due, 2 sellable and 11 free slots,
-// food below its target and mail waiting (worth 107). The valley has its class trainer and vendors, Goldshire's inn
-// a vendor with the class trainer beside it, the First Aid trainer and a mailbox. Places are the world's spawns
+// food below its target and 10 unopened mails (worth 107 then, the cap of half a usual trip; MailWorth's cap of half a
+// visit since NQ8). The valley has its class trainer and vendors, Goldshire's inn a vendor with the class trainer
+// beside it, the First Aid trainer and a mailbox. Places are the world's spawns
 constexpr uint32_t VALLEY_TRAINER = 915;
 constexpr uint32_t VALLEY_VENDOR = 152;
 constexpr uint32_t GOLDSHIRE_INN = 295;
@@ -2112,7 +2358,6 @@ constexpr uint32_t FIRST_AID_TRAINER = 2329;
 constexpr uint32_t GOLDSHIRE_MAILBOX = 142075;
 constexpr uint32_t ROGUE_SPELL = 1784;
 constexpr uint32_t FIRST_AID_SPELL = 3273;
-constexpr float ROUND_THREE_MAIL = 107.0f;
 
 inline ErrandPlace RoundThreeStart() { return At(-8949.1f, -132.2f); }
 inline ErrandPlace RoundThreeWork() { return At(-9044.6f, -46.0f); }  // the route's next stop at 04:42:47
@@ -2169,7 +2414,6 @@ inline TripPlan RoundThreePlan(bool mail, bool profession, std::optional<ErrandP
             offer = offers.erase(offer);
             continue;
         }
-        offer->WorthCopper = ROUND_THREE_MAIL;
         ++offer;
     }
     return PlanTrip(request, bot.Stops, offers);
@@ -2274,22 +2518,26 @@ inline std::vector<Check> SyntheticChecks(uint64_t seed = DEFAULT_SEED)
     OneHub(checks);
     BagOnTheWay(checks);
     VendorRoute(checks);
-    DetourRefused(checks);
+    HandInOnTheWay(checks);
+    DetourWorth(checks);
     DetourCap(checks);
     BagBuyReserve(checks);
     TwoAtOneStop(checks);
     SaleRuleKept(checks);
+    NearStopPricedByWalk(checks);
     GreyOnlyNoTrip(checks);
     NoStop(checks);
     ErrandEnds(checks);
-    NeedsCheckOnce(checks);
+    LevelCrossings(checks);
     VisitOnce(checks);
     LaterProvider(checks);
     RepairByNeed(checks);
     ShopByCover(checks);
     TrainingJoins(checks);
+    WantedJoinAtStop(checks);
     TrainingAtVendor(checks);
     TrainingTrip(checks);
+    OrderedTrainerTrip(checks);
     TrainingRefused(checks);
     RidingTrip(checks);
     RidingWithoutVendor(checks);

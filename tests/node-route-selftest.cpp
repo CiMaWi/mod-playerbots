@@ -4789,6 +4789,64 @@ void GoalUnderWay()
               std::to_string(plain) + "; mutant: the build reads the depth alone, the rule before QT37)");
 }
 
+// Needs-and-errands-4 NQ32 (NQ.21): of two equal hand-ins, the clerk 300 yd west (the shorter walk) and the ender 350
+// yd east, a service the planner job's situation names (Situation::wantedServices, handed on by GoalRoute::Build)
+// beside the ender makes that the first stop, by the word of the need, for a sale and a repair alike; one 50 yd off
+// does not
+void GoalWantedServices()
+{
+    Planting p;
+    p.Node(1, Mid(0), Mid(0));
+    p.Node(2, Mid(0) - 300.0f, Mid(0));
+    p.Node(3, Mid(0) + 350.0f, Mid(0));
+    p.Link(1, 2);
+    p.Link(1, 3);
+    p.Spawn(2, FieldKind::Creature, CLERK);
+    p.Spawn(3, FieldKind::Creature, ENDER);
+    World world;
+    Check(Plant(p, world).empty(), "goals: the wanted services' graph plants");
+    QuestGather gather;
+    gather.quests = {MakeQuest(96, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)}),
+                     MakeQuest(97, 100, {MakeObjective(ObjectiveKind::Kill, WOLF, 2, 0)})};
+    gather.places = {PlaceAt(CLERK, MAP_A, Mid(0) - 300.0f, Mid(0)), PlaceAt(ENDER, MAP_A, Mid(0) + 350.0f, Mid(0))};
+    gather.relations = {{96, CLERK, false, true}, {97, ENDER, false, true}};
+    QuestIndex const index = QuestIndex::Build(gather);
+    RouteContext context;
+    context.quests = &index;
+    Snapshot const bot = TakeFixture::Answered(
+        GoalBot(10, 0, p.PlaceOf(1),
+                {{96, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}, {97, QuestPlan::SLOT_COMPLETE, {2, 0, 0, 0}}}),
+        context);
+    NodeTargets const targets = TargetsOf(p, p.rows, p.spawns);
+    auto const build = [&](std::vector<WorldTravel::WantedService> const& services)
+    {
+        Goals::Situation situation;
+        situation.wantedServices = services;
+        GoalRoute::Depth depth;
+        depth.firstStops = 1;
+        return GoalRoute::Build(world.graph, targets, NodeSearch(world.graph, bot.route, {}), bot, context, situation,
+                                {}, nullptr, depth);
+    };
+    auto const first = [](Goals::RoutePlan const& route)
+    { return route.orders.empty() ? 0u : route.orders.front().node; };
+    Place const ender = p.PlaceOf(3);
+    auto const at = [&](WorldTravel::ErrandKind kind, float yards)
+    { return std::vector<WorldTravel::WantedService>{{kind, {ender.map, ender.x + yards, ender.y, ender.z}}}; };
+    auto const needWord = static_cast<std::uint8_t>(NodeRoute::TieWord::Need);
+    Goals::RoutePlan const plain = build({});
+    Goals::RoutePlan const sale = build(at(WorldTravel::ErrandKind::Sell, 10.0f));
+    Goals::RoutePlan const repair = build(at(WorldTravel::ErrandKind::Repair, 10.0f));
+    Goals::RoutePlan const far = build(at(WorldTravel::ErrandKind::Repair, 50.0f));
+    Check(first(plain) == 2 && first(far) == 2,
+          "goals: of two equal hand-ins without a service, or with one 50 yd from the ender, the shorter walk is the "
+          "first stop: node " +
+              std::to_string(first(plain)) + " / " + std::to_string(first(far)));
+    Check(first(sale) == 3 && sale.tie == needWord && first(repair) == 3 && repair.tie == needWord,
+          "goals: a sale or a repair 10 yd from the ender makes its hand-in the first stop, by the need (mutant: "
+          "GoalRoute::Build does not hand Situation::wantedServices on): node " +
+              std::to_string(first(sale)) + " / " + std::to_string(first(repair)));
+}
+
 // Questing-3 QT8 (NR.4): a sick bot's route (the situation's safe test set) holds only hand-ins and takes at givers and
 // enders the test passes, and says so (safeVisits). Quest 90 is ready, its ender east (node 2); quest 91 is given west
 // (node 3), where boars stand for quest 92 in the log. Healthy the bot is routed to the boars too. Questing-4 QU39
@@ -5719,6 +5777,7 @@ int main(int argc, char** argv)
     GoalRouteTakes();
     GoalNoWay();
     GoalUnderWay();
+    GoalWantedServices();
     GoalSickVisits();
     GoalTakeAtItsNode();
     FarPlaces();

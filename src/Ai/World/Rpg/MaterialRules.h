@@ -158,12 +158,12 @@ struct PlaceRisk
     float enemyShare{0.0f};
 };
 
-// The planner's own measures for this bot (GoalModel.h Need and ReferenceRate), in value units
+// The planner's own measures for this bot (GoalModel.h Need and BAND_XP_PER_MINUTE), in value units
 struct Rates
 {
     float exchange{0.0f};     // a copper's neutral worth (Need.exchange): shows a value as copper
     float factor{0.0f};       // the bot's copper weight (Need.factor): larger for a bot short of gold
-    float minuteValue{0.0f};  // what a minute is worth (the planner's reference rate)
+    float minuteValue{0.0f};  // what a minute is worth (the band's XP per minute)
     float cautionWeight{1.0f};
     std::uint8_t groupSize{1};
     float runSpeed{Planner::QuestPlan::DEFAULT_RUN_SPEED};  // yards per second
