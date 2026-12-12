@@ -121,7 +121,7 @@ inline Situation SituationOf(Snapshot const& bot, State const& state, bool check
     for (OwnStop* stop : {&situation.training, &situation.riding})
         if (stop->due)
             stop->walkMinutes = WALK;
-    situation.checkpoint = checkpoint;
+    situation.strengthAsked = checkpoint;
     situation.strength.memory = state.memory;
     if (checkpoint)
     {
@@ -355,6 +355,65 @@ inline std::vector<Check> StrengthChecks()
                 same,
             ChoiceText(on) + "; goal " + before + " -> " + after + (same ? ", unchanged" : ", CHANGED"));
     }
+    // The buy trip (SG7): gear far behind, a typical price the purse covers and an auctioneer within the bound make one
+    // strength errand of its own (no stop the needs made due), ranked by the strength tier; a way beyond the bound, a
+    // sick bot or no checkpoint makes none
+    State gearFar{"gear far", PartsAt(10.0f), false};
+    auto const buyAt = [&](Snapshot const& bot, bool asked, float way)
+    {
+        Situation situation = SituationOf(bot, gearFar, asked, route);
+        situation.strength.money.gearPrice = 5000;
+        situation.strength.gearWayMinutes = way;
+        return Rank(bot, situation);
+    };
+    auto const buyOption = [](Ranked const& ranked) -> Option const*
+    {
+        for (Option const& option : ranked.options)
+            if (option.kind == GoalKind::Errand && option.reason == STRENGTH_GEAR_REASON)
+                return &option;
+        return nullptr;
+    };
+    Ranked const buy = buyAt(rich, true, 4.0f);
+    Ranked const bound = buyAt(rich, true, 45.0f);
+    Ranked const notAsked = buyAt(rich, false, 4.0f);
+    Snapshot sickBot = rich;
+    sickBot.sickMs = 60000;
+    Ranked const sick = buyAt(sickBot, true, 4.0f);
+    Option const* trip = buyOption(buy);
+    Add(checks,
+        "strength (SG7): a price the purse covers and an auctioneer 4 minutes away make the buy errand, marked "
+        "strength "
+        "in the strength tier; 45 minutes away it is bound, away from a checkpoint or sick there is none",
+        buy.strength && buy.strength->choice.remedy == Remedy::Buy && trip && trip->strength && !trip->due &&
+            TierOf(*trip) == Tier::Strength && trip->target == 0 && bound.strength &&
+            bound.strength->choice.reason == Reason::Bound && !buyOption(bound) && !notAsked.strength &&
+            !buyOption(notAsked) && !buyOption(sick),
+        ChoiceText(buy) + " / " + ChoiceText(bound) + " / " + TopWord(buy));
+
+    // The checkpoint gap (SG6 review): a plan asked before the checkpoint is taken after it. It made no choice, so the
+    // strength flag stays and the next plan is asked; that plan carries the choice and taking it spends the flag
+    GoalApply::BotGoals flagged;
+    GoalPlan early;
+    early.ranked = Rank(rich, SituationOf(rich, gearFar, false, route));
+    early.strengthAsked = false;
+    flagged.strengthDue = true;  // EndRouteOrder of a done order, after the early plan was asked
+    GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(early)), 0);
+    bool const askAgain = GoalApply::SpendStrength(flagged);
+    bool const stays = flagged.strengthDue && !flagged.plan->ranked.strength;
+    Situation lateSituation = SituationOf(rich, gearFar, flagged.strengthDue, route);
+    GoalPlan late;
+    late.ranked = Rank(rich, lateSituation);
+    late.strengthAsked = lateSituation.strengthAsked;
+    GoalApply::TakePlan(flagged, std::make_shared<GoalPlan const>(std::move(late)), 0);
+    bool const chose = flagged.plan->ranked.strength.has_value();
+    bool const askedOnce = !GoalApply::SpendStrength(flagged);
+    Add(checks,
+        "strength (SG7): a plan asked before the checkpoint leaves the strength flag and asks the next plan; that plan "
+        "makes the choice and spends the flag",
+        askAgain && stays && chose && askedOnce && !flagged.strengthDue && !GoalApply::SpendStrength(flagged),
+        std::string(askAgain ? "asks again" : "no ask") + (stays ? ", flag stays" : "") + (chose ? ", chose" : "") +
+            (flagged.strengthDue ? ", flag left" : ", spent"));
+
     return checks;
 }
 }  // namespace GoalHarness

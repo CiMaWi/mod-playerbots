@@ -116,6 +116,8 @@ constexpr char const* TRAINING_REASON = "training";
 constexpr char const* RIDING_REASON = "riding";
 constexpr char const* PET_REASON = "pet";
 constexpr char const* NOFIGHT_REASON = "nofight";  // a test's nofight (Situation::fightsHeld) leaves the tame out
+// Strength SG7 (PLAN 3.4): the buy trip Choose named, one stop at the nearest auctioneer of the bot's side
+constexpr char const* STRENGTH_GEAR_REASON = "strength_gear";
 
 inline bool OwnStopReason(std::string_view reason)
 {
@@ -531,8 +533,8 @@ inline std::array<OfferWorth, OFFER_KINDS>& OfferWorths()
 
 // Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
 // (StrengthRead.h CompleteParts, MoneyOf; read unset while it has none: training and riding would read fine), the map
-// thread copies the bot's memory in (GoalApply::BotGoals::strength). No way to the auction house is known before the
-// buy trip (SG7): gear then earns instead of buying
+// thread copies the bot's memory in (GoalApply::BotGoals::strength) and, with gear far behind, the walk to the nearest
+// auctioneer of the bot's side (SG7, Planner::AuctioneerWalkMinutes; none known stays infinite: the buy is bound)
 struct StrengthInputs
 {
     bool read{false};
@@ -617,9 +619,9 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
-    // Questing-4 QU35: a route order ended done since the last plan that decided (GoalApply::BotGoals::checkpoint);
-    // strength is chosen only then (SG.5)
-    bool checkpoint{false};
+    // Strength SG7 (SG.5): the plan is asked at a checkpoint whose strength choice no plan has made yet
+    // (GoalApply::BotGoals::strengthDue); strength is chosen only then
+    bool strengthAsked{false};
     StrengthInputs strength;
 };
 
@@ -1058,6 +1060,7 @@ public:
         _ranked.referenceRate = ReferenceRate();
         ChooseStrength();
         AddErrand();
+        AddStrengthBuy();
         AddBagOffers();
         if (!Sick())
             AddRest();
@@ -1077,12 +1080,12 @@ private:
     bool Sick() const { return _bot.sickMs > 0; }
 
     // Strength (SG6, PLAN 3.3): at a checkpoint, with the parts read, a part that reads fine loses its memory and
-    // Choose names the remedy. Its options: the needs' trainer or riding trip (AddErrand marks it, StrengthStop); a buy
-    // trip (SG7) and an earning (SG8) build none yet, the decision row still names them
+    // Choose names the remedy. Its options: the needs' trainer or riding trip (AddErrand marks it, StrengthStop), the
+    // buy trip (AddStrengthBuy, SG7); an earning (SG8) builds none yet, the decision row still names it
     void ChooseStrength()
     {
         StrengthInputs const& in = _situation.strength;
-        if (!_situation.checkpoint || !in.read)
+        if (!_situation.strengthAsked || !in.read)
             return;
         StrengthPlan plan;
         plan.parts = in.parts;
@@ -1657,6 +1660,25 @@ private:
             Add(std::move(option), {});
     }
 
+    // Strength SG7 (PLAN 3.4): the buy trip Choose named, an errand of its own with one stop, the nearest auctioneer of
+    // the bot's side (the errand entry plans it, ErrandOrder::strengthGear), its way the choice's. Its tier ranks it;
+    // valued as one due stop. Not for a sick bot: its walks keep to the safe area it stands in
+    void AddStrengthBuy()
+    {
+        if (!_ranked.strength || _ranked.strength->choice.remedy != Strength::Remedy::Buy || Sick())
+            return;
+
+        Option option;
+        option.strength = true;
+        option.kind = GoalKind::Errand;
+        option.target = 0;
+        option.reason = STRENGTH_GEAR_REASON;
+        option.minutes = _ranked.strength->choice.minutes + VISIT_MINUTES;
+        option.peaceful = true;
+        option.expected = DUE_ERRAND_MINUTES_SAVED * _ranked.referenceRate;
+        Add(std::move(option), {});
+    }
+
     // The worth of the bag slots a vendor stop frees until the bot passes a vendor anyway, in copper
     float BagsSaved(WorldTravel::SlotRates const& rates) const
     {
@@ -1977,6 +1999,9 @@ struct GoalPlan
     bool trainersWanted{false};
     bool mountVendorsWanted{false};
     bool ownStopsSkipped{false};
+    // Strength SG7: asked at a checkpoint whose choice no plan had made (Situation::strengthAsked), even when the parts
+    // could not be read; deciding it spends the checkpoint's strength flag (GoalApply::SpendStrength)
+    bool strengthAsked{false};
 };
 
 // The way to a class quest's giver (upkeep WU39): Yes with the trip to the nearest indexed giver in a camp the travel
@@ -2185,6 +2210,7 @@ inline GoalPlan PlanGoals(Snapshot const& bot, RouteContext context, Situation s
     plan.gatherUnarmed = situation.gatherUnarmed;
     plan.trainersWanted = situation.training.due || situation.riding.due;
     plan.mountVendorsWanted = situation.riding.due;
+    plan.strengthAsked = situation.strengthAsked;
     plan.ownStopsSkipped = (plan.trainersWanted && situation.trainersSkipped) ||
                            (plan.mountVendorsWanted && situation.mountVendorsSkipped);
     return plan;

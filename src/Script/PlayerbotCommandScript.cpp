@@ -93,6 +93,7 @@
 #include "RouteQuery.h"
 #include "ScriptMgr.h"
 #include "SpecTableStrategy.h"
+#include "StrengthBuy.h"
 #include "StrengthRead.h"
 #include "StringConvert.h"
 #include "Tactics.h"
@@ -585,9 +586,21 @@ public:
     }
 
     // A bot's lag behind its level (strength SG3, StrengthRules.h): each part's lag and level, then each counted slot's
-    // item level, lag and weight. It reads only
-    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target)
+    // item level, lag and weight, and the typical upgrade's price the buy trip reads (SG7). It reads only. SG7, a
+    // test's `checkpoint`: a checkpoint's strength choice is due and a plan is asked (Planner::StrengthCheckpoint); it
+    // forces a planner moment, so game masters only
+    static bool HandleStrengthCommand(ChatHandler* handler, PlayerIdentifier target, Optional<std::string_view> word)
     {
+        if (word && *word != "checkpoint")
+        {
+            handler->SendErrorMessage("usage: playerbots strength <bot> [checkpoint]");
+            return false;
+        }
+        if (word && handler->GetSession() && handler->GetSession()->GetSecurity() < SEC_GAMEMASTER)
+        {
+            handler->SendErrorMessage("playerbots strength <bot> checkpoint: game masters only");
+            return false;
+        }
         static constexpr std::array<char const*, Strength::EQUIPMENT_SLOTS> SLOT_NAMES = {
             "head", "neck",      "shoulders", "shirt",    "chest",    "waist",     "legs",
             "feet", "wrists",    "hands",     "finger 1", "finger 2", "trinket 1", "trinket 2",
@@ -597,6 +610,12 @@ public:
             return false;
 
         Player* bot = botAI->GetBot();
+        if (word)
+        {
+            Planner::StrengthCheckpoint(botAI);
+            handler->PSendSysMessage("{}: strength checkpoint set, a plan asked", target.GetName());
+            return true;
+        }
         Strength::Reading const reading = Strength::ReadNow(bot, botAI);
         Strength::Parts const& parts = reading.parts;
         uint32 const tenths = Strength::GearTenths(parts);
@@ -608,6 +627,10 @@ public:
             StrengthLevelWord(Strength::LevelOf(Strength::Part::Training, parts)), Strength::RidingLag(parts),
             parts.rideRankLevel, StrengthLevelWord(Strength::LevelOf(Strength::Part::Riding, parts)),
             reading.needsRead ? "" : "; training and riding unread: the upkeep index is not ready");
+        std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current();
+        handler->PSendSysMessage("  typical green upgrade for level {}: {} copper{}", parts.level,
+                                 market ? Strength::TypicalGearPrice(market->items, parts.level) : 0,
+                                 market ? "" : " (the market index is not published)");
 
         Strength::GearReading const gear = Strength::ReadGear(bot);
         for (uint8 slot = 0; slot < Strength::EQUIPMENT_SLOTS; ++slot)

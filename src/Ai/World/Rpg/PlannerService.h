@@ -111,6 +111,9 @@ bool Owns(PlayerbotAI* botAI);
 // is weighed against the running goal as a changed situation (Goals::ReplanDecision); a job out from before the change
 // is not used (the state version moves on). O(1)
 void SituationChanged(PlayerbotAI* botAI);
+// Strength SG7, a test's `playerbots strength <bot> checkpoint`: a checkpoint's strength choice is due, as after a
+// route order done (GoalApply::BotGoals::strengthDue), and the next plan is asked
+void StrengthCheckpoint(PlayerbotAI* botAI);
 // Questing-3 QT29 (QT.15): a quest of the bot's log turned complete on an order (NoteOrderCredits). A snapshot is
 // due, and a job out from before the completion is not used. The running order goes on to its own end (questing-4
 // QU34: a completion is no breaking moment, GoalApply::RefreshRoute). O(1)

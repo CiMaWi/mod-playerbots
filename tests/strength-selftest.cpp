@@ -20,8 +20,10 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <string>
 
+#include "StrengthBuy.h"
 #include "StrengthRules.h"
 
 using Strength::Choice;
@@ -779,6 +781,78 @@ void CheckChoiceInvariants()
     Check(bounded, "choice invariant: no named remedy breaks its bound");
     Check(notAgain, "choice invariant: right after Remember the same inputs never name the part again");
 }
+// The buy trip (SG7, PLAN 3.4): the typical price of a green piece of the bot's band, the lines' order, the
+// one-purchase cap off only on the trip, the end's word, and Remember after either end holds the part back at the next
+// checkpoint
+void CheckBuyTrip()
+{
+    Check(Strength::MedianPrice({}) == 0, "buy: no price, no median");
+    Check(Strength::MedianPrice({30, 10, 20}) == 20, "buy: the median of three is the middle");
+    Check(Strength::MedianPrice({40, 10, 30, 20}) == 20, "buy: an even count takes the lower middle");
+
+    std::map<std::uint32_t, AuctionIndex::ItemEntry> items;
+    auto const add =
+        [&items](std::uint32_t item, std::uint32_t cls, std::uint32_t quality, std::uint32_t level, std::uint32_t price)
+    {
+        AuctionIndex::ItemEntry& entry = items[item];
+        entry.kind = AuctionIndex::KindOf(cls, quality, level, 0);
+        entry.typical.unitPrice = price;
+    };
+    add(1, 4, 2, 21, 3000);   // green armour of the 20s
+    add(2, 2, 2, 25, 5000);   // a green weapon of the 20s
+    add(3, 4, 2, 27, 9000);   // green armour of the 20s
+    add(4, 4, 3, 22, 50000);  // blue: another kind
+    add(5, 4, 2, 31, 70000);  // green of the 30s: another band
+    add(6, 7, 2, 22, 100);    // trade goods: no gear
+    add(7, 4, 2, 23, 0);      // no typical price
+    Check(Strength::TypicalGearPrice(items, 22) == 5000, "buy: the median of the band's green weapons and armour");
+    Check(Strength::TypicalGearPrice(items, 35) == 70000, "buy: another band, its own pieces");
+    Check(Strength::TypicalGearPrice(items, 45) == 0, "buy: a band the market does not know has no price");
+
+    std::vector<std::size_t> const order = Strength::BehindFirst({2.0f, 0.0f, 9.5f, 2.0f, -1.0f, 4.0f});
+    Check(order == std::vector<std::size_t>{2, 5, 0, 3}, "buy: the slots behind, the worst first, equal lags in order");
+    Check(Strength::BehindFirst({0.0f, -3.0f}).empty(), "buy: no slot behind, no line");
+
+    Check(Strength::GearCapped(true, false) && !Strength::GearCapped(false, false),
+          "buy: any other visit keeps one gear purchase (WG.10)");
+    Check(!Strength::GearCapped(true, true), "buy: the strength trip buys on after a purchase");
+
+    Check(Strength::BuyEndOf(true, 2) == Strength::BuyEnd::Bought &&
+              Strength::BuyEndWord(Strength::BuyEnd::Bought) == "bought",
+          "buy: the gear step reached with purchases ends bought");
+    Check(Strength::BuyEndOf(true, 0) == Strength::BuyEnd::NoOffer &&
+              Strength::BuyEndWord(Strength::BuyEnd::NoOffer) == "no_offer",
+          "buy: the gear step reached without one ends no_offer");
+    Check(Strength::BuyEndOf(false, 0) == Strength::BuyEnd::Ended &&
+              Strength::BuyEndWord(Strength::BuyEnd::Ended) == "ended",
+          "buy: a trip that never reached the gear step ends ended");
+
+    // Price and way to the choice, and the memory after the trip, whichever way it ended
+    Parts parts;
+    parts.level = 22;
+    parts.gearLag = 10.0f;
+    Money money;
+    money.held = money.spendable = 20000;
+    money.gearPrice = Strength::TypicalGearPrice(items, 22);
+    Choice const buy = Strength::Choose(parts, money, 4.0f, Memory{});
+    Choice const far = Strength::Choose(parts, money, 45.0f, Memory{});
+    Money none = money;
+    none.gearPrice = Strength::TypicalGearPrice(items, 45);
+    Choice const unknown = Strength::Choose(parts, none, 4.0f, Memory{});
+    Check(buy.remedy == Strength::Remedy::Buy && buy.sum == 5000 && Near(buy.minutes, 4.0f),
+          "buy: a price the purse covers and a way within the bound choose the trip");
+    Check(far.remedy == Strength::Remedy::None && far.reason == Strength::Reason::Bound,
+          "buy: a way beyond 30 minutes is bound");
+    Check(unknown.remedy != Strength::Remedy::Buy && unknown.reason != Strength::Reason::Holds,
+          "buy: no market price, no trip");
+    Memory const after = Strength::Remember(Memory{}, buy, parts);
+    Choice const again = Strength::Choose(parts, money, 4.0f, Strength::Forget(after, parts));
+    Parts grown = parts;
+    grown.gearLag = 11.0f;
+    Choice const grownAgain = Strength::Choose(grown, money, 4.0f, Strength::Forget(after, grown));
+    Check(again.reason == Strength::Reason::NotAgain && grownAgain.remedy == Strength::Remedy::Buy,
+          "buy: after bought or no_offer the part is not chosen again until its lag grew by a level");
+}
 }  // namespace
 
 int main()
@@ -801,6 +875,7 @@ int main()
     CheckChoiceForget();
     CheckChoiceWords();
     CheckChoiceInvariants();
+    CheckBuyTrip();
 
     std::cout << "\nstrength: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

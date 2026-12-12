@@ -778,6 +778,11 @@ struct BotGoals
     // goal under way, until its end remembers it (EndStrength)
     Strength::Memory strength{};
     std::optional<StrengthRun> strengthRun;
+    // Strength SG7 (the SG6 review's checkpoint gap): a checkpoint whose strength choice no decided plan has made yet.
+    // Set beside checkpoint (EndRouteOrder) and by a test's `playerbots strength <bot> checkpoint`; a plan asked while
+    // it is set carries the choice (GoalPlan::strengthAsked) and deciding that plan spends it (SpendStrength). The
+    // moments cannot carry it: SpendMoments clears checkpoint also for a plan asked before it, which made no choice
+    bool strengthDue{false};
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -1047,6 +1052,23 @@ inline void SpendMoments(BotGoals& goals)
     goals.stall = false;
 }
 
+// Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice
+// and spends the flag; one asked before it leaves the flag, and true says the next plan must be asked, which carries
+// the choice (one extra plan at most per checkpoint)
+inline bool SpendStrength(BotGoals& goals)
+{
+    if (!goals.strengthDue)
+        return false;
+
+    if (goals.plan && goals.plan->strengthAsked)
+    {
+        goals.strengthDue = false;
+        return false;
+    }
+
+    return true;
+}
+
 // NeedShort (upkeep §3.14): a taken plan's shortfall opens a window when there was none and closes it when it is back
 // at 0. A change of the unpaid kind inside a window is no new window
 enum class ShortChange : std::uint8_t
@@ -1302,7 +1324,8 @@ inline bool EndRouteOrder(BotGoals& goals, QuestOrder const& ended, QuestOrderEn
     if (!IsRouteOrder(goals, ended))
         return false;
     goals.orderEnded = goals.orderEnded || std::exchange(goals.route.switchWaits, false);
-    goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;  // questing-4 QU35: the activity's checkpoint
+    goals.checkpoint = goals.checkpoint || end == QuestOrderEnd::Done;    // questing-4 QU35: the activity's checkpoint
+    goals.strengthDue = goals.strengthDue || end == QuestOrderEnd::Done;  // strength SG7: its choice is due
     if (end == QuestOrderEnd::Done)  // questing-4 QU37c: a quest order between two variations
     {
         ++goals.ordersDone;

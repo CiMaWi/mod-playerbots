@@ -26,6 +26,7 @@
 #include "Bag.h"
 #include "BankMailService.h"
 #include "BankMailState.h"
+#include "BankVisit.h"
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
@@ -77,6 +78,7 @@
 #include "SkillPathLive.h"
 #include "SpellAuras.h"
 #include "StartingHistoryRules.h"
+#include "StrengthBuy.h"
 #include "StrengthRead.h"
 #include "StringFormat.h"
 #include "TestConstraints.h"
@@ -909,6 +911,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 // due need it is, not as an ordered vendor
                 if (!Goals::OwnStopReason(goal.reason))
                     order.vendor = goal.target;
+                order.strengthGear = goal.reason == Goals::STRENGTH_GEAR_REASON;  // strength SG7: the buy trip
                 if (goal.kind == Goals::GoalKind::BuyBag)
                 {
                     std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
@@ -949,12 +952,15 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
 }
 
 // Strength (SG6, PLAN 3.3): the checkpoint's choice, one row by the plan that decides at the checkpoint (a Keep leaves
-// the moment and the row to the next plan; a plan asked before the checkpoint made no choice and writes none). Choice
-// the remedy or none, reason holds or why none (fine, no_remedy, bound, not_again), value the sum; the part with its
-// lag, its level word with its price, the minutes the earning or the way takes
+// the moment and the row to the next plan; SG7: a plan asked before the checkpoint made no choice, writes none and
+// leaves the strength flag to the next plan). Choice the remedy or none, reason holds or why none (fine, no_remedy,
+// bound, not_again), value the sum; the part with its lag, its level word with its price, and the minutes the earning
+// or the way takes, or for a trainer or riding visit (SG7, the SG6 review's note 2) `offered` 1 when the plan marked a
+// trip for it, 0 when the needs made none due
 void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
 {
-    if (!goals.checkpoint || !goals.plan || !goals.plan->ranked.strength || !WorldLog::Active())
+    if (!goals.strengthDue || !goals.plan || !goals.plan->strengthAsked || !goals.plan->ranked.strength ||
+        !WorldLog::Active())
         return;
     Goals::StrengthPlan const& plan = *goals.plan->ranked.strength;
     Strength::Choice const& choice = plan.choice;
@@ -964,10 +970,49 @@ void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
         alternatives.Add({Strength::PartWord(*choice.part), choice.lag});
         alternatives.Add(
             {Strength::LevelWord(Strength::LevelOf(*choice.part, plan.parts)), static_cast<float>(choice.cost)});
-        alternatives.Add({"minutes", choice.minutes});
+        if (choice.remedy == Strength::Remedy::Train || choice.remedy == Strength::Remedy::Ride)
+        {
+            std::vector<Goals::Option> const& options = goals.plan->ranked.options;
+            bool const offered = std::any_of(options.begin(), options.end(),
+                                             [](Goals::Option const& option) { return option.strength; });
+            alternatives.Add({"offered", offered ? 1.0f : 0.0f});
+        }
+        else
+            alternatives.Add({"minutes", choice.minutes});
     }
     WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Strength, Strength::RemedyWord(choice.remedy),
                        Strength::ReasonWord(choice.reason), static_cast<float>(choice.sum), alternatives);
+}
+
+// A plan decides (a Take, a Replan, the idle step's full choice): its moments are spent, and the strength flag when
+// the plan made the checkpoint's choice; a plan asked before the checkpoint asks the next one, which makes it (SG7)
+void SpendPlanMoments(PlayerbotAI* botAI, GoalApply::BotGoals& goals)
+{
+    GoalApply::SpendMoments(goals);
+    if (GoalApply::SpendStrength(goals))
+        botAI->planner.AskPlan(ASK_SITUATION);
+}
+
+// Strength SG7 (PLAN 3.4): a buy trip's end, before its memory (GoalApply::NoteStrengthEnd), however it ended: one
+// strength row, choice buy, reason bought, no_offer or ended (Strength::BuyEndOf), value the copper its gear purchases
+// cost; the slots bought and the lag it was for. The trip's state ends with any strength goal
+void LogStrengthEnd(PlayerbotAI* botAI, GoalApply::BotGoals const& goals)
+{
+    if (!goals.strengthRun || goals.slot.Query().startedMs != goals.strengthRun->startedMs)
+        return;
+    BankMail::StrengthTrip& trip = botAI->bankMail.strengthTrip;
+    Strength::Choice const& choice = goals.strengthRun->choice;
+    if (choice.remedy == Strength::Remedy::Buy && WorldLog::Active())
+    {
+        WorldLogFormat::Alternatives alternatives;
+        alternatives.Add({"slots", static_cast<float>(trip.purchases)});
+        alternatives.Add({"lag", choice.lag});
+        WorldLog::Decision(botAI->GetBot(), WorldLogFormat::DecisionKind::Strength,
+                           Strength::RemedyWord(Strength::Remedy::Buy),
+                           Strength::BuyEndWord(Strength::BuyEndOf(trip.reached, trip.purchases)),
+                           static_cast<float>(trip.spent), alternatives);
+    }
+    trip = BankMail::StrengthTrip{};
 }
 
 // The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3), so the log shows
@@ -1161,7 +1206,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
         FirstRefusal first;
         LogStrength(bot, goals);
         bool const started = ApplyPlan(botAI, bot, goals, now, tests, SWITCH_WORD, &first);
-        GoalApply::SpendMoments(goals);
+        SpendPlanMoments(botAI, goals);
         if (started)
             goalsApplied.fetch_add(1, std::memory_order_relaxed);
         else
@@ -1205,7 +1250,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.variationTaken = goals.variationTaken;
     Goals::Replan const replan = Goals::ReplanDecision(in);
     LogStrength(bot, goals);
-    GoalApply::SpendMoments(goals);
+    SpendPlanMoments(botAI, goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
         GoalApply::NoteReplan(goals, replan, false);
@@ -1546,6 +1591,24 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
 // for the next plan at once (GoalPlan::ownStopsSkipped), whose snapshot seeks it.
 // A pass over the trainers or the mount offers and a ring search that stops at STOPS_SEEN kept spawns per list; the
 // job's NeedBridge::PlaceOwnStops picks the due stop's walk from them
+// Strength SG7 (PLAN 3.3 rule 3): the walk in minutes to the nearest auctioneer of the bot's side within the errand
+// walk limit (the trip's own reach, NewRpgErrandStart AddBankMail), as the own stops' walks are read; infinite when
+// none is known or a test's noauction holds. The bot's map thread, once per plan asked at a checkpoint with gear far
+// behind
+float AuctioneerWalkMinutes(PlayerbotAI* botAI, Player* bot)
+{
+    std::shared_ptr<PlannerIndexes const> const indexes = IndexesReady() ? Indexes() : nullptr;
+    if (!indexes || !TestConstraints::AuctionStopsOffered(botAI->testConstraints))
+        return std::numeric_limits<float>::infinity();
+    float const runSpeed = bot->GetSpeed(MOVE_RUN);
+    auto const keep = [bot](Service const& spawn) { return BankMail::BankerServes(bot, spawn.factionTemplate); };
+    for (Nearby const& found :
+         indexes->NearestWhere(ServiceKind::Auctioneer, bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(),
+                               bot->GetPositionZ(), 1, keep, WorldTravel::ERRAND_MAX_WALK_MINUTES * MINUTE * runSpeed))
+        return WorldTravel::WalkMinutes(found.distance, runSpeed);
+    return std::numeric_limits<float>::infinity();
+}
+
 void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPlan const* lastPlan,
                       Goals::Situation& situation, Upkeep::SafeAreas const* sick)
 {
@@ -1843,9 +1906,13 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         walk.working = walk.runs && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
     }
     inputs.situation.underWay = GoalApply::UnderWayOf(goals, walk);
-    // Strength (SG6): asked at a checkpoint only, with the bot's memory; the job reads the parts and prices
-    inputs.situation.checkpoint = goals.checkpoint;
+    // Strength (SG6): asked at a checkpoint only, with the bot's memory; the job reads the parts and prices. SG7: the
+    // checkpoint's own flag (a plan asked before it leaves it set), and with gear far behind the auctioneer's walk
+    inputs.situation.strengthAsked = goals.strengthDue;
     inputs.situation.strength.memory = goals.strength;
+    if (goals.strengthDue &&
+        Strength::LevelOf(Strength::Part::Gear, inputs.snapshot.strength) == Strength::PartLevel::FarBehind)
+        inputs.situation.strength.gearWayMinutes = AuctioneerWalkMinutes(botAI, bot);
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;
@@ -2357,6 +2424,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                                WorldTravel::RepairErrandWanted(botAI->GetBot());
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
+        LogStrengthEnd(botAI, *state.goals);       // strength SG7: a buy trip's end row
         GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
     }
 }
@@ -2535,6 +2603,12 @@ void SituationChanged(PlayerbotAI* botAI)
     state.AskPlan(ASK_SITUATION);
     if (state.goals)
         state.goals->situationChanged = true;
+}
+
+void StrengthCheckpoint(PlayerbotAI* botAI)
+{
+    GoalsOf(botAI, botAI->GetBot()).strengthDue = true;
+    SituationChanged(botAI);
 }
 
 Upkeep::SafeAreas SafeAreasHere(Player* bot, PlannerIndexes const& indexes)
@@ -2993,7 +3067,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     if (decision.action == GoalApply::IdleAction::Apply)
     {
         LogStrength(bot, goals);
-        GoalApply::SpendMoments(goals);  // questing-4 QU35: the idle step's full choice decides
+        SpendPlanMoments(botAI, goals);  // questing-4 QU35: the idle step's full choice decides
         if (ApplyPlan(botAI, bot, goals, now, tests, WorldLog::STATUS_REASON_OTHER, &first))
         {
             goalsApplied.fetch_add(1, std::memory_order_relaxed);

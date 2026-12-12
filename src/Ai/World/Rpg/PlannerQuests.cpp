@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "AuctionIndex.h"
 #include "Awareness.h"
 #include "Chat.h"
 #include "ClassQuestJoin.h"
@@ -61,6 +62,7 @@
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StrengthBuy.h"
 #include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
@@ -1172,13 +1174,18 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
                 NeedBridge::PlaceOwnStops(filled, needs, *upkeep, snapshot.race, snapshot.cls, snapshot.position,
                                           snapshot.runSpeed);
-                // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list
-                if (filled.checkpoint)
+                // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list; SG7: with
+                // gear far behind a typical upgrade's price from the market's immutable snapshot
+                if (filled.strengthAsked)
                 {
                     filled.strength.parts = snapshot.strength;
                     Strength::CompleteParts(filled.strength.parts, needs);
                     filled.strength.money =
                         Strength::MoneyOf(needs, snapshot.money, filled.reserveCopper, rates.earnCopperPerMinute);
+                    if (Strength::LevelOf(Strength::Part::Gear, filled.strength.parts) ==
+                        Strength::PartLevel::FarBehind)
+                        if (std::shared_ptr<AuctionIndex::Snapshot const> const market = AuctionIndex::Current())
+                            filled.strength.money.gearPrice = Strength::TypicalGearPrice(market->items, snapshot.level);
                     filled.strength.read = true;
                 }
                 // The gather circuit at the path's prices (professions WR13b), against the zone's other gatherers
