@@ -290,7 +290,7 @@ bool CareStretch(PlayerbotAI* botAI);
 struct AfterFlight
 {
     bool careful = false;
-    bool flight = false;  // AS13 (AS.38): in a survived flight's stretch (a rise's alone is not one)
+    bool flight = false;  // AS13 (AS.38): within a survived flight's time, anywhere (AfterSurvivedFlight; not a rise)
     AwarenessRules::DangerCause danger = AwarenessRules::DangerCause::None;
     std::uint32_t dangerMs = 0;
 };

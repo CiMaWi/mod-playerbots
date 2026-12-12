@@ -1185,7 +1185,7 @@ AfterFlight ReadAfterFlight(PlayerbotAI* botAI)
         return read;
     read.careful = CareStretch(botAI);
     AwarenessRules::StretchAt const at{getMSTime(), bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY()};
-    read.flight = AwarenessRules::InFlightStretch(store->stretch, at);
+    read.flight = AwarenessRules::AfterSurvivedFlight(store->stretch, at);
     read.danger = AwarenessRules::DangerAt(store->stretch, at);
     read.dangerMs = read.danger != AwarenessRules::DangerCause::None ? store->stretch.dangerMs : 0;
     return read;

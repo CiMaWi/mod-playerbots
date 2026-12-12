@@ -100,6 +100,20 @@ void Trace(Player* bot, std::string_view choice, std::string_view reason, float 
         botAI->ChainOn();
 }
 
+// Awareness ASL1: the relook's rows (`relook note`, `relook dropped`) name where the bot stands to the open flight
+// stretch: its yards from the take's place and its seconds since the stretch opened; -1 with none open. O(1)
+WorldLogFormat::Alternatives StretchAlternatives(PlayerbotAI* botAI, bool flight)
+{
+    Awareness::Store const* const store = botAI->awareness.get();
+    Player* const bot = botAI->GetBot();
+    bool const open = store && store->stretch.open && store->stretch.mapId == bot->GetMapId();
+    float const x = bot->GetPositionX();
+    float const y = bot->GetPositionY();
+    float const yards = open ? AwarenessRules::PlanarDistance(store->stretch.x, store->stretch.y, x, y) : -1.0f;
+    float const seconds = open ? GetMSTimeDiffToNow(store->stretch.startMs) / 1000.0f : -1.0f;
+    return {{"flight", flight ? 1.0f : 0.0f}, {"take_yd", yards}, {"since_s", seconds}};
+}
+
 // Questing-2 QS7a (the user, 2026-11-28): the quiet wait at an arrived order's place is sat out, so a waiting bot is
 // told from a stuck one; once per quiet (QuestFieldExec::SitsDown), its ways out stand it up
 // (NewRpgHelpers::StandFromOrderWait). O(1)
@@ -563,14 +577,20 @@ bool NewRpgDoQuestAction::DoOrder(NewRpgInfo::DoQuest& data)
         }
     }
     // Awareness AS13 (AS.38): after a survived flight the pass-overs of the moment are looked at again, the look due
+    // (ASL1: a look that ends the relook and forgets none writes `relook dropped`, where the bot stands to the stretch)
     if (data.relookAt)
-        if (std::size_t const forgotten = Planner::QuestExec::Relook(data.relook, data.relookAt, data.passed,
-                                                                     Awareness::ReadAfterFlight(botAI).flight, now))
+    {
+        bool const flight = Awareness::ReadAfterFlight(botAI).flight;
+        if (std::size_t const forgotten =
+                Planner::QuestExec::Relook(data.relook, data.relookAt, data.passed, flight, now))
         {
             if (data.targetGuid.IsEmpty())
                 data.lastScan = 0;
             Trace(bot, "relook", "flight", static_cast<float>(forgotten), data.questId);
         }
+        else if (!data.relookAt)
+            Trace(bot, "relook", "dropped", 0.0f, data.questId, StretchAlternatives(botAI, flight));
+    }
     // The held target's objective closed (its count met, its quest complete or gone): it is let go
     if (!data.targetGuid.IsEmpty() && !PickOpen(bot, data))
         ClearTarget(data);
@@ -1119,9 +1139,12 @@ void NewRpgDoQuestAction::PassOver(NewRpgInfo::DoQuest& data, char const* reason
     if (data.order)
     {
         std::string_view const why(reason);
-        Planner::QuestExec::NotePassed(data.relook, data.relookAt, data.targetGuid,
-                                       Awareness::ReadAfterFlight(botAI).flight, why == "invalid" || why == "left",
-                                       getMSTime());
+        bool const flight = Awareness::ReadAfterFlight(botAI).flight;
+        bool const moment = why == "invalid" || why == "left";
+        Planner::QuestExec::NotePassed(data.relook, data.relookAt, data.targetGuid, flight, moment, getMSTime());
+        // ASL1: a pass-over of the moment writes where the bot stands to an open flight stretch (`relook note`)
+        if (moment && botAI->awareness && botAI->awareness->stretch.open)
+            Trace(bot, "relook", "note", flight ? 1.0f : 0.0f, data.questId, StretchAlternatives(botAI, flight));
     }
     ClearTarget(data);
     // questing WQ33: the walk's pass-over is a refused stand point or a stalled walk; a lone quest's third ends its

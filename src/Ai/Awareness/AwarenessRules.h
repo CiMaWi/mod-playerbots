@@ -3561,6 +3561,14 @@ inline bool InFlightStretch(FlightStretch const& stretch, StretchAt const& at)
     return stretch.open && InStretchOf(stretch.startMs, stretch.mapId, stretch.x, stretch.y, at);
 }
 
+// AS13 (AS.38, ASL1): after a survived flight, wherever the bot stands: its stretch open, on its map, within
+// ROW_SECONDS of the flight's end. The quest executor's look again asks this, not the stretch's place: a flight ends
+// as far as ROW_YARDS and more from its take, and a pass-over on the way back fell outside the place's rule
+inline bool AfterSurvivedFlight(FlightStretch const& stretch, StretchAt const& at)
+{
+    return stretch.open && stretch.mapId == at.mapId && (at.nowMs - stretch.startMs) / 1000 < ROW_SECONDS;
+}
+
 // AS13 (AS.29, AS.37): the danger a failed try raises, by its cause. `fled_twice`: in a flight's stretch and none
 // raised in it yet; never outside one (a first flight), never twice in one. `no_target` and `wait_out` are an order's
 // failures: raised at every one, in a stretch or not (once per order is RaiseForOrder's)

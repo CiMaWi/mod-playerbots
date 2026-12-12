@@ -11666,6 +11666,18 @@ void TestAs13Named()
     As13Flight in = As13Run(late, As13Flight{As13At(350, ROW_YARDS + 5.0f), As13At(360, 60.0f)});
     Check(out.raised == DangerCause::None && far.raised == DangerCause::None && in.raised == DangerCause::FledTwice,
           "danger: a flight after 300 s or beyond 40 yd is a first one; a new stretch raises once again");
+
+    // ASL1 (order-one-flight): the flight ended 58 yd from its take; the look again holds there, not the place's rule
+    FlightStretch back;
+    As13Run(back, As13Flight{As13At(0, 0.0f), As13At(12, 58.0f), FlightOutcome::Reset});
+    FlightStretch none;
+    As13Run(none, As13Flight{As13At(0, 0.0f), As13At(12, 20.0f), FlightOutcome::Died});
+    Check(AfterSurvivedFlight(back, As13At(15, 45.0f)) && !InFlightStretch(back, As13At(15, 45.0f)) &&
+              AfterSurvivedFlight(back, As13At(11 + ROW_SECONDS, 90.0f)) &&
+              !AfterSurvivedFlight(back, As13At(12 + ROW_SECONDS, 0.0f)) &&
+              !AfterSurvivedFlight(back, As13At(15, 0.0f, 0.0f, 1)) && !AfterSurvivedFlight(none, As13At(15, 0.0f)),
+          "relook: after a survived flight wherever the bot stands (45 and 90 yd from the take), until 300 s pass, "
+          "on its map; a flight that ends in death is none");
 }
 
 // Generated sequences of flights against the reference; `show` prints the first broken flight

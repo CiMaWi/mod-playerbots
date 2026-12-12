@@ -693,10 +693,11 @@ bool Remembered(std::array<Id, N> const& passed, Id const& id)
 }
 
 // Awareness AS13 (AS.38): after a survived flight the executor looks again. A pass-over of the moment (`moment`: the
-// creature invalid, still running home from the flight, or left by awareness at the bot's health after it) made while
-// a flight's careful stretch holds (`afterFlight`) is kept RELOOK_MS after the newest such one, then forgotten, so the
-// next look asks about it again. The executor's own give-ups (its clocks, a stalled walk) and every pass-over outside
-// such a stretch are kept as before. Tuning value: about a creature's run home
+// creature invalid, still running home from the flight, or left by awareness at the bot's health after it) made within
+// a survived flight's time, wherever the bot stands (`afterFlight`: AwarenessRules::AfterSurvivedFlight, ASL1), is kept
+// RELOOK_MS after the newest such one, then forgotten, so the next look asks about it again. The executor's own
+// give-ups (its clocks, a stalled walk) and every pass-over outside that time are kept as before. Tuning value: about a
+// creature's run home
 constexpr std::uint32_t RELOOK_MS = 5000;
 
 // A pass-over of `id` (after Remember): `relook` holds the pass-overs to look at again (an empty id is none, the
@@ -719,7 +720,7 @@ void NotePassed(std::array<Id, N>& relook, std::uint32_t& lastMs, Id const& id, 
 }
 
 // The executor's tick: once RELOOK_MS have passed since the newest pass-over to look at again, they leave `passed`;
-// the count left (0: none). Out of a flight's stretch none is looked at again: the pass-overs stay as before
+// the count left (0: none). Out of a flight's time none is looked at again: the pass-overs stay as before
 template <typename Id, std::size_t N>
 std::size_t Relook(std::array<Id, N>& relook, std::uint32_t& lastMs, std::array<Id, N>& passed, bool afterFlight,
                    std::uint32_t now)
