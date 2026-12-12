@@ -51,14 +51,13 @@ Option Made(GoalKind kind, std::uint32_t target, TargetType type)
 void PrintTable()
 {
     std::vector<std::pair<char const*, Option>> rows;
-    Option forced = Made(GoalKind::Rest, 0, TargetType::Default);
+    Option forced = Made(GoalKind::SickWait, 0, TargetType::Default);
     forced.forced = true;
     rows.emplace_back("forced: a sick bot's rest, a test's joins, its purpose's meeting place, a bind", forced);
     Option due = Made(GoalKind::Errand, 0, TargetType::Default);
     due.level = Planner::Goals::NeedLevel::Pressing;
     rows.emplace_back("due: an option for a pressing or blocking need (repair, bags, a stop of its own)", due);
     rows.emplace_back("join: an assembly offer", Made(GoalKind::Join, 0, TargetType::Default));
-    rows.emplace_back("rest", Made(GoalKind::Rest, 0, TargetType::Default));
     rows.emplace_back("errand: sell, craft", Made(GoalKind::Errand, 0, TargetType::Default));
     rows.emplace_back("buy_bag", Made(GoalKind::BuyBag, 0, TargetType::Default));
     rows.emplace_back("hearth: bind at a near inn", Made(GoalKind::Hearth, 0, TargetType::Default));
@@ -79,7 +78,7 @@ void PrintTable()
     rows.emplace_back("fish", Made(GoalKind::Fish, 0, TargetType::Default));
     rows.emplace_back("money: gold short", Made(GoalKind::Money, 0, TargetType::Spot));
     rows.emplace_back("grind", Made(GoalKind::Grind, 0, TargetType::Default));
-    Option fallback = Made(GoalKind::Rest, 0, TargetType::Default);
+    Option fallback = Made(GoalKind::SickWait, 0, TargetType::Default);
     fallback.fallback = true;
     rows.emplace_back("rest: the sickness rest beside an option that passed the sick gate", fallback);
     std::stable_sort(rows.begin(), rows.end(),
@@ -155,7 +154,7 @@ void MarkFlags(Option& best)
 {
     if (best.kind == GoalKind::Errand && (best.reason == "repair" || Planner::Goals::OwnStopReason(best.reason)))
         best.level = Planner::Goals::NeedLevel::Pressing;
-    if (best.kind == GoalKind::Rest && best.reason == Planner::Goals::SICK_REASON)
+    if (best.kind == GoalKind::SickWait && best.reason == Planner::Goals::SICK_REASON)
         best.forced = true;
     if (best.kind == GoalKind::Join && (best.reason == "joins" || best.reason == "gathering" || best.reason == "city"))
         best.forced = true;
@@ -221,7 +220,7 @@ int Rerank(char const* in, char const* out)
                 Option option;
                 if (!ParseChoice(alt, option))
                     continue;
-                option.fallback = option.kind == GoalKind::Rest && option.valuePerMinute <= 0.0f;  // the sick rest
+                option.fallback = option.kind == GoalKind::SickWait && option.valuePerMinute <= 0.0f;  // the sick rest
                 options.push_back(option);
             }
         // A route outside the logged four: its `quest_field option` row

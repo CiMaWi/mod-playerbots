@@ -1034,7 +1034,7 @@ inline void OrderToItsEnd(std::vector<Check>& checks)
             follows.verdict == ReplanVerdict::Switch && follows.chosen && follows.chosen->target == 7,
         said(breaks) + ", " + said(finish) + ", " + said(follows));
 
-    Option sick = Made(GoalKind::Rest, 8, 10.0f, 5.0f);
+    Option sick = Made(GoalKind::SickWait, 8, 10.0f, 5.0f);
     sick.forced = true;
     Ranked const forced = Fresh({sick, route});
     in.fresh = &forced;
@@ -1345,13 +1345,11 @@ inline void RestAndHearth(std::vector<Check>& checks)
         Situation situation = Base();
         RoutePlan const nearRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 20.0f);
         situation.route = &nearRoute;
-        situation.healthPercent = 55.0f;
         Ranked const ranked = Rank(bot, situation);
-        if (caution > 0)
-            Add(checks, "rest: a careful bot rests at 55% health", TopIs(ranked, GoalKind::Rest, 0, "low_health"),
-                Summary(ranked));
-        else
-            Add(checks, "rest: a daring bot fights on", !Has(ranked, GoalKind::Rest), Summary(ranked));
+        Add(checks,
+            caution > 0 ? "rest: a careful bot that rested at 55% health keeps its route; no goal is a rest (NQ31)"
+                        : "rest: a daring bot keeps its route; no goal is a rest",
+            Top(ranked) && IsRoute(*Top(ranked)) && !Has(ranked, GoalKind::SickWait), Summary(ranked));
     }
 
     // Needs-and-errands-4 NQ1 (NQ.1, plan 3.2): a bind is a side task of a town visit. Town A (two inns 80 yd apart),
@@ -2039,14 +2037,13 @@ inline void Robust(std::vector<Check>& checks)
     Situation broken = situation;
     broken.spots[0].xpPerKill = nan;
     broken.spots[1].copperPerKill = inf;
-    broken.healthPercent = nan;
     broken.bags.vendor.walkMinutes = inf;
     Ranked const cleaned = Rank(bot, broken);
     bool const droppedBad = std::count_if(cleaned.dropped.begin(), cleaned.dropped.end(),
                                           [](Dropped const& dropped) { return dropped.reason == "bad_input"; }) == 2;
     Add(checks, "robust: nan and inf inputs are rejected, the rest still ranks",
         !nowhere.ok && nowhere.failure == "bad position" && cleaned.ok && droppedBad && !cleaned.options.empty() &&
-            !Has(cleaned, GoalKind::Rest),
+            !Has(cleaned, GoalKind::SickWait),
         Summary(cleaned));
 }
 
@@ -2146,19 +2143,14 @@ inline void OutsideGoal(std::vector<Check>& checks)
     in.current = {GoalKind::TravelElsewhere, OUTSIDE_TARGET, 0.0f, false, true};
     in.delta = {};
     in.delta.situation = true;
-    Ranked hurt = Fresh({outside, Made(GoalKind::Rest, 0, 500.0f, 0.5f), Made(GoalKind::Grind, 41, 120.0f)});
-    in.fresh = &hurt;
-    Replan const rest = ReplanDecision(in);
     Option other = outside;
     other.target = OUTSIDE_TARGET + 1;
     Ranked const next = Fresh({other, Made(GoalKind::Grind, 41, 120.0f)});
     in.fresh = &next;
     Replan const replaced = ReplanDecision(in);
-    Add(checks, "outside goal: a needed rest breaks in, a new outside goal replaces it",
-        rest.verdict == ReplanVerdict::PickUp && rest.reason == "situation" && rest.chosen &&
-            rest.chosen->kind == GoalKind::Rest && replaced.verdict == ReplanVerdict::Switch && replaced.chosen &&
-            replaced.chosen->target == OUTSIDE_TARGET + 1,
-        std::string(ReplanWord(rest.verdict)) + " " + rest.reason + ", then " + ReplanWord(replaced.verdict));
+    Add(checks, "outside goal: a new outside goal replaces it at a situation moment",
+        replaced.verdict == ReplanVerdict::Switch && replaced.chosen && replaced.chosen->target == OUTSIDE_TARGET + 1,
+        ReplanWord(replaced.verdict));
 }
 
 // A goal ranked above a short stop but failing the margin must not hide the stop
@@ -2178,20 +2170,15 @@ inline void HiddenStops(std::vector<Check>& checks)
 
     in.delta = Delta{};
     in.delta.situation = true;
-    Ranked const tired = Fresh(
-        {Made(GoalKind::Grind, 41, 120.0f), Made(GoalKind::Rest, 0, 110.0f, 0.5f), Made(GoalKind::Quest, 40, 100.0f)});
-    in.fresh = &tired;
-    Replan const rested = ReplanDecision(in);
-    // QU37: the need ranks before the quest goal and the grind spot whatever their figures; an offer before the need
+    // QU37: an offer ranks before the quest goal whatever their figures
     Option offer = Made(GoalKind::Join, 3, 50.0f);
     offer.reason = "offer";
-    Ranked const clear = Fresh({offer, Made(GoalKind::Rest, 0, 110.0f, 0.5f), Made(GoalKind::Quest, 40, 100.0f)});
+    Ranked const clear = Fresh({offer, Made(GoalKind::Quest, 40, 100.0f)});
     in.fresh = &clear;
     Replan const switched = ReplanDecision(in);
-    Add(checks, "replan: a rest is taken though a grind spot earns more, an offer ranked above it still wins",
-        rested.verdict == ReplanVerdict::PickUp && rested.reason == "situation" &&
-            switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Join,
-        std::string(ReplanWord(rested.verdict)) + " " + rested.reason + ", then " + ReplanWord(switched.verdict));
+    Add(checks, "replan: an offer ranked above the quest goal wins at a situation moment",
+        switched.verdict == ReplanVerdict::Switch && switched.chosen && switched.chosen->kind == GoalKind::Join,
+        ReplanWord(switched.verdict));
 }
 
 // A money goal says what its id is; a repair errand keeps to the vendor walk limit
@@ -2298,7 +2285,7 @@ inline void RepairFirst(std::vector<Check>& checks)
     Ranked const rests = Rank(sick, inside);
     Option const* restTop = Top(rests);
     Add(checks, "repair: a sick bot whose recover is not done (not clear or not restored) rests, no repair option",
-        restTop && restTop->kind == GoalKind::Rest && restTop->forced && !Has(rests, GoalKind::Errand) &&
+        restTop && restTop->kind == GoalKind::SickWait && restTop->forced && !Has(rests, GoalKind::Errand) &&
             !rests.sickGoal,
         Summary(rests));
     Snapshot handed = sick;
@@ -2307,18 +2294,20 @@ inline void RepairFirst(std::vector<Check>& checks)
     Option const* goTop = Top(goes);
     Add(checks, "repair: a sick bot recover handed over gets the due repair in its safe area, the rest is the fallback",
         goTop && goTop->kind == GoalKind::Errand && goTop->reason == "repair" && goTop->level >= NeedLevel::Pressing &&
-            !goTop->forced && goes.sickGoal && Has(goes, GoalKind::Rest),
+            !goTop->forced && goes.sickGoal && Has(goes, GoalKind::SickWait),
         Summary(goes));
     bool const onlyErrandAndRest =
         std::all_of(goes.options.begin(), goes.options.end(), [](Option const& option)
-                    { return option.kind == GoalKind::Errand || option.kind == GoalKind::Rest; });
+                    { return option.kind == GoalKind::Errand || option.kind == GoalKind::SickWait; });
     bool const questDropped = std::any_of(goes.dropped.begin(), goes.dropped.end(), [](Dropped const& dropped)
                                           { return dropped.kind == GoalKind::Quest && dropped.reason == SICK_REASON; });
     Add(checks, "repair: the sick bot is offered only the errand and the rest: the quest hub is dropped (sick)",
-        onlyErrandAndRest && questDropped && Has(goes, GoalKind::Rest) && Has(first, GoalKind::Quest), Summary(goes));
+        onlyErrandAndRest && questDropped && Has(goes, GoalKind::SickWait) && Has(first, GoalKind::Quest),
+        Summary(goes));
     Ranked const outside = Rank(handed, situation);
     Add(checks, "repair: the same repairer outside the bot's safe area is no errand: the bot rests (forced)",
-        Top(outside) && Top(outside)->kind == GoalKind::Rest && Top(outside)->forced && !Has(outside, GoalKind::Errand),
+        Top(outside) && Top(outside)->kind == GoalKind::SickWait && Top(outside)->forced &&
+            !Has(outside, GoalKind::Errand),
         Summary(outside));
     Snapshot whole = worn(0, 90, 95, FLUSH);
     whole.sickMs = 60000;
@@ -2326,7 +2315,8 @@ inline void RepairFirst(std::vector<Check>& checks)
     Ranked const idle = Rank(whole, inside);
     Option const* idleTop = Top(idle);
     Add(checks, "repair: a sick bot with nothing due rests (forced) and gets no errand",
-        idleTop && idleTop->kind == GoalKind::Rest && idleTop->forced && !Has(idle, GoalKind::Errand), Summary(idle));
+        idleTop && idleTop->kind == GoalKind::SickWait && idleTop->forced && !Has(idle, GoalKind::Errand),
+        Summary(idle));
 
     ReplanInput running;
     running.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
@@ -2377,7 +2367,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
         return std::all_of(ranked.options.begin(), ranked.options.end(),
                            [](Option const& option)
                            {
-                               return option.kind == GoalKind::Errand || option.kind == GoalKind::Rest ||
+                               return option.kind == GoalKind::Errand || option.kind == GoalKind::SickWait ||
                                       option.kind == GoalKind::Hearth;
                            });
     };
@@ -2434,7 +2424,8 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Option const* sellTop = Top(sells);
     Add(checks, "sick: in a capital with full bags (pressing) and no repair due the bot gets the errand, rest below it",
         sellTop && sellTop->kind == GoalKind::Errand && sellTop->reason.rfind("bags_full", 0) == 0 &&
-            sellTop->level == NeedLevel::Pressing && !sellTop->forced && sells.sickGoal && Has(sells, GoalKind::Rest),
+            sellTop->level == NeedLevel::Pressing && !sellTop->forced && sells.sickGoal &&
+            Has(sells, GoalKind::SickWait),
         Summary(sells));
     Add(checks, "sick: quest and grind options stay dropped while sick",
         onlySafeKinds(sells) && droppedSick(sells, GoalKind::Quest) &&
@@ -2460,7 +2451,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Add(checks,
         "sick: outside every hub in a zone of its level the bot rests at a clear point, also with a repair due "
         "300 yd away",
-        restTop && restTop->kind == GoalKind::Rest && restTop->forced && atClear && !Has(rests, GoalKind::Errand) &&
+        restTop && restTop->kind == GoalKind::SickWait && restTop->forced && atClear && !Has(rests, GoalKind::Errand) &&
             !rests.sickGoal,
         Summary(rests));
 
@@ -2483,8 +2474,8 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Ranked const cooled = Rank(cooling, away);
     Ranked const nothing = Rank(sound, away);
     Add(checks, "sick: a stone on cooldown, no stone, or nothing due gives no way in: the bot rests",
-        Top(cooled) && Top(cooled)->kind == GoalKind::Rest && Top(cooled)->forced && Top(rests) &&
-            Top(rests)->kind == GoalKind::Rest && Top(nothing) && Top(nothing)->kind == GoalKind::Rest,
+        Top(cooled) && Top(cooled)->kind == GoalKind::SickWait && Top(cooled)->forced && Top(rests) &&
+            Top(rests)->kind == GoalKind::SickWait && Top(nothing) && Top(nothing)->kind == GoalKind::SickWait,
         Summary(cooled) + " / " + Summary(nothing));
     auto const word = [](Snapshot const& bot) { return SickStoneWord(bot, FromTraits(bot)); };
     Add(checks, "sick: the row's stone word is no_stone without one", word(outside) == "no_stone", "");
@@ -2520,7 +2511,7 @@ inline void SickSafeAreas(std::vector<Check>& checks)
     Ranked const otherHub = Rank(outside, toOther);
     Add(checks, "S2 road: a stop in another hub is no safe foot leg; the bot rests",
         !Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, road, hubB) && !toOther.bags.repairer.safe &&
-            !Has(otherHub, GoalKind::Errand) && Top(otherHub) && Top(otherHub)->kind == GoalKind::Rest,
+            !Has(otherHub, GoalKind::Errand) && Top(otherHub) && Top(otherHub)->kind == GoalKind::SickWait,
         Summary(otherHub));
     Add(checks, "S3 road: two places that each have a road to H share nothing",
         !Upkeep::ShareArea(road, road) && !Upkeep::SafeLeg(Upkeep::SafeLegKind::Foot, road, road), "");
@@ -2650,7 +2641,7 @@ inline void Routes(std::vector<Check>& checks)
         Ranked const visits = Goals::Rank(sick, sickSafe);
         Option const* visit = routeOf(visits);
         Add(checks, "route: a sick bot's route of safe visits passes the sick gate, peaceful and in the safe area",
-            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::Rest), Summary(visits));
+            visit && visit->peaceful && visit->safeStops && Has(visits, GoalKind::SickWait), Summary(visits));
         sickSafe.route = &route;
         Ranked const field = Goals::Rank(sick, sickSafe);
         bool const dropped = std::any_of(field.dropped.begin(), field.dropped.end(), [](Dropped const& one)
@@ -2658,7 +2649,7 @@ inline void Routes(std::vector<Check>& checks)
         Add(checks,
             "route: a sick bot's route built without the safe test is dropped (sick): it rests (mutant: "
             "AddRoute marks every route)",
-            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::Rest, Summary(field));
+            !routeOf(field) && dropped && Top(field) && Top(field)->kind == GoalKind::SickWait, Summary(field));
     }
 
     RoutePlan const none;
@@ -3022,7 +3013,7 @@ inline bool QuestingKept(Option const& option, bool moneyAllowed)
     {
         case GoalKind::Quest:
         case GoalKind::MoveZone:
-        case GoalKind::Rest:
+        case GoalKind::SickWait:
         case GoalKind::Hearth:
         case GoalKind::BuyBag:
             return true;
@@ -3082,80 +3073,77 @@ inline void QuestingOnly(std::vector<Check>& checks)
         for (int const worn : {0, 1, 2})  // none, a repair the gold pays, one it does not
             for (bool const training : {false, true})
                 for (std::uint16_t const free : {std::uint16_t{8}, std::uint16_t{2}, std::uint16_t{0}})
-                    for (bool const hurt : {false, true})
-                        for (bool const questing : {true, false})  // the route, nothing to quest
+                    for (bool const questing : {true, false})  // the route, nothing to quest
+                    {
+                        Snapshot bot = Bot(10, money);
+                        bot.skills = {{HERBALISM, 40, 75}};
+                        bot.bagFree = free;
+                        bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
+                        if (worn)
                         {
-                            Snapshot bot = Bot(10, money);
-                            bot.skills = {{HERBALISM, 40, 75}};
-                            bot.bagFree = free;
-                            bot.hearth = {1, 9950.0f, 2280.0f, 0.0f};  // Darnassus: a far bind
-                            if (worn)
+                            bot.durabilityPercent = 5;
+                            bot.lowestDurabilityPercent = 0;
+                            bot.brokenItems = 1;
+                            bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
+                        }
+                        Situation situation = Base();
+                        RoutePlan const route = SampleRoute(bot);
+                        if (questing)
+                        {
+                            situation.route = &route;
+                            // The craft queue and the far bind outrank a grind: only beside the quest inputs
+                            situation.craft = {1000000.0f, 3.0f, 2.0f};
+                            situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
+                            situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
+                        }
+                        situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
+                        situation.nodes = {herb};
+                        situation.waters = {fishing};
+                        situation.bags.sellableSlots = 10;
+                        situation.bags.vendor = {77, 1.0f, true};
+                        situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
+                        situation.trainingUnpayable = training;
+                        Ranked const off = Rank(bot, situation);
+                        situation.questingOnly = true;
+                        Ranked const on = Rank(bot, situation);
+                        ++cases;
+                        bool const moneyAllowed = training || (worn != 0 && bot.repairCheapest > bot.money);
+                        for (Option const& option : off.options)
+                        {
+                            if (QuestingKept(option, moneyAllowed))
+                                continue;
+                            offered[static_cast<std::size_t>(option.kind)] = true;
+                            craftOffered = craftOffered || option.reason == "craft";
+                            bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
+                                                             [&option](Dropped const& entry)
+                                                             {
+                                                                 return entry.kind == option.kind &&
+                                                                        entry.target == option.target &&
+                                                                        entry.reason == QUESTING_ONLY_REASON;
+                                                             });
+                            if (!dropped && named)
                             {
-                                bot.durabilityPercent = 5;
-                                bot.lowestDurabilityPercent = 0;
-                                bot.brokenItems = 1;
-                                bot.repairCheapest = worn == 1 ? 40 : FLUSH + 1;
-                            }
-                            Situation situation = Base();
-                            RoutePlan const route = SampleRoute(bot);
-                            if (questing)
-                            {
-                                situation.route = &route;
-                                // The craft queue and the far bind outrank a grind: only beside the quest inputs
-                                situation.craft = {1000000.0f, 3.0f, 2.0f};
-                                situation.inns = {{701, {EASTERN, -9460.0f, 20.0f, 0.0f}, 60.0f, true, false}};
-                                situation.inns.front().rating = HOME_RATING_MIN;  // NQ1: quests call it back
-                            }
-                            situation.spots = {Spot(11, 150.0f, 10.0f), Spot(12, 45.0f, 50.0f)};
-                            situation.nodes = {herb};
-                            situation.waters = {fishing};
-                            situation.bags.sellableSlots = 10;
-                            situation.bags.vendor = {77, 1.0f, true};
-                            situation.bagOffers = {{4496, 77, 1.0f, 400, 6, 0}};
-                            situation.healthPercent = hurt ? 30.0f : 100.0f;
-                            situation.trainingUnpayable = training;
-                            Ranked const off = Rank(bot, situation);
-                            situation.questingOnly = true;
-                            Ranked const on = Rank(bot, situation);
-                            ++cases;
-                            bool const moneyAllowed = training || (worn != 0 && bot.repairCheapest > bot.money);
-                            for (Option const& option : off.options)
-                            {
-                                if (QuestingKept(option, moneyAllowed))
-                                    continue;
-                                offered[static_cast<std::size_t>(option.kind)] = true;
-                                craftOffered = craftOffered || option.reason == "craft";
-                                bool const dropped = std::any_of(on.dropped.begin(), on.dropped.end(),
-                                                                 [&option](Dropped const& entry)
-                                                                 {
-                                                                     return entry.kind == option.kind &&
-                                                                            entry.target == option.target &&
-                                                                            entry.reason == QUESTING_ONLY_REASON;
-                                                                 });
-                                if (!dropped && named)
-                                {
-                                    named = false;
-                                    fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
-                                }
-                            }
-                            for (Option const& option : on.options)
-                            {
-                                kept[static_cast<std::size_t>(option.kind)] = true;
-                                repairKept =
-                                    repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
-                                if (!QuestingKept(option, moneyAllowed) && keptOnly)
-                                {
-                                    keptOnly = false;
-                                    fault += " ranked: " + Summary(on) + ";";
-                                }
-                            }
-                            if (skippedRows.empty() && !on.dropped.empty())
-                            {
-                                std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
-                                if (rows.size() > 1)
-                                    skippedRows = rows;
+                                named = false;
+                                fault += " not named: " + ChoiceWord(option) + " " + option.reason + ";";
                             }
                         }
+                        for (Option const& option : on.options)
+                        {
+                            kept[static_cast<std::size_t>(option.kind)] = true;
+                            repairKept = repairKept || (option.kind == GoalKind::Errand && option.reason == "repair");
+                            if (!QuestingKept(option, moneyAllowed) && keptOnly)
+                            {
+                                keptOnly = false;
+                                fault += " ranked: " + Summary(on) + ";";
+                            }
+                        }
+                        if (skippedRows.empty() && !on.dropped.empty())
+                        {
+                            std::vector<GoalLog::Row> const rows = GoalLog::Rows(on);
+                            if (rows.size() > 1)
+                                skippedRows = rows;
+                        }
+                    }
 
     std::string missing;
     for (GoalKind const kind : {GoalKind::Grind, GoalKind::Gather, GoalKind::Fish, GoalKind::Money})
@@ -3163,8 +3151,7 @@ inline void QuestingOnly(std::vector<Check>& checks)
             missing += std::string(" offered ") + KindWord(kind);
     if (!craftOffered)
         missing += " offered craft";
-    for (GoalKind const kind :
-         {GoalKind::Quest, GoalKind::Rest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand, GoalKind::Money})
+    for (GoalKind const kind : {GoalKind::Quest, GoalKind::Hearth, GoalKind::BuyBag, GoalKind::Errand, GoalKind::Money})
         if (!kept[static_cast<std::size_t>(kind)])
             missing += std::string(" kept ") + KindWord(kind);
     if (!repairKept)
@@ -3508,7 +3495,7 @@ inline void KindOrder(std::vector<Check>& checks)
         return std::string(ReplanWord(replan.verdict)) + " " + replan.reason + (replan.deferred ? " deferred" : "") +
                (replan.chosen ? " " + ChoiceWord(*replan.chosen) : "");
     };
-    Option forced = made(GoalKind::Rest, 1, TargetType::Default, SICK_REASON);
+    Option forced = made(GoalKind::SickWait, 1, TargetType::Default, SICK_REASON);
     forced.forced = true;
     Option due = made(GoalKind::Errand, 2, TargetType::Default, "repair");
     due.level = NeedLevel::Pressing;
@@ -3516,13 +3503,11 @@ inline void KindOrder(std::vector<Check>& checks)
     classTrip.bonus = classTrip.valuePerMinute;
     Option const route = made(GoalKind::Quest, 0, TargetType::Route, ROUTE_REASON);
     Option const errand = made(GoalKind::Errand, 4, TargetType::Default, "bags_full");
-    Option const rest = made(GoalKind::Rest, 0, TargetType::Default, "low_health");
     Option const grind = made(GoalKind::Grind, 11, TargetType::Default, "xp");
     std::vector<std::pair<char const*, Option>> const table = {
         {"forced", forced},
         {"due", due},
         {"offer", made(GoalKind::Join, 3, TargetType::Default, "offer")},
-        {"rest", rest},
         {"errand", errand},
         {"bag", made(GoalKind::BuyBag, 5, TargetType::Default, "bag_worth_price")},
         {"hearth", made(GoalKind::Hearth, 6, TargetType::Default, "bind_far")},
@@ -3605,65 +3590,16 @@ inline void KindOrder(std::vector<Check>& checks)
         errandWaits.verdict == ReplanVerdict::Stay && errandWaits.deferred && errandWaits.reason == "order_first" &&
             errandTaken.verdict == ReplanVerdict::PickUp && errandTaken.chosen && errandTaken.chosen->target == 4,
         said(errandWaits) + ", " + said(errandTaken));
-    in.orderRuns = true;
-    Ranked const restAbove = Fresh({rest, onRoute});
-    in.fresh = &restAbove;
-    Replan const rests = ReplanDecision(in);
-    in.delta = {};
-    in.delta.group = true;
-    Replan const restWaits = ReplanDecision(in);
-    Add(checks, "replan: a rest breaks an order under way at its situation moment only (a blocking need)",
-        rests.verdict == ReplanVerdict::PickUp && rests.reason == "situation" &&
-            restWaits.verdict == ReplanVerdict::Stay && restWaits.deferred,
-        said(rests) + ", " + said(restWaits));
-
-    // A forced goal stays until it ends: a need at a thousand times its figure does not break in, a rest only at its
-    // situation moment (a blocking need)
+    // A forced goal stays until it ends: a need at a thousand times its figure does not break in
     in.orderRuns = false;
     in.delta = {};
     in.delta.situation = true;
-    in.current = {GoalKind::Rest, 1, 1.0f, false, false};
+    in.current = {GoalKind::SickWait, 1, 1.0f, false, false};
     Ranked const sick = Fresh({forced, times(errand, 1000.0f)});
     in.fresh = &sick;
     Replan const sickStays = ReplanDecision(in);
-    Option joins = made(GoalKind::Join, 3, TargetType::Default, "joins");
-    joins.forced = true;
-    in.current = {GoalKind::Join, 3, 1.0f, false, false};
-    Ranked const hurt = Fresh({joins, times(rest, 1000.0f), times(errand, 1000.0f)});
-    in.fresh = &hurt;
-    Replan const restBreaks = ReplanDecision(in);
-    in.delta = {};
-    in.delta.group = true;
-    Replan const restStays = ReplanDecision(in);
-    Add(checks,
-        "replan: a forced goal stays until it ends, a need at a thousand times its figure waits, a rest breaks in at "
-        "its situation moment only",
-        sickStays.verdict == ReplanVerdict::Stay && restBreaks.verdict == ReplanVerdict::PickUp &&
-            restBreaks.reason == "situation" && restStays.verdict == ReplanVerdict::Stay,
-        said(sickStays) + ", " + said(restBreaks) + ", " + said(restStays));
-
-    // The rest at its situation moment breaks in though an offer ranks above it: in an order under way (the offer
-    // waits for the order's end, order_first) and in a due goal running (QU37 review)
-    Option const offer = made(GoalKind::Join, 3, TargetType::Default, "offer");
-    in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};
-    in.delta = {};
-    in.delta.situation = true;
-    in.orderRuns = true;
-    Ranked const offerOnRoute = Fresh({offer, rest, onRoute});
-    in.fresh = &offerOnRoute;
-    Replan const restInOrder = ReplanDecision(in);
-    in.orderRuns = false;
-    in.current = {GoalKind::Errand, 2, 1.0f, false, false};
-    Ranked const offerOnDue = Fresh({due, offer, rest});
-    in.fresh = &offerOnDue;
-    Replan const restInDue = ReplanDecision(in);
-    Add(checks,
-        "replan: a rest at its situation moment breaks in under an offer ranked above it, in an order under way (the "
-        "offer waits for its end) and in a due goal running",
-        restInOrder.verdict == ReplanVerdict::PickUp && restInOrder.deferred && restInOrder.chosen &&
-            restInOrder.chosen->kind == GoalKind::Rest && restInDue.verdict == ReplanVerdict::PickUp &&
-            restInDue.chosen && restInDue.chosen->kind == GoalKind::Rest,
-        said(restInOrder) + ", " + said(restInDue));
+    Add(checks, "replan: a forced goal stays until it ends, a need at a thousand times its figure waits",
+        sickStays.verdict == ReplanVerdict::Stay, said(sickStays));
 
     // Inside a kind the margin stands (round 3's near and far route)
     in.current = {GoalKind::Quest, 0, 100.0f, false, false, TargetType::Route};

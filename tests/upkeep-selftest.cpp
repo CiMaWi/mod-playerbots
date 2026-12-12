@@ -8,6 +8,7 @@
 // possessions), the guid mix of ShareSlot.h that world PvP's start-cost share uses (stable, monotone, near its
 // percent, the SQL form), the kind table, the sick gate (a sick bot rests: the status pick, the status update and the
 // rest timeout over a table of statuses) and the errand start.
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -206,6 +207,80 @@ void CheckSickRests()
     // Rest: its duration ends it, a sick bot's only once the sickness has ended
     Check(Upkeep::RestEnds(true, false) && !Upkeep::RestEnds(false, false), "rest ends after its duration");
     Check(!Upkeep::RestEnds(true, true) && !Upkeep::RestEnds(false, true), "a sick bot's rest does not time out");
+    // NQ31: the rest to full. It begins below the one threshold (45 % health, 40 % mana here) and lasts until full
+    {
+        constexpr float LOW_HEALTH = 45.0f;
+        constexpr float LOW_MANA = 40.0f;
+        auto const goesOn = [&](bool resting, float health, float mana, bool dead = false)
+        { return Upkeep::RestGoesOn(resting, health, mana, dead, LOW_HEALTH, LOW_MANA); };
+        Check(goesOn(false, 40.0f, -1.0f) && goesOn(false, 100.0f, 39.0f) && !goesOn(false, 70.0f, -1.0f) &&
+                  !goesOn(false, 70.0f, 60.0f),
+              "rest to full: it begins below the threshold of health or mana, not above it");
+        Check(goesOn(true, 70.0f, -1.0f) && goesOn(true, 99.0f, 100.0f) && goesOn(true, 100.0f, 99.0f) &&
+                  !goesOn(true, 100.0f, -1.0f) && !goesOn(true, 100.0f, 100.0f),
+              "rest to full: once begun it lasts until health and mana are full (no 85 %; a bot without mana: health)");
+        Check(!goesOn(true, 30.0f, 30.0f, true) && !goesOn(false, 0.0f, -1.0f, true), "rest to full: death ends it");
+        Check(Upkeep::MealHolds(true, false, true, false) && Upkeep::MealHolds(false, true, false, true) &&
+                  !Upkeep::MealHolds(false, true, true, false) && !Upkeep::MealHolds(true, true, false, false) &&
+                  !Upkeep::MealHolds(false, false, true, true),
+              "rest to full: it sits while a meal of a pool it still fills runs, never without one");
+        // Every rest ends: a sweep of start states, pieces in the bags and a meal's gain; a meal runs for 3 steps
+        bool allEnd = true;
+        for (float const start : {5.0f, 40.0f, 44.0f})
+            for (float const startMana : {-1.0f, 10.0f, 80.0f})
+                for (int const pieces : {0, 1, 3, 20})
+                    for (float const gain : {0.0f, 2.0f, 15.0f})
+                    {
+                        float health = start;
+                        float mana = startMana;
+                        int food = pieces;
+                        int water = pieces;
+                        int eatLeft = 0;
+                        int drinkLeft = 0;
+                        bool resting = false;
+                        int steps = 0;
+                        for (; steps < 10000; ++steps)
+                        {
+                            resting = goesOn(resting, health, mana);
+                            if (!resting)
+                                break;
+                            bool const needHealth = health < 100.0f;
+                            bool const needMana = mana >= 0.0f && mana < 100.0f;
+                            bool started = false;
+                            if (needMana && !drinkLeft && water)
+                            {
+                                --water;
+                                drinkLeft = 3;
+                                started = true;
+                            }
+                            else if (needHealth && !eatLeft && food)
+                            {
+                                --food;
+                                eatLeft = 3;
+                                started = true;
+                            }
+                            if (!started && !Upkeep::MealHolds(needHealth, needMana, eatLeft > 0, drinkLeft > 0))
+                            {
+                                // nothing to eat or drink: the bot goes on and regains as the game gives (1 a step)
+                                health = std::min(100.0f, health + 1.0f);
+                                if (mana >= 0.0f)
+                                    mana = std::min(100.0f, mana + 1.0f);
+                            }
+                            if (eatLeft)
+                            {
+                                --eatLeft;
+                                health = std::min(100.0f, health + gain + 1.0f);
+                            }
+                            if (drinkLeft)
+                            {
+                                --drinkLeft;
+                                mana = std::min(100.0f, mana + gain + 1.0f);
+                            }
+                        }
+                        allEnd = allEnd && !resting && steps < 10000;
+                    }
+        Check(allEnd, "rest to full: every rest ends (at full: by meals, else as the game regains), whatever the bags");
+    }
     // The WU8b deaths while sick by the bot's status (review of WU8b-fix): the errand (914), go camp and wander npc
     // picks after a 13-35 s rest (168: go camp, killed, healer, go camp), an inn trip kept through death (636, 904)
     Check(Upkeep::SickEndsStatus(11, true, false, false), "914: an errand from before the death ends at the healer");

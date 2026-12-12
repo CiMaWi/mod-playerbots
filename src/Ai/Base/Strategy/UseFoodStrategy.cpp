@@ -30,7 +30,7 @@ void UseFoodStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     }
     else
     {
-        triggers.push_back(new TriggerNode("low health", { NextAction("eat", 4.1f) }));
-        triggers.push_back(new TriggerNode("medium mana", { NextAction("drink", 4.2f) }));
+        // NQ31 (NQ.19): below the one threshold a hurt bot eats and drinks to full, its order waits (RestToFullAction)
+        triggers.push_back(new TriggerNode("rest to full", {NextAction("rest to full", 4.2f)}));
     }
 }

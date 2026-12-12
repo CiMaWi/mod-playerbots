@@ -132,6 +132,7 @@ public:
         creators["healing potion"] = &ActionContext::healing_potion;
         creators["mana potion"] = &ActionContext::mana_potion;
         creators["eat"] = &ActionContext::eat;
+        creators["rest to full"] = &ActionContext::rest_to_full;
         creators["buy provisions"] = &ActionContext::buy_provisions;
         creators["use buff items"] = &ActionContext::use_buff_items;
         creators["drink"] = &ActionContext::drink;
@@ -414,6 +415,7 @@ private:
     static Action* tank_assist(PlayerbotAI* botAI) { return new TankAssistAction(botAI); }
     static Action* drink(PlayerbotAI* botAI) { return new DrinkAction(botAI); }
     static Action* eat(PlayerbotAI* botAI) { return new EatAction(botAI); }
+    static Action* rest_to_full(PlayerbotAI* botAI) { return new RestToFullAction(botAI); }
     static Action* buy_provisions(PlayerbotAI* botAI) { return new BuyProvisionsAction(botAI); }
     static Action* recover(PlayerbotAI* botAI) { return new RecoverAction(botAI); }
     static Action* way_danger(PlayerbotAI* botAI) { return new WayDangerAction(botAI); }

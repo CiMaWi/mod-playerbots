@@ -887,7 +887,7 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
                 return false;
             RpgStatus::Start(botAI, RpgStatus::TripTo(PositionOf(goal.place)), word);
             return true;
-        case GoalApply::Executor::Rest:
+        case GoalApply::Executor::Wait:
             RpgStatus::Start(botAI, NewRpgInfo::Rest{}, word);
             bot->SetStandState(UNIT_STAND_STATE_SIT);
             return true;
@@ -1736,11 +1736,6 @@ Goals::Situation SituationOf(PlayerbotAI* botAI, Player* bot)
     // Questing-3 QT3b: the far route is the way on once the nodes' zones are published (index and node targets: the
     // job sets Situation::routeMoves from its data); its pick reads the zones the bot has seen
     situation.seenZones = SeenZones(bot);
-    situation.healthPercent = bot->GetHealthPct();
-    uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
-    situation.manaPercent = maxMana > 0 ? static_cast<float>(PERCENT) * static_cast<float>(bot->GetPower(POWER_MANA)) /
-                                              static_cast<float>(maxMana)
-                                        : -1.0f;
     // Class quests (upkeep WU20a): a governed bot's (one that keeps its possessions) facts for the unlock bonus; the
     // job adds the trainer's spells
     situation.questsHeld = !TestConstraints::QuestChoicesAllowed(botAI->testConstraints);  // a test's noquest
@@ -2760,11 +2755,6 @@ bool StatusOver(PlayerbotAI* botAI, uint32 status, bool timerOver, bool sick)
         facts.inFallback = goals->inFallback;
         facts.sick = sick;
         facts.statusMs = GetMSTimeDiffToNow(botAI->rpgInfo.startT);
-        facts.healthPercent = bot->GetHealthPct();
-        uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
-        facts.manaPercent = maxMana ? static_cast<float>(PERCENT) * static_cast<float>(bot->GetPower(POWER_MANA)) /
-                                          static_cast<float>(maxMana)
-                                    : -1.0f;
         constexpr float AT_BIND_YARDS = 10.0f;  // the stone sets the bot down at its bind
         facts.atBind = bot->GetMapId() == bot->m_homebindMapId &&
                        bot->GetExactDist(bot->m_homebindX, bot->m_homebindY, bot->m_homebindZ) <= AT_BIND_YARDS;

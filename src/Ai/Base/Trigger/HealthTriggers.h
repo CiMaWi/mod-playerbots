@@ -56,6 +56,19 @@ public:
     std::string const GetTargetName() override { return "self target"; }
 };
 
+// NQ31: true while a hurt bot rests to full (Upkeep::RestGoesOn); the trigger keeps its one bot's rest. The
+// non-combat engine checks it, so a rest a fight broke goes on to full after the fight
+class RestToFullTrigger : public Trigger
+{
+public:
+    RestToFullTrigger(PlayerbotAI* botAI) : Trigger(botAI, "rest to full") {}
+
+    bool IsActive() override;
+
+private:
+    bool _resting{false};
+};
+
 class CriticalHealthTrigger : public LowHealthTrigger
 {
 public:

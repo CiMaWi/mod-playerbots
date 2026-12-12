@@ -439,7 +439,7 @@ inline void SearchState(SeaWorld const& world, TravelGraph const& graph, Snapsho
                   " s");
     };
     for (Option const& option : run.plan.ranked.options)
-        if (option.kind != GoalKind::Hearth && option.kind != GoalKind::Rest)
+        if (option.kind != GoalKind::Hearth && option.kind != GoalKind::SickWait)
             routed(option.place, std::nullopt, (std::string(KindWord(option.kind)) + " " + option.reason).c_str());
 }
 

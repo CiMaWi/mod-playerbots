@@ -96,12 +96,6 @@ constexpr std::uint32_t ORDER_PRESSURE_PERCENT = 15;  // an orderly bot sells th
 constexpr std::uint32_t PRESSURE_MIN_PERCENT = 50;    // the floor of the shifted share
 constexpr std::uint32_t BAG_BUDGET_PERCENT = 50;
 
-constexpr float REST_BASE = 0.5f;  // rests below this share of health or mana, caution raises it, drive lowers it
-constexpr float REST_CAUTION_SPAN = 0.25f;
-constexpr float REST_DRIVE_SPAN = 0.15f;
-constexpr float REST_MIN = 0.2f;
-constexpr float REST_MAX = 0.85f;
-constexpr float DEATH_CHANCE_AT_ZERO = 0.5f;
 constexpr float DEATH_MINUTES = 5.0f;  // a corpse run
 constexpr float REST_MINUTES = 0.5f;
 constexpr float MINUTE_MS = 60000.0f;
@@ -148,7 +142,7 @@ enum class GoalKind : std::uint8_t
     Money,
     Errand,
     BuyBag,
-    Rest,
+    SickWait,  // NQ31: the sick bot's wait (was Rest, word kept); a hurt bot's rest is the executor's (UseFoodStrategy)
     Gather,
     Hearth,
     TravelElsewhere,
@@ -196,7 +190,8 @@ constexpr std::array<char const*, static_cast<std::size_t>(TargetType::Count)> T
 // Short stops after which the current goal goes on
 inline bool IsInterlude(GoalKind kind)
 {
-    return kind == GoalKind::Errand || kind == GoalKind::BuyBag || kind == GoalKind::Rest || kind == GoalKind::Hearth;
+    return kind == GoalKind::Errand || kind == GoalKind::BuyBag || kind == GoalKind::SickWait ||
+           kind == GoalKind::Hearth;
 }
 
 // A log word: [a-z0-9_:], anything else becomes '_'
@@ -583,8 +578,6 @@ struct Situation
     // keeps to the safe area it stands in, the errands' test (Planner SafeWalk). The map thread sets it with the bot's
     // facts copied in; the route's build calls it (GoalRoute::Build), a sick bot's route then holds only such visits
     std::function<bool(std::uint32_t, float, float, std::uint32_t, std::uint32_t)> sickSafePlace;
-    float healthPercent{100.0f};
-    float manaPercent{-1.0f};        // < 0: no mana
     std::uint64_t reserveCopper{0};  // upkeep's reserve (NeedGoalBridge, WU16), unscaled: the model scales it by thrift
     std::uint64_t shortfallCopper{0};  // upkeep's shortfall against its reserve; 0 = none
     std::string shortKind;             // the largest unpaid need's kind word (NeedShort's src)
@@ -997,12 +990,6 @@ inline bool VariationDrawn(std::uint32_t seed, float chance)
     return TraitRules::Uniform(state) < static_cast<double>(chance);
 }
 
-inline float RestThreshold(Weights const& weights)
-{
-    return std::clamp(REST_BASE + REST_CAUTION_SPAN * weights.caution - REST_DRIVE_SPAN * weights.drive, REST_MIN,
-                      REST_MAX);
-}
-
 inline std::uint32_t ErrandPressurePercent(Weights const& weights)
 {
     float const percent =
@@ -1084,8 +1071,6 @@ public:
         AddWaters();
         AddErrand();
         AddBagOffers();
-        if (!Sick())
-            AddRest();
         AddHearth();
         AddClassQuests();
         AddOffers();
@@ -1140,7 +1125,7 @@ private:
             case GoalKind::Join:
             case GoalKind::Quest:
             case GoalKind::MoveZone:
-            case GoalKind::Rest:
+            case GoalKind::SickWait:
             case GoalKind::Hearth:
             case GoalKind::BuyBag:
                 return true;
@@ -1166,8 +1151,8 @@ private:
             Drop(option, "noquest");
             return;
         }
-        // A live purpose (WS12d): only Join and rest; a sick bot keeps the sick gate below
-        if (_bot.purpose && !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::Rest)
+        // A live purpose (WS12d): only Join and the sick wait; a sick bot keeps the sick gate below
+        if (_bot.purpose && !Sick() && option.kind != GoalKind::Join && option.kind != GoalKind::SickWait)
         {
             Drop(option, PURPOSE_REASON);
             return;
@@ -1725,33 +1710,6 @@ private:
         }
     }
 
-    // Resting is worth the death it avoids: the chance grows as health or mana fall below the caution's threshold, the
-    // minutes lost at the band's rate (NQ31 replaces this rest)
-    void AddRest()
-    {
-        float lowest = std::isfinite(_situation.healthPercent) ? _situation.healthPercent : PERCENT_F;
-        char const* reason = "low_health";
-        if (std::isfinite(_situation.manaPercent) && _situation.manaPercent >= 0.0f && _situation.manaPercent < lowest)
-        {
-            lowest = _situation.manaPercent;
-            reason = "low_mana";
-        }
-        float const threshold = RestThreshold(W()) * PERCENT_F;
-        if (lowest >= threshold)
-            return;
-
-        float const chance = (1.0f - std::max(lowest, 0.0f) / threshold) * DEATH_CHANCE_AT_ZERO * _model.cautionWeight;
-        Option option;
-        option.kind = GoalKind::Rest;
-        option.place = _bot.position;
-        option.minutes = REST_MINUTES;
-        option.expected = chance * DEATH_MINUTES * BandRate();
-        option.reason = reason;
-        if (std::abs(W().caution) >= NOTICEABLE_UNIT)
-            option.traitNotes.emplace_back(W().caution > 0.0f ? "careful" : "daring");
-        Add(std::move(option), {});
-    }
-
     // A sick bot rests at a clear point until the sickness ends (upkeep §3.5, NR3): the one recover walks it to
     // (Snapshot::sickRest), else where it stands. Added last: with no option the sick gate passed it is forced, so it
     // ranks above everything, a bridge goal too. With one (NR.4: an errand, the bind, the stone in) it is the plan's
@@ -1759,7 +1717,7 @@ private:
     void AddSickRest()
     {
         Option option;
-        option.kind = GoalKind::Rest;
+        option.kind = GoalKind::SickWait;
         option.place = _bot.sickRest.value_or(_bot.position);
         option.minutes = std::max(static_cast<float>(_bot.sickMs) / MINUTE_MS, REST_MINUTES);
         option.forced = _options.empty();
@@ -1917,7 +1875,7 @@ private:
                 _ranked.options.push_back(std::move(option));
         }
         // While sick the only rest is the sickness rest (AddSickRest): any other best option passed the sick gate
-        _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::Rest;
+        _ranked.sickGoal = Sick() && !_ranked.options.empty() && _ranked.options.front().kind != GoalKind::SickWait;
         _ranked.ok = true;
         return std::move(_ranked);
     }
@@ -2228,7 +2186,7 @@ struct PassingGiver
 
 struct Delta
 {
-    bool situation{false};  // level, death, zone, health
+    bool situation{false};  // level, death, zone, group, offers
     bool bagsFullNearVendor{false};
     bool group{false};  // a group doing the same quest
     std::optional<PassingGiver> giver;
@@ -2317,8 +2275,8 @@ inline Replan ReplanDecision(ReplanInput const& in)
         return replan;
     }
 
-    // The current goal as the fresh plan values it, else as it was last valued (its kind's place without flags), the
-    // best other option, and a rest at its situation moment (a blocking need, 3.6 rule 1), wherever it ranks
+    // The current goal as the fresh plan values it, else as it was last valued (its kind's place without flags), and
+    // the best other option (NQ31: a hurt bot's rest is no goal, the executor's)
     Option now;
     now.kind = current.kind;
     now.target = current.target;
@@ -2326,7 +2284,6 @@ inline Replan ReplanDecision(ReplanInput const& in)
     now.valuePerMinute = std::isfinite(current.valuePerMinute) ? std::max(current.valuePerMinute, 0.0f) : 0.0f;
     std::size_t const none = options.size();
     std::size_t best = none;
-    std::size_t rest = none;
     for (std::size_t i = 0; i < options.size(); ++i)
     {
         if (IsCurrent(options[i], current))
@@ -2339,8 +2296,6 @@ inline Replan ReplanDecision(ReplanInput const& in)
             continue;
         if (best == none)
             best = i;
-        if (rest == none && in.delta.situation && options[i].kind == GoalKind::Rest && !options[i].fallback)
-            rest = i;
     }
 
     // Questing-4 QU34: an order under way ends by itself; only a forced option or a pressing or blocking need breaks
@@ -2385,26 +2340,23 @@ inline Replan ReplanDecision(ReplanInput const& in)
     {
         replan.verdict = ReplanVerdict::PickUp;
         replan.reason = option.kind == GoalKind::Errand && in.delta.bagsFullNearVendor ? "opportunity_bags_full"
-                        : option.kind == GoalKind::Rest                                ? "situation"
+                        : option.kind == GoalKind::SickWait                            ? "situation"
                                                                                        : trigger;
         replan.chosen = option;
         return replan;
     };
 
     // Questing-4 QU37: a forced goal, or a pressing or blocking one running, stays until it ends; every other option
-    // ranks below it, and only a rest at its situation moment breaks in (3.6 rule 1), an offer ranked above it or not
+    // ranks below it, an offer ranked above it or not
     if (now.forced || now.level >= NeedLevel::Pressing)
     {
-        if (rest != none)
-            return pickUp(options[rest]);
         replan.reason = now.forced ? "outside_goal" : "current_best";
         return replan;
     }
 
     // Questing-4 QU37 (QU.21, QU.29): the order of kinds decides between kinds. The best option of a higher place
     // than the current goal's is taken at this moment, a need as a pick-up, any other as the new goal; neither breaks
-    // an order under way (QU34, Top 2), but a rest at its situation moment (a blocking need, 3.6 rule 1), also below
-    // a higher option that waits for the order's end. The best other goal of the current goal's own place needs a
+    // an order under way (QU34, Top 2). The best other goal of the current goal's own place needs a
     // clear margin plus the cost of breaking off, so near-equal goals never flap (round 3's near and far route); a
     // lower place stays
     auto const switchTo = [&](Option const& option)
@@ -2442,9 +2394,7 @@ inline Replan ReplanDecision(ReplanInput const& in)
         Option const& next = options[best];
         if (!orderRuns)
             return IsInterlude(next.kind) ? pickUp(next) : switchTo(next);
-        replan.deferred = rest != best;
-        if (rest != none && KindPlaceOf(options[rest]) < place)
-            return pickUp(options[rest]);
+        replan.deferred = true;
     }
     else if (best != none && KindPlaceOf(options[best]) == place && !IsInterlude(options[best].kind))
     {

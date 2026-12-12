@@ -52,9 +52,6 @@ constexpr float ORDER_OVERRUN_FACTOR = 2.0f;
 // counts against the order, so interludes chosen again and again cannot keep it from ending (WT63e-d: the general
 // bound, one errand trip's deadline; WT.40: a tuning value)
 constexpr std::uint32_t INTERLUDE_SHIFT_MAX_MS = WorldTravel::ERRAND_DEADLINE_MS;
-// A planned rest ends rested with health and mana at least here: the top of every bot's rest threshold
-// (Goals::RestThreshold), so the option that made the rest does not come back at once (WT.40)
-constexpr float RESTED_PERCENT = Goals::REST_MAX * Goals::PERCENT_F;
 constexpr float GIVER_YARDS = 40.0f;  // nearer than this to a goal's place the bot is there (Reach::there)
 // Questing-3 QT3b (NextFar): a far order's trip has arrived within this of the order's point, whose own walk does the
 // rest; a trip the bot was taken from is given again, at most this many trips in all; the remembered node's row word
@@ -265,7 +262,7 @@ enum class Executor : std::uint8_t
     Grind,
     Gather,
     Travel,
-    Rest,
+    Wait,    // the sick bot's wait (GoalKind::SickWait): the RPG_REST status until the sickness ends
     Errand,  // the errand entry (an errand or a bag): the trip around the vendor, an interlude
     Bind,    // the bind entry (a hearth: bind at this inn): the trip to the inn, bound on arrival, an interlude
     Fish,    // a fishing trip (professions WR16b): DO_FISH at the goal's water
@@ -326,8 +323,8 @@ inline Executor ExecutorFor(Active const& goal, Reach const& reach)
         case Goals::GoalKind::MoveZone:
         case Goals::GoalKind::TravelElsewhere:
             return Executor::Travel;
-        case Goals::GoalKind::Rest:
-            return Executor::Rest;
+        case Goals::GoalKind::SickWait:
+            return Executor::Wait;
         case Goals::GoalKind::Errand:
         case Goals::GoalKind::BuyBag:
             return Executor::Errand;
@@ -1580,7 +1577,7 @@ inline void NoteMissed(BotGoals& goals, Active const& goal, std::uint8_t level, 
 inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::Outcome outcome, std::uint32_t nowMs,
                              bool repairDue = false, std::uint8_t level = 0)
 {
-    if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::Rest || !goals.slot.TakeEnd())
+    if (!Goals::IsInterlude(kind) || kind == Goals::GoalKind::SickWait || !goals.slot.TakeEnd())
         return;
     Active const& goal = goals.slot.Query();
     std::uint32_t& failed = goals.failedMs[static_cast<std::size_t>(kind)];
@@ -1607,7 +1604,8 @@ inline void NoteInterludeEnd(BotGoals& goals, Goals::GoalKind kind, StatusEnd::O
 // what refuses its cast passes, and the goal model offers it only while the stone is held and ready
 inline void NoteRefused(BotGoals& goals, Active const& goal, std::uint8_t level, std::uint32_t nowMs)
 {
-    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::Rest && goal.reason != Goals::SICK_HEARTH_REASON)
+    if (Goals::IsInterlude(goal.kind) && goal.kind != Goals::GoalKind::SickWait &&
+        goal.reason != Goals::SICK_HEARTH_REASON)
         NoteMissed(goals, goal, level, nowMs);
 }
 
@@ -1620,9 +1618,7 @@ struct PlannedFacts
     bool inFallback{false};     // the idle step's fallback status (NoteFallback)
     bool sick{false};           // a sick bot rests until the sickness ends (Upkeep::RestEnds)
     std::uint32_t statusMs{0};  // how long the status runs (a fallback's length)
-    float healthPercent{100.0f};
-    float manaPercent{-1.0f};  // -1: no mana
-    bool atBind{false};        // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
+    bool atBind{false};         // the bot stands at its hearthstone's bind (NR3: the sick bot's stone took it there)
 };
 
 struct PlannedAnswer
@@ -1637,7 +1633,7 @@ struct PlannedAnswer
 // or money spot when the order's minutes since its start are over (finished, order_time; on the way to the spot only
 // the overrun); a gather by its executor's own ends (circuit_done, its stops' ends; professions WR13d-2: a circuit's
 // minutes are a straight-line estimate, and a one-stop lap of under a minute ended before its walk arrived), so only
-// the overrun bounds it; a rest once rested (finished, rested); any of them once the order ran
+// the overrun bounds it; any of them once the order ran
 // ORDER_OVERRUN_FACTOR times its minutes (timed out, order_overrun). Planned: a planner goal of those kinds in the
 // status that carries it out, for a bot the planner owns, no fallback, no sick rest. The other kinds keep their
 // executors' ends and timers (quests: WT35a); a bridge goal keeps upstream's timer. The idle step's fallback (3.19
@@ -1671,17 +1667,11 @@ inline PlannedAnswer PlannedEnd(Active const& goal, PlannedFacts const& in)
     bool const way = in.status == StatusEnd::STATUS_GO_GRIND;
     bool const node = in.status == StatusEnd::STATUS_DO_GATHER;
     bool const planned = ((goal.kind == GoalKind::Grind || goal.kind == GoalKind::Money) && (spot || way)) ||
-                         ((goal.kind == GoalKind::Gather || goal.kind == GoalKind::Money) && node) ||
-                         (goal.kind == GoalKind::Rest && in.status == StatusEnd::STATUS_REST);
+                         ((goal.kind == GoalKind::Gather || goal.kind == GoalKind::Money) && node);
     if (!planned)
         return {};
     float const minutes = static_cast<float>(in.nowMs - goal.startedMs) / MS_PER_MINUTE;
-    if (goal.kind == GoalKind::Rest)
-    {
-        if (in.healthPercent >= RESTED_PERCENT && (in.manaPercent < 0.0f || in.manaPercent >= RESTED_PERCENT))
-            return {true, true, StatusEnd::Outcome::Finished, "rested"};
-    }
-    else if (!way && !node && minutes >= goal.minutes)
+    if (!way && !node && minutes >= goal.minutes)
         return {true, true, StatusEnd::Outcome::Finished, "order_time"};
     if (minutes >= ORDER_OVERRUN_FACTOR * goal.minutes)
         return {true, true, StatusEnd::Outcome::TimedOut, "order_overrun"};

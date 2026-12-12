@@ -171,6 +171,25 @@ constexpr bool SickEndsStatus(uint32_t status, bool sick, bool inFlight, bool go
 // Rest ends after its duration (persisted), a sick bot's rest only once the sickness has ended
 constexpr bool RestEnds(bool persisted, bool sick) { return persisted && !sick; }
 
+// NQ31 (NQ.19): a hurt bot rests to full, as it loots before its order goes on: the executor's, no goal. The rest
+// begins below the base AI's one threshold (Playerbots.LowHealth, MediumMana; every area alike) and lasts until health
+// and mana (a bot without mana: health) are full; death ends it. `mana` < 0: no mana
+constexpr float REST_FULL_PERCENT = 100.0f;
+constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, float lowHealth, float lowMana)
+{
+    if (dead)
+        return false;
+    bool const full = health >= REST_FULL_PERCENT && (mana < 0.0f || mana >= REST_FULL_PERCENT);
+    return !full && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
+}
+
+// While it rests a bot takes a new piece only once that kind's meal has ended, and sits while a meal of a pool it
+// still fills runs: every hold ends with its meal, every new piece uses up an item, so every rest ends
+constexpr bool MealHolds(bool needHealth, bool needMana, bool eating, bool drinking)
+{
+    return (needHealth && eating) || (needMana && drinking);
+}
+
 // The RPG statuses the errand trigger may interrupt (WT3b): those without a goal of their own, never questing
 // (planning 3.19 (3.6): a planner bot's planner weighs a due need against its quest; a questing bot the planner does
 // not lead destroys by worth instead, ItemWorthRules.h LootWaitsForTrip). A sick bot starts one only once recover has

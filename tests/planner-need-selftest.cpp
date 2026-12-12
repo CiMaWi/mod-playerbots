@@ -251,7 +251,7 @@ void SickRests(UpkeepIndex const& index)
     bool fights = false;
     for (Option const& option : sick.options)
         fights = fights || Fights(option.kind);
-    Check(GoalHarness::TopIs(sick, GoalKind::Rest, 0, "sick") && !fights, "a sick bot rests; no option fights");
+    Check(GoalHarness::TopIs(sick, GoalKind::SickWait, 0, "sick") && !fights, "a sick bot rests; no option fights");
     bool allDropped = true;
     for (Option const& option : well.options)
     {
@@ -341,7 +341,7 @@ void InvariantSearch(UpkeepIndex const& index, std::uint64_t seed, int count)
             bool fights = false;
             for (Option const& option : ranked.options)
                 fights = fights || Fights(option.kind);
-            if (!GoalHarness::TopIs(ranked, GoalKind::Rest, 0, "sick") || fights)
+            if (!GoalHarness::TopIs(ranked, GoalKind::SickWait, 0, "sick") || fights)
                 fail(2, Dump(bot, needs, ranked));
             continue;
         }
