@@ -2911,7 +2911,8 @@ void SeenEmpty()
 // Questing-4 QU23a (QU.37, PLAN 3.7 rule 5): a field's supply is shared with the other bots ordered to its node, the
 // bot's share by bots per spawn of the kinds the stop needs there (NodeRoute::CrowdShare): 1 up to a quarter, 0.6 at a
 // half, 0.5 at one, 0.45 from two, linear between. The stay gets longer and the stop counts for less; no crowd, no
-// change. A kill takes 30 s
+// change. A kill takes 30 s. QU23b round 3 (QU.47): the share is the bot's rate (QU40's credits per bot minute), so a
+// kill in a crowd takes 30 s over the share, and the share binds where the bot's time bounds the stay too
 void CrowdedField()
 {
     constexpr std::uint32_t SLOW_FIELD = 644;     // eight spawns at node 2 that respawn in 1200 s
@@ -2945,11 +2946,12 @@ void CrowdedField()
         Check(Near(CreditsOf(counts, 0), 10.0 * share) && Near(counts.worth, 100.0 * share) &&
                   Near(counts.pricedMinutes, STAY),
               "crowd: " + at + "the stop counts the share of its ten kills: " + OfferText(counts));
-        // The price: eight kills are four minutes' work; in a crowd the bot's share of the eight stands and it waits
-        // for the rest, which come back over the respawn time at its share (a 30-minute stay shows the wait unbounded)
+        // The price: eight kills are four minutes' work alone and take as long over the share in a crowd, where the
+        // bot's share of the eight stands and it waits for the rest, which come back over the respawn time at its
+        // share; the longer of the two (a 30-minute stay shows the wait unbounded)
         NodeRoute::Offer const eight = offer(2, SLOW_FIELD, 8, 30.0f, bots);
         double const wait = share < 1.0f ? (8.0 - 8.0 * share) * 1200.0 / (8.0 * share) : 0.0;
-        double const minutes = std::max(240.0, wait) / 60.0;
+        double const minutes = std::max(240.0 / share, wait) / 60.0;
         Check(Near(CreditsOf(eight, 0), 8.0) && Near(eight.pricedMinutes, minutes),
               "crowd: " + at + "eight kills are priced at " + std::to_string(minutes) +
                   " minutes: " + OfferText(eight) + " priced " + std::to_string(eight.pricedMinutes));
@@ -2971,8 +2973,9 @@ void CrowdedField()
               Near(offer(4, EMPTIED_FIELD, 2, STAY, 0, 0.0f).pricedMinutes, 2.0),
           "crowd: just emptied, one bot per spawn halves what respawns, and the wait for two kills is four minutes: " +
               OfferText(offer(4, EMPTIED_FIELD, 6, STAY, 4, 0.0f)));
-    Check(Near(offer(4, EMPTIED_FIELD, 2, STAY, 4, 240.0f).pricedMinutes, 1.0),
-          "crowd: a respawn time after it was emptied, the bot's share of the four (two) stands: a minute's work");
+    Check(Near(offer(4, EMPTIED_FIELD, 2, STAY, 4, 240.0f).pricedMinutes, 2.0),
+          "crowd: a respawn time after it was emptied, the bot's share of the four (two) stands: two kills at half "
+          "the rate, two minutes' work");
 
     // Two equal untouched fields 300 yd either side of the bot: the empty one is the first stop. A listed offer is
     // the one OfferAlone gives with the same crowd
@@ -3001,14 +3004,46 @@ void CrowdedField()
         Check(full &&
                   OfferText(*full->offer) == OfferText(NodeRoute::OfferAlone(*f.world.targets, f.needs, crowded, STAY,
                                                                              false, std::nullopt, 8)) &&
-                  Near(CreditsOf(*full->offer, 0), 6.5) && Near(full->offer->pricedMinutes, 5.0),
-              "crowd: the listed offer at the crowded field is OfferAlone's: half of the eight stand, 2.5 respawn in "
-              "the stay, five minutes: " +
+                  Near(CreditsOf(*full->offer, 0), 5.0) && Near(full->offer->pricedMinutes, 5.0),
+              "crowd: the listed offer at the crowded field is OfferAlone's: of the 6.5 its share gives (half of the "
+              "eight stand, 2.5 respawn) the bot kills five at half the rate, five minutes: " +
                   (full ? OfferText(*full->offer) : std::string("none")));
         NodeRoute::Plan const plan = RouteOf(f);
         Check(!plan.stops.empty() && plan.stops[0].order.node == empty,
               "crowd: eight bots at node " + std::to_string(crowded) + "'s eight spawns, node " +
                   std::to_string(empty) + " is the first stop: " + TieText(plan));
+    }
+
+    // QU23b round 3 (QU.47), lab13's kobold field: eleven spawns that respawn in 180 s give a lone bot more than its
+    // stay can kill (ten of 29), so the bot's time bounds the stop. Seven other bots there (0.64 per spawn) leave it
+    // the share of its ten in the same five minutes, and an equal free field 300 yd the other way is the first stop
+    {
+        constexpr std::uint32_t FAST_FIELD = 647;  // eleven spawns at nodes 2 and 3, 180 s
+        Fixed f;
+        f.p.Node(1, 0.0f, 0.0f);
+        f.p.Node(2, -300.0f, 0.0f);
+        f.p.Node(3, 300.0f, 0.0f);
+        f.p.Link(1, 2);
+        f.p.Link(1, 3);
+        f.p.Spawns(2, FAST_FIELD, 11, 180);
+        f.p.Spawns(3, FAST_FIELD, 11, 180);
+        PlantFixed(f, "crowd: two fast fields");
+        f.needs = {KillNeed(98, FAST_FIELD, 20, 10.0f)};
+        f.ask = RouteAsk(f.p.PlaceOf(1));
+        float const share = NodeRoute::CrowdShare(7, 11);
+        NodeRoute::Offer const alone =
+            NodeRoute::OfferAlone(*f.world.targets, f.needs, 2, STAY, false, std::nullopt, 0);
+        NodeRoute::Offer const shared =
+            NodeRoute::OfferAlone(*f.world.targets, f.needs, 2, STAY, false, std::nullopt, 7);
+        Check(Near(CreditsOf(alone, 0), 10.0) && Near(CreditsOf(shared, 0), 10.0 * share) &&
+                  Near(shared.pricedMinutes, STAY),
+              "crowd: seven bots at eleven fast spawns leave the bot " + std::to_string(share) +
+                  " of the ten kills its stay holds alone: " + OfferText(alone) + " / " + OfferText(shared));
+        std::vector<NodeCrowd> const crowd = {{2, 7}};
+        f.ask.crowd = crowd;
+        NodeRoute::Plan const plan = RouteOf(f);
+        Check(!plan.stops.empty() && plan.stops[0].order.node == 3,
+              "crowd: seven bots at node 2's eleven fast spawns, the free node 3 is the first stop: " + TieText(plan));
     }
 
     // A begun quest's field (2 of 8 boars) at one bot per spawn still comes before an untouched one at equal walk

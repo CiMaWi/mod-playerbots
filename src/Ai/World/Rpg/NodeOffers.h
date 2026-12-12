@@ -347,10 +347,12 @@ inline float StandingShare(NodeSupply const& row, std::optional<float> emptiedFo
 // entry. A take goes first (questing-4 QU39: it counts nothing itself, the route judges it by the work it opens, and
 // it costs its few seconds). `hits` are ordered by row then need; a need with no count left takes no credit. A kind's
 // supply is what stands when the stay begins (StandingShare) and what respawns in the stay, times the bot's share of
-// it when `crowdBots` other bots are ordered to the node (CrowdShare, questing-4 QU23a). The price is the time until
-// the last credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is longer (all
-// standing: the first kill's respawn, then one per kill; part standing or shared: the rest of the bot's share comes
-// back evenly over the respawn time)
+// it when `crowdBots` other bots are ordered to the node (CrowdShare, questing-4 QU23a). The share is the bot's rate
+// too (QU40's credits per bot minute; QU23b round 3, QU.47): a kill of a shared kind takes its seconds over the share,
+// so the stop counts the share of the bot's credits alone whether its supply or its time bounds it. The price is the
+// time until the last credit: the work's seconds, or the wait for the respawns a kind's kills count on when that is
+// longer (all standing: the first kill's respawn, then one per kill; part standing or shared: the rest of the bot's
+// share comes back evenly over the respawn time)
 inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::span<Need const> needs,
                   std::span<Working const> listed, std::span<Hit const> hits, float stayMinutes,
                   std::optional<float> emptiedFor = std::nullopt, QuestFields::RoughFigures const& rough = {},
@@ -392,7 +394,7 @@ inline Offer Stay(std::uint32_t node, std::span<NodeSupply const> supply, std::s
         float const respawns = row.medianRespawn ? stay / static_cast<float>(row.medianRespawn) : 0.0f;
         items.push_back({static_cast<std::uint32_t>(serves.size()), static_cast<std::uint32_t>(j - i),
                          row.weight * crowd * (StandingShare(row, emptiedFor) + respawns),
-                         QuestFields::SecondsPerTarget(row.kind, rough), 0.0f, hits[i].row});
+                         QuestFields::SecondsPerTarget(row.kind, rough) / crowd, 0.0f, hits[i].row});
         serves.insert(serves.end(), hits.begin() + static_cast<std::ptrdiff_t>(i),
                       hits.begin() + static_cast<std::ptrdiff_t>(j));
         i = j;
