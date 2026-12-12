@@ -5,12 +5,16 @@
  */
 
 #include "DestroyItemAction.h"
+
+#include <algorithm>
+
 #include "Event.h"
+#include "EventLog.h"
 #include "ItemCountValue.h"
 #include "Playerbots.h"
 #include "PvpGearMgr.h"
+#include "QuestItemUse.h"
 #include "TestConstraints.h"
-#include <algorithm>
 
 namespace
 {
@@ -62,6 +66,7 @@ bool DestroyItemAction::DestroyOne(Item* item)
     out << chat->FormatItem(item->GetTemplate()) << " destroyed";
     botAI->TellMaster(out);
 
+    EventLog::Emit(bot, EventLog::EventType::ItemOut, "destroyed", item->GetEntry(), item->GetCount());
     bot->DestroyItem(item->GetBagSlot(), item->GetSlot(), true);
     return true;
 }
@@ -110,6 +115,11 @@ bool SmartDestroyItemAction::Execute(Event /*event*/)
     {
         std::vector<Item*> items = AI_VALUE2(std::vector<Item*>, "inventory items", "usage " + std::to_string(usage));
         std::reverse(items.begin(), items.end());
+
+        // The quest usage lists what a quest of the bot wants: an item it owns as a quest item stays (QU51)
+        if (usage == ITEM_USAGE_QUEST)
+            WorldTravel::EraseOwnedQuestItems(items,
+                                              [this](Item* item) { return OwnsQuestItem(bot, *item->GetTemplate()); });
 
         if (DestroyUntilBagSpace(DistinctItemIds(items)))
             return true;
