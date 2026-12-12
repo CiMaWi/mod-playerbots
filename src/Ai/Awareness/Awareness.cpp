@@ -2479,47 +2479,11 @@ AwarenessRules::FightAnswer const* FightJudgement(PlayerbotAI* botAI)
 
 namespace
 {
-// The creatures that fight the bot now (§3.10 part 4, FlightFacts::fighting): on its PvE combat references, alive, not
-// evading and striking the bot, one of its minions or nobody yet (another victim is no chase); a joiner counts.
-// `inReach`: one of them stands within its melee reach of the bot (the moment `caught`)
-std::uint8_t FightingNow(Player* bot, bool& inReach)
-{
-    std::uint32_t count = 0;
-    inReach = false;
-    ObjectGuid const own = bot->GetGUID();
-    for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
-    {
-        Unit* other = ref->GetOther(bot);
-        Creature* creature = other ? other->ToCreature() : nullptr;
-        if (!creature || !creature->IsAlive() || creature->IsInEvadeMode())
-            continue;
-        Unit const* victim = creature->GetVictim();
-        if (victim && victim != bot && victim->GetCharmerOrOwnerGUID() != own)
-            continue;
-        ++count;
-        inReach = inReach || creature->IsWithinMeleeRange(bot);
-    }
-    return static_cast<std::uint8_t>(std::min<std::uint32_t>(count, 255));
-}
-
 // A root, slow (a daze is one) or stun effect on the bot, by aura type; a root or stun without an aura by its state
 bool HeldNow(Player const* bot)
 {
     return bot->HasAuraType(SPELL_AURA_MOD_ROOT) || bot->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) ||
            bot->HasAuraType(SPELL_AURA_MOD_STUN) || bot->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED);
-}
-
-// The step's facts now (FlightStep); `inReach` for the moments
-AwarenessRules::FlightFacts FlightFactsOf(Player* bot, Store const& store, bool& inReach)
-{
-    AwarenessRules::FlightFacts facts;
-    facts.dead = !bot->IsAlive();
-    inReach = false;
-    facts.fighting = facts.dead ? 0 : FightingNow(bot, inReach);
-    facts.takeMs = store.flight.takeMs;
-    facts.boundMs = store.flight.boundMs;
-    facts.nowMs = getMSTime();
-    return facts;
 }
 
 // AS11b: the flight's entries live FLIGHT_LAPSE_MS and are renewed every FLIGHT_RENEW_MS, or at once on a change of
@@ -2694,15 +2658,6 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     store.moments = AwarenessRules::FleeMoments{};
 }
 
-// The step's walk and moments while the flight goes on: a walk that stopped short of the point is ordered again
-void GoOn(PlayerbotAI* botAI, Player* bot, Store& store, bool inReach)
-{
-    AwarenessRules::RetreatGoal const& goal = store.flight;
-    bool const atPoint = bot->GetExactDist2d(goal.x, goal.y) <= AwarenessRules::RETREAT_AT_POINT_YARDS;
-    if (!atPoint && bot->GetMapId() == store.fleeMapId && bot->movespline->Finalized())
-        FleeWalk(botAI, store.fleeMapId, goal.x, goal.y, goal.z);
-    store.moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, atPoint, HeldNow(bot)});
-}
 }  // namespace
 
 bool Fleeing(PlayerbotAI const* botAI) { return botAI && botAI->awareness && botAI->awareness->fleeing; }
@@ -2747,8 +2702,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     }
     Unit const* target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
     store->flightTarget = target ? target->GetGUID().GetRawValue() : bot->GetTarget().GetRawValue();
-    store->flight = AwarenessRules::RetreatGoal{};
-    store->flight.found = true;
+    store->flight = AwarenessRules::FlightClock{};
     store->flight.takeMs = nowMs;
     store->flight.boundMs = AwarenessRules::FlightBoundOf(store->flightChasers);
     store->flight.chaserCount = forecast.chasing;
@@ -2787,7 +2741,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
                    static_cast<int64>(std::lround(forecast.lastResetMs / 1000.0)));
     // The fight is marked fled: judged once more it answers stay (scope Fled), so the trigger reads only the answer
     JudgeOpenFight(bot, *store, store->fightAnswer.why);
-    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, HeldNow(bot)});
     if (pmo)
         pmo->finish();
     return true;
@@ -2856,7 +2810,7 @@ void OnFlightTick(PlayerbotAI* botAI)
     store->flightTrailStep = step;
     if (changed || getMSTimeDiff(store->flightSetMs, nowMs) >= FLIGHT_RENEW_MS)
         SetFlightEntries(botAI, bot, *store, nowMs);
-    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, false, HeldNow(bot)});
+    store->moments = AwarenessRules::MomentsOf(AwarenessRules::FleeFacts{true, inReach, HeldNow(bot)});
 }
 
 namespace

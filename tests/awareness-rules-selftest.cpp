@@ -10255,12 +10255,10 @@ void TestAw17Rows()
               UnitsChanged(3, 2, true) == FightWhy::Joined && UnitsChanged(3, 2, false) == FightWhy::Fewer &&
               UnitsChanged(2, 2, false) == FightWhy::Count && !std::strcmp(Word(FightWhy::Fewer), "fewer"),
           "AW17 moments: an entry or more references is a join, fewer with nobody new a drop (`fewer`), else none");
-    Check(!std::strcmp(RetreatEndWord(FlightEnd::Cornered, false), "nopoint") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Cornered, true), "nowalk") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Reset, true), "reset") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Died, false), "died") &&
-              !std::strcmp(RetreatEndWord(FlightEnd::Bound, true), "bound"),
-          "AW17 rows: the end's word, Cornered by its cause");
+    Check(MomentsOf(FleeFacts{false, true, true}) == FleeMoments{} &&
+              MomentsOf(FleeFacts{true, true, false}) == FleeMoments{true, true, false} &&
+              MomentsOf(FleeFacts{true, false, true}) == FleeMoments{true, false, true},
+          "AW17 moments: fleeing, caught (a chaser in reach) and held (a root, slow or stun) only inside a flight");
     Check(RetreatEndId(41.6f, 12999) == (42u | (12u << 16)) && RetreatEndId(-1.0f, 0) == 0 &&
               RetreatEndId(1e6f, 0xFFFFFFFFu) == 0xFFFFFFFFu,
           "AW17 rows: the end's id, yards | seconds << 16, both capped at 65535");
@@ -10274,7 +10272,7 @@ void TestAw17Rows()
 void TestAw56Named()
 {
     Check(AllWordsDistinct<FightVerdict>() && AllWordsDistinct<FightWhy>() && AllWordsDistinct<FightScope>() &&
-              AllWordsDistinct<FlightEnd>(),
+              AllWordsDistinct<FlightOutcome>(),
           "AW56 values: every verdict, moment, scope and flight end has its own word");
     FightInput fight;
     fight.worth = 2.0;
@@ -10304,14 +10302,6 @@ void TestAw56Named()
           "AW56 named: the leash timer by level, the bound twice it");
     Check(FallJudged(80.0f, 75.0f) && !FallJudged(80.0f, 75.5f) && !FallJudged(80.0f, 85.0f),
           "AW56 named: a fall of 5 points is a new moment");
-    std::array<Spot, RETREAT_CANDIDATES> spots{};
-    std::size_t const count =
-        RingSpots(10.0f, 20.0f, RETREAT_RING_LAST * RING_STEP_YARDS, spots.data(), spots.size(), RETREAT_RING_FIRST);
-    std::array<Spot, CANDIDATES_MAX> all{};
-    Check(count == RETREAT_CANDIDATES && std::fabs(spots[0].x - 48.75f) < 1e-4f &&
-              std::fabs(spots[0].y - 20.0f) < 1e-4f &&
-              RingSpots(0.0f, 0.0f, 3 * RING_STEP_YARDS, all.data(), all.size()) == 37 && all[0].x == 0.0f,
-          "AW56 named: rings 5 to 7 hold 108 candidates from 38.75 yd; the search's rings keep their centre");
 }
 
 // The ends, the line, better, the scope, order and flips
@@ -10438,270 +10428,6 @@ void TestAw56Fight()
     }
     ReportAw56("fight-order: the answer does not depend on the units' order, repeats itself, and is held after a take",
                INVARIANT_CASES, bad, seed);
-}
-
-// A retreat's picture: the bot at 0 0 0, 1 to 4 chasers within 5 yd fighting it (their homes the fight's), 0 to 12
-// generated enemies around; a walkable test by a salted hash (three in four walkable), sometimes a smaller budget
-struct RetreatCase
-{
-    std::vector<Seen> units;
-    std::uint16_t leftOut = 0;
-    FightInput fight;
-    std::uint32_t salt = 0;
-    std::uint32_t testsMax = WALK_TESTS_MAX;
-};
-
-RetreatCase RandomRetreatCase(Generator& generator, std::uint64_t& guid)
-{
-    RetreatCase c;
-    c.fight = RandomFightInput(generator, guid, 1);
-    c.fight.count = std::min<std::uint8_t>(c.fight.count, 4);
-    for (std::uint8_t i = 0; i < c.fight.count; ++i)
-    {
-        FightUnit const& chaser = c.fight.units[i];
-        Seen unit = At(generator.Range(-5.0f, 5.0f), generator.Range(-5.0f, 5.0f), 0.0f, generator.Range(5.0f, 45.0f));
-        unit.guid = chaser.guid;
-        unit.side = Side::Enemy;
-        unit.type = UnitType::Creature;
-        unit.levelDiff = chaser.levelDiff;
-        unit.rank = chaser.rank;
-        unit.healthPct = chaser.healthPct;
-        unit.busy = Busy::Fighting;
-        unit.fightsGuid = BOT;
-        unit.fightsIndex = THE_BOT;
-        unit.homeX = chaser.homeX;
-        unit.homeY = chaser.homeY;
-        c.units.push_back(unit);
-    }
-    // The others stand up to 8 yd above or below the bot, so the way's second judgement at the ground's height counts
-    for (Seen unit : RandomEnemies(generator, guid))
-    {
-        unit.z = generator.Range(-8.0f, 8.0f);
-        unit.homeZ = unit.z;
-        c.units.push_back(unit);
-    }
-    c.leftOut = RandomLeftOut(generator);
-    c.salt = generator.Next();
-    c.testsMax = generator.Next() % 4 == 0 ? generator.Next() % WALK_TESTS_MAX : WALK_TESTS_MAX;
-    return c;
-}
-
-WalkAnswer RetreatWalk(std::uint32_t salt, std::size_t index, bool mayTest)
-{
-    if (!mayTest)
-        return WalkAnswer{};
-    std::uint32_t hash = salt ^ (static_cast<std::uint32_t>(index) * 2654435761u);
-    hash ^= hash >> 15;
-    hash *= 2246822519u;
-    hash ^= hash >> 13;
-    // The ground 6 yd below to 6 above the bot
-    float const ground = static_cast<float>(static_cast<int>((hash >> 8) % 13) - 6);
-    return WalkAnswer{hash % 4 ? Walk::Yes : Walk::No, true, ground};
-}
-
-RetreatGoal SearchRetreat(RetreatCase const& c)
-{
-    return RetreatGoalOf(
-        Pictured(c.units, c.leftOut), c.fight, 1000,
-        [&c](std::size_t index, Spot const&, bool mayTest) { return RetreatWalk(c.salt, index, mayTest); }, c.testsMax);
-}
-
-bool IsChaser(RetreatCase const& c, std::uint64_t guid)
-{
-    for (std::uint8_t j = 0; j < c.fight.count; ++j)
-        if (c.fight.units[j].guid == guid)
-            return true;
-    return false;
-}
-
-// §3.10 part 3 written out again over the candidates computed here: the usable ones (beyond every chaser's home, in
-// view of the whole picture, clear and with a clear way on the picture without the chasers) in Safer's order, then
-// the walkable test within the budget and the way judged again at the ground's height; `groundRefused` counts the
-// walkable candidates that second judgement turned down
-RetreatGoal ReferenceRetreat(RetreatCase const& c, int* groundRefused = nullptr)
-{
-    Picture const picture = Pictured(c.units, c.leftOut);
-    std::vector<Seen> others;
-    for (Seen const& unit : c.units)
-        if (!IsChaser(c, unit.guid))
-            others.push_back(unit);
-    Picture const without = Pictured(others, c.leftOut);
-    struct Usable
-    {
-        std::size_t index;
-        Spot spot;
-        PointAnswer answer;
-        float yards;
-    };
-    std::vector<Usable> usable;
-    std::size_t index = 0;
-    for (int k = 5; k <= 7; ++k)
-    {
-        float const yards = static_cast<float>(k) * 7.75f;
-        for (int j = 0; j < 6 * k; ++j, ++index)
-        {
-            double const angle = 6.283185307179586 * j / (6.0 * k);
-            Spot const spot{static_cast<float>(yards * std::cos(angle)), static_cast<float>(yards * std::sin(angle))};
-            bool ok = true;
-            for (std::uint8_t h = 0; h < c.fight.count; ++h)
-                ok = ok && PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, spot.x, spot.y) >= 35.0f;
-            PointAnswer const answer = JudgePoint(without, spot.x, spot.y);
-            ok = ok && answer.clear && JudgePoint(picture, spot.x, spot.y).inView;
-            Approach const way{0.0f, 0.0f, 0.0f, spot.x, spot.y, 0.0f};
-            for (Seen const& unit : others)
-                ok = ok && !JoinsOnApproach(unit, way);
-            if (ok)
-                usable.push_back(Usable{index, spot, answer, PlanarDistance(0.0f, 0.0f, spot.x, spot.y)});
-        }
-    }
-    std::sort(usable.begin(), usable.end(), [](Usable const& a, Usable const& b)
-              { return Safer(a.answer, a.yards, a.index, b.answer, b.yards, b.index); });
-    RetreatGoal goal;
-    goal.usable = static_cast<std::uint16_t>(usable.size());
-    for (Usable const& u : usable)
-    {
-        WalkAnswer const walk = RetreatWalk(c.salt, u.index, goal.tests < c.testsMax);
-        goal.tests += walk.tested;
-        if (walk.walk == Walk::Unknown)
-        {
-            goal.outOfTests = true;
-            break;
-        }
-        if (walk.walk == Walk::No)
-            continue;
-        Approach const ground{0.0f, 0.0f, 0.0f, u.spot.x, u.spot.y, walk.z};
-        bool wayClear = true;
-        for (Seen const& unit : others)
-            wayClear = wayClear && !JoinsOnApproach(unit, ground);
-        if (!wayClear)
-        {
-            if (groundRefused)
-                ++*groundRefused;
-            continue;
-        }
-        goal.found = true;
-        goal.index = static_cast<std::int16_t>(u.index);
-        goal.x = u.spot.x;
-        goal.y = u.spot.y;
-        goal.z = walk.z;
-        break;
-    }
-    return goal;
-}
-
-void TestAw56Point()
-{
-    constexpr std::uint32_t seed = SEED + 57;
-    Generator generator;
-    generator.state = seed;
-    std::uint64_t guid = 57000;
-    int bad = 0;
-    int found = 0;
-    int cornered = 0;
-    int groundRefused = 0;
-    for (int i = 0; i < INVARIANT_CASES; ++i)
-    {
-        RetreatCase c = RandomRetreatCase(generator, guid);
-        RetreatGoal const goal = SearchRetreat(c);
-        RetreatGoal const ref = ReferenceRetreat(c, &groundRefused);
-        bad += goal.found != ref.found || goal.usable != ref.usable || goal.tests != ref.tests ||
-               goal.outOfTests != ref.outOfTests;
-        bad += goal.found && (goal.index != ref.index || goal.x != ref.x || goal.y != ref.y || goal.z != ref.z);
-        bad += goal.takeMs != 1000 || goal.leashYards != RETREAT_LEASH_YARDS ||
-               goal.timerSeconds != FlightTimerSeconds(c.fight) || goal.boundMs != 2 * 1000 * goal.timerSeconds ||
-               goal.chaserCount != c.fight.count;
-        if (goal.found)
-        {
-            // The point itself: beyond every chaser's home, clear of every other unit, its way too, in view, walkable
-            ++found;
-            std::vector<Seen> others;
-            for (Seen const& unit : c.units)
-                if (!IsChaser(c, unit.guid))
-                    others.push_back(unit);
-            for (std::uint8_t h = 0; h < c.fight.count; ++h)
-                bad += PlanarDistance(c.fight.units[h].homeX, c.fight.units[h].homeY, goal.x, goal.y) < 35.0f;
-            bad += !JudgePoint(Pictured(others, c.leftOut), goal.x, goal.y).clear ||
-                   !JudgePoint(Pictured(c.units, c.leftOut), goal.x, goal.y).inView ||
-                   RetreatWalk(c.salt, static_cast<std::size_t>(goal.index), true).walk != Walk::Yes;
-            Approach const way{0.0f, 0.0f, 0.0f, goal.x, goal.y, goal.z};
-            for (Seen const& unit : others)
-                bad += JoinsOnApproach(unit, way);
-        }
-        else
-            ++cornered;
-        // Neither the units' order nor the chasers' changes the point
-        Shuffle(c.units, generator);
-        c.fight = ShuffledFight(c.fight, generator);
-        RetreatGoal const again = SearchRetreat(c);
-        bad += again.found != goal.found || again.index != goal.index || again.chasers != goal.chasers;
-    }
-    std::printf("AW56 reading: point %d found, %d cornered, %d walkable candidates refused by the way at the ground\n",
-                found, cornered, groundRefused);
-    Check(found > 0 && cornered > 0 && groundRefused > 0,
-          "AW56 point: the draws find points, corner bots and refuse a way at the ground's height");
-    ReportAw56(
-        "retreat-point: a returned point is a candidate beyond the leash, clear, with a clear way, in view and "
-        "walkable, the first such in Safer's order within the budget; Cornered only when none; the units' "
-        "order changes nothing",
-        INVARIANT_CASES, bad, seed);
-}
-
-// Every flight ends within its bound by exactly one end, Cornered only at the take; the moments are false outside
-void TestAw56Flight()
-{
-    constexpr std::uint32_t seed = SEED + 58;
-    Generator generator;
-    generator.state = seed;
-    int bad = 0;
-    std::array<int, static_cast<std::size_t>(FlightEnd::Count)> ends{};
-    for (int i = 0; i < INVARIANT_CASES; ++i)
-    {
-        FlightFacts facts;
-        facts.takeMs = generator.Next();
-        facts.nowMs = facts.takeMs;
-        facts.boundMs = FlightBoundMs(LeashTimerSeconds(1 + static_cast<int>(generator.Next() % 83)));
-        facts.atTake = true;
-        facts.pointFound = generator.Next() % 8 != 0;
-        facts.walkStarted = generator.Next() % 20 != 0;
-        facts.fighting = static_cast<std::uint8_t>(1 + generator.Next() % 4);
-        facts.dead = generator.Next() % 100 == 0;
-        FlightEnd end = FlightStep(facts);
-        bad += (end == FlightEnd::Cornered) != (!facts.dead && (!facts.pointFound || !facts.walkStarted));
-        bad += end == FlightEnd::Died && !facts.dead;
-        facts.atTake = false;
-        int steps = 0;
-        while (end == FlightEnd::On && steps < 1000)
-        {
-            facts.nowMs += generator.Next() % 3000;
-            std::uint32_t const roll = generator.Next() % 20;
-            if (roll == 0)
-                facts.fighting = 0;
-            else if (roll == 1 && facts.fighting < 30)
-                ++facts.fighting;  // a creature joins: one more chaser, the same bound
-            facts.dead = generator.Next() % 200 == 0;
-            end = FlightStep(facts);
-            std::uint32_t const elapsed = facts.nowMs - facts.takeMs;
-            bad += end == FlightEnd::Cornered || (end == FlightEnd::On && elapsed >= facts.boundMs) ||
-                   (end == FlightEnd::Bound && elapsed < facts.boundMs) || (end == FlightEnd::Died && !facts.dead) ||
-                   (end == FlightEnd::Reset && (facts.fighting != 0 || facts.dead));
-            ++steps;
-        }
-        bad += end == FlightEnd::On;
-        ++ends[static_cast<std::size_t>(end) % ends.size()];
-        FleeFacts flee{false, generator.Next() % 2 == 0, generator.Next() % 2 == 0, generator.Next() % 2 == 0};
-        bad += !(MomentsOf(flee) == FleeMoments{});
-        flee.fleeing = true;
-        FleeMoments const moments = MomentsOf(flee);
-        bad += !moments.fleeing || moments.caught != flee.chaserInReach ||
-               moments.held != (flee.heldAura && !flee.atPoint);
-    }
-    std::printf("AW56 reading: flights ended reset %d, cornered %d, died %d, bound %d\n",
-                ends[static_cast<std::size_t>(FlightEnd::Reset)], ends[static_cast<std::size_t>(FlightEnd::Cornered)],
-                ends[static_cast<std::size_t>(FlightEnd::Died)], ends[static_cast<std::size_t>(FlightEnd::Bound)]);
-    ReportAw56(
-        "flight: every flight ends within FLIGHT_BOUND by one of Reset, Cornered, Died, Bound, Cornered only at "
-        "the take; the moments are false outside a flight",
-        INVARIANT_CASES, bad, seed);
 }
 
 // AW15's replay (§3.10 *The replay*), retreat.py's staged row with the take at 0 s, rule `paid`, health by `damage`,
@@ -10981,97 +10707,15 @@ void TestAw56Replay(char const* file)
           "528 of 8,952 won ones, 99.55 % survived)");
 }
 
-// LT1b: a bot inside a camp, judged `leave`: every ring point and every way out is reached by another camp member, so
-// the search finds none; its own trail gives the point, the newest place beyond every chaser's home
+// LT1b: the trail the bot keeps as it walks (it feeds the flight's entry)
 void TestLt1bTrail()
 {
-    std::vector<Seen> units;
-    auto camp = [&units](float x, float y, std::uint64_t guid)
-    {
-        Seen unit = At(x, y, 0.0f, 23.0f);
-        unit.guid = guid;
-        unit.side = Side::Enemy;
-        unit.type = UnitType::Creature;
-        unit.homeX = x;
-        unit.homeY = y;
-        units.push_back(unit);
-        return &units.back();
-    };
-    FightInput fight;
-    fight.count = 2;
-    float const chaserXs[2] = {3.0f, -4.0f};
-    float const chaserYs[2] = {0.0f, 3.0f};
-    for (std::uint8_t c = 0; c < 2; ++c)
-    {
-        Seen* chaser = camp(chaserXs[c], chaserYs[c], 101 + c);
-        chaser->busy = Busy::Fighting;
-        chaser->fightsGuid = BOT;
-        chaser->fightsIndex = THE_BOT;
-        fight.units[c].guid = 101 + c;
-        fight.units[c].homeX = chaserXs[c];
-        fight.units[c].homeY = chaserYs[c];
-        fight.units[c].levelDiff = 3;
-    }
-    // Two rings of the camp, 30 and 55 yd out; the one on the way in (270 degrees) the bot killed
-    for (int k = 0; k < 12; ++k)
-    {
-        double const angle = 6.283185307179586 * k / 12.0;
-        if (k != 9)
-            camp(static_cast<float>(30.0 * std::cos(angle)), static_cast<float>(30.0 * std::sin(angle)), 200 + k);
-        double const outer = angle + 6.283185307179586 / 24.0;
-        camp(static_cast<float>(55.0 * std::cos(outer)), static_cast<float>(55.0 * std::sin(outer)), 300 + k);
-    }
-    Picture const picture = Pictured(units);
-    auto yes = [](std::size_t, Spot const&, bool mayTest)
-    { return mayTest ? WalkAnswer{Walk::Yes, true, 1.0f} : WalkAnswer{}; };
-    std::uint32_t const takeMs = 20000;
-    RetreatGoal const searched = RetreatGoalOf(picture, fight, takeMs, yes);
-    Check(!searched.found && searched.usable == 0 && !searched.fromTrail,
-          "LT1b camp: no ring point is usable (the live failure, Retreat nopoint)");
-
     // The walk in from 60 yd south; a step under TRAIL_STEP_YARDS keeps nothing
     Trail trail;
     float const walkIn[8] = {-60.0f, -55.0f, -50.0f, -40.0f, -30.0f, -20.0f, -10.0f, -3.0f};
     for (int i = 0; i < 8; ++i)
         KeepOnTrail(trail, 0, 0.0f, walkIn[i], 1000 + 1000 * static_cast<std::uint32_t>(i));
     Check(trail.count == 6, "LT1b trail: a place each 10 yd walked, the shorter steps kept nothing");
-
-    RetreatGoal goal = searched;
-    TrailFallback(goal, trail, 0, fight, yes);
-    Check(goal.found && goal.fromTrail && goal.x == 0.0f && goal.y == -40.0f && goal.z == 1.0f && goal.tests == 1,
-          "LT1b camp: the trail's newest place beyond every chaser's home is the point");
-
-    goal = searched;
-    auto notThere = [](std::size_t, Spot const& spot, bool mayTest)
-    { return mayTest ? WalkAnswer{spot.y == -40.0f ? Walk::No : Walk::Yes, true, 0.0f} : WalkAnswer{}; };
-    TrailFallback(goal, trail, 0, fight, notThere);
-    Check(goal.found && goal.y == -50.0f && goal.tests == 2, "LT1b trail: an unwalkable place gives way to the older");
-
-    goal = searched;
-    TrailFallback(goal, trail, 1, fight, yes);
-    Check(!goal.found, "LT1b trail: a trail of another map gives nothing");
-
-    goal = searched;
-    goal.takeMs = 1000 + 3000 + TRAIL_AGE_MS + 1;
-    TrailFallback(goal, trail, 0, fight, yes);
-    Check(!goal.found, "LT1b trail: places older than TRAIL_AGE_MS give nothing");
-
-    goal = searched;
-    TrailFallback(goal, trail, 0, fight, yes, 0);
-    Check(!goal.found && goal.outOfTests && goal.tests == 0, "LT1b trail: no test left, no point");
-
-    goal = searched;
-    goal.outOfTests = true;
-    goal.tests = WALK_TESTS_MAX;
-    TrailFallback(goal, trail, 0, fight, yes);
-    Check(goal.found && goal.y == -40.0f && goal.tests == WALK_TESTS_MAX + 1,
-          "LT1b trail: its own tests, after a ring search that spent all of its own");
-
-    RetreatGoal kept;
-    kept.found = true;
-    kept.x = 7.0f;
-    TrailFallback(kept, trail, 0, fight, yes);
-    Check(kept.x == 7.0f && !kept.fromTrail, "LT1b trail: a point the search found stays");
 
     // The ring holds the last TRAIL_POINTS places; another map starts it again
     Trail ring;
@@ -11778,9 +11422,7 @@ int main(int argc, char** argv)
     TestAw56Named();
     TestAw17Rows();
     TestAw56Fight();
-    TestAw56Point();
     TestLt1bTrail();
-    TestAw56Flight();
     TestAw56Replay(argc > 2 ? argv[2] : "tests/data/aw-fights.tsv");
     TestAs11aNamed();
     TestAs11aGenerated();

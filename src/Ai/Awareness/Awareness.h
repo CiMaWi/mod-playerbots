@@ -189,11 +189,11 @@ struct Store
     std::uint32_t fightRefs = 0;
     // AW17 (§3.10 parts 4, 5): the flight under way (its take to its end; the step runs while it holds, on the bot's
     // map thread), whether this fight had one (FightInput::fled: set at the take, from `fleeing` at the next open), its
-    // goal, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
+    // clock, the three moments for AW58 (cleared at the end), the pets and guardians it holds passive, and what the end
     // row reads: the map, the yards walked from the last place, the health at the take and the lowest since
     bool fleeing = false;
     bool fled = false;
-    AwarenessRules::RetreatGoal flight;
+    AwarenessRules::FlightClock flight;
     AwarenessRules::FleeMoments moments;
     std::vector<EncounterHelpers::SavedMinionStance> stances;
     std::uint32_t fleeMapId = 0;
@@ -492,7 +492,7 @@ bool LeaveWaits(PlayerbotAI* botAI);
 // AW17 (§3.10 part 4): whether a flight is under way, in constant time (the retreat's multiplier)
 bool Fleeing(PlayerbotAI const* botAI);
 // AW18 (§3.10 part 6): whether the bot left its fight (AwarenessRules::HearsLeftFight). The caller's read at its pick:
-// once no flight is under way it is heard and false from then on. After Cornered, Bound or Died it is false. O(1)
+// once no flight is under way it is heard and false from then on. After Caught, Bound or Died it is false. O(1)
 bool LeftFight(PlayerbotAI* botAI);
 // AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
@@ -514,9 +514,9 @@ void KeepTrail(PlayerbotAI* botAI);
 // on a change or before they lapse; the flight orders no move of its own. An end clears the source, writes its
 // `Retreat` row and gives the held stances back; `caught` gives the target back. O(the bot's combat references)
 void OnFlightTick(PlayerbotAI* botAI);
-// The flight's walk (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's memory
-// cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned). The test
-// walk `aw walk` takes it too
+// The test walk's order (AW.47; AwarenessRetreat.cpp): MovementAction::MoveTo to the point, forced, the last move's
+// memory cleared so a walk that stopped short can be ordered again; false when MoveTo refused it (rooted, stunned).
+// The test walk `aw walk` and the redirect take it
 bool FleeWalk(PlayerbotAI* botAI, std::uint32_t mapId, float x, float y, float z);
 // A bot came back to life here (the Resurrect hook; `how` is the Resurrect row's word): the Rise row (AW8), the
 // return's memo cleared, the store's rise (AW9: for every bot, whether or not a row is wanted)

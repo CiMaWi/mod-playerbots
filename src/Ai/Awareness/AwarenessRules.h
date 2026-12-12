@@ -1691,14 +1691,6 @@ SafePoint FindSafePoint(Picture const& picture, float fromX, float fromY, Spot c
 // Tuning values (§3.10 part 2)
 // A fall of the bot's health by this share since the last judgement is a new moment of the fight
 constexpr double FIGHT_JUDGE_STEP = 0.05;
-// A retreat point's least planar distance from every chaser's home: the core's CreatureLeashRadius 30 yd and a margin
-constexpr float RETREAT_LEASH_YARDS = 35.0f;
-// The bot stands at its point within this many yards of it (planar; `aw walk`'s arrival): no walk is ordered again
-constexpr float RETREAT_AT_POINT_YARDS = 2.0f;
-// The point's candidates: rings 5 to 7 of the safe-point search's spacing around the bot (38.75 to 54.25 yd, 108)
-constexpr int RETREAT_RING_FIRST = 5;
-constexpr int RETREAT_RING_LAST = 7;
-constexpr std::size_t RETREAT_CANDIDATES = 108;
 // The core's leash timer (Creature::GetLeashTimer): 11 s, one more for every 10 levels from level 30
 constexpr std::uint32_t LEASH_TIMER_SECONDS = 11;
 // A flight ends at the latest this many leash timers after the take
@@ -1878,111 +1870,21 @@ inline std::uint32_t FlightTimerSeconds(FightInput const& fight)
     return timer;
 }
 
-// The point of a flight (§3.10 part 3), chosen once at the take: data, so a later steering layer can take the
-// movement over without changing the rule
-struct RetreatGoal
+// The clock of a flight, taken at its take (§3.10 part 3): when it began, the bound it ends at the latest, and how many
+// creatures chased the bot
+struct FlightClock
 {
-    bool found = false;  // a usable walkable point; else the flight ends Cornered at its take
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;           // from the walkable test
-    std::int16_t index = -1;  // its candidate index on rings 5 to 7 (RingSpots' order)
-    float leashYards = RETREAT_LEASH_YARDS;
     std::uint32_t takeMs = 0;
-    std::uint32_t timerSeconds = 0;
     std::uint32_t boundMs = 0;
-    std::array<std::uint64_t, FIGHT_UNITS_MAX> chasers{};  // ascending
     std::uint8_t chaserCount = 0;
-    std::uint16_t usable = 0;  // candidates usable before the walkable test
-    std::uint32_t tests = 0;   // walkable tests made
-    bool outOfTests = false;   // the search stopped at a candidate it could not test
-    bool fromTrail = false;    // LT1b: the point is a place of the bot's own trail (TrailFallback)
 };
 
-// Whether no unit of the picture but the chasers joins on the way (JoinsOnApproach, the pull's test)
-inline bool RetreatWayClear(Picture const& picture, UnitMask const& chasers, Approach const& way)
-{
-    for (std::size_t i = 0; i < picture.count; ++i)
-        if (!chasers[i] && JoinsOnApproach(picture.units[i], way))
-            return false;
-    return true;
-}
-
-// The point (§3.10 part 3): among the candidates on rings 5 to 7 around the bot, those at least RETREAT_LEASH_YARDS
-// from every chaser's home, in view and clear by JudgePoint against every unit but the chasers, whose straight way from
-// the bot is clear (RetreatWayClear, the point's height taken as the bot's until the walkable test gives the ground's)
-// are usable; in Safer's order `walkable(index, spot, mayTest)` is asked lazily, a new test allowed while fewer than
-// `testsMax` were made, and the first walkable one whose way stays clear at the ground's height is the goal
-template <typename Walkable>
-RetreatGoal RetreatGoalOf(Picture const& picture, FightInput const& fight, std::uint32_t nowMs, Walkable&& walkable,
-                          std::uint32_t testsMax = WALK_TESTS_MAX)
-{
-    RetreatGoal goal;
-    goal.takeMs = nowMs;
-    goal.timerSeconds = FlightTimerSeconds(fight);
-    goal.boundMs = FlightBoundMs(goal.timerSeconds);
-    goal.chaserCount = ChasersOf(fight, goal.chasers);
-    UnitMask chasers{};
-    for (std::size_t i = 0; i < picture.count; ++i)
-        chasers[i] =
-            std::binary_search(goal.chasers.begin(), goal.chasers.begin() + goal.chaserCount, picture.units[i].guid);
-    Self const& self = picture.self;
-    std::array<Spot, RETREAT_CANDIDATES> spots{};
-    std::size_t const count = RingSpots(self.x, self.y, static_cast<float>(RETREAT_RING_LAST) * RING_STEP_YARDS,
-                                        spots.data(), spots.size(), RETREAT_RING_FIRST);
-    std::array<PointAnswer, RETREAT_CANDIDATES> answers{};
-    std::array<float, RETREAT_CANDIDATES> yards{};
-    std::array<std::uint8_t, RETREAT_CANDIDATES> order{};
-    std::size_t usable = 0;
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        Spot const& spot = spots[i];
-        bool beyond = true;
-        for (std::uint8_t c = 0; c < goal.chaserCount && beyond; ++c)
-            beyond = PlanarDistance(fight.units[c].homeX, fight.units[c].homeY, spot.x, spot.y) >= RETREAT_LEASH_YARDS;
-        if (!beyond)
-            continue;
-        answers[i] = JudgePoint(picture, spot.x, spot.y, &chasers);
-        if (!answers[i].inView || !answers[i].clear ||
-            !RetreatWayClear(picture, chasers, Approach{self.x, self.y, self.z, spot.x, spot.y, self.z}))
-            continue;
-        yards[i] = PlanarDistance(self.x, self.y, spot.x, spot.y);
-        order[usable++] = static_cast<std::uint8_t>(i);
-    }
-    goal.usable = static_cast<std::uint16_t>(usable);
-    std::sort(order.begin(), order.begin() + usable, [&answers, &yards](std::uint8_t a, std::uint8_t b)
-              { return Safer(answers[a], yards[a], a, answers[b], yards[b], b); });
-    for (std::size_t k = 0; k < usable; ++k)
-    {
-        std::size_t const i = order[k];
-        WalkAnswer const walk = walkable(i, spots[i], goal.tests < testsMax);
-        if (walk.tested)
-            ++goal.tests;
-        if (walk.walk == Walk::Unknown)
-        {
-            goal.outOfTests = true;
-            break;
-        }
-        if (walk.walk == Walk::No ||
-            !RetreatWayClear(picture, chasers, Approach{self.x, self.y, self.z, spots[i].x, spots[i].y, walk.z}))
-            continue;
-        goal.found = true;
-        goal.x = spots[i].x;
-        goal.y = spots[i].y;
-        goal.z = walk.z;
-        goal.index = static_cast<std::int16_t>(i);
-        break;
-    }
-    return goal;
-}
-
-// LT1b: the bot's own way back. Inside a camp every ring point is reached by another creature (the live finding: most
-// deaths after a lost fight came at a take without a point), and a player then runs back over the ground it crossed a
-// moment ago. A place is kept each TRAIL_STEP_YARDS walked on one map, the last TRAIL_POINTS of them
+// LT1b: the bot's own way back. A player in a camp runs back over the ground it crossed a moment ago (it feeds the
+// flight's entry, FlightTrailStep). A place is kept each TRAIL_STEP_YARDS walked on one map, the last TRAIL_POINTS of
+// them
 constexpr std::size_t TRAIL_POINTS = 8;
 constexpr float TRAIL_STEP_YARDS = 10.0f;
 constexpr std::uint32_t TRAIL_AGE_MS = 120000;
-constexpr std::uint32_t TRAIL_TESTS_MAX = 2;
 
 struct TrailPoint
 {
@@ -2016,112 +1918,8 @@ inline void KeepOnTrail(Trail& trail, std::uint32_t mapId, float x, float y, std
     trail.count = static_cast<std::uint8_t>(std::min<std::size_t>(trail.count + 1u, TRAIL_POINTS));
 }
 
-// The fallback of a goal the search left without a point: the trail's places newest first, kept on `mapId` at most
-// TRAIL_AGE_MS before the take, each at least RETREAT_LEASH_YARDS from every chaser's home; the first walkable one
-// within its own `testsMax` tests (the ring's may all be spent on a slope) is the goal. Neither the picture nor the
-// way is judged: the bot crossed that ground
-template <typename Walkable>
-void TrailFallback(RetreatGoal& goal, Trail const& trail, std::uint32_t mapId, FightInput const& fight,
-                   Walkable&& walkable, std::uint32_t testsMax = TRAIL_TESTS_MAX)
-{
-    if (goal.found || trail.mapId != mapId)
-        return;
-    std::uint32_t tests = 0;
-    for (std::size_t k = 0; k < trail.count; ++k)
-    {
-        TrailPoint const& point = trail.points[(trail.next + TRAIL_POINTS - 1 - k) % TRAIL_POINTS];
-        if (goal.takeMs - point.ms > TRAIL_AGE_MS)
-            break;
-        bool beyond = true;
-        for (std::uint8_t c = 0; c < goal.chaserCount && beyond; ++c)
-            beyond =
-                PlanarDistance(fight.units[c].homeX, fight.units[c].homeY, point.x, point.y) >= RETREAT_LEASH_YARDS;
-        if (!beyond)
-            continue;
-        WalkAnswer const walk = walkable(RETREAT_CANDIDATES + k, Spot{point.x, point.y}, tests < testsMax);
-        if (walk.tested)
-        {
-            ++tests;
-            ++goal.tests;
-        }
-        if (walk.walk == Walk::Unknown)
-        {
-            goal.outOfTests = true;
-            return;
-        }
-        if (walk.walk == Walk::No)
-            continue;
-        goal.found = true;
-        goal.fromTrail = true;
-        goal.x = point.x;
-        goal.y = point.y;
-        goal.z = walk.z;
-        return;
-    }
-}
-
-// How a flight ends; On while it goes on
-enum class FlightEnd : std::uint8_t
-{
-    On,
-    Reset,     // no creature fights the bot any more
-    Cornered,  // at the take: no usable walkable point, or the walk was refused
-    Died,
-    Bound,  // FLIGHT_BOUND_TIMERS leash timers passed since the take
-    Count
-};
-
-constexpr char const* Word(FlightEnd end)
-{
-    switch (end)
-    {
-        case FlightEnd::On:
-            return "on";
-        case FlightEnd::Reset:
-            return "reset";
-        case FlightEnd::Cornered:
-            return "cornered";
-        case FlightEnd::Died:
-            return "died";
-        case FlightEnd::Bound:
-            return "bound";
-        default:
-            return "?";
-    }
-}
-
-// A flight as its step reads it
-struct FlightFacts
-{
-    bool atTake = false;       // the take's own step, after the point's search and the walk's start
-    bool pointFound = false;   // RetreatGoal::found
-    bool walkStarted = false;  // the walk to the point was accepted
-    bool dead = false;
-    // Creatures that fight the bot now: the chasers that neither evade, died, went nor took another victim, and
-    // any creature that joined (a joiner becomes a chaser under the same bound)
-    std::uint8_t fighting = 0;
-    std::uint32_t takeMs = 0;
-    std::uint32_t boundMs = 0;
-    std::uint32_t nowMs = 0;
-};
-
-// The flight's step (§3.10 part 4), at each MoveEnd, Damage event and AI update of a fleeing bot: Died, Cornered (only
-// at the take), Reset, Bound, else On
-constexpr FlightEnd FlightStep(FlightFacts const& facts)
-{
-    if (facts.dead)
-        return FlightEnd::Died;
-    if (facts.atTake && (!facts.pointFound || !facts.walkStarted))
-        return FlightEnd::Cornered;
-    if (facts.fighting == 0)
-        return FlightEnd::Reset;
-    if (facts.nowMs - facts.takeMs >= facts.boundMs)
-        return FlightEnd::Bound;
-    return FlightEnd::On;
-}
-
 // The flight on the layer (AS11a; INTERFACE.md §19.2, AS.26, AS.27): its entries, the forecast of the chasers' reset,
-// the take and the ends. The flight above stays as it is until AS11c; AS11b calls these
+// the take and the ends
 
 #ifdef AWARENESS_FLIGHT_MUTANTS
 // The selftest's wrong rules (PLAN AS11a), switched at run time; none of it exists outside the test's build
@@ -2529,7 +2327,7 @@ inline void FlightEntriesOf(FlightEntries& out, FlightChasers const& chasers, Tr
         FlightAnchor::Point, 0, point.x, point.y, FlightKind::Within, FLIGHT_TRAIL_YARDS, FlightRank::Trail, endsAtMs};
 }
 
-// How a flight on the layer ends; On while it goes on (FlightEnd above is the old flight's)
+// How a flight ends; On while it goes on
 enum class FlightOutcome : std::uint8_t
 {
     On,
@@ -2598,7 +2396,6 @@ struct FleeFacts
 {
     bool fleeing = false;        // a flight is under way: from the take to its end
     bool chaserInReach = false;  // a chaser stands within its attack reach of the bot
-    bool atPoint = false;        // the bot stands at its point
     bool heldAura = false;       // a root, slow (a daze is one) or stun effect on the bot
 };
 
@@ -2611,23 +2408,14 @@ struct FleeMoments
     bool operator==(FleeMoments const&) const = default;
 };
 
-// The three moments, false outside a flight: fleeing; caught, a chaser can strike now; held, short of the point
-// under a root, slow or stun (at the point a slow costs nothing)
+// The three moments, false outside a flight: fleeing; caught, a chaser can strike now; held, under a root, slow or stun
 constexpr FleeMoments MomentsOf(FleeFacts const& facts)
 {
-    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach,
-                       facts.fleeing && !facts.atPoint && facts.heldAura};
+    return FleeMoments{facts.fleeing, facts.fleeing && facts.chaserInReach, facts.fleeing && facts.heldAura};
 }
 
-// The `Retreat` end row (AW17). Its word: the end, `Cornered` by its cause (no usable point, or the walk refused)
-constexpr char const* RetreatEndWord(FlightEnd end, bool pointFound)
-{
-    if (end == FlightEnd::Cornered)
-        return pointFound ? "nowalk" : "nopoint";
-    return Word(end);
-}
-
-// Its id: the yards walked (whole, at most 65535) | the whole seconds since the take (at most 65535) << 16
+// The `Retreat` end row's id (AW17): the yards walked (whole, at most 65535) | the whole seconds since the take (at
+// most 65535) << 16
 constexpr std::uint32_t RetreatEndId(float yards, std::uint32_t ms)
 {
     std::uint32_t const whole = yards <= 0.0f       ? 0u

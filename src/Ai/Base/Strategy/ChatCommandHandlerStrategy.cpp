@@ -62,8 +62,6 @@ void ChatCommandHandlerStrategy::InitTriggers(std::vector<TriggerNode*>& trigger
     triggers.push_back(new TriggerNode("cast", { NextAction("cast custom spell", relevance) }));
     triggers.push_back(new TriggerNode("castnc", { NextAction("cast custom nc spell", relevance) }));
     triggers.push_back(new TriggerNode("revive", { NextAction("spirit healer", relevance) }));
-    triggers.push_back(new TriggerNode("runaway", { NextAction("runaway chat shortcut", relevance) }));
-    triggers.push_back(new TriggerNode("warning", { NextAction("runaway chat shortcut", relevance) }));
     triggers.push_back(new TriggerNode("max dps", { NextAction("max dps chat shortcut", relevance) }));
     triggers.push_back(new TriggerNode("attackers", { NextAction("tell attackers", relevance) }));
     triggers.push_back(new TriggerNode("target", { NextAction("tell target", relevance) }));
