@@ -225,7 +225,7 @@ struct TrainingAt
 {
     uint32_t Units = 0;
     uint32_t LevelsBehind = 0;
-    bool Due = false;  // the waiting spells span the bot's training span
+    bool Due = false;  // training presses (UpkeepNeeds::TrainingLevel, NQ.20): a trip of its own
     uint32_t Spell = 0;
 };
 

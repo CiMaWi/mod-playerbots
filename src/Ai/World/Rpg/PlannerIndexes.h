@@ -567,6 +567,17 @@ public:
             ServiceKind::Station, mapId, x, y, z, k, [focus](Service const& s) { return s.focus == focus; }, maxYards);
     }
 
+    // The maps that hold a service of the kind, in map order (NQ7: a class trainer on any map)
+    std::vector<std::uint32_t> MapsWith(ServiceKind kind) const
+    {
+        std::vector<std::uint32_t> maps;
+        for (auto const& [tag, bounds] : _bounds)
+            if ((tag >> 24) == static_cast<std::uint32_t>(kind))
+                maps.push_back(tag & 0xFFFFFFu);
+        std::sort(maps.begin(), maps.end());
+        return maps;
+    }
+
     // Every service of the kind on the map, nearest first; within maxYards when given
     std::vector<Nearby> NearestAll(ServiceKind kind, std::uint32_t mapId, float x, float y, float z,
                                    float maxYards = 0.0f) const

@@ -418,24 +418,25 @@ struct CraftQueue
 };
 
 // NR14 (NR.14): a stop upkeep's need rules make worth a trip of its own once the gold pays it (UpkeepNeedRules.h
-// TrainingErrandDue, RidingErrandDue, PetErrandDue): a pressing need (NQ29). NeedBridge sets due, target and place from
-// the needs list; the walk and its safety come from the map thread's facts. The goal model keeps no threshold of its
-// own
+// TrainingLevel pressing, RidingErrandDue, PetErrandDue): a pressing need (NQ29). NeedBridge sets due, target and place
+// from the needs list; the walk and its safety come from the map thread's facts, a class trainer's minutes from the
+// journey (NQ7). The goal model keeps no threshold of its own
 struct OwnStop
 {
     bool due{false};
     std::uint32_t target{0};   // the need's trainer key, else its mount vendor; the pet's beast entry
     Place place;               // the beast's spawn; unset for a trainer or vendor
-    float walkMinutes{-1.0f};  // < 0: none known
+    float walkMinutes{-1.0f};  // < 0: none known; a class trainer's: the journey's (NQ7)
     bool safe{false};          // NR3, a sick bot's only: the walk stays in the bot's safe area (Vendor::safe)
 };
 
-// A trainer's or mount vendor's spawn within the errand walk that trades with the bot (the map thread's)
+// A trainer's or mount vendor's spawn that trades with the bot (the map thread's)
 struct StopSeen
 {
-    std::uint32_t entry{0};  // the creature entry
-    float walkMinutes{0.0f};
-    bool safe{false};  // NR3, a sick bot's only (Vendor::safe)
+    std::uint32_t entry{0};   // the creature entry
+    float walkMinutes{0.0f};  // straight at the run speed; < 0 on another map
+    bool safe{false};         // NR3, a sick bot's only (Vendor::safe)
+    Place place;              // the spawn: the job prices a class trainer's journey to it (NQ7)
 };
 
 struct BagOffer
@@ -559,10 +560,13 @@ struct Situation
     OwnStop training;  // NR14: the class trainer
     OwnStop riding;    // the riding trainer, or the mount vendor for a known rank
     OwnStop pet;       // a hunter's beast to tame
-    // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the class trainers of the
-    // bot's class and the riding trainers, and the vendors that sell a mount for gold
+    // The stops the own stops' walks come from (NeedBridge::PlaceOwnStops), nearest first: the riding trainers and the
+    // vendors that sell a mount for gold within the errand walk; the class trainers of the bot's class on every map,
+    // map by map (the bot's map, the bind's, the others), each map's nearest first (NQ7: no walk cut, the job prices
+    // the journey)
     std::vector<StopSeen> trainersSeen;
     std::vector<StopSeen> mountVendorsSeen;
+    std::vector<StopSeen> classTrainersSeen;
     // The map thread left the list out: the last plan found none of its stops due (Planner FillOwnStopsSeen)
     bool trainersSkipped{false};
     bool mountVendorsSkipped{false};

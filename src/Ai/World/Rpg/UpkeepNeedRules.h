@@ -52,9 +52,8 @@ constexpr std::uint32_t STOCK_MAX_STACKS = 2;       // a stock is never more tha
 constexpr float STOCK_LOW_SHARE = 0.25f;            // a stock below this share of its target is due
 constexpr float THRIFT_STOCK_SCALE = 0.5f;          // target x (1 + this x thrift): frugal 1.5x, spendthrift 0.5x
 constexpr float THRIFT_RESERVE_SCALE = 0.5f;        // reserve x (1 + this x thrift)
-constexpr float TRAINING_SPAN_LEVELS = 2.0f;        // training gets its own trip this many levels behind ...
-constexpr float TRAINING_SPAN_THOROUGH = 1.0f;      // ... for a thorough bot (thoroughness +1)
-constexpr float TRAINING_SPAN_CARELESS = 4.0f;      // ... for a careless one (-1); linear in between
+constexpr std::uint32_t TRAIN_PRESSING = 4;         // training presses with this many abilities waiting ...
+constexpr std::uint32_t TRAIN_PRESSING_LEVELS = 2;  // ... or with one waiting this many levels (NQ.20)
 constexpr std::uint32_t RIDING_REACH_LEVELS = 2;    // a riding rank joins the reserve this many levels before its level
 
 // A consumable stock's level (food, water, ammunition, reagents; NQ29): wanted below STOCK_LOW_SHARE of its target,
@@ -289,7 +288,6 @@ struct NeedList
     std::uint64_t reserveRiding{0};      // the next rank, when within reach and worth it
     std::uint64_t reserveProfession{0};  // the professions' learns, ranks and tools
     float reserveScale{1.0f};
-    float trainingSpan{TRAINING_SPAN_LEVELS};
     float horizonHours{0.0f};
     std::vector<RankValue> ranks;  // the riding ranks the bot does not know yet
 };
@@ -362,14 +360,6 @@ inline float RidingHorizonHours(std::uint8_t level)
     for (std::uint32_t at = std::max<std::uint32_t>(level, 1); at < LEVEL_CAP; ++at)
         hours += HOURS_PER_LEVEL[WorldTravel::LevelBand(at)];
     return hours;
-}
-
-// Levels behind before training gets its own trip: 2 for a neutral bot, 1 for a thorough one, 4 for a careless one
-inline float TrainingSpan(float thoroughness)
-{
-    if (thoroughness >= 0.0f)
-        return TRAINING_SPAN_LEVELS + (TRAINING_SPAN_THOROUGH - TRAINING_SPAN_LEVELS) * thoroughness;
-    return TRAINING_SPAN_LEVELS + (TRAINING_SPAN_LEVELS - TRAINING_SPAN_CARELESS) * thoroughness;
 }
 
 // The vendor offers a bot may buy for a stock kind: gold only, its level, class, race, skill; no reputation rows;
@@ -1035,7 +1025,14 @@ inline Planner::UpkeepTrainer const* WaitingTeacher(UpkeepIndex const& index, Tr
     return best;
 }
 
-// Training: the spells of this level are a need, due when the oldest waits trainingSpan levels; the reserve holds
+// Training presses (NQ.20): TRAIN_PRESSING abilities wait at the bot's trainer, or one has waited
+// TRAIN_PRESSING_LEVELS levels. AddTraining sets Need::due by it
+constexpr bool TrainingPresses(Need const& need)
+{
+    return need.units >= TRAIN_PRESSING || (need.units && need.levelsBehind >= TRAIN_PRESSING_LEVELS);
+}
+
+// Training: the spells of this level are a need, due when it presses (TrainingPresses); the reserve holds
 // them and the next trainingReserveLevels levels' spells. The need counts the spells its trainer (WaitingTeacher)
 // teaches, one visit's worth: a spell only another trainer teaches (a mage's teleport at the portal trainer) is the
 // next need once these are bought; as the highest waiting spell it sent the whole need to that trainer alone. The
@@ -1081,7 +1078,7 @@ inline void AddTraining(NeedList& list, UpkeepIndex const& index, Snapshot const
         return;
     need.trainer = teacher->key;
     need.levelsBehind = snapshot.level - oldest;
-    need.due = static_cast<float>(need.levelsBehind) >= list.trainingSpan;
+    need.due = TrainingPresses(need);
     list.needs.push_back(need);
 }
 
@@ -1507,23 +1504,17 @@ constexpr NeedLevel RepairLevel(std::uint8_t brokenItems, std::uint8_t lowestDur
 // Mail, auction and bank (NQ29): wanted only; they ride on a stop the bot makes anyway
 constexpr NeedLevel WantedOnlyLevel(bool waits) { return waits ? NeedLevel::Wanted : NeedLevel::None; }
 
-// The training need makes an errand worth a trip of its own: it is due and its funded gold pays the cheapest waiting
-// spell that needs no other waiting one (as RepairLevel; the core's trainer path sells a spell for its whole
-// price, and refuses a rank before its prerequisite, so a cheap rank behind a dearer one does not count). After the
-// visit every spell left that can be bought costs more than the gold left, so the rule does not send the bot again.
-// A reputation discount only makes the spells cheaper, so the test never sends a bot that cannot pay
-constexpr bool TrainingErrandDue(Need const& need)
-{
-    return need.due && need.cheapest > 0 && need.funded >= need.cheapest;
-}
-
-// Training's level (NQ29): wanted with one spell waiting that the funded gold pays; pressing when a trip of its own is
-// due (TrainingErrandDue: the levels-behind span; NQ7 replaces that rule); never blocking
+// Training's level (NQ29, NQ.20): none unless the funded gold pays the cheapest waiting spell that needs no other
+// waiting one (as RepairLevel; the core's trainer path sells a spell for its whole price, and refuses a rank before its
+// prerequisite, so a cheap rank behind a dearer one does not count). After the visit every spell left that can be
+// bought costs more than the gold left, so the rule does not send the bot again. A reputation discount only makes the
+// spells cheaper. Wanted with one ability waiting (it rides on a stop in a town with the trainer); pressing when it
+// presses (TrainingPresses): a trip of its own at the next checkpoint, however far; never blocking
 constexpr NeedLevel TrainingLevel(Need const& need)
 {
-    if (need.kind != UpkeepKind::TrainerSpell || !need.cheapest || need.funded < need.cheapest)
+    if (need.kind != UpkeepKind::TrainerSpell || !need.units || !need.cheapest || need.funded < need.cheapest)
         return NeedLevel::None;
-    return need.due ? NeedLevel::Pressing : NeedLevel::Wanted;
+    return TrainingPresses(need) ? NeedLevel::Pressing : NeedLevel::Wanted;
 }
 
 // The riding need makes an errand worth a trip of its own only when its funded share pays it whole (the rank and its
@@ -1995,7 +1986,6 @@ inline NeedList ComputeNeeds(Snapshot const& snapshot, UpkeepIndex const& index,
 {
     NeedList list;
     list.money = snapshot.money;
-    list.trainingSpan = TrainingSpan(TraitUnit(snapshot, TraitRules::Trait::Orderliness));
     list.horizonHours = rates.ridingHorizonHours > 0.0f ? rates.ridingHorizonHours : RidingHorizonHours(snapshot.level);
     list.reserveScale = std::max(0.0f, 1.0f + THRIFT_RESERVE_SCALE * TraitUnit(snapshot, TraitRules::Trait::Thrift));
 
@@ -2119,15 +2109,15 @@ inline bool StockErrandDue(NeedList const& list)
     return false;
 }
 
-// A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, due training the
-// gold pays (TrainingErrandDue), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
+// A need that starts the errand check's trip planning (§3.3): a due stock the gold pays a lot of, pressing training
+// (TrainingLevel), a riding rank or a weapon skill the funded gold pays (RidingErrandDue,
 // WeaponErrandDue), a pet to tame (PetErrandDue). The repair is the trigger's own test first (RepairLevel reads the
 // cheapest item's price)
 inline bool AnyErrandDue(NeedList const& list)
 {
     for (Need const& need : list.needs)
     {
-        bool const due = need.kind == UpkeepKind::TrainerSpell  ? TrainingErrandDue(need)
+        bool const due = need.kind == UpkeepKind::TrainerSpell  ? TrainingLevel(need) >= NeedLevel::Pressing
                          : need.kind == UpkeepKind::Riding      ? RidingErrandDue(need)
                          : need.kind == UpkeepKind::WeaponSkill ? WeaponErrandDue(need)
                          : need.kind == UpkeepKind::Pet         ? PetErrandDue(need)
@@ -2539,8 +2529,7 @@ inline std::vector<std::string> DescribeAll(NeedList const& list)
                     Money(list.reserveRepair) + ", stock " + Money(list.reserveStock) + ", training " +
                     Money(list.reserveTraining) + ", riding " + Money(list.reserveRiding) + ", profession " +
                     Money(list.reserveProfession) + ", x" + std::to_string(list.reserveScale) + "), shortfall " +
-                    Money(list.shortfall) + ", training span " + std::to_string(list.trainingSpan) +
-                    " levels, riding horizon " + std::to_string(list.horizonHours) + " h");
+                    Money(list.shortfall) + ", riding horizon " + std::to_string(list.horizonHours) + " h");
     return lines;
 }
 
@@ -2555,7 +2544,7 @@ inline std::vector<std::string> TuningLines()
             "% used (orderliness shifts it), pressing when full, never blocking",
         "stock wanted below " + f(STOCK_LOW_SHARE) +
             " of its target, pressing when out, blocking for a hunter out of ammo; training wanted with a spell "
-            "waiting, pressing at its trip span; mail, auction and bank wanted only",
+            "waiting, pressing with enough waiting or waiting long; mail, auction and bank wanted only",
         "stock target " + f(STOCK_TARGET_HOURS) + " h of use, at most " + std::to_string(STOCK_MAX_STACKS) +
             " stacks, due below " + f(STOCK_LOW_SHARE) + " of it; thrift scales targets by 1 + " +
             f(THRIFT_STOCK_SCALE) + " x thrift and the reserve by 1 + " + f(THRIFT_RESERVE_SCALE) + " x thrift",
@@ -2563,8 +2552,8 @@ inline std::vector<std::string> TuningLines()
             f(AMMO_PER_HOUR[0]) + "/" + f(AMMO_PER_HOUR[1]) + "/" + f(AMMO_PER_HOUR[2]) + "/" + f(AMMO_PER_HOUR[3]) +
             "/" + f(AMMO_PER_HOUR[4]) + " (warriors and rogues " + f(NON_HUNTER_AMMO_PER_HOUR) + "), reagents " +
             f(REAGENT_PER_HOUR) + ", poisons " + f(POISON_PER_HOUR) + ", pet food " + f(PET_FOOD_PER_HOUR),
-        "training trip at " + f(TRAINING_SPAN_LEVELS) + " levels behind (thorough " + f(TRAINING_SPAN_THOROUGH) +
-            ", careless " + f(TRAINING_SPAN_CARELESS) + ")",
+        "training pressing with " + std::to_string(TRAIN_PRESSING) + " abilities waiting or one waiting " +
+            std::to_string(TRAIN_PRESSING_LEVELS) + " levels, a trip of its own at the next checkpoint however far",
         "riding: reach " + std::to_string(RIDING_REACH_LEVELS) + " levels, walk share " +
             f(DEFAULT_WALK_MINUTES_PER_HOUR) + " min/h until measured, hours per level by band " +
             f(HOURS_PER_LEVEL[0]) + "/" + f(HOURS_PER_LEVEL[1]) + "/" + f(HOURS_PER_LEVEL[2]) + "/" +

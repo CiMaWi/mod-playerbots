@@ -1672,7 +1672,7 @@ inline void TrainingAtVendor(std::vector<Check>& checks)
     Add(checks, "train: a route vendor 100 yd from the trainer takes no training", refused, Describe(apartPlan));
 }
 
-// Due training (levels behind reach the span) is a trip of its own, to one trainer: the nearer of two
+// Due (pressing) training is a trip of its own, to one trainer: the nearer of two
 inline void TrainingTrip(std::vector<Check>& checks)
 {
     ErrandSnapshot bot = Bot(10, 0);

@@ -3211,7 +3211,8 @@ inline void OwnStops(std::vector<Check>& checks)
         need.vendor = MOUNT_VENDOR;
         return need;
     };
-    auto const training = [](std::uint64_t funded, bool due)
+    // NQ7: pressing with TRAIN_PRESSING abilities waiting, else one waiting (wanted)
+    auto const training = [](std::uint64_t funded, bool pressing)
     {
         Need need;
         need.order = NeedOrder::Training;
@@ -3219,7 +3220,8 @@ inline void OwnStops(std::vector<Check>& checks)
         need.copper = SPELL_PRICE * 3;
         need.cheapest = SPELL_PRICE;
         need.funded = funded;
-        need.due = due;
+        need.units = pressing ? UpkeepNeeds::TRAIN_PRESSING : 1;
+        need.due = pressing;
         need.trainer = CLASS_TRAINER;
         return need;
     };
@@ -3297,8 +3299,8 @@ inline void OwnStops(std::vector<Check>& checks)
     Ranked const trainShort = Rank(bot, unpaid);
     Ranked const notDue = Rank(bot, filled(base, {training(SPELL_PRICE * 3, false)}));
     Add(checks,
-        "own stop: class training due and paid (TrainingErrandDue) is offered the trip to the trainer; short of the "
-        "cheapest spell or not due by upkeep's levels, none",
+        "own stop: class training pressing and paid (TrainingLevel) is offered the trip to the trainer; short of the "
+        "cheapest spell or only wanted (one ability waiting), none",
         TopIs(train, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && Top(train)->level >= NeedLevel::Pressing &&
             !Has(trainShort, GoalKind::Errand) && unpaid.trainingUnpayable && !Has(notDue, GoalKind::Errand),
         Summary(train) + " / " + Summary(trainShort) + " / " + Summary(notDue));
@@ -3419,16 +3421,16 @@ inline void OwnStops(std::vector<Check>& checks)
         needs.needs.back().beastAt = beastAt;
         Situation situation = base;
         NeedBridge::Fill(situation, NeedBridge::InputsOf(needs));
-        situation.trainersSeen = seen;
+        situation.classTrainersSeen = seen;
         NeedBridge::PlaceOwnStops(situation, needs, index, bot.race, bot.cls, bot.position, bot.runSpeed);
         return situation;
     };
-    Situation const plain = placedBy({{OTHER_SPAWN, 1.0f, false}, {OWN_SPAWN, 3.0f, false}}, spawn);
+    Situation const plain = placedBy({{OTHER_SPAWN, 1.0f, false, {}}, {OWN_SPAWN, 3.0f, false, {}}}, spawn);
     Situation const sickPlaced =
-        placedBy({{OTHER_SPAWN, 1.0f, true}, {OWN_SPAWN, 3.0f, false}, {FAR_SPAWN, 5.0f, true}}, spawn);
+        placedBy({{OTHER_SPAWN, 1.0f, true, {}}, {OWN_SPAWN, 3.0f, false, {}}, {FAR_SPAWN, 5.0f, true, {}}}, spawn);
     Place farBeast = spawn;
     farBeast.x += WorldTravel::ERRAND_MAX_WALK_MINUTES * 60.0f * bot.runSpeed + 100.0f;
-    Situation const noneSeen = placedBy({{OTHER_SPAWN, 1.0f, false}}, farBeast);
+    Situation const noneSeen = placedBy({{OTHER_SPAWN, 1.0f, false, {}}}, farBeast);
     float const beastMinutes = WorldTravel::WalkMinutes(
         std::hypot(spawn.x - bot.position.x, spawn.y - bot.position.y, spawn.z - bot.position.z), bot.runSpeed);
     Add(checks,
@@ -3440,6 +3442,75 @@ inline void OwnStops(std::vector<Check>& checks)
         std::to_string(plain.training.walkMinutes) + " " + std::to_string(sickPlaced.training.walkMinutes) + " " +
             std::to_string(plain.pet.walkMinutes) + " " + std::to_string(noneSeen.training.walkMinutes) + " " +
             std::to_string(noneSeen.pet.walkMinutes));
+
+    // NQ7 (NQ.20): a far class trainer by the journey. The job prices each map's first serving trainer (one of
+    // another class near by serves not) by the travel cost, at most TRAINER_SEARCHES of them; no route leaves one out,
+    // and a map past the allowance is not asked even when it would be nearer (mutant: no cap)
+    constexpr std::uint32_t KALIMDOR_MAP = 1;
+    constexpr std::uint32_t OUTLAND_MAP = 530;
+    constexpr std::uint32_t QUICK_MAP = 4;
+    constexpr float FAR_JOURNEY_SECONDS = FAR_WALK * 60.0f;
+    std::uint32_t journeys = 0;
+    TravelCost const journey = [&journeys](Place const&, Place const& to)
+    {
+        ++journeys;
+        return to.map == KALIMDOR_MAP  ? FAR_JOURNEY_SECONDS
+               : to.map == OUTLAND_MAP ? TRAVEL_NO_ROUTE
+               : to.map == QUICK_MAP   ? 60.0f
+                                       : 3600.0f;
+    };
+    std::vector<StopSeen> const farSeen = {
+        {OTHER_SPAWN, 1.0f, false, {EASTERN, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {KALIMDOR_MAP, 0.0f, 0.0f, 0.0f}},
+        {FAR_SPAWN, -1.0f, false, {KALIMDOR_MAP, 9.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {OUTLAND_MAP, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {2, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {3, 0.0f, 0.0f, 0.0f}},
+        {OWN_SPAWN, -1.0f, false, {QUICK_MAP, 0.0f, 0.0f, 0.0f}},
+    };
+    Situation farPlaced = base;
+    {
+        UpkeepNeeds::NeedList needs;
+        needs.needs = {training(SPELL_PRICE, true)};
+        NeedBridge::Fill(farPlaced, NeedBridge::InputsOf(needs));
+        farPlaced.classTrainersSeen = farSeen;
+        NeedBridge::PlaceOwnStops(farPlaced, needs, index, bot.race, bot.cls, bot.position, bot.runSpeed, journey);
+    }
+    Add(checks,
+        "far trainer (NQ7): each map's first serving trainer priced by the journey, at most 4 asked; another class's "
+        "near trainer and a map without a route are left out, a nearer map past the allowance is not asked",
+        farPlaced.training.walkMinutes == FAR_WALK && journeys == NeedBridge::TRAINER_SEARCHES,
+        std::to_string(farPlaced.training.walkMinutes) + " min, " + std::to_string(journeys) + " journeys");
+
+    // The trip of its own: pressing training is offered the trainer 45 minutes and a continent away (no price in
+    // experience); a running order with little of its quest left keeps it waiting, the checkpoint takes it; one
+    // ability waiting (wanted) makes no option however the trainer lies
+    Situation pressingFar = filled(base, {training(SPELL_PRICE, true)});
+    pressingFar.training.walkMinutes = farPlaced.training.walkMinutes;
+    Situation wantedFar = filled(base, {training(SPELL_PRICE, false)});
+    wantedFar.training.walkMinutes = farPlaced.training.walkMinutes;
+    Ranked const farTrain = Rank(bot, pressingFar);
+    Ranked const farWanted = Rank(bot, wantedFar);
+    ReplanInput order;
+    order.current = {GoalKind::Quest, 0, 0.0f, false, false, TargetType::Route};
+    order.fresh = &farTrain;
+    order.orderRuns = true;
+    order.finishFirst = true;
+    order.delta.situation = true;
+    Replan const during = ReplanDecision(order);
+    order.delta = Delta{};
+    order.delta.checkpoint = true;
+    Replan const atCheckpoint = ReplanDecision(order);
+    Option const* const farTop = Top(farTrain);
+    Add(checks,
+        "far trainer (NQ7): pressing training 45 minutes away is the trip of its own (journey plus visit), kept "
+        "waiting during an order with little left and taken at the checkpoint; wanted training makes no option",
+        TopIs(farTrain, GoalKind::Errand, CLASS_TRAINER, TRAINING_REASON) && farTop->level == NeedLevel::Pressing &&
+            std::abs(farTop->minutes - (FAR_WALK + VISIT_MINUTES)) < 0.01f && during.verdict == ReplanVerdict::Stay &&
+            during.deferred && atCheckpoint.verdict == ReplanVerdict::Switch &&
+            atCheckpoint.reason == TRAINING_REASON && !Has(farWanted, GoalKind::Errand),
+        Summary(farTrain) + " / " + ReplanWord(during.verdict) + " " + during.reason + " / " +
+            ReplanWord(atCheckpoint.verdict) + " " + atCheckpoint.reason + " / " + Summary(farWanted));
 
     // NR14c: the plan names the lists the next snapshot seeks (the map thread's FillOwnStopsSeen does no search for a
     // bot with none of the three due): due riding wants the trainers and the mount vendors, due training the

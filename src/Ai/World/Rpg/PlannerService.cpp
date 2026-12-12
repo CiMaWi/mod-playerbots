@@ -1560,13 +1560,16 @@ void FillErrandSeen(PlayerbotAI* botAI, Player* bot, PlannerIndexes const& index
 }
 
 // NR14: the stops of the planner's errands of their own within the errand walk that trade with the bot, nearest
-// first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the class trainers of the bot's
-// class and the riding trainers, the vendors that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its
-// walk stays in its safe area. Only the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both
-// before a bot's first plan): the job finds the due needs, so a plan that finds a stop due whose list was skipped asks
-// for the next plan at once (GoalPlan::ownStopsSkipped), whose snapshot seeks it.
-// A pass over the trainers or the mount offers and a ring search that stops at STOPS_SEEN kept spawns per list; the
-// job's NeedBridge::PlaceOwnStops picks the due stop's walk from them
+// first, as the errand start finds them (TrainerSpawns, its mount vendors in reach): the riding trainers, the vendors
+// that sell a mount for gold; a sick bot's (`sick`, NR3) safe when its walk stays in its safe area. NQ7 (NQ.20): the
+// class trainers of the bot's class with no walk cut, on every map with a trainer: the bot's map first (from where it
+// stands), the bind's next (from the bind), then the others; each map's STOPS_SEEN nearest the bot may use, the job
+// prices the journey (NeedBridge::PlaceOwnStops). A sick bot's only on its own map, in reach and safe as before. Only
+// the lists the last plan wants (GoalPlan::trainersWanted, mountVendorsWanted; both before a bot's first plan): the job
+// finds the due needs, so a plan that finds a stop due whose list was skipped asks for the next plan at once
+// (GoalPlan::ownStopsSkipped), whose snapshot seeks it. A pass over the trainers or the mount offers and a ring search
+// that stops at STOPS_SEEN kept spawns per list; the job's NeedBridge::PlaceOwnStops picks the due stop's walk from
+// them
 void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPlan const* lastPlan,
                       Goals::Situation& situation, Upkeep::SafeAreas const* sick)
 {
@@ -1596,20 +1599,51 @@ void FillOwnStopsSeen(Player* bot, PlannerIndexes const& indexes, Goals::GoalPla
     };
     if (trainersWanted)
     {
-        std::vector<UpkeepTrainer const*> trainers;
+        std::vector<UpkeepTrainer const*> riding;
+        std::vector<UpkeepTrainer const*> classTrainers;
         for (UpkeepTrainer const& trainer : index->trainers)
-            if (trainer.kind == TrainerKind::Mount ||
-                (trainer.kind == TrainerKind::Class && trainer.requirement == bot->getClass()))
-                trainers.push_back(&trainer);
-        seen(
-            ServiceKind::Trainer,
-            [&trainers](uint32 entry)
+            if (trainer.kind == TrainerKind::Mount)
+                riding.push_back(&trainer);
+            else if (trainer.kind == TrainerKind::Class && trainer.requirement == bot->getClass())
+                classTrainers.push_back(&trainer);
+        auto const taughtBy = [](std::vector<UpkeepTrainer const*> const& trainers)
+        {
+            return [&trainers](uint32 entry)
             {
                 return std::any_of(
                     trainers.begin(), trainers.end(), [entry](UpkeepTrainer const* trainer)
                     { return std::binary_search(trainer->entries.begin(), trainer->entries.end(), entry); });
-            },
-            situation.trainersSeen);
+            };
+        };
+        seen(ServiceKind::Trainer, taughtBy(riding), situation.trainersSeen);
+        auto const classTrainer = taughtBy(classTrainers);
+        auto const keep = [&](Service const& spawn)
+        { return classTrainer(spawn.entry) && Usable(bot, spawn.factionTemplate, spawn.zoneId); };
+        uint32 const here = bot->GetMapId();
+        std::vector<uint32> maps{here};
+        if (!sick)
+        {
+            if (bot->m_homebindMapId != here)
+                maps.push_back(bot->m_homebindMapId);
+            for (uint32 const map : indexes.MapsWith(ServiceKind::Trainer))
+                if (map != here && map != bot->m_homebindMapId)
+                    maps.push_back(map);
+        }
+        for (uint32 const map : maps)
+        {
+            bool const atBind = map != here;
+            float const x = atBind ? bot->m_homebindX : bot->GetPositionX();
+            float const y = atBind ? bot->m_homebindY : bot->GetPositionY();
+            float const z = atBind ? bot->m_homebindZ : bot->GetPositionZ();
+            for (Nearby const& found :
+                 indexes.NearestWhere(ServiceKind::Trainer, map, x, y, z, STOPS_SEEN, keep, sick ? reach : 0.0f))
+            {
+                Service const& spawn = indexes.services[found.index];
+                situation.classTrainersSeen.push_back(
+                    {spawn.entry, map == here ? WorldTravel::WalkMinutes(found.distance, runSpeed) : -1.0f,
+                     sick && SafeWalk(bot, indexes, *sick, spawn), Place{spawn.mapId, spawn.x, spawn.y, spawn.z}});
+            }
+        }
     }
     if (!vendorsWanted)
         return;
@@ -2351,7 +2385,7 @@ RouteCostInputs RouteCostInputsNow()
     return inputs;
 }
 
-TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot)
+TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const& bot, uint32 cap)
 {
     if (!TravelGraph::Instance().IsReady())
         return {};
@@ -2362,8 +2396,7 @@ TravelCost JobTravel(RouteCostInputs const& inputs, TravelRoute::Snapshot const&
             if (PerformanceData* row = sPerfMonitor.acquire(PERF_MON_TOTAL, "planner route cost"))
                 row->Record(counts.micros);
     };
-    return RouteCost::Hook(
-        std::make_shared<RouteCost>(TravelGraph::Instance(), bot, inputs, ROUTE_SEARCHES_PER_JOB, record));
+    return RouteCost::Hook(std::make_shared<RouteCost>(TravelGraph::Instance(), bot, inputs, cap, record));
 }
 
 void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, char const* note)

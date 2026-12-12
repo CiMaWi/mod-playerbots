@@ -167,19 +167,36 @@ void NeedLevelsTable()
         Check(level == c.level, c.what);
     }
 
-    Need training;
-    training.kind = UpkeepKind::TrainerSpell;
-    training.cheapest = 100;
-    training.funded = 100;
-    NeedLevel const waiting = TrainingLevel(training);
-    training.due = true;
-    NeedLevel const behind = TrainingLevel(training);
-    training.funded = 99;
-    NeedLevel const unpaid = TrainingLevel(training);
-    std::cout << "    training: one spell waiting " << NeedLevelWord(waiting) << ", its trip span reached "
-              << NeedLevelWord(behind) << ", unpaid " << NeedLevelWord(unpaid) << "\n";
-    Check(waiting == NeedLevel::Wanted && behind == NeedLevel::Pressing && unpaid == NeedLevel::None,
-          "training: wanted with one spell waiting, pressing at its trip span, never blocking, none unpaid");
+    // NQ7 (NQ.20): training by the abilities waiting (Need::units) and the levels the oldest waited
+    struct TrainingCase
+    {
+        std::uint32_t units;
+        std::uint32_t levelsBehind;
+        std::uint64_t funded;
+        NeedLevel level;
+        char const* what;
+    };
+    TrainingCase const trainings[] = {
+        {1, 0, 100, NeedLevel::Wanted, "training: one ability waiting is wanted"},
+        {3, 1, 100, NeedLevel::Wanted, "training: three waiting one level are wanted"},
+        {TRAIN_PRESSING, 0, 100, NeedLevel::Pressing, "training: four abilities waiting press"},
+        {1, TRAIN_PRESSING_LEVELS, 100, NeedLevel::Pressing, "training: one waiting two levels presses"},
+        {TRAIN_PRESSING, TRAIN_PRESSING_LEVELS, 99, NeedLevel::None, "training: unpaid is none, never blocking"},
+        {0, 0, 100, NeedLevel::None, "training: nothing waiting is none"},
+    };
+    for (TrainingCase const& c : trainings)
+    {
+        Need training;
+        training.kind = UpkeepKind::TrainerSpell;
+        training.cheapest = 100;
+        training.units = c.units;
+        training.levelsBehind = c.levelsBehind;
+        training.funded = c.funded;
+        NeedLevel const level = TrainingLevel(training);
+        std::cout << "    training: " << c.units << " waiting, " << c.levelsBehind << " levels, funded " << c.funded
+                  << ": " << NeedLevelWord(level) << "\n";
+        Check(level == c.level, c.what);
+    }
     Check(WantedOnlyLevel(true) == NeedLevel::Wanted && WantedOnlyLevel(false) == NeedLevel::None,
           "mail, auction and bank: wanted only");
 }
@@ -258,17 +275,14 @@ void Training(UpkeepIndex const& index)
     Check(need && need->units == 3,
           "the level-10 and level-12 spells and the second rank of the first count; the talent rank does not");
     Snapshot one = Bot(index, CLASS_MAGE, 11, 100 * GOLD, 9);
-    NeedList const neutral = Show("mage one level behind, neutral", one, index, Rates(11));
-    Check(Find(neutral, NeedOrder::Training) && !Find(neutral, NeedOrder::Training)->due,
-          "one level behind: a need that joins a passing trip, not due");
+    NeedList const neutral = Show("mage one level behind", one, index, Rates(11));
+    Check(Find(neutral, NeedOrder::Training) && !Find(neutral, NeedOrder::Training)->due &&
+              TrainingLevel(*Find(neutral, NeedOrder::Training)) == NeedLevel::Wanted,
+          "one level behind with fewer than four waiting: wanted, it joins a passing trip");
     one.traits = Traits(0, TraitRules::MAX_VALUE, false);
     NeedList const thorough = Show("the same mage, thorough", one, index, Rates(11));
-    Check(Find(thorough, NeedOrder::Training) && Find(thorough, NeedOrder::Training)->due,
-          "a thorough bot's training is due earlier");
-    one.traits = Traits(0, TraitRules::MIN_VALUE, false);
-    Check(TrainingSpan(-1.0f) == TRAINING_SPAN_CARELESS && TrainingSpan(1.0f) == TRAINING_SPAN_THOROUGH &&
-              TrainingSpan(0.0f) == TRAINING_SPAN_LEVELS,
-          "the span runs 4 (careless), 2 (neutral), 1 (thorough)");
+    Check(Find(thorough, NeedOrder::Training) && !Find(thorough, NeedOrder::Training)->due,
+          "NQ.20: no trait moves the training rule (the old span by thoroughness is gone)");
 }
 
 void GroundRiding(UpkeepIndex const& index)
@@ -356,7 +370,8 @@ void TrainingPlaces(UpkeepIndex const& index)
     NeedList const untrained = ComputeNeeds(Bot(portals, CLASS_MAGE, 30, 50 * GOLD, 22), portals, Rates(30));
     Need const* mage = Find(untrained, NeedOrder::Training);
     Check(mage && mage->trainer == TRAINER_MAGE && mage->lastSpell == 6127 && mage->units == 3 &&
-              mage->copper == 17000 && mage->levelsBehind == 6 && mage->due && TrainingErrandDue(*mage),
+              mage->copper == 17000 && mage->levelsBehind == 6 && mage->due &&
+              TrainingLevel(*mage) == NeedLevel::Pressing,
           "a mage's need goes to the class trainer and counts its spells, not the portal trainer's teleport");
     Snapshot trained = Bot(portals, CLASS_MAGE, 30, 50 * GOLD, 22);
     for (std::uint32_t const spell : {2121u, 120u, 6127u})
@@ -1094,31 +1109,33 @@ void TrainingGold(UpkeepIndex const& index)
     Need const* need = Find(list, NeedOrder::Training);
     Check(need && need->due && need->cheapest == 2000 && need->funded == 800,
           "the need is due, its cheapest buyable spell costs 2000 (rank 2 at 900 needs 2010) and the gold pays 800");
-    Check(need && !TrainingErrandDue(*need) && !AnyErrandDue(list), "gold below the cheapest spell: no errand");
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(list),
+          "gold below the cheapest spell: no errand");
     Snapshot rankOnly = Bot(index, CLASS_MAGE, 12, 900, 9);
     NeedList const behind = ComputeNeeds(rankOnly, index, Rates(12));
     need = Find(behind, NeedOrder::Training);
-    Check(need && !TrainingErrandDue(*need) && !AnyErrandDue(behind),
+    Check(need && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(behind),
           "gold for rank 2 only: no errand (the visit would buy nothing, so the trip would repeat)");
     Snapshot paying = Bot(index, CLASS_MAGE, 12, 2000, 9);
     NeedList const payable = ComputeNeeds(paying, index, Rates(12));
     need = Find(payable, NeedOrder::Training);
-    Check(need && need->cheapest == 2000 && TrainingErrandDue(*need) && AnyErrandDue(payable),
+    Check(need && need->cheapest == 2000 && TrainingLevel(*need) == NeedLevel::Pressing && AnyErrandDue(payable),
           "gold for the first rank: the errand is due");
     Snapshot priest = Bot(index, CLASS_PRIEST, 58, 6500, 51);
     NeedList const priestPoor = ComputeNeeds(priest, index, Rates(58));
     need = Find(priestPoor, NeedOrder::Training);
-    Check(need && need->due && need->cheapest == 42000 && !TrainingErrandDue(*need),
+    Check(need && need->due && need->cheapest == 42000 && TrainingLevel(*need) < NeedLevel::Pressing,
           "priest 25315 (6500) needs 10929 (42000): 6500 gold buys no trip");
     priest.money = 42000;
     NeedList const priestRich = ComputeNeeds(priest, index, Rates(58));
     need = Find(priestRich, NeedOrder::Training);
-    Check(need && TrainingErrandDue(*need), "42000 pays the prerequisite: the trip is due");
+    Check(need && TrainingLevel(*need) == NeedLevel::Pressing, "42000 pays the prerequisite: the trip is due");
     Snapshot close = Bot(index, CLASS_MAGE, 11, 100 * GOLD, 9);
     NeedList const notDue = ComputeNeeds(close, index, Rates(11));
     need = Find(notDue, NeedOrder::Training);
-    Check(need && !need->due && need->cheapest > 0 && !TrainingErrandDue(*need) && !AnyErrandDue(notDue),
-          "rich but not due: no errand of its own");
+    Check(
+        need && !need->due && need->cheapest > 0 && TrainingLevel(*need) < NeedLevel::Pressing && !AnyErrandDue(notDue),
+        "rich but not due: no errand of its own");
 }
 
 // What a visit buys: level order within the gold, at the game's price, a skipped spell stays a need

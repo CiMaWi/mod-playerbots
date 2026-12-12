@@ -492,8 +492,9 @@ bool NewRpgInternal::StartErrand(PlayerbotAI* botAI, ErrandOrder const& order)
                             {"funded", static_cast<float>(need.funded)}},
                            need.item);
     }
-    // Due training makes a trip only when the gold pays a spell (UpkeepNeeds::TrainingErrandDue, as AnyErrandDue)
-    bool const trainingDue = training && UpkeepNeeds::TrainingErrandDue(*training);
+    // Pressing training makes a trip of its own (UpkeepNeeds::TrainingLevel, as AnyErrandDue); wanted training joins a
+    // stop near its trainer (ProvideTraining's join worth)
+    bool const trainingDue = training && UpkeepNeeds::TrainingLevel(*training) >= WorldTravel::NeedLevel::Pressing;
 
     // A map without a vendor that trades with the bot still has its trainers (WU12 NOTE 4): a due class training, a
     // riding rank or a weapon skill to learn plans its trainer trip
