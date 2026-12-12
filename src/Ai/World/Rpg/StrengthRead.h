@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "StrengthRules.h"
 #include "UpkeepNeedRules.h"
@@ -54,6 +55,35 @@ inline void CompleteParts(Parts& parts, UpkeepNeeds::NeedList const& list)
     for (UpkeepNeeds::RankValue const& rank : list.ranks)
         if (rank.eligible && rank.reqLevel && (!parts.rideRankLevel || rank.reqLevel < parts.rideRankLevel))
             parts.rideRankLevel = rank.reqLevel;
+}
+
+// Any thread: the prices Choose needs, from the same needs list (strength SG6): the waiting spells' sum of the training
+// need, the rank CompleteParts reads with its mount, the purse held and what the needs' reserve leaves of it. A typical
+// upgrade's price is the buy trip's (SG7): 0 until then, none known
+inline Money MoneyOf(UpkeepNeeds::NeedList const& list, std::uint64_t held, std::uint64_t reserve, float earnRate)
+{
+    auto const copper = [](std::uint64_t value)
+    { return static_cast<std::uint32_t>(std::min<std::uint64_t>(value, std::numeric_limits<std::uint32_t>::max())); };
+    Money money;
+    money.held = copper(held);
+    money.spendable = copper(held > reserve ? held - reserve : 0);
+    money.earnRate = earnRate;
+    for (UpkeepNeeds::Need const& need : list.needs)
+        if (need.order == UpkeepNeeds::NeedOrder::Training)
+        {
+            money.trainCost = copper(need.copper);
+            break;
+        }
+
+    std::uint8_t lowest = 0;
+    for (UpkeepNeeds::RankValue const& rank : list.ranks)
+        if (rank.eligible && rank.reqLevel && (!lowest || rank.reqLevel < lowest))
+        {
+            lowest = rank.reqLevel;
+            money.rideCost = copper(rank.Price());
+        }
+
+    return money;
 }
 
 struct Reading

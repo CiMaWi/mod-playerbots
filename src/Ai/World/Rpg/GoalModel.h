@@ -28,6 +28,7 @@
 #include "ItemWorthRules.h"
 #include "QuestOrderTypes.h"
 #include "QuestPlanTypes.h"
+#include "StrengthRules.h"
 #include "TraitRules.h"
 #include "UpkeepNeedRules.h"
 #include "WorldTravelRules.h"
@@ -528,6 +529,19 @@ inline std::array<OfferWorth, OFFER_KINDS>& OfferWorths()
     return providers;
 }
 
+// Strength (SG6, PLAN 3.3): what Strength::Choose reads. The job fills the parts and the prices from its needs list
+// (StrengthRead.h CompleteParts, MoneyOf; read unset while it has none: training and riding would read fine), the map
+// thread copies the bot's memory in (GoalApply::BotGoals::strength). No way to the auction house is known before the
+// buy trip (SG7): gear then earns instead of buying
+struct StrengthInputs
+{
+    bool read{false};
+    Strength::Parts parts;
+    Strength::Money money;
+    float gearWayMinutes{std::numeric_limits<float>::infinity()};
+    Strength::Memory memory{};
+};
+
 // The inputs the Snapshot lacks; the harness fills them, WT16 fills them live
 struct Situation
 {
@@ -603,6 +617,10 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    // Questing-4 QU35: a route order ended done since the last plan that decided (GoalApply::BotGoals::checkpoint);
+    // strength is chosen only then (SG.5)
+    bool checkpoint{false};
+    StrengthInputs strength;
 };
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
@@ -675,6 +693,9 @@ struct Option : Goal
     // Questing-4 QU37c: a gather of the bot's gathering profession or a fishing trip of its fishing skill, which a
     // checkpoint may take as variation (Ranked::variation)
     bool profession{false};
+    // Strength (SG6): the option is the remedy Strength::Choose named at this checkpoint (Ranked::strength). The needs'
+    // own trainer or riding trip keeps its due place; a buy trip (SG7) or an earning (SG8) ranks as Tier::Strength
+    bool strength{false};
     std::vector<std::string> traitNotes;
 };
 
@@ -716,6 +737,14 @@ struct OfferAnswer
     std::string reason;
 };
 
+// Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the
+// bot's own memory too (GoalApply::TakePlan), the strength goal's end remembers the choice with these parts
+struct StrengthPlan
+{
+    Strength::Choice choice;
+    Strength::Parts parts;
+};
+
 struct Ranked
 {
     bool ok{false};
@@ -738,6 +767,7 @@ struct Ranked
     // and the bot's chance to take it as variation at a checkpoint (VariationChance); none: no draw
     std::optional<Option> variation;
     float variationChance{0.0f};
+    std::optional<StrengthPlan> strength;  // asked at a checkpoint with the parts read (GoalBuilder::ChooseStrength)
 };
 
 struct RiskInput
@@ -837,8 +867,7 @@ inline float RawRisk(RiskInput const& in, std::uint8_t groupSize)
 
 // Questing-4 QU37 (QU.21, 3.6 rule 4, QU.29): the order of kinds, which alone decides between options of different
 // places in it: no kind is compared with another in experience per minute. A lower tier only when no higher one has an
-// option; the options of one place keep their own figure among themselves. Not stored: QU.25's strength tier goes
-// between ClassQuest and Quest
+// option; the options of one place keep their own figure among themselves. Not stored
 enum class Tier : std::uint8_t
 {
     Forced,      // a sick bot's rest, a test's joins, the way to its own purpose's meeting place
@@ -846,13 +875,14 @@ enum class Tier : std::uint8_t
     Offer,       // an assembly offer taken (Join)
     Need,        // a need its own rule offers, in a fixed order: rest, errand, bag, hearth
     ClassQuest,  // the near route that takes a class quest, a lone trip to a class quest's giver (QT.36)
+    Strength,    // the remedy Strength::Choose names at a checkpoint (strength SG.5, QU.25): Option::strength
     Quest,       // the quest goal: the near and the far route, a move to another zone, travel elsewhere
     Interest,    // no quest work: the kind the bot's own interest names first, then gather, fish, money, grind
     Fallback,    // the sickness rest while another option passed the sick gate (NR.4)
     Count
 };
 constexpr std::array<char const*, static_cast<std::size_t>(Tier::Count)> TIER_WORDS = {
-    "forced", "due", "offer", "need", "class_quest", "quest", "interest", "fallback"};
+    "forced", "due", "offer", "need", "class_quest", "strength", "quest", "interest", "fallback"};
 
 inline char const* TierWord(Tier tier)
 {
@@ -905,6 +935,8 @@ inline KindPlace KindPlaceOf(Option const& option)
         return {Tier::Fallback, 0};
     if (option.kind == GoalKind::Quest && (option.targetType == TargetType::Camp || option.bonus > 0.0f))
         return {Tier::ClassQuest, 0};
+    if (option.strength)
+        return {Tier::Strength, 0};
     KindPlace place = option.kind < GoalKind::Count ? KIND_PLACES[static_cast<std::size_t>(option.kind)] : KindPlace{};
     if (place.tier == Tier::Interest && !option.ownInterest)
         place.inner += INTEREST_KINDS;
@@ -1024,6 +1056,7 @@ public:
         AddNodes();
         AddWaters();
         _ranked.referenceRate = ReferenceRate();
+        ChooseStrength();
         AddErrand();
         AddBagOffers();
         if (!Sick())
@@ -1042,6 +1075,29 @@ private:
 
     // Resurrection sickness: no goal that fights or walks off is taken until it ends, the status update would end it
     bool Sick() const { return _bot.sickMs > 0; }
+
+    // Strength (SG6, PLAN 3.3): at a checkpoint, with the parts read, a part that reads fine loses its memory and
+    // Choose names the remedy. Its options: the needs' trainer or riding trip (AddErrand marks it, StrengthStop); a buy
+    // trip (SG7) and an earning (SG8) build none yet, the decision row still names them
+    void ChooseStrength()
+    {
+        StrengthInputs const& in = _situation.strength;
+        if (!_situation.checkpoint || !in.read)
+            return;
+        StrengthPlan plan;
+        plan.parts = in.parts;
+        plan.choice = Strength::Choose(in.parts, in.money, in.gearWayMinutes, Strength::Forget(in.memory, in.parts));
+        _ranked.strength = plan;
+    }
+
+    // Whether the own stop at this index of AddErrand's (training, riding, the pet) is the visit Choose named
+    bool StrengthStop(std::size_t own) const
+    {
+        if (!_ranked.strength)
+            return false;
+        Strength::Remedy const remedy = _ranked.strength->choice.remedy;
+        return (own == 0 && remedy == Strength::Remedy::Train) || (own == 1 && remedy == Strength::Remedy::Ride);
+    }
 
     void Apply(Option& option, float factor, float unit, char const* high, char const* low) const
     {
@@ -1513,6 +1569,7 @@ private:
         char const* const ownReasons[] = {TRAINING_REASON, RIDING_REASON, PET_REASON};
         std::size_t first = std::size(owns);
         std::uint32_t ownDue = 0;
+        bool strengthStop = false;  // the trip takes the visit Choose named (SG6): it is the strength option
         for (std::size_t i = 0; i < std::size(owns); ++i)
         {
             OwnStop const& stop = *owns[i];
@@ -1528,11 +1585,13 @@ private:
                 continue;
             ++ownDue;
             first = std::min(first, i);
+            strengthStop = strengthStop || StrengthStop(i);
         }
         if (!known(bags.vendor) && !repair && !craft && !ownDue)
             return;
 
         Option option;
+        option.strength = strengthStop;
         option.kind = GoalKind::Errand;
         option.target = bags.vendor.id;
         option.minutes = bags.vendor.walkMinutes + VISIT_MINUTES;

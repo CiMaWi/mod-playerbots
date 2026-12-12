@@ -733,6 +733,15 @@ struct Missed
     std::uint32_t repeats{0};
 };
 
+// Strength (SG6): the strength goal that holds the slot: the choice the plan made it for, the parts that choice read,
+// and its start (Active::startedMs)
+struct StrengthRun
+{
+    Strength::Choice choice;
+    Strength::Parts parts;
+    std::uint32_t startedMs{0};
+};
+
 // A bot's planner side on its map thread (Planner::BotState::goals). A reset of the AI starts it anew
 struct BotGoals
 {
@@ -764,6 +773,11 @@ struct BotGoals
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
     bool variationTaken{false};
+    // Strength (SG6, PLAN 3.3 rule 5): per part, what its last strength activity ended with, until the part reads fine
+    // (TakePlan) or Choose finds its lag or the purse changed; memory only, a logout costs one extra try. The strength
+    // goal under way, until its end remembers it (EndStrength)
+    Strength::Memory strength{};
+    std::optional<StrengthRun> strengthRun;
     QuestLog::Round pickups;  // a bot on an order: the accepts since its last plan (NotePickup)
     bool paused{false};       // the bridge paused the bot's plan (BridgePause)
     std::uint32_t pausedMs{0};
@@ -911,6 +925,39 @@ inline void TakePlan(BotGoals& goals, std::shared_ptr<Goals::GoalPlan const> pla
     RefreshRoute(goals.route, goals.plan ? &goals.plan->route : nullptr, at);
     goals.planMs = planMs;
     goals.planUsed = false;
+    // Strength (SG6): a checkpoint's plan read the parts; one that reads fine loses its memory here too, as Forget did
+    // in the job before Choose (only the parts read fine: a strength goal that ended since keeps what it remembered)
+    if (goals.plan && goals.plan->ranked.strength)
+        goals.strength = Strength::Forget(goals.strength, goals.plan->ranked.strength->parts);
+}
+
+// Strength (SG6, PLAN 3.3 rule 5): the strength goal's end, however it ends, remembers its part with the lag it was
+// chosen at and the sum an earning was for (Strength::Remember). The lag at the choice stands for the lag at the end:
+// training and riding read complete only in the planner's job (from its needs list), and a visit that closed the lag
+// reads fine at the next checkpoint, which forgets it
+inline void EndStrength(BotGoals& goals)
+{
+    if (!goals.strengthRun)
+        return;
+    goals.strength = Strength::Remember(goals.strength, goals.strengthRun->choice, goals.strengthRun->parts);
+    goals.strengthRun.reset();
+}
+
+// A status ended (Planner::OnStatusEnd): the strength goal's end when it holds the slot
+inline void NoteStrengthEnd(BotGoals& goals)
+{
+    if (goals.strengthRun && goals.slot.Query().startedMs == goals.strengthRun->startedMs)
+        EndStrength(goals);
+}
+
+// A plan's option started as the goal at startedMs: a strength goal still under way ends now (it was replaced), and
+// the option the plan's strength choice marked begins one
+inline void StartStrength(BotGoals& goals, Goals::Option const& option, std::uint32_t startedMs)
+{
+    EndStrength(goals);
+    if (option.strength && goals.plan && goals.plan->ranked.strength)
+        goals.strengthRun =
+            StrengthRun{goals.plan->ranked.strength->choice, goals.plan->ranked.strength->parts, startedMs};
 }
 
 // Questing-4 QU34 (P2): an order that begins while a plan is asked and not yet taken belongs to that plan, which keeps

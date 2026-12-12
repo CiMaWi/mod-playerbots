@@ -61,6 +61,7 @@
 #include "SmartScriptMgr.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StrengthRead.h"
 #include "StringFormat.h"
 #include "ThreadCheck.h"
 #include "World.h"
@@ -1171,6 +1172,15 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                 NeedBridge::Fill(filled, NeedBridge::InputsOf(needs));
                 NeedBridge::PlaceOwnStops(filled, needs, *upkeep, snapshot.race, snapshot.cls, snapshot.position,
                                           snapshot.runSpeed);
+                // Strength (SG6): at a checkpoint the parts and prices Choose reads, from this needs list
+                if (filled.checkpoint)
+                {
+                    filled.strength.parts = snapshot.strength;
+                    Strength::CompleteParts(filled.strength.parts, needs);
+                    filled.strength.money =
+                        Strength::MoneyOf(needs, snapshot.money, filled.reserveCopper, rates.earnCopperPerMinute);
+                    filled.strength.read = true;
+                }
                 // The gather circuit at the path's prices (professions WR13b), against the zone's other gatherers
                 uint32 competing = 0;
                 if (context.crowding)

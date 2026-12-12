@@ -546,12 +546,42 @@ inline std::string_view RemedyWord(Remedy remedy)
     return "none";
 }
 
+inline std::string_view PartWord(Part part)
+{
+    switch (part)
+    {
+        case Part::Gear:
+            return "gear";
+        case Part::Training:
+            return "training";
+        case Part::Riding:
+            return "riding";
+    }
+
+    return "gear";
+}
+
+inline std::string_view LevelWord(PartLevel level)
+{
+    switch (level)
+    {
+        case PartLevel::Fine:
+            return "fine";
+        case PartLevel::Behind:
+            return "behind";
+        case PartLevel::FarBehind:
+            return "far";
+    }
+
+    return "fine";
+}
+
 inline std::string_view ReasonWord(Reason reason)
 {
     switch (reason)
     {
         case Reason::Holds:
-            return "";
+            return "holds";
         case Reason::Fine:
             return "fine";
         case Reason::NoRemedy:

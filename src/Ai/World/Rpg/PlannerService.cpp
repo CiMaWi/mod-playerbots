@@ -948,6 +948,28 @@ void LogGoal(Player* bot, Goals::Ranked const& ranked, Goals::RoutePlan const& r
     }
 }
 
+// Strength (SG6, PLAN 3.3): the checkpoint's choice, one row by the plan that decides at the checkpoint (a Keep leaves
+// the moment and the row to the next plan; a plan asked before the checkpoint made no choice and writes none). Choice
+// the remedy or none, reason holds or why none (fine, no_remedy, bound, not_again), value the sum; the part with its
+// lag, its level word with its price, the minutes the earning or the way takes
+void LogStrength(Player* bot, GoalApply::BotGoals const& goals)
+{
+    if (!goals.checkpoint || !goals.plan || !goals.plan->ranked.strength || !WorldLog::Active())
+        return;
+    Goals::StrengthPlan const& plan = *goals.plan->ranked.strength;
+    Strength::Choice const& choice = plan.choice;
+    WorldLogFormat::Alternatives alternatives;
+    if (choice.part)
+    {
+        alternatives.Add({Strength::PartWord(*choice.part), choice.lag});
+        alternatives.Add(
+            {Strength::LevelWord(Strength::LevelOf(*choice.part, plan.parts)), static_cast<float>(choice.cost)});
+        alternatives.Add({"minutes", choice.minutes});
+    }
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Strength, Strength::RemedyWord(choice.remedy),
+                       Strength::ReasonWord(choice.reason), static_cast<float>(choice.sum), alternatives);
+}
+
 // The route goal's row again, for the route a new plan gave the running goal (questing WQ18b part 3), so the log shows
 // which goal the bot follows after a pickup's plan: written once the plan's switch is done, only where the route goal
 // still holds the slot (questing-3 QT13, GoalApply::RouteRowDue). A plan that keeps the running order writes no goal
@@ -1044,6 +1066,7 @@ GoalApply::StartResult StartOption(PlayerbotAI* botAI, Player* bot, GoalApply::B
     goals.bagBought = false;  // a new order buys its own bag (OrderedBag)
     goals.ownStopDone = false;
     goals.slot.Set(std::move(goal));
+    GoalApply::StartStrength(goals, option, now);    // strength SG6: its end remembers the choice
     GoalApply::ArrivedAsNear(goals, option.target);  // questing-3 QT5a: a far goal started at its place
     if (goals.plan && variationSeed)
         LogGoal(bot, goals.plan->ranked, goals.plan->route, &option, *variationSeed);
@@ -1136,6 +1159,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     if (fresh == GoalApply::FreshPlan::Take)
     {
         FirstRefusal first;
+        LogStrength(bot, goals);
         bool const started = ApplyPlan(botAI, bot, goals, now, tests, SWITCH_WORD, &first);
         GoalApply::SpendMoments(goals);
         if (started)
@@ -1180,6 +1204,7 @@ void ConsiderSwitch(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals,
     in.ordersDone = goals.ordersDone;
     in.variationTaken = goals.variationTaken;
     Goals::Replan const replan = Goals::ReplanDecision(in);
+    LogStrength(bot, goals);
     GoalApply::SpendMoments(goals);
     if (replan.verdict == Goals::ReplanVerdict::Stay || !replan.chosen)
     {
@@ -1818,6 +1843,9 @@ GoalsInputs GoalsInputsOf(PlayerbotAI* botAI, Player* bot, uint32 stateVersion, 
         walk.working = walk.runs && NewRpgInternal::OrderWorking(botAI, *goals.route.running);
     }
     inputs.situation.underWay = GoalApply::UnderWayOf(goals, walk);
+    // Strength (SG6): asked at a checkpoint only, with the bot's memory; the job reads the parts and prices
+    inputs.situation.checkpoint = goals.checkpoint;
+    inputs.situation.strength.memory = goals.strength;
     inputs.rates = BotNeedRates(botAI, inputs.snapshot);
     inputs.pathInputs = PathInputsOf(botAI);
     return inputs;
@@ -2329,6 +2357,7 @@ void OnStatusEnd(PlayerbotAI* botAI, StatusEnd::Outcome outcome, bool toIdle, ch
         bool const repairDue = kind == Goals::GoalKind::Errand && outcome == StatusEnd::Outcome::Finished &&
                                WorldTravel::RepairErrandWanted(botAI->GetBot());
         GoalApply::NoteInterludeEnd(*state.goals, kind, outcome, getMSTime(), repairDue, botAI->GetBot()->GetLevel());
+        GoalApply::NoteStrengthEnd(*state.goals);  // strength SG6: a strength goal's end, however it ends
     }
 }
 
@@ -2963,6 +2992,7 @@ IdleStep OnIdle(PlayerbotAI* botAI, Player* bot, std::function<bool(uint32)> con
     FirstRefusal first;
     if (decision.action == GoalApply::IdleAction::Apply)
     {
+        LogStrength(bot, goals);
         GoalApply::SpendMoments(goals);  // questing-4 QU35: the idle step's full choice decides
         if (ApplyPlan(botAI, bot, goals, now, tests, WorldLog::STATUS_REASON_OTHER, &first))
         {

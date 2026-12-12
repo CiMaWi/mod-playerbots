@@ -718,10 +718,17 @@ void CheckChoiceWords()
               Strength::RemedyWord(Remedy::Ride) == "ride" && Strength::RemedyWord(Remedy::Buy) == "buy" &&
               Strength::RemedyWord(Remedy::Earn) == "earn",
           "remedy words");
-    Check(Strength::ReasonWord(Reason::Holds).empty() && Strength::ReasonWord(Reason::Fine) == "fine" &&
+    Check(Strength::ReasonWord(Reason::Holds) == "holds" && Strength::ReasonWord(Reason::Fine) == "fine" &&
               Strength::ReasonWord(Reason::NoRemedy) == "no_remedy" && Strength::ReasonWord(Reason::Bound) == "bound" &&
               Strength::ReasonWord(Reason::NotAgain) == "not_again",
           "reason words");
+    Check(Strength::PartWord(Part::Gear) == "gear" && Strength::PartWord(Part::Training) == "training" &&
+              Strength::PartWord(Part::Riding) == "riding",
+          "part words");
+    Check(Strength::LevelWord(Strength::PartLevel::Fine) == "fine" &&
+              Strength::LevelWord(Strength::PartLevel::Behind) == "behind" &&
+              Strength::LevelWord(Strength::PartLevel::FarBehind) == "far",
+          "level words");
 }
 
 void CheckChoiceInvariants()
