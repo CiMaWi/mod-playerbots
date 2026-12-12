@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,25 @@ namespace Planner
 {
 namespace GoalRoute
 {
+// Questing-4 QU23b (QU.37): the crowd the route's offers read (NodeRoute::Ask::crowd), sorted by node, from the bots
+// the world thread's pass counted on a field order at each node (CrowdingSnapshot::fieldBots). The bot's own running
+// field order at `ownNode` is left out; the snapshot may predate it, so the count errs low, the safe side. Players
+// hold no order and are never counted
+inline std::vector<NodeCrowd> CrowdOf(std::unordered_map<std::uint32_t, std::uint32_t> const& fieldBots,
+                                      std::uint32_t ownNode)
+{
+    std::vector<NodeCrowd> crowd;
+    crowd.reserve(fieldBots.size());
+    for (auto const& [node, bots] : fieldBots)
+    {
+        std::uint32_t const others = node == ownNode && bots ? bots - 1 : bots;
+        if (node && others)
+            crowd.push_back({node, others});
+    }
+    std::sort(crowd.begin(), crowd.end(), [](NodeCrowd const& a, NodeCrowd const& b) { return a.node < b.node; });
+    return crowd;
+}
+
 // A part of the build as its caller times it (questing WQ18b part 3: the service's PerfMonitor rows, where a goals
 // job's route time goes; a harness hands none in and no clock is read). Questing-2 QS21: the stops' part split by
 // NodeRoute::Meter, each reported once per build
@@ -79,6 +99,11 @@ struct Depth
     // over each node's zone and the zones the bot has seen (sorted); no zones: today's pick
     NodeZones const* zones{nullptr};
     std::span<std::uint32_t const> seenZones{};
+    // questing-4 QU48 (QU.36): the draw among equal new starts in the bot's zone (NodeRoute::Draw) over each node's
+    // zone; no zones: no draw, today's route
+    NodeZones const* drawZones{nullptr};
+    float drawMargin{NodeRoute::DRAW_MARGIN};
+    std::uint32_t drawControlPercent{NodeRoute::DRAW_CONTROL_PERCENT};
 };
 
 // The bot's prices, the route's (Build) and a zone's content's (QuestFields::ZoneContents) alike
@@ -229,8 +254,13 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.dryNodes = remembered.dry;
     ask.shutNodes = remembered.shut;
     ask.emptiedNodes = remembered.emptied;
+    // Questing-4 QU23b: the other bots ordered to each node, as the job's snapshot counted them
+    std::vector<NodeCrowd> const crowd =
+        context.crowding ? CrowdOf(context.crowding->fieldBots, situation.fieldOrderNode) : std::vector<NodeCrowd>{};
+    ask.crowd = crowd;
     ask.pricing = pricing;
     ask.meter = meter;
+    ask.services = situation.wantedServices;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;
@@ -252,6 +282,17 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
                    .seenZones = depth.seenZones,
                    .zone = bot.zone};
         ask.farPick = &farPick;
+    }
+    // Questing-4 QU48 (QU.36): the bot's draw by its guid in the zone it is in
+    NodeRoute::Draw draw;
+    if (depth.drawZones && bot.zone && !situation.noDraw)
+    {
+        draw = {.guid = bot.bot,
+                .zone = bot.zone,
+                .zones = depth.drawZones,
+                .margin = depth.drawMargin,
+                .controlPercent = depth.drawControlPercent};
+        ask.draw = &draw;
     }
 
     Take::Facts const facts{.race = bot.race,
@@ -356,15 +397,22 @@ constexpr std::size_t LIVE_FAR_PLACES = 4;  // QT.38
 
 inline Goals::RouteBuild Builder(TravelGraph const& graph, std::shared_ptr<NodeTargets const> targets,
                                  std::shared_ptr<NodeZones const> zones, NodeRoute::Search search, PartTimer timer = {},
-                                 NodeRoute::Meter* meter = nullptr)
+                                 NodeRoute::Meter* meter = nullptr,
+                                 std::uint32_t drawControlPercent = NodeRoute::DRAW_CONTROL_PERCENT)
 {
     if (!targets || !search)
         return {};
     return [&graph, targets = std::move(targets), zones = std::move(zones), search = std::move(search),
-            timer = std::move(timer), meter](Snapshot const& bot, RouteContext const& context, Goals::Model const&,
-                                             Goals::Situation const& situation)
+            timer = std::move(timer), meter, drawControlPercent](Snapshot const& bot, RouteContext const& context,
+                                                                 Goals::Model const&, Goals::Situation const& situation)
     {
         Depth depth;
+        // Questing-4 QU49 (QU.36): the draw runs wherever the zones are known, apart from the far lane
+        if (zones)
+        {
+            depth.drawZones = zones.get();
+            depth.drawControlPercent = drawControlPercent;
+        }
         if (zones && situation.routeMoves)
         {
             depth.farPlaces = LIVE_FAR_PLACES;

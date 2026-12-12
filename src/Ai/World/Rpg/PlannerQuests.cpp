@@ -44,6 +44,7 @@
 #include "PlannerService.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "PlayerbotsDatabase.h"
 #include "QueryResult.h"
@@ -56,6 +57,7 @@
 #include "QuestPoiZStore.h"
 #include "QuestStats.h"
 #include "QuestUseRules.h"
+#include "QuestingConfig.h"
 #include "SkillPathBridge.h"
 #include "SkillPathLive.h"
 #include "SmartScriptMgr.h"
@@ -1140,9 +1142,11 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
                      SkillPath::PathInputs pathInputs, NodeRoute::Meter* meter)
 {
     QuestJobData data = QuestJobDataNow();
+    // Questing-4 QU49: read here, on the world thread, and copied into the job (the worker reads no config)
+    uint32 const drawControlPercent = sPlayerbotAIConfig.Questing.DrawControlPercent;
     return [data = std::move(data), route = RouteCostInputsNow(), situation, rates, pathInputs = std::move(pathInputs),
-            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(),
-            meter](Snapshot const& snapshot) -> std::optional<Payload>
+            pathData = PathDataNow(), upkeep = CurrentUpkeepIndex(), meter,
+            drawControlPercent](Snapshot const& snapshot) -> std::optional<Payload>
     {
         // A failed job answers without a plan: its bot falls back at once (fallback_failed) instead of waiting out
         // the pool's keep time for a result that never comes
@@ -1203,7 +1207,7 @@ Compute GoalsCompute(Goals::Situation const& situation, UpkeepNeeds::NeedRates c
             plan = std::make_shared<Goals::GoalPlan const>(Goals::PlanGoals(
                 snapshot, std::move(context), filled,
                 GoalRoute::Builder(graph, data.nodes, data.zones, NodeSearch(graph, snapshot.route, route),
-                                   std::move(timer), meter)));
+                                   std::move(timer), meter, drawControlPercent)));
         }
         catch (...)
         {

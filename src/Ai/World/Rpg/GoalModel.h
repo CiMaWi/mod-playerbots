@@ -541,6 +541,12 @@ struct Situation
     NodeMemory remembered;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
     UnderWay underWay;
+    // Questing-4 QU23b: the node of the bot's running field order (GoalApply::FieldOrderNode), left out of the crowd
+    // its route reads (GoalRoute::CrowdOf); 0: none
+    std::uint32_t fieldOrderNode{0};
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; the live fill is needs and errands 4's
+    // NQ32, a harness fills it today
+    std::vector<WorldTravel::WantedService> wantedServices;
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area
@@ -603,6 +609,7 @@ struct Situation
     std::uint8_t specRoles{0};
     bool dead{false};
     bool joinsForced{false};
+    bool noDraw{false};  // questing-4 QU49: the constraint nodraw, the route draws nothing
 };
 
 // The candidate's own check of an offer (groups and guilds WS12c, plan section 3.6): nullptr when the bot may take it,
@@ -1232,7 +1239,8 @@ private:
     }
 
     // The quest route as one option (questing WQ18a, WQ.43 point 4): its worth and its minutes; no risk of its own
-    // and no crowd factor until batch F3. Kept, it owns the bot's map (_routed)
+    // and no crowd factor of its own: the route prices each field by the bot's share of it (NodeRoute::CrowdShare,
+    // questing-4 QU23a). Kept, it owns the bot's map (_routed)
     void AddRoute()
     {
         RoutePlan const* route = _situation.route;

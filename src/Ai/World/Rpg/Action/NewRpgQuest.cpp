@@ -1080,11 +1080,15 @@ std::function<bool(uint32)> NewRpgInternal::OrderEnderElsewhere(Player* bot, Pla
 namespace
 {
 // Questing-2 QS24c: a field order's node (0: none), the plan's walk to it, its search's minutes (StartOrder sets the
-// executor's own straight walk; a test order has none), and its stay
+// executor's own straight walk; a test order has none), and its stay. Questing-4 QU23b: the spawns of the kinds the
+// stop needs there and, as ref, the other bots ordered to the node, as the plan priced them (0 for a test order)
 void NoteFieldNode(Player* bot, Planner::QuestOrder const& order)
 {
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::QuestField, "node", Planner::QuestOrderWordName(order.word),
-                       static_cast<float>(order.node), {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}});
+    WorldLog::Decision(
+        bot, WorldLogFormat::DecisionKind::QuestField, "node", Planner::QuestOrderWordName(order.word),
+        static_cast<float>(order.node),
+        {{"walk_min", order.walkMinutes}, {"stay_min", order.minutes}, {"spawns", static_cast<float>(order.spawns)}},
+        order.crowdBots);
 }
 }  // namespace
 

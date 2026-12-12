@@ -1118,6 +1118,16 @@ inline UnderWay UnderWayOf(BotGoals const& goals, OrderWalk const& walk)
     return {goals.route.running->word, goals.route.running->node};
 }
 
+// Questing-4 QU23b (QU.37): the node of the bot's running field order, which the world thread's crowding pass counts
+// (CrowdingSnapshot::fieldBots) and the bot's own route leaves out of its crowd (GoalRoute::CrowdOf); 0: none. The
+// order counts from its start, the walk to the node included: the bot is ordered there
+inline std::uint32_t FieldOrderNode(BotGoals const& goals)
+{
+    if (!goals.route.running || goals.route.running->word != QuestOrderWord::Field)
+        return 0;
+    return goals.route.running->node;
+}
+
 // A changed log lifts every stall. An order remembered at this very log (one that failed while the goal ran) stays
 // remembered: its block is newer than the change
 inline void LiftStalls(BotGoals& goals, std::uint64_t log)
