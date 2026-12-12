@@ -1710,15 +1710,31 @@ inline void TrainingTrip(std::vector<Check>& checks)
 }
 
 // NQ25: the trainer the planner ordered is the trip's first stop whatever its distance (30 minutes at 7 yd/s: 12600
-// yd), an unordered one is not; a trip stop of the same trainer is moved, not doubled; a refused spawn adds none
+// yd), an unordered one is not; a trip stop of the same trainer is moved, not doubled; a refused spawn adds none.
+// NQL4a: one class trainer a trip (goal-train60-A: Stormwind's 914 trained, then the trip's own stop at 5480 beside it
+// skipped train_short): another stop's class trainer is no second visit, the stop's other parts stay
 inline void OrderedTrainerTrip(std::vector<Check>& checks)
 {
     struct Stop
     {
         uint32_t trainerEntry{0};
         float x{0.0f};
+        uint32_t vendorEntry{0};
+        bool trainerRiding{false};
+        bool trainerWeapon{false};
+        bool trainerProfession{false};
     };
+    // A stop with no part left (the errand visit asks the same of each of its parts)
+    auto const bare = [](Stop const& stop) { return !stop.trainerEntry && !stop.vendorEntry; };
+    auto const put = [&bare](std::vector<Stop>& stops, uint32_t entry, Stop const* ordered)
+    { return PutOrderedTrainerFirst(stops, entry, ordered, bare); };
+    auto const classTrainer = [](Stop const& stop)
+    { return stop.trainerEntry && !stop.trainerRiding && !stop.trainerWeapon && !stop.trainerProfession; };
+    auto const classVisits = [&classTrainer](std::vector<Stop> const& stops)
+    { return std::count_if(stops.begin(), stops.end(), classTrainer); };
     constexpr uint32_t FAR = 700;
+    constexpr uint32_t BESIDE = 701;  // another class trainer that teaches the spell, beside the ordered one
+    constexpr uint32_t WEAPONS = 702;
     ErrandSnapshot bot = Bot(10, 0);
     bot.Training = {3, 2, true, CLASS_SPELL};
     bot.Stops = {{FAR, At(12600.0f, 0.0f), SERVICE_TRAINER}};
@@ -1729,23 +1745,38 @@ inline void OrderedTrainerTrip(std::vector<Check>& checks)
     // Unordered: the planned trip does not hold the far trainer (the walk limit stands), and no entry adds none
     Stop const far{FAR, 12600.0f};
     std::vector<Stop> unordered = own;
-    bool const left = !PutOrderedTrainerFirst(unordered, 0, &far) && unordered.size() == own.size();
+    bool const left = !put(unordered, 0, &far) && unordered.size() == own.size();
     Add(checks, "train: a trainer 30 minutes away that the planner did not order is no stop of the trip",
         plan.Stops.empty() && left, Describe(plan));
-    // Ordered: it is the first stop, ahead of the trip's own
-    std::vector<Stop> ordered = {{TRAINER, 1500.0f}};
-    bool const put = PutOrderedTrainerFirst(ordered, FAR, &far) && ordered.size() == 2 &&
-                     ordered[0].trainerEntry == FAR && ordered[1].trainerEntry == TRAINER;
-    Add(checks, "train: a trainer 30 minutes away that the planner ordered is the trip's first stop", put,
+    // Ordered: it is the first stop, ahead of the trip's own (a vendor stop, which keeps its sale)
+    std::vector<Stop> ordered = {{0, 1500.0f, PLAIN_VENDOR}};
+    bool const first = put(ordered, FAR, &far) && ordered.size() == 2 && ordered[0].trainerEntry == FAR &&
+                       ordered[1].vendorEntry == PLAIN_VENDOR;
+    Add(checks, "train: a trainer 30 minutes away that the planner ordered is the trip's first stop", first,
         "stops " + std::to_string(ordered.size()));
-    // A trip stop of the same trainer is moved to the front, not doubled
-    std::vector<Stop> held = {{TRAINER, 1500.0f}, {FAR, 12600.0f}};
-    bool const moved = PutOrderedTrainerFirst(held, FAR, &far) && held.size() == 2 && held[0].trainerEntry == FAR;
+    // A trip stop of the same trainer is moved to the front, not doubled; a class trainer's own stop beside it goes, a
+    // riding trainer's stays
+    std::vector<Stop> held = {{BESIDE, 12610.0f}, {RIDING_TRAINER, 1600.0f, 0, true}, {FAR, 12600.0f}};
+    bool const moved = put(held, FAR, &far) && held.size() == 2 && held[0].trainerEntry == FAR &&
+                       held[1].trainerEntry == RIDING_TRAINER && classVisits(held) == 1;
     Add(checks, "train: the ordered trainer already on the trip is moved to the front, not doubled", moved,
-        "stops " + std::to_string(held.size()));
+        "stops " + std::to_string(held.size()) + ", class visits " + std::to_string(classVisits(held)));
+    // NQL4a: the ordered trainer is added beside the trip's own class trainer stop (another entry) and a vendor stop
+    // that carries a class trainer: one class visit, the ordered one; the vendor keeps its sale, the weapon master and
+    // the riding trainer their stops
+    std::vector<Stop> beside = {{BESIDE, 12610.0f},
+                                {TRAINER, 1500.0f, PLAIN_VENDOR},
+                                {RIDING_TRAINER, 1600.0f, 0, true},
+                                {WEAPONS, 1700.0f, 0, false, true}};
+    bool const once = put(beside, FAR, &far) && classVisits(beside) == 1 && beside.size() == 4 &&
+                      beside[0].trainerEntry == FAR && beside[1].vendorEntry == PLAIN_VENDOR &&
+                      !beside[1].trainerEntry && beside[2].trainerEntry == RIDING_TRAINER &&
+                      beside[3].trainerEntry == WEAPONS;
+    Add(checks, "train: a trip stop of another class trainer is no second class visit beside the ordered one", once,
+        "stops " + std::to_string(beside.size()) + ", class visits " + std::to_string(classVisits(beside)));
     // A spawn the record refuses is not added (no stop to give), a stop already on the trip still is moved
     std::vector<Stop> refused = {{TRAINER, 1500.0f}};
-    bool const none = !PutOrderedTrainerFirst(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
+    bool const none = !put(refused, FAR, static_cast<Stop const*>(nullptr)) && refused.size() == 1;
     Add(checks, "train: an ordered trainer with no placeable spawn adds no stop", none,
         "stops " + std::to_string(refused.size()));
 }

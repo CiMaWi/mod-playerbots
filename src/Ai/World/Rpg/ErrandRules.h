@@ -1605,23 +1605,38 @@ constexpr char const* ErrandEndWord(ErrandEndRow row)
 // NQ25: the trainer the planner ordered is the trip's first stop, wherever it stands: no walk limit, no route limit, no
 // worth test (the planner priced its journey, NQ.4 NQ.20). A stop of the trip that already has the trainer's entry is
 // moved to the front; else `ordered` is put there. No entry (an unordered trip), or none to add (`ordered` null: its
-// spawn refused, NQ20) leaves the stops as they are. True when the trainer is the first stop afterwards. Stop needs
-// `trainerEntry`
-template <typename Stop>
-bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered)
+// spawn refused, NQ20) leaves the stops as they are. One class trainer a trip (NQL4a): the ordered one trains, so every
+// other stop gives up its class trainer, and a stop that `bare` then finds without a part is left out (goal-train60-A:
+// Stormwind's 914 trained, then the trip's own stop at 5480 beside it skipped train_short). A riding trainer, a weapon
+// master and a profession trainer keep their stops. True when the trainer is the first stop afterwards. Stop needs
+// `trainerEntry`, `trainerRiding`, `trainerWeapon` and `trainerProfession`
+template <typename Stop, typename Bare>
+bool PutOrderedTrainerFirst(std::vector<Stop>& stops, std::uint32_t entry, Stop const* ordered, Bare const& bare)
 {
     if (!entry)
         return false;
     auto const named =
         std::find_if(stops.begin(), stops.end(), [entry](Stop const& stop) { return stop.trainerEntry == entry; });
     if (named != stops.end())
-    {
         std::rotate(stops.begin(), named, named + 1);
-        return true;
-    }
-    if (!ordered)
+    else if (ordered)
+        stops.insert(stops.begin(), *ordered);
+    else
         return false;
-    stops.insert(stops.begin(), *ordered);
+    auto kept = stops.begin() + 1;
+    for (auto stop = stops.begin() + 1; stop != stops.end(); ++stop)
+    {
+        bool const classTrainer =
+            stop->trainerEntry && !stop->trainerRiding && !stop->trainerWeapon && !stop->trainerProfession;
+        if (classTrainer)
+            stop->trainerEntry = 0;
+        if (classTrainer && bare(*stop))
+            continue;
+        if (kept != stop)
+            *kept = std::move(*stop);
+        ++kept;
+    }
+    stops.erase(kept, stops.end());
     return true;
 }
 }  // namespace WorldTravel

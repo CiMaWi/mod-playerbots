@@ -596,7 +596,14 @@ bool NewRpgInternal::OrderedStop(PlayerbotAI* botAI, Planner::PlannerIndexes con
                                                                     stop.pos.GetPositionY(), stop.pos.GetPositionZ()},
                                             getMSTime())
                  .empty();
-        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, refused ? nullptr : &stop);
+        // NQL4a: a stop whose class trainer went to the ordered one and that has no other part is no stop
+        auto const bare = [](NewRpgInfo::ErrandStop const& other)
+        {
+            return !other.vendorEntry && !other.trainerEntry && !other.mountRank && !other.tameEntry &&
+                   !other.stableEntry && other.turnIns.empty() && !other.bankBefore && !other.bankAfter &&
+                   !other.mail && !other.craft && !other.auction;
+        };
+        return WorldTravel::PutOrderedTrainerFirst(stops, order.trainer, refused ? nullptr : &stop, bare);
     }
     if (!order.vendor)
         return false;
