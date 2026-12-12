@@ -1010,12 +1010,17 @@ inline std::uint32_t ErrandPressurePercent(Weights const& weights)
         std::clamp(percent, static_cast<float>(PRESSURE_MIN_PERCENT), static_cast<float>(WorldTravel::PERCENT)));
 }
 
+// The share of the bot's general bag slots in use
+inline std::uint32_t BagsUsedPercent(Snapshot const& bot)
+{
+    return bot.bagSlots ? (bot.bagSlots - std::min(bot.bagFree, bot.bagSlots)) * WorldTravel::PERCENT / bot.bagSlots
+                        : 0;
+}
+
 // The bags are used to the share at which an errand is wanted
 inline bool BagsPressed(Snapshot const& bot, Weights const& weights)
 {
-    std::uint32_t const usedPercent =
-        bot.bagSlots ? (bot.bagSlots - std::min(bot.bagFree, bot.bagSlots)) * WorldTravel::PERCENT / bot.bagSlots : 0;
-    return bot.bagSlots && usedPercent >= ErrandPressurePercent(weights);
+    return bot.bagSlots && BagsUsedPercent(bot) >= ErrandPressurePercent(weights);
 }
 
 // NR3 (NR.4, NQ.6): what the hearthstone gives a sick bot with no errand in reach, and the word of the row sick_area:
@@ -1588,7 +1593,9 @@ private:
         option.safeStops = true;
         // A vendor at hand (NQ8, NQ.10) needs no bag pressure: the slots its sale frees (BagsSaved, the slot price) pay
         // its walk and visit, as the errand trip prices such a stop; one farther opens a trip (TripWorthIt). A bot with
-        // many free slots still walks past, a free slot being worth little then
+        // more free slots than used ones walks past, a free slot being worth little then: at hand every bot sells
+        // from the most orderly bot's pressure share (the order of kinds, QU37, takes any need offered, so the offer
+        // itself says whether the sale is wanted)
         bool const vendorAtHand = known(bags.vendor) && AtHand(bags.vendor.walkMinutes, _bot.runSpeed);
         if (known(bags.vendor) && (bagsPressed || vendorAtHand))
         {
@@ -1599,7 +1606,7 @@ private:
             in.WalkMinutes = bags.vendor.walkMinutes;
             in.MinutesToNextStop = bags.minutesToNextStop;
             bool const worth =
-                vendorAtHand ? bags.sellableSlots &&
+                vendorAtHand ? bags.sellableSlots && BagsUsedPercent(_bot) >= PRESSURE_MIN_PERCENT &&
                                    BagsSaved(rates) > WorldTravel::DetourCost(rates, bags.vendor.walkMinutes, false)
                              : WorldTravel::TripWorthIt(in);
             if (worth)

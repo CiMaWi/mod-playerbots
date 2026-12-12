@@ -534,9 +534,9 @@ inline void Errands(std::vector<Check>& checks)
 
     // NQ8 (NQ.10): a vendor at hand needs no full bags. 6 free slots of 16 and 5 sellable stacks beside a vendor 20 yd
     // away: the sale is offered and the replan picks it up over the route; the same vendor 300 yd away opens a trip the
-    // slots do not pay; at 11 free slots a free slot is worth little and the route goes on. The route is a hub's: its
-    // next hand-ins 5 minutes away (1500 XP, 200 c). The price alone takes the 11-slot sale too (its walk and visit
-    // cost less than the slots' worth): against the 20-minute route above it would be picked up, a choice of goals
+    // slots do not pay; at 11 free slots (less than half used, PRESSURE_MIN_PERCENT) a free slot is worth little, no
+    // sale is offered and the route goes on (QU37: an offered need ranks above the quest goal, so the offer decides).
+    // The route is a hub's: its next hand-ins 5 minutes away (1500 XP, 200 c)
     RoutePlan const hubRoute = NearRoute(bot, situation, 1500.0f, 200.0f, 5.0f);
     auto const atHand = [&bot, &hubRoute](std::uint32_t free, float yards, Ranked& ranked)
     {
