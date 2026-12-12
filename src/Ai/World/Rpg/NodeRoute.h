@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "ErrandRules.h"
 #include "NodeOffers.h"
 #include "NodeTargets.h"
 #include "NodeZones.h"
@@ -118,6 +119,9 @@ struct Ask
     FarPick const* farPick{nullptr};
     // Questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (DrawPick); null: none, today's build
     Draw const* draw{nullptr};
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; a stop within STOP_JOIN_YARDS of one is
+    // before the others in the tie (TieKey::servesNeed). Empty: no such key
+    std::span<WorldTravel::WantedService const> services;
     Meter* meter{nullptr};  // null: nothing is counted and no clock is read
 };
 
@@ -311,6 +315,7 @@ struct TieKey
     bool atHand{false};
     bool underWay{false};  // questing-3 QT36b, QT37: the ask's stop under way
     bool begun{false};
+    bool servesNeed{false};  // questing-4 QU50 (QU.38): the stop is within STOP_JOIN_YARDS of a wanted need's service
     std::uint32_t yellowHandIns{0};
     float walkSeconds{0.0f};
 };
@@ -323,6 +328,8 @@ inline bool TieBefore(TieKey const& a, TieKey const& b)
         return a.underWay;
     if (a.begun != b.begun)
         return a.begun;
+    if (a.servesNeed != b.servesNeed)
+        return a.servesNeed;
     if (a.yellowHandIns != b.yellowHandIns)
         return a.yellowHandIns > b.yellowHandIns;
     return a.walkSeconds < b.walkSeconds;
@@ -337,6 +344,8 @@ inline TieWord TieWordOf(TieKey const& taken, TieKey const& other)
         return TieWord::UnderWay;
     if (taken.begun != other.begun)
         return TieWord::Begun;
+    if (taken.servesNeed != other.servesNeed)
+        return TieWord::Need;
     return taken.yellowHandIns != other.yellowHandIns ? TieWord::Yellow : TieWord::Walk;
 }
 
@@ -363,6 +372,13 @@ inline TieKey TieKeyOf(Choice const& choice, std::span<Need const> needs, QuestI
     TieKey key;
     key.walkSeconds = choice.candidate.seconds;
     key.underWay = IsUnderWay(choice, ask);
+    if (!ask.services.empty())
+    {
+        WorldTravel::ErrandPlace const at{choice.candidate.mapId, choice.candidate.x, choice.candidate.y,
+                                          choice.candidate.z};
+        for (WorldTravel::WantedService const& service : ask.services)
+            key.servesNeed = key.servesNeed || WorldTravel::Yards(at, service.Place) <= WorldTravel::STOP_JOIN_YARDS;
+    }
     for (NeedCredits const& one : choice.candidate.offer->needs)
     {
         Need const& need = needs[one.need];

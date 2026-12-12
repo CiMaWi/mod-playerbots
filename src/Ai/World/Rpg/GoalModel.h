@@ -541,6 +541,9 @@ struct Situation
     NodeMemory remembered;
     // Questing-3 QT37 (QT.25): the stop the bot is walking to (GoalApply::UnderWayOf); node 0: none
     UnderWay underWay;
+    // Questing-4 QU50 (QU.38): the places that serve the bot's wanted needs; the live fill is needs and errands 4's
+    // NQ32, a harness fills it today
+    std::vector<WorldTravel::WantedService> wantedServices;
     std::vector<GrindSpot> spots;
     std::vector<GatherNode> nodes;
     std::vector<GatherNode> waters;      // fishing trips (professions WR16b, Fish::TripOption): id the water's area

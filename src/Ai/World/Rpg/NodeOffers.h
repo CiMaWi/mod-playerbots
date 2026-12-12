@@ -80,11 +80,12 @@ enum class TieWord : std::uint8_t
     UnderWay,
     Begun,  // questing-4 QU39 (QU.30): a quest with credits
     Draw,   // questing-4 QU48 (QU.36): the bot's draw among equal new starts in its zone (NodeRoute::DrawPick)
+    Need,   // questing-4 QU50 (QU.38): the stop stands where a wanted need is served (Ask::services)
     COUNT
 };
 
 constexpr std::array<char const*, static_cast<std::size_t>(TieWord::COUNT)> TIE_WORDS{
-    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw"};
+    "none", "at_hand", "yellow", "walk", "under_way", "begun", "draw", "need"};
 
 // The parts' times and the loop counts of one route build
 struct Meter

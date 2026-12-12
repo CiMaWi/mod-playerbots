@@ -236,6 +236,7 @@ inline Goals::RoutePlan Build(TravelGraph const& graph, NodeTargets const& targe
     ask.emptiedNodes = remembered.emptied;
     ask.pricing = pricing;
     ask.meter = meter;
+    ask.services = situation.wantedServices;
     ask.maxStops = depth.maxStops;
     ask.horizonMinutes = depth.horizonMinutes;
     ask.boundMinutes = depth.boundMinutes;

@@ -2499,7 +2499,8 @@ void TieKeys()
         UnderWay underWay{};
         bool dry{false};
         bool shut{false};
-        bool begun{false};  // questing-4 QU39: node 3's quest has credits
+        bool begun{false};           // questing-4 QU39: node 3's quest has credits
+        std::uint32_t serviceAt{0};  // questing-4 QU50 (QU.38): the node a wanted need's service stands beside; 0: none
     };
     float const within = 1.1f;
     UnderWay const toWolves{QuestOrderWord::Field, 2};
@@ -2551,6 +2552,60 @@ void TieKeys()
                   3,
                   NodeRoute::TieWord::None,
                   {QuestOrderWord::HandIn, 2}},
+             // Questing-4 QU50 (QU.38): a service beside the stop puts it after work at hand, the stop under way and a
+             // begun quest, and before a yellow hand-in and the shorter walk; only within the margin
+             Case{"a service beside the stop before a yellow hand-in",
+                  400.0f,
+                  300.0f,
+                  true,
+                  1.0f / within,
+                  NodeRoute::TIE_MARGIN,
+                  3,
+                  NodeRoute::TieWord::Need,
+                  {},
+                  false,
+                  false,
+                  false,
+                  3},
+             Case{"a service beside the stop before the shorter walk",
+                  300.0f,
+                  400.0f,
+                  false,
+                  1.0f / within,
+                  NodeRoute::TIE_MARGIN,
+                  3,
+                  NodeRoute::TieWord::Need,
+                  {},
+                  false,
+                  false,
+                  false,
+                  3},
+             Case{"a begun quest before a service",
+                  400.0f,
+                  300.0f,
+                  false,
+                  1.0f / within,
+                  NodeRoute::TIE_MARGIN,
+                  3,
+                  NodeRoute::TieWord::Begun,
+                  {},
+                  false,
+                  false,
+                  true,
+                  2},
+             Case{"a service beside a stop 21 % worse",
+                  400.0f,
+                  300.0f,
+                  false,
+                  0.79f,
+                  NodeRoute::TIE_MARGIN,
+                  2,
+                  NodeRoute::TieWord::None,
+                  {},
+                  false,
+                  false,
+                  false,
+                  3},
          })
     {
         Fixed f;
@@ -2562,6 +2617,13 @@ void TieKeys()
         }
         f.ask.tieMargin = c.margin;
         f.ask.underWay = c.underWay;
+        std::vector<WorldTravel::WantedService> services;
+        if (c.serviceAt)
+        {
+            Place const at = f.p.PlaceOf(c.serviceAt);
+            services.push_back({WorldTravel::ErrandKind::Sell, {at.map, at.x + 10.0f, at.y, at.z}});
+            f.ask.services = services;
+        }
         std::string const what = std::string("route: the tie, ") + c.what + ": ";
         Check(Near(ValueAt(f, 3), c.ratio * ValueAt(f, 2)),
               what + "node 3 is worth " + std::to_string(c.ratio) + " x node 2 per minute (" +
