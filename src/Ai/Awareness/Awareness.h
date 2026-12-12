@@ -219,6 +219,11 @@ struct Store
     float flightHomeYards = 0.0f;
     std::uint32_t flightPressed = 0;
     std::uint32_t flightPressedAway = 0;
+    // AS12b (AS.27, AS.28): the flight's ready tools, read at the take, after each cast of the bot (its last spell's id
+    // and second) and on a change of the chasers, never per tick; the forecast at each step reads this list
+    AwarenessRules::FlightTools flightTools;
+    std::uint32_t flightCastId = 0;
+    std::int64_t flightCastTime = 0;
     bool leftFight = false;
     bool leftCare = false;
     std::uint32_t leftMs = 0;
@@ -499,7 +504,8 @@ AwarenessRules::FleeMoments Moments(PlayerbotAI const* botAI);
 bool LeftFight(PlayerbotAI* botAI);
 // AW17, AS11b, the take (the action `retreat`, once per fight): the chasers read and the forecast asked (AS.27); a
 // flight the bot would not live through is not taken (the answer turns stay; a `Retreat refused` row). Taken: the bot
-// stops its attack, its casts and its target, its pets and guardians with pet controls are held passive, the flight's
+// stops its attack and its casts; its target is the nearest chaser in strike reach while there is one, set without an
+// attack (AS12b, AS.36 tentative), else none; its pets and guardians with pet controls are held passive, the flight's
 // entries go onto the steering layer (Source::Flight) and the fight is marked fled and judged again (`stay`, scope
 // Fled); a `Retreat take` row. False: no open fight, or one fled. Cause Unfightable (the engine rule's leave, CF9e:
 // attackers the bot cannot fight) is not held back by a flight this fight had, nor by the forecast

@@ -31,6 +31,8 @@ inline constexpr auto ProtectionRows = spec::Rows(
     // Move: the stance heads it, then Heroic Throw and Charge; walking is the role's node
     spec::Form("defensive stance"), spec::MoveTool("heroic throw", spec::Purpose::Close),
     spec::MoveTool("charge", spec::Purpose::Close),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeConcussionRow,
     // Rotation; Thunder Clap's action is no debuff action: the old trigger keeps the rule
     spec::Renewal("thunder clap", spec::Subject::Target).Instead("thunder clap").When(spec::PowerAtLeast(20)),
     spec::Renewal("shield block", spec::Subject::Self), spec::Control("concussion blow").Instead("concussion blow"),

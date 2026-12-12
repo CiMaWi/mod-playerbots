@@ -27,6 +27,8 @@ inline constexpr auto ArmsRows = spec::Rows(
         .Instead("shattering throw trigger"),
     // Move: the stance heads it, then Charge; walking is the role's node
     spec::Form("battle stance"), spec::MoveTool("charge", spec::Purpose::Close),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHamstringRow,
     // Rotation
     spec::Spender("victory rush").When(spec::Trigger("victory rush")),
     spec::Renewal("battle shout", spec::Subject::Self).Instead("battle shout"),

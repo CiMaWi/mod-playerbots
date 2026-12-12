@@ -9,6 +9,7 @@
 
 #include <string_view>
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Hunter row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, and its options,
@@ -74,6 +75,10 @@ inline constexpr auto UtilityRows = spec::Rows(
     spec::Renewal("aspect of the wild", Subject::Self).Option("rnature"),
     spec::Control("concussive shot").Instead("has aggro"),
     spec::Control("concussive shot").Instead("concussive shot on snare target"));
+
+// Flight (awareness AS12b, AS.28): Concussive Shot, then Wing Clip, on the nearest chaser in strike reach
+inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("concussive shot").Instead("fleeing in reach"),
+                                                  spec::Control("wing clip").Instead("fleeing in reach"));
 }  // namespace hunter
 
 #endif

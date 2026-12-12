@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_DRUIDROWS_H
 #define PLAYERBOTS_DRUIDROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Druid row groups (combat-foundation INTERFACE §9): the old generic and feral lists and the option branches the tabs
@@ -76,6 +77,10 @@ inline constexpr auto MoonfireOnAttackerRow = spec::Rows(
 
 // Filler: melee, which acts only in reach
 inline constexpr auto FillerRow = spec::Rows(spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): the cat's Dash away while a chaser is in strike reach
+inline constexpr auto FleeDashRow =
+    spec::Rows(spec::MoveTool("dash", spec::Purpose::Escape).Instead("fleeing in reach"));
 }  // namespace druid
 
 #endif

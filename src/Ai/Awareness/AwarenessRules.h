@@ -2012,18 +2012,26 @@ struct FlightChasers
 
 enum class FlightToolKind : std::uint8_t
 {
-    Hold,    // a root or stun on a chaser: it costs nothing for its length
+    Hold,    // a root, stun, fear or disorient on a chaser: it costs nothing for its length
     Speed,   // the bot's speed raised by `amount` (a share) for its length
     Health,  // a shield or heal: `amount` of the bot's health as a share
+    Strike,  // AS12b: a hostile spell on a chaser that holds nothing (a snare, a knock back): its timer restarts
+    Free,    // AS12b: a get-free tool: the slow or root on the bot ends at once
 };
 
-// A ready tool, counted as used at once (AS.28)
+// A ready tool, counted as used at once (AS.28). AS12b (AS.36, tentative; one place to change it): a tool that
+// `strikes` restarts its chaser's timer at the cast, as the core restarts it for any hostile spell that hits a creature
+// (Spell.cpp, Unit::AtTargetAttacked); one that `pauses` (a stun, fear or disorient) also holds that timer still for
+// `ms`, as Creature::Update extends the leash while UNIT_STATE_LOST_CONTROL; a root does not pause it. A hold read
+// after its cast (no strike) leaves the timer to the chaser's own last strike
 struct FlightTool
 {
     FlightToolKind kind = FlightToolKind::Hold;
-    std::uint8_t chaser = 0;  // Hold: the chaser's index in FlightChasers
+    std::uint8_t chaser = 0;  // Hold and Strike: the chaser's index in FlightChasers
     std::uint32_t ms = 0;     // Hold and Speed: its length from now
     float amount = 0.0f;
+    bool strikes = false;
+    bool pauses = false;
 };
 
 struct FlightTools
@@ -2031,6 +2039,15 @@ struct FlightTools
     std::array<FlightTool, FLIGHT_TOOLS_MAX> tools{};
     std::uint8_t count = 0;
 };
+
+// A tool onto the list; false when the list is full
+constexpr bool AddFlightTool(FlightTools& tools, FlightTool const& tool)
+{
+    if (tools.count >= FLIGHT_TOOLS_MAX)
+        return false;
+    tools.tools[tools.count++] = tool;
+    return true;
+}
 
 // The bot as the forecast reads it
 struct FlightSelf
@@ -2134,26 +2151,41 @@ inline FlightForecast ForecastFlight(FlightChasers const& chasers, FlightSelf co
 {
     FlightForecast forecast;
     double health = std::max(0.0, self.health);
+    FlightSelf freed = self;
     std::size_t const toolCount = std::min<std::size_t>(tools.count, FLIGHT_TOOLS_MAX);
     for (std::size_t t = 0; t < toolCount; ++t)
         if (tools.tools[t].kind == FlightToolKind::Health)
             health += std::max(0.0f, tools.tools[t].amount);
+        else if (tools.tools[t].kind == FlightToolKind::Free)
+            freed.slowMs = 0;
     std::size_t const count = std::min<std::size_t>(chasers.count, FIGHT_UNITS_MAX);
     for (std::size_t i = 0; i < count; ++i)
     {
-        FlightChaser const& chaser = chasers.units[i];
-        if (!chaser.fightsBot)
+        FlightChaser struck = chasers.units[i];
+        if (!struck.fightsBot)
             continue;
-        std::uint32_t const reset = FlightResetMs(chaser, self, tools, nowMs);
         std::uint32_t held = 0;
+        bool hit = false;
+        std::uint32_t pause = 0;
         for (std::size_t t = 0; t < toolCount; ++t)
-            if (tools.tools[t].kind == FlightToolKind::Hold && tools.tools[t].chaser == i)
-                held = std::max(held, tools.tools[t].ms);
+        {
+            FlightTool const& tool = tools.tools[t];
+            if ((tool.kind != FlightToolKind::Hold && tool.kind != FlightToolKind::Strike) || tool.chaser != i)
+                continue;
+            if (tool.kind == FlightToolKind::Hold)
+                held = std::max(held, tool.ms);
+            hit = hit || tool.strikes;
+            if (tool.strikes && tool.pauses)
+                pause = std::max(pause, tool.ms);
+        }
+        if (hit)
+            struck.lastStrikeMs = nowMs + pause;
+        std::uint32_t const reset = FlightResetMs(struck, freed, tools, nowMs);
         forecast.resetMs[i] = reset;
         forecast.nextResetMs = forecast.chasing ? std::min(forecast.nextResetMs, reset) : reset;
         forecast.lastResetMs = std::max(forecast.lastResetMs, reset);
         ++forecast.chasing;
-        forecast.lost += std::max(0.0, chaser.costPerSecond) * (reset - std::min(reset, held)) / 1000.0;
+        forecast.lost += std::max(0.0, struck.costPerSecond) * (reset - std::min(reset, held)) / 1000.0;
     }
     forecast.healthEnd = health - forecast.lost;
     forecast.lives = forecast.healthEnd > 0.0;
@@ -2450,18 +2482,43 @@ constexpr bool FlightRowPasses(FleeMoments const& moments, FlightGateRow const& 
     }
 }
 
-// An action's name may stand for several rows (the cat's dash closes in, the flag carrier's escapes): during a flight
-// it passes only with a row and every row of the name passing, so no gap closer slips through a shared name
+// AS12b (AS.36, tentative; the one list to change): the kinds that strike or attack. A name with one of them is
+// refused in a flight, whatever its other rows
+constexpr bool FlightAttackKind(spec::Kind kind)
+{
+    switch (kind)
+    {
+        case spec::Kind::Builder:
+        case spec::Kind::Spender:
+        case spec::Kind::Filler:
+        case spec::Kind::Opener:
+        case spec::Kind::Aoe:
+        case spec::Kind::Proc:
+        case spec::Kind::Cooldown:
+        case spec::Kind::Taunt:
+        case spec::Kind::Pet:
+        case spec::Kind::Interrupt:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// An action's name may stand for several rows (the cat's dash closes in and escapes; Hand of Freedom dispels a party
+// member and frees the bot). AS12b (AS.36, tentative): during a flight it passes when one of its rows passes and none
+// of them is an attack kind, so a gap closer's or an attack's name never slips through; no row: refused
 constexpr bool FlightNamePasses(FleeMoments const& moments, std::span<FlightGateRow const> rows, bool healsBot)
 {
     if (!moments.fleeing)
         return true;
-    if (rows.empty())
-        return false;
+    bool passes = false;
     for (FlightGateRow const& row : rows)
-        if (!FlightRowPasses(moments, row, healsBot))
+    {
+        if (FlightAttackKind(row.kind))
             return false;
-    return true;
+        passes = passes || FlightRowPasses(moments, row, healsBot);
+    }
+    return passes;
 }
 
 // The `Retreat` end row's id (AW17): the yards walked (whole, at most 65535) | the whole seconds since the take (at

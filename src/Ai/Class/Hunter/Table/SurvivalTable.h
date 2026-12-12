@@ -19,6 +19,8 @@ namespace hunter
 inline constexpr auto SurvivalRows = spec::Rows(
     // Survive, Dispel, Move
     DefenceRows, EscapeRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     PetRows, UpkeepRows,
     // Explosive Shot while Lock and Load is known (the talent's aura), the shots' cooldown gating it; a lower rank

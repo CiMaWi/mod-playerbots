@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_PALADINROWS_H
 #define PLAYERBOTS_PALADINROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Paladin row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, and its options,
@@ -129,6 +130,11 @@ inline constexpr spec::Row HealerDpsConsecration =
     spec::Spender("consecration").When(spec::Trigger("healer should attack")).Option("healer dps");
 inline constexpr spec::Row HealerDpsExorcism =
     spec::Spender("exorcism").When(spec::Trigger("healer should attack")).Option("healer dps");
+
+// Flight (awareness AS12b, AS.28): Hand of Freedom breaks a root or slow on the bot; Hammer of Justice on a chaser
+inline constexpr auto FleeMoveRows = spec::Rows(spec::MoveTool("hand of freedom on party", spec::Purpose::Free));
+inline constexpr auto FleeHinderRows =
+    spec::Rows(spec::Control("hammer of justice on snare target").Instead("fleeing in reach"));
 }  // namespace paladin
 
 #endif

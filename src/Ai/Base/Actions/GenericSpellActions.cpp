@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 #include "ArenaCcSpells.h"
+#include "Awareness.h"
 #include "CcTacticStrategy.h"
 #include "Chat.h"
 #include "Event.h"
@@ -393,6 +394,11 @@ bool CastDebuffSpellAction::isUseful()
             CcGroupLosesControl(static_cast<uint8>(GetDiminishingReturnsGroupForSpell(GetCcAuraSpell(info), false))))
             return true;
     }
+
+    // AS12b (AS.36, tentative): in a flight only the gate's hinders run, whose worth is the slow, root or stun on the
+    // chaser, not the debuff's damage, so the life time does not apply
+    if (Awareness::Fleeing(botAI))
+        return true;
 
     return (target->GetHealth() / AI_VALUE(float, "estimated group dps")) >= needLifeTime;
 }

@@ -118,10 +118,13 @@ void CheckLookup(PlayerbotAI* botAI, AwarenessRetreatMultiplier::Lookup& lookup)
     for (size_t i = 0; i < view->count; ++i)
     {
         spec::Row const& row = view->rows[i];
+        // keyed by the action's own name, which the gate is asked with: a snare action is named after its target
+        // ("hamstring on snare target" for the row "hamstring"), AS12b
         std::string const name(row.action);
-        AwarenessRetreatMultiplier::Lookup::Rows& entry = lookup.byName[name];
-        entry.rows.push_back(AwarenessRules::FlightGateRow{row.kind, row.purpose, row.scope,
-                                                           HasCastTime(context, bot, context->GetAction(name))});
+        Action* const action = context->GetAction(name);
+        AwarenessRetreatMultiplier::Lookup::Rows& entry = lookup.byName[action ? action->getName() : name];
+        entry.rows.push_back(
+            AwarenessRules::FlightGateRow{row.kind, row.purpose, row.scope, HasCastTime(context, bot, action)});
         entry.heals = entry.heals || row.kind == spec::Kind::Heal;
     }
 }

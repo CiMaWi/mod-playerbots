@@ -24,6 +24,8 @@ inline constexpr auto DiscRows = spec::Rows(
     spec::Defensive("pain suppression", HealthTier::Critical), SurviveRows,
     // Dispel
     CureRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    race::RaceRows,
     // Heal: a party member the old list protected first (15.16), then the group heals and the tiers
     spec::Heal("pain suppression on party", HealthTier::Critical).Instead("protect party member"),
     spec::Heal("divine hymn", HealthTier::Low, spec::HealScope::GroupHard),
@@ -48,6 +50,8 @@ inline constexpr auto DiscRows = spec::Rows(
     spec::Heal("power word: shield on party", HealthTier::AlmostFull),
     spec::Heal("prayer of mending on party", HealthTier::AlmostFull),
     spec::Heal("renew on party", HealthTier::AlmostFull),
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation
     RotationRows, ManaRows,
     // option "healer dps"

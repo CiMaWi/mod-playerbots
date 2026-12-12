@@ -20,6 +20,8 @@ namespace mage
 inline constexpr auto ArcaneRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
     SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, BlinkRow,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    FleeMoveRows, race::RaceRows,
     // Rotation
     ManaRows, CcRow,
     // option "boost": Arcane Power, Icy Veins (only a build that took the talent knows it), Mirror Image

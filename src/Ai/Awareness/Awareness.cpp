@@ -33,11 +33,14 @@
 #include "EventLogFormat.h"
 #include "EventWanted.h"
 #include "GameGraveyard.h"
+#include "GameTime.h"
+#include "GenericSpellActions.h"
 #include "GhostWait.h"
 #include "GridNotifiers.h"
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "HeldTrip.h"
+#include "LastSpellCastValue.h"
 #include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -54,7 +57,10 @@
 #include "RouteService.h"
 #include "RpgMemos.h"
 #include "SkillPathBridge.h"
+#include "SpecTableStrategy.h"
 #include "SpellAuraEffects.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "StartingHistoryRules.h"
 #include "Steering.h"
 #include "StringConvert.h"
@@ -2496,13 +2502,18 @@ constexpr std::uint32_t FLIGHT_RENEW_MS = 1000;
 // from range), the core's leash timer and the bot's last strike on it (kept from the take, which stands for the last
 // strike; a joiner's is its first sight). One striking someone else than the bot or its minions gets no entry and no
 // cost. `inReach`: the strike-reach entry of one that fights the bot is broken, the bot stands within that reach
-// (AS12a's moment `fleeing in reach`). True on a change of the set
-bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach)
+// (AS12a's moment `fleeing in reach`); `nearest`: the nearest such chaser. AS12b (AS.36, tentative): the last strike is
+// the core's own leash clock (Creature::GetLastLeashExtensionTime, whole seconds): any hostile spell or strike on the
+// creature restarts it, a stun, fear or disorient extends it while it lasts. True on a change of the set
+bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach, Creature*& nearest)
 {
     AwarenessRules::FlightChasers const before = store.flightChasers;
     AwarenessRules::FlightChasers& now = store.flightChasers;
     now.count = 0;
     inReach = false;
+    nearest = nullptr;
+    float nearestYards = 0.0f;
+    std::int64_t const gameNow = GameTime::GetGameTime().count();
     bool changed = false;
     ObjectGuid const own = bot->GetGUID();
     for (auto const& [guid, ref] : bot->GetCombatManager().GetPvECombatRefs())
@@ -2537,11 +2548,168 @@ bool ReadChasers(Player* bot, Store& store, std::uint32_t nowMs, bool& inReach)
         chaser.y = creature->GetPositionY();
         chaser.reachYards = std::max(creature->GetMeleeRange(bot), creature->m_CombatDistance);
         chaser.timerSeconds = creature->GetLeashTimer();
+        std::int64_t const sinceMs =
+            std::clamp<std::int64_t>((gameNow - creature->GetLastLeashExtensionTime()) * 1000, 0, nowMs);
+        chaser.lastStrikeMs = nowMs - static_cast<std::uint32_t>(sinceMs);
         // The layer's measure of the entry (FlightEntriesOf: farther than the reach from the unit, planar)
-        inReach = inReach || (chaser.fightsBot && bot->GetExactDist2d(creature) < chaser.reachYards);
+        float const yards = bot->GetExactDist2d(creature);
+        if (chaser.fightsBot && yards < chaser.reachYards)
+        {
+            inReach = true;
+            if (!nearest || yards < nearestYards)
+            {
+                nearest = creature;
+                nearestYards = yards;
+            }
+        }
         ++now.count;
     }
     return changed || now.count != before.count;
+}
+
+// AS12b (AS.36, tentative): the nearest chaser in strike reach is the bot's target while there is one, set without an
+// attack (no Attack call, no strike: the core's leash clock is not touched), so a hinder row on the target reaches it;
+// none in reach: no target
+void AimAtChaser(PlayerbotAI* botAI, Player* bot, Unit* nearest)
+{
+    Value<Unit*>* const target = botAI->GetAiObjectContext()->GetValue<Unit*>("current target");
+    if (target->Get() == nearest)
+        return;
+    target->Set(nearest);
+    bot->SetSelection(nearest ? nearest->GetGUID() : ObjectGuid::Empty);
+}
+
+// AS12b (AS.27): what a ready spell does in the forecast, from its data in memory. A hostile spell strikes (restarts
+// the timer) the nearest chaser that fights the bot, or each one within its radius around the bot; a root holds, a
+// stun, fear or disorient holds and pauses (AwarenessRules::FlightTool); a speed aura on the bot is a Speed tool, a
+// heal, a heal over time and an absorb a Health tool (damage reductions and immunities not counted)
+void AddSpellTools(Player* bot, SpellInfo const* info, AwarenessRules::FlightChasers const& chasers,
+                   std::size_t nearest, AwarenessRules::FlightTools& tools)
+{
+    std::uint32_t const duration = static_cast<std::uint32_t>(std::max(0, info->GetDuration()));
+    float radius = 0.0f;
+    bool hold = false;
+    bool pause = false;
+    float speed = 0.0f;
+    double health = 0.0;
+    for (SpellEffectInfo const& effect : info->GetEffects())
+    {
+        if (!effect.IsEffect())
+            continue;
+        if (effect.HasRadius())
+            radius = std::max(radius, effect.CalcRadius(bot));
+        int32 const value = std::max(0, effect.CalcValue(bot));
+        if (effect.Effect == SPELL_EFFECT_HEAL)
+            health += value;
+        switch (effect.ApplyAuraName)
+        {
+            case SPELL_AURA_MOD_ROOT:
+                hold = true;
+                break;
+            case SPELL_AURA_MOD_STUN:
+            case SPELL_AURA_MOD_FEAR:
+            case SPELL_AURA_MOD_CONFUSE:
+                hold = pause = true;
+                break;
+            case SPELL_AURA_MOD_INCREASE_SPEED:
+                speed = std::max(speed, value / 100.0f);
+                break;
+            case SPELL_AURA_SCHOOL_ABSORB:
+                health += value;
+                break;
+            case SPELL_AURA_PERIODIC_HEAL:
+                if (effect.Amplitude > 0)
+                    health += static_cast<double>(value) * (duration / static_cast<std::uint32_t>(effect.Amplitude));
+                break;
+            default:
+                break;
+        }
+    }
+    if (!info->IsPositive())
+    {
+        AwarenessRules::FlightTool tool{
+            hold ? AwarenessRules::FlightToolKind::Hold : AwarenessRules::FlightToolKind::Strike,
+            0,
+            hold ? duration : 0,
+            0.0f,
+            true,
+            pause};
+        for (std::size_t i = 0; i < chasers.count; ++i)
+        {
+            AwarenessRules::FlightChaser const& chaser = chasers.units[i];
+            bool const inside = radius > 0.0f ? chaser.fightsBot && std::hypot(chaser.x - bot->GetPositionX(),
+                                                                               chaser.y - bot->GetPositionY()) <= radius
+                                              : i == nearest;
+            tool.chaser = static_cast<std::uint8_t>(i);
+            if (inside && !AwarenessRules::AddFlightTool(tools, tool))
+                return;
+        }
+        return;
+    }
+    if (speed > 0.0f && duration > 0)
+        AwarenessRules::AddFlightTool(
+            tools, AwarenessRules::FlightTool{AwarenessRules::FlightToolKind::Speed, 0, duration, speed});
+    if (health > 0.0 && bot->GetMaxHealth())
+        AwarenessRules::AddFlightTool(tools,
+                                      AwarenessRules::FlightTool{AwarenessRules::FlightToolKind::Health, 0, 0,
+                                                                 static_cast<float>(health / bot->GetMaxHealth())});
+}
+
+// AS12b (AS.27, AS.28): the ready rows of the flight's purposes in the bot's table (a defensive, a heal of one, a
+// hinder, a move tool to get away or free), each spell counted once as what it does; ready is the row's standing
+// Known, an instant spell and no cooldown on it. A get-free row counts as the slow on the bot ending now. Read at the
+// take, after each cast and on a change of the chasers, never per tick; no query
+void ReadFlightTools(PlayerbotAI* botAI, Player* bot, Store& store, std::uint32_t nowMs)
+{
+    store.flightTools = AwarenessRules::FlightTools{};
+    LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
+    store.flightCastId = last.id;
+    store.flightCastTime = static_cast<std::int64_t>(last.timer);
+    SpecTableStrategy* const strategy = SpecTableStrategy::Of(botAI);
+    if (!strategy)
+        return;
+    AwarenessRules::FlightChasers const& chasers = store.flightChasers;
+    std::size_t nearest = chasers.count;
+    float nearestYards = 0.0f;
+    for (std::size_t i = 0; i < chasers.count; ++i)
+    {
+        float const yards =
+            std::hypot(chasers.units[i].x - bot->GetPositionX(), chasers.units[i].y - bot->GetPositionY());
+        if (chasers.units[i].fightsBot && (nearest == chasers.count || yards < nearestYards))
+        {
+            nearest = i;
+            nearestYards = yards;
+        }
+    }
+    AiObjectContext* const context = botAI->GetAiObjectContext();
+    spec::TableView const& view = strategy->Table();
+    std::vector<uint32> counted;
+    bool freed = false;
+    for (std::size_t i = 0; i < view.count; ++i)
+    {
+        spec::Row const& row = view.rows[i];
+        bool const getFree = row.kind == spec::Kind::MoveTool && row.purpose == spec::Purpose::Free;
+        bool const purpose = row.kind == spec::Kind::Defensive || row.kind == spec::Kind::Control ||
+                             (row.kind == spec::Kind::Heal && row.scope == spec::HealScope::One) ||
+                             (row.kind == spec::Kind::MoveTool && row.purpose != spec::Purpose::Close);
+        if (!purpose || (getFree && freed) || strategy->StandingAt(i, nowMs) != spec::Standing::Known)
+            continue;
+        CastSpellAction* const cast = dynamic_cast<CastSpellAction*>(context->GetAction(std::string(row.action)));
+        uint32 const id = cast ? context->GetValue<uint32>("spell id", cast->getSpell())->Get() : 0;
+        SpellInfo const* const info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!info || info->CalcCastTime(bot) > 0 || info->IsChanneled() || bot->HasSpellCooldown(id))
+            continue;
+        if (getFree)
+        {
+            freed = AwarenessRules::AddFlightTool(store.flightTools,
+                                                  AwarenessRules::FlightTool{AwarenessRules::FlightToolKind::Free});
+            continue;
+        }
+        if (std::find(counted.begin(), counted.end(), id) != counted.end())
+            continue;
+        counted.push_back(id);
+        AddSpellTools(bot, info, chasers, nearest, store.flightTools);
+    }
 }
 
 // The planar distance from (x, y) to the nearest home of a chaser that fights the bot; 0 with none
@@ -2692,10 +2860,12 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
         PerfMonitor::IsEnabled() ? sPerfMonitor.start(PERF_MON_VALUE, "awareness retreat", nullptr) : nullptr;
     std::uint32_t const nowMs = getMSTime();
     bool inReach = false;
+    Creature* nearest = nullptr;
     store->flightChasers = AwarenessRules::FlightChasers{};
-    ReadChasers(bot, *store, nowMs, inReach);
+    ReadChasers(bot, *store, nowMs, inReach, nearest);
+    ReadFlightTools(botAI, bot, *store, nowMs);
     AwarenessRules::FlightForecast const forecast =
-        AwarenessRules::ForecastFlight(store->flightChasers, BotFlightSelf(bot), AwarenessRules::FlightTools{}, nowMs);
+        AwarenessRules::ForecastFlight(store->flightChasers, BotFlightSelf(bot), store->flightTools, nowMs);
     // AS.27: a flight the bot would not live through is not taken; it fights on, the answer stay until the next moment
     // judges again. The engine rule's leave (Unfightable) has no fight to stay in
     if (cause != FlightCause::Unfightable && !AwarenessRules::TakesFlight(store->fightAnswer, forecast))
@@ -2742,6 +2912,7 @@ bool TakeFlight(PlayerbotAI* botAI, FlightCause cause)
     EncounterHelpers::SetMinionStancesForHold(bot, true, store->stances);
     // The layer moves the bot from here on: the flight issues no move of its own (INTERFACE.md §19.2)
     SetFlightEntries(botAI, bot, *store, nowMs);
+    AimAtChaser(botAI, bot, nearest);
 
     // The take row's amount: the forecast's seconds until the last chaser resets, the flight's expected length
     EventLog::Emit(bot, EventLog::EventType::Retreat, "take", forecast.chasing,
@@ -2789,9 +2960,15 @@ void OnFlightTick(PlayerbotAI* botAI)
     bool changed = false;
     if (!now.dead)
     {
-        changed = ReadChasers(bot, *store, nowMs, inReach);
-        AwarenessRules::FlightForecast const forecast = AwarenessRules::ForecastFlight(
-            store->flightChasers, BotFlightSelf(bot), AwarenessRules::FlightTools{}, nowMs);
+        Creature* nearest = nullptr;
+        changed = ReadChasers(bot, *store, nowMs, inReach, nearest);
+        // AS12b: the tools read again after a cast of the bot and on a change of the chasers (a tool names one)
+        LastSpellCast const& last = botAI->GetAiObjectContext()->GetValue<LastSpellCast&>("last spell cast")->Get();
+        if (changed || last.id != store->flightCastId || static_cast<std::int64_t>(last.timer) != store->flightCastTime)
+            ReadFlightTools(botAI, bot, *store, nowMs);
+        AimAtChaser(botAI, bot, nearest);
+        AwarenessRules::FlightForecast const forecast =
+            AwarenessRules::ForecastFlight(store->flightChasers, BotFlightSelf(bot), store->flightTools, nowMs);
         now.fighting = forecast.chasing;
         now.lives = forecast.lives;
     }

@@ -24,6 +24,8 @@ inline constexpr auto UnholyRows = spec::Rows(
     InterruptRows,
     // Move: Blood Presence
     spec::Form("blood presence"),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation, at its head: the ghoul raised when missing, its stance and spells set (INTERFACE 15.6)
     spec::Pet("raise dead").Instead("no pet"), spec::Pet("toggle pet spell").Instead("has pet"),
     spec::Pet("set pet stance").Instead("new pet"), spec::Pet("toggle pet spell").Instead("new pet"),

@@ -5,13 +5,26 @@
  */
 
 #include "SnareTargetValue.h"
+
 #include "AiObjectContext.h"
+#include "Awareness.h"
 #include "PlayerbotAI.h"
 #include "ServerFacade.h"
 
 Unit* SnareTargetValue::Calculate()
 {
     std::string const spell = qualifier;
+
+    // AS12b (AS.36 (4), tentative): in a flight the snare target is the chaser the flight aims at (the nearest one in
+    // strike reach, set as the current target without an attack), so a hinder reaches it even when it chases a melee
+    // bot; none in spell range, no snare target
+    if (Awareness::Fleeing(botAI))
+    {
+        Unit* const aimed = botAI->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+        if (aimed && aimed->IsAlive() && bot->GetDistance(aimed) <= botAI->GetRange("spell"))
+            return aimed;
+        return nullptr;
+    }
 
     GuidVector attackers = botAI->GetAiObjectContext()->GetValue<GuidVector>("attackers")->Get();
     for (ObjectGuid const guid : attackers)

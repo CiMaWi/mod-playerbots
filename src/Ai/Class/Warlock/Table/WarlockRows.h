@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_WARLOCKROWS_H
 #define PLAYERBOTS_WARLOCKROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Warlock row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, with the options
@@ -90,6 +91,9 @@ inline constexpr auto LastTapRow = spec::Rows(spec::Recover("life tap").Instead(
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): Death Coil on the nearest chaser in strike reach
+inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("death coil").Instead("fleeing in reach"));
 }  // namespace warlock
 
 #endif

@@ -21,6 +21,8 @@ namespace mage
 inline constexpr auto FireRows = spec::Rows(
     // Survive, Dispel, Interrupt, Move
     SurviveRows, CureRows, StealRow, InterruptRow, NovaRow, FireMoveRows, BlinkRow,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    FleeMoveRows, race::RaceRows,
     // Rotation
     ManaRows, FireAoeRows, CcRow, ChannelRow, HotStreakRow, AoeRows, BombAttackersRow, ArmorRows, FireDebuffRows,
     // option "boost": Combustion, Mirror Image

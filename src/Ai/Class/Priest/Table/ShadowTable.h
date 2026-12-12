@@ -26,6 +26,8 @@ inline constexpr auto ShadowRows = spec::Rows(
     spec::Interrupt("silence"), spec::Interrupt("silence on enemy healer", spec::Who::EnemyHealer),
     // Move: the shield needs no step out of Shadowform, which the spell allows (15.4)
     spec::Form("shadowform"),
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     RotationRows, spec::Recover("dispersion", spec::ManaTier::Low), ManaRows,
     // option "shadow aoe"

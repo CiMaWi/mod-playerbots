@@ -9,6 +9,7 @@
 #include <string>
 #include <type_traits>
 
+#include "Awareness.h"
 #include "BotKind.h"
 #include "BotTravel.h"
 #include "CombatRecord.h"
@@ -22,6 +23,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "SpellAuras.h"
 #include "TestConstraints.h"
 #include "TestOrders.h"
 #include "Timer.h"
@@ -71,6 +73,19 @@ void UndoCombatTrace(Player& bot)
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot))
         botAI->combatKnownTraced = false;
 }
+// slow: the snare renewed to its full length while no flight is under way, so a flight the case causes begins held;
+// during a flight it runs out or a get-free tool ends it (awareness-2 AS12b)
+void ApplySlow(Player& bot)
+{
+    PlayerbotAI* botAI = GET_PLAYERBOT_AI(&bot);
+    if (botAI && Awareness::Fleeing(botAI))
+        return;
+    if (Aura* aura = bot.GetAura(TestConstraints::SLOW_SPELL))
+        aura->RefreshDuration();
+    else
+        bot.AddAura(TestConstraints::SLOW_SPELL, &bot);
+}
+void UndoSlow(Player& bot) { bot.RemoveAurasDueToSpell(TestConstraints::SLOW_SPELL); }
 
 // The rows with an apply and undo (TestConstraints::APPLIED); the other rows only set a bit their reader checks
 constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
@@ -78,6 +93,7 @@ constexpr TestConstraints::StateOps<Player> STATE_OPS[] = {
     {TestConstraints::NODAMAGE, ApplyNoDamage, UndoNoDamage},
     {TestConstraints::CASTTRACE, ApplyCombatTrace, UndoCombatTrace},
     {TestConstraints::CLIENTLOG, ApplyClientLog, UndoClientLog},
+    {TestConstraints::SLOW, ApplySlow, UndoSlow},
 };
 static_assert(TestConstraints::Covered(STATE_OPS) == TestConstraints::APPLIED, "every applied row has apply and undo");
 // A set's two stores hold all 64 bits (ST27b): a 32-bit store would drop the high rows without a warning

@@ -142,6 +142,10 @@ constexpr Set REDIRECT = Set{1} << 47;
 constexpr Set CLIENTLOG = Set{1} << 48;  // 46 is taken on an unlanded plan branch
 // the steering layer's test source adds its entries (`aw steer`, awareness-2 AS5b; bit 49: 46 is another branch's)
 constexpr Set STEER = Set{1} << 49;
+// the bot is slowed (Hamstring's aura on it: half its speed for 15 s), renewed while no flight is under way, so a
+// flight begins held (awareness-2 AS12b, the cases of `fleeing held`; bit 50: 46 is another branch's)
+constexpr Set SLOW = Set{1} << 50;
+constexpr std::uint32_t SLOW_SPELL = 1715;
 constexpr std::uint32_t SLOW_PLAN_MS = 40 * 1000;
 constexpr Set FLY_FAILS = FLYFAIL | FLYABORT;
 
@@ -242,6 +246,8 @@ constexpr Row ROWS[] = {
      "applied (TestConstraintStates.cpp): the quest log keeps the 25 slots of a character a client plays"},
     {"steer", Kind::Other, STEER,
      "steering test source (Steering.cpp, awareness-2 AS5b): `aw steer` adds entries only under it; nothing to apply"},
+    {"slow", Kind::Other, SLOW,
+     "applied (TestConstraintStates.cpp, awareness-2 AS12b): a snare on the bot, renewed while it does not flee"},
 };
 
 constexpr Set BitsOf(Kind kind)
@@ -257,7 +263,7 @@ constexpr Set CHOICES = BitsOf(Kind::Hold);
 constexpr Set STATES = BitsOf(Kind::Other);
 // The rows with an apply and undo in STATE_OPS (TestConstraintStates.cpp); a row that only sets a bit its reader
 // checks needs no entry there
-constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG;
+constexpr Set APPLIED = NOFIGHT | NODAMAGE | CASTTRACE | CLIENTLOG | SLOW;
 constexpr Set HOLD = PLANNER | STATUS | ERRAND | HEARTH | NOQUEST;  // `route hold`: every hold row
 static_assert(HOLD == CHOICES && !(CHOICES & STATES), "hold is the hold rows; a bit is one row's");
 // The bits no row takes yet (the selftest prints them); a new row takes the lowest

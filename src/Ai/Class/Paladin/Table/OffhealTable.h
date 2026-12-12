@@ -22,6 +22,8 @@ inline constexpr auto OffhealRows = spec::Rows(
     SurviveRows, spec::Defensive("holy light", HealthTier::Low),
     // Dispel, Interrupt
     CureRows, FreedomRows, InterruptRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    FleeMoveRows, race::RaceRows,
     // Heal: Hand of Protection and Lay on Hands, then Holy Shock and Holy Light; Flash of Light at medium and near
     // full health, Holy Light standing in for it
     ProtectRows, spec::Heal("holy shock on party", HealthTier::Critical),
@@ -29,6 +31,8 @@ inline constexpr auto OffhealRows = spec::Rows(
     spec::Heal("flash of light on party", HealthTier::Medium), spec::Heal("holy light on party", HealthTier::Medium),
     spec::Heal("flash of light on party", HealthTier::AlmostFull),
     spec::Heal("holy light on party", HealthTier::AlmostFull),
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation: Beacon of Light on the main tank, the low-mana seal swap and Divine Plea, the cooldowns
     SnareRows, spec::Renewal("beacon of light on main tank", Subject::Party).Instead("beacon of light on main tank"),
     ThreatRows, WisdomSwapRows, spec::Recover("divine plea", spec::ManaTier::Low),

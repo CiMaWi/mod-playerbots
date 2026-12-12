@@ -33,6 +33,8 @@ inline constexpr auto RestoRows = spec::Rows(
     spec::Dispel("purge", DispelOn::Enemy, DispelType::Magic), CureRows,
     // Interrupt
     spec::Interrupt("wind shear"), spec::Interrupt("wind shear on enemy healer", spec::Who::EnemyHealer),
+    // Flight (awareness AS12b): the move tools and the racials
+    race::RaceRows,
     // Heal
     spec::Heal("riptide on party", HealthTier::Medium, HealScope::Group),
     spec::Heal("chain heal on party", HealthTier::Medium, HealScope::Group),

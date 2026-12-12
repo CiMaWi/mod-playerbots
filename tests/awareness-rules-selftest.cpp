@@ -11461,11 +11461,109 @@ void TestAs12aNames()
 
     Check(!FlightNamePasses(fleeing, {}, false) && FlightNamePasses(FleeMoments{}, {}, false),
           "flight gate: an action without a row is refused during a flight and passes outside one");
-    Check(!FlightNamePasses(fleeing, dash, false) && FlightNamePasses(FleeMoments{}, dash, false),
-          "flight gate: a name that is an escape in one row and a gap closer in another is refused");
+    Check(FlightNamePasses(fleeing, dash, false) && FlightNamePasses(FleeMoments{}, dash, false),
+          "flight gate: a name that is an escape in one row and a gap closer in another passes (AS.36)");
     Check(FlightNamePasses(fleeing, twoEscapes, false), "flight gate: a name whose rows all pass passes");
-    Check(!FlightNamePasses(fleeing, shieldAndHeal, false) && FlightNamePasses(fleeing, shieldAndHeal, true),
+    std::array<FlightGateRow, 1> const healOnly = {heal};
+    Check(FlightNamePasses(fleeing, shieldAndHeal, false) && FlightNamePasses(fleeing, shieldAndHeal, true),
+          "flight gate: a name with a defensive and a heal row passes by its defensive (AS.36)");
+    Check(!FlightNamePasses(fleeing, healOnly, false) && FlightNamePasses(fleeing, healOnly, true),
           "flight gate: a name with a heal row passes only with the bot as the heal's target");
+}
+
+// AS12b (AS.36, tentative): a name passes when one of its rows passes and none of its rows is an attack kind
+void TestAs12bNames()
+{
+    using spec::Kind;
+    using spec::Purpose;
+    FleeMoments const fleeing{true, true, false};
+    FleeMoments const held{true, true, true};
+    FlightGateRow const escape{Kind::MoveTool, Purpose::Escape, spec::HealScope::One, false};
+    FlightGateRow const closer{Kind::MoveTool, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const getFree{Kind::MoveTool, Purpose::Free, spec::HealScope::One, false};
+    FlightGateRow const dispel{Kind::Dispel, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const control{Kind::Control, Purpose::Close, spec::HealScope::One, false};
+    FlightGateRow const recover{Kind::Recover, Purpose::Close, spec::HealScope::One, false};
+    std::array<FlightGateRow, 2> const charge = {closer, closer};
+    std::array<FlightGateRow, 2> const freedom = {dispel, getFree};
+    std::array<FlightGateRow, 2> const thunderstorm = {escape, recover};
+    std::array<FlightGateRow, 2> const hamstring = {control, control};
+
+    Check(!FlightNamePasses(fleeing, charge, false), "flight gate: a pure gap closer is refused (no row passes)");
+    Check(FlightNamePasses(held, freedom, false) && !FlightNamePasses(fleeing, freedom, false),
+          "flight gate: a dispel and a get-free row of one name pass while held, not before");
+    Check(FlightNamePasses(fleeing, thunderstorm, false), "flight gate: an escape with a mana row passes");
+    Check(FlightNamePasses(fleeing, hamstring, false), "flight gate: a hinder with two control rows passes");
+    for (Kind const attack : {Kind::Builder, Kind::Spender, Kind::Filler, Kind::Opener, Kind::Aoe, Kind::Proc,
+                              Kind::Cooldown, Kind::Taunt, Kind::Pet, Kind::Interrupt})
+    {
+        std::array<FlightGateRow, 2> const shared = {
+            escape, FlightGateRow{attack, Purpose::Close, spec::HealScope::One, false}};
+        Check(FlightAttackKind(attack) && !FlightNamePasses(held, shared, true),
+              "flight gate: a name with an attack row is refused, whatever its other rows");
+    }
+    for (Kind const other : {Kind::Defensive, Kind::Dispel, Kind::MoveTool, Kind::Heal, Kind::Form, Kind::Renewal,
+                             Kind::Recover, Kind::Control})
+        Check(!FlightAttackKind(other), "flight gate: the survive, move, hinder and upkeep kinds are no attack");
+}
+
+// AS12b (AS.27, AS.36 tentative): the forecast counts a ready tool as used now. Any hostile spell on a chaser restarts
+// its timer at the cast (Unit::AtTargetAttacked); a stun, fear or disorient also pauses it for its length
+// (Creature::Update extends the leash while UNIT_STATE_LOST_CONTROL); a root does not pause it
+void TestAs12bTools()
+{
+    std::uint32_t const nowMs = 5000;
+    // Struck at 0, 11 s timer: 6 s left at 5 s; the lead (30 yd at 7 yd/s) is shorter
+    FlightChasers const one = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 11, 0, 0.05)});
+    FlightForecast const bare = ForecastFlight(one, FlightSelfOf(1.0), FlightTools{}, nowMs);
+    Check(bare.resetMs[0] == 6000 && std::fabs(bare.lost - 0.30) < 1e-9, "flight tools: the case without a tool");
+    FlightTools root;
+    AddFlightTool(root, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f, true, false});
+    FlightForecast const rooted = ForecastFlight(one, FlightSelfOf(1.0), root, nowMs);
+    Check(rooted.resetMs[0] == 11000 && std::fabs(rooted.lost - 0.35) < 1e-9,
+          "flight tools: a root restarts the timer at the cast and holds the chaser for its length, no pause");
+    FlightTools stun;
+    AddFlightTool(stun, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f, true, true});
+    FlightForecast const stunned = ForecastFlight(one, FlightSelfOf(1.0), stun, nowMs);
+    Check(stunned.resetMs[0] == 15000 && std::fabs(stunned.lost - 0.55) < 1e-9,
+          "flight tools: a stun restarts the timer and pauses it for its length (11 s + 4 s, 4 s held)");
+    FlightTools snare;
+    AddFlightTool(snare, FlightTool{FlightToolKind::Strike, 0, 0, 0.0f, true, false});
+    FlightForecast const snared = ForecastFlight(one, FlightSelfOf(1.0), snare, nowMs);
+    Check(snared.resetMs[0] == 11000 && std::fabs(snared.lost - 0.55) < 1e-9,
+          "flight tools: a hostile spell that holds nothing (a snare) still restarts the timer");
+    Check(snared.lost > bare.lost, "flight tools: a strike can make the forecast worse, as the engine does");
+    FlightTools other;
+    AddFlightTool(other, FlightTool{FlightToolKind::Hold, 1, 4000, 0.0f, true, true});
+    Check(ForecastFlight(one, FlightSelfOf(1.0), other, nowMs).resetMs[0] == bare.resetMs[0],
+          "flight tools: a tool on another chaser leaves this one's reset");
+    FlightTools kept;
+    AddFlightTool(kept, FlightTool{FlightToolKind::Hold, 0, 4000, 0.0f});
+    Check(ForecastFlight(one, FlightSelfOf(1.0), kept, nowMs).resetMs[0] == bare.resetMs[0],
+          "flight tools: a hold already cast (no strike) keeps the chaser's timer: AS11a's replay unchanged");
+    // A get-free tool ends the slow on the bot now
+    FlightChasers const far = FlightChasersOf({FlightChaserAt(1, 0.0f, 0.0f, 1, 0, 0.01)});
+    FlightTools freeing;
+    AddFlightTool(freeing, FlightTool{FlightToolKind::Free, 0, 0, 0.0f});
+    std::uint32_t const slowed = ForecastFlight(far, FlightSelfOf(1.0, 7.0f, 0.5f, 10000), FlightTools{}, 0).resetMs[0];
+    std::uint32_t const freed = ForecastFlight(far, FlightSelfOf(1.0, 7.0f, 0.5f, 10000), freeing, 0).resetMs[0];
+    Check(freed < slowed && freed == ForecastFlight(far, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0],
+          "flight tools: a get-free tool ends the slow at once (the lead as unslowed)");
+    // A speed tool never lengthens the lead
+    FlightTools speed;
+    AddFlightTool(speed, FlightTool{FlightToolKind::Speed, 0, 3000, 0.4f});
+    Check(ForecastFlight(far, FlightSelfOf(1.0), speed, 0).resetMs[0] <
+              ForecastFlight(far, FlightSelfOf(1.0), FlightTools{}, 0).resetMs[0],
+          "flight tools: a speed tool shortens the lead of a chaser reached at the bot's pace");
+    FlightTools heal;
+    AddFlightTool(heal, FlightTool{FlightToolKind::Health, 0, 0, 0.25f});
+    Check(std::fabs(ForecastFlight(one, FlightSelfOf(0.5), heal, nowMs).healthEnd - (0.75 - bare.lost)) < 1e-9,
+          "flight tools: a heal adds its share to the health at the end");
+    FlightTools full;
+    for (std::size_t i = 0; i < FLIGHT_TOOLS_MAX; ++i)
+        AddFlightTool(full, FlightTool{FlightToolKind::Health, 0, 0, 0.01f});
+    Check(!AddFlightTool(full, FlightTool{}) && full.count == FLIGHT_TOOLS_MAX,
+          "flight tools: the list holds FLIGHT_TOOLS_MAX tools, the next is refused");
 }
 
 int main(int argc, char** argv)
@@ -11545,6 +11643,8 @@ int main(int argc, char** argv)
     TestAs12aAttacksRefused();
     TestAs12aPurposes();
     TestAs12aNames();
+    TestAs12bNames();
+    TestAs12bTools();
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }

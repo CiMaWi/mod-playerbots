@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_MAGEROWS_H
 #define PLAYERBOTS_MAGEROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Mage row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, with the options
@@ -110,6 +111,13 @@ inline constexpr auto FireDebuffRows =
 // Filler: the wand below every spell, then melee
 inline constexpr auto FillerRows =
     spec::Rows(spec::Filler("shoot").Requires(spec::Wields(spec::Gear::Wand)), spec::Filler("melee"));
+
+// Flight (awareness AS12b, AS.28): Frost Nova and Blink away while a chaser is in strike reach; Blink also breaks a
+// root or stun on the bot
+inline constexpr auto FleeMoveRows =
+    spec::Rows(spec::MoveTool("frost nova", spec::Purpose::Escape).Instead("fleeing in reach"),
+               spec::MoveTool("blink back", spec::Purpose::Escape).Instead("fleeing in reach"),
+               spec::MoveTool("blink back", spec::Purpose::Free));
 }  // namespace mage
 
 #endif

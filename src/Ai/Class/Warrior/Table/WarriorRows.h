@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_WARRIORROWS_H
 #define PLAYERBOTS_WARRIORROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Rows the Arms and Protection tables share (combat-foundation CFK3), from the warrior's generic list and its `aoe`
@@ -28,6 +29,11 @@ inline constexpr spec::Row DemoralizingShoutAoe =
 inline constexpr spec::Row CleaveAoe = spec::Aoe("cleave", spec::Centre::Target, 2).Option("aoe");
 inline constexpr spec::Row ShockwaveOnSnareTarget =
     spec::Control("shockwave on snare target").Instead("shockwave on snare target").Option("aoe");
+
+// Flight (awareness AS12b, AS.28): Hamstring (Arms, Fury) or Concussion Blow (Protection) on the nearest chaser in
+// strike reach
+inline constexpr auto FleeHamstringRow = spec::Rows(spec::Control("hamstring").Instead("fleeing in reach"));
+inline constexpr auto FleeConcussionRow = spec::Rows(spec::Control("concussion blow").Instead("fleeing in reach"));
 }  // namespace warrior
 
 #endif

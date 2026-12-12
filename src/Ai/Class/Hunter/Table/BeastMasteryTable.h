@@ -19,6 +19,8 @@ namespace hunter
 inline constexpr auto BeastMasteryRows = spec::Rows(
     // Survive, Dispel, Move
     DefenceRows, EscapeRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     PetRows, spec::Cooldown("intimidation").Instead("intimidation"), UpkeepRows, UtilityRows,
     spec::Cooldown("bestial wrath"), spec::Cooldown("kill command").When(spec::Lacks("kill command")),

@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_DEATHKNIGHTROWS_H
 #define PLAYERBOTS_DEATHKNIGHTROWS_H
 
+#include "RaceRows.h"
 #include "SpecTable.h"
 
 // Death knight row groups (combat-foundation INTERFACE §9): the old generic list, which every spec played, cut where
@@ -51,6 +52,9 @@ inline constexpr auto HornRows = spec::Rows(spec::Renewal("horn of winter", Subj
 inline constexpr auto DiseaseRows =
     spec::Rows(spec::Renewal("icy touch", Subject::TargetMine).Instead("icy touch"),
                spec::Renewal("plague strike", Subject::TargetMine).Instead("plague strike"));
+
+// Flight (awareness AS12b, AS.28): Chains of Ice on the nearest chaser in strike reach
+inline constexpr auto FleeHinderRows = spec::Rows(spec::Control("chains of ice").Instead("fleeing in reach"));
 }  // namespace deathknight
 
 #endif

@@ -24,6 +24,8 @@ inline constexpr auto AssassinationRows = spec::Rows(
     // approach, the openers by position
     FormRows, StealthMoveRows, spec::Opener("garrote").When(spec::PowerAtLeast(60)),
     spec::Opener("ambush").When(spec::PowerAtLeast(60)), SprintRow, PositionalOpenerRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    FleeMoveRows, race::RaceRows, FleeHinderRows,
     // Rotation
     SapRow, TricksRow, spec::Renewal("hunger for blood", Subject::Self),
     spec::Cooldown("cold blood").When(spec::Combo(4)), spec::Renewal("slice and dice", Subject::Self),

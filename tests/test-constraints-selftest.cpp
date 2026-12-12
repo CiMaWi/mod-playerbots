@@ -82,6 +82,8 @@ struct ModelUnits
     bool god{false};
     bool traced{false};     // casttrace: the bot is in the combat record's registry (CombatRecord::Track)
     bool clientLog{false};  // the quest log keeps a client's 25 slots
+    bool slowed{false};     // slow: the snare on the bot (renewed only while no flight is under way)
+    bool fleeing{false};
     int applies{0};
 };
 
@@ -108,11 +110,18 @@ void ApplyTrace(ModelUnits& units) { units.traced = true; }
 void UndoTrace(ModelUnits& units) { units.traced = false; }
 void ApplyLog(ModelUnits& units) { units.clientLog = true; }
 void UndoLog(ModelUnits& units) { units.clientLog = false; }
+void ApplySlow(ModelUnits& units)
+{
+    if (!units.fleeing)
+        units.slowed = true;
+}
+void UndoSlow(ModelUnits& units) { units.slowed = false; }
 
 constexpr StateOps<ModelUnits> MODEL_OPS[] = {{NOFIGHT, ApplyNoFight, UndoNoFight},
                                               {NODAMAGE, ApplyNoDamage, UndoNoDamage},
                                               {CASTTRACE, ApplyTrace, UndoTrace},
-                                              {CLIENTLOG, ApplyLog, UndoLog}};
+                                              {CLIENTLOG, ApplyLog, UndoLog},
+                                              {SLOW, ApplySlow, UndoSlow}};
 static_assert(Covered(MODEL_OPS) == APPLIED, "the model covers every applied row");
 
 struct ModelBot
@@ -247,6 +256,14 @@ bool RowWorks(Row const& row)
         return applied.god && !applied.botImmune && !units.god;
     if (name == "clientlog")
         return applied.clientLog && !applied.god && !applied.botImmune && !units.clientLog;
+    if (name == "slow")
+    {
+        // a flight's slow runs out or a get-free tool ends it: no renewal while the bot flees
+        ModelUnits freed;
+        freed.fleeing = true;
+        KeepStates(MODEL_OPS, freed, SLOW);
+        return applied.slowed && !applied.god && !applied.botImmune && !units.slowed && !freed.slowed;
+    }
     // Fails only in the air and past the leg's middle; no other row fails a fly leg; nothing on the bot changes
     bool const untouched = !applied.god && !applied.botImmune && !applied.petImmune && applied.applies == 0;
     bool const failsRight = FlyLegFails(row.bit, 50.0f, 100.0f, true) && FlyLegFails(row.bit, 90.0f, 100.0f, true) &&
@@ -527,7 +544,7 @@ void TestTable()
               "nomount, flee, nouse, nospend, realmaster, onsight, nofly, nocast, novendor, noplan, freeride, "
               "shortgiveup, walkflush, casttrace, anypath, shortavoid, agedeath, passive, nofactory, "
               "freewalk, often, noprofession, ghoststall, slowplan, noauction, joins, nomeet, leavehold, nogrind, "
-              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, clientlog, steer",
+              "holder, bidleast, bidworth, bidend, flipper, noretreat, redirect, clientlog, steer, slow",
           "names: every row for refusals");
     Check(
         Parse("flyfail").set == FLYFAIL && Format(FLYFAIL | NOFIGHT) == "nofight,flyfail" && (FLY_FAILS & CHOICES) == 0,

@@ -26,6 +26,8 @@ inline constexpr auto HolyHealRows = spec::Rows(
     SurviveRows,
     // Dispel
     CureRows,
+    // Flight (awareness AS12b): the move tools and the racials
+    race::RaceRows,
     // Heal
     spec::Heal("divine hymn", HealthTier::Low, HealScope::GroupHard),
     spec::Heal("guardian spirit on party", HealthTier::Critical),
@@ -46,6 +48,8 @@ inline constexpr auto HolyHealRows = spec::Rows(
     spec::Heal("prayer of mending on party", HealthTier::Medium), spec::Heal("flash heal on party", HealthTier::Medium),
     spec::Heal("renew on party", HealthTier::AlmostFull),
     spec::Heal("prayer of mending on party", HealthTier::AlmostFull),
+    // Flight (awareness AS12b): the hinders
+    FleeHinderRows,
     // Rotation
     RotationRows, ManaRows,
     // option "healer dps"

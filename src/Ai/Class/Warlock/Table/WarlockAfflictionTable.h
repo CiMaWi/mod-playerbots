@@ -20,6 +20,8 @@ namespace warlock
 inline constexpr auto AfflictionRows = spec::Rows(
     // Survive, Dispel, Interrupt
     SurviveRows, FelhunterRows,
+    // Flight (awareness AS12b): the move tools, the racials, the hinders
+    race::RaceRows, FleeHinderRows,
     // Rotation
     TapRow, ShardRows, CcRows, GlyphTapRow, CurseRows, TankRows, ImmolationAuraRow, AoeRows,
     spec::Renewal("corruption on attacker", Subject::Target).Instead("corruption on attacker"),
