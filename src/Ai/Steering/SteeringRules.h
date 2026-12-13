@@ -79,7 +79,11 @@ enum class Mutant : std::uint8_t
     StandingWinsTie,
     KeepOutAheadWithMargin,
     AwayAboveKeepOuts,
-    TrailBehind
+    TrailBehind,
+    WatchRefuses,
+    AttentionNearOnly,
+    AttentionStill,
+    AttentionAnySide
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1372,6 +1376,115 @@ inline WobbleCut WobbleText(char* out, std::size_t cap, std::uint8_t a, std::uin
             made.length += static_cast<std::size_t>(size);
     }
     return made;
+}
+
+// The watch (AS16, AS.31; INTERFACE.md §19.6): the layer's third state, beside inactive and active. A raw order that
+// moves a bot outside a fight arms it, and it stays armed while the bot moves so; while armed and no source has
+// entries, the layer reads its near picture every WATCH_MS and says which creatures have the bot's attention. It issues
+// no order and refuses none
+constexpr float ATTENTION_YARDS = 30.0f;              // the quest executor's engage distance
+constexpr float ATTENTION_SECONDS = HORIZON_SECONDS;  // how far ahead a longer reach counts as entered
+constexpr std::uint32_t WATCH_MS = 500;
+
+// What arms the watch at a raw order and keeps it armed at its step
+struct WatchIn
+{
+    bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
+    bool inFight = false;   // the bot is in combat
+    bool ghost = false;     // dead or a ghost
+    bool aboard = false;    // on a transport or a vehicle
+    bool inFlight = false;  // on a flight path
+};
+
+inline bool Watches(WatchIn const& in) { return in.moves && !in.inFight && !in.ghost && !in.aboard && !in.inFlight; }
+
+// The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does
+inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::WatchRefuses)
+        return listActive || watching;
+#endif
+    return listActive;
+}
+
+// The watching bot: its place, its move now (its spline's direction at the spline's speed; none while it stands) and
+// the distance its pet follows at (AS.24)
+struct Watcher
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    Point velocity;
+    float petYards = 0.0f;
+};
+
+// The creatures with the bot's attention: their indices in the picture and their ids, in the picture's order
+struct AttentionList
+{
+    std::size_t count = 0;
+    std::array<std::uint8_t, UNITS_MAX> unit{};
+    std::array<std::uint64_t, UNITS_MAX> id{};
+};
+
+// A creature that would attack: an enemy with an aggro reach against this bot (a player or a neutral creature has none)
+inline bool WouldAttack(Unit const& unit)
+{
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::AttentionAnySide)
+        return true;
+#endif
+    return unit.side == Side::Enemy && unit.aggroReach > 0.0f;
+}
+
+// Attention (AS.31): a creature that would attack has it within ATTENTION_YARDS, or when the bot's movement enters its
+// reach plus the margin and the pet's distance within ATTENTION_SECONDS, both moving straight on (the default
+// keep-out's disc: at its place while free or fighting the bot, at its home while it runs home or fights someone else).
+// A reach shorter than 30 yd counts too: a rider enters it from beyond 30 yd within the second
+inline bool HasAttention(Watcher const& bot, Unit const& unit)
+{
+    if (!WouldAttack(unit))
+        return false;
+    bool const atHome = unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther;
+    Point const anchor = atHome ? Point{unit.homeX, unit.homeY} : Point{unit.x, unit.y};
+    Point const from = Sub(anchor, Point{bot.x, bot.y});
+    if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
+        return true;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::AttentionNearOnly)
+        return false;
+    bool const still = mutant == Mutant::AttentionStill;
+#else
+    bool constexpr still = false;
+#endif
+    Point const closing = Sub(atHome || still ? Point{} : Velocity(unit), bot.velocity);
+    float const reach = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, bot.petYards);
+    return SegmentMin(from, Add(from, Scale(closing, ATTENTION_SECONDS))) < reach;
+}
+
+inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)
+{
+    AttentionList list;
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+        if (HasAttention(bot, units[u]))
+        {
+            list.unit[list.count] = static_cast<std::uint8_t>(u);
+            list.id[list.count++] = units[u].id;
+        }
+    return list;
+}
+
+// Whether a creature has attention now that had none at the list before (the watch's wake)
+inline bool AnyNew(AttentionList const& before, AttentionList const& now)
+{
+    for (std::size_t i = 0; i < now.count; ++i)
+    {
+        bool known = false;
+        for (std::size_t j = 0; j < before.count && !known; ++j)
+            known = before.id[j] == now.id[i];
+        if (!known)
+            return true;
+    }
+    return false;
 }
 }  // namespace SteeringRules
 

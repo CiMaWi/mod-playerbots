@@ -8,7 +8,9 @@
 // generated worlds played step by step with invariants 1 to 11 checked at every step, a counterexample search over
 // fixed seeds, each wrong rule of §12 built by the mutant switch and caught, and the time per decision. A fleeing bot
 // (AS27a, §19.9): invariants 13 to 19 over generated camps, pockets and corridors with one to five chasers, the two
-// recorded moments of the stuck flight as fixed cases, and the decisions of a bot that does not flee pinned.
+// recorded moments of the stuck flight as fixed cases, and the decisions of a bot that does not flee pinned. The watch
+// (AS16, AS.31, §19.6): invariants 20 to 22 over generated pictures of up to 32 units around a bot that walks, runs or
+// rides, each with its own case.
 
 #define STEERING_RULES_MUTANTS
 
@@ -59,7 +61,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 19;
+constexpr int INVARIANTS = 22;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -72,6 +74,11 @@ constexpr float CLIP_YARDS = 1.0f;        // invariant 16: a pass at most this d
 constexpr float ENTERED_YARDS = 0.01f;    // invariants 14 and 16: deeper than this is entered
 // Invariant 19: the decisions of the hand-made cases and the search at bf74acc9, before AS27a (none of them flees)
 constexpr std::uint64_t NON_FLEEING_FINGERPRINT = 0x87badffee98cb64full;
+// The watch (AS16)
+constexpr std::uint32_t WATCH_SEED = 20261214;
+constexpr int WATCH_WORLDS = 4000;
+constexpr int WATCH_MUTANT_WORLDS = 600;
+constexpr int WATCH_SAMPLES = 100;  // invariant 21: the next second sampled this often
 
 std::uint8_t RankOf(Rank rank) { return Steering::RankValue(rank); }
 
@@ -115,7 +122,10 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "flee-caster",
                                                            "flee-beside",
                                                            "flee-turn",
-                                                           "fingerprint"};
+                                                           "fingerprint",
+                                                           "watch-quiet",
+                                                           "watch-reach",
+                                                           "watch-friend"};
 
 struct Tally
 {
@@ -169,7 +179,10 @@ void Fold(std::uint64_t value)
 // them; 16 a caster's radius is not clipped where a melee creature's can be; 17 the distance from the chasers' homes
 // does not shrink over 3 s where a direction gains; 18 a within whose point lies on no gaining heading changes no
 // decision, and every turn of more than 90 degrees between two steps has a cause ranked above the run direction
-// (AS.47); 19 a bot that does not flee gets the decisions it got
+// (AS.47); 19 a bot that does not flee gets the decisions it got. The watch's (AS16): 20 watching issues no order and
+// refuses none, and only a move outside a fight (no ghost, no transport, no flight) arms it; 21 no creature whose reach
+// plus the margin the bot enters within the next second is missing, nor one that would attack within 30 yd; 22 a
+// creature that would not attack never has attention
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -2248,6 +2261,222 @@ void CaseMoment(bool first)
             nearestPass);
 }
 
+// The watch (AS16, AS.31): the test's own truth, written apart from the rule. A creature that would attack is an enemy
+// with an aggro reach against the bot; its reach plus the margin and the pet's distance is measured from its place
+// while it is free or fights the bot, from its home while it runs home or fights someone else; a free one walks
+// straight on at its velocity, a home stays
+bool TruthAttacks(Unit const& u) { return u.side == Side::Enemy && u.aggroReach > 0.0f; }
+
+bool TruthAtHome(Unit const& u) { return u.state == UnitState::RunsHome || u.state == UnitState::FightsOther; }
+
+Point TruthAnchor(Unit const& u, float seconds)
+{
+    if (TruthAtHome(u))
+        return {u.homeX, u.homeY};
+    if (!u.moving || u.allowedSpeed <= 0.0f)
+        return {u.x, u.y};
+    return {u.x + std::cos(u.moveAngle) * u.allowedSpeed * seconds,
+            u.y + std::sin(u.moveAngle) * u.allowedSpeed * seconds};
+}
+
+// Invariants 21 and 22 for every unit of one picture; true when every check passed
+bool CheckWatch(Watcher const& bot, Unit const* units, std::size_t unitCount)
+{
+    long const failedBefore = tally.failed;
+    AttentionList const list = Attend(bot, units, unitCount);
+    Check(20, list.count <= unitCount, "the attention list is longer than the picture");
+    for (std::size_t u = 0; u < unitCount; ++u)
+    {
+        Unit const& unit = units[u];
+        bool listed = false;
+        for (std::size_t i = 0; i < list.count; ++i)
+            if (list.unit[i] == u)
+            {
+                listed = true;
+                Check(20, list.id[i] == unit.id, "an attention entry names another unit than its index");
+            }
+        if (!TruthAttacks(unit))
+        {
+            Check(22, !listed, "a creature that would not attack has attention");
+            continue;
+        }
+        float const reach = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, bot.petYards);
+        bool enters = Length(Sub(TruthAnchor(unit, 0.0f), Point{bot.x, bot.y})) <= ATTENTION_YARDS - EPS;
+        for (int k = 0; k <= WATCH_SAMPLES && !enters; ++k)
+        {
+            float const t = static_cast<float>(k) / WATCH_SAMPLES;
+            Point const at = Add(Point{bot.x, bot.y}, Scale(bot.velocity, t));
+            enters = Length(Sub(TruthAnchor(unit, t), at)) < reach - EPS;
+        }
+        if (enters)
+            Check(21, listed, "a creature whose reach the bot enters within a second, or within 30 yd, is missing");
+    }
+    return tally.failed == failedBefore;
+}
+
+Unit WatchUnit(std::uint64_t id, Point at, float aggroReach)
+{
+    Body const body = Enemy(id, at, aggroReach);
+    return body.unit;
+}
+
+// Invariant 20: only entries refuse; the watch arms on a move outside a fight, never for a ghost, aboard or in flight
+void CaseWatchQuiet()
+{
+    currentCase = "watch-quiet";
+    for (int active = 0; active < 2; ++active)
+        for (int armed = 0; armed < 2; ++armed)
+            Check(20, RefusesRaw(active != 0, armed != 0) == (active != 0),
+                  "a raw order is refused without entries, or let through with them");
+    for (int bits = 0; bits < 32; ++bits)
+    {
+        WatchIn in;
+        in.moves = (bits & 1) != 0;
+        in.inFight = (bits & 2) != 0;
+        in.ghost = (bits & 4) != 0;
+        in.aboard = (bits & 8) != 0;
+        in.inFlight = (bits & 16) != 0;
+        Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
+    }
+}
+
+// Invariant 21: a long reach the bot rides into within the second, beyond 30 yd; a creature within 30 yd to the side;
+// one behind out of reach has none. A walking creature ahead closes on the bot faster than the bot alone would
+void CaseWatchReach()
+{
+    currentCase = "watch-reach";
+    Watcher bot;
+    bot.velocity = {14.0f, 0.0f};  // ridden at 100 %
+    std::array<Unit, 4> units{WatchUnit(1, {34.0f, 0.0f}, 18.0f), WatchUnit(2, {5.0f, 26.0f}, 5.0f),
+                              WatchUnit(3, {-40.0f, 0.0f}, 10.0f), WatchUnit(4, {30.0f, 18.0f}, 10.0f)};
+    units[3].moving = true;
+    units[3].moveAngle = -TWO_PI / 4.0f;  // towards the bot's way at 7 yd/s
+    CheckWatch(bot, units.data(), units.size());
+    AttentionList const list = Attend(bot, units.data(), units.size());
+    std::array<bool, 4> listed{};
+    for (std::size_t i = 0; i < list.count; ++i)
+        listed[list.unit[i]] = true;
+    Check(0, listed[0], "watch-reach: the long reach ahead, 34 yd off, has no attention");
+    Check(0, listed[1], "watch-reach: the creature 26 yd to the side has no attention");
+    Check(0, !listed[2], "watch-reach: the creature behind, out of reach, has attention");
+    Check(0, listed[3], "watch-reach: the creature walking onto the way has no attention");
+    // A pet out widens the reach by its distance (AS.24): walking, the bot enters it within the horizon only with it
+    bot.velocity = {2.5f, 0.0f};
+    bot.petYards = 5.0f;
+    Unit const far = WatchUnit(5, {38.0f, 0.0f}, 25.0f);
+    Check(0, Attend(bot, &far, 1).count == 1, "watch-reach: the pet's distance is not part of the reach");
+    CheckWatch(bot, &far, 1);
+    // A creature that runs home is watched at its home
+    Unit home = WatchUnit(6, {0.0f, 2.0f}, 10.0f);
+    home.state = UnitState::RunsHome;
+    home.homeX = 70.0f;
+    home.homeY = 30.0f;
+    bot.petYards = 0.0f;
+    Check(0, Attend(bot, &home, 1).count == 0, "watch-reach: a creature running home is watched at its place");
+    CheckWatch(bot, &home, 1);
+}
+
+// Invariant 22: an ally, a neutral creature (no aggro reach) and a player beside the bot have no attention
+void CaseWatchFriend()
+{
+    currentCase = "watch-friend";
+    Watcher bot;
+    bot.velocity = {7.0f, 0.0f};
+    std::array<Unit, 3> units{WatchUnit(1, {3.0f, 0.0f}, 20.0f), WatchUnit(2, {4.0f, 1.0f}, 0.0f),
+                              WatchUnit(3, {2.0f, -2.0f}, 0.0f)};
+    units[0].side = Side::Ally;
+    units[2].targetsBot = true;  // a hostile player who targets the bot: no creature's aggro
+    CheckWatch(bot, units.data(), units.size());
+    Check(0, Attend(bot, units.data(), units.size()).count == 0,
+          "watch-friend: a unit that would not attack is listed");
+}
+
+// Invariants 20 to 22 over generated pictures: the bot walks, runs, rides or stands, with or without a pet; units of
+// both sides, with and without an aggro reach up to 45 yd, standing or moving up to 14 yd/s, free, fighting, running
+// home; the time per watch rule at the largest picture
+void SearchWatch(int worlds, bool record)
+{
+    long failedWorlds = 0;
+    long attended = 0;
+    long seen = 0;
+    for (int w = 0; w < worlds; ++w)
+    {
+        std::uint32_t const seed = WATCH_SEED + static_cast<std::uint32_t>(w) * 7919u;
+        currentSeed = seed;
+        currentCase = "watch-search";
+        Generator g(seed);
+        Watcher bot;
+        bot.x = g.Range(-100.0f, 100.0f);
+        bot.y = g.Range(-100.0f, 100.0f);
+        constexpr std::array<float, 6> SPEEDS{0.0f, 2.5f, 7.0f, 11.2f, 14.0f, 21.0f};
+        float const speed = SPEEDS[static_cast<std::size_t>(g.Int(0, 5))];
+        float const heading = g.Range(0.0f, TWO_PI);
+        bot.velocity = {std::cos(heading) * speed, std::sin(heading) * speed};
+        bot.petYards = g.Chance(0.3f) ? g.Range(2.0f, 6.0f) : 0.0f;
+        std::array<Unit, UNITS_MAX> units{};
+        std::size_t const count = static_cast<std::size_t>(g.Int(0, static_cast<int>(UNITS_MAX)));
+        for (std::size_t u = 0; u < count; ++u)
+        {
+            float const angle = g.Range(0.0f, TWO_PI);
+            float const distance = g.Range(0.0f, 50.0f);
+            Unit unit = WatchUnit(100 + u, {bot.x + std::cos(angle) * distance, bot.y + std::sin(angle) * distance},
+                                  g.Chance(0.2f) ? 0.0f : g.Range(3.0f, 45.0f));
+            unit.side = g.Chance(0.15f) ? Side::Ally : Side::Enemy;
+            unit.moving = g.Chance(0.5f);
+            unit.moveAngle = g.Range(0.0f, TWO_PI);
+            unit.allowedSpeed = g.Chance(0.1f) ? 0.0f : g.Range(1.0f, 14.0f);
+            unit.targetsBot = g.Chance(0.1f);
+            unit.state = static_cast<UnitState>(g.Int(0, 3));
+            unit.homeX = unit.x + g.Range(-30.0f, 30.0f);
+            unit.homeY = unit.y + g.Range(-30.0f, 30.0f);
+            units[u] = unit;
+        }
+        WatchIn in;
+        in.moves = g.Chance(0.6f);
+        in.inFight = g.Chance(0.2f);
+        in.ghost = g.Chance(0.1f);
+        in.aboard = g.Chance(0.1f);
+        in.inFlight = g.Chance(0.1f);
+        Check(20, Watches(in) == (in.moves && !in.inFight && !in.ghost && !in.aboard && !in.inFlight),
+              "the watch arms other than on a move outside a fight, alive, afoot");
+        Check(20, !RefusesRaw(false, Watches(in)), "watching refuses a raw order");
+        if (!CheckWatch(bot, units.data(), count))
+        {
+            ++failedWorlds;
+            if (record && counterexamples++ < 10)
+                std::printf("counterexample: watch picture seed %u (%zu units)\n", seed, count);
+        }
+        attended += static_cast<long>(Attend(bot, units.data(), count).count);
+        seen += static_cast<long>(count);
+    }
+    if (!record)
+        return;
+    std::printf("watch search: %d pictures from seed %u, %ld units seen, %ld with attention, %ld pictures failed\n",
+                worlds, WATCH_SEED, seen, attended, failedWorlds);
+    // The time per watch rule at the largest picture (the near read is the game's, measured live)
+    Generator g(WATCH_SEED);
+    std::array<Unit, UNITS_MAX> units{};
+    for (std::size_t u = 0; u < UNITS_MAX; ++u)
+    {
+        units[u] = WatchUnit(100 + u, {g.Range(-50.0f, 50.0f), g.Range(-50.0f, 50.0f)}, g.Range(3.0f, 45.0f));
+        units[u].moving = u % 2 == 0;
+        units[u].moveAngle = g.Range(0.0f, TWO_PI);
+    }
+    Watcher bot;
+    bot.velocity = {7.0f, 0.0f};
+    constexpr int calls = 20000;
+    std::size_t sink = 0;
+    auto const start = std::chrono::steady_clock::now();
+    for (int i = 0; i < calls; ++i)
+    {
+        bot.x = static_cast<float>(i % 7);
+        sink += Attend(bot, units.data(), units.size()).count;
+    }
+    double const us =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / calls;
+    std::printf("time per watch rule at %zu units: %.3f us%s\n", UNITS_MAX, us, sink == 12345u ? "." : "");
+}
+
 void HandMade()
 {
     currentSeed = 0;
@@ -2279,6 +2508,9 @@ void HandMade()
     CaseFleeTurn();
     CaseMoment(true);
     CaseMoment(false);
+    CaseWatchQuiet();
+    CaseWatchReach();
+    CaseWatchFriend();
 }
 
 // A world from its seed: units that stand, move straight, turn, chase, blink and run home; walls, pockets, a void, an
@@ -2618,7 +2850,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 17> MUTANTS{{
+constexpr std::array<MutantRow, 21> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -2636,6 +2868,10 @@ constexpr std::array<MutantRow, 17> MUTANTS{{
     {Mutant::KeepOutAheadWithMargin, "measures a fleeing bot's keep-outs 3 s ahead with the margin", 14},
     {Mutant::AwayAboveKeepOuts, "ranks the way away above the keep-outs", 14},
     {Mutant::TrailBehind, "lets the trail draw a fleeing bot towards a point behind it", 18},
+    {Mutant::WatchRefuses, "refuses raw orders while watching", 20},
+    {Mutant::AttentionNearOnly, "gives attention within 30 yd only", 21},
+    {Mutant::AttentionStill, "takes the creatures as standing", 21},
+    {Mutant::AttentionAnySide, "gives every unit attention", 22},
 }};
 
 void Mutants()
@@ -2649,6 +2885,7 @@ void Mutants()
         HandMade();
         Search(MUTANT_WORLDS, false);
         SearchFlee(FLEE_MUTANT_WORLDS, false);
+        SearchWatch(WATCH_MUTANT_WORLDS, false);
         mutant = Mutant::None;
         Tally const found = tally;
         tally = kept;
@@ -2805,6 +3042,7 @@ int main(int argc, char** argv)
     currentCase = "fingerprint";
     Check(19, fingerprint == NON_FLEEING_FINGERPRINT, "a bot that does not flee got other decisions than before AS27a");
     SearchFlee(FLEE_WORLDS, true);
+    SearchWatch(WATCH_WORLDS, true);
     std::printf("search: %d worlds of %d steps from seed %u\n", SEARCH_WORLDS, WORLD_STEPS, SEED);
     std::printf(
         "invariant 4 exempted (all cases; search worlds): %ld returns the ground forced (%ld worlds), %ld "

@@ -23,7 +23,10 @@ class PlayerbotAI;
 // with a lapse on the bot's map thread; while any source has entries, the layer steps on its own clock from the early
 // block of PlayerbotAI::UpdateAI (BotWork::Steer): its own near picture, the rule (SteeringRules::Decide), then a bare
 // straight order when the decision changes or the order under way is nearly used up. It never takes the update.
-// Death, a teleport and a change of map empty the list. A bot that never steers has no store.
+// Death, a teleport and a change of map empty the list. A bot that never steers has no store. The watch (AS16, §19.6),
+// the layer's third state: a raw order that moves the bot outside a fight arms it (and makes the store); while armed
+// and no source has entries, it reads the near picture every WATCH_MS and keeps which creatures have the bot's
+// attention. It issues no order and refuses none.
 namespace Steering
 {
 constexpr std::uint32_t STEP_MS = static_cast<std::uint32_t>(SteeringRules::STEP_SECONDS * 1000.0f);
@@ -84,6 +87,16 @@ struct Store
     std::array<SteeringRules::Entry, SteeringRules::LIST_MAX> testEntries{};
     std::size_t testCount = 0;
     bool testRenew = false;
+    // The watch (AS16): armed, its clock, the creatures with attention at its last step (indices into units) and its
+    // counters: arms, steps, the time armed summed at its steps, wakes
+    bool watching = false;
+    std::uint32_t nextWatchMs = 0;
+    std::uint32_t lastWatchMs = 0;
+    SteeringRules::AttentionList attention;
+    std::uint32_t watchArms = 0;
+    std::uint32_t watchSteps = 0;
+    std::uint32_t watchMs = 0;
+    std::uint32_t watchWakes = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -98,6 +111,9 @@ void Clear(PlayerbotAI* botAI, Source source);
 SteeringRules::Report const* Read(PlayerbotAI const* botAI);
 // Whether any source has entries
 bool Active(PlayerbotAI const* botAI);
+// The creatures with the bot's attention at the watch's last step (AS16, AS.31; SteeringRules::HasAttention); nullptr
+// while the watch is not armed or a source has entries. A creature newly in it woke the AI (BotEvents::Steer)
+SteeringRules::AttentionList const* Attention(PlayerbotAI const* botAI);
 
 // A raw order of the bot's AI: a move or a stop changes its motion; a turn in place launches a spline of its own,
 // which ends a move under way, so it counts as an order only while the bot moves
@@ -108,8 +124,8 @@ enum class Raw : std::uint8_t
 };
 // The refusal (§7): every low-level movement order of the bot's AI asks this first and is not given when it says true.
 // True while the layer is active; counted. A refused move returns as a move that failed, a refused stop or turn is
-// skipped. Movement the engine forces (knockback, charge, fear, root, a fall) and teleports never ask. Idle cost: one
-// pointer test
+// skipped. Movement the engine forces (knockback, charge, fear, root, a fall) and teleports never ask. Without entries
+// it arms the watch (AS16) on a move outside a fight, alive and afoot, and says false; armed, its cost is one flag test
 bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
