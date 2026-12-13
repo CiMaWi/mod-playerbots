@@ -422,7 +422,7 @@ GoTo::Answer NewRpgBaseAction::Approach(ObjectGuid guid, float distance, bool en
             return trip;
 
         walk.byTrip = false;
-        walk.tripped = guid;
+        walk.tripped = walk.object;
         walk.object = ObjectGuid();
         walk.state = {};
         return ::GoTo::Answer::Going;

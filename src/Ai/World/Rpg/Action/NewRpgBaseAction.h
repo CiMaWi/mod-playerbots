@@ -85,7 +85,7 @@ protected:
     // An off-mesh bot's way back onto the mesh (WorldTravel::OffMeshNext): hearth, else an unseen short move; which
     // one it took
     WorldTravel::OffMeshRecovery RecoverOffMesh();
-    // Casts the hearthstone as a player would (off the mount first, on the ground). On a refusal `refusal` holds the
+    // Casts the hearthstone (UseHearthStone leaves the mount and form first). On a refusal `refusal` holds the
     // reason word (WorldTravel::HearthRefusalWord) and `castResult` the core's SpellCastResult for cast_failed
     bool CastHearth(char const*& refusal, float& castResult);
     // The last yards to an object (WT64g; PLAN 3.20 (8), sites 12-14): a vendor, a quest giver or ender, a trainer, a
@@ -117,9 +117,13 @@ protected:
 
     /* QUEST RELATED ACTION */
     bool SearchQuestGiverAndAcceptOrReward();
-    // QT38 review: whether the giver search's approach goes by a trip of its own (a stand only reached far round), and
-    // the skip of that giver as a failed approach's: its walk dropped, the giver value read again
-    bool GiverApproachByTrip() const { return approachWalk && approachWalk->byTrip; }
+    // QT38 review: whether the giver search's approach waits on a trip, its own (a stand only reached far round) or the
+    // status's (pathing PA188), neither of which a held trip can walk off; and the skip of that giver as a failed
+    // approach's: its walk dropped, the giver value read again
+    bool GiverApproachByTrip() const
+    {
+        return approachWalk && (approachWalk->byTrip || !approachWalk->awaited.IsEmpty());
+    }
     void SkipApproachedGiver();
     bool AcceptQuest(Quest const* quest, ObjectGuid guid);
     // Questing-4 QU25 (QU.10): the held quest dropped and taken again at the giver in one call (the start of a beaten

@@ -939,8 +939,6 @@ void LeaveStranded(PlayerbotAI* botAI, Player* bot, TravelLegs::Trip& trip, Trav
     if (exit == TravelLegs::StrandedExit::None)
         return;
     bool const hearth = exit == TravelLegs::StrandedExit::Hearth;
-    if (hearth && bot->IsMounted())
-        CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
     bool const cast = hearth && botAI->DoSpecificAction("hearthstone", Event(), true);
     TravelLegs::NoteStrandedExit(trip, stranded, cast);
     LOG_DEBUG("playerbots", "[Route] {} stranded aboard {}: hearthstone {}", bot->GetName(), trip.offFirst.entry,

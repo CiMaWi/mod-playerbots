@@ -18,7 +18,6 @@
 #include "GroundRules.h"
 #include "IVMapMgr.h"
 #include "MapCollisionData.h"
-#include "MountRules.h"
 #include "MoveSpline.h"
 #include "NewRpgHelpers.h"
 #include "NewRpgInfo.h"
@@ -143,17 +142,7 @@ bool NewRpgBaseAction::CastHearth(char const*& refusal, float& castResult)
 {
     refusal = nullptr;
     castResult = 0.0f;
-    // The core refuses a mounted cast (SPELL_FAILED_NOT_MOUNTED) and a flight form one, where a player's client leaves
-    // the mount or the form first; in the air that would be a fall, so only on the ground
     bool const flying = bot->IsFlying() || bot->IsInFlight();
-    bool const flightForm = bot->GetShapeshiftForm() == FORM_FLIGHT || bot->GetShapeshiftForm() == FORM_FLIGHT_EPIC;
-    if (!flying && !bot->IsInCombat())
-    {
-        if (bot->IsMounted())
-            CheckMountStateAction::Dismount(bot, MountRules::How::Hearth);
-        if (flightForm)
-            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
-    }
     if (botAI->DoSpecificAction("hearthstone", Event(), true))
         return true;
 

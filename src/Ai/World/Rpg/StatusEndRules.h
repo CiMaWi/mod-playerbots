@@ -211,14 +211,14 @@ constexpr bool FollowerTakesGivers(std::uint32_t holder, bool onFoot, bool walki
 }
 
 // What the follower does after that search (QT38 review). A search that holds the bot turns the trip aside, and its
-// clocks pause, but an approach that goes by a trip of its own (a stand reached only far round, GoTo::ApproachBound)
-// cannot be walked off the held trip: the giver is skipped as a failed approach's is, and the trip steps on the same
-// tick, so no paused clock stands over a bot that does not move
+// clocks pause, but an approach that waits on a trip (its own for a stand reached only far round, GoTo::ApproachBound,
+// or the status's to the giver) cannot be walked off the held trip: the giver is skipped as a failed approach's is,
+// and the trip steps on the same tick, so no paused clock stands over a bot that does not move
 enum class TripGiver : std::uint8_t
 {
     Step,   // no giver holds the bot: the trip steps
     Aside,  // the approach or the take holds the bot: the trip yields
-    Skip    // the approach needs a trip of its own: the giver is skipped and the trip steps
+    Skip    // the approach waits on a trip: the giver is skipped and the trip steps
 };
 
 constexpr TripGiver FollowerGiver(bool held, bool byTrip)
