@@ -14,6 +14,7 @@
 #include "AssemblyMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
+#include "DungeonVisits.h"
 #include "EventLog.h"
 #include "FriendMgr.h"
 #include "GameTime.h"
@@ -59,6 +60,22 @@ std::string NameOf(uint32 guid)
 
 // A bot of any kind but a self bot (a person's own character under its AI)
 bool IsBot(Player* player) { return player && GET_PLAYERBOT_AI(player) && !IsSelfBot(player); }
+
+// World thread, at a done run's end: the dungeon (the purpose's target, a catalogue id) is finished for every online
+// bot member of the group. A purpose without a target (the console's want without one) notes nothing
+void NoteVisits(uint32 groupId, uint32 dungeon)
+{
+    Group* group = groupId && dungeon ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (IsBot(member))
+            DungeonVisits::Note(member, dungeon);
+    }
+}
 
 // The first word and the rest of a console line
 std::pair<std::string, std::string_view> SplitName(char const* args)
@@ -483,9 +500,13 @@ void GroupPurposeMgr::Drain()
                 if (!purpose || !TakesRunEnd(purpose->kind))
                     break;
                 EndReason const reason = RunEndReason(event.kind == HookKind::RunDone);
-                if (_heldEnds.emplace(purpose->asker, HeldEnd{reason, Now()}).second)
-                    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
-                             KindWord(purpose->kind), NameOf(purpose->asker), purpose->group, EndWord(reason));
+                if (!_heldEnds.emplace(purpose->asker, HeldEnd{reason, Now()}).second)
+                    break;
+                LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
+                         KindWord(purpose->kind), NameOf(purpose->asker), purpose->group, EndWord(reason));
+                // A done run is each bot member's finished dungeon (WD5d): a first visit is no reason to come again
+                if (reason == EndReason::Done)
+                    NoteVisits(purpose->group, purpose->target);
                 break;
             }
         }

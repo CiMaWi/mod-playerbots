@@ -28,7 +28,7 @@
 //   lets the memory remember a failed one; a second Finish of the same asker finds nothing.
 namespace AssemblyRules
 {
-// The console's want after the bot's name: <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]
+// The console's want after the bot's name: <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]]
 struct WantOrder
 {
     Kind kind = Kind::Meet;
@@ -38,14 +38,15 @@ struct WantOrder
     float y = 0.0f;
     float z = 0.0f;
     uint32_t seconds = 0;  // 0: the family's default deadline
+    uint32_t target = 0;   // the kind's target (a dungeon's catalogue id); 0: none
 };
 
 // Empty on success, else what is wrong
 inline std::string ParseWant(std::string_view text, WantOrder& order)
 {
     std::vector<std::string_view> const words = GroupPurposeRules::Words(text);
-    if (words.size() < 7 || words.size() > 8)
-        return "wants <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>]";
+    if (words.size() < 7 || words.size() > 9)
+        return "wants <kind> <slots> <steps> <map> <x> <y> <z> [<seconds> [<target>]]";
 
     std::optional<Kind> const kind = GroupPurposeRules::ParseKind(words[0]);
     if (!kind)
@@ -63,9 +64,12 @@ inline std::string ParseWant(std::string_view text, WantOrder& order)
         return "map and place must be numbers";
 
     order.seconds = 0;
-    if (words.size() == 8 && (!GroupPurposeRules::ParseUint(words[7], order.seconds) || !order.seconds ||
+    if (words.size() >= 8 && (!GroupPurposeRules::ParseUint(words[7], order.seconds) || !order.seconds ||
                               order.seconds > GroupPurposeRules::MAX_DEADLINE_SECONDS))
         return "seconds must be 1 to " + std::to_string(GroupPurposeRules::MAX_DEADLINE_SECONDS);
+    order.target = 0;
+    if (words.size() == 9 && !GroupPurposeRules::ParseUint(words[8], order.target))
+        return "target must be a number";
 
     order.kind = *kind;
     order.needs = needs;

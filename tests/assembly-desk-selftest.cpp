@@ -200,6 +200,14 @@ void Grammar()
           "want without seconds: the family's default");
     Check(ParseWant("meet a1-80 34 0 1 2 3 90", order).empty() && order.seconds == 90 && order.needs == "34 a1-80",
           "want with seconds");
+    Check(order.target == 0, "want without a target: none");
+    Check(ParseWant("dungeon d50-60 4 0 1 2 3 600 30", order).empty() && order.seconds == 600 && order.target == 30 &&
+              order.kind == Kind::Dungeon,
+          "want with seconds and a target");
+    Check(ParseWant("dungeon d50-60 4 0 1 2 3 600", order).empty() && order.target == 0,
+          "a dungeon want without a target: target 0, the earlier one not kept");
+    Check(!ParseWant("dungeon d50-60 4 0 1 2 3 600 x", order).empty(), "a non-number target refused");
+    Check(!ParseWant("dungeon d50-60 4 0 1 2 3 600 30 1", order).empty(), "a tenth word refused");
     Check(ParseWant("meet d60-60 12345 0 1 2 3", order).empty() && order.needs == "12345 d60-60", "all five steps");
     Check(!ParseWant("raid d60-60 1 0 1 2 3", order).empty(), "unknown kind refused");
     Check(!ParseWant("meet d60-60 21 0 1 2 3", order).empty(), "steps out of order refused");

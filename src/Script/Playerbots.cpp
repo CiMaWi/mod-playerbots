@@ -37,6 +37,7 @@
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
 #include "DungeonCatalog.h"
+#include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
 #include "FriendMgr.h"
@@ -863,6 +864,7 @@ public:
         BotRecordMgr::Instance().Load();   // The bots' record: one query for all rows, before any bot logs in
         BotStores::RegisterForget("record", [](uint32 guid) { BotRecordMgr::Instance().Forget(guid); });
         QuestFailRecord::Load();  // The quests the bots gave up: one query before any bot logs in; registers a forget
+        DungeonVisits::Load();    // The dungeons the bots finished (WD5d): the same
         AcquaintanceMgr::Instance().Load();  // One query for all rows, before any map runs
         BotStores::RegisterForget("acquaintance", [](uint32 guid) { AcquaintanceMgr::Instance().ForgetBot(guid); });
         GroupPurposeMgr::Instance().Load();  // The groups' purposes (WS10): one query, before any bot logs in
