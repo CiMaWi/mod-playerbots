@@ -260,6 +260,10 @@ struct Store
     std::uint32_t flightTurnAskMs = 0;
     AwarenessRules::TargetAnswer flightTurn;
     AwarenessRules::FlightStretch stretch;
+    // AS15 (AS.30, AS.58): the one recovery after a survived flight end or a rise (begun, or due at the combat flag's
+    // fall), stepped at the bot's update (OnFlightTick)
+    AwarenessRules::Recovery recovery;
+    bool recoverArm = false;  // a rise's recovery: the layer's watch arms at the next update (RecoveryTick)
     // AS13 (AS.37): the last order's danger event, one per order (AwarenessRules::RaiseForOrder)
     AwarenessRules::OrderDanger orderDanger;
     // The pick's wait (and the quest executor's hold, AW54d): its clock on the map it began on, its point while the
@@ -448,9 +452,9 @@ void LoadGraveSides();
 void ChooseHealer(PlayerbotAI* botAI);
 // The deaths in a row of the bot's last death (INTERFACE.md §3.5), 1 at least
 std::uint32_t DeathsInRow(PlayerbotAI* botAI);
-// AW9, after the rise (INTERFACE.md §3.6): the facts a trigger may read in constant time (the store's rise, health,
-// power, the sickness aura; `own` stays unjudged); false for a bot that has not risen since its login, is dead, in a
-// battleground or led by a real player
+// AW9, AS15 (INTERFACE.md §3.6, §19.5): the facts a trigger may read in constant time: the recovery runs (after a
+// flight's end or a rise), the sickness aura of a bot that rose since its login; false for a bot without a store, dead,
+// in a battleground or led by a real player
 bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts);
 // `playerbots aw look <bot> [target=<entry|guid:<counter>|name>]`: the picture, one unit per line; with a target
 // also the line of who would join it

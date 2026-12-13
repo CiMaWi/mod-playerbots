@@ -92,7 +92,8 @@ enum class Mutant : std::uint8_t
     WalkWaitsForStayer,
     WalkRoundBlind,
     WalkAnyEndFinal,
-    WalkDryByLength
+    WalkDryByLength,
+    RecoverCircle
 };
 
 inline Mutant mutant = Mutant::None;
@@ -1404,7 +1405,9 @@ constexpr float ATTENTION_YARDS = 30.0f;              // the quest executor's en
 constexpr float ATTENTION_SECONDS = HORIZON_SECONDS;  // how far ahead a longer reach counts as entered
 constexpr std::uint32_t WATCH_MS = 500;
 
-// What arms the watch at a raw order and keeps it armed at its step
+// What arms the watch at a raw order and keeps it armed at its step. AS15 (AS.56): a recovering bot is watched standing
+// or not; through the combat flag while its recovery runs (a reset's end can come before the core's last reference
+// ends; a fight that begins ends the recovery), while the flag is down when only its sickness keeps it recovering
 struct WatchIn
 {
     bool moves = false;     // the order moves the bot (a turn only while a spline runs); at a step: a spline runs
@@ -1412,9 +1415,16 @@ struct WatchIn
     bool ghost = false;     // dead or a ghost
     bool aboard = false;    // on a transport or a vehicle
     bool inFlight = false;  // on a flight path
+    bool resting = false;   // its recovery runs (AwarenessRules::Recovery: begun, not ended)
+    bool sick = false;      // recovering only by its sickness (AS.57)
 };
 
-inline bool Watches(WatchIn const& in) { return in.moves && !in.inFight && !in.ghost && !in.aboard && !in.inFlight; }
+inline bool Watches(WatchIn const& in)
+{
+    if (in.ghost || in.aboard || in.inFlight)
+        return false;
+    return in.resting || (!in.inFight && (in.moves || in.sick));
+}
 
 // The refusal (§7) by the layer's state: only a source's entries refuse a raw order, the watch never does
 inline bool RefusesRaw(bool listActive, [[maybe_unused]] bool watching)
@@ -1454,29 +1464,76 @@ inline bool WouldAttack(Unit const& unit)
     return unit.side == Side::Enemy && unit.aggroReach > 0.0f;
 }
 
+// The default keep-out's disc (AS.31): at a creature's place while it is free or fights the bot, at its home while it
+// runs home or fights someone else
+inline bool KeepOutAtHome(Unit const& unit)
+{
+    return unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther;
+}
+
+inline Point KeepOutAnchor(Unit const& unit)
+{
+    return KeepOutAtHome(unit) ? Point{unit.homeX, unit.homeY} : Point{unit.x, unit.y};
+}
+
+// Whether that disc (the reach plus the margin and the pet's distance) covers the bot now or within
+// ATTENTION_SECONDS, both moving straight on (a disc at a home stays)
+inline bool KeepOutComes(Watcher const& bot, Unit const& unit)
+{
+    Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+#ifdef STEERING_RULES_MUTANTS
+    bool const still = mutant == Mutant::AttentionStill;
+#else
+    bool constexpr still = false;
+#endif
+    Point const closing = Sub(KeepOutAtHome(unit) || still ? Point{} : Velocity(unit), bot.velocity);
+    float const reach = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, bot.petYards);
+    return SegmentMin(from, Add(from, Scale(closing, ATTENTION_SECONDS))) < reach;
+}
+
 // Attention (AS.31): a creature that would attack has it within ATTENTION_YARDS, or when the bot's movement enters its
-// reach plus the margin and the pet's distance within ATTENTION_SECONDS, both moving straight on (the default
-// keep-out's disc: at its place while free or fighting the bot, at its home while it runs home or fights someone else).
-// A reach shorter than 30 yd counts too: a rider enters it from beyond 30 yd within the second
+// default keep-out's disc within ATTENTION_SECONDS (KeepOutComes). A reach shorter than 30 yd counts too: a rider
+// enters it from beyond 30 yd within the second
 inline bool HasAttention(Watcher const& bot, Unit const& unit)
 {
     if (!WouldAttack(unit))
         return false;
-    bool const atHome = unit.state == UnitState::RunsHome || unit.state == UnitState::FightsOther;
-    Point const anchor = atHome ? Point{unit.homeX, unit.homeY} : Point{unit.x, unit.y};
-    Point const from = Sub(anchor, Point{bot.x, bot.y});
+    Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
     if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
         return true;
 #ifdef STEERING_RULES_MUTANTS
     if (mutant == Mutant::AttentionNearOnly)
         return false;
-    bool const still = mutant == Mutant::AttentionStill;
-#else
-    bool constexpr still = false;
 #endif
-    Point const closing = Sub(atHome || still ? Point{} : Velocity(unit), bot.velocity);
-    float const reach = unit.aggroReach + AGGRO_MARGIN_YARDS + std::max(0.0f, bot.petYards);
-    return SegmentMin(from, Add(from, Scale(closing, ATTENTION_SECONDS))) < reach;
+    return KeepOutComes(bot, unit);
+}
+
+// AS15 (AS.56): recovery's near. A creature that would attack whose default keep-out covers the bot's place now or
+// within ATTENTION_SECONDS, the creature moving straight on and the bot standing: attention's keep-out clause without
+// its 30 yd circle (the walk's attack range; a resting bot measures "near" by the creature's reach)
+inline bool RecoveryNear(Watcher const& bot, Unit const& unit)
+{
+    if (!WouldAttack(unit))
+        return false;
+#ifdef STEERING_RULES_MUTANTS
+    if (mutant == Mutant::RecoverCircle)
+    {
+        Point const from = Sub(KeepOutAnchor(unit), Point{bot.x, bot.y});
+        if (Dot(from, from) <= ATTENTION_YARDS * ATTENTION_YARDS)
+            return true;
+    }
+#endif
+    Watcher standing = bot;
+    standing.velocity = Point{};
+    return KeepOutComes(standing, unit);
+}
+
+inline bool AnyRecoveryNear(Watcher const& bot, Unit const* units, std::size_t unitCount)
+{
+    for (std::size_t u = 0; u < unitCount && u < UNITS_MAX; ++u)
+        if (RecoveryNear(bot, units[u]))
+            return true;
+    return false;
 }
 
 inline AttentionList Attend(Watcher const& bot, Unit const* units, std::size_t unitCount)

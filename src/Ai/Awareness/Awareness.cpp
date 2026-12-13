@@ -3042,6 +3042,64 @@ bool TurnNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint8_t fightin
     return store.flightTurn.take;
 }
 
+// AS15 (INTERFACE.md §19.5): the recovery's net under the test constraint shortgiveup (a case sees the net's end in
+// seconds; the net's own length is RECOVER_NET_SECONDS)
+constexpr std::uint32_t RECOVER_SHORT_NET_MS = 20 * 1000;
+
+// AS.30: grouped bots, instances and bots with a player keep what they had; a battleground's and a real player's bot
+// has no recovery (as RecoverFactsOf reads it)
+bool RecoversHere(PlayerbotAI* botAI, Player* bot) { return !bot->InBattleground() && !botAI->HasGameClientMaster(); }
+
+// The `decision recover` row (AS15): choice begin or the end's word, reason what began it, value the seconds since
+// its begin; the alternatives health and a mana user's mana in %
+void RecoveryRow(Player* bot, std::string_view choice, AwarenessRules::RecoverFrom from, std::uint32_t seconds)
+{
+    WorldLogFormat::Alternatives alternatives;
+    alternatives.Add({"health", bot->GetHealthPct()});
+    if (std::uint32_t const maxMana = bot->GetMaxPower(POWER_MANA))
+        alternatives.Add(
+            {"mana", 100.0f * static_cast<float>(bot->GetPower(POWER_MANA)) / static_cast<float>(maxMana)});
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Recover, choice, AwarenessRules::RecoverWord(from),
+                       static_cast<float>(seconds), alternatives, 0);
+}
+
+// AS15 (AS.30, AS.58; INTERFACE.md §19.5): the recovery's step at every update of a bot whose recovery is due or runs
+// (PlayerbotAI's flight line; OnFlightTick while it does not flee): a due one begins at the combat flag's fall, a
+// running one ends at death, a fight, rested (Upkeep::RestFull) or the net. A begin arms the layer's watch (a rise's
+// begin waits for this first update alive), an end moves the careful stretch's clock (StretchAtRecoveryEnd)
+void RecoveryTick(PlayerbotAI* botAI, Player* bot, Store& store)
+{
+    if (!AwarenessRules::RecoveryLive(store.recovery))
+        return;
+    AwarenessRules::RecoverNow now;
+    now.nowMs = getMSTime();
+    if (TestConstraints::GiveUpShortened(botAI->testConstraints))
+        now.netMs = RECOVER_SHORT_NET_MS;
+    now.dead = !bot->IsAlive();
+    now.inCombat = bot->IsInCombat();
+    now.attacked = !bot->getAttackers().empty();
+    std::uint32_t const maxMana = bot->GetMaxPower(POWER_MANA);
+    now.full = Upkeep::RestFull(bot->GetHealthPct(), maxMana ? Upkeep::REST_FULL_PERCENT *
+                                                                   static_cast<float>(bot->GetPower(POWER_MANA)) /
+                                                                   static_cast<float>(maxMana)
+                                                             : -1.0f);
+    AwarenessRules::RecoverStepOut const out = AwarenessRules::RecoveryStep(store.recovery, now);
+    if (out.begun)
+        RecoveryRow(bot, "begin", out.from, 0);
+    if (out.end != AwarenessRules::RecoverEnd::None)
+    {
+        store.recoverArm = false;
+        RecoveryRow(bot, AwarenessRules::RecoverWord(out.end), out.from, out.seconds);
+        AwarenessRules::StretchAtRecoveryEnd(store.stretch, out, now.nowMs);
+        return;
+    }
+    if (out.begun || store.recoverArm)
+    {
+        store.recoverArm = false;
+        Steering::Recover(botAI);
+    }
+}
+
 // The end (AS11b, INTERFACE.md §19.2): the layer's source cleared, the `Retreat` row (the word of FlightNext; id the
 // yards walked | seconds << 16, amount the health lost in % of the maximum, all of it at a death), AS.26's watch row
 // `pressed` for a flight the layer was pressed in, the held stances back, the moments cleared, the end as a
@@ -3052,6 +3110,23 @@ bool TurnNow(PlayerbotAI* botAI, Player* bot, Store& store, std::uint8_t fightin
 // decision row's alternatives are the turn's ours and weight, and it opens no careful stretch (AfterFlight)
 void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::FlightOutcome end)
 {
+    // AS15 (AS.58): a reset begins the recovery, caught, bound and turned mark it due (it begins at the combat flag's
+    // fall), a death drops it. A reset's stay is set before the flight's entries go (Steering::Recover, when a
+    // creature is near), so the layer does not hand the bot back and wake it in between. Its row follows the end's
+    bool recoveryBegun = false;
+    if (RecoversHere(botAI, bot))
+    {
+        bool const opensStretch =
+            (end == AwarenessRules::FlightOutcome::Reset || end == AwarenessRules::FlightOutcome::Caught ||
+             end == AwarenessRules::FlightOutcome::Bound) &&
+            !store.flightNoGround;
+        AwarenessRules::RecoveryAtEnd(store.recovery, end, opensStretch, getMSTime());
+        recoveryBegun = store.recovery.on;
+        if (recoveryBegun)
+            Steering::Recover(botAI);
+    }
+    else
+        store.recovery = AwarenessRules::Recovery{};
     Steering::Clear(botAI, Steering::Source::Flight);
     std::uint32_t const lowest = end == AwarenessRules::FlightOutcome::Died ? 0 : store.fleeLowestHealth;
     EventLog::Emit(bot, EventLog::EventType::Retreat, AwarenessRules::Word(end),
@@ -3128,6 +3203,8 @@ void EndFlight(PlayerbotAI* botAI, Player* bot, Store& store, AwarenessRules::Fl
     else  // AS13 (AS12b review): the chaser AimAtChaser set is no target after any other end
         AimAtChaser(botAI, bot, nullptr);
     store.moments = AwarenessRules::FleeMoments{};
+    if (recoveryBegun)
+        RecoveryRow(bot, "begin", store.recovery.from, 0);
 }
 
 }  // namespace
@@ -3271,8 +3348,14 @@ void OnFlightTick(PlayerbotAI* botAI)
 {
     Store* store = botAI ? botAI->awareness.get() : nullptr;
     Player* bot = botAI ? botAI->GetBot() : nullptr;
-    if (!store || !store->fleeing || !bot)
+    if (!store || !bot)
         return;
+    // AS15: the line also runs while a recovery is due or runs; it steps that recovery once the bot does not flee
+    if (!store->fleeing)
+    {
+        RecoveryTick(botAI, bot, *store);
+        return;
+    }
     std::uint32_t const nowMs = getMSTime();
     if (getMSTimeDiff(store->flightTickMs, nowMs) < FLIGHT_TICK_MS)
         return;
@@ -3688,14 +3771,11 @@ bool RecoverFactsOf(PlayerbotAI* botAI, AwarenessRules::RecoverFacts& facts)
 {
     Store const* store = botAI->awareness.get();
     Player* bot = botAI->GetBot();
-    if (!store || !store->rose || !bot || !bot->IsAlive() || bot->InBattleground() || botAI->HasGameClientMaster())
+    if (!store || !bot || !bot->IsAlive() || bot->InBattleground() || botAI->HasGameClientMaster())
         return false;
-    facts.sinceRiseSeconds = GetMSTimeDiffToNow(store->roseMs) / 1000;
-    facts.healthPct = static_cast<std::uint32_t>(bot->GetHealthPct());
-    std::uint32_t const maxMana = bot->GetMaxPower(POWER_MANA);
-    facts.usesMana = maxMana > 0;
-    facts.powerPct = maxMana ? bot->GetPower(POWER_MANA) * 100 / maxMana : 100;
-    facts.sick = bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
+    // AS15: the recovery runs after a flight's end as after a rise; the sickness counts for a bot that rose (AW41)
+    facts.resting = store->recovery.on;
+    facts.sick = store->rose && bot->HasAura(Upkeep::SPELL_RESURRECTION_SICKNESS);
     return true;
 }
 
@@ -3734,6 +3814,14 @@ void OnRise(Player* bot, std::string_view how)
     store.died = 0;
     store.rose = true;
     AwarenessRules::StretchAtRise(store.stretch);  // AS13: the rise is the careful stretch's newest start
+    // AS15 (AS.30): a rise begins the recovery at once; the layer's watch arms at its first update alive
+    // (RecoveryTick)
+    if (RecoversHere(botAI, bot))
+    {
+        AwarenessRules::RecoveryAtRise(store.recovery, getMSTime());
+        store.recoverArm = true;
+        RecoveryRow(bot, "begin", AwarenessRules::RecoverFrom::Rise, 0);
+    }
     store.roseMs = getMSTime();
     store.roseMap = bot->GetMapId();
     store.roseX = bot->GetPositionX();

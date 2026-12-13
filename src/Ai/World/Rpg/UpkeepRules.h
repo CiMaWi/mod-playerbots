@@ -175,12 +175,19 @@ constexpr bool RestEnds(bool persisted, bool sick) { return persisted && !sick; 
 // begins below the base AI's one threshold (Playerbots.LowHealth, MediumMana; every area alike) and lasts until health
 // and mana (a bot without mana: health) are full; death ends it. `mana` < 0: no mana
 constexpr float REST_FULL_PERCENT = 100.0f;
+
+// AS15 (AS.57): the one "full", the end of a rest to full and of awareness's recovery (AwarenessRules::RecoveryStep's
+// `full`): health, and a mana user's mana, at REST_FULL_PERCENT. `mana` < 0: no mana
+constexpr bool RestFull(float health, float mana)
+{
+    return health >= REST_FULL_PERCENT && (mana < 0.0f || mana >= REST_FULL_PERCENT);
+}
+
 constexpr bool RestGoesOn(bool resting, float health, float mana, bool dead, float lowHealth, float lowMana)
 {
     if (dead)
         return false;
-    bool const full = health >= REST_FULL_PERCENT && (mana < 0.0f || mana >= REST_FULL_PERCENT);
-    return !full && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
+    return !RestFull(health, mana) && (resting || health < lowHealth || (mana >= 0.0f && mana < lowMana));
 }
 
 // While it rests a bot takes a new piece only once that kind's meal has ended, and sits while a meal of a pool it
@@ -200,9 +207,10 @@ constexpr uint32_t RPG_STATUS_ERRAND_INTERRUPTS_MASK = (1u << RPG_STATUS_IDLE) |
                                                        (1u << RPG_STATUS_DO_GATHER);
 
 // NR3 (NR.4): a sick bot takes a goal of its own only once awareness's recover is done with it: it stands on a clear
-// point and its health and mana are restored (AwarenessRules::Restored, what recover waits for in a bot that is not
-// sick). Which goal then is the goal model's sick gate (a goal that starts no fight and keeps to the safe area,
-// SafeLeg); without one the bot rests. The repair is one errand among others, no longer the condition (NE11's was)
+// point and its recovery is over (AwarenessRules::RecoveryOver, AS15: rested to full, the net or a fight, the same end
+// for a bot that is not sick). Which goal then is the goal model's sick gate (a goal that starts no fight and keeps to
+// the safe area, SafeLeg); without one the bot rests. The repair is one errand among others, no longer the condition
+// (NE11's was)
 constexpr bool SickErrandOpen(bool sick, bool restored, bool clear) { return sick && restored && clear; }
 
 constexpr bool ErrandMayStart(uint32_t status, bool sick, bool sickErrandOpen)

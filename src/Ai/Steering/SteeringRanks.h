@@ -19,9 +19,10 @@ namespace Steering
 // The parts of the AI that add entries; each owns its entries and sees its own part of the report
 enum class Source : std::uint8_t
 {
-    Test,    // the as-steer scenario's source (AS5d)
-    Flight,  // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
-    Walk,    // the walk's way round a creature (AS18, INTERFACE.md §19.7)
+    Test,     // the as-steer scenario's source (AS5d)
+    Flight,   // the flight from a lost fight (AS11b, INTERFACE.md §19.2)
+    Walk,     // the walk's way round a creature (AS18, INTERFACE.md §19.7)
+    Recover,  // the recovery's stay while a creature is near (AS15, AS.56, INTERFACE.md §19.5)
     Count
 };
 
@@ -35,9 +36,12 @@ enum class Rank : std::uint8_t
     FlightHome,   // farther than 35 yd from each chaser's home: the reset is the goal, so it outranks the reach
     FlightReach,  // farther than each chaser's strike reach: broken while a faster chaser keeps up (AS.25)
     FlightTrail,  // near the way the bot came: the direction, lowest, so it never buys a break of the two above
-    TestBand,     // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
-    TestPlace,    // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
-    Walk,         // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
+    // Source::Recover (AS15, AS.30): stay within about 2 yd of where the bot rested; below the default keep-out and
+    // the flight's rows, so a creature that comes near moves the bot out of its reach and nothing pulls it back in
+    Recover,
+    TestBand,   // Source::Test: a band to a unit (as-steer band); below the default, so it pulls no creature
+    TestPlace,  // Source::Test: a place to go, below the default keep-out so pass-wanderer takes no fight
+    Walk,       // Source::Walk: follow the way the bot was on; lowest, so it never buys a break above (AS.32)
     Count
 };
 

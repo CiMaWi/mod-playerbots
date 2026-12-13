@@ -434,10 +434,10 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (sPlayerbotAIConfig.Lone.TestMissLog)
         LogPreGateMisses();
 
-    // awareness AW17 (§3.10 part 4), AS27b: a fleeing bot's flight step on its own clock, ahead of the steering step
-    // (its renewal before the lapse is tested, after a long map update too), the AI's delays and the engine; a dead bot
-    // too (the dead engine has no retreat), not tied to the fight's open (the tally closes the fight before the reset)
-    if (awareness && awareness->fleeing)
+    // awareness AW17, AS27b: a fleeing bot's flight step on its own clock, ahead of the steering step, the AI's delays
+    // and the engine, a dead bot too, not tied to the fight's open; AS15: else the step of a recovery due or running,
+    // so a fight that rises and falls between two AI ticks still ends it
+    if (awareness && (awareness->fleeing || AwarenessRules::RecoveryLive(awareness->recovery)))
         Awareness::OnFlightTick(this);
     // The work mask's first load (CS5 design 6.2): zero skips the order, the constraints and the visit watch; each
     // step re-tests its bit on a fresh load (an applied order can start constraints, a visit or an aboard placement)

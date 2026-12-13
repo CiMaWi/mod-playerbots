@@ -128,6 +128,11 @@ struct Store
     std::uint32_t walkAttacks = 0;
     std::uint32_t walkWaits = 0;
     std::uint32_t walkBlocked = 0;
+    // The recovery's stay (AS15, AS.56, §19.5): where the bot rested when a creature came near (the entry's point
+    // while it holds), and how often the entry was set
+    float recoverX = 0.0f;
+    float recoverY = 0.0f;
+    std::uint32_t recoverSets = 0;
 };
 
 // Replaces the source's entries; each ends lapseMs from now (capped at LAPSE_CAP_MS); the next step comes at the next
@@ -171,6 +176,11 @@ bool Refuses(PlayerbotAI* botAI, Raw raw = Raw::Move);
 // The same where only the player is at hand; a player no bot AI drives is never refused
 bool Refuses(Player* bot, Raw raw = Raw::Move);
 
+// A recovery began (AS15, AS.56, INTERFACE.md §19.5; Awareness's store holds it): the watch arms with no move, and
+// when a creature's default keep-out covers the bot now or within the horizon (SteeringRules::AnyRecoveryNear) the
+// bot stands and the source Recover sets its stay. The layer renews the stay while a creature is near and the bot
+// still recovers, and withdraws it otherwise. Call it before a source's Clear that would empty the list (EndFlight)
+void Recover(PlayerbotAI* botAI);
 // The step, from the early block while BotWork::Steer is set; it never takes the update
 void Update(PlayerbotAI* botAI, Player* bot);
 // A teleport empties the list (PlayerbotAI::HandleTeleportAck: the world thread's loop, never while maps update)

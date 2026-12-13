@@ -42,6 +42,7 @@
 #include "DeathRowRules.h"
 #include "FlightGateRules.h"
 #include "RouteRules.h"
+#include "UpkeepRules.h"
 
 namespace
 {
@@ -4803,62 +4804,15 @@ void TestAw9Fixed()
               RowIs("none", "none", DeadAct::None, DeadReason::None, DeadReason::None),
           "death row: none for the rise, the revives and no step");
 
-    // The recovery (P8)
+    // The recovery (P8; AS15 replaced the rise's own rule: TestAs15Begin/Ends): its readers' facts
     RecoverFacts facts;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: risen whole and well: done");
-    facts.healthPct = 50;
-    facts.sinceRiseSeconds = 10;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: half health on a clear place: rest");
-    Check(KeepsOnFoot(facts), "recover: a resting bot keeps on foot: mounted it neither eats nor drinks");
-    facts.own.clear = false;
-    Check(RecoverStep(facts) == RecoverAct::Move, "recover: half health on a reached place: move");
-    Check(KeepsOnFoot(facts), "recover: and walks to its clear point on foot");
-    facts.own.clear = true;
-    facts.healthPct = RECOVER_HEALTH_PCT;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: 80 % health is restored");
-    facts.healthPct = RECOVER_HEALTH_PCT - 1;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: 79 % health is not");
-    facts.healthPct = 100;
-    facts.powerPct = RECOVER_POWER_PCT - 1;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: low power of a bot without mana counts nothing");
-    facts.usesMana = true;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: a mana user at 79 % mana rests");
-    facts.powerPct = RECOVER_POWER_PCT;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: and is restored at 80 %");
-    Check(!KeepsOnFoot(facts), "recover: restored, it may mount");
-    facts.healthPct = 10;
-    facts.sinceRiseSeconds = RECOVER_BOUND_SECONDS - 1;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: before the bound it rests");
-    facts.sinceRiseSeconds = RECOVER_BOUND_SECONDS;
-    Check(RecoverStep(facts) == RecoverAct::Done, "recover: at the bound it is done");
-    Check(!KeepsOnFoot(facts), "recover: at the bound it may mount unrestored");
+    Check(!Recovering(facts) && RecoveryOver(facts) && !KeepsOnFoot(facts), "recover: nothing runs: done, may mount");
+    facts.resting = true;
+    Check(Recovering(facts) && !RecoveryOver(facts) && KeepsOnFoot(facts), "recover: resting: held on foot");
     facts.sick = true;
-    facts.healthPct = 100;
-    facts.sinceRiseSeconds = 500;
-    Check(RecoverStep(facts) == RecoverAct::Rest, "recover: sick: still recovering past the bound");
-    Check(!KeepsOnFoot(facts), "recover: a sick bot is not held: the sickness alone keeps none on foot");
-    facts.own.clear = false;
-    Check(RecoverStep(facts) == RecoverAct::Move, "recover: sick on a reached place: move");
-
-    // AW41: one recovery for every risen bot, and its end: restored, or the bound passed. Sick or not, mana or not
-    for (bool const sick : {false, true})
-        for (bool const usesMana : {false, true})
-        {
-            RecoverFacts risen;
-            risen.sick = sick;
-            risen.usesMana = usesMana;
-            risen.healthPct = 50;
-            risen.powerPct = 10;
-            risen.sinceRiseSeconds = RECOVER_BOUND_SECONDS - 1;
-            Check(!RecoveryOver(risen), "recovery: half health before the bound is not over");
-            risen.sinceRiseSeconds = RECOVER_BOUND_SECONDS;
-            Check(RecoveryOver(risen), "recovery: at the bound it is over, restored or not");
-            risen.sinceRiseSeconds = 0;
-            risen.healthPct = RECOVER_HEALTH_PCT;
-            Check(RecoveryOver(risen) == !usesMana, "recovery: whole health ends it at once without mana only");
-            risen.powerPct = RECOVER_POWER_PCT;
-            Check(RecoveryOver(risen), "recovery: restored it is over");
-        }
+    Check(Recovering(facts) && !KeepsOnFoot(facts), "recover: a sick bot is not held: the sickness keeps none on foot");
+    facts.resting = false;
+    Check(Recovering(facts) && RecoveryOver(facts), "recover: sick past the rest's end: over, still recovering");
 }
 
 void TestAw9Generated()
@@ -4934,33 +4888,19 @@ void TestAw9Generated()
     }
     ReportAw9("P7 row-over-events", deaths, counterexamples, SEED);
 
-    // P8 The recovery ends: Done whenever not sick and either restored or past the bound; Move only when the place is
-    // not clear; Rest only while recovering on a clear place
+    // P8 The readers' facts (AS15): recovering whenever sick or resting; over exactly when not resting; on foot only
+    // when resting and not sick
     counterexamples = 0;
     for (int i = 0; i < INVARIANT_CASES; ++i)
     {
         RecoverFacts facts;
-        facts.sinceRiseSeconds = generator.Next() % 3 == 0 ? RECOVER_BOUND_SECONDS - 1 + generator.Next() % 2
-                                                           : generator.Next() % (4 * RECOVER_BOUND_SECONDS);
-        facts.healthPct =
-            generator.Next() % 3 == 0 ? RECOVER_HEALTH_PCT - 1 + generator.Next() % 2 : generator.Next() % 101;
-        facts.powerPct =
-            generator.Next() % 3 == 0 ? RECOVER_POWER_PCT - 1 + generator.Next() % 2 : generator.Next() % 101;
-        facts.usesMana = generator.Next() % 2;
+        facts.resting = generator.Next() % 2;
         facts.sick = generator.Next() % 4 == 0;
-        facts.own = RandomAnswer(generator);
-        RecoverAct const act = RecoverStep(facts);
-        bool const restored = facts.healthPct >= 80 && (!facts.usesMana || facts.powerPct >= 80);
-        bool const pastBound = facts.sinceRiseSeconds >= 60;
-        bool const done = !facts.sick && (restored || pastBound);
-        counterexamples += done != (act == RecoverAct::Done);
-        counterexamples += done == Recovering(facts);
-        // AW41: the end of the one recovery, which the hand-over of a sick bot reads
-        counterexamples += RecoveryOver(facts) != (restored || pastBound);
-        counterexamples += act == RecoverAct::Move && facts.own.clear;
-        counterexamples += act == RecoverAct::Rest && !facts.own.clear;
+        counterexamples += Recovering(facts) != (facts.sick || facts.resting);
+        counterexamples += RecoveryOver(facts) == facts.resting;
+        counterexamples += KeepsOnFoot(facts) != (facts.resting && !facts.sick);
     }
-    ReportAw9("P8 recovery-ends", INVARIANT_CASES, counterexamples, SEED);
+    ReportAw9("P8 recovery-facts", INVARIANT_CASES, counterexamples, SEED);
 
     // The return's memo: the death key stays while the corpse comes onto the ghost's map or leaves it, and a new
     // death edge starts a new one
@@ -12174,6 +12114,225 @@ void TestAs13Mutants()
     Check(everyFails, "mutant: danger at every flight fails its cases");
 }
 
+// AS15 (AS.30, AS.56 to AS.58): the recovery after a flight's end and a rise; its begin, its ends, the stretch's clock
+RecoverStepOut As15Step(Recovery& recovery, std::uint32_t nowMs, bool inCombat, bool attacked = false,
+                        bool full = false, bool dead = false, std::uint32_t netMs = RECOVER_NET_SECONDS * 1000)
+{
+    RecoverNow now;
+    now.nowMs = nowMs;
+    now.netMs = netMs;
+    now.inCombat = inCombat;
+    now.attacked = attacked;
+    now.full = full;
+    now.dead = dead;
+    return RecoveryStep(recovery, now);
+}
+
+void TestAs15Begin()
+{
+    Recovery reset;
+    RecoveryAtEnd(reset, FlightOutcome::Reset, true, 1000);
+    Check(reset.on && !reset.due && reset.beginMs == 1000 && reset.from == RecoverFrom::Reset,
+          "recovery: a reset begins it at the end");
+    for (FlightOutcome const end : {FlightOutcome::Caught, FlightOutcome::Bound, FlightOutcome::Turned})
+    {
+        Recovery due;
+        RecoveryAtEnd(due, end, end != FlightOutcome::Turned, 1000);
+        Check(due.due && !due.on, "recovery: caught, bound and turned mark it due, not begun");
+        RecoverStepOut const fighting = As15Step(due, 4000, true, true);
+        Check(!fighting.begun && fighting.end == RecoverEnd::None && due.due,
+              "recovery: a due recovery waits through the fight the end left running");
+        RecoverStepOut const fell = As15Step(due, 9000, false);
+        Check(fell.begun && due.on && due.beginMs == 9000, "recovery: it begins when the combat flag falls");
+        Check(As15Step(due, 9000 + RECOVER_NET_SECONDS * 1000 - 1, false).end == RecoverEnd::None &&
+                  As15Step(due, 9000 + RECOVER_NET_SECONDS * 1000, false).end == RecoverEnd::Net,
+              "recovery: the net counts from the flag's fall, not from the end");
+    }
+    Recovery died;
+    RecoveryAtEnd(died, FlightOutcome::Caught, true, 1000);
+    RecoverStepOut const dead = As15Step(died, 2000, true, true, false, true);
+    Check(!RecoveryLive(died) && dead.end == RecoverEnd::None && !dead.begun,
+          "recovery: a due recovery dies with the bot without a row (the rise brings its own)");
+    Recovery replaced;
+    RecoveryAtEnd(replaced, FlightOutcome::Caught, true, 1000);
+    RecoveryAtEnd(replaced, FlightOutcome::Reset, false, 5000);
+    Check(replaced.on && replaced.beginMs == 5000 && replaced.from == RecoverFrom::Reset && !replaced.stretch,
+          "recovery: a later flight's end replaces a due one");
+    RecoveryAtEnd(replaced, FlightOutcome::Died, false, 6000);
+    Check(!RecoveryLive(replaced), "recovery: a death at a flight's end leaves none");
+    Recovery rise;
+    RecoveryAtRise(rise, 7000);
+    Check(rise.on && rise.beginMs == 7000 && rise.from == RecoverFrom::Rise && !rise.stretch,
+          "recovery: a rise begins it at once");
+    Recovery none;
+    Check(As15Step(none, 1000, false, false, true).end == RecoverEnd::None && !RecoveryLive(none),
+          "recovery: no recovery, no step");
+}
+
+void TestAs15Ends()
+{
+    // Rested is needs and errands' full (AS.57), health and a mana user's mana at 100 %
+    Check(Upkeep::RestFull(100.0f, -1.0f) && Upkeep::RestFull(100.0f, 100.0f) && !Upkeep::RestFull(99.0f, 100.0f) &&
+              !Upkeep::RestFull(100.0f, 99.0f) && !Upkeep::RestFull(80.0f, 80.0f),
+          "recovery: rested is health and a mana user's mana full; 80 % is not");
+    Check(!Upkeep::RestGoesOn(true, 100.0f, 100.0f, false, 45.0f, 40.0f) &&
+              Upkeep::RestGoesOn(true, 100.0f, 99.0f, false, 45.0f, 40.0f),
+          "recovery: NQ31's rest ends at the same full");
+    Recovery rested;
+    RecoveryAtRise(rested, 1000);
+    Check(As15Step(rested, 2000, false, false, Upkeep::RestFull(99.0f, -1.0f)).end == RecoverEnd::None,
+          "recovery: 99 % health rests on");
+    RecoverStepOut const full = As15Step(rested, 31000, false, false, Upkeep::RestFull(100.0f, -1.0f));
+    Check(full.end == RecoverEnd::Rested && full.seconds == 30 && !RecoveryLive(rested),
+          "recovery: it ends rested, 30 s after its begin");
+    Recovery already;
+    RecoveryAtEnd(already, FlightOutcome::Reset, true, 1000);
+    Check(As15Step(already, 1000, true, false, true).end == RecoverEnd::Rested,
+          "recovery: a bot full at its begin ends it at once");
+    Recovery net;
+    RecoveryAtEnd(net, FlightOutcome::Reset, true, 0xFFFFF000u);
+    Check(As15Step(net, 0xFFFFF000u + RECOVER_NET_SECONDS * 1000 - 1, false).end == RecoverEnd::None,
+          "recovery: before the net it rests on (across the clock's wrap)");
+    RecoverStepOut const atNet = As15Step(net, 0xFFFFF000u + RECOVER_NET_SECONDS * 1000, false);
+    Check(atNet.end == RecoverEnd::Net && atNet.seconds == RECOVER_NET_SECONDS && atNet.stretch,
+          "recovery: at the net it ends, counted from the begin");
+    Recovery shortNet;
+    RecoveryAtRise(shortNet, 1000);
+    Check(As15Step(shortNet, 6000, false, false, false, false, 5000).end == RecoverEnd::Net,
+          "recovery: a test's short net ends it as the net does");
+    // A fight that begins: the flag rises after it was down; in a reset's gap a unit attacking the bot
+    Recovery gap;
+    RecoveryAtEnd(gap, FlightOutcome::Reset, true, 1000);
+    Check(As15Step(gap, 1500, true).end == RecoverEnd::None,
+          "recovery: the core's last reference after a reset is no fight");
+    Check(As15Step(gap, 1800, true, true).end == RecoverEnd::Fight, "recovery: in the reset's gap an attack is one");
+    Recovery flag;
+    RecoveryAtEnd(flag, FlightOutcome::Reset, true, 1000);
+    As15Step(flag, 1500, false);
+    Check(As15Step(flag, 2000, true).end == RecoverEnd::Fight,
+          "recovery: once the flag was down, its rise begins a fight that ends the recovery");
+    Recovery dies;
+    RecoveryAtRise(dies, 1000);
+    RecoverStepOut const died = As15Step(dies, 11000, false, false, false, true);
+    Check(died.end == RecoverEnd::Died && died.seconds == 10 && !RecoveryLive(dies), "recovery: death ends it");
+}
+
+void TestAs15Stretch()
+{
+    FlightStretch stretch;
+    stretch.open = true;
+    stretch.startMs = 1000;
+    RecoverStepOut out;
+    out.end = RecoverEnd::Rested;
+    out.stretch = true;
+    StretchAtRecoveryEnd(stretch, out, 50000);
+    Check(stretch.startMs == 50000, "stretch: the flight's stretch counts from its recovery's end (AS.29, §19.4)");
+    out.stretch = false;
+    StretchAtRecoveryEnd(stretch, out, 90000);
+    Check(stretch.startMs == 50000, "stretch: a recovery whose end opened none (turned, no ground) moves nothing");
+    out.stretch = true;
+    out.end = RecoverEnd::None;
+    StretchAtRecoveryEnd(stretch, out, 90000);
+    Check(stretch.startMs == 50000, "stretch: a recovery still running moves nothing");
+    FlightStretch closed;
+    out.end = RecoverEnd::Net;
+    StretchAtRecoveryEnd(closed, out, 90000);
+    Check(!closed.open && closed.startMs == 0, "stretch: a closed stretch (a rise since) stays closed");
+}
+
+// Generated sequences: every end (and a rise), a fight the end left running for some seconds, steps of 0.4 to 1 s
+// with a full bot at times; a third of the resets keep the core's flag up without an attacker. Every recovery ends,
+// and at the latest at the first step past the net from its begin; a net end only past it. Returns the broken ones
+int As15Generated(bool show)
+{
+    std::uint32_t state = 20261214;
+    auto next = [&state]()
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    };
+    int broken = 0;
+    for (int sequence = 0; sequence < 400; ++sequence)
+    {
+        Recovery recovery;
+        std::uint32_t now = sequence % 7 == 0 ? 0xFFFF0000u + next() % 0x8000u : 1000 + next() % 100000;
+        std::uint32_t const net = 5000 + next() % (RECOVER_NET_SECONDS * 1000);
+        constexpr std::array<FlightOutcome, 4> ENDS{FlightOutcome::Reset, FlightOutcome::Caught, FlightOutcome::Bound,
+                                                    FlightOutcome::Turned};
+        if (next() % 5 == 0)
+            RecoveryAtRise(recovery, now);
+        else
+            RecoveryAtEnd(recovery, ENDS[next() % ENDS.size()], next() % 2 == 0, now);
+        bool const stuck = recovery.on && next() % 3 == 0;
+        int const fightSteps = static_cast<int>(next() % 20);
+        int const fullAt = next() % 4 == 0 ? static_cast<int>(next() % 200) : -1;
+        std::uint32_t begin = recovery.on ? now : 0;
+        bool ended = false;
+        bool wrong = false;
+        for (int step = 0; step < 600 && !ended; ++step)
+        {
+            now += 400 + next() % 600;
+            bool const due = recovery.due;
+            bool const inCombat = due ? step < fightSteps : stuck;
+            RecoverStepOut const out = As15Step(recovery, now, inCombat, false, step == fullAt, false, net);
+            if (out.begun)
+                begin = now;
+            if (out.end == RecoverEnd::None)
+            {
+                wrong = wrong || (!due && now - begin >= net);
+                continue;
+            }
+            ended = true;
+            wrong = wrong || (out.end == RecoverEnd::Net && now - begin < net) ||
+                    (out.end == RecoverEnd::Rested && step != fullAt) || out.end == RecoverEnd::Fight ||
+                    out.end == RecoverEnd::Died;
+        }
+        if (!ended || wrong)
+        {
+            if (show && !broken)
+                std::printf("  as15 sequence %d: ended %d wrong %d (net %u ms, stuck %d)\n", sequence, ended, wrong,
+                            net, stuck);
+            ++broken;
+        }
+    }
+    return broken;
+}
+
+void TestAs15Generated()
+{
+    Check(!As15Generated(true),
+          "recovery: 400 generated sequences: every recovery ends, at the latest at the net from its begin");
+}
+
+// AS.58's wrong rule "waits without end": no net, or a net from a moment that may never come; each must fail
+void TestAs15Mutants()
+{
+    flightMutant = FlightMutant::RecoverNoNet;
+    bool const noNetFails = As15Generated(false) > 0;
+    flightMutant = FlightMutant::RecoverNetFromFlag;
+    bool const fromFlagFails = As15Generated(false) > 0;
+    flightMutant = FlightMutant::None;
+    Check(noNetFails, "mutant: a recovery without its net fails its cases");
+    Check(fromFlagFails, "mutant: a net counted from the flag's fall fails its cases");
+}
+
+// AS15 (AS.30): the leave after a rise yields to the recovery until the layer reports it cannot hold the keep-outs
+void TestAs15Leave()
+{
+    LeaveStepFacts facts;
+    facts.ground = Ground::Passable;
+    facts.recovering = true;
+    facts.placeKnown = true;
+    Check(LeaveStep(facts).act == LeaveAct::Yield, "leave: a recovering bot the layer holds yields");
+    facts.cannotHold = true;
+    Check(LeaveStep(facts).act == LeaveAct::Walk, "leave: blocked or no progress while it recovers: it walks off");
+    facts.recovering = false;
+    facts.cannotHold = false;
+    Check(LeaveStep(facts).act == LeaveAct::Walk, "leave: past the recovery it walks off as built");
+}
+
 // AS13 (AS.37): an order's danger. wait_out and no_target at every such failure, in a careful stretch or not, one
 // event per order keyed by its start stamp; a fled_twice raised while the order ran is its event; ids 1, 2, 3
 void TestAs13OrderNamed()
@@ -12720,6 +12879,12 @@ int main(int argc, char** argv)
     TestAs13Named();
     TestAs13Generated();
     TestAs13Mutants();
+    TestAs15Begin();
+    TestAs15Ends();
+    TestAs15Stretch();
+    TestAs15Generated();
+    TestAs15Mutants();
+    TestAs15Leave();
     TestAs13OrderNamed();
     TestAs13OrderGenerated();
     TestAs13OrderMutants();

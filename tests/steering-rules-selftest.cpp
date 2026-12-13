@@ -62,7 +62,7 @@ constexpr std::uint32_t RENEW_LAPSE_MS = 1500;
 constexpr std::uint8_t SOURCE_WALK = 0;
 constexpr std::uint8_t SOURCE_CAST = 1;
 constexpr float CLEARANCE_YARDS = 0.5f;
-constexpr int INVARIANTS = 32;
+constexpr int INVARIANTS = 33;
 constexpr int LIVE_INVARIANT = 12;  // §12's one movement: checked live (AS5d), not here
 constexpr float EPS = 1e-3f;
 // A fleeing bot (AS27a)
@@ -80,6 +80,9 @@ constexpr std::uint32_t WATCH_SEED = 20261214;
 constexpr int WATCH_WORLDS = 4000;
 constexpr int WATCH_MUTANT_WORLDS = 600;
 constexpr int WATCH_SAMPLES = 100;  // invariant 21: the next second sampled this often
+// Invariant 33: the horizon is sampled WATCH_SAMPLES times; a creature this much beyond the reach at every sample is
+// surely not near (a sample's step is at most 3 s / 100 at 28 yd/s closing)
+constexpr float RECOVER_NEAR_MARGIN = 0.5f;
 
 constexpr std::uint32_t WALK_SEED = 20261215;
 constexpr int WALK_WORLDS = 3000;
@@ -143,7 +146,8 @@ constexpr std::array<char const*, INVARIANTS + 1> OWN_CASE{"",
                                                            "walk-round",
                                                            "walk-corridor",
                                                            "walk-end",
-                                                           "walk-source"};
+                                                           "walk-source",
+                                                           "recover-near"};
 
 struct Tally
 {
@@ -211,7 +215,9 @@ void Fold(std::uint64_t value)
 // the ground; 30 where no heading does all three, nothing is gone round; 31 only the end of a fresh way is the walk's
 // own: one inside a keep-out is no way round, any other end decides nothing while the probe gains, and "again" comes
 // only on a way that is not fresh; 32 the way is cut at 90 yd, and the walk source withdraws when no creature with
-// attention touches the rest of its way and runs dry at an end inside a keep-out or where the bot stands
+// attention touches the rest of its way and runs dry at an end inside a keep-out or where the bot stands. Recovery's
+// (AS15, AS.56): 33 a creature is near exactly when it would attack and its keep-out disc covers the standing bot now
+// or within the horizon, the 30 yd circle alone making none near; every creature near has attention
 void Check(int invariant, bool pass, char const* what)
 {
     if (pass)
@@ -2339,7 +2345,22 @@ bool CheckWatch(Watcher const& bot, Unit const* units, std::size_t unitCount)
         }
         if (enters)
             Check(21, listed, "a creature whose reach the bot enters within a second, or within 30 yd, is missing");
+        // Invariant 33: recovery's near, the bot standing, over the whole horizon; a margin for the sampling
+        float nearest = Length(Sub(TruthAnchor(unit, 0.0f), Point{bot.x, bot.y}));
+        for (int k = 1; k <= WATCH_SAMPLES; ++k)
+            nearest = std::min(
+                nearest, Length(Sub(TruthAnchor(unit, ATTENTION_SECONDS * k / WATCH_SAMPLES), Point{bot.x, bot.y})));
+        bool const near = RecoveryNear(bot, unit);
+        if (nearest < reach - EPS)
+            Check(33, near, "a creature whose keep-out covers the standing bot within the horizon is not near");
+        if (nearest >= reach + RECOVER_NEAR_MARGIN)
+            Check(33, !near, "a creature whose keep-out never covers the standing bot is near");
+        if (near && bot.velocity.x == 0.0f && bot.velocity.y == 0.0f)
+            Check(33, listed, "a creature near the standing recovering bot has no attention");
     }
+    for (std::size_t u = 0; u < unitCount; ++u)
+        if (!TruthAttacks(units[u]))
+            Check(33, !RecoveryNear(bot, units[u]), "a creature that would not attack is near");
     return tally.failed == failedBefore;
 }
 
@@ -2357,7 +2378,7 @@ void CaseWatchQuiet()
         for (int armed = 0; armed < 2; ++armed)
             Check(20, RefusesRaw(active != 0, armed != 0) == (active != 0),
                   "a raw order is refused without entries, or let through with them");
-    for (int bits = 0; bits < 32; ++bits)
+    for (int bits = 0; bits < 128; ++bits)
     {
         WatchIn in;
         in.moves = (bits & 1) != 0;
@@ -2365,8 +2386,50 @@ void CaseWatchQuiet()
         in.ghost = (bits & 4) != 0;
         in.aboard = (bits & 8) != 0;
         in.inFlight = (bits & 16) != 0;
-        Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
+        in.resting = (bits & 32) != 0;
+        in.sick = (bits & 64) != 0;
+        bool const afoot = (bits & 28) == 0;
+        // AS15 (AS.56): a resting bot is watched standing and through the combat flag; a sick one with the flag down
+        bool const expected = afoot && (in.resting || (!in.inFight && (in.moves || in.sick)));
+        Check(20, Watches(in) == expected,
+              "the watch arms other than on a move outside a fight or for a recovering bot, alive, afoot");
+        if ((bits & 96) == 0)
+            Check(20, Watches(in) == (bits == 1), "the watch arms other than on a move outside a fight, alive, afoot");
     }
+}
+
+// Invariant 33 (AS15, AS.56): the bot stands resting. A creature 25 yd off with a 10 yd reach has attention and is not
+// near; one 12 yd off is; one walking at it from 16 yd is; a creature running home is near only by its home; the
+// bot's own move counts nothing; a friend beside it is never near
+void CaseRecoverNear()
+{
+    currentCase = "recover-near";
+    Watcher bot;
+    std::array<Unit, 6> units{WatchUnit(1, {25.0f, 0.0f}, 10.0f),  WatchUnit(2, {0.0f, 12.0f}, 10.0f),
+                              WatchUnit(3, {-16.0f, 0.0f}, 10.0f), WatchUnit(4, {2.0f, 2.0f}, 10.0f),
+                              WatchUnit(5, {0.0f, -14.0f}, 10.0f), WatchUnit(6, {1.0f, 0.0f}, 20.0f)};
+    units[2].moving = true;
+    units[2].moveAngle = 0.0f;  // towards the bot at 7 yd/s
+    units[3].state = UnitState::RunsHome;
+    units[3].homeX = 60.0f;
+    units[3].homeY = 0.0f;
+    units[5].side = Side::Ally;
+    CheckWatch(bot, units.data(), units.size());
+    Check(33, HasAttention(bot, units[0]) && !RecoveryNear(bot, units[0]),
+          "recover-near: a creature 25 yd off with a 10 yd reach is near (the 30 yd circle counted)");
+    Check(33, RecoveryNear(bot, units[1]), "recover-near: a creature 12 yd off with a 10 yd reach is not near");
+    Check(33, RecoveryNear(bot, units[2]), "recover-near: a creature walking at the bot from 16 yd is not near");
+    Check(33, !RecoveryNear(bot, units[3]), "recover-near: a creature running home is near by its place");
+    units[3].homeX = 5.0f;
+    Check(33, RecoveryNear(bot, units[3]), "recover-near: a creature running home 5 yd off is not near");
+    Check(33, !RecoveryNear(bot, units[4]), "recover-near: a creature 14 yd off with a 10 yd reach is near");
+    Watcher stepping = bot;
+    stepping.velocity = {0.0f, -7.0f};  // the layer steps it towards the creature 14 yd off
+    Check(33, HasAttention(stepping, units[4]) && !RecoveryNear(stepping, units[4]),
+          "recover-near: the bot's own step makes a creature near");
+    Check(33, !RecoveryNear(bot, units[5]), "recover-near: a friend beside the bot is near");
+    Check(33, AnyRecoveryNear(bot, units.data(), units.size()) && !AnyRecoveryNear(bot, units.data(), 1),
+          "recover-near: the picture's answer is not any creature's");
 }
 
 // Invariant 21: a long reach the bot rides into within the second, beyond 30 yd; a creature within 30 yd to the side;
@@ -3506,6 +3569,7 @@ void HandMade()
     CaseWatchQuiet();
     CaseWatchReach();
     CaseWatchFriend();
+    CaseRecoverNear();
     CaseWalkCamp();
     CaseWalkCorridor();
     CaseWalkWanderer();
@@ -3855,7 +3919,7 @@ struct MutantRow
     int invariant;
 };
 
-constexpr std::array<MutantRow, 30> MUTANTS{{
+constexpr std::array<MutantRow, 31> MUTANTS{{
     {Mutant::NoGround, "takes the best candidate without asking the ground", 1},
     {Mutant::RanksReversed, "compares the ranks in reverse", 2},
     {Mutant::RanksSummed, "sums the ranks", 2},
@@ -3886,6 +3950,7 @@ constexpr std::array<MutantRow, 30> MUTANTS{{
     {Mutant::WalkRoundBlind, "asks no ground before going round", 30},
     {Mutant::WalkAnyEndFinal, "takes the end of any way as the walk's end", 31},
     {Mutant::WalkDryByLength, "runs dry only on a way no longer than the point ahead", 32},
+    {Mutant::RecoverCircle, "counts the 30 yd circle as near for a recovering bot", 33},
 }};
 
 void Mutants()
@@ -4006,6 +4071,15 @@ bool FlightRanksHold()
            RankOf(Rank::FlightHome) > Steering::RankValue(Steering::WAKE_RANK);
 }
 
+// AS15 (AS.30): recovery's stay sits below the default keep-out and the flight's rows (a creature that comes near
+// moves the bot out of its reach; a flight's end hands over to it), above the walk, and wakes nothing
+bool RecoverRankHolds()
+{
+    return RankOf(Rank::Recover) > RankOf(Rank::DefaultKeepOut) && RankOf(Rank::Recover) > RankOf(Rank::FlightTrail) &&
+           RankOf(Rank::Recover) < RankOf(Rank::Walk) &&
+           RankOf(Rank::Recover) > Steering::RankValue(Steering::WAKE_RANK);
+}
+
 int main(int argc, char** argv)
 {
     if (argc == 3 && std::strcmp(argv[1], "trace") == 0)
@@ -4049,6 +4123,9 @@ int main(int argc, char** argv)
           "test goals; none of the flight's rows wakes the AI (AS.26, INTERFACE.md §19.1)");
     Check(0, WalkRankHolds(),
           "walk: the walk's row is not the lowest, below the default keep-out and the wake (AS.32)");
+    Check(0, RecoverRankHolds(),
+          "recover: the stay below the default keep-out and the flight's rows, above the walk; it wakes nothing "
+          "(AS.30, INTERFACE.md §19.5)");
     fingerprinting = true;
     HandMade();
     std::printf("hand-made cases: %ld passed, %ld failed\n", tally.passed, tally.failed);

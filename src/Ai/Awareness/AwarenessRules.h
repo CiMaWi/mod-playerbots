@@ -1943,6 +1943,9 @@ enum class FlightMutant : std::uint8_t
     // AS.37's wrong rules of an order's danger (RaisesDanger, RaiseForOrder)
     DangerStretchOnly,    // wait_out and no_target raised only inside a careful stretch, as fled_twice is
     DangerTwicePerOrder,  // an order's danger raised (and rowed) at every ask, not once per order
+    // AS.58's wrong rules of the recovery: it waits without end (RecoveryStep)
+    RecoverNoNet,        // no net
+    RecoverNetFromFlag,  // the net counts only once the combat flag has fallen, a moment that may never come
 };
 inline FlightMutant flightMutant = FlightMutant::None;
 #endif
@@ -3508,56 +3511,218 @@ constexpr std::uint32_t RowAfterDeath(std::uint32_t row, RowDeath const& death)
 // The count a rise leaves: a rise follows a death, which counts 1 at least (a bot dead at login has no death edge)
 constexpr std::uint32_t RowAtRise(std::uint32_t row) { return std::max<std::uint32_t>(row, 1); }
 
-// AW9: after the rise (INTERFACE.md §3.6). Restored at these shares of health and of a mana user's mana; the bound of
-// the recovery after the rise; tuning values
-constexpr std::uint32_t RECOVER_HEALTH_PCT = 80;
-constexpr std::uint32_t RECOVER_POWER_PCT = 80;
-constexpr std::uint32_t RECOVER_BOUND_SECONDS = 60;
-
+// AW9, AS15 (INTERFACE.md §3.6, §19.5): what the recovery's readers know of a bot: its recovery runs (Recovery: begun
+// and not ended, after a survived flight end or a rise), and resurrection sickness
 struct RecoverFacts
 {
-    std::uint32_t sinceRiseSeconds = 0;
-    std::uint32_t healthPct = 100;
-    std::uint32_t powerPct = 100;
-    bool usesMana = false;
-    bool sick = false;  // resurrection sickness
-    PointAnswer own;    // the bot's own place
+    bool resting = false;  // the recovery runs
+    bool sick = false;     // resurrection sickness (a bot that rose since its login)
 };
 
-enum class RecoverAct : std::uint8_t
-{
-    Done,
-    Move,
-    Rest
-};
+// AW41, AS15 (AS.57): the end of the one recovery, sick or not: rested (needs and errands' full), the net, a fight or
+// death (RecoveryStep). A sick bot's hand-over reads it (WorldTravel::SickErrandOpen)
+constexpr bool RecoveryOver(RecoverFacts const& facts) { return !facts.resting; }
 
-constexpr bool Restored(RecoverFacts const& facts)
-{
-    return facts.healthPct >= RECOVER_HEALTH_PCT && (!facts.usesMana || facts.powerPct >= RECOVER_POWER_PCT);
-}
-
-// AW41: the end of the one recovery every risen bot has, sick or not: restored, or the bound of the rise passed. A sick
-// bot's hand-over reads it (WorldTravel::SickErrandOpen)
-constexpr bool RecoveryOver(RecoverFacts const& facts)
-{
-    return Restored(facts) || facts.sinceRiseSeconds >= RECOVER_BOUND_SECONDS;
-}
-
-// Recovering: sick, or the recovery not over. The trigger asks only this (no judgement)
-constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || !RecoveryOver(facts); }
+// Recovering: sick, or the recovery runs. The trigger asks only this (no judgement)
+constexpr bool Recovering(RecoverFacts const& facts) { return facts.sick || facts.resting; }
 
 // A bot the recovery holds keeps on foot (the mount policy's on-foot fact): mounted it can neither eat nor drink, and
 // the rise's speed change asks for a mount at once (AWL2: every risen bot with a mount rode the recovery's minute out
 // unfed). A sick bot is not held (upkeep's rest), so the sickness alone keeps none on foot
-constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && Recovering(facts); }
+constexpr bool KeepsOnFoot(RecoverFacts const& facts) { return !facts.sick && facts.resting; }
 
-// What a risen bot does next: not recovering `Done`; recovering on a place someone reaches `Move` (to a clear point
-// around it); else `Rest` (stop, eat and drink what it has, sit)
-constexpr RecoverAct RecoverStep(RecoverFacts const& facts)
+// AS15 (AS.30, AS.56 to AS.58; INTERFACE.md §19.5): the one recovery after every flight end the bot survives and after
+// a rise. A `reset` begins it at the end. `caught`, `bound` and `turned` leave a fight running: they mark it due, and
+// it begins when the core's combat flag falls with the bot alive (death drops the mark, a later end replaces it). A
+// rise begins it at once. It ends rested (needs and errands' full, Upkeep::RestFull), at the net counted from its
+// begin, when a fight begins, or at death, so it never waits without end. A fight begins when the flag rises after it
+// was down; in a reset's gap, before the flag first falls (the core's last reference may still be timed), when a unit
+// attacks the bot
+// The net: AS.30 started at 120 s; AS15 step 1 (AS15-record.md): an unfed mana user of level 30 needs 123 to 148 s from
+// 50 % to full sitting
+constexpr std::uint32_t RECOVER_NET_SECONDS = 180;
+
+enum class RecoverFrom : std::uint8_t
 {
-    if (!Recovering(facts))
-        return RecoverAct::Done;
-    return facts.own.clear ? RecoverAct::Rest : RecoverAct::Move;
+    None,
+    Reset,
+    Caught,
+    Bound,
+    Turned,
+    Rise
+};
+
+enum class RecoverEnd : std::uint8_t
+{
+    None,
+    Rested,
+    Net,
+    Fight,
+    Died
+};
+
+struct Recovery
+{
+    RecoverFrom from = RecoverFrom::None;
+    bool due = false;       // marked at caught, bound or turned: it begins when the combat flag falls
+    bool on = false;        // begun and not ended
+    bool flagFell = false;  // the combat flag was down since the begin: the reset's gap is over
+    bool stretch = false;   // the end opened the careful stretch (AfterFlight): its clock moves to recovery's end
+    std::uint32_t beginMs = 0;
+};
+
+// The facts of a step: the time and the net (a test may shorten it), the bot dead, the core's combat flag, a unit
+// attacking the bot, and NQ31's full (Upkeep::RestFull)
+struct RecoverNow
+{
+    std::uint32_t nowMs = 0;
+    std::uint32_t netMs = RECOVER_NET_SECONDS * 1000;
+    bool dead = false;
+    bool inCombat = false;
+    bool attacked = false;
+    bool full = false;
+};
+
+// What a step did: begun now (a due recovery at the flag's fall), its end and the seconds from its begin to that end,
+// what began it and whether its flight opened the careful stretch
+struct RecoverStepOut
+{
+    bool begun = false;
+    RecoverEnd end = RecoverEnd::None;
+    RecoverFrom from = RecoverFrom::None;
+    bool stretch = false;
+    std::uint32_t seconds = 0;
+};
+
+constexpr char const* RecoverWord(RecoverFrom from)
+{
+    switch (from)
+    {
+        case RecoverFrom::Reset:
+            return "reset";
+        case RecoverFrom::Caught:
+            return "caught";
+        case RecoverFrom::Bound:
+            return "bound";
+        case RecoverFrom::Turned:
+            return "turned";
+        case RecoverFrom::Rise:
+            return "rise";
+        default:
+            return "none";
+    }
+}
+
+constexpr char const* RecoverWord(RecoverEnd end)
+{
+    switch (end)
+    {
+        case RecoverEnd::Rested:
+            return "rested";
+        case RecoverEnd::Net:
+            return "net";
+        case RecoverEnd::Fight:
+            return "fight";
+        case RecoverEnd::Died:
+            return "died";
+        default:
+            return "none";
+    }
+}
+
+// A flight's end (AS.58): reset begins the recovery now, caught, bound and turned mark it due, a death drops it.
+// `opensStretch`: this end opened the careful stretch (AfterFlight)
+inline void RecoveryAtEnd(Recovery& recovery, FlightOutcome end, bool opensStretch, std::uint32_t nowMs)
+{
+    if (end == FlightOutcome::On)
+        return;
+    recovery = Recovery{};
+    switch (end)
+    {
+        case FlightOutcome::Reset:
+            recovery.from = RecoverFrom::Reset;
+            recovery.on = true;
+            recovery.beginMs = nowMs;
+            break;
+        case FlightOutcome::Caught:
+            recovery.from = RecoverFrom::Caught;
+            recovery.due = true;
+            break;
+        case FlightOutcome::Bound:
+            recovery.from = RecoverFrom::Bound;
+            recovery.due = true;
+            break;
+        case FlightOutcome::Turned:
+            recovery.from = RecoverFrom::Turned;
+            recovery.due = true;
+            break;
+        default:
+            return;
+    }
+    recovery.stretch = opensStretch;
+}
+
+// A rise begins its recovery at once (AS.30)
+inline void RecoveryAtRise(Recovery& recovery, std::uint32_t nowMs)
+{
+    recovery = Recovery{};
+    recovery.from = RecoverFrom::Rise;
+    recovery.on = true;
+    recovery.beginMs = nowMs;
+}
+
+// Whether the recovery is due or runs: the bot's update steps it (RecoveryStep)
+constexpr bool RecoveryLive(Recovery const& recovery) { return recovery.on || recovery.due; }
+
+// The step at every update while live: a due recovery begins at the flag's fall; a running one ends at death, at a
+// fight that begins, rested, or at the net counted from its begin (in that order)
+inline RecoverStepOut RecoveryStep(Recovery& recovery, RecoverNow const& now)
+{
+    RecoverStepOut out;
+    if (!RecoveryLive(recovery))
+        return out;
+    out.from = recovery.from;
+    out.stretch = recovery.stretch;
+    if (now.dead)
+    {
+        if (recovery.on)
+        {
+            out.end = RecoverEnd::Died;
+            out.seconds = (now.nowMs - recovery.beginMs) / 1000;
+        }
+        recovery = Recovery{};
+        return out;
+    }
+    if (recovery.due)
+    {
+        if (now.inCombat)
+            return out;
+        recovery.due = false;
+        recovery.on = true;
+        recovery.beginMs = now.nowMs;
+        out.begun = true;
+    }
+    if (!now.inCombat)
+        recovery.flagFell = true;
+    std::uint32_t const ran = now.nowMs - recovery.beginMs;
+    bool netEnds = ran >= now.netMs;
+#ifdef AWARENESS_FLIGHT_MUTANTS
+    if (flightMutant == FlightMutant::RecoverNoNet)
+        netEnds = false;
+    if (flightMutant == FlightMutant::RecoverNetFromFlag)
+        netEnds = netEnds && recovery.flagFell;
+#endif
+    if (recovery.flagFell ? now.inCombat : now.attacked)
+        out.end = RecoverEnd::Fight;
+    else if (now.full)
+        out.end = RecoverEnd::Rested;
+    else if (netEnds)
+        out.end = RecoverEnd::Net;
+    if (out.end == RecoverEnd::None)
+        return out;
+    out.seconds = ran / 1000;
+    recovery = Recovery{};
+    return out;
 }
 
 // AW38b: the leaving (INTERFACE.md §3.6, Phase K). A risen bot leaves at LEAVE_ROW_AT deaths in a row (AW.24's number;
@@ -3679,6 +3844,7 @@ struct LeaveStepFacts
     bool castBlocked = false;
     std::uint32_t hearthCasts = 0;
     bool recovering = false;
+    bool cannotHold = false;  // AS15 (AS.30): the layer, while the bot recovers, reports blocked or no progress
     bool placeKnown = false;
     bool walkFailed = false;
     bool walkArrived = false;
@@ -3772,7 +3938,8 @@ constexpr LeaveAnswer LeaveStep(LeaveStepFacts const& facts)
         return {LeaveAct::Done, LeaveEnd::Bound};
     if (facts.ground == Ground::Deadly && facts.hearthReady && facts.hearthCasts < LEAVE_HEARTH_TRIES)
         return {facts.castBlocked ? LeaveAct::Hold : LeaveAct::Hearth, LeaveEnd::None};
-    if (facts.recovering)
+    // AS15 (AS.30): the leave begins once the layer reports it cannot hold the keep-outs where the bot recovers
+    if (facts.recovering && !facts.cannotHold)
         return {LeaveAct::Yield, LeaveEnd::None};
     if (facts.placeKnown && !facts.walkFailed)
         return {LeaveAct::Walk, LeaveEnd::None};
@@ -3944,6 +4111,14 @@ inline DangerCause AfterFlight(FlightStretch& stretch, FlightSeen const& flight)
 
 // AS13: a rise is the stretch's newest start: the flight's stretch and its danger end
 inline void StretchAtRise(FlightStretch& stretch) { stretch = FlightStretch{}; }
+
+// AS15 (AS.29, INTERFACE.md §19.4): the stretch a flight opened counts from that flight's recovery's end, whatever
+// ended it; a recovery whose flight opened none (turned, no ground, a rise) moves nothing
+inline void StretchAtRecoveryEnd(FlightStretch& stretch, RecoverStepOut const& out, std::uint32_t nowMs)
+{
+    if (out.end != RecoverEnd::None && out.stretch && stretch.open)
+        stretch.startMs = nowMs;
+}
 
 // AS13 (AS.29): the danger a caller reads at `at`: the cause raised, until the bot is ROW_YARDS from where it stood at
 // the raise or ROW_SECONDS have passed (InCareStretch's rule); any reader, any order, nothing cleared by the read
