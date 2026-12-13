@@ -16,9 +16,11 @@
 
 class ChatHandler;
 class Player;
+class PlayerbotAI;
 
 namespace Planner
 {
+struct GoalsInputs;
 struct Snapshot;
 namespace Goals
 {
@@ -100,6 +102,30 @@ public:
     // World thread: the group's questing purpose ended; its entry goes, and a job out finds none to publish to
     void Forget(uint32 group);
 
+    // Forming (groups and guilds WS13c, plan 3.9 point 6, WS.28, WS.34): free bots form questing groups by themselves.
+    // Two triggers ask the evaluation job: a bot on a field order passes over a target another free bot tapped whose
+    // running order seeks it too (the executor's pass-over is the moment), and a friend online in the bot's zone within
+    // the level gap, seen at the bot's moments. The job (a planner worker) builds the shared plan with the newcomer and
+    // each side's own route and answers by the one rule (QuestGroupRules::Join); a yes joins on the world thread
+    // with no invitation, master or summon: a pair makes a group, a group takes a lone bot, two groups never merge. A
+    // pair is asked at most once per AskSeconds; a test's bot only under the constraint qgroups (WS.31)
+    enum class Trigger : uint8
+    {
+        Tap,
+        Friend
+    };
+    // The bot's map thread, O(1): whether the bot may ask or be asked at all (a bot that plays free: persistent or
+    // random, no master; a test's bot only under qgroups); the triggers' first test
+    static bool MayForm(PlayerbotAI* botAI);
+    // The bot's map thread, trigger 1: the bot passed over a target the other tapped, whose running order seeks it too
+    void NoteTap(Player* bot, Player* tapper);
+    // The bot's map thread, as its goals job goes out, trigger 2: the first friend online in its zone within the level
+    // gap (Friends::View, Planner::Who) that may be asked is asked about, one a moment
+    void AtMoment(Player* bot, Planner::GoalsInputs const& inputs);
+    // World thread, each world tick: the evaluation jobs' answers. A yes that still holds joins and sets the planner's
+    // moment `group` for every member; every answer writes `decision:qgroup` on the newcomer
+    void Update();
+
     // playerbots qgroup form <bot> <bot> [<bot> <bot>] | list | check <bot> [members=N] [version=V] [held=yes|no]
     // [shared=yes|no]
     static bool HandleFormCommand(ChatHandler* handler, char const* args);
@@ -109,6 +135,16 @@ public:
 private:
     struct State;
     struct Published;
+    struct FormAnswer;
+
+    // The map thread of both bots (one map): the evaluation job for the newcomer and the side it would join, when both
+    // are free, not two groups, and the pair may be asked; the full group and the level gap are answered at once.
+    // `askerInputs`: the asker's goals inputs when its goals job is going out (else built here). `again`: the world
+    // thread's ask again of a yes that dropped, with the newcomer's inputs of that ask (only about a group). True:
+    // asked
+    bool Ask(Player* asker, Player* candidate, Trigger trigger, Planner::GoalsInputs const* askerInputs,
+             FormAnswer const* again = nullptr);
+    void Apply(FormAnswer const& answer);
 
     QuestGroupBoard();
     ~QuestGroupBoard();

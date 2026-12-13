@@ -2180,6 +2180,9 @@ void SubmitGoals(PlayerbotAI* botAI, Player* bot, Planner::BotState& state, uint
     // group's job when its plan is older; the job plans with the member's share of the group's plan as its route,
     // which the compute holds (Situation::route is not owned)
     std::shared_ptr<Goals::RoutePlan const> const share = QuestShare(bot, inputs);
+    // Groups and guilds WS13c, trigger 2 (WS.34): at the bot's moment, a friend online in its zone within the level gap
+    // is asked about
+    QuestGroupBoard::Instance().AtMoment(bot, inputs);
     // NR3c: the job plans from the snapshot's hand-over (the sick gate), so the edge is the snapshot's as much as the
     // errand trigger's (NoteSickOpen): an edge seen here writes its row only, the job is the plan; a hand-over this
     // snapshot found closed is the trigger's edge again (run 1: a plan that rested on a closed snapshot after the

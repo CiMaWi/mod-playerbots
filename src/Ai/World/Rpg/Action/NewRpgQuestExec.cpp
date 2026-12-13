@@ -55,6 +55,7 @@
 #include "QuestFailRecord.h"
 #include "QuestFieldExec.h"
 #include "QuestGiveUp.h"
+#include "QuestGroupBoard.h"
 #include "QuestLogRules.h"
 #include "QuestPackets.h"
 #include "QuestPlaceRules.h"
@@ -233,6 +234,23 @@ bool PickOpen(Player* bot, NewRpgInfo::DoQuest const& data)
     return data.quest && it != bot->getQuestStatusMap().end() &&
            bot->GetQuestStatus(data.questId) == QUEST_STATUS_INCOMPLETE &&
            SlotOpen(data.quest, it->second, data.objectiveIdx);
+}
+
+// Groups and guilds WS13c, trigger 1: the creature's tapper when it is a bot on the bot's map whose running quest order
+// seeks the creature's kind too (its published need: the order's seeks, kills and drops alike), else null
+Player* OverlappingTapper(Player* bot, Creature* creature)
+{
+    Player* tapper = creature->GetLootRecipient();
+    if (!tapper || tapper == bot || !tapper->IsInWorld() || tapper->GetMap() != bot->GetMap())
+        return nullptr;
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(tapper);
+    auto const* doing = ai ? std::get_if<NewRpgInfo::DoQuest>(&ai->rpgInfo.data) : nullptr;
+    if (!doing || !doing->order)
+        return nullptr;
+    for (Planner::QuestOrderSeek const& seek : doing->order->seeks)
+        if (!seek.object && seek.entry == creature->GetEntry())
+            return tapper;
+    return nullptr;
 }
 }  // namespace
 
@@ -729,12 +747,26 @@ bool NewRpgDoQuestAction::LookOrder(NewRpgInfo::DoQuest& data)
     {
         std::list<Creature*> creatures;
         bot->GetCreatureListWithEntryInGrid(creatures, creatureEntries, range);
+        Creature* passedOver = nullptr;  // groups and guilds WS13c: the first target another tapped
         for (Creature* creature : creatures)
-            if (creature->IsInWorld() && creature->IsAlive() &&
-                !Planner::QuestExec::Remembered(data.passed, creature->GetGUID()) &&
-                !(creature->hasLootRecipient() && !creature->isTappedBy(bot)))
+            if (creature->IsInWorld() && creature->IsAlive())
+            {
+                // before the passed ones: a target the bot held passes over (invalid) once another taps it
+                if (creature->hasLootRecipient() && !creature->isTappedBy(bot))
+                {
+                    passedOver = passedOver ? passedOver : creature;
+                    continue;
+                }
+                if (Planner::QuestExec::Remembered(data.passed, creature->GetGUID()))
+                    continue;
                 add(creature->GetEntry(), false, creature->GetGUID().GetRawValue(), creature->GetSpawnId(),
                     creature->GetPositionX(), creature->GetPositionY());
+            }
+        // Groups and guilds WS13c, trigger 1 (plan 3.9 point 6): the pass-over of a target tapped by another free bot
+        // whose running order seeks it too asks whether the two quest together (one ask a look, at most)
+        if (passedOver && QuestGroupBoard::MayForm(botAI))
+            if (Player* tapper = OverlappingTapper(bot, passedOver))
+                QuestGroupBoard::Instance().NoteTap(bot, tapper);
     }
     if (!objectEntries.empty())
     {

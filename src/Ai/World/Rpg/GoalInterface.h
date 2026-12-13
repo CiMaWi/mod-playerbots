@@ -793,6 +793,7 @@ struct BotGoals
     bool orderEnded{false};        // questing-4 QU34: the order a switch waited for ended since then
     bool checkpoint{false};        // questing-4 QU35: a route order ended done since then (its field or its hand-ins)
     bool stall{false};             // questing-4 QU35: the stall net asked since then (Planner::BotState::stalled)
+    bool group{false};             // groups and guilds WS13c (WS.34): the bot joined a questing group since then
     // Questing-4 QU37c: the route orders done (the variation draw's seed) and whether a variation was taken since the
     // last one; memory only, a logout starts both anew
     std::uint32_t ordersDone{0};
@@ -1112,6 +1113,7 @@ inline Goals::Delta MomentsOf(BotGoals const& goals)
     moments.orderEnd = goals.orderEnded;
     moments.checkpoint = goals.checkpoint;
     moments.stall = goals.stall;
+    moments.group = goals.group;
     return moments;
 }
 
@@ -1121,6 +1123,7 @@ inline void SpendMoments(BotGoals& goals)
     goals.orderEnded = false;
     goals.checkpoint = false;
     goals.stall = false;
+    goals.group = false;
 }
 
 // Strength SG7: a plan decides (beside SpendMoments). One asked with the strength flag set made the checkpoint's choice

@@ -73,6 +73,7 @@
 #include "PvpGearMgr.h"
 #include "PvpTest.h"
 #include "QuestFailRecord.h"
+#include "QuestGroupBoard.h"
 #include "PvpTestUtil.h"
 #include "RandomPlayerbotMgr.h"
 #include "ScriptMgr.h"
@@ -932,6 +933,8 @@ public:
             TimeHookCall("WorldHook GroupPurpose", [diff] { GroupPurposeMgr::Instance().Update(diff); });
             // Assembly: the requests whose step time or deadline has come (a heap; nothing when none is due)
             TimeHookCall("WorldHook Assembly", [diff] { AssemblyMgr::Instance().Update(diff); });
+            // Questing groups' forming (WS13c): the evaluation jobs' answers (nothing when none waits)
+            TimeHookCall("WorldHook QuestGroup", [] { QuestGroupBoard::Instance().Update(); });
             // The bots' friendships: a pass over the groups every group sample, a write every FlushSeconds
             TimeHookCall("WorldHook Friends", [diff] { FriendMgr::Instance().Update(diff); });
             // Opt-in; bot arena team rosters, every UpdateSeconds

@@ -84,7 +84,7 @@ enum class Verdict : std::uint8_t
     Stay,
     Activity,  // leaves: chose something that is not the group's
     Away,      // leaves: an interlude too long
-    Rate       // leaves: its own route pays better
+    Rate       // leaves: its own route pays better (the plan's word `rule`)
 };
 
 enum class Answer : std::uint8_t
@@ -92,7 +92,7 @@ enum class Answer : std::uint8_t
     Join,
     Grouped,  // the newcomer is in a group: groups do not merge
     Full,
-    Gap,    // the level gap
+    Gap,    // the level gap (the plan's word `level_gap`)
     Gain,   // the newcomer's gain is under the join step
     Member  // a member would fail its stay test
 };
@@ -106,7 +106,7 @@ inline char const* Word(Verdict verdict)
         case Verdict::Away:
             return "away";
         case Verdict::Rate:
-            return "rate";
+            return "rule";
         default:
             return "stay";
     }
@@ -121,7 +121,7 @@ inline char const* Word(Answer answer)
         case Answer::Full:
             return "full";
         case Answer::Gap:
-            return "gap";
+            return "level_gap";
         case Answer::Gain:
             return "gain";
         case Answer::Member:
@@ -236,6 +236,9 @@ public:
     }
 
     void Asked(std::uint64_t first, std::uint64_t second, std::uint32_t now) { _asked[Key(first, second)] = now; }
+
+    // A yes that could not be applied was no answer: the pair may be asked again at once
+    void Forget(std::uint64_t first, std::uint64_t second) { _asked.erase(Key(first, second)); }
 
     // Forgets the pairs that may be asked again
     void Prune(std::uint32_t now, Tuning const& tuning)
