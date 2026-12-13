@@ -285,6 +285,68 @@ void GoInRules()
           "no minutes before the Ready, nor from a deadline shorter than the run");
 }
 
+// Dungeons WD6b: a set-out party is all in once every member of its group stands in one instance of its dungeon;
+// from then on nobody waits, meets or goes in (a member that walked out after the run stays out), and the driver's
+// run is started at most once per purpose
+void AllInRules()
+{
+    uint32_t const dungeon = 389;
+    uint32_t const outside = 1;
+    for (uint8_t const step : {ALL_IN_STEP, RUN_STEP})
+        Check(!WaitsToSetOut(Kind::Dungeon, State::Ready, step) && !StillMeeting(Kind::Dungeon, State::Ready, step) &&
+                  !GoesIn(Kind::Dungeon, State::Ready, step, dungeon, outside) &&
+                  !GoesIn(Kind::Dungeon, State::Ready, step, dungeon, dungeon),
+              "all in or running: nobody waits, meets or goes in, step " + std::to_string(step));
+
+    MemberPlace const inside{true, true, dungeon, 7};
+    std::vector<MemberPlace> five(5, inside);
+    Check(AllInside(20, dungeon, five), "five bots in one instance of the dungeon are all in");
+    Check(AllInside(20, dungeon, {inside, inside}), "every member of a smaller group counts");
+    std::vector<MemberPlace> one = five;
+    one[4].map = outside;
+    Check(!AllInside(20, dungeon, one), "one member outside: not all in");
+    one = five;
+    one[2].instance = 8;
+    Check(!AllInside(20, dungeon, one), "one member in a copy of its own: not all in");
+    one = five;
+    one[3].settled = false;
+    Check(!AllInside(20, dungeon, one), "one member between maps: not all in");
+    one = five;
+    one[1] = MemberPlace{};
+    Check(!AllInside(20, dungeon, one), "a player or an offline member: not all in");
+    Check(!AllInside(0, dungeon, {inside}), "a lone asker is never all in");
+    Check(!AllInside(20, 0, five) && !AllInside(20, dungeon, {}), "no catalogue dungeon or no member: not all in");
+
+    Book book;
+    uint32_t const now = 1000;
+    Purpose party = Make(2, 20, now + 60);
+    party.kind = Kind::Dungeon;
+    Check(book.Set(party, now) == Book::Result::Ok && book.Move(2, State::Ready) && book.HandOver(2, now + 600, now),
+          "the dungeon party is ready and handed over");
+    Purpose const* held = book.ByAsker(2);
+    Check(!book.AllIn(2) && !book.RunStarted(2) && held->step == 0, "a held party is not all in and starts no run");
+    Check(book.SetOut(2) && !book.RunStarted(2), "set out: no run before the party is all in");
+    Check(book.AllIn(2) && held->step == ALL_IN_STEP && !book.AllIn(2), "all in once");
+    Check(book.SetOutDungeons().empty() && book.WaitingToSetOut().empty() && !book.SetOut(2),
+          "all in: no longer set out, never sets out again");
+    int starts = 0;
+    for (int pass = 0; pass < 3; ++pass)
+        starts += book.RunStarted(2) ? 1 : 0;
+    Check(starts == 1 && held->step == RUN_STEP && !book.AllIn(2), "the run is started once per purpose");
+
+    Book restarted;
+    Check(restarted.Admit(*held) == Book::Result::Ok && restarted.ByAsker(2)->step == RUN_STEP &&
+              !restarted.RunStarted(2) && !restarted.AllIn(2) && restarted.WaitingToSetOut().empty(),
+          "a restart keeps a started run started");
+    std::optional<Purpose> const ended = book.End(2, EndReason::Done);
+    Check(ended && EndCode(EndReason::Done, ended->step) == 1, "the run's steps are not an end's");
+
+    Book meet;
+    Check(meet.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && meet.Move(1, State::Ready) && !meet.AllIn(1) &&
+              !meet.RunStarted(1),
+          "another kind is never all in");
+}
+
 // Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
 // the bound
 void RunEndRules()
@@ -367,6 +429,7 @@ int main()
     HandOverRules();
     SetOutRules();
     GoInRules();
+    AllInRules();
     RunEndRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";

@@ -95,6 +95,10 @@ public:
     // World thread (WS12d): assembly takes a group of two apart (its member cannot come, so the core disbands the
     // group): the purpose goes on alone, group 0, saved and published. False when it has no group
     bool DetachGroup(uint32 asker);
+    // World thread (dungeons WD6b, mod-dungeon-clear): the driver started the run of a party whose purpose is all in
+    // (step GroupPurposeRules::ALL_IN_STEP, which the once-a-second pass sets); RUN_STEP, saved and published, once.
+    // False when the asker's party is not all in
+    bool NoteRunStarted(uint32 asker);
 
     // Any thread: the published view (never null after Load)
     std::shared_ptr<View const> CurrentView() const;
@@ -172,6 +176,7 @@ private:
     void SetOutParties(uint32 now);
     void NoteEntries(uint32 now);
     static std::vector<Player*> BotMembers(GroupPurposeRules::Purpose const& purpose);
+    static std::vector<GroupPurposeRules::MemberPlace> MemberPlaces(uint32 group);
     static bool AnyBotInDungeon(uint32 group);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);

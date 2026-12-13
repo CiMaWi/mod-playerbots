@@ -124,13 +124,16 @@ inline bool IsLegalMove(State from, State to)
 inline bool EndsAtReady(Kind kind) { return kind == Kind::Meet; }
 
 // Dungeons WD5f: a Ready dungeon purpose holds its party at the meeting place until it sets out (DungeonWish::SetsOut).
-// The step tells them apart, stored and published like an assembly's step, which the hand-over clears: anything but
-// SET_OUT_STEP waits
+// The step tells them apart, stored and published like an assembly's step, which the hand-over clears. A handed-over
+// dungeon's steps, in order: 0 waits at the meeting place, SET_OUT_STEP goes in (WD6a), ALL_IN_STEP stands inside one
+// instance for the driver's start (WD6b), RUN_STEP the driver started the run
 constexpr uint8_t SET_OUT_STEP = 1;
+constexpr uint8_t ALL_IN_STEP = 2;
+constexpr uint8_t RUN_STEP = 3;
 
 inline bool WaitsToSetOut(Kind kind, State state, uint8_t step)
 {
-    return kind == Kind::Dungeon && state == State::Ready && step != SET_OUT_STEP;
+    return kind == Kind::Dungeon && state == State::Ready && step < SET_OUT_STEP;
 }
 
 // The members still meet: the party gathers, or its dungeon waits to set out. The one rule of DO_JOIN, the planner's
@@ -142,7 +145,8 @@ inline bool StillMeeting(Kind kind, State state, uint8_t step)
 
 // Dungeons WD6a (WD.5): a set-out party's member goes in, by travel to its dungeon's entrance and through the portal,
 // until it stands on the dungeon's map. The one rule of DO_JOIN, the planner's Join and its snapshot, so a member that
-// died, relogged or restarted on the way gets its trip again. dungeonMap 0: the purpose names no catalogue dungeon
+// died, relogged or restarted on the way gets its trip again. From ALL_IN_STEP on nobody goes in: a member that walks
+// out after the run stays out. dungeonMap 0: the purpose names no catalogue dungeon
 inline bool GoesIn(Kind kind, State state, uint8_t step, uint32_t dungeonMap, uint32_t botMap)
 {
     return kind == Kind::Dungeon && state == State::Ready && step == SET_OUT_STEP && dungeonMap && botMap != dungeonMap;
@@ -177,6 +181,30 @@ inline uint32_t MinutesSinceReady(uint32_t deadline, uint32_t runSeconds, uint32
 {
     uint32_t const ready = deadline > runSeconds ? deadline - runSeconds : 0;
     return now > ready ? (now - ready) / 60 : 0;
+}
+
+// Dungeons WD6b: one member of a set-out party as the world thread sees it
+struct MemberPlace
+{
+    bool bot = false;      // an online bot (no player, no self-bot)
+    bool settled = false;  // in world and not between maps
+    uint32_t map = 0;
+    uint32_t instance = 0;
+};
+
+// Dungeons WD6b (WD.12): every member of the party's group stands in one instance of its dungeon, the driver's cue. A
+// lone asker (group 0), a purpose without a catalogue dungeon, a player, an offline member and a member between maps
+// keep it from being all in
+inline bool AllInside(uint32_t group, uint32_t dungeonMap, std::vector<MemberPlace> const& members)
+{
+    if (!group || !dungeonMap || members.empty())
+        return false;
+
+    uint32_t const instance = members.front().instance;
+    for (MemberPlace const& member : members)
+        if (!member.bot || !member.settled || member.map != dungeonMap || member.instance != instance)
+            return false;
+    return instance != 0;
 }
 
 // A purpose set for a party that exists is on its way; one set for a lone bot seeks members first
@@ -350,6 +378,14 @@ public:
         return out;
     }
 
+    // Dungeons WD6b: every member of the set-out party stands inside (AllInside), ALL_IN_STEP. False when the asker
+    // has none or its party is not set out
+    bool AllIn(uint32_t asker) { return Advance(asker, SET_OUT_STEP, ALL_IN_STEP); }
+
+    // Dungeons WD6b: the driver started the all-in party's run, RUN_STEP; once per purpose. False when the asker has
+    // none or its party is not all in
+    bool RunStarted(uint32_t asker) { return Advance(asker, ALL_IN_STEP, RUN_STEP); }
+
     // Takes the live purpose out and returns it ended with its reason; nothing when there is none (an end of an end)
     std::optional<Purpose> End(uint32_t asker, EndReason reason, uint8_t step = 0)
     {
@@ -430,6 +466,18 @@ public:
     }
 
 private:
+    // A Ready dungeon purpose's step from one value to the next; false when it has another
+    bool Advance(uint32_t asker, uint8_t from, uint8_t to)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.kind != Kind::Dungeon || it->second.state != State::Ready ||
+            it->second.step != from)
+            return false;
+
+        it->second.step = to;
+        return true;
+    }
+
     std::unordered_map<uint32_t, Purpose> _byAsker;
     std::unordered_map<uint32_t, uint32_t> _askerOfGroup;
 };

@@ -703,7 +703,7 @@ void GroupPurposeMgr::SetOutParties(uint32 now)
 // `enter walk` row once it stands on the dungeon's map after it was seen off it (GroupPurposeRules::LookAtEntry), with
 // the whole minutes since the party's Ready. One row per member and purpose, whatever its status did on the way (a
 // reset at the portal's far teleport included); a member between maps is looked at in a later pass. Walks the set-out
-// parties with a catalogue target only
+// parties with a catalogue target only, and moves a party whose members all stand inside to ALL_IN_STEP (WD6b)
 void GroupPurposeMgr::NoteEntries(uint32 now)
 {
     std::vector<uint32> const out = _book.SetOutDungeons();
@@ -732,7 +732,58 @@ void GroupPurposeMgr::NoteEntries(uint32 now)
                 EventLog::DungeonRun(member, entry->mapId, "enter walk", 0,
                                      MinutesSinceReady(purpose->deadline, runSeconds, now));
         }
+        // Dungeons WD6b: once every member of the group stands in one instance of the dungeon, the party is all in,
+        // the driver's cue (mod-dungeon-clear starts the run and calls NoteRunStarted). Read from the members' current
+        // places, not from _entries, whose Inside stays after a member left
+        if (AllInside(purpose->group, entry->mapId, MemberPlaces(purpose->group)) && _book.AllIn(asker))
+        {
+            Save(*purpose);
+            Publish();
+            LOG_INFO("playerbots", "Group purpose: the dungeon party of {} (group {}) is all in map {}", NameOf(asker),
+                     purpose->group, entry->mapId);
+        }
     }
+}
+
+// World thread, between map updates (dungeons WD6b): every member of the group as AllInside reads it; empty without
+// a group
+std::vector<MemberPlace> GroupPurposeMgr::MemberPlaces(uint32 groupId)
+{
+    std::vector<MemberPlace> places;
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return places;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        MemberPlace place;
+        place.bot = IsBot(member);
+        if (place.bot)
+        {
+            place.settled = member->IsInWorld() && !member->IsBeingTeleported();
+            place.map = member->GetMapId();
+            place.instance = member->GetInstanceId();
+        }
+        places.push_back(place);
+    }
+    return places;
+}
+
+// World thread (dungeons WD6b): the driver started the all-in party's run, RUN_STEP, saved and published; false when
+// the asker's party is not all in
+bool GroupPurposeMgr::NoteRunStarted(uint32 asker)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::NoteRunStarted");
+    if (!_book.RunStarted(asker))
+        return false;
+
+    Purpose const* purpose = _book.ByAsker(asker);
+    Save(*purpose);
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: the driver started the dungeon run of {} (group {})", NameOf(asker),
+             purpose->group);
+    return true;
 }
 
 // World thread: the purpose's online bot members, its group's or the lone asker
