@@ -512,6 +512,9 @@ inline bool FactoryMayRun(Set set) { return !(set & NOFACTORY); }
 inline bool Redirects(Set set) { return (set & REDIRECT) != 0; }
 // steer, read by the steering layer's test source when it takes a post and renews its entries (nothing to apply)
 inline bool Steers(Set set) { return (set & STEER) != 0; }
+// asplayer, read by the follow rules (LegReadableAI, FillFollowers): the bot is followed as a player (nothing to
+// apply)
+inline bool FollowedAsPlayer(Set set) { return (set & ASPLAYER) != 0; }
 
 // A state row's apply and undo on the bot (Target: Player on the server, a model in the selftest). Each is idempotent
 template <class Target>

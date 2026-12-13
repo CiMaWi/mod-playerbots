@@ -77,6 +77,13 @@ void CrossByRow(Player* bot, HeldTrip& data, Transport& transport, TravelLegs::O
 void WalkDeckToRow(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
 void TakePlace(PlayerbotAI* botAI, Player* bot, HeldTrip& data, TravelLegs::Observation const& seen);
 void WatchDeckMove(Player* bot, HeldTrip& data);
+// The vessel readings and the deck walk the route follower and the follower's step share (NewRpgTransport.cpp)
+Point OffsetOf(Player const& bot);
+TravelCrossing::Stop const* StopStoodAt(Transport const& transport);
+Transport* CarBySpawn(Map& map, uint32 spawnId, uint32 entry);
+void ReadProgress(Transport* transport, uint32& periodMs, uint32& progressMs);
+bool DeckMove(PlayerbotAI* botAI, Player& bot, HeldTrip* data, Transport const& ridden, TravelCrossing::Spot const& to,
+              char const* what);
 void LogAboardScan(Player* bot, TravelLegs::Trip const& trip, TravelLegs::Observation const& seen, TravelLegs::Act act);
 // PA36 trace (debug log only): a transport leg's leave start and ride on past its stop, and an approach that has not
 // reached its dock after 30 s. sightBefore: the trip's last scan before this tick's step
@@ -94,7 +101,8 @@ TravelLegs::OffStep GetOffFirst(PlayerbotAI* botAI, Player* bot, HeldTrip& data)
 bool VesselLeaveStep(PlayerbotAI* botAI, Player* bot);
 bool PassengerOwnsTravel(Player const& bot, HeldTrip const& data);
 
-// A follower at its master's vessel (BotTravel::FollowAboard, WT70d)
+// A follower at its master's vessel (BotTravel::FollowAboard, WT70d) and the far rule: NewRpgFollow.cpp defines
+// these but TransportLegPaceMs, TravelScanPaceMs, TracePassengerEnd and WakeFollowers (NewRpgTransport.cpp)
 TravelLegs::FollowAct FollowAboardStep(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing& follow,
                                        std::optional<PassengerMotion>& motion, Position& walkTo);
 bool FollowAboardDue(PlayerbotAI* botAI, Player* bot, TravelLegs::FollowCrossing const& follow);

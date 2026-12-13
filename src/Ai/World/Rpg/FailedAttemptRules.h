@@ -178,6 +178,8 @@ inline constexpr CauseRow CAUSES[] = {
     {"order", Target::None, false},
     {"interrupted", Target::None, false},
     {"reset", Target::None, false},
+    {"status", Target::None, false},  // a follow trip a status's trip replaced (pathing PA170)
+    {"near", Target::None, false},    // a follow trip dropped for a near way (pathing PA170)
     {"abandoned", Target::None, false},
     {"arrived", Target::None, false},
     {"finished", Target::None, false},

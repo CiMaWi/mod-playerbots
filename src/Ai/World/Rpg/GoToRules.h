@@ -210,7 +210,9 @@ inline constexpr CauseRow CAUSES[] = {
     {"abandoned", StatusEnd::Outcome::Abandoned},
     {"no_path", StatusEnd::Outcome::Abandoned},
     {"no_walk", StatusEnd::Outcome::Abandoned},
-    {"moved", StatusEnd::Outcome::Abandoned},           // a trip whose bot was teleported away, out of replans (PA115e)
+    // a trip whose bot was teleported away, out of replans (PA115e); a follow trip whose master moved away
+    // (FollowFar::Reask, pathing PA170) uses the word too and names its own outcome (Interrupted)
+    {"moved", StatusEnd::Outcome::Abandoned},
     {"gather_no_walk", StatusEnd::Outcome::Abandoned},  // a walk a gather stop's entry refuses (professions WPC9)
     {"no_route", StatusEnd::Outcome::Abandoned},
     {"no_start", StatusEnd::Outcome::Abandoned},  // a trip asked where no route starts (pathing PA160)
@@ -237,7 +239,6 @@ inline constexpr CauseRow CAUSES[] = {
     {"interrupted", StatusEnd::Outcome::Interrupted},
     {"held", StatusEnd::Outcome::Interrupted},
     {"reset", StatusEnd::Outcome::Interrupted},   // TripHold::Reset
-    {"moved", StatusEnd::Outcome::Interrupted},   // a follow trip whose master moved away (FollowFar::Reask)
     {"status", StatusEnd::Outcome::Interrupted},  // a follow trip a status's trip replaced (RpgStatus::BeginTrip)
     {"near", StatusEnd::Outcome::Finished},       // a follow trip dropped for a near way (FollowFar::AfterSearch)
     {"order", StatusEnd::Outcome::Ordered},
