@@ -222,8 +222,9 @@ bool NewRpgTravelAction::RequestRoute(HeldTrip& data)
 // asks for goal after goal from there. Refused there again once the entry expired, on a floor that joined none of its
 // scanned nodes and not aboard (FailedAttempts::Rules::RescuesStart), the bot gets the off-mesh recovery, its
 // hearthstone first; one that leaves it where it stands waits for the entry's next repeat (10, 20, 40, 80 min). The
-// trip itself ends no_route as before (its leg's reason, GoTo's word)
-bool NewRpgTravelAction::StartRefused(HeldTrip& data)
+// trip itself ends no_route as before (its leg's reason, GoTo's word). A walk off the graph that finds no polygon
+// under the bot is the same start refused (pathing G546), with joinsNone set
+bool NewRpgTravelAction::StartRefused(HeldTrip& data, bool joinsNone)
 {
     FailedAttempts::Failure failure;
     failure.spot = {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()};
@@ -235,7 +236,7 @@ bool NewRpgTravelAction::StartRefused(HeldTrip& data)
         EventLog::Emit(bot, EventLog::EventType::Travel, "no_start", data.tripId,
                        *noted == FailedAttempts::Noted::Repeated ? 1 : 0);
     bool const rider = bot->GetTransport() || bot->HasUnitMovementFlag(MOVEMENTFLAG_ONTRANSPORT);
-    if (noted && FailedAttempts::Rules::RescuesStart(*noted, data.startJoinsNone, rider))
+    if (noted && FailedAttempts::Rules::RescuesStart(*noted, joinsNone, rider))
         EventLog::Emit(bot, EventLog::EventType::Travel, StartRescueSource(RecoverOffMesh()), data.tripId);
     return LegFailed(data, TravelLegs::FailReason::NoRoute, FailedAttempts::NO_START_WORD.data());
 }
@@ -302,7 +303,7 @@ bool NewRpgTravelAction::TakeRoute(HeldTrip& data)
                             {"refused", static_cast<float>(TravelRoute::RefusedCount(counts))}},
                            data.tripId);
         if (route.failure == TravelRoute::Failure::NoStartNode)
-            return StartRefused(data);
+            return StartRefused(data, data.startJoinsNone);
         return LegFailed(data, TravelLegs::FailReason::NoRoute);
     }
     // Each start row once per trip (PA56: a first route of 0 s no longer writes them again at the replan)

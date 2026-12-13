@@ -914,6 +914,20 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
         // No route is asked from the air (pathing PA31): the bot gets to ground first
         if (GetToGround(Ground::Origin::Route, data->tripId))
             return true;
+        // A trip's first ask, however it began (pathing G547): none from a spot a live entry refuses a start at. A
+        // replan is not asked: its failed walk's own entry would refuse it
+        std::string_view const refused =
+            data->failedMs
+                ? std::string_view()
+                : FailedAttempts::StartRefusedBy(
+                      botAI->GetTravel().Failures(),
+                      {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()}, getMSTime());
+        if (!refused.empty())
+        {
+            EndTrip(*data, StatusEnd::Outcome::Abandoned, "start refused", FailedAttempts::RefusedBeginSource(refused),
+                    true);
+            return true;
+        }
         return RequestRoute(*data);
     }
     TravelLegs::Observation seen;
@@ -1107,7 +1121,13 @@ bool NewRpgTravelAction::StepTravel(HeldTrip* data, TravelProgress::Overdue over
             // Off the graph: the navmesh probe's points (WT56); a walk the navmesh refused fails the leg at once, and
             // the replan leaves it out, also where the bot stands off the mesh (WT.56: one path for a refused walk)
             if (!WalkPieceTarget(bot, data->trip, data->tripId, seen.bot, next.target))
+            {
+                // No polygon under the bot is the route's no_start met on foot: the same booking and rescue
+                // (pathing G546); every other walk from here would be refused the same
+                if (data->trip.piece.why == TravelWalk::ProbeWhy::NoStart)
+                    return StartRefused(*data, true);
                 return LegFailed(*data, TravelLegs::FailReason::NoWalk);
+            }
             data->trip.lastTarget = next.target;
             return MoveFarTo(WorldPosition(next.target.mapId, next.target.x, next.target.y, next.target.z));
         case TravelLegs::Act::UseTrigger:
@@ -1206,7 +1226,8 @@ bool NewRpgTravelAction::LegFailed(HeldTrip& data, TravelLegs::FailReason reason
         LogWalkLeg(bot, data, trip.legIdx, trip.record, now, now - trip.legStartMs,
                    reason == TravelLegs::FailReason::Timeout ? "timed out" : TravelLegs::FailWord(reason), false);
         LogWalkPiece(bot, trip, "failed");
-        if (reason == TravelLegs::FailReason::NoWalk && trip.next == 1)
+        bool const noStart = cause && std::string_view(cause) == FailedAttempts::NO_START_WORD;
+        if ((reason == TravelLegs::FailReason::NoWalk || noStart) && trip.next == 1)
             LogWalkStart(bot, data.tripId);
     }
     // A failed fly leg's rows; down away from its end after the takeoff is a fall (or a dismount in the air): its
@@ -1433,7 +1454,7 @@ void NewRpgTravelAction::EndTrip(HeldTrip& data, StatusEnd::Outcome outcome, cha
     if (!noted)
         botAI->GetTravel().NoteFailure(source, FailureOf(bot, data), data.tripId);
     // An inn trip's no_walk end also writes the inn's place (NE3): the inn list drops it while the entry lives
-    if (data.bindInn && std::string_view(source) == TravelLegs::AbortSource(TravelLegs::FailReason::NoWalk))
+    if (!noted && data.bindInn && std::string_view(source) == TravelLegs::AbortSource(TravelLegs::FailReason::NoWalk))
         botAI->GetTravel().NoteFailure("inn_no_walk", FailureOf(bot, data), data.tripId);
     // Not on a ship's deck: the bot gets off first, then the trip ends (WT19-d)
     if (OffFirstBegins(bot, data, TravelLegs::OffFirstEnd::Abort, why, source, outcome))

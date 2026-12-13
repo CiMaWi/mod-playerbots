@@ -293,11 +293,16 @@ void RpgStatus::Reset(PlayerbotAI* botAI, bool farTeleport)
 
 namespace
 {
-// A trip to dest held by holder, with a world log id. False: a trip is held already
+// A trip to dest held by holder, with a world log id. False: a trip is held already, or a live entry refuses a start
+// where the bot stands (pathing G547; a travel status's own trip is asked at the follower's first step)
 bool BeginHeldTrip(PlayerbotAI* botAI, WorldPosition const& dest, uint32 holder)
 {
     StatusEnd::TripHold<HeldTrip>& hold = RpgStatusCore::Hold(botAI->GetTravel());
-    if (hold.Held())
+    Player const* const bot = botAI->GetBot();
+    if (hold.Held() ||
+        FailedAttempts::RefusesStartAt(botAI->GetTravel().Failures(),
+                                       {bot->GetMapId(), bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ()},
+                                       getMSTime()))
         return false;
     HeldTrip trip;
     trip.dest = dest;

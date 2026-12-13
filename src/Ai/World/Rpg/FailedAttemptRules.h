@@ -477,6 +477,17 @@ std::string_view StartRefusedBy(Record const& record, SightPoint const& spot, st
     return {};
 }
 
+// The abort source of a trip that a live entry refusing a start (StartRefusedBy) ends before its first ask (pathing
+// G547): the entry's word, of the four words whose entry refuses a start
+inline char const* RefusedBeginSource(std::string_view cause)
+{
+    if (cause == NO_START_WORD)
+        return "abort:no_start";
+    if (cause == "off_mesh")
+        return "abort:off_mesh";
+    return cause == "takeoff" ? "abort:takeoff" : "abort:no_walk";
+}
+
 template <typename R = Rules>
 bool RefusesStartAt(Record const& record, SightPoint const& spot, std::uint32_t nowMs, bool asksRoute = true)
 {
