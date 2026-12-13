@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -91,6 +92,8 @@ struct NeedPlace
 // offer, no gap), but its kinds keep their value (KillValues.h)
 constexpr std::size_t WIDE_SOURCES = 100;
 
+constexpr std::uint32_t MEMBER_BITS = 8;  // groups-guilds WS2a: Need::members' bits, one per member of a group
+
 struct Need
 {
     std::uint32_t quest{0};
@@ -109,6 +112,9 @@ struct Need
     float worth{0.0f};
     float workPerCredit{0.0f};
     float workLeft{0.0f};
+    // Groups-guilds WS2a (plan 3.9 point 2): the members of a group's plan whose need it is, bit i for member i
+    // (GroupRoute.h, MergeHolders); 0: the bot's own route's
+    std::uint8_t members{0};
 };
 
 // questing-3 QT33: the route price's rough figures as tests/quest-route-bench-selftest.cpp varies them over the error
@@ -420,19 +426,98 @@ inline float PullPerCredit(float worth, float workPerCredit, float workLeft)
 }
 
 // Questing-4 QU39: the quest's field work after its counts left changed (Route::Advance): its work left as the needs
-// now hold it (WorkLeft's mean, from the needs' shares) and each credit's pull by it
+// now hold it (WorkLeft's mean, from the needs' shares) and each credit's pull by it. Groups-guilds WS2a: in a group's
+// log a member's work left is that of the needs it holds (Need::members), and a need several members hold
+// (MergeHolders) reads the mean of its holders'; one member's log reads as the bot's own
 inline void Repull(std::span<Need> needs, std::uint32_t quest)
 {
     float workLeft = 0.0f;
+    std::array<float, MEMBER_BITS> held{};  // by member: the work left of the needs it holds
     for (Need const& need : needs)
         if (need.quest == quest)
-            workLeft += static_cast<float>(need.left) * need.workPerCredit;
+        {
+            float const work = static_cast<float>(need.left) * need.workPerCredit;
+            workLeft += work;
+            for (std::uint32_t member = 0; member < held.size(); ++member)
+                if (need.members & (1u << member))
+                    held[member] += work;
+        }
     for (Need& need : needs)
         if (need.quest == quest && need.workPerCredit > 0.0f)
         {
-            need.workLeft = workLeft;
-            need.worthPerCredit = PullPerCredit(need.worth, need.workPerCredit, workLeft);
+            float mine = workLeft;
+            if (need.members)
+            {
+                float sum = 0.0f;
+                for (std::uint32_t member = 0; member < held.size(); ++member)
+                    if (need.members & (1u << member))
+                        sum += held[member];
+                mine = sum / static_cast<float>(std::popcount(need.members));
+            }
+            need.workLeft = mine;
+            need.worthPerCredit = PullPerCredit(need.worth, need.workPerCredit, mine);
         }
+}
+
+// Groups-guilds WS2a (plan 3.9 point 2, WS.35): a group's needs as one log. A kill, a hand-in or a take of one quest
+// that members hold with the same sources is one need: a kill's count the largest left, its seconds per kill divided
+// by its holders (they share the kill), its worth the sum and its pull read anew (Repull); a hand-in or a take is done
+// side by side, once, with the summed worth. An item, an object, a use and a mark stay each member's, and the needs of
+// one member are never merged, so one member's log stays as it is. The order of the needs kept is kept
+inline void MergeHolders(std::vector<Need>& needs)
+{
+    auto const sameSources = [](Need const& a, Need const& b)
+    {
+        return std::equal(a.sources.begin(), a.sources.end(), b.sources.begin(), b.sources.end(),
+                          [](NeedSource const& x, NeedSource const& y)
+                          { return x.kind == y.kind && x.entry == y.entry && x.chance == y.chance; });
+    };
+    std::vector<bool> gone(needs.size(), false);
+    std::vector<std::uint32_t> merged;
+    for (std::size_t i = 0; i < needs.size(); ++i)
+    {
+        Need& need = needs[i];
+        if (gone[i] || !need.members ||
+            (need.kind != NeedKind::Kill && need.kind != NeedKind::HandIn && need.kind != NeedKind::Take))
+            continue;
+        std::uint8_t holders = need.members;
+        float seconds = need.seconds;
+        for (std::size_t j = i + 1; j < needs.size(); ++j)
+        {
+            Need const& other = needs[j];
+            if (gone[j] || other.quest != need.quest || other.objective != need.objective || other.kind != need.kind ||
+                (other.members & holders) || !other.members || !sameSources(need, other))
+                continue;
+            holders |= other.members;
+            need.left = std::max(need.left, other.left);
+            need.worth += other.worth;
+            seconds = std::max(seconds, other.seconds);
+            if (need.kind == NeedKind::HandIn)
+                need.worthPerCredit += other.worthPerCredit;
+            gone[j] = true;
+        }
+        if (holders == need.members)
+            continue;
+        need.members = holders;
+        if (need.kind == NeedKind::Kill)
+        {
+            need.seconds = seconds / static_cast<float>(std::popcount(holders));
+            merged.push_back(need.quest);
+        }
+    }
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < needs.size(); ++i)
+        if (!gone[i])
+        {
+            if (kept != i)
+                needs[kept] = std::move(needs[i]);
+            ++kept;
+        }
+    needs.resize(kept);
+    std::sort(merged.begin(), merged.end());
+    merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
+    for (std::uint32_t const quest : merged)
+        Repull(needs, quest);
 }
 
 // What a held quest counts (WQ34, decision WQ.46; the log keeps it until it is grey): every open objective of the log

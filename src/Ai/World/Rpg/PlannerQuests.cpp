@@ -119,6 +119,8 @@ uint16 FlagsOf(Quest const* quest)
         flags |= QuestFlag::REPEATABLE;
     if (quest->IsSeasonal())
         flags |= QuestFlag::SEASONAL;
+    if (quest->HasFlag(QUEST_FLAGS_SHARABLE))
+        flags |= QuestFlag::SHAREABLE;
     return flags;
 }
 

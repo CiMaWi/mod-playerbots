@@ -926,6 +926,16 @@
             "success": "seed=\\d+ worlds=\\d+[\\s\\S]*\\d+ passed, 0 failed"
         },
         {
+            "file": "group-route-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel",
+                "src/Ai/Awareness"
+            ],
+            "success": "seed=\\d+ worlds=\\d+[\\s\\S]*group-route: \\d+ passed, 0 failed"
+        },
+        {
             "file": "quest-sources-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",

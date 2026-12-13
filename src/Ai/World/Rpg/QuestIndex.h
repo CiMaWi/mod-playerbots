@@ -59,6 +59,8 @@ constexpr std::uint16_t WEEKLY = 0x0040;
 constexpr std::uint16_t REPEATABLE = 0x0080;
 constexpr std::uint16_t SEASONAL = 0x0100;
 constexpr std::uint16_t DUNGEON_ENDER = 0x0200;  // every ender spawn lies on a dungeon's map (MarkDungeonEnders)
+// Groups-guilds WS2a (plan 3.9 point 5): a holder can share it with its group (the core's QUEST_FLAGS_SHARABLE)
+constexpr std::uint16_t SHAREABLE = 0x0400;
 }  // namespace QuestFlag
 
 enum class ObjectiveKind : std::uint8_t
