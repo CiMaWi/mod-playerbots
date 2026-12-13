@@ -66,11 +66,18 @@ void Moves()
 
     Check(InitialState(0) == State::Assembling && InitialState(7) == State::Gathering, "initial states");
     Check(EndsAtReady(Kind::Meet), "a Meet ends at Ready");
+    Check(!EndsAtReady(Kind::Dungeon), "a Dungeon goes on past Ready");
 }
 
 void WordChecks()
 {
     Check(KindWord(Kind::Meet) == "meet" && ParseKind("meet") == Kind::Meet && !ParseKind("raid"), "kind words");
+    // Dungeons WD5c: 2 is the dungeon; 1 is groups and guilds' questing, whose word stays empty on this branch
+    Check(static_cast<uint8_t>(Kind::Dungeon) == 2 && KindWord(Kind::Dungeon) == "dungeon" &&
+              ParseKind("dungeon") == Kind::Dungeon,
+          "the dungeon kind is 2");
+    Check(!ParseKind("") && !ValidKind(1) && ValidKind(0) && ValidKind(2) && !ValidKind(3),
+          "the empty word names no kind and is not valid");
     Check(ParseState("gathering") == State::Gathering && !ParseState("none"), "state words");
     Check(EndWord(EndReason::Deadline) == "deadline" && EndWord(EndReason::LostMember) == "lost_member", "end words");
     for (uint8_t r = 1; r < END_WORDS.size(); ++r)
@@ -149,6 +156,49 @@ void BookRules()
     Check(book.Size() == 0 && book.Holds(), "empty book holds");
 }
 
+// Dungeons WD5c: assembly hands a Ready dungeon over; its needs go, its deadline becomes the run's, and a restart
+// admits it as it is (no needs: assembly loads no request for it)
+void HandOverRules()
+{
+    Book book;
+    uint32_t const now = 1000;
+    Purpose dungeon = Make(2, 20, now + 60);
+    dungeon.kind = Kind::Dungeon;
+    dungeon.needs = "1 t40-80,a40-80";
+    dungeon.step = 1;
+    Check(book.Set(Make(1, 10, now + 60), now) == Book::Result::Ok && book.Set(dungeon, now) == Book::Result::Ok,
+          "a meet and a dungeon set");
+    Check(!book.HandOver(2, now + 600, now) && book.ByAsker(2)->needs == dungeon.needs,
+          "a gathering purpose is not handed over");
+    Check(book.Move(1, State::Ready) && !book.HandOver(1, now + 600, now) && book.ByAsker(1)->deadline == now + 60,
+          "a meet is not handed over (it ends at Ready)");
+    Check(book.Move(2, State::Ready) && !book.HandOver(2, now, now) && !book.HandOver(2, 0, now),
+          "a hand-over's deadline lies after now");
+    Check(book.HandOver(2, now + 600, now), "a ready dungeon is handed over");
+    Purpose const* kept = book.ByAsker(2);
+    Check(kept && kept->state == State::Ready && kept->needs.empty() && kept->step == 0 &&
+              kept->deadline == now + 600 && kept->group == 20 && book.ByGroup(20) == kept && book.Holds(),
+          "handed over: live at Ready, no needs, the run's deadline, still its group's");
+    std::vector<uint32_t> const due = book.Due(now + 60);
+    Check(due.size() == 1 && due[0] == 1, "the old deadline no longer ends it");
+    Check(!book.HandOver(9, now + 600, now), "no hand-over without a purpose");
+
+    Book restarted;
+    Check(restarted.Admit(*kept) == Book::Result::Ok && restarted.ByAsker(2)->state == State::Ready &&
+              restarted.ByAsker(2)->needs.empty(),
+          "a restart admits the handed-over purpose at Ready");
+    Purpose questing = Make(3, 0, now + 60);
+    questing.kind = static_cast<Kind>(1);
+    Check(restarted.Admit(questing) == Book::Result::Invalid, "a stored kind 1 is not admitted on this branch");
+
+    SetOrder order;
+    Check(ParseSet("dungeon 0 1 2 3", order).empty() && order.kind == Kind::Dungeon, "a console dungeon purpose");
+    CheckWants wants;
+    Check(ParseCheck("members=3 purpose=dungeon state=ready", wants) && wants.purpose == Kind::Dungeon &&
+              wants.state == State::Ready,
+          "a check for a ready dungeon");
+}
+
 void Grammars()
 {
     SetOrder order;
@@ -202,6 +252,7 @@ int main()
     Moves();
     WordChecks();
     BookRules();
+    HandOverRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;

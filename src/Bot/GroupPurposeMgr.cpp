@@ -290,6 +290,21 @@ bool GroupPurposeMgr::SetNeeds(uint32 asker, std::string const& needs, uint8 ste
     return true;
 }
 
+bool GroupPurposeMgr::HandOver(uint32 asker, uint32 seconds)
+{
+    PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::HandOver");
+    uint32 const now = Now();
+    if (!seconds || !_book.HandOver(asker, now + seconds, now))
+        return false;
+
+    Purpose const& purpose = *_book.ByAsker(asker);
+    Save(purpose);
+    Publish();
+    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) goes on past ready, {} s to its deadline",
+             KindWord(purpose.kind), NameOf(asker), purpose.group, seconds);
+    return true;
+}
+
 bool GroupPurposeMgr::AttachGroup(uint32 asker, uint32 group, std::string const& needs, uint8 step)
 {
     PLAYERBOT_CHECK_WORLD_THREAD("GroupPurposeMgr::AttachGroup");

@@ -24,13 +24,15 @@
 // keeps (one per asker, one per group id); the selftest group-purpose-selftest.cpp compiles it.
 namespace GroupPurposeRules
 {
-// Append only: the number is stored (playerbots_group_purpose.kind). Later plans add Dungeon, Questing, EliteQuest,
-// Raid, GuildEvent
+// Append only: the number is stored (playerbots_group_purpose.kind). 1 is groups and guilds' Questing, not on this
+// branch yet: its word stays empty, so no console line names it and no stored row of it is admitted. Later plans add
+// EliteQuest, Raid, GuildEvent
 enum class Kind : uint8_t
 {
-    Meet = 0  // be at a place together; ends when all are there
+    Meet = 0,    // be at a place together; ends when all are there
+    Dungeon = 2  // a dungeon run (dungeons WD5c): goes on past Ready, its run's end ends it
 };
-constexpr std::array<std::string_view, 1> KIND_WORDS = {"meet"};
+constexpr std::array<std::string_view, 3> KIND_WORDS = {"meet", "", "dungeon"};
 
 // Stored as the number (playerbots_group_purpose.state)
 enum class State : uint8_t
@@ -97,7 +99,7 @@ inline std::optional<T> ParseWord(std::array<std::string_view, N> const& words, 
 
 inline std::optional<Kind> ParseKind(std::string_view word) { return ParseWord<Kind>(KIND_WORDS, word); }
 inline std::optional<State> ParseState(std::string_view word) { return ParseWord<State>(STATE_WORDS, word); }
-inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size(); }
+inline bool ValidKind(uint8_t value) { return value < KIND_WORDS.size() && !KIND_WORDS[value].empty(); }
 
 // The legal moves: forward one state, Gathering back to Assembling (a member cannot come, its slot is sought again),
 // or to Ended from any live state; Ended has none
@@ -226,6 +228,21 @@ public:
 
         it->second.needs = needs;
         it->second.step = step;
+        return true;
+    }
+
+    // Assembly hands a Ready purpose of a kind that goes on to the kind's owner (dungeons WD5c): its needs and step
+    // are cleared, so a restart loads no request for it, and its deadline becomes the owner's. False when the asker
+    // has none, it is not Ready, its kind ends at Ready, or the deadline does not lie after now
+    bool HandOver(uint32_t asker, uint32_t deadline, uint32_t now)
+    {
+        auto const it = _byAsker.find(asker);
+        if (it == _byAsker.end() || it->second.state != State::Ready || EndsAtReady(it->second.kind) || deadline <= now)
+            return false;
+
+        it->second.needs.clear();
+        it->second.step = 0;
+        it->second.deadline = deadline;
         return true;
     }
 

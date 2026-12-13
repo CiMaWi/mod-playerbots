@@ -105,6 +105,8 @@ private:
     bool MakeOffers(AssemblyRules::Request& request, uint32 now, AssemblyRules::Tuning const& tuning);
     // A request the rules ended: its purpose ends with the same reason, which comes back as OnPurposeEnded
     void Close(uint32 asker, AssemblyRules::EndReason reason, AssemblyRules::Step step);
+    // A request at Ready whose kind goes on (dungeons WD5c): out of the desk without an end, its purpose handed over
+    void HandOver(uint32 asker);
     void SaveStep(AssemblyRules::Request const& request) const;
     // The step's offers out of the inbox
     void Withdraw(uint32 asker);

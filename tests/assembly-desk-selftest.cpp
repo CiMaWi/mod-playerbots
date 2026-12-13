@@ -126,12 +126,40 @@ struct SimHooks
         return present;
     }
 
-    // GroupPurposeMgr::Move(asker, Ready): a meet ends Done there, and its end finishes the request
+    // Dungeons WD5c: the purpose as the manager keeps it, when a case gives one (Move, End, HandOver), and the run's
+    // deadline a hand-over gives it
+    GroupPurposeRules::Book* book = nullptr;
+    uint32_t runSeconds = 600;
+    std::map<uint32_t, uint32_t> handovers;
+    std::map<uint32_t, uint32_t> handedAt;
+
+    // GroupPurposeMgr::Move(asker, Ready): a meet ends Done there, and its end finishes the request; a dungeon's
+    // purpose stays at Ready
     void Ready(uint32_t asker)
     {
         ++readies;
         readyWithoutAll = readyWithoutAll || !lastLookAll;
-        End(asker, EndReason::Done, 0);
+        Request const* request = desk.Find(asker);
+        bool const ends = !request || GroupPurposeRules::EndsAtReady(request->kind);
+        if (book)
+            book->Move(asker, State::Ready);
+        if (ends)
+        {
+            if (book)
+                book->End(asker, EndReason::Done);
+            End(asker, EndReason::Done, 0);
+        }
+    }
+    // The manager's HandOver: the step's offers out, the request out of the desk, the purpose handed over
+    void HandOver(uint32_t asker)
+    {
+        ++withdrawals;
+        if (!desk.HandOver(asker))
+            return;
+        ++handovers[asker];
+        handedAt[asker] = now;
+        if (book)
+            book->HandOver(asker, now + runSeconds, now);
     }
     // The manager's Close withdraws the step's offers, then ends the purpose
     void Close(uint32_t asker, EndReason reason, Step step)
@@ -488,6 +516,71 @@ void Gathering()
           "a request ended at Ready reaches Desk::Finish once without the purpose's end");
     Check(!lone.Finish(7, EndReason::Done, 0, memory, now + 4, tuning), "a second Finish finds nothing");
 
+    // A dungeon (dungeons WD5c): all there is Ready, and the request is handed over, not ended: no Finish, nothing
+    // remembered, nothing scheduled; the purpose lives on at Ready with no needs and the run's deadline
+    {
+        FailedMemory runMemory;
+        SimHooks maker(placeholder, runMemory, tuning);
+        Desk run = FilledDesk(maker, now, 60);
+        run.Find(7)->kind = Kind::Dungeon;
+        GroupPurposeRules::Book book;
+        GroupPurposeRules::Purpose purpose;
+        purpose.asker = 7;
+        purpose.group = 30;
+        purpose.kind = Kind::Dungeon;
+        purpose.state = State::Gathering;  // the manager's join moved it there (not modelled here)
+        purpose.deadline = now + 60;
+        purpose.needs = "3 d10-20,d10-20";
+        purpose.step = 3;
+        Check(book.Set(purpose, now) == GroupPurposeRules::Book::Result::Ok, "a dungeon purpose set");
+        SimHooks handing(run, runMemory, tuning);
+        handing.book = &book;
+        handing.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+        TakeAll(run, handing, now);
+        Check(run.Find(7) && run.Find(7)->state == State::Gathering && book.ByAsker(7)->state == State::Gathering,
+              "a dungeon request gathers like a meet");
+        handing.there = {7, 100000, 100001};
+        handing.now = now + 3;
+        LookAt(run, 7, now + 3, tuning, 2, handing);
+        GroupPurposeRules::Purpose const* kept = book.ByAsker(7);
+        Check(!run.Find(7) && handing.readies == 1 && handing.handovers[7] == 1 && handing.finishes[7] == 0 &&
+                  !runMemory.Blocks(7, Kind::Dungeon, 0, now + 4) && run.Holds() && run.Due(now + 100).empty(),
+              "a dungeon at Ready: handed over once, not ended, not remembered, nothing scheduled");
+        Check(kept && kept->state == State::Ready && kept->needs.empty() && kept->step == 0 &&
+                  kept->deadline == now + 3 + handing.runSeconds && book.Due(now + 60).empty() && book.Holds(),
+              "its purpose lives on at Ready: no needs, the run's deadline, not due at the old one");
+        Check(!run.HandOver(7), "a second hand-over finds nothing");
+
+        // Ready through Advance: a step over with nobody placed and everyone already there hands over too (the
+        // purpose moves to Ready first)
+        Desk late = FilledDesk(maker, now, 60);
+        late.Find(7)->kind = Kind::Dungeon;
+        GroupPurposeRules::Book lateBook;
+        Check(lateBook.Set(purpose, now) == GroupPurposeRules::Book::Result::Ok, "a second dungeon purpose set");
+        SimHooks advancing(late, runMemory, tuning);
+        advancing.book = &lateBook;
+        advancing.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 2;
+        TakeAll(late, advancing, now);
+        Request* filled = late.Find(7);
+        Check(filled && filled->state == State::Gathering, "the second request is filled");
+        if (filled)
+        {
+            filled->state = State::Assembling;
+            filled->askerArrived = true;
+            for (Slot& slot : filled->slots)
+                slot.arrived = true;
+            filled->offered.clear();
+            filled->offersMade = true;
+            filled->stepEnds = now + 2;
+        }
+        advancing.now = now + 2;
+        LookAt(late, 7, now + 2, tuning, 2, advancing);
+        Check(!late.Find(7) && advancing.readies == 1 && advancing.handovers[7] == 1 && advancing.finishes[7] == 0 &&
+                  lateBook.ByAsker(7) && lateBook.ByAsker(7)->state == State::Ready &&
+                  lateBook.ByAsker(7)->needs.empty() && late.Holds(),
+              "Ready through Advance: Ready first, then handed over");
+    }
+
     // Never all there: the deadline ends it through the look
     Desk never = FilledDesk(hooks, now, 9);
     SimHooks absent(never, memory, tuning);
@@ -514,6 +607,7 @@ void GatherSearch()
     uint32_t gathered = 0;
     uint32_t lost = 0;
     uint32_t ready = 0;
+    uint32_t handed = 0;
     bool holds = true;
     bool once = true;
     bool inTime = true;
@@ -527,8 +621,12 @@ void GatherSearch()
         hooks.mix = &rng;
         hooks.presentPerMille = 300 + rng() % 700;
         uint32_t const deadline = 10 + rng() % 50;
+        // Dungeons WD5c: every other round a dungeon, which Ready hands over instead of ending
+        bool const dungeon = round % 2 == 1;
         Start start = Start::Invalid;
-        desk.Add(MakeRequest(7, "34 d10-20,d10-20", 0, deadline, memory, tuning, start), 0);
+        Request request = MakeRequest(7, "34 d10-20,d10-20", 0, deadline, memory, tuning, start);
+        request.kind = dungeon ? Kind::Dungeon : Kind::Meet;
+        desk.Add(request, 0);
         hooks.candidates[7][static_cast<uint8_t>(Step::Earshot)] = 1 + rng() % 3;
         hooks.candidates[7][static_cast<uint8_t>(Step::Zone)] = 1 + rng() % 3;
         uint8_t const damage = RoleBit(Role::Damage);
@@ -568,18 +666,27 @@ void GatherSearch()
             holds = holds && desk.Holds();
         }
         ready += hooks.readies;
-        once = once && hooks.finishes[7] == 1 && hooks.readies <= 1;
-        inTime = inTime && hooks.finishedAt[7] <= deadline;
-        honest = honest && !hooks.readyWithoutAll && (hooks.how[7] == EndReason::Done) == (hooks.readies == 1);
+        handed += hooks.handovers[7];
+        bool const readied = hooks.readies == 1;
+        once = once && hooks.finishes[7] + hooks.handovers[7] == 1 && hooks.readies <= 1;
+        inTime = inTime && (hooks.handovers[7] ? hooks.handedAt[7] : hooks.finishedAt[7]) <= deadline;
+        if (dungeon)
+            honest = honest && !hooks.readyWithoutAll && (hooks.handovers[7] == 1) == readied &&
+                     (!readied || !memory.Blocks(7, Kind::Dungeon, 0, deadline + 3));
+        else
+            honest =
+                honest && !hooks.readyWithoutAll && !hooks.handovers[7] && (hooks.how[7] == EndReason::Done) == readied;
     }
 
     Check(holds, "gather search: the desk's invariant after every pass");
-    Check(once, "gather search: every request ends once, Ready at most once");
-    Check(inTime, "gather search: every request ends by its deadline");
-    Check(honest, "gather search: done only through Ready, Ready only after a look that found everyone");
-    Check(gathered > 1000 && lost > 50 && ready > 50, "gather search: gathering, losses and readies exercised (" +
-                                                          std::to_string(gathered) + " " + std::to_string(lost) + " " +
-                                                          std::to_string(ready) + ")");
+    Check(once, "gather search: every request ends or is handed over once, Ready at most once");
+    Check(inTime, "gather search: every request ends or is handed over by its deadline");
+    Check(honest,
+          "gather search: a meet done and a dungeon handed over only through Ready, Ready only after a look "
+          "that found everyone, a handed one not remembered");
+    Check(gathered > 1000 && lost > 50 && ready > 50 && handed > 20,
+          "gather search: gathering, losses, readies and hand-overs exercised (" + std::to_string(gathered) + " " +
+              std::to_string(lost) + " " + std::to_string(ready) + " " + std::to_string(handed) + ")");
 }
 
 void Search()
@@ -673,10 +780,20 @@ void Search()
 
     Check(requests > 1000, "the search made enough requests");
 }
+
+// Dungeons WD5c: an `Assembly` row's id carries the request's kind above its own id; a meet's ids stay as they were
+void RowIds()
+{
+    Check(RowId(Kind::Meet, 3) == 3 && RowId(Kind::Dungeon, 0) == 512 && RowId(Kind::Dungeon, 5) == 517,
+          "row ids: id + 256 x kind");
+    Check(HANDED_OVER_CODE > static_cast<int64_t>(GroupPurposeRules::END_WORDS.size() - 1),
+          "the hand-over's end code is no purpose end reason's");
+}
 }  // namespace
 
 int main()
 {
+    RowIds();
     Grammar();
     Heap();
     Nobody();

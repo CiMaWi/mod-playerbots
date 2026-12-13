@@ -26,6 +26,9 @@ struct AssemblyConfig
     uint32 DeadlineSeconds = 3600;
     // 1..604800: a request that ended failed or at its deadline is not asked again (asker, kind, target) for so long
     uint32 MemorySeconds = 1800;
+    // 60..604800 (dungeons WD5c): a dungeon purpose handed over at Ready gets this deadline from then on, the bound of
+    // its trip and run; the run's end ends it before
+    uint32 DungeonRunSeconds = 14400;
 };
 
 template <typename Struct>
