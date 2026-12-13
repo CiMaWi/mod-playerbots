@@ -1,0 +1,259 @@
+/*
+ * This file is part of the mod-playerbots module for AzerothCore. See AUTHORS file for Copyright
+ * information; released under GNU GPL v2 license, redistribute/modify under version 2 of the License,
+ * or (at your option) any later version.
+ */
+
+#ifndef _PLAYERBOT_DUNGEONWISHRULES_H
+#define _PLAYERBOT_DUNGEONWISHRULES_H
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "AssemblyRules.h"
+#include "QuestIndex.h"
+#include "QuestTakeRules.h"
+#include "StrengthRules.h"
+
+// A bot's wish to run a dungeon and its answer to another's offer (dungeons WD5a, plan section 3.4, WD.2, WD.25).
+// Pure and std only: the facts come in as plain data, so the planner's workers may call it (C2); no game object, no
+// config, no state. tests/dungeon-wish-selftest.cpp checks it.
+//
+// - Eligible: the bot's level is in the dungeon's band, its tier has the map open, the catalogue offers it (WD.14),
+//   the bot holds no lockout, and the party's minutes are finite (a walk to the entrance, or the finder: WD.15).
+// - The asker's option has a reason of its own only in its dungeon quests, counted by questing's worth (QU38's colour
+//   share with the item term, Take::PartsOf); the first visit adds to it and never makes one. The gear reason comes
+//   only through strength's remedy. No experience, no copper, no figure that compares with another place (WD.25).
+// - The joiner's worth counts its reasons: its own dungeon quests, gear at least behind (Strength::LevelOf), a first
+//   visit, a friend or guild member as asker (WD.2's helping friends). It only orders offers among themselves.
+// - The request's needs: a tank, a healer and three damage dealers in the dungeon's band, less the asker's own role.
+namespace DungeonWish
+{
+// Plain defaults, all above 0, until a later step wires them to the config
+struct Tuning
+{
+    float firstVisitQuests = 1.0f;   // the first visit, counted in quests (the asker's worth and the joiner's part)
+    float gearQuests = 1.0f;         // the joiner's gear part
+    float friendQuests = 1.0f;       // the joiner's part for a friend or guild member as asker
+    float partyWaitMinutes = 10.0f;  // the expected wait for a party, until nights read it from Assembly's fill times
+    float wipeMinutes = 6.0f;        // a wipe's cost: the walk back and the pull again
+};
+
+// A faction that reaches a dungeon only by the finder walks nowhere (no figure in the plan, Unclear 4)
+constexpr float FINDER_TRAVEL_MINUTES = 0.0f;
+
+// WD.3: the party
+constexpr std::uint8_t PARTY_TANKS = 1;
+constexpr std::uint8_t PARTY_HEALERS = 1;
+constexpr std::uint8_t PARTY_DAMAGE = 3;
+
+// The facts of one dungeon for one bot's faction
+struct Dungeon
+{
+    std::uint32_t map = 0;
+    std::uint8_t minLevel = 0;  // the designed band; 0 or above maxLevel: no band, never eligible
+    std::uint8_t maxLevel = 0;
+    bool tierOpen = false;      // the tier has the map open (global progression's disables)
+    bool offered = false;       // the catalogue offers it (WD.14)
+    float walkMinutes = -1.0f;  // to the entrance; negative or not finite: no walk
+    bool finder = false;        // this faction may use the finder (WD.15)
+    float runMinutes = 0.0f;    // the run's own; 0 or less or not finite: unusable
+    float wipeRate = 0.0f;      // wipes per run; negative or not finite: unusable
+};
+
+// A dungeon quest the bot holds or can take there
+struct DungeonQuest
+{
+    Planner::QuestRecord const* quest = nullptr;
+    std::uint32_t upgradeTenths = 0;  // its reward item's upgrade (Strength::ClosedLag), as questing gives it
+    float classBonus = 0.0f;          // the class quest's bonus in quests, as questing gives it
+};
+
+// The facts of the bot
+struct Bot
+{
+    std::uint8_t level = 0;
+    bool lockedOut = false;
+    bool firstVisit = false;  // no run of this dungeon finished yet
+    Strength::Parts strength;
+    std::span<DungeonQuest const> quests;
+};
+
+// Why a bot may not run a dungeon, in the order Check tests the rules
+enum class Refusal : std::uint8_t
+{
+    None,
+    Band,
+    Tier,
+    Unoffered,
+    Lockout,
+    NoWay
+};
+constexpr std::array<std::string_view, 6> REFUSAL_WORDS = {"", "band", "tier", "unoffered", "lockout", "no_way"};
+
+// The party's expected minutes: travel (the walk, else the finder's), the wait for the party, the run and its wipes.
+// No value for no way or unusable data
+inline std::optional<float> Minutes(Dungeon const& dungeon, Tuning const& tuning)
+{
+    if (!std::isfinite(dungeon.runMinutes) || dungeon.runMinutes <= 0.0f || !std::isfinite(dungeon.wipeRate) ||
+        dungeon.wipeRate < 0.0f)
+        return std::nullopt;
+
+    float travel = FINDER_TRAVEL_MINUTES;
+    if (std::isfinite(dungeon.walkMinutes) && dungeon.walkMinutes >= 0.0f)
+        travel = dungeon.walkMinutes;
+    else if (!dungeon.finder)
+        return std::nullopt;
+
+    float const minutes = travel + tuning.partyWaitMinutes + dungeon.runMinutes + dungeon.wipeRate * tuning.wipeMinutes;
+    if (!std::isfinite(minutes))
+        return std::nullopt;
+    return minutes;
+}
+
+inline Refusal Check(Dungeon const& dungeon, std::uint8_t level, bool lockedOut, Tuning const& tuning)
+{
+    if (!dungeon.minLevel || dungeon.minLevel > dungeon.maxLevel || level < dungeon.minLevel ||
+        level > dungeon.maxLevel)
+        return Refusal::Band;
+    if (!dungeon.tierOpen)
+        return Refusal::Tier;
+    if (!dungeon.offered)
+        return Refusal::Unoffered;
+    if (lockedOut)
+        return Refusal::Lockout;
+    if (!Minutes(dungeon, tuning))
+        return Refusal::NoWay;
+    return Refusal::None;
+}
+
+inline bool Eligible(Dungeon const& dungeon, std::uint8_t level, bool lockedOut, Tuning const& tuning)
+{
+    return Check(dungeon, level, lockedOut, tuning) == Refusal::None;
+}
+
+// The bot's dungeon quests by questing's worth: the colour share of each quest's count and its reward item's upgrade
+// (no index: no follow-up term, Unclear 5), the item doubled while strength says the gear is behind
+inline float QuestCount(Bot const& bot)
+{
+    bool const gearBehind = Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine;
+    float count = 0.0f;
+    for (DungeonQuest const& entry : bot.quests)
+    {
+        if (!entry.quest)
+            continue;
+        auto const bonusOf = [&entry](std::uint32_t) { return entry.classBonus; };
+        count += Planner::Take::PartsOf(nullptr, *entry.quest, bot.level, 0, 0, entry.upgradeTenths, bonusOf,
+                                        Planner::Take::ITEM_CEILING_QUESTS, 0, gearBehind)
+                     .Sum();
+    }
+    return count;
+}
+
+// The asker's quest reason: its worth in quests and the party's minutes, nothing else
+struct Option
+{
+    float worth = 0.0f;
+    float minutes = 0.0f;
+};
+
+// failedRecently: assembly's memory blocks a request for this dungeon (AssemblyRules::FailedMemory::Blocks)
+inline std::optional<Option> AskerOption(Dungeon const& dungeon, Bot const& bot, bool failedRecently,
+                                         Tuning const& tuning)
+{
+    if (failedRecently || !Eligible(dungeon, bot.level, bot.lockedOut, tuning))
+        return std::nullopt;
+
+    float const quests = QuestCount(bot);
+    if (!(quests > 0.0f))
+        return std::nullopt;
+
+    Option option;
+    option.worth = quests + (bot.firstVisit ? tuning.firstVisitQuests : 0.0f);
+    option.minutes = *Minutes(dungeon, tuning);
+    return option;
+}
+
+// The joiner's reasons, each a part; a part of 0 is no reason (a grey or red quest counts nothing, Unclear 2)
+struct JoinerParts
+{
+    float quests = 0.0f;
+    float gear = 0.0f;
+    float firstVisit = 0.0f;
+    float friendAsker = 0.0f;
+
+    float Sum() const { return quests + gear + firstVisit + friendAsker; }
+};
+
+inline JoinerParts JoinerPartsOf(Dungeon const& dungeon, Bot const& bot, bool friendAsker, Tuning const& tuning)
+{
+    JoinerParts parts;
+    if (!Eligible(dungeon, bot.level, bot.lockedOut, tuning))
+        return parts;
+
+    parts.quests = QuestCount(bot);
+    if (Strength::LevelOf(Strength::Part::Gear, bot.strength) != Strength::PartLevel::Fine)
+        parts.gear = tuning.gearQuests;
+    if (bot.firstVisit)
+        parts.firstVisit = tuning.firstVisitQuests;
+    if (friendAsker)
+        parts.friendAsker = tuning.friendQuests;
+    return parts;
+}
+
+// Orders offers among themselves only; 0: no reason, the offer is declined
+inline float JoinerWorth(Dungeon const& dungeon, Bot const& bot, bool friendAsker, Tuning const& tuning)
+{
+    return JoinerPartsOf(dungeon, bot, friendAsker, tuning).Sum();
+}
+
+// The role the asker fills itself: the scarcer slot first (Unclear 3); every class deals damage
+inline AssemblyRules::Role AskerRole(std::uint8_t roles)
+{
+    using AssemblyRules::Role;
+    using AssemblyRules::RoleBit;
+    if (roles & RoleBit(Role::Tank))
+        return Role::Tank;
+    if (roles & RoleBit(Role::Healer))
+        return Role::Healer;
+    return Role::Damage;
+}
+
+// The request's open slots: the party in the dungeon's band, less the asker's role; every step from friends to city
+inline AssemblyRules::Request RequestOf(std::uint8_t askerRoles, Dungeon const& dungeon)
+{
+    using AssemblyRules::Role;
+    AssemblyRules::Request request;
+    request.steps = AssemblyRules::STEP_MASK;
+    Role const own = AskerRole(askerRoles);
+    auto const add = [&](Role role, std::uint8_t count)
+    {
+        if (role == own)
+            --count;
+        for (std::uint8_t i = 0; i < count; ++i)
+        {
+            AssemblyRules::Slot slot;
+            slot.role = role;
+            slot.minLevel = dungeon.minLevel;
+            slot.maxLevel = dungeon.maxLevel;
+            request.slots.push_back(slot);
+        }
+    };
+    add(Role::Tank, PARTY_TANKS);
+    add(Role::Healer, PARTY_HEALERS);
+    add(Role::Damage, PARTY_DAMAGE);
+    return request;
+}
+
+inline std::string Needs(std::uint8_t askerRoles, Dungeon const& dungeon)
+{
+    return AssemblyRules::FormatNeeds(RequestOf(askerRoles, dungeon));
+}
+}  // namespace DungeonWish
+
+#endif

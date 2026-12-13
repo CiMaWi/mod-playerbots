@@ -317,6 +317,15 @@
             "success": "dk-start: \\d+ passed, 0 failed"
         },
         {
+            "file": "dungeon-wish-selftest.cpp",
+            "includes": [
+                "src/Ai/World/Rpg",
+                "src/Bot",
+                "src/Mgr/Travel"
+            ],
+            "success": "dungeon-wish: \\d+ passed, 0 failed"
+        },
+        {
             "file": "earn-rules-selftest.cpp",
             "includes": [
                 "src/Ai/World/Rpg",
