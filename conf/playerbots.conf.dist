@@ -1641,7 +1641,9 @@ Playerbots.Friends.FadeSeconds = 1209600
 # the deadline when the console names none and the memory 1..604800.
 # A meet ends done when all stand at the meeting place (ready). A dungeon (dungeons WD5c) goes on there: the request
 # is handed over, the party's tank takes the lead, and the purpose's deadline becomes DungeonRunSeconds from then
-# (60..604800), the bound of its trip and run; the run's end ends it before.
+# (60..604800), the bound of its trip and run; the run's end ends it before. That end (done when all is cleared,
+# else failed) waits until no bot member stands in a dungeon, so the members leave the group outside; at the latest
+# DungeonLeaveSeconds (1..3600) after the run ended.
 # Console: .playerbots assembly want <bot> <kind> <slots> <steps> <map> <x> <y> <z> [<seconds>] (GM; kinds meet,
 # dungeon; slots as <role><min>-<max>,.. with roles a t h d, steps as digits 12345) | assembly list (any player).
 #
@@ -1653,6 +1655,7 @@ Playerbots.Assembly.CitySeconds = 600
 Playerbots.Assembly.DeadlineSeconds = 3600
 Playerbots.Assembly.MemorySeconds = 1800
 Playerbots.Assembly.DungeonRunSeconds = 14400
+Playerbots.Assembly.DungeonLeaveSeconds = 900
 
 # Runtime arena team moves (with Playerbots.Ladder.Role = 1 or 2, below)
 # The GM/console commands .playerbots ladder depart <arenaTeamId> | arrive <arenaTeamId> | status [<id>] move

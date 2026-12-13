@@ -15,7 +15,7 @@ namespace
 using AssemblyRow = ConfigRow<AssemblyConfig>;
 
 // Every key is listed in conf.dist: a scenario overlay sets them to seconds (the plan's section 3.7)
-constexpr std::array<AssemblyRow, 8> AssemblyRows = {{
+constexpr std::array<AssemblyRow, 9> AssemblyRows = {{
     {"FriendsSeconds", &AssemblyConfig::FriendsSeconds, 1, 3600, ConfigKind::TuningListed},
     {"GuildSeconds", &AssemblyConfig::GuildSeconds, 1, 3600, ConfigKind::TuningListed},
     {"EarshotSeconds", &AssemblyConfig::EarshotSeconds, 1, 3600, ConfigKind::TuningListed},
@@ -24,6 +24,7 @@ constexpr std::array<AssemblyRow, 8> AssemblyRows = {{
     {"DeadlineSeconds", &AssemblyConfig::DeadlineSeconds, 1, 604800, ConfigKind::TuningListed},
     {"MemorySeconds", &AssemblyConfig::MemorySeconds, 1, 604800, ConfigKind::TuningListed},
     {"DungeonRunSeconds", &AssemblyConfig::DungeonRunSeconds, 60, 604800, ConfigKind::TuningListed},
+    {"DungeonLeaveSeconds", &AssemblyConfig::DungeonLeaveSeconds, 1, 3600, ConfigKind::TuningListed},
 }};
 
 }  // namespace

@@ -29,6 +29,9 @@ struct AssemblyConfig
     // 60..604800 (dungeons WD5c): a dungeon purpose handed over at Ready gets this deadline from then on, the bound of
     // its trip and run; the run's end ends it before
     uint32 DungeonRunSeconds = 14400;
+    // 1..3600 (dungeons WD5c): the run's end ends the purpose once no bot member stands in a dungeon, at the latest
+    // this long after the run ended (a walk out takes up to about 9 minutes)
+    uint32 DungeonLeaveSeconds = 900;
 };
 
 template <typename Struct>

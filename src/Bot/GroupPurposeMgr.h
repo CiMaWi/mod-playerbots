@@ -115,6 +115,11 @@ public:
     void QueueKick(uint32 group, uint32 member);
     void QueueLeave(uint32 group, uint32 member);
     void QueueDisband(uint32 group);
+    // Any thread (dungeons WD5c, mod-dungeon-clear's run end): queue only. The group's dungeon purpose ends done or
+    // failed once no bot member stands in a dungeon, or after Playerbots.Assembly.DungeonLeaveSeconds; the members are
+    // released then. Another group, or one without a purpose, ignores it. Not stored: a restart leaves the purpose to
+    // its deadline
+    void QueueRunEnd(uint32 group, bool done);
 
     // playerbots group list | purpose <bot> <kind> <map> <x> <y> <z> [<seconds>] | purpose end <bot> | check <bot> ..
     static bool HandleListCommand(ChatHandler* handler, char const* args);
@@ -129,7 +134,15 @@ private:
         JoinLeader,
         Kick,
         Leave,  // any other removal (WS12d: assembly loses the member)
-        Disband
+        Disband,
+        RunDone,  // dungeons WD5c: the driver's run end
+        RunFailed
+    };
+    // A run end held until the members are out (dungeons WD5c)
+    struct HeldEnd
+    {
+        GroupPurposeRules::EndReason reason;
+        uint32 since;
     };
     struct HookEvent
     {
@@ -146,6 +159,8 @@ private:
     void Publish();
     void Emit(GroupPurposeRules::Purpose const& purpose, char const* source, int64 amount) const;
     bool EndPurpose(uint32 asker, GroupPurposeRules::EndReason reason, uint8 step, bool release);
+    void EndHeldRuns(uint32 now);
+    static bool AnyBotInDungeon(uint32 group);
     static void Release(uint32 group);
     static void RebuildMembers(uint32 group);
 
@@ -158,6 +173,7 @@ private:
     // World thread only
     GroupPurposeRules::Book _book;
     std::vector<HookEvent> _draining;
+    std::unordered_map<uint32, HeldEnd> _heldEnds;  // by asker; EndPurpose drops an entry
     bool _inDrain = false;
     uint32 _passElapsed = 0;
     bool _checkGroups = true;

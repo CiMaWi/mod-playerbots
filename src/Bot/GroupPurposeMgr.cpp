@@ -10,6 +10,7 @@
 #include <string_view>
 #include <unordered_set>
 
+#include "AssemblyConfig.h"
 #include "AssemblyMgr.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -20,6 +21,7 @@
 #include "GroupMgr.h"
 #include "GroupScript.h"
 #include "Log.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "PlannerIndexes.h"
 #include "Player.h"
@@ -200,6 +202,7 @@ void GroupPurposeMgr::Update(uint32 diff)
             EndPurpose(asker, EndReason::Cancelled, 0, false);
     }
 
+    EndHeldRuns(Now());
     for (uint32 const asker : _book.Due(Now()))
         EndPurpose(asker, EndReason::Deadline, 0, true);
 }
@@ -408,6 +411,12 @@ void GroupPurposeMgr::QueueLeave(uint32 group, uint32 member) { Push({HookKind::
 
 void GroupPurposeMgr::QueueDisband(uint32 group) { Push({HookKind::Disband, group, 0}); }
 
+void GroupPurposeMgr::QueueRunEnd(uint32 group, bool done)
+{
+    if (group)
+        Push({done ? HookKind::RunDone : HookKind::RunFailed, group, 0});
+}
+
 void GroupPurposeMgr::Push(HookEvent const& event)
 {
     std::lock_guard<std::mutex> lock(_queueMutex);
@@ -457,10 +466,28 @@ void GroupPurposeMgr::Drain()
                 break;
             }
             case HookKind::Disband:
-                // The group is gone: no release (its id may already be another group's)
+                // The group is gone: no release (its id may already be another group's). A run end held for it
+                // gives the reason: the party went apart on its way out
                 if (Purpose const* purpose = _book.ByGroup(event.group))
-                    EndPurpose(purpose->asker, EndReason::Cancelled, 0, false);
+                {
+                    auto const held = _heldEnds.find(purpose->asker);
+                    EndPurpose(purpose->asker, held != _heldEnds.end() ? held->second.reason : EndReason::Cancelled, 0,
+                               false);
+                }
                 break;
+            case HookKind::RunDone:
+            case HookKind::RunFailed:
+            {
+                // Held until the members are out (EndHeldRuns); the first run end a purpose hears is its outcome
+                Purpose const* purpose = _book.ByGroup(event.group);
+                if (!purpose || !TakesRunEnd(purpose->kind))
+                    break;
+                EndReason const reason = RunEndReason(event.kind == HookKind::RunDone);
+                if (_heldEnds.emplace(purpose->asker, HeldEnd{reason, Now()}).second)
+                    LOG_INFO("playerbots", "Group purpose: {} of {} (group {}) run ended {}, held until all are out",
+                             KindWord(purpose->kind), NameOf(purpose->asker), purpose->group, EndWord(reason));
+                break;
+            }
         }
     }
 
@@ -524,6 +551,7 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
     std::optional<Purpose> const ended = _book.End(asker, reason, step);
     if (!ended)
         return false;
+    _heldEnds.erase(asker);
 
     PlayerbotsDatabasePreparedStatement* stmt = PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_GROUP_PURPOSE);
     stmt->SetData(0, asker);
@@ -541,6 +569,56 @@ bool GroupPurposeMgr::EndPurpose(uint32 asker, EndReason reason, uint8 step, boo
         Release(ended->group);
 
     return true;
+}
+
+// World thread, once a second (dungeons WD5c): a held run end ends its purpose once no bot member stands in a dungeon,
+// or at the bound (EndsHeldRun); the release then takes the members out of the group outside. Walks the held ends only
+void GroupPurposeMgr::EndHeldRuns(uint32 now)
+{
+    if (_heldEnds.empty())
+        return;
+
+    struct Due
+    {
+        uint32 asker;
+        EndReason reason;
+        uint32 waited;
+    };
+    std::vector<Due> due;
+    uint32 const bound = sPlayerbotAIConfig.Assembly.DungeonLeaveSeconds;
+    for (auto const& [asker, held] : _heldEnds)
+    {
+        Purpose const* purpose = _book.ByAsker(asker);
+        if (purpose && EndsHeldRun(AnyBotInDungeon(purpose->group), held.since, now, bound))
+            due.push_back({asker, held.reason, now - held.since});
+    }
+    for (Due const& end : due)
+    {
+        LOG_INFO("playerbots", "Group purpose: the run end of {} ends its purpose after {} s ({})", NameOf(end.asker),
+                 end.waited, end.waited >= bound ? "bound" : "members out");
+        EndPurpose(end.asker, end.reason, 0, true);
+    }
+}
+
+// World thread, between map updates: an online bot member of the group stands on a dungeon map or is between maps (a
+// teleport out not finished yet). An offline member counts as out
+bool GroupPurposeMgr::AnyBotInDungeon(uint32 groupId)
+{
+    Group* group = groupId ? sGroupMgr->GetGroupByGUID(groupId) : nullptr;
+    if (!group)
+        return false;
+
+    for (Group::MemberSlot const& slot : group->GetMemberSlots())
+    {
+        Player* member = ObjectAccessor::FindConnectedPlayer(slot.guid);
+        if (!IsBot(member))
+            continue;
+        if (!member->IsInWorld() || member->IsBeingTeleportedFar())
+            return true;
+        if (Map* map = member->FindMap(); map && map->IsDungeon())
+            return true;
+    }
+    return false;
 }
 
 // World thread, after the purpose is published (WS1a): a party that existed before its purpose may hold members built

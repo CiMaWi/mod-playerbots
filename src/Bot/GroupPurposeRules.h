@@ -131,6 +131,19 @@ inline uint32_t SecondsLeft(Purpose const& purpose, uint32_t now)
     return purpose.deadline > now ? purpose.deadline - now : 0;
 }
 
+// Dungeons WD5c: the driver's run end (mod-dungeon-clear) reaches only a dungeon purpose; done when all is cleared,
+// failed when the run ended without that
+inline bool TakesRunEnd(Kind kind) { return kind == Kind::Dungeon; }
+inline EndReason RunEndReason(bool done) { return done ? EndReason::Done : EndReason::Failed; }
+
+// The run end is held while a bot member still stands in a dungeon: the release takes the members out of the group,
+// and the core sends a member left without a group inside away after 60 s, in the middle of its walk out. The bound
+// (seconds since the run ended) ends it anyway. True: end the purpose now
+inline bool EndsHeldRun(bool anyInside, uint32_t heldSince, uint32_t now, uint32_t boundSeconds)
+{
+    return !anyInside || now - heldSince >= boundSeconds;
+}
+
 // The `Purpose ended` row's amount
 inline int64_t EndCode(EndReason reason, uint8_t step)
 {

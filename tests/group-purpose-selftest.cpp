@@ -199,6 +199,24 @@ void HandOverRules()
           "a check for a ready dungeon");
 }
 
+// Dungeons WD5c: the driver's run end reaches a dungeon purpose only, and ends it once the members are out or at
+// the bound
+void RunEndRules()
+{
+    Check(TakesRunEnd(Kind::Dungeon) && !TakesRunEnd(Kind::Meet), "only a dungeon purpose takes a run end");
+    Check(RunEndReason(true) == EndReason::Done && RunEndReason(false) == EndReason::Failed,
+          "all cleared is done, any other run end failed");
+    Check(EndCode(RunEndReason(false), 0) == static_cast<int64_t>(EndReason::Failed), "a failed run ends at step 0");
+
+    uint32_t const since = 5000;
+    uint32_t const bound = 900;
+    Check(!EndsHeldRun(true, since, since, bound), "a member inside: held");
+    Check(!EndsHeldRun(true, since, since + bound - 1, bound), "held up to the bound");
+    Check(EndsHeldRun(true, since, since + bound, bound), "the bound ends it with a member inside");
+    Check(EndsHeldRun(false, since, since, bound), "all out: ends at once");
+    Check(EndsHeldRun(false, since, since + 1, 1), "all out after a second");
+}
+
 void Grammars()
 {
     SetOrder order;
@@ -253,6 +271,7 @@ int main()
     WordChecks();
     BookRules();
     HandOverRules();
+    RunEndRules();
     Grammars();
     std::cout << "group-purpose: " << passed << " passed, " << failed << " failed\n";
     return failed ? 1 : 0;
