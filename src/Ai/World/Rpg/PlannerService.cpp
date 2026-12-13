@@ -31,14 +31,19 @@
 #include "BotTraitMgr.h"
 #include "BotTravel.h"
 #include "BridgeKnowledgeRules.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "ClassQuestCompletion.h"
 #include "ClassQuestRules.h"
 #include "CraftVisit.h"
 #include "DBCStores.h"
+#include "DisableMgr.h"
+#include "DungeonCatalog.h"
 #include "EventLog.h"
 #include "FarTaste.h"
 #include "Formulas.h"
+#include "FriendMgr.h"
+#include "FriendsConfig.h"
 #include "GameTime.h"
 #include "GatherLive.h"
 #include "GatherRules.h"
@@ -256,8 +261,21 @@ bool OffersChanged(Planner::BotState& state, Player* bot)
     return true;
 }
 
+// Dungeons WD5d: whether the asker is a friend of the bot (the friend view's score at the friend threshold) or a mate
+// of its guild (the character cache's guild of the asker)
+bool FriendOrGuildMate(Player* bot, uint32 asker)
+{
+    std::shared_ptr<FriendRules::FriendView const> const friends = Friends::View();
+    for (std::pair<uint32_t, uint32_t> const& pair : friends->Of(bot->GetGUID().GetCounter()))
+        if (pair.first == asker && pair.second >= sPlayerbotAIConfig.Friends.FriendScore)
+            return true;
+    uint32 const guild = bot->GetGuildId();
+    return guild && guild == sCharacterCache->GetCharacterGuildIdByGuid(ObjectGuid::Create<HighGuid::Player>(asker));
+}
+
 // The offers the bot has not answered, for its situation: the meeting place, the wait until the step's end (when the
-// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays)
+// takers are seated) and the open slots; the job measures the way (Goals::FillOfferWays). A dungeon offer also reads
+// here, on the map thread, what its provider may not read on a worker: the tier's disables and the asker's ties
 std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* bot)
 {
     std::vector<Goals::JoinOffer> offers;
@@ -280,15 +298,23 @@ std::vector<Goals::JoinOffer> OffersOf(Planner::BotState const& state, Player* b
         offer.waitMinutes = note.ends > now ? static_cast<float>(note.ends - now) / MINUTE : 0.0f;
         for (AssemblyRules::Slot const& slot : note.open)
             offer.slots.push_back({static_cast<uint8>(slot.role), slot.minLevel, slot.maxLevel});
+        if (offer.kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
+        {
+            std::shared_ptr<DungeonCatalog::Catalogue const> const catalogue = DungeonCatalog::Current();
+            DungeonCatalog::Entry const* const entry = catalogue ? catalogue->Find(note.target) : nullptr;
+            offer.tierOpen = entry && !sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, entry->mapId, nullptr);
+            offer.friendAsker = FriendOrGuildMate(bot, note.asker);
+        }
         offers.push_back(std::move(offer));
     }
     return offers;
 }
 
 // One answer of the bot to an offer, once per step: queued to the world thread (AssemblyMgr) and written as its
-// decision:offer row (take or decline, the reason, the worth; ref the asker)
+// decision:offer row (take or decline, the reason, the worth; ref the asker). A dungeon offer's row names the
+// dungeon and the provider's reasons (dungeons WD5d: alternatives dungeon, quests, parts); other kinds none
 void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bool take, float way, char const* reason,
-                float worth)
+                float worth, Goals::OfferAnswer const* plan)
 {
     botAI->planner.offersAnswered.emplace_back(asker, serial);
     AssemblyRules::Answer answer;
@@ -300,7 +326,13 @@ void SendAnswer(PlayerbotAI* botAI, Player* bot, uint32 asker, uint32 serial, bo
     answer.way = way;
     answer.roles = SpecRoles(bot);
     AssemblyMgr::Instance().PushAnswer(asker, answer);
-    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, {}, asker);
+    WorldLogFormat::Alternatives alternatives;
+    if (plan && plan->kind == static_cast<uint8>(GroupPurposeRules::Kind::Dungeon))
+        alternatives = {{"dungeon", static_cast<float>(plan->target)},
+                        {"quests", plan->reasons.quests},
+                        {"parts", static_cast<float>(plan->reasons.parts)}};
+    WorldLog::Decision(bot, WorldLogFormat::DecisionKind::Offer, take ? "take" : "decline", reason, worth, alternatives,
+                       asker);
 }
 
 // How long a planner goal's key stays blocked (GoalApply::BlockKey, questing WQ6b)
@@ -894,8 +926,13 @@ bool StartGoal(PlayerbotAI* botAI, Player* bot, GoalApply::BotGoals& goals, Goal
             join.asker = note->asker;
             join.serial = note->serial;
             join.deadline = note->ends + NewRpgDoJoinAction::JOIN_GRACE_SECONDS;
+            Goals::OfferAnswer const* answer = nullptr;
+            if (goals.plan)
+                for (Goals::OfferAnswer const& planned : goals.plan->ranked.offerAnswers)
+                    if (planned.asker == note->asker && planned.serial == note->serial)
+                        answer = &planned;
             SendAnswer(botAI, bot, note->asker, note->serial, true, way, goal.reason.c_str(),
-                       goal.valuePerMinute * goal.minutes);
+                       goal.valuePerMinute * goal.minutes, answer);
             RpgStatus::Start(botAI, std::move(join), word);
             return true;
         }
@@ -1272,7 +1309,7 @@ void DeclineOffers(PlayerbotAI* botAI, Player* bot, Goals::Ranked const& ranked,
         if (!(waitForApply && offer.reason.empty()) && !Answered(botAI->planner, offer.asker, offer.serial))
             SendAnswer(botAI, bot, offer.asker, offer.serial, false, 0.0f,
                        offer.reason.empty() ? Goals::UntakenWord(ranked, offer.asker) : offer.reason.c_str(),
-                       offer.worth);
+                       offer.worth, &offer);
 }
 
 // The plan's best option that can start; a plan starts at most one new goal

@@ -526,11 +526,28 @@ struct JoinOffer
     float walkMinutes{0.0f};       // the way there by the caller's travel cost; not finite or negative: no way
     float waitMinutes{0.0f};       // the wait there for the party
     std::vector<OfferSlot> slots;  // the open ones
+    // Dungeons WD5d, read on the map thread for a dungeon offer only: the tier has the dungeon's map open (the core's
+    // disables, which global progression writes), and the asker is a friend or a guild mate of the bot
+    bool tierOpen{false};
+    bool friendAsker{false};
 };
 
-// What joining a purpose of its kind is worth to the bot, in value units, registered by the kind's content plan. A
-// kind without one is worth nothing, so no bot joins on its own (groups and guilds Part A registers none)
-using OfferWorth = float (*)(JoinOffer const&, Snapshot const&);
+// The reasons a provider found for joining (dungeons WD5d): the bot's own quests' worth in quests and each reason
+// that counted, as OFFER_REASON_* bits; the decision:offer row of a dungeon offer carries them
+constexpr std::uint8_t OFFER_REASON_QUEST = 1;
+constexpr std::uint8_t OFFER_REASON_GEAR = 2;
+constexpr std::uint8_t OFFER_REASON_FIRST_VISIT = 4;
+constexpr std::uint8_t OFFER_REASON_FRIEND = 8;
+struct OfferReasons
+{
+    float quests{0.0f};
+    std::uint8_t parts{0};
+};
+
+// What joining a purpose of its kind is worth to the bot, in value units, registered by the kind's content plan, and
+// the reasons it found. A kind without one is worth nothing, so no bot joins on its own (groups and guilds Part A
+// registers none; dungeons WD5d the dungeon's, DungeonOffer.cpp)
+using OfferWorth = float (*)(JoinOffer const&, Snapshot const&, OfferReasons&);
 constexpr std::size_t OFFER_KINDS = 8;
 
 // The providers by kind: written at startup before any planner job runs, then only read
@@ -798,6 +815,9 @@ struct OfferAnswer
     std::uint32_t serial{0};
     float worth{0.0f};  // the provider's; a test's joins: the forced option's value
     std::string reason;
+    std::uint8_t kind{0};  // the offer's purpose kind and target, set for every answer (dungeons WD5d)
+    std::uint32_t target{0};
+    OfferReasons reasons;  // the provider's; none where it was not asked (a refusal, no_way, a test's joins)
 };
 
 // Strength (SG6): a checkpoint's choice and the parts it read. The plan taken forgets the parts that read fine in the
@@ -1919,7 +1939,11 @@ private:
     {
         for (JoinOffer const& offer : _situation.offers)
         {
-            OfferAnswer answer{offer.asker, offer.serial, 0.0f, {}};
+            OfferAnswer answer;
+            answer.asker = offer.asker;
+            answer.serial = offer.serial;
+            answer.kind = offer.kind;
+            answer.target = offer.target;
             Option option;
             option.kind = GoalKind::Join;
             option.target = offer.asker;
@@ -1945,7 +1969,7 @@ private:
             else
             {
                 OfferWorth const provider = offer.kind < OFFER_KINDS ? OfferWorths()[offer.kind] : nullptr;
-                answer.worth = provider ? provider(offer, _bot) : 0.0f;
+                answer.worth = provider ? provider(offer, _bot, answer.reasons) : 0.0f;
                 option.expected = answer.worth;
                 std::size_t const before = _options.size();
                 Add(std::move(option), {});

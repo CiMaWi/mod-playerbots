@@ -37,6 +37,7 @@
 #include "DatabaseEnv.h"
 #include "DefensiveTacticStrategy.h"
 #include "DungeonCatalog.h"
+#include "DungeonOffer.h"
 #include "DungeonVisits.h"
 #include "FlightMap.h"
 #include "FocusStrategy.h"
@@ -893,6 +894,8 @@ public:
             Planner::StartUpkeepIndex();        // and for the upkeep index
             // The dungeon catalogue (WD5b): one query and the finder's facts now; provisions once the indexes are built
             DungeonCatalog::Load();
+            // The joiner's dungeon offer worth (WD5d): registered before any planner job, which only reads it
+            DungeonOffer::Register();
             AuctionReference::Gather();         // the item templates for the reference table (auction WA2a)
             Planner::StartRecipeIndex();        // and for the recipe index (professions WR3a)
             Planner::StartFishIndex();          // and for the fishing index (professions WR16a)

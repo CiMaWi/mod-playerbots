@@ -29,9 +29,14 @@ namespace GoalHarness
 constexpr std::uint32_t OFFER_ASKER = 4021;
 constexpr std::uint8_t OFFER_DAMAGE = 1u << 3;  // AssemblyRules::RoleBit(Role::Damage)
 constexpr std::uint8_t OFFER_TANK = 1u << 1;
-inline float offerWorth = 0.0f;  // the test provider's worth while the offer cases run
+inline float offerWorth = 0.0f;    // the test provider's worth while the offer cases run
+inline OfferReasons offerReasons;  // and its reasons
 
-inline float TestOfferWorth(JoinOffer const&, Snapshot const&) { return offerWorth; }
+inline float TestOfferWorth(JoinOffer const&, Snapshot const&, OfferReasons& reasons)
+{
+    reasons = offerReasons;
+    return offerWorth;
+}
 
 inline JoinOffer OfferOf(float walkMinutes, std::uint8_t role = 3, std::uint8_t minLevel = 8,
                          std::uint8_t maxLevel = 12)
@@ -134,6 +139,44 @@ inline std::vector<Check> OfferChecks()
             !Has(deadRanked, GoalKind::Join),
         AnswerOf(groupedRanked) + " " + AnswerOf(deadRanked));
     provider = kept;
+
+    // Dungeons WD5d: a dungeon offer's answer carries its kind, its target and the provider's reasons, taken and
+    // declined no_value alike; a refusal carries the kind and target with no reasons (the provider was not asked)
+    constexpr std::uint8_t DUNGEON_KIND = 2;  // GroupPurposeRules::Kind::Dungeon
+    OfferWorth& dungeonProvider = OfferWorths()[DUNGEON_KIND];
+    OfferWorth const keptDungeon = dungeonProvider;
+    dungeonProvider = TestOfferWorth;
+    auto const dungeonOffer = [](std::uint8_t minLevel)
+    {
+        JoinOffer offer = OfferOf(1.0f, 3, minLevel, static_cast<std::uint8_t>(minLevel + 4));
+        offer.kind = DUNGEON_KIND;
+        offer.target = 40;
+        return offer;
+    };
+    auto const carries = [](Ranked const& ranked, float quests, std::uint8_t parts)
+    {
+        return !ranked.offerAnswers.empty() && ranked.offerAnswers.front().kind == DUNGEON_KIND &&
+               ranked.offerAnswers.front().target == 40 && ranked.offerAnswers.front().reasons.quests == quests &&
+               ranked.offerAnswers.front().reasons.parts == parts;
+    };
+    offerWorth = 2.5f;
+    offerReasons = {1.5f, OFFER_REASON_QUEST | OFFER_REASON_FIRST_VISIT};
+    Ranked const reasoned = Rank(bot, OfferSituation({dungeonOffer(8)}, false));
+    offerWorth = 0.0f;
+    offerReasons = {};
+    Ranked const reasonless = Rank(bot, OfferSituation({dungeonOffer(8)}, false));
+    offerWorth = 2.5f;
+    offerReasons = {1.5f, OFFER_REASON_QUEST};
+    Ranked const refused = Rank(bot, OfferSituation({dungeonOffer(15)}, false));
+    Add(checks, "offers: a dungeon offer's answer carries its kind, target and reasons, taken and no_value alike",
+        Has(reasoned, GoalKind::Join) && AnswerOf(reasoned).empty() && reasoned.offerAnswers.front().worth == 2.5f &&
+            carries(reasoned, 1.5f, OFFER_REASON_QUEST | OFFER_REASON_FIRST_VISIT) &&
+            !Has(reasonless, GoalKind::Join) && AnswerOf(reasonless) == "no_value" && carries(reasonless, 0.0f, 0) &&
+            AnswerOf(refused) == "level" && carries(refused, 0.0f, 0),
+        Summary(reasoned) + " | " + AnswerOf(reasonless) + " " + AnswerOf(refused));
+    dungeonProvider = keptDungeon;
+    offerWorth = 0.0f;
+    offerReasons = {};
 
     // A test's joins: every offer the bot may take is a forced Join, worth the band's rate without a provider; a
     // sick bot still declines, and an offer it may not take stays declined
